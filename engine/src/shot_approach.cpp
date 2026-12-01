@@ -23,9 +23,9 @@ ShotApproachResult calculate_shot_approach(const ShotApproachInput& input,
             ? static_cast<std::uint8_t>(input.ball_y ^ 255u) : input.ball_y;
         const auto row = (static_cast<std::uint8_t>(unsigned(y) - 80u) & 56u) * 3u / 4u;
         const auto index = row + column;
-        if (index >= content.inner_distance.size())
-            throw std::invalid_argument("Unsupported inner shot distance cell");
-        coefficient = content.inner_distance[index];
+        if (index < content.inner_distance.size()) coefficient = content.inner_distance[index];
+        else if (index == content.inner_distance.size() && content.inner_distance_next) coefficient = *content.inner_distance_next;
+        else throw std::invalid_argument("Unsupported inner shot distance cell");
     }
     const auto distance = static_cast<std::uint8_t>(
         unsigned(coefficient) * 9u + ((coefficient >> 5) & 1u));

@@ -27,6 +27,9 @@ int main() { try {
  std::istringstream high_input(high_bytes);const auto high_table=read_pass_distance_content(high_input);
  check(high_table.values[0]==255 && high_table.values[1]==128 && calculate_pass_distance(48,80,0,high_table)==255,
        "Replaceable table preserves all byte values");
+ check(calculate_keeper_outlet_distance(1,124,79,content)==12,"Outlet uses the keeper origin outside the grid");
+ check(calculate_keeper_outlet_distance(4,124,40,content)==9,"Keeper can aim back into the field");
+ rejects([&]{calculate_keeper_outlet_distance(0,124,239,content);});
  auto corrupt=bytes;corrupt[0]='X';rejects([&]{std::istringstream in(corrupt);read_pass_distance_content(in);});
  corrupt=bytes.substr(0,bytes.size()-1);rejects([&]{std::istringstream in(corrupt);read_pass_distance_content(in);});
  corrupt=bytes+'x';rejects([&]{std::istringstream in(corrupt);read_pass_distance_content(in);});

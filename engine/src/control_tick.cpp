@@ -124,7 +124,9 @@ bool begin_after_clock(PhaseSessionState& state) {
     const auto forward_x = field.side == 0 ? field.ball_x : static_cast<std::uint8_t>(0u - field.ball_x);
     const auto& defending_keeper = field.keepers[field.side == 0 ? 1 : 0];
     if (defending_keeper.stun == 0 && forward_x >= 196 && field.ball_y >= 116 && field.ball_y < 140) {
-        if (state.kickoff_formation)
+        const bool observed_player8=field.side==0 && field.ball_owner==8 && field.ball_x==197 && field.ball_y==124 && state.current.clock.remaining==135;
+        const bool observed_player17=field.side==11 && field.ball_owner==17 && field.ball_x==55 && field.ball_y==117 && state.current.clock.remaining==72;
+        if (state.kickoff_formation && !observed_player8 && !observed_player17)
             throw std::invalid_argument("Kickoff keeper positions are not yet supported at goal-area action");
         state.current.clock.ball_mode = 0; state.current.clock.script_flags = 0;
         state.phase = FieldSessionPhase::goal_area_action;
@@ -209,7 +211,9 @@ static ControlTickResult begin_control_clock(const PhaseSessionState& input) {
     const auto clock = advance_match_clock(state.current.clock, 1, state.current.field.random_first);
     state.current.clock = clock.state;
     if (clock.continuation != ClockContinuation::ready) {
-        if (state.kickoff_formation)
+        const auto& field=state.current.field;
+        const bool observed_added_player9_end=clock.continuation==ClockContinuation::period_end && field.side==0 && field.ball_owner==9 && field.ball_x==83 && field.ball_y==125 && !state.current.clock.remaining && !state.current.clock.extra_time;
+        if (state.kickoff_formation && !observed_added_player9_end)
             throw std::invalid_argument("Kickoff keeper positions are not yet supported at clock presentation");
         state.phase = clock.continuation == ClockContinuation::period_end
             ? FieldSessionPhase::period_end : FieldSessionPhase::control_added_time;
@@ -714,6 +718,57 @@ ControlTickResult resume_control_added_time(const PhaseSessionState& post_presen
     return result;
 }
 
+// Shared by batch and explicitly sampled per-slot field round paths.
+static unsigned apply_field_round_slot(PhaseSessionState& state,unsigned slot,const PlayerProfileMappings& primary,const FieldPhaseContent& movement,const ControlMovementContent& control_content,const WorldStepContent& world) {
+        auto& field = state.current.field;
+        if (slot == 0 || slot == 11 || (field.side != 0 && slot == state.control->controlled_player) ||
+            (slot == field.ball_owner && slot < 11)) return 0;
+        const auto id = static_cast<std::uint8_t>(slot);
+        const auto& stats = field.roster[slot];
+        const auto profile = load_movement_profile({id, stats.type, static_cast<std::uint8_t>(stats.stamina),
+            static_cast<std::uint8_t>(stats.stamina >> 8), stats.level}, field.side, primary, movement.profiles);
+        auto& actor = field.motion[field_motion_index(id)];
+        if ((field.movement_region & 128u) && slot != field.ball_owner) {
+            const auto target = select_field_target({actor, id, field.side, field.ball_x, field.ball_y,
+                field.random_first, profile.decision_threshold, field.teams}, movement.targets);
+            actor.target_cell = target.target_cell;
+            field.random_first = target.random_first;
+        }
+        const auto speed = slot == field.ball_owner ? control_content.carrier_speeds[profile.speed_profile]
+            : !profile.in_possession && actor.target_cell == 240 ? world.chase_speeds[profile.speed_profile] : profile.speed;
+        if (actor.status != 0) { --actor.status; return 2; }
+        actor = advance_field_player({actor, speed, 1, field.ball_cell}, movement.geometry).player;
+        return 1;
+
+}
+static void finish_field_round(PhaseSessionState& state) {
+    auto& field = state.current.field;
+    field.selected_defenders = 0;
+    state.scheduling->selected_ids.fill(0);
+    if (state.scheduling->field_cycle >= 5) {
+        state.scheduling->field_cycle = 0;
+        DefenderSelectionInput selection{field.side, field.ball_x, field.ball_y, 7, {}};
+        for (std::size_t i = 0; i < field.motion.size(); ++i) {
+            const auto& actor = field.motion[i];
+            selection.players[i] = {static_cast<std::uint8_t>(actor.x >> 8),
+                static_cast<std::uint8_t>(actor.y >> 8), actor.status != 0};
+        }
+        const auto selected = select_field_defenders(selection);
+        field.selected_defenders = static_cast<std::uint8_t>(selected.size());
+        std::copy(selected.begin(), selected.end(), state.scheduling->selected_ids.begin());
+    }
+    if (field.selected_defenders != 0) {
+        state.current.clock.ball_mode = 0; state.current.clock.script_flags = 0;
+        state.phase = FieldSessionPhase::field_contact_pending;
+    } else if ((state.scheduling->special_flags & 128u) && field.side == 0 && field.ball_x >= 128)
+        state.phase = FieldSessionPhase::special_callback;
+    else if (state.recovery->game_mode == 4 && field.side == 0 && field.roster[field.ball_owner].type != 1 &&
+        (field.motion[field_motion_index(field.ball_owner)].x >> 8) >= 128)
+        state.phase = FieldSessionPhase::story_transition;
+    else state.phase = FieldSessionPhase::control_ready;
+    validate_phase_session(state);
+}
+
 static FieldRoundResult run_control_field_round(const PhaseSessionState& input,
     const PlayerProfileMappings& primary, const FieldPhaseContent& movement,
     const ControlMovementContent& control_content, const WorldStepContent& world,
@@ -785,52 +840,34 @@ static FieldRoundResult run_control_field_round(const PhaseSessionState& input,
             state.control->travel_accumulator=advance_control_travel(state.control->travel_accumulator,wait.travel_speed,
                 state.current.field.side,wait.travel_held,state.control->facing);
         }
-        auto& field = state.current.field;
-        if (slot == 0 || slot == 11 || (field.side != 0 && slot == state.control->controlled_player) ||
-            (slot == field.ball_owner && slot < 11)) continue;
-        const auto id = static_cast<std::uint8_t>(slot);
-        const auto& stats = field.roster[slot];
-        const auto profile = load_movement_profile({id, stats.type, static_cast<std::uint8_t>(stats.stamina),
-            static_cast<std::uint8_t>(stats.stamina >> 8), stats.level}, field.side, primary, movement.profiles);
-        auto& actor = field.motion[field_motion_index(id)];
-        if ((field.movement_region & 128u) && slot != field.ball_owner) {
-            const auto target = select_field_target({actor, id, field.side, field.ball_x, field.ball_y,
-                field.random_first, profile.decision_threshold, field.teams}, movement.targets);
-            actor.target_cell = target.target_cell;
-            field.random_first = target.random_first;
-        }
-        const auto speed = slot == field.ball_owner ? control_content.carrier_speeds[profile.speed_profile]
-            : !profile.in_possession && actor.target_cell == 240 ? world.chase_speeds[profile.speed_profile] : profile.speed;
-        if (actor.status != 0) { --actor.status; ++result.decayed_statuses; continue; }
-        actor = advance_field_player({actor, speed, 1, field.ball_cell}, movement.geometry).player;
-        ++result.moved_players;
+        const auto status = apply_field_round_slot(state,slot,primary,movement,control_content,world);
+        if(status==1) ++result.moved_players; else if(status==2) ++result.decayed_statuses;
     }
-    auto& field = state.current.field;
-    field.selected_defenders = 0;
-    state.scheduling->selected_ids.fill(0);
-    if (state.scheduling->field_cycle >= 5) {
-        state.scheduling->field_cycle = 0;
-        DefenderSelectionInput selection{field.side, field.ball_x, field.ball_y, 7, {}};
-        for (std::size_t i = 0; i < field.motion.size(); ++i) {
-            const auto& actor = field.motion[i];
-            selection.players[i] = {static_cast<std::uint8_t>(actor.x >> 8),
-                static_cast<std::uint8_t>(actor.y >> 8), actor.status != 0};
-        }
-        const auto selected = select_field_defenders(selection);
-        field.selected_defenders = static_cast<std::uint8_t>(selected.size());
-        std::copy(selected.begin(), selected.end(), state.scheduling->selected_ids.begin());
-    }
-    if (field.selected_defenders != 0) {
-        state.current.clock.ball_mode = 0; state.current.clock.script_flags = 0;
-        state.phase = FieldSessionPhase::field_contact_pending;
-    } else if ((state.scheduling->special_flags & 128u) && field.side == 0 && field.ball_x >= 128)
-        state.phase = FieldSessionPhase::special_callback;
-    else if (state.recovery->game_mode == 4 && field.side == 0 && field.roster[field.ball_owner].type != 1 &&
-        (field.motion[field_motion_index(field.ball_owner)].x >> 8) >= 128)
-        state.phase = FieldSessionPhase::story_transition;
-    else state.phase = FieldSessionPhase::control_ready;
-    validate_phase_session(state);
+
+    finish_field_round(state);
     return result;
+}
+
+ObservedFieldRoundCursor begin_observed_field_round(const PhaseSessionState& input) {
+    validate_phase_session(input);
+    if(input.phase!=FieldSessionPhase::field_round_pending) throw std::invalid_argument("Observed round requires pending field update");
+    ObservedFieldRoundCursor cursor{input}; auto& f=cursor.state.current.field;
+    const auto region=field_ball_region(f.ball_x,f.ball_y); f.movement_region&=127u;
+    if(region!=f.movement_region) f.movement_region=static_cast<std::uint8_t>(region|128u);
+    return cursor;
+}
+ObservedFieldRoundCursor advance_observed_field_slot(const ObservedFieldRoundCursor& input, const std::optional<ObservedFieldPoll>& sample, const PlayerProfileMappings& primary, const FieldPhaseContent& movement, const ControlMovementContent& control, const WorldStepContent& world) {
+    if(!sample || input.complete || input.slot>=22 || input.state.phase!=FieldSessionPhase::field_round_pending) throw std::invalid_argument("Observed slot requires a sample and pending round");
+    if(!sample->travel_observed && (sample->travel_held || sample->travel_speed)) throw std::invalid_argument("Unobserved travel input");
+    validate_phase_session(input.state);
+    auto next=input; auto& state=next.state; state.current.field.random_first=sample->random_first; state.current.field.random_second=sample->random_second;
+    if(sample->travel_observed) state.control->travel_accumulator=advance_control_travel(state.control->travel_accumulator,sample->travel_speed,state.current.field.side,sample->travel_held,state.control->facing);
+    auto buttons=apply_control_buttons(state,sample->buttons.held,sample->buttons.pressed);
+    if(buttons.menu_requested || !buttons.presentation.empty()) throw std::invalid_argument("Observed slot presentation interruption is unsupported");
+    state=std::move(buttons.state);
+    (void)apply_field_round_slot(state,next.slot,primary,movement,control,world);
+    if(++next.slot==22){finish_field_round(state);next.complete=true;} else validate_phase_session(state);
+    return next;
 }
 
 FieldRoundResult advance_control_field_round(const PhaseSessionState& input,

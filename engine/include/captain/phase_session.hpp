@@ -142,8 +142,77 @@ enum class FieldSessionPhase : std::uint16_t {
     player2_opponent_pass_defender_clocked = 464,
     player2_opponent_pass_defender_finished = 465,
     player2_opponent_pass_received = 466,
-    player8_area_keeper_chosen = 467, player8_area_shot_prepared = 468, player8_area_keeper_compared = 469, player8_area_keeper_clocked = 470, player8_area_keeper_field_moved = 471, player8_area_recovery_entry = 472, player8_area_recovered_owner = 473, player6_area_shot_prepared = 474, player6_area_shot_clocked = 475, player6_area_shot_field_moved = 476, player6_area_shot_dispatch = 477, player4_area_keeper_chosen = 478, player4_area_shot_prepared = 479, player4_area_keeper_compared = 480, player4_area_keeper_clocked = 481, player4_area_keeper_field_moved = 482, player4_area_recovery_entry = 483, player4_area_recovered_owner = 484, player3_area_defender_selection = 485, player3_area_defenders_chosen = 486, player3_area_shot_prepared = 487, player3_area_contact_prepared = 488, player3_area_contact_compared = 489, player3_area_contact_clocked = 490, player3_area_prefix_clocked = 491, player3_area_shot_field_moved = 492, player3_area_shot_dispatch = 493, player3_area_shot_target = 494, player3_area_keeper_entry = 495, player3_area_keeper_ready = 496, player3_area_keeper_decided = 497, player3_area_goal_scored = 498, player21_corner_setup = 499, player21_corner_position_selected = 500, player21_corner_taker_chosen = 501, player21_corner_formation_placed = 502, player21_corner_clocked = 503, observed_period_display = 504, observed_period_dispatch = 505, observed_interval_stamina = 506, observed_interval_restart = 507
+    player8_area_keeper_chosen = 467, player8_area_shot_prepared = 468, player8_area_keeper_compared = 469, player8_area_keeper_clocked = 470, player8_area_keeper_field_moved = 471, player8_area_recovery_entry = 472, player8_area_recovered_owner = 473, player6_area_shot_prepared = 474, player6_area_shot_clocked = 475, player6_area_shot_field_moved = 476, player6_area_shot_dispatch = 477, player4_area_keeper_chosen = 478, player4_area_shot_prepared = 479, player4_area_keeper_compared = 480, player4_area_keeper_clocked = 481, player4_area_keeper_field_moved = 482, player4_area_recovery_entry = 483, player4_area_recovered_owner = 484, player3_area_defender_selection = 485, player3_area_defenders_chosen = 486, player3_area_shot_prepared = 487, player3_area_contact_prepared = 488, player3_area_contact_compared = 489, player3_area_contact_clocked = 490, player3_area_prefix_clocked = 491, player3_area_shot_field_moved = 492, player3_area_shot_dispatch = 493, player3_area_shot_target = 494, player3_area_keeper_entry = 495, player3_area_keeper_ready = 496, player3_area_keeper_decided = 497, player3_area_goal_scored = 498, player21_corner_setup = 499, player21_corner_position_selected = 500, player21_corner_taker_chosen = 501, player21_corner_formation_placed = 502, player21_corner_clocked = 503, observed_period_display = 504, observed_period_dispatch = 505, observed_interval_stamina = 506, observed_interval_restart = 507, direct_keeper_prepared = 508, direct_keeper_compared = 509, direct_keeper_possession = 510, direct_keeper_outlet_chosen = 511, direct_keeper_outlet_placed = 512, direct_keeper_outlet_pass = 513, direct_keeper_outlet_target = 514, direct_keeper_outlet_flight = 515, direct_keeper_outlet_received = 516, direct_keeper_outlet_control_entry = 517, route1_shot_presentation_pending = 518, route1_defender_presentation_pending = 519, route1_defender_wait_pending = 520
+    , match_result_pending = 521, penalty_shootout_pending = 522,
+    pass_contact_added_time = 523,
+    field_defense_menu = 524, field_attack_prepared = 525,
+    field_contact_ready = 526, field_attack_presentation = 527,
+    field_contact_prepared = 528, field_contact_compared = 529,
+    field_contact_result = 530, field_contact_added_time = 531,
+    field_prefix_done = 532, field_prefix_added_time = 533,
+    field_dispatch_ready = 534, field_ball_recovery = 535,
+    field_restart_pending = 536, field_action_handoff = 537,
+    field_one_two_partner = 538,
+    restart_position_ready = 539, restart_taker_poll = 540,
+    restart_formation_ready = 541, restart_formation_confirm = 542,
+    restart_target_poll = 543, restart_attack_ready = 544,
+    restart_clock_added_time = 545, restart_delivery_ready = 546,
+    restart_flight_ready = 547, restart_flight_callback = 548,
+    restart_flight_arrival = 549, restart_options_pending = 550,
+    restart_possession_pending = 551, restart_control_entry = 552,
+    restart_target_opening = 553, restart_target_choice = 554,
+    restart_clock_ready = 555, restart_area_entry = 556,
+    restart_contact_prepared = 557, restart_contact_result = 558,
+    restart_contact_next = 559, restart_contact_added_time = 560,
+    restart_ball_recovery = 561, restart_intercepted_control = 562,
+    restart_contact_comparison_ready = 563, restart_contact_compared = 564,
+    restart_contact_wait = 565, restart_contact_clock_resumed = 566,
+    restart_editor_opening = 567, restart_editor_options = 568,
+    restart_editor_player = 569, restart_editor_move = 570,
+    restart_action_poll = 571, restart_attack_prepare = 572,
+    restart_delivery_presentation = 573, restart_flight_setup = 574,
+    restart_foul_attack_pending = 575, restart_foul_style_poll = 576,
+    restart_foul_formation_pending = 577, restart_goal_foul_choice = 578,
+    restart_goal_foul_attack_prepared = 579, restart_goal_foul_keeper_prepared = 580,
+    restart_goal_foul_compared = 581, restart_foul_result_ready = 582,
+    restart_shot_keeper_entry = 583, restart_shot_loose_entry = 584,
+    restart_shot_stunned_keeper_entry = 585,
+    restart_wall_result_pending = 586, restart_wall_result_ready = 587,
+    restart_wall_capture_added_time = 588,
+    restart_shot_loose_pending = 589,
+    restart_free_timeout_pending = 590, restart_free_recovery_entry = 591,
+    keeper_outlet_pending = 592
 };
+// The actual owning caller determines delivery counters and the return operation.
+enum class BoundaryRestartCaller : std::uint8_t { throw_in, corner, goal_kick, field_foul, goal_foul, keeper_outlet };
+struct BoundaryRestartTargetCandidates {
+    // Physical0430 and0431..0434. Actual0625 remains area_special_cursor.
+    std::uint8_t count=0;
+    std::array<std::uint8_t,4> ids{};
+    // Only original writes or explicit captures establish inactive slot bytes.
+    std::uint8_t known_mask=15;
+};
+struct BoundaryRestartContext {
+    BoundaryRestartCaller caller = BoundaryRestartCaller::throw_in;
+    // Actual0624 outside an active RestartOptionsContext or ordinary pass grid.
+    std::optional<std::uint8_t> cursor624{};
+    // Actual0626: signed horizontal throw offset, or9C0F's saved05FC byte.
+    std::optional<std::uint8_t> raw626{};
+    // Actual0627, initialized by the throw-target operation.
+    std::optional<std::uint8_t> depth627{};
+    std::optional<BoundaryRestartTargetCandidates> target_candidates{};
+    //05FC may be written before this caller supplies a known0638 target.
+    std::optional<std::uint8_t> recipient5fc{};
+    // Original8845 PHA old044E, restored8871 after the comparison/script7 wait.
+    std::optional<std::uint8_t> saved_variant44e{};
+    // The owning foul branch remains known after its physical612 scratch is reused.
+    std::optional<std::uint8_t> foul_formation{};
+    // Actual current062B observation, including meaningful zero; never inferred.
+    std::optional<std::uint8_t> retained_distance62b{};
+    // Actual scored-goal caller after85E3, retained through options/C636.
+    bool scored_goal=false;
+};
+bool is_field_encounter_session_phase(FieldSessionPhase phase) noexcept;
 struct PendingTerminalContact {
     std::uint8_t result_code, defender_id, defense_action, defense_subtype;
 };
@@ -216,6 +285,7 @@ struct PhaseSessionState {
     std::optional<ClearanceFlightContext> clearance_flight{};
     std::optional<ClearanceRaceContext> clearance_race{};
     std::optional<RestartOptionsContext> restart_options{};
+    std::optional<BoundaryRestartContext> boundary_restart{};
     std::optional<ShotFlightContext> shot_flight{};
     std::optional<SampledFieldPassContext> sampled_field_pass{};
     std::optional<HumanDefenseChoices> human_defense_choices{};
@@ -254,6 +324,10 @@ struct PhaseSessionResult {
     std::vector<ExperienceRewardResult> rewards{};
 };
 void validate_phase_session(const PhaseSessionState& state);
+// Ordinary field shot after its completed encounter, without staged contact data.
+bool is_field_shot_session_state(const PhaseSessionState& state) noexcept;
+// Raw043D is retained scratch until the next defender/keeper operation owns it.
+bool is_retained_defense_action_inactive(const PhaseSessionState& state) noexcept;
 // Input is after rewards/prior presentation, before original9095 status/time.
 // Numeric clock pauses are retained; no presentation/NMI acknowledgement is implicit.
 PhaseSessionResult resolve_session_terminal(const PhaseSessionState& input,

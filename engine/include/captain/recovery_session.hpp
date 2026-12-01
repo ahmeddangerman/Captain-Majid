@@ -52,6 +52,9 @@ PhaseSessionState continue_session_recovery(const PhaseSessionState& post_presen
 PhaseSessionState continue_session_area_ordinary_recovery(const PhaseSessionState& input, std::uint8_t facing);
 PhaseSessionState continue_session_area_story_recovery(const PhaseSessionState& input, std::uint8_t facing);
 // Numeric area setup before the original8B73 presentation/menu.
+bool is_goal_area_pass_receipt(const PhaseSessionState& state);
+// Compatibility name; receipts from either side and action1/3 use8B4A.
+bool is_opponent_goal_area_pass_receipt(const PhaseSessionState& state);
 PhaseSessionState prepare_session_keeper_area(const PhaseSessionState& input);
 PhaseSessionState prepare_area_pass_keeper(const PhaseSessionState& input);
 PhaseSessionState continue_sampled_field_pass_control(const PhaseSessionState& input);

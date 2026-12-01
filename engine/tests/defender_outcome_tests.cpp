@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 namespace {
 bool same(const captain::DefenderOutcomeResult& a, captain::DefenderRoute route,
@@ -11,7 +12,13 @@ bool same(const captain::DefenderOutcomeResult& a, captain::DefenderRoute route,
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--postcompare") {
+        unsigned result, count, defender, action, x, y, random;
+        while (std::cin >> result >> count >> defender >> action >> x >> y >> random)
+            std::cout << unsigned(captain::postcompare_defender_result(result, count, defender, action, x, y, random)) << '\n';
+        return std::cin.eof() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     using captain::DefenderRoute;
     if (!same(captain::resolve_defender_outcome({0, 0, 7, 2, 0}),
               DefenderRoute::continue_action, 0, 7) ||
@@ -58,6 +65,19 @@ int main() {
     if (!same(captain::resolve_defender_outcome({3, 11, 7, 3, 1}),
               DefenderRoute::defense_animation, 11, 7)) {
         std::cerr << "Other result-three field defense should defer possession change\n";
+        return EXIT_FAILURE;
+    }
+    using captain::postcompare_defender_result;
+    if (postcompare_defender_result(0, 5, 12, 2, 80, 115, 7) != 4 ||
+        postcompare_defender_result(0, 5, 12, 2, 80, 115, 63) != 4 ||
+        postcompare_defender_result(0, 5, 12, 2, 80, 115, 64) != 0 ||
+        postcompare_defender_result(0, 5, 12, 2, 79, 115, 15) != 4 ||
+        postcompare_defender_result(0, 5, 12, 2, 79, 115, 16) != 0 ||
+        postcompare_defender_result(0, 0, 12, 2, 80, 115, 7) != 0 ||
+        postcompare_defender_result(1, 5, 12, 2, 80, 115, 7) != 1 ||
+        postcompare_defender_result(0, 5, 12, 5, 80, 115, 7) != 0 ||
+        postcompare_defender_result(0, 1, 0, 4, 80, 115, 7) != 0) {
+        std::cerr << "Defender post-comparison result differs\n";
         return EXIT_FAILURE;
     }
     std::cout << "Defender result handoff checks passed\n";

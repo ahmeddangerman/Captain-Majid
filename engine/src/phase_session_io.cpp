@@ -16,11 +16,41 @@ std::uint8_t byte(std::istream& input) {
 void byte(std::ostream& output, std::uint8_t value) { output.put(static_cast<char>(value)); }
 }
 
-PhaseSessionState load_phase_session(std::istream& input) {
+static PhaseSessionState load_phase_session_encoded(std::istream& input,bool deferred=false,bool envelope_choices=false) {
     for (std::size_t i = 0; i < sizeof(magic) - 1; ++i)
         if (byte(input) != static_cast<std::uint8_t>(magic[i]))
             throw std::invalid_argument("Unsupported phase session format/version");
     const auto version = byte(input);
+    if(version==152 || version==153 || version==154) {
+        if(deferred)throw std::invalid_argument("Nested restart session envelopes are not supported");
+        const auto choices=byte(input);if(choices>1)throw std::invalid_argument("Invalid restart envelope choice flag");
+        std::uint32_t length=0;for(unsigned i=0;i<4;++i)length|=std::uint32_t(byte(input))<<(8u*i);
+        if(!length || length>1024u*1024u)throw std::invalid_argument("Invalid restart envelope length");
+        std::string encoded(length,'\0');input.read(encoded.data(),encoded.size());
+        if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))throw std::invalid_argument("Truncated restart envelope");
+        std::istringstream base(encoded,std::ios::binary);auto state=load_phase_session_encoded(base,true,choices!=0);
+        if(bool(state.human_defense_choices)!=(choices!=0))throw std::invalid_argument("Restart envelope choices disagree with its payload");
+        const auto caller=byte(input);unsigned flags=byte(input);
+        if(version>=153)flags|=unsigned(byte(input))<<8u;
+        if(caller>static_cast<unsigned>(BoundaryRestartCaller::keeper_outlet) ||
+           (flags&~(version==154?1023u:version==153?511u:127u)) || ((flags&32u) && !(flags&8u)))
+            throw std::invalid_argument("Invalid restart caller or physical-byte presence flags");
+        if(version==154 && !(flags&512u))throw std::invalid_argument("Scored restart envelope requires its actual goal caller");
+        BoundaryRestartContext context{};context.caller=static_cast<BoundaryRestartCaller>(caller);
+        if(flags&1u)context.cursor624=byte(input);if(flags&2u)context.raw626=byte(input);if(flags&4u)context.depth627=byte(input);
+        if(flags&8u) {context.target_candidates=BoundaryRestartTargetCandidates{};
+            context.target_candidates->count=byte(input);for(auto& id:context.target_candidates->ids)id=byte(input);}
+        if(flags&32u)context.target_candidates->known_mask=byte(input);
+        if(flags&16u)context.recipient5fc=byte(input);
+        if(flags&64u)context.saved_variant44e=byte(input);
+        if(flags&128u)context.foul_formation=byte(input);
+        if(flags&256u)context.retained_distance62b=byte(input);
+        context.scored_goal=(flags&512u)!=0;
+        state.boundary_restart=context;
+        if(input.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("Trailing restart session data");
+        if(input.bad())throw std::invalid_argument("Unable to read restart session");
+        validate_phase_session(state);return state;
+    }
     if ((version < '1' || version > '9') && (version < 'A' || version > 'Z') && (version<'a' || version>'z') && version!=128 && version!=129 && version!=130 && version!=131 && version!=132 && version!=133 && version!=134 && version!=135 && version!=136 && version!=137 && version!=138 && version!=139 && version!=140 && version!=141 && version!=142 && version!=143 && version!=144 && version!=145 && version!=146 && version!=147 && version!=148 && version!=149 && version!=150 && version!=151)
         throw std::invalid_argument("Unsupported phase session format/version");
     std::array<char, 239> field_bytes{};
@@ -40,10 +70,12 @@ PhaseSessionState load_phase_session(std::istream& input) {
     state.phase = static_cast<FieldSessionPhase>(unsigned(phase_low) | (unsigned(phase_high)<<8));
     if((version==143 || version==144 || version==145 || version==146 || version==147 || version==148 || version==149 || version==150 || version==151) && static_cast<unsigned>(state.phase)<256)
         throw std::invalid_argument("Extended session version requires a two-byte phase");
-    if((version==144)!=(state.phase==FieldSessionPhase::sampled_player14_pass_target))
+    if((version==144)!=(state.phase==FieldSessionPhase::sampled_player14_pass_target || state.phase==FieldSessionPhase::direct_keeper_outlet_target || state.phase==FieldSessionPhase::direct_keeper_outlet_flight || state.phase==FieldSessionPhase::direct_keeper_outlet_received || state.phase==FieldSessionPhase::direct_keeper_outlet_control_entry))
         throw std::invalid_argument("Extended pass target requires session version144");
+    // Restart envelopes validate the owning caller after reading their payload.
+    // Its actual goal-foul keeper choice uses the existing byte layout at145.
     if((version==145)!=((static_cast<unsigned>(state.phase)>=269 && static_cast<unsigned>(state.phase)<=275) ||
-       (static_cast<unsigned>(state.phase)>=296 && static_cast<unsigned>(state.phase)<=302)))
+       (static_cast<unsigned>(state.phase)>=296 && static_cast<unsigned>(state.phase)<=302)) && !(deferred && version==145))
         throw std::invalid_argument("Extended goalkeeper choice requires session version145");
     if((version==146)!=((static_cast<unsigned>(state.phase)>=276 && static_cast<unsigned>(state.phase)<=284) ||
        (static_cast<unsigned>(state.phase)>=310 && static_cast<unsigned>(state.phase)<=325) || (state.phase==FieldSessionPhase::ordinary_human_pass_target && version!=148)))
@@ -53,17 +85,20 @@ PhaseSessionState load_phase_session(std::istream& input) {
         throw std::invalid_argument("Ordinary pass candidates require the target phase");
     if((version==149)!=(state.phase==FieldSessionPhase::ordinary_human_pass_confirmed))
         throw std::invalid_argument("Confirmed ordinary pass requires session version149");
-    if((version==150)!=(state.phase==FieldSessionPhase::ordinary_pass_defense_selection || state.phase==FieldSessionPhase::ordinary_pass_defenses_recorded || state.phase==FieldSessionPhase::ordinary_pass_prepared || state.phase==FieldSessionPhase::ordinary_pass_defender_prepared || state.phase==FieldSessionPhase::ordinary_pass_defender_compared || state.phase==FieldSessionPhase::ordinary_pass_first_contact_clock || state.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared || state.phase==FieldSessionPhase::ordinary_pass_next_defender_compared || state.phase==FieldSessionPhase::ordinary_pass_next_contact_clock || state.phase==FieldSessionPhase::ordinary_pass_dispatch_clock || state.phase==FieldSessionPhase::ordinary_pass_field_moved))
+    if((version==150)!=((state.phase==FieldSessionPhase::pass_contact_added_time && version==150) || state.phase==FieldSessionPhase::ordinary_pass_defense_selection || state.phase==FieldSessionPhase::ordinary_pass_defenses_recorded || state.phase==FieldSessionPhase::ordinary_pass_prepared || state.phase==FieldSessionPhase::ordinary_pass_defender_prepared || state.phase==FieldSessionPhase::ordinary_pass_defender_compared || state.phase==FieldSessionPhase::ordinary_pass_first_contact_clock || state.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared || state.phase==FieldSessionPhase::ordinary_pass_next_defender_compared || state.phase==FieldSessionPhase::ordinary_pass_next_contact_clock || state.phase==FieldSessionPhase::ordinary_pass_dispatch_clock || state.phase==FieldSessionPhase::ordinary_pass_field_moved))
         throw std::invalid_argument("Ordinary pass defense choices require session version150");
     if ((version==151)!=(state.phase==FieldSessionPhase::ordinary_pass_flight_target)) throw std::invalid_argument("Ordinary pass target requires version151");
     if(version<133 && (static_cast<unsigned>(state.phase)==188 || static_cast<unsigned>(state.phase)==189))throw std::invalid_argument("Prepared sampled loose defender requires session version67");
-    if((version==139)!=(static_cast<unsigned>(state.phase)==220 || static_cast<unsigned>(state.phase)==221 || static_cast<unsigned>(state.phase)==222 || static_cast<unsigned>(state.phase)==223 || static_cast<unsigned>(state.phase)==224 || static_cast<unsigned>(state.phase)==225 || static_cast<unsigned>(state.phase)==226))
+    if((version==139)!=(static_cast<unsigned>(state.phase)==220 || static_cast<unsigned>(state.phase)==221 || static_cast<unsigned>(state.phase)==222 || static_cast<unsigned>(state.phase)==223 || static_cast<unsigned>(state.phase)==224 || static_cast<unsigned>(state.phase)==225 || static_cast<unsigned>(state.phase)==226) && !(deferred && version==139))
         throw std::invalid_argument("Keeper menu selection requires session version73");
     if((version==138)!=(static_cast<unsigned>(state.phase)==200))
         throw std::invalid_argument("Sampled field pass target requires session version72");
     if((version==140)!=(static_cast<unsigned>(state.phase)==229 || static_cast<unsigned>(state.phase)==235))throw std::invalid_argument("Mixed pass target requires session version74");
     if((version==141)!=((static_cast<unsigned>(state.phase)==111 || static_cast<unsigned>(state.phase)==112) || (static_cast<unsigned>(state.phase)>=244 && static_cast<unsigned>(state.phase)<=255)))throw std::invalid_argument("Human pass cursor requires session version75");
-    if(version==142 && state.phase!=FieldSessionPhase::attack_choice_pending && state.phase!=FieldSessionPhase::attack_prepared)
+    if(version==142 && state.phase!=FieldSessionPhase::attack_choice_pending && state.phase!=FieldSessionPhase::attack_prepared &&
+       state.phase!=FieldSessionPhase::field_contact_pending && state.phase!=FieldSessionPhase::goal_celebration_pending &&
+       !(state.phase>=FieldSessionPhase::shot_approach_ready && state.phase<=FieldSessionPhase::keeper_decided) &&
+       !(deferred && envelope_choices))
         throw std::invalid_argument("Five human defender choices require their supported phases");
     if(version<137 && static_cast<unsigned>(state.phase)==186)
         throw std::invalid_argument("Prepared area restart pass requires session version71");
@@ -366,10 +401,14 @@ PhaseSessionState load_phase_session(std::istream& input) {
     }
     if(version>=128)state.area_defender_cursor=byte(input);
     if(version>=130)state.area_sequence_result=byte(input);
-    else if((static_cast<unsigned>(state.phase)>=81 && static_cast<unsigned>(state.phase)<=86) || state.phase==FieldSessionPhase::keeper_area_terminal_result)
-        state.area_sequence_result=state.area_contact->result;
     else if(state.phase==FieldSessionPhase::keeper_area_defenders_announced)
         state.area_sequence_result=0;
+    else if((state.phase>=FieldSessionPhase::keeper_area_defender_compared &&
+             state.phase<=FieldSessionPhase::keeper_area_contact_presented) ||
+            state.phase==FieldSessionPhase::keeper_area_terminal_result) {
+        if(!state.area_contact)throw std::invalid_argument("Legacy area result requires saved contact context");
+        state.area_sequence_result=state.area_contact->result;
+    }
     if(version>=132 && version!=138) {
         const auto saved=byte(input),low=byte(input),high=byte(input);
         if(version==132 || saved || (static_cast<unsigned>(state.phase)>=152 && static_cast<unsigned>(state.phase)<=156) || state.phase==FieldSessionPhase::shot_pass_added_time || state.phase==FieldSessionPhase::shot_pass_period_end)state.area_pass_contact=AreaPassContactContext{saved,static_cast<std::uint16_t>(unsigned(low)|(unsigned(high)<<8))};
@@ -403,7 +442,7 @@ PhaseSessionState load_phase_session(std::istream& input) {
         for (auto& subtype : defense.subtypes) subtype = byte(input);
         state.ordinary_pass_defenses = defense;
     }
-    if(version==142) {
+    if(version==142 || envelope_choices || (version==143 && is_field_encounter_session_phase(state.phase))) {
         HumanDefenseChoices choices{};
         for(auto& action:choices.actions)action=byte(input);
         for(auto& subtype:choices.subtypes)subtype=byte(input);
@@ -446,7 +485,7 @@ PhaseSessionState load_phase_session(std::istream& input) {
     if (input.peek() != std::char_traits<char>::eof())
         throw std::invalid_argument("Trailing phase session data");
     if (input.bad()) throw std::invalid_argument("Unable to read phase session");
-    validate_phase_session(state);
+    if(!deferred)validate_phase_session(state);
     if(version<131 && state.phase==FieldSessionPhase::keeper_area_attack_continuation && state.area_defense)
         throw std::invalid_argument("Retained area choices require session version65");
     if(version<'t' && state.area_defense && std::any_of(state.area_defense->subtypes.begin(),state.area_defense->subtypes.end(),[](auto v){return v!=0;}))
@@ -457,12 +496,11 @@ PhaseSessionState load_phase_session(std::istream& input) {
     return state;
 }
 
-void write_phase_session(std::ostream& output, const PhaseSessionState& state) {
-    validate_phase_session(state);
+static void write_phase_session_encoded(std::ostream& output, const PhaseSessionState& state) {
     output.write(magic, sizeof(magic) - 1);
     const bool extended=static_cast<unsigned>(state.phase)>=256;
     const bool action4_continuation=(static_cast<unsigned>(state.phase)>=160 && static_cast<unsigned>(state.phase)<=187) || static_cast<unsigned>(state.phase)==190 || static_cast<unsigned>(state.phase)==191 || static_cast<unsigned>(state.phase)==192 || static_cast<unsigned>(state.phase)==193;
-    byte(output, extended ? (state.ordinary_pass_defenses ? (state.sampled_field_pass ? 151 : 150) : state.ordinary_pass_recipient ? 149 : state.ordinary_pass_candidates ? 148 : state.human_pass_cursor && state.sampled_field_pass ? 147 : state.human_pass_cursor ? 146 : state.keeper_menu_action ? 145 : state.sampled_field_pass ? 144 : 143) : state.human_defense_choices ? 142 : state.human_pass_cursor ? 141 : state.keeper_menu_action ? 139 : (state.phase==FieldSessionPhase::sampled_mixed_result4_target || state.phase==FieldSessionPhase::sampled_player12_pass_target) ? 140 : state.sampled_field_pass ? 138 : state.area_action4_restart_pass_counter ? 137 : state.area_action4_restart_power ? 136 : state.area_action4_restart ? 135 : action4_continuation ? 134 : (state.saved_ball_flight_flag || state.phase==FieldSessionPhase::shot_pass_defenders_pending || state.phase==FieldSessionPhase::shot_pass_defender_announced || (state.phase==FieldSessionPhase::sampled_loose_shot_defender_prepared || state.phase==FieldSessionPhase::sampled_loose_shot_defender_compared)) ? 133 : state.area_pass_contact ? 132 : (static_cast<unsigned>(state.phase)>=96 || (state.phase==FieldSessionPhase::keeper_area_attack_continuation && state.area_defense)) ? 131 : 130);
+    byte(output, extended ? (state.ordinary_pass_defenses ? (state.sampled_field_pass ? 151 : 150) : state.ordinary_pass_recipient ? 149 : state.ordinary_pass_candidates ? 148 : state.human_pass_cursor && state.sampled_field_pass ? 147 : state.human_pass_cursor ? 146 : state.keeper_menu_action ? 145 : state.sampled_field_pass ? 144 : 143) : state.boundary_restart && state.keeper_menu_action ? 139 : state.human_defense_choices ? 142 : state.human_pass_cursor ? 141 : state.keeper_menu_action ? 139 : (state.phase==FieldSessionPhase::sampled_mixed_result4_target || state.phase==FieldSessionPhase::sampled_player12_pass_target) ? 140 : state.sampled_field_pass ? 138 : state.area_action4_restart_pass_counter ? 137 : state.area_action4_restart_power ? 136 : state.area_action4_restart ? 135 : action4_continuation ? 134 : (state.saved_ball_flight_flag || state.phase==FieldSessionPhase::shot_pass_defenders_pending || state.phase==FieldSessionPhase::shot_pass_defender_announced || (state.phase==FieldSessionPhase::sampled_loose_shot_defender_prepared || state.phase==FieldSessionPhase::sampled_loose_shot_defender_compared)) ? 133 : state.area_pass_contact ? 132 : (static_cast<unsigned>(state.phase)>=96 || (state.phase==FieldSessionPhase::keeper_area_attack_continuation && state.area_defense)) ? 131 : 130);
     write_field_state(output, state.current.field);
     byte(output, static_cast<std::uint8_t>(state.current.clock.remaining));
     byte(output, static_cast<std::uint8_t>(state.current.clock.remaining >> 8));
@@ -566,7 +604,7 @@ void write_phase_session(std::ostream& output, const PhaseSessionState& state) {
         area.strength,area.loss,area.score,area.result,static_cast<std::uint8_t>(area.weakened)})byte(output,value);
     byte(output,state.area_defender_cursor);
     byte(output,state.area_sequence_result);
-    const bool flight_flag_encoded=extended || state.saved_ball_flight_flag || state.human_pass_cursor || state.keeper_menu_action || action4_continuation ||
+    const bool flight_flag_encoded=extended || state.saved_ball_flight_flag || state.human_defense_choices || state.human_pass_cursor || state.keeper_menu_action || action4_continuation ||
         state.phase==FieldSessionPhase::shot_pass_defenders_pending || state.phase==FieldSessionPhase::shot_pass_defender_announced ||
         state.phase==FieldSessionPhase::sampled_loose_shot_defender_prepared || state.phase==FieldSessionPhase::sampled_loose_shot_defender_compared;
     if(state.area_pass_contact) {
@@ -600,4 +638,32 @@ void write_phase_session(std::ostream& output, const PhaseSessionState& state) {
     }
     if (!output) throw std::invalid_argument("Unable to write phase session");
 }
+PhaseSessionState load_phase_session(std::istream& input) {return load_phase_session_encoded(input);}
+void write_phase_session(std::ostream& output,const PhaseSessionState& state) {
+    validate_phase_session(state);
+    if(!state.boundary_restart){write_phase_session_encoded(output,state);return;}
+    std::ostringstream base(std::ios::binary);write_phase_session_encoded(base,state);const auto encoded=base.str();
+    if(encoded.empty() || encoded.size()>1024u*1024u)throw std::invalid_argument("Invalid restart envelope size");
+    const auto& context=*state.boundary_restart;
+    const bool extended=context.foul_formation.has_value() || context.retained_distance62b.has_value() || context.scored_goal;
+    output.write(magic,sizeof(magic)-1);byte(output,static_cast<std::uint8_t>(context.scored_goal?154:extended?153:152));byte(output,state.human_defense_choices?1:0);
+    for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(encoded.size()>>(8u*i)));
+    output.write(encoded.data(),encoded.size());
+    byte(output,static_cast<std::uint8_t>(context.caller));
+    const unsigned flags=(context.cursor624?1u:0u)|(context.raw626?2u:0u)|(context.depth627?4u:0u)|
+        (context.target_candidates?8:0)|(context.recipient5fc?16:0)|
+        (context.target_candidates && context.target_candidates->known_mask!=15?32u:0u)|(context.saved_variant44e?64u:0u)|
+        (context.foul_formation?128u:0u)|(context.retained_distance62b?256u:0u)|(context.scored_goal?512u:0u);
+    byte(output,static_cast<std::uint8_t>(flags));
+    if(extended)byte(output,static_cast<std::uint8_t>(flags>>8u));
+    if(context.cursor624)byte(output,*context.cursor624);if(context.raw626)byte(output,*context.raw626);if(context.depth627)byte(output,*context.depth627);
+    if(context.target_candidates){byte(output,context.target_candidates->count);for(auto id:context.target_candidates->ids)byte(output,id);}
+    if(context.target_candidates && context.target_candidates->known_mask!=15)byte(output,context.target_candidates->known_mask);
+    if(context.recipient5fc)byte(output,*context.recipient5fc);
+    if(context.saved_variant44e)byte(output,*context.saved_variant44e);
+    if(context.foul_formation)byte(output,*context.foul_formation);
+    if(context.retained_distance62b)byte(output,*context.retained_distance62b);
+    if(!output)throw std::invalid_argument("Unable to write restart session");
+}
+
 }

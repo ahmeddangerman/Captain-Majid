@@ -1,6 +1,10 @@
+#ifdef _WIN32
+#include <thread>
+#endif
 #include "captain/match_runtime.hpp"
 #include "captain/match_client.hpp"
 #include "captain/keeper_save_session.hpp"
+#include "captain/keeper_session.hpp"
 #include "captain/match_save.hpp"
 #include "captain/phase_session_io.hpp"
 #include "captain/field_state_io.hpp"
@@ -8,10 +12,16 @@
 #include "captain/clearance_race.hpp"
 #include "captain/field_player_profile.hpp"
 #include "captain/kickoff_selection.hpp"
+#include "captain/kickoff_session.hpp"
 #include "captain/staged_shot.hpp"
+#include "captain/ball_flight_session.hpp"
+#include "captain/recovery_session.hpp"
+#include "captain/attack_clock.hpp"
 #include <cassert>
+#include <cstdlib>
 #include <stdexcept>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -180,6 +190,7 @@ static void verify_equalizer_interception_control(const captain::MatchRuntimeSta
  {std::ofstream file(std::string(prefix)+"-equalizer17-keeper-punched.cmjsession",std::ios::binary);write_phase_session(file,punched.state.session);}
  auto recovered=step_match(punched.state,client_input(punched.state,0,0),content);
  if(recovered.unsupported)throw std::runtime_error("Interceptor punched-ball recovery unsupported");
+ if(!recovered.state.ball_fraction || recovered.state.ball_fraction->x!=249 || recovered.state.ball_fraction->y!=166)throw std::runtime_error("Rebound fractional bytes differ from original");
  {std::ofstream file(std::string(prefix)+"-equalizer17-keeper-recovered.cmjsession",std::ios::binary);write_phase_session(file,recovered.state.session);}
  std::cout<<"Punched ball phase "<<static_cast<unsigned>(recovered.state.session.phase)<<" owner "<<unsigned(recovered.state.session.current.field.ball_owner)<<'\n';
  for(const auto* name:{"handoff","area"}){
@@ -188,6 +199,409 @@ static void verify_equalizer_interception_control(const captain::MatchRuntimeSta
   std::ofstream file(std::string(prefix)+"-equalizer19-rebound-"+name+".cmjsession",std::ios::binary);write_phase_session(file,recovered.state.session);
  }
  roundtrip(recovered.state);
+ auto rebound_selection=step_match(recovered.state,client_input(recovered.state,0,0),content);
+ if(rebound_selection.unsupported || rebound_selection.state.session.phase!=FieldSessionPhase::keeper_area_choices_done || rebound_selection.state.session.current.field.selected_defenders)
+  throw std::runtime_error("Player19 rebound empty selection differs");
+ {std::ofstream file(std::string(prefix)+"-equalizer19-rebound-selection.cmjsession",std::ios::binary);write_phase_session(file,rebound_selection.state.session);}
+ auto rebound_choice=step_match(rebound_selection.state,client_input(rebound_selection.state,0,0),content);
+ {std::ofstream file(std::string(prefix)+"-equalizer19-rebound-choice.txt");file<<rebound_selection.state.demo_rng<<' '<<(rebound_choice.unsupported ? static_cast<int>(*rebound_choice.unsupported) : -1)<<' '<<rebound_choice.state.demo_rng<<'\n';}
+ if(rebound_choice.unsupported)throw std::runtime_error("Player19 rebound attacking choice unsupported");
+ {std::ofstream file(std::string(prefix)+"-equalizer19-rebound-choice.cmjsession",std::ios::binary);write_phase_session(file,rebound_choice.state.session);}
+ auto rebound_shot=step_match(rebound_choice.state,client_input(rebound_choice.state,0,0),content);
+ if(rebound_shot.unsupported || rebound_shot.state.session.action->power!=7)throw std::runtime_error("Rebound shot preparation differs");
+ {std::ofstream file(std::string(prefix)+"-equalizer19-rebound-prepared.cmjsession",std::ios::binary);write_phase_session(file,rebound_shot.state.session);}
+ for(const auto* name:{"clock","field","target","already-arrived","keeper"}){
+  rebound_shot=step_match(rebound_shot.state,client_input(rebound_shot.state,0,0),content);
+  if(rebound_shot.unsupported)throw std::runtime_error(std::string("Rebound shot stopped at ")+name);
+  roundtrip(rebound_shot.state);
+  std::ofstream file(std::string(prefix)+"-equalizer19-shot-"+name+".cmjsession",std::ios::binary);write_phase_session(file,rebound_shot.state.session);
+ }
+ if(rebound_shot.state.session.phase!=FieldSessionPhase::shot_keeper_entry)throw std::runtime_error("Rebound shot keeper entry differs");
+ rebound_shot=step_match(rebound_shot.state,client_input(rebound_shot.state,0,0),content);
+ if(rebound_shot.unsupported || rebound_shot.state.session.phase!=FieldSessionPhase::keeper_presentation_pending)throw std::runtime_error("Rebound goalkeeper menu entry unsupported");
+ for(unsigned i=0;i<6 && rebound_shot.state.session.phase==FieldSessionPhase::keeper_presentation_pending;++i){
+  const std::uint8_t pressed=i==1 ? 1 : i==2 ? 128 : 0;
+  rebound_shot=step_match(rebound_shot.state,client_input(rebound_shot.state,0,pressed),content);
+  if(rebound_shot.unsupported)throw std::runtime_error("Rebound goalkeeper menu stopped");
+  std::ofstream file(std::string(prefix)+"-equalizer19-keeper-menu-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,rebound_shot.state.session);
+ }
+ if(rebound_shot.state.session.phase!=FieldSessionPhase::keeper_decided || !rebound_shot.state.session.keeper_decision)throw std::runtime_error("Rebound keeper result missing");
+ std::cout<<"Rebound goalkeeper result "<<unsigned(rebound_shot.state.session.keeper_decision->result_code)<<'\n';
+ auto goal=step_match(rebound_shot.state,client_input(rebound_shot.state,0,0),content);
+ if(goal.unsupported || goal.state.session.phase!=FieldSessionPhase::goal_celebration_pending || !goal.state.session.score || goal.state.session.score->left_goals!=1 || goal.state.session.score->right_goals!=2)
+  throw std::runtime_error("Rebound goal score differs from original");
+ {std::ofstream file(std::string(prefix)+"-equalizer19-goal.cmjsession",std::ios::binary);write_phase_session(file,goal.state.session);}
+ roundtrip(goal.state);
+ auto restart=step_match(goal.state,client_input(goal.state,0,0),content);
+ if(restart.unsupported || restart.state.session.phase!=FieldSessionPhase::goal_kickoff_pending || restart.state.session.current.field.side!=0)
+  throw std::runtime_error("Rebound goal restart unsupported");
+ {std::ofstream file(std::string(prefix)+"-equalizer19-goal-restart.cmjsession",std::ios::binary);write_phase_session(file,restart.state.session);}
+ roundtrip(restart.state);
+ for(const auto* name:{"formation","receiver","ball","handoff","control"}){
+  restart=step_match(restart.state,client_input(restart.state,0,0),content);
+  if(restart.unsupported)throw std::runtime_error(std::string("Rebound goal kickoff stopped at ")+name);
+  std::ofstream file(std::string(prefix)+"-equalizer19-goal-"+name+".cmjsession",std::ios::binary);write_phase_session(file,restart.state.session);
+ }
+ std::ofstream rebound_log(std::string(prefix)+"-rebound-kickoff-journey.txt");
+ for(unsigned i=0;i<200;++i){
+  const auto phase=restart.state.session.phase;
+  if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+  const std::uint8_t held=phase==FieldSessionPhase::control_ready ? 1 : 0;
+  auto next=step_match(restart.state,client_input(restart.state,held,0),content);
+  rebound_log<<i<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(held)<<' '<<unsigned(next.state.demo_rng&255)<<' '<<unsigned((next.state.demo_rng>>8)&255)<<' '<<static_cast<unsigned>(next.state.session.phase)<<' '<<(next.unsupported ? static_cast<int>(*next.unsupported) : -1)<<'\n';rebound_log.flush();
+  if(next.unsupported)break;
+  std::ofstream file(std::string(prefix)+"-rebound-kickoff-journey-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,next.state.session);
+  restart=std::move(next);
+ }
+ std::cout<<"Rebound kickoff journey phase "<<static_cast<unsigned>(restart.state.session.phase)<<" owner "<<unsigned(restart.state.session.current.field.ball_owner)<<" clock "<<restart.state.session.current.clock.remaining<<'\n';
+ if(restart.state.session.phase==FieldSessionPhase::field_contact_pending){
+  auto menu=step_match(restart.state,client_input(restart.state,0,0),content);
+  {std::ofstream file(std::string(prefix)+"-rebound-contact.txt");file<<(menu.unsupported ? static_cast<int>(*menu.unsupported) : -1)<<' '<<menu.state.demo_rng<<'\n';}
+  if(!menu.unsupported){
+   {std::ofstream file(std::string(prefix)+"-rebound-contact.cmjsession",std::ios::binary);write_phase_session(file,menu.state.session);}
+   std::ofstream log(std::string(prefix)+"-rebound-pass-choice.txt");
+   for(unsigned i=0;i<3;++i){
+    const std::uint8_t pressed=i==0 ? 2 : i==1 ? 128 : 0;
+    menu=step_match(menu.state,client_input(menu.state,0,pressed),content);
+    log<<i<<' '<<unsigned(pressed)<<' '<<(menu.unsupported ? static_cast<int>(*menu.unsupported) : -1)<<' '<<static_cast<unsigned>(menu.state.session.phase)<<' '<<menu.state.demo_rng<<'\n';log.flush();
+    if(menu.unsupported)break;
+    std::ofstream file(std::string(prefix)+"-rebound-pass-choice-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,menu.state.session);
+   }
+   if(menu.state.session.phase==FieldSessionPhase::ordinary_human_pass_target){
+    std::ofstream aim_log(std::string(prefix)+"-rebound-pass-aim.txt");
+    unsigned aim_index=0;
+    for(const auto held:std::array<std::uint8_t,6>{1,1,1,4,4,128}){
+     menu=step_match(menu.state,client_input(menu.state,held,held),content);
+     aim_log<<unsigned(held)<<' '<<(menu.unsupported ? static_cast<int>(*menu.unsupported) : -1)<<' '<<static_cast<unsigned>(menu.state.session.phase)<<' '<<unsigned(menu.state.session.ordinary_pass_recipient.value_or(255))<<'\n';aim_log.flush();
+     if(menu.unsupported)break;
+     std::ofstream file(std::string(prefix)+"-rebound-pass-aim-"+std::to_string(aim_index++)+".cmjsession",std::ios::binary);write_phase_session(file,menu.state.session);
+    }
+    std::ofstream pass_log(std::string(prefix)+"-rebound-two-defender-pass.txt");
+    for(unsigned i=0;i<100 && menu.state.session.phase!=FieldSessionPhase::player_control && menu.state.session.phase!=FieldSessionPhase::ball_recovery && menu.state.session.phase!=FieldSessionPhase::control_ready;++i){
+     const auto phase=menu.state.session.phase;
+     auto next=step_match(menu.state,client_input(menu.state,0,0),content);
+     pass_log<<i<<' '<<static_cast<unsigned>(phase)<<' '<<(next.unsupported ? static_cast<int>(*next.unsupported) : -1)<<' '<<static_cast<unsigned>(next.state.session.phase)<<' '<<next.state.demo_rng<<' '<<unsigned(next.state.session.area_sequence_result)<<'\n';pass_log.flush();
+     if(next.unsupported)break;
+     std::ofstream file(std::string(prefix)+"-rebound-two-defender-pass-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,next.state.session);
+     menu=std::move(next);
+    }
+    if(menu.state.session.phase!=FieldSessionPhase::control_ready || menu.state.session.current.field.ball_owner!=8 || menu.state.session.current.field.side!=0)
+     throw std::runtime_error("Two-defender pass did not reach player8 control");
+    roundtrip(menu.state);
+    std::ofstream player8_log(std::string(prefix)+"-rebound-player8-journey.txt");
+    for(unsigned i=0;i<200;++i){
+     const auto phase=menu.state.session.phase;
+     if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+     const std::uint8_t held=phase==FieldSessionPhase::control_ready ? 1 : 0;
+     auto next=step_match(menu.state,client_input(menu.state,held,0),content);
+     player8_log<<i<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(held)<<' '<<unsigned(next.state.demo_rng&255)<<' '<<unsigned((next.state.demo_rng>>8)&255)<<' '<<static_cast<unsigned>(next.state.session.phase)<<' '<<(next.unsupported ? static_cast<int>(*next.unsupported) : -1)<<'\n';player8_log.flush();
+     if(next.unsupported){std::ofstream stopped(std::string(prefix)+"-rebound-player8-stopped.txt");stopped<<menu.state.demo_rng;break;}
+     std::ofstream file(std::string(prefix)+"-rebound-player8-journey-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,next.state.session);
+     menu=std::move(next);
+    }
+    std::cout<<"Player8 journey phase "<<static_cast<unsigned>(menu.state.session.phase)<<" clock "<<menu.state.session.current.clock.remaining<<'\n';
+    if(menu.state.session.phase!=FieldSessionPhase::goal_area_action || menu.state.session.current.field.ball_owner!=8 || menu.state.session.current.clock.remaining!=135)throw std::runtime_error("Player8 goal-area transition differs");
+    roundtrip(menu.state);
+    auto goal_area_menu=step_match(menu.state,client_input(menu.state,0,0),content);
+    {std::ofstream file(std::string(prefix)+"-rebound-player8-goal-menu.txt");file<<(goal_area_menu.unsupported ? static_cast<int>(*goal_area_menu.unsupported) : -1)<<' '<<static_cast<unsigned>(goal_area_menu.state.session.phase)<<'\n';}
+    if(goal_area_menu.unsupported || goal_area_menu.state.session.phase!=FieldSessionPhase::human_action_menu || goal_area_menu.state.session.action->menu_route!=3 || goal_area_menu.state.session.scheduling->selected_ids[0]!=11 || goal_area_menu.state.retained_defense_action!=5)throw std::runtime_error("Player8 direct goalkeeper menu differs");
+    {std::ofstream file(std::string(prefix)+"-rebound-player8-goal-menu.cmjsession",std::ios::binary);write_phase_session(file,goal_area_menu.state.session);}
+    roundtrip(goal_area_menu.state);
+    std::ofstream direct_menu_log(std::string(prefix)+"-rebound-player8-direct-menu.txt");
+    for(unsigned i=0;i<2;++i){
+     const std::uint8_t pressed=i ? 128 : 1;
+     auto next=step_match(goal_area_menu.state,client_input(goal_area_menu.state,0,pressed),content);
+     direct_menu_log<<i<<' '<<unsigned(pressed)<<' '<<(next.unsupported ? static_cast<int>(*next.unsupported) : -1)<<' '<<static_cast<unsigned>(next.state.session.phase)<<' '<<next.state.demo_rng<<'\n';direct_menu_log.flush();
+     if(next.unsupported)break;
+     if(next.state.retained_defense_action!=5)throw std::runtime_error("Direct goalkeeper choice was not retained");
+     std::ofstream file(std::string(prefix)+"-rebound-player8-direct-menu-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,next.state.session);
+     goal_area_menu=std::move(next);
+    }
+    roundtrip(goal_area_menu.state);
+    const auto direct_shot=step_match(goal_area_menu.state,client_input(goal_area_menu.state,0,0),content);
+    {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-shot.txt");file<<(direct_shot.unsupported ? static_cast<int>(*direct_shot.unsupported) : -1)<<' '<<static_cast<unsigned>(direct_shot.state.session.phase)<<' '<<direct_shot.state.demo_rng<<'\n';}
+    if(direct_shot.unsupported || direct_shot.state.session.phase!=FieldSessionPhase::attack_prepared || direct_shot.state.session.action->power!=4)throw std::runtime_error("Direct goalkeeper shot preparation differs");
+    {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-shot.cmjsession",std::ios::binary);write_phase_session(file,direct_shot.state.session);}
+    roundtrip(direct_shot.state);
+    if(content.data->direct_keeper_challenge){
+     const auto keeper_prepared=step_match(direct_shot.state,client_input(direct_shot.state,0,0),content);
+     if(keeper_prepared.unsupported || static_cast<unsigned>(keeper_prepared.state.session.phase)!=508 || !keeper_prepared.state.session.area_contact || keeper_prepared.state.session.area_contact->defender_power!=8 || keeper_prepared.state.session.area_contact->effect!=152 || keeper_prepared.state.session.area_contact->cost!=50)throw std::runtime_error("Direct goalkeeper preparation differs from original: "+(keeper_prepared.unsupported ? std::string(capability_name(*keeper_prepared.unsupported)) : std::to_string(static_cast<unsigned>(keeper_prepared.state.session.phase))));
+     roundtrip(keeper_prepared.state);
+     const auto compared=step_match(keeper_prepared.state,client_input(keeper_prepared.state,0,0),content);
+     if(compared.unsupported || static_cast<unsigned>(compared.state.session.phase)!=509 || !compared.state.session.area_contact || compared.state.session.area_contact->strength!=4 || compared.state.session.area_contact->score!=64 || compared.state.session.area_contact->result!=3)throw std::runtime_error("Direct goalkeeper comparison differs from original: "+(compared.unsupported ? std::string(capability_name(*compared.unsupported)) : std::to_string(static_cast<unsigned>(compared.state.session.phase))));
+     roundtrip(compared.state);
+     const auto keeper_possession=step_match(compared.state,client_input(compared.state,0,0),content);
+     if(keeper_possession.unsupported || static_cast<unsigned>(keeper_possession.state.session.phase)!=510 || keeper_possession.state.session.current.field.side!=11 || keeper_possession.state.session.current.field.ball_owner!=11)throw std::runtime_error("Direct goalkeeper possession differs from original: "+(keeper_possession.unsupported ? std::string(capability_name(*keeper_possession.unsupported)) : std::to_string(static_cast<unsigned>(keeper_possession.state.session.phase))));
+     roundtrip(keeper_possession.state);
+     const auto outlet=step_match(keeper_possession.state,client_input(keeper_possession.state,0,0),content);
+     if(outlet.unsupported || static_cast<unsigned>(outlet.state.session.phase)!=511 || outlet.state.keeper_outlet_recipient!=21)throw std::runtime_error("Direct goalkeeper outlet selection differs from original: "+(outlet.unsupported ? std::string(capability_name(*outlet.unsupported)) : std::to_string(static_cast<unsigned>(outlet.state.session.phase))));
+     roundtrip(outlet.state);
+     const auto placed=step_match(outlet.state,client_input(outlet.state,0,0),content);
+     if(placed.unsupported || static_cast<unsigned>(placed.state.session.phase)!=512 || placed.state.session.current.field.ball_x!=204 || placed.state.session.current.field.ball_y!=132 || placed.state.session.recovery->ball_variant!=2)throw std::runtime_error("Direct goalkeeper outlet placement differs from original: "+(placed.unsupported ? std::string(capability_name(*placed.unsupported)) : std::to_string(static_cast<unsigned>(placed.state.session.phase))));
+     roundtrip(placed.state);
+     const auto pass=step_match(placed.state,client_input(placed.state,0,0),content);
+     if(pass.unsupported || static_cast<unsigned>(pass.state.session.phase)!=513 || pass.state.session.action->action!=1 || pass.state.session.recovery->attack_subtype)throw std::runtime_error("Direct goalkeeper outlet pass setup differs from original: "+(pass.unsupported ? std::string(capability_name(*pass.unsupported)) : std::to_string(static_cast<unsigned>(pass.state.session.phase))));
+     roundtrip(pass.state);
+     const auto target=step_match(pass.state,client_input(pass.state,0,0),content);
+     if(target.unsupported || static_cast<unsigned>(target.state.session.phase)!=514 || !target.state.session.sampled_field_pass || target.state.session.sampled_field_pass->recipient!=21 || target.state.session.sampled_field_pass->destination!=174 || target.state.session.sampled_field_pass->distance!=4 || target.state.session.sampled_field_pass->counter!=26)throw std::runtime_error("Direct goalkeeper outlet target differs from original: "+(target.unsupported ? std::string(capability_name(*target.unsupported)) : std::to_string(static_cast<unsigned>(target.state.session.phase))));
+     roundtrip(target.state);
+     const auto flight=step_match(target.state,client_input(target.state,0,0),content);
+     if(flight.unsupported || static_cast<unsigned>(flight.state.session.phase)!=515 || !flight.state.pass_trajectory || flight.state.pass_trajectory->x!=((204u<<8)|181u) || flight.state.pass_trajectory->y!=((132u<<8)|106u) || flight.state.pass_trajectory->direction!=128 || flight.state.pass_trajectory->vx!=0xff00 || flight.state.pass_trajectory->vy!=0)throw std::runtime_error("Direct goalkeeper outlet flight initialization differs from original: "+(flight.unsupported ? std::string(capability_name(*flight.unsupported)) : std::to_string(static_cast<unsigned>(flight.state.session.phase))));
+     roundtrip(flight.state);
+     auto flying=flight.state;
+     for(unsigned i=0;i<4;++i){
+      const auto advanced=step_match(flying,client_input(flying,0,0),content);
+      if(advanced.unsupported || advanced.state.pass_stage!=MatchPassStage::flight_cell || !advanced.state.pass_cell || *advanced.state.pass_cell!=222-12*i)throw std::runtime_error("Direct goalkeeper outlet flight cell differs from original");
+      roundtrip(advanced.state);{std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-cell-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,advanced.state.session);}
+      const auto callback=step_match(advanced.state,client_input(advanced.state,0,0),content);
+      if(callback.unsupported || callback.state.pass_stage!=MatchPassStage::flight_ready || callback.state.session.current.field.selected_defenders)throw std::runtime_error("Direct goalkeeper outlet defender callback differs from original");
+      {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-callback-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,callback.state.session);}flying=callback.state;
+     }
+     const auto arrival=step_match(flying,client_input(flying,0,0),content);
+     if(arrival.unsupported || arrival.state.pass_stage!=MatchPassStage::flight_arrived || !arrival.state.pass_cell || *arrival.state.pass_cell!=174 || arrival.state.session.current.field.ball_x!=164)throw std::runtime_error("Direct goalkeeper outlet arrival differs from original");
+     const auto received=step_match(arrival.state,client_input(arrival.state,0,0),content);
+     if(received.unsupported || static_cast<unsigned>(received.state.session.phase)!=516 || received.state.session.current.field.ball_owner!=21)throw std::runtime_error("Direct goalkeeper outlet recipient differs from original: "+(received.unsupported ? std::string(capability_name(*received.unsupported)) : std::to_string(static_cast<unsigned>(received.state.session.phase))));
+     const auto control_entry=step_match(received.state,client_input(received.state,0,0),content);
+     if(control_entry.unsupported || static_cast<unsigned>(control_entry.state.session.phase)!=517 || control_entry.state.session.current.field.ball_owner!=21 || control_entry.state.session.current.field.ball_x!=163)throw std::runtime_error("Direct goalkeeper outlet control entry differs from original: "+(control_entry.unsupported ? std::string(capability_name(*control_entry.unsupported)) : std::to_string(static_cast<unsigned>(control_entry.state.session.phase))));
+     const auto control_ready=step_match(control_entry.state,client_input(control_entry.state,0,0),content);
+     if(control_ready.unsupported || control_ready.state.session.phase!=FieldSessionPhase::control_ready || control_ready.state.session.current.field.ball_owner!=21)throw std::runtime_error("Direct goalkeeper outlet control setup differs from original: "+(control_ready.unsupported ? std::string(capability_name(*control_ready.unsupported)) : std::to_string(static_cast<unsigned>(control_ready.state.session.phase))));
+     auto opponent=control_ready.state;std::ofstream opponent_log(std::string(prefix)+"-rebound-player21-journey.txt");
+     for(unsigned i=0;i<300;++i){const auto phase=opponent.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+      auto step=step_match(opponent,client_input(opponent,0,0),content);if(step.unsupported){opponent_log<<"unsupported "<<i<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+      opponent_log<<i<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(step.state.demo_rng&255u)<<' '<<unsigned((step.state.demo_rng>>8)&255u)<<' '<<static_cast<unsigned>(step.state.session.phase)<<'\n';opponent_log.flush();
+      {std::ofstream file(std::string(prefix)+"-rebound-player21-journey-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,step.state.session);}opponent=std::move(step.state);
+     }
+     if(opponent.session.phase!=FieldSessionPhase::field_contact_pending || opponent.session.current.field.ball_owner!=21 || !opponent.session.scheduling || opponent.session.scheduling->selected_ids[0]!=4)throw std::runtime_error("Player21 did not reach original defender4 contact");
+     const auto opponent_menu=step_match(opponent,client_input(opponent,0,0),content);
+     if(opponent_menu.unsupported || !opponent_menu.state.defense_menu || !opponent_menu.state.session.control || opponent_menu.state.session.control->display_parameter || opponent_menu.state.session.control->motion_requested || opponent_menu.state.session.action->menu_route || opponent_menu.state.session.action->cursor)throw std::runtime_error("Player21 defender4 menu differs from original: "+(opponent_menu.unsupported ? std::string(capability_name(*opponent_menu.unsupported)) : "menu presentation fields"));
+     const auto defense_direction=step_match(opponent_menu.state,client_input(opponent_menu.state,4,4),content);
+     if(defense_direction.unsupported || !defense_direction.state.defense_menu || defense_direction.state.defense_menu->poll.defense.actions[0]!=6)throw std::runtime_error("Player21 defender skip direction differs from original");
+     roundtrip(defense_direction.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-defense-direction.cmjsession",std::ios::binary);write_phase_session(file,defense_direction.state.session);}
+     {std::ofstream log(std::string(prefix)+"-rebound-player21-defense-direction.txt");const auto& poll=defense_direction.state.defense_menu->poll;log<<defense_direction.state.demo_rng<<' '<<unsigned(poll.defense.actions[0])<<' '<<unsigned(poll.cursor)<<' '<<unsigned(poll.flash_counter)<<' '<<unsigned(poll.defense.blink);}
+     const auto defense_confirm=step_match(defense_direction.state,client_input(defense_direction.state,128,128),content);
+     if(defense_confirm.unsupported || !defense_confirm.state.defense_menu || defense_confirm.state.defense_menu->stage!=MatchDefenseStage::choice_confirmed)throw std::runtime_error("Player21 defender skip confirmation differs from original");
+     const auto defense_registered=step_match(defense_confirm.state,client_input(defense_confirm.state,0,0),content);
+     if(defense_registered.unsupported || !defense_registered.state.defense_menu || defense_registered.state.defense_menu->poll.cursor!=1 || defense_registered.state.session.action->cursor!=1)throw std::runtime_error("Player21 defender skip registration differs from original");
+     roundtrip(defense_registered.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-defense-register.cmjsession",std::ios::binary);write_phase_session(file,defense_registered.state.session);}
+     const auto defense_complete=step_match(defense_registered.state,client_input(defense_registered.state,128,128),content);
+     if(defense_complete.unsupported || !defense_complete.state.defense_menu || defense_complete.state.defense_menu->stage!=MatchDefenseStage::complete)throw std::runtime_error("Player21 defender menu completion differs from original");
+     const auto opponent_choice=step_match(defense_complete.state,client_input(defense_complete.state,0,0),content);
+     if(opponent_choice.unsupported || !opponent_choice.state.defense_menu || opponent_choice.state.defense_menu->stage!=MatchDefenseStage::ai_chosen)throw std::runtime_error("Player21 opponent choice stopped: "+(opponent_choice.unsupported ? std::string(capability_name(*opponent_choice.unsupported)) : "unexpected stage"));
+     const auto opponent_attack=step_match(opponent_choice.state,client_input(opponent_choice.state,0,0),content);
+     if(opponent_attack.unsupported || !opponent_attack.state.defense_menu || opponent_attack.state.defense_menu->stage!=MatchDefenseStage::attack_prepared)throw std::runtime_error("Player21 pass preparation stopped: "+(opponent_attack.unsupported ? std::string(capability_name(*opponent_attack.unsupported)) : "unexpected stage"));
+     const auto opponent_presented=step_match(opponent_attack.state,client_input(opponent_attack.state,0,0),content);
+     if(opponent_presented.unsupported || !opponent_presented.state.defense_menu || opponent_presented.state.defense_menu->stage!=MatchDefenseStage::clock_pending)throw std::runtime_error("Player21 pass presentation stopped");
+     const auto opponent_clock=step_match(opponent_presented.state,client_input(opponent_presented.state,0,0),content);
+     if(opponent_clock.unsupported || !opponent_clock.state.defense_menu || opponent_clock.state.defense_menu->stage!=MatchDefenseStage::dispatch_pending || opponent_clock.state.session.control->facing!=64)throw std::runtime_error("Player21 pass clock stopped");
+     const auto opponent_dispatch=step_match(opponent_clock.state,client_input(opponent_clock.state,0,0),content);
+     if(opponent_dispatch.unsupported || !opponent_dispatch.state.defense_menu || opponent_dispatch.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff)throw std::runtime_error("Player21 pass handoff stopped: "+(opponent_dispatch.unsupported ? std::string(capability_name(*opponent_dispatch.unsupported)) : "unexpected stage"));
+     const auto opponent_target=step_match(opponent_dispatch.state,client_input(opponent_dispatch.state,0,0),content);
+     if(opponent_target.unsupported || !opponent_target.state.defense_menu || opponent_target.state.defense_menu->stage!=MatchDefenseStage::ai_pass_target_ready)throw std::runtime_error("Player21 pass target stopped: "+(opponent_target.unsupported ? std::string(capability_name(*opponent_target.unsupported)) : "unexpected stage"));
+     roundtrip(opponent_target.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-target.cmjsession",std::ios::binary);write_phase_session(file,opponent_target.state.session);}
+     {std::ofstream log(std::string(prefix)+"-rebound-player21-ai-target.txt");const auto& menu=*opponent_target.state.defense_menu;log<<unsigned(menu.ai_pass_target->recipient)<<' '<<unsigned(menu.ai_pass_target->cell)<<' '<<unsigned(*menu.ai_pass_distance);}
+     const auto opponent_flight=step_match(opponent_target.state,client_input(opponent_target.state,0,0),content);
+     if(opponent_flight.unsupported || !opponent_flight.state.defense_menu || opponent_flight.state.defense_menu->stage!=MatchDefenseStage::ai_flight_ready)throw std::runtime_error("Player21 pass flight stopped: "+(opponent_flight.unsupported ? std::string(capability_name(*opponent_flight.unsupported)) : "unexpected stage"));
+     auto passing=opponent_flight.state;std::ofstream passing_log(std::string(prefix)+"-rebound-player21-ai-flight-steps.txt");
+     for(unsigned i=0;i<40;++i){if(!passing.defense_menu)break;const auto old=passing.defense_menu->stage;if(old!=MatchDefenseStage::ai_flight_ready && old!=MatchDefenseStage::ai_flight_cell && old!=MatchDefenseStage::ai_flight_arrived)break;
+      auto step=step_match(passing,client_input(passing,0,0),content);if(step.unsupported){passing_log<<"unsupported "<<i<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+      if(!step.state.defense_menu){passing_log<<i<<" received "<<unsigned(step.state.session.current.field.ball_owner)<<'\n';passing=std::move(step.state);break;}
+      const auto& m=*step.state.defense_menu;passing_log<<i<<' '<<static_cast<unsigned>(old)<<' '<<static_cast<unsigned>(m.stage)<<' '<<unsigned(*m.ai_ball_cell)<<' '<<m.ai_trajectory->x<<' '<<m.ai_trajectory->y<<' '<<step.state.flight_defenders.size();for(auto defender:step.state.flight_defenders)passing_log<<' '<<unsigned(defender);passing_log<<'\n';passing_log.flush();passing=std::move(step.state);
+     }
+     if(passing.defense_menu || passing.session.current.field.ball_owner!=19 || passing.retained_defense_action!=2)throw std::runtime_error("Player21 pass did not reach player19 control handoff");
+     const auto next_control=step_match(passing,client_input(passing,0,0),content);
+     if(next_control.unsupported || next_control.state.session.phase!=FieldSessionPhase::control_ready || next_control.state.session.current.field.ball_owner!=19)throw std::runtime_error("Player19 pass control setup stopped");
+     auto player19=next_control.state;std::ofstream player19_log(std::string(prefix)+"-rebound-player19-after-outlet-journey.txt");
+     for(unsigned i=0;i<100;++i){const auto phase=player19.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+      auto step=step_match(player19,client_input(player19,0,0),content);if(step.unsupported){player19_log<<"unsupported "<<i<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+      player19_log<<i<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(step.state.demo_rng&255u)<<' '<<unsigned((step.state.demo_rng>>8)&255u)<<' '<<static_cast<unsigned>(step.state.session.phase)<<'\n';player19_log.flush();
+      {std::ofstream file(std::string(prefix)+"-rebound-player19-after-outlet-journey-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,step.state.session);}player19=std::move(step.state);
+     }
+     if(player19.session.phase!=FieldSessionPhase::ai_cell_decision || player19.session.current.field.ball_owner!=19 || player19.session.current.clock.remaining!=131)throw std::runtime_error("Player19 outlet continuation did not reach observed decision");
+     const auto player19_choice=step_match(player19,client_input(player19,0,0),content);
+     if(player19_choice.unsupported || player19_choice.state.session.phase!=FieldSessionPhase::control_clock_pending || player19_choice.state.session.action->action!=2)throw std::runtime_error("Player19 outlet next AI choice stopped: "+(player19_choice.unsupported ? std::string(capability_name(*player19_choice.unsupported)) : "unexpected choice"));
+     const auto player19_clock=step_match(player19_choice.state,client_input(player19_choice.state,0,0),content);
+     if(player19_clock.unsupported)throw std::runtime_error("Player19 action2 clock stopped: "+std::string(capability_name(*player19_clock.unsupported)));
+     auto later19=player19_clock.state;std::ofstream later19_log(std::string(prefix)+"-rebound-player19-after-action2-journey.txt");
+     for(unsigned i=0;i<150;++i){const auto phase=later19.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+      auto step=step_match(later19,client_input(later19,0,0),content);if(step.unsupported){later19_log<<"unsupported "<<i<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+      later19_log<<i<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(step.state.demo_rng&255u)<<' '<<unsigned((step.state.demo_rng>>8)&255u)<<' '<<static_cast<unsigned>(step.state.session.phase)<<'\n';later19_log.flush();
+      {std::ofstream file(std::string(prefix)+"-rebound-player19-after-action2-journey-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(file,step.state.session);}later19=std::move(step.state);
+     }
+     if(later19.session.phase==FieldSessionPhase::ai_cell_decision){const auto choice=step_match(later19,client_input(later19,0,0),content);
+      {std::ofstream log(std::string(prefix)+"-rebound-player19-later-choice.txt");log<<(choice.unsupported ? static_cast<int>(*choice.unsupported) : -1)<<' '<<choice.state.demo_rng<<' '<<unsigned(choice.state.session.action->action)<<' '<<static_cast<unsigned>(choice.state.session.phase);}
+      if(!choice.unsupported){roundtrip(choice.state);{std::ofstream file(std::string(prefix)+"-rebound-player19-later-choice.cmjsession",std::ios::binary);write_phase_session(file,choice.state.session);}
+       auto attack=choice.state;std::ofstream log(std::string(prefix)+"-rebound-player19-later-pass-steps.txt");
+       for(unsigned j=0;j<40 && attack.defense_menu;++j){const auto old=attack.defense_menu->stage;auto step=step_match(attack,client_input(attack,0,0),content);
+        if(step.unsupported){log<<"unsupported "<<j<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+        log<<j<<' '<<static_cast<unsigned>(old)<<' '<<(step.state.defense_menu ? static_cast<int>(step.state.defense_menu->stage) : -1)<<' '<<unsigned(step.state.session.current.field.ball_owner)<<' '<<step.state.flight_defenders.size()<<'\n';log.flush();
+        if(j==3 && (!step.state.session.control || step.state.session.control->facing!=64))throw std::runtime_error("Player19 later pass facing differs from original");
+        {std::ofstream file(std::string(prefix)+"-rebound-player19-later-pass-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(file,step.state.session);}attack=std::move(step.state);
+       }
+       if(attack.session.phase==FieldSessionPhase::player_control && attack.session.current.field.ball_owner==17){auto ready=step_match(attack,client_input(attack,0,0),content);
+        if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player17 received pass control stopped");
+        roundtrip(ready.state);{std::ofstream file(std::string(prefix)+"-rebound-player19-later-pass-control.cmjsession",std::ios::binary);write_phase_session(file,ready.state.session);}
+        auto player17=ready.state;std::ofstream log17(std::string(prefix)+"-rebound-player17-after-pass-journey.txt");
+        for(unsigned k=0;k<100;++k){const auto phase=player17.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+         auto step=step_match(player17,client_input(player17,0,0),content);if(step.unsupported){log17<<"unsupported "<<k<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+         log17<<k<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(step.state.demo_rng&255u)<<' '<<unsigned((step.state.demo_rng>>8)&255u)<<' '<<static_cast<unsigned>(step.state.session.phase)<<'\n';log17.flush();
+         {std::ofstream out(std::string(prefix)+"-rebound-player17-after-pass-journey-"+std::to_string(k)+".cmjsession",std::ios::binary);write_phase_session(out,step.state.session);}player17=std::move(step.state);
+        }
+        if(player17.session.phase==FieldSessionPhase::ai_cell_decision){const auto choice17=step_match(player17,client_input(player17,0,0),content);
+         if(choice17.unsupported || choice17.state.session.action->action!=2)throw std::runtime_error("Player17 next AI choice differs");
+         roundtrip(choice17.state);{std::ofstream out(std::string(prefix)+"-rebound-player17-after-pass-choice.cmjsession",std::ios::binary);write_phase_session(out,choice17.state.session);}{std::ofstream log(std::string(prefix)+"-rebound-player17-after-pass-choice.txt");log<<choice17.state.demo_rng;}
+         auto later17=choice17.state;std::ofstream log(std::string(prefix)+"-rebound-player17-later-journey.txt");
+         for(unsigned k=0;k<120;++k){const auto phase=later17.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+          auto step=step_match(later17,client_input(later17,0,0),content);if(step.unsupported){log<<"unsupported "<<k<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+          log<<k<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(step.state.demo_rng&255u)<<' '<<unsigned((step.state.demo_rng>>8)&255u)<<' '<<static_cast<unsigned>(step.state.session.phase)<<'\n';log.flush();
+          {std::ofstream out(std::string(prefix)+"-rebound-player17-later-journey-"+std::to_string(k)+".cmjsession",std::ios::binary);write_phase_session(out,step.state.session);}later17=std::move(step.state);
+         }
+         if(later17.session.phase==FieldSessionPhase::ai_cell_decision){const auto choice=step_match(later17,client_input(later17,0,0),content);
+          {std::ofstream log(std::string(prefix)+"-rebound-player17-later-choice.txt");log<<(choice.unsupported ? static_cast<int>(*choice.unsupported) : -1)<<' '<<choice.state.demo_rng<<' '<<unsigned(choice.state.session.action->action)<<' '<<static_cast<unsigned>(choice.state.session.phase);}
+          if(!choice.unsupported){roundtrip(choice.state);{std::ofstream out(std::string(prefix)+"-rebound-player17-later-choice.cmjsession",std::ios::binary);write_phase_session(out,choice.state.session);}
+           auto continuation=choice.state;std::ofstream log(std::string(prefix)+"-rebound-opponent-continuation.txt");
+           for(unsigned k=0;k<500;++k){const auto phase=continuation.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending && phase!=FieldSessionPhase::ai_cell_decision)break;
+            auto step=step_match(continuation,client_input(continuation,0,0),content);if(step.unsupported){log<<"unsupported "<<k<<' '<<capability_name(*step.unsupported)<<'\n';{std::ofstream stopped(std::string(prefix)+"-rebound-opponent-stopped.txt");stopped<<continuation.demo_rng;}{std::ofstream stopped(std::string(prefix)+"-rebound-opponent-stopped.cmjsession",std::ios::binary);write_phase_session(stopped,continuation.session);}break;}
+            log<<k<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(step.state.demo_rng&255u)<<' '<<unsigned((step.state.demo_rng>>8)&255u)<<' '<<static_cast<unsigned>(step.state.session.phase)<<'\n';log.flush();
+            {std::ofstream out(std::string(prefix)+"-rebound-opponent-continuation-"+std::to_string(k)+".cmjsession",std::ios::binary);write_phase_session(out,step.state.session);}
+            if(phase==FieldSessionPhase::ai_cell_decision && step.state.session.phase==FieldSessionPhase::field && step.state.session.action->action==0){roundtrip(step.state);{std::ofstream out(std::string(prefix)+"-rebound-opponent-shot-choice.cmjsession",std::ios::binary);write_phase_session(out,step.state.session);}{std::ofstream out(std::string(prefix)+"-rebound-opponent-shot-choice.txt");out<<step.state.demo_rng;}
+             auto shot=step.state;std::ofstream shot_log(std::string(prefix)+"-rebound-opponent-shot-steps.txt");
+             for(unsigned j=0;j<35;++j){const auto old=shot.session.phase;if(old==FieldSessionPhase::keeper_presentation_pending || old==FieldSessionPhase::keeper_decided)break;auto result=step_match(shot,client_input(shot,0,0),content);if(result.unsupported){shot_log<<"unsupported "<<j<<' '<<capability_name(*result.unsupported)<<'\n';break;}
+              shot_log<<j<<' '<<static_cast<unsigned>(old)<<' '<<static_cast<unsigned>(result.state.session.phase)<<' '<<unsigned(result.state.session.current.field.ball_owner)<<' '<<result.state.session.current.clock.remaining<<'\n';shot_log.flush();
+              if(j==1 && (!result.state.session.control || result.state.session.control->motion_requested!=1))throw std::runtime_error("Generic opponent shot clock presentation differs");
+              {std::ofstream out(std::string(prefix)+"-rebound-opponent-shot-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,result.state.session);}shot=std::move(result.state);
+             }
+             if(shot.session.phase==FieldSessionPhase::keeper_presentation_pending){
+              {std::ofstream out(std::string(prefix)+"-rebound-opponent-keeper-seed.txt");out<<shot.demo_rng;}
+              const auto keeper_open=step_match(shot,client_input(shot,0,0),content);
+              if(keeper_open.unsupported)throw std::runtime_error("Opponent shot keeper menu stopped");
+              roundtrip(keeper_open.state);{std::ofstream out(std::string(prefix)+"-rebound-opponent-keeper-open.cmjsession",std::ios::binary);write_phase_session(out,keeper_open.state.session);}
+              const auto keeper_direction=step_match(keeper_open.state,client_input(keeper_open.state,1,1),content);
+              if(keeper_direction.unsupported)throw std::runtime_error("Opponent shot keeper choice stopped");
+              roundtrip(keeper_direction.state);{std::ofstream out(std::string(prefix)+"-rebound-opponent-keeper-direction.cmjsession",std::ios::binary);write_phase_session(out,keeper_direction.state.session);}
+              const auto keeper_confirm=step_match(keeper_direction.state,client_input(keeper_direction.state,128,128),content);
+              if(keeper_confirm.unsupported)throw std::runtime_error("Opponent shot keeper confirmation stopped: "+std::string(capability_name(*keeper_confirm.unsupported)));
+              const auto keeper_saved=step_match(keeper_confirm.state,client_input(keeper_confirm.state,0,0),content);
+              if(keeper_saved.unsupported || keeper_saved.state.session.phase!=FieldSessionPhase::keeper_possession || keeper_saved.state.session.current.field.side!=0 || keeper_saved.state.session.current.field.ball_owner!=0)throw std::runtime_error("Home goalkeeper catch stopped: "+(keeper_saved.unsupported ? std::string(capability_name(*keeper_saved.unsupported)) : "unexpected possession"));
+              auto home_outlet=keeper_saved.state;std::ofstream outlet_log(std::string(prefix)+"-rebound-home-keeper-outlet.txt");
+              for(unsigned q=0;q<40;++q){auto next=step_match(home_outlet,client_input(home_outlet,0,0),content);
+               if(next.unsupported){outlet_log<<"unsupported "<<q<<' '<<capability_name(*next.unsupported)<<'\n';break;}
+               if(q==3 && (!next.state.session.control || next.state.session.control->facing!=64))throw std::runtime_error("Home goalkeeper outlet flight facing differs from original");
+               outlet_log<<q<<' '<<static_cast<unsigned>(home_outlet.session.phase)<<' '<<static_cast<unsigned>(next.state.session.phase)<<' '<<unsigned(next.state.keeper_outlet_recipient.value_or(255))<<' '<<static_cast<unsigned>(next.state.pass_stage)<<' '<<(next.state.pass_cell ? int(*next.state.pass_cell) : -1)<<' '<<(next.state.pass_trajectory ? int(next.state.pass_trajectory->x) : -1)<<' '<<(next.state.pass_trajectory ? int(next.state.pass_trajectory->y) : -1)<<' '<<next.state.flight_defenders.size()<<' '<<next.state.demo_rng<<'\n';outlet_log.flush();
+               {std::ofstream out(std::string(prefix)+"-rebound-home-keeper-outlet-"+std::to_string(q)+".cmjsession",std::ios::binary);write_phase_session(out,next.state.session);}home_outlet=std::move(next.state);
+               if(home_outlet.session.phase!=FieldSessionPhase::keeper_possession)break;
+              }
+              if(!keeper_saved.state.home_keeper_y || *keeper_saved.state.home_keeper_y!=124)throw std::runtime_error("Captured home goalkeeper position was not retained");
+              if(home_outlet.session.phase!=FieldSessionPhase::player_control || home_outlet.session.current.field.ball_owner!=6)throw std::runtime_error("Home keeper outlet did not reach player6 handoff");
+              const auto home_control=step_match(home_outlet,client_input(home_outlet,0,0),content);
+              if(home_control.unsupported || home_control.state.session.phase!=FieldSessionPhase::control_ready || home_control.state.session.current.field.ball_owner!=6)throw std::runtime_error("Home player6 control setup stopped");
+              auto home6=home_control.state;std::ofstream home6_log(std::string(prefix)+"-rebound-home6-journey.txt");
+              for(unsigned q=0;q<900;++q){const auto phase=home6.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+               const std::uint8_t held=phase==FieldSessionPhase::control_ready ? 1 : 0;auto next=step_match(home6,client_input(home6,held,0),content);
+               if(next.unsupported){home6_log<<"unsupported "<<q<<' '<<capability_name(*next.unsupported)<<'\n';break;}
+               home6_log<<q<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(held)<<' '<<unsigned(next.state.demo_rng&255u)<<' '<<unsigned((next.state.demo_rng>>8)&255u)<<' '<<static_cast<unsigned>(next.state.session.phase)<<'\n';home6_log.flush();
+               {std::ofstream out(std::string(prefix)+"-rebound-home6-journey-"+std::to_string(q)+".cmjsession",std::ios::binary);write_phase_session(out,next.state.session);}home6=std::move(next.state);
+              }
+              if(home6.session.phase==FieldSessionPhase::field_contact_pending){const auto menu=step_match(home6,client_input(home6,0,0),content);
+               if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu)throw std::runtime_error("Home player6 contact menu stopped: "+(menu.unsupported ? std::string(capability_name(*menu.unsupported)) : "unexpected phase"));
+               roundtrip(menu.state);{std::ofstream out(std::string(prefix)+"-rebound-home6-contact-menu.cmjsession",std::ios::binary);write_phase_session(out,menu.state.session);}{std::ofstream out(std::string(prefix)+"-rebound-home6-contact-menu-seed.txt");out<<menu.state.demo_rng;}
+               auto choose=menu.state;std::ofstream log(std::string(prefix)+"-rebound-home6-pass-menu.txt");
+               for(unsigned j=0;j<2;++j){const std::uint8_t pressed=j?128:2;auto poll=step_match(choose,client_input(choose,0,pressed),content);
+                if(poll.unsupported)throw std::runtime_error("Home player6 pass menu stopped");log<<j<<' '<<unsigned(pressed)<<' '<<poll.state.demo_rng<<'\n';log.flush();
+                {std::ofstream out(std::string(prefix)+"-rebound-home6-pass-menu-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,poll.state.session);}choose=std::move(poll.state);
+               }
+               if(choose.session.phase!=FieldSessionPhase::attack_choice_pending || choose.session.action->action!=1)throw std::runtime_error("Home player6 pass selection differs");
+               auto target=step_match(choose,client_input(choose,0,0),content);
+               if(target.unsupported)throw std::runtime_error("Home player6 pass target stopped: "+std::string(capability_name(*target.unsupported)));
+               roundtrip(target.state);{std::ofstream out(std::string(prefix)+"-rebound-home6-target-open.cmjsession",std::ios::binary);write_phase_session(out,target.state.session);}
+               std::ofstream target_log(std::string(prefix)+"-rebound-home6-target-polls.txt");
+               for(unsigned j=0;j<5;++j){const std::uint8_t pressed=j==4?128:(j==3?8:2);auto next=step_match(target.state,client_input(target.state,pressed,pressed),content);
+                if(next.unsupported){target_log<<"unsupported "<<j<<' '<<capability_name(*next.unsupported)<<'\n';break;}
+                target_log<<j<<' '<<unsigned(pressed)<<' '<<next.state.demo_rng<<' '<<static_cast<unsigned>(next.state.session.phase)<<' '<<unsigned(next.state.session.ordinary_pass_recipient.value_or(255))<<'\n';target_log.flush();
+                {std::ofstream out(std::string(prefix)+"-rebound-home6-target-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,next.state.session);}target=std::move(next);
+               }
+               std::ofstream pass_progress(std::string(prefix)+"-rebound-home6-pass-progress.txt");
+               for(unsigned j=0;j<35 && target.state.session.phase!=FieldSessionPhase::control_ready && target.state.session.phase!=FieldSessionPhase::ball_recovery && target.state.session.phase!=FieldSessionPhase::player_control;++j){const auto phase=target.state.session.phase;auto next=step_match(target.state,client_input(target.state,0,0),content);
+                if(next.unsupported){pass_progress<<"unsupported "<<j<<' '<<capability_name(*next.unsupported)<<'\n';{std::ofstream out(std::string(prefix)+"-rebound-home6-pass-stopped.txt");out<<target.state.demo_rng;}{std::ofstream out(std::string(prefix)+"-rebound-home6-pass-stopped.cmjsession",std::ios::binary);write_phase_session(out,target.state.session);}break;}
+                if(j==6 && (!next.state.session.control || next.state.session.recovery->ball_variant || next.state.session.control->facing || next.state.session.control->last_carrier_cell!=2))throw std::runtime_error("Home player6 first defender presentation differs from original");
+                pass_progress<<j<<' '<<static_cast<unsigned>(phase)<<' '<<static_cast<unsigned>(next.state.session.phase)<<' '<<next.state.demo_rng<<' '<<unsigned(next.state.session.area_sequence_result)<<'\n';pass_progress.flush();
+                {std::ofstream out(std::string(prefix)+"-rebound-home6-pass-progress-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,next.state.session);}target=std::move(next);
+               }
+               if(target.state.session.phase!=FieldSessionPhase::player_control || target.state.session.current.field.side!=11 || target.state.session.current.field.ball_owner!=12 || target.state.session.current.clock.remaining!=90)throw std::runtime_error("Home player6 pass interception handoff differs from original");
+               roundtrip(target.state);
+               auto intercepted_control=step_match(target.state,client_input(target.state,0,0),content);
+               if(intercepted_control.unsupported)throw std::runtime_error("Home player6 interception control stopped: "+std::string(capability_name(*intercepted_control.unsupported)));
+               roundtrip(intercepted_control.state);{std::ofstream out(std::string(prefix)+"-rebound-home6-intercept-control.cmjsession",std::ios::binary);write_phase_session(out,intercepted_control.state.session);}
+               auto player12=intercepted_control.state;std::ofstream journey12(std::string(prefix)+"-rebound-player12-journey.txt");
+               for(unsigned j=0;j<200;++j){const auto phase=player12.session.phase;if(phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::control_clock_pending && phase!=FieldSessionPhase::field_round_pending)break;
+                auto step=step_match(player12,client_input(player12,0,0),content);
+                if(step.unsupported){journey12<<"unsupported "<<j<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+                const auto seed=step.state.demo_rng;
+                journey12<<j<<' '<<static_cast<unsigned>(phase)<<' '<<unsigned(seed&255u)<<' '<<unsigned((seed>>8)&255u)<<' '<<static_cast<unsigned>(step.state.session.phase)<<'\n';journey12.flush();
+                {std::ofstream out(std::string(prefix)+"-rebound-player12-journey-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,step.state.session);}player12=std::move(step.state);
+               }
+               if(player12.session.phase==FieldSessionPhase::ai_cell_decision){
+                auto choice=step_match(player12,client_input(player12,0,0),content);
+                std::ofstream log(std::string(prefix)+"-rebound-player12-choice.txt");
+                if(choice.unsupported)log<<"unsupported "<<capability_name(*choice.unsupported)<<'\n';
+                else {log<<choice.state.demo_rng<<' '<<unsigned(choice.state.session.action->action)<<' '<<static_cast<unsigned>(choice.state.session.phase)<<'\n';
+                 roundtrip(choice.state);{std::ofstream out(std::string(prefix)+"-rebound-player12-choice.cmjsession",std::ios::binary);write_phase_session(out,choice.state.session);}
+                 auto pass12=choice.state;std::ofstream progress12(std::string(prefix)+"-rebound-player12-pass.txt");
+                 for(unsigned j=0;j<40 && pass12.defense_menu;++j){auto step=step_match(pass12,client_input(pass12,0,0),content);
+                  if(step.unsupported){progress12<<"unsupported "<<j<<' '<<capability_name(*step.unsupported)<<'\n';break;}
+                  if(j==3 && (!step.state.session.control || step.state.session.control->facing!=64))throw std::runtime_error("Player12 pass handoff facing differs from original");
+                  progress12<<j<<' '<<static_cast<unsigned>(pass12.defense_menu->stage)<<' '<<(step.state.defense_menu ? static_cast<int>(step.state.defense_menu->stage) : -1)<<' '<<unsigned(step.state.session.current.field.ball_owner)<<'\n';progress12.flush();
+                  {std::ofstream out(std::string(prefix)+"-rebound-player12-pass-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,step.state.session);}pass12=std::move(step.state);
+                 }
+                }
+               }
+              }
+              roundtrip(home_control.state);{std::ofstream out(std::string(prefix)+"-rebound-home-keeper-control.cmjsession",std::ios::binary);write_phase_session(out,home_control.state.session);}
+              roundtrip(keeper_saved.state);{std::ofstream out(std::string(prefix)+"-rebound-opponent-keeper-caught.cmjsession",std::ios::binary);write_phase_session(out,keeper_saved.state.session);}
+              roundtrip(keeper_confirm.state);{std::ofstream out(std::string(prefix)+"-rebound-opponent-keeper-confirm.cmjsession",std::ios::binary);write_phase_session(out,keeper_confirm.state.session);}
+              {std::ofstream out(std::string(prefix)+"-rebound-opponent-keeper-result.txt");out<<static_cast<unsigned>(keeper_confirm.state.session.phase)<<' '<<(keeper_confirm.state.session.keeper_decision ? int(keeper_confirm.state.session.keeper_decision->result_code) : -1)<<' '<<keeper_confirm.state.demo_rng;}
+             }
+            }
+            continuation=std::move(step.state);
+           }
+          }}
+        }
+       }
+      }}
+     roundtrip(player19_clock.state);{std::ofstream file(std::string(prefix)+"-rebound-player19-after-outlet-clock.cmjsession",std::ios::binary);write_phase_session(file,player19_clock.state.session);}{std::ofstream log(std::string(prefix)+"-rebound-player19-after-outlet-clock.txt");log<<player19_clock.state.demo_rng<<' '<<static_cast<unsigned>(player19_clock.state.session.phase);}
+     roundtrip(player19_choice.state);{std::ofstream file(std::string(prefix)+"-rebound-player19-after-outlet-choice.cmjsession",std::ios::binary);write_phase_session(file,player19_choice.state.session);}{std::ofstream log(std::string(prefix)+"-rebound-player19-after-outlet-choice.txt");log<<player19_choice.state.demo_rng;}
+     roundtrip(next_control.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-received-control.cmjsession",std::ios::binary);write_phase_session(file,next_control.state.session);}
+     roundtrip(passing);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-received.cmjsession",std::ios::binary);write_phase_session(file,passing.session);}
+     roundtrip(opponent_flight.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-flight.cmjsession",std::ios::binary);write_phase_session(file,opponent_flight.state.session);}
+     roundtrip(opponent_dispatch.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-handoff.cmjsession",std::ios::binary);write_phase_session(file,opponent_dispatch.state.session);}
+     roundtrip(opponent_clock.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-clock.cmjsession",std::ios::binary);write_phase_session(file,opponent_clock.state.session);}
+     roundtrip(opponent_attack.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-prepared.cmjsession",std::ios::binary);write_phase_session(file,opponent_attack.state.session);}
+     roundtrip(opponent_choice.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-ai-choice.cmjsession",std::ios::binary);write_phase_session(file,opponent_choice.state.session);}
+     {std::ofstream log(std::string(prefix)+"-rebound-player21-ai-choice.txt");log<<opponent_choice.state.demo_rng<<' '<<unsigned(opponent_choice.state.session.action->action)<<' '<<unsigned(opponent_choice.state.session.recovery->attack_subtype);if(opponent_choice.state.defense_menu->ai_pass_target)log<<' '<<unsigned(opponent_choice.state.defense_menu->ai_pass_target->recipient)<<' '<<unsigned(opponent_choice.state.defense_menu->ai_pass_target->cell);}
+     roundtrip(defense_complete.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-defense-complete.cmjsession",std::ios::binary);write_phase_session(file,defense_complete.state.session);}
+     {std::ofstream log(std::string(prefix)+"-rebound-player21-defense-complete.txt");log<<defense_complete.state.demo_rng;}
+     roundtrip(defense_confirm.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-defense-confirm.cmjsession",std::ios::binary);write_phase_session(file,defense_confirm.state.session);}
+     {std::ofstream log(std::string(prefix)+"-rebound-player21-defense-confirm.txt");const auto& poll=defense_confirm.state.defense_menu->poll;log<<defense_confirm.state.demo_rng<<' '<<unsigned(poll.defense.actions[0])<<' '<<unsigned(poll.cursor)<<' '<<unsigned(poll.flash_counter)<<' '<<unsigned(poll.defense.blink);}
+     roundtrip(opponent_menu.state);{std::ofstream file(std::string(prefix)+"-rebound-player21-defense-menu.cmjsession",std::ios::binary);write_phase_session(file,opponent_menu.state.session);}
+     roundtrip(control_ready.state);{std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-control-ready.cmjsession",std::ios::binary);write_phase_session(file,control_ready.state.session);}
+     roundtrip(control_entry.state);{std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-control-entry.cmjsession",std::ios::binary);write_phase_session(file,control_entry.state.session);}
+     roundtrip(received.state);{std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-received.cmjsession",std::ios::binary);write_phase_session(file,received.state.session);}
+     roundtrip(arrival.state);{std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-arrival.cmjsession",std::ios::binary);write_phase_session(file,arrival.state.session);}
+     {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-flight.cmjsession",std::ios::binary);write_phase_session(file,flight.state.session);}
+     if(!target.state.ball_fraction || target.state.ball_fraction->x!=181 || target.state.ball_fraction->y!=106)throw std::runtime_error("Direct goalkeeper outlet lost the original ball fractions");
+     {std::ofstream log(std::string(prefix)+"-rebound-player8-direct-keeper-fraction.txt");if(target.state.ball_fraction)log<<unsigned(target.state.ball_fraction->x)<<' '<<unsigned(target.state.ball_fraction->y);else log<<"unknown";}
+     {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-target.cmjsession",std::ios::binary);write_phase_session(file,target.state.session);}
+     {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-pass.cmjsession",std::ios::binary);write_phase_session(file,pass.state.session);}
+     {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-placed.cmjsession",std::ios::binary);write_phase_session(file,placed.state.session);}
+     {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-outlet.cmjsession",std::ios::binary);write_phase_session(file,outlet.state.session);}
+     {auto invalid=keeper_possession.state.session;invalid.current.field.ball_owner=8;bool rejected=false;try{validate_phase_session(invalid);}catch(const std::invalid_argument&){rejected=true;}if(!rejected)throw std::runtime_error("Direct goalkeeper possession accepted a wrong owner");}
+     {auto wrong=client_input(compared.state,0,0);wrong.kind=MatchInputKind::tick;auto rejected=step_match(compared.state,wrong,content);if(!rejected.unsupported || rejected.state.session.phase!=compared.state.session.phase || rejected.state.session.current.field.ball_owner!=8)throw std::runtime_error("Direct goalkeeper possession accepted wrong input or changed state");}
+     {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-possession.cmjsession",std::ios::binary);write_phase_session(file,keeper_possession.state.session);}
+     {std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-compared.cmjsession",std::ios::binary);write_phase_session(file,compared.state.session);}
+     std::ofstream file(std::string(prefix)+"-rebound-player8-direct-keeper-prepared.cmjsession",std::ios::binary);write_phase_session(file,keeper_prepared.state.session);
+    }
+   }
+  }
+ }
 }
 static void continue_player14_interception(const captain::MatchRuntimeState& initial,const captain::MatchContent& content,const captain::MatchContentIdentity& identity,const char* prefix) {
  using namespace captain;
@@ -1732,6 +2146,7 @@ static int five_defender_first_contact_check(int argc,char** argv) {
  const bool second=state.session.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared;
  auto compared=step_match(state,{MatchInputKind::tick,1},content);
  if(compared.unsupported || compared.state.session.phase!=(second?FieldSessionPhase::ordinary_pass_next_defender_compared:FieldSessionPhase::ordinary_pass_defender_compared) || compared.state.session.area_sequence_result!=1 || compared.state.session.area_contact->loss!=0)throw std::runtime_error("Five-defender result1 comparison stopped");
+  {MatchContentIdentity identity{};identity[0]=42;std::ostringstream saved(std::ios::binary);write_match_save(saved,compared.state,identity);std::istringstream input(saved.str(),std::ios::binary);auto loaded=load_match_save(input,identity);if(loaded.session.area_sequence_result!=1 || loaded.session.area_contact->loss!=1 || loaded.session.action->power!=7)throw std::runtime_error("Player7 comparison save did not roundtrip");}
  auto clocked=step_match(compared.state,{MatchInputKind::presentation_complete,2},content);
  if(clocked.unsupported || clocked.state.session.phase!=(second?FieldSessionPhase::ordinary_pass_next_contact_clock:FieldSessionPhase::ordinary_pass_first_contact_clock) || clocked.state.session.action->power!=7)throw std::runtime_error("Five-defender result1 contact stopped");
  std::ofstream a(std::string(argv[4])+"-compared.cmjsession",std::ios::binary),b(std::string(argv[4])+"-clocked.cmjsession",std::ios::binary);write_phase_session(a,compared.state.session);write_phase_session(b,clocked.state.session);return 0;
@@ -3277,6 +3692,42 @@ static void test_control_motion_fraction(const captain::MatchRuntimeState& input
  assert(!result->unsupported && result->state.session.current.field.ball_x==state->session.current.field.ball_x+1 && result->state.ball_fraction && result->state.ball_fraction->x==5 && result->state.ball_fraction->y==9);
  state->ball_fraction.reset();*result=step_match(*state,move,*content);assert(!result->unsupported && !result->state.ball_fraction);
 }
+static void test_pass_recipient_menu_cursor(const captain::MatchRuntimeState& base,const captain::MatchContent& content,const captain::MatchContentIdentity& identity) {
+ using namespace captain;
+ for(unsigned cursor=0;cursor<=5;++cursor) {
+  auto state=std::make_unique<MatchRuntimeState>(base);
+  state->session.area_defender_cursor=static_cast<std::uint8_t>(cursor);
+  state->session.saved_ball_flight_flag=1;
+  const auto advance=[&](std::uint8_t key,FieldSessionPhase expected) {
+   auto next=step_match(*state,client_input(*state,key,key),content);
+   assert(!next.unsupported && next.state.session.phase==expected);
+   std::ostringstream saved(std::ios::binary);
+   write_match_save(saved,next.state,identity);
+   std::istringstream input(saved.str(),std::ios::binary);
+   *state=load_match_save(input,identity);
+   assert(state->session.area_defender_cursor==cursor);
+  };
+  advance(64,FieldSessionPhase::action_menu_pending);
+  advance(0,FieldSessionPhase::human_action_menu);
+   auto retained=state->session;
+   retained.area_defender_cursor=65;
+   validate_phase_session(retained);
+   std::ostringstream retained_bytes(std::ios::binary);write_phase_session(retained_bytes,retained);
+   std::istringstream retained_source(retained_bytes.str(),std::ios::binary);
+   const auto restored=load_phase_session(retained_source);
+   assert(restored.area_defender_cursor==65);
+ }
+}
+static void test_unopposed_pass_variant(const captain::MatchRuntimeState& prepared,const captain::MatchContent& content) {
+ using namespace captain;
+ for(unsigned random:{0u,1u,254u,255u}) {
+  auto state=std::make_unique<MatchRuntimeState>(prepared);
+  state->session.action->move_effect=0;
+  state->session.current.field.random_first=static_cast<std::uint8_t>(random);
+  auto result=step_match(*state,client_input(*state,0,0),content);
+  assert(!result.unsupported && result.state.session.recovery->ball_variant==1+(random&1));
+ }
+}
 static void test_retained_action_control(const captain::MatchRuntimeState& base,const captain::MatchContent& original,const captain::MatchContentIdentity& identity) {
  using namespace captain;
  auto state=std::make_unique<MatchRuntimeState>(base);auto content=std::make_unique<MatchContent>(original);state->retained_defense_action=3;
@@ -3307,6 +3758,104 @@ static void test_retained_action_control(const captain::MatchRuntimeState& base,
  if(result->state.session.phase==FieldSessionPhase::control_ready)assert(result->state.retained_defense_action==3 && result->state.ball_fraction && result->state.ball_fraction->x==5 && result->state.ball_fraction->y==9);
  else assert(!result->state.retained_defense_action && !result->state.ball_fraction);
 }
+static void test_keeper_outlet_checkpoint() {
+ using namespace captain;
+ MatchRuntimeState state{};
+ state.mode=MatchTimingMode::provisional_demo;
+ state.demo_rng=71;
+ state.home_keeper_y=120;
+ state.home_keeper_y_tracked=true;
+ state.retained_defense_action=0;
+ state.ball_fraction=MatchBallFraction{9,19};
+ auto& s=state.session;
+ s.phase=FieldSessionPhase::keeper_interaction;
+ s.saved_ball_flight_flag=1;
+ s.control.emplace();
+ s.scheduling.emplace();
+ s.experience.emplace();
+ s.recovery.emplace();
+ s.recovery->ball_variant=1;
+ s.action.emplace();
+ s.action->action=1;
+ s.action->menu_route=4;
+ s.action->cursor=224;
+ auto& field=s.current.field;
+ field.ball_owner=6;
+ field.ball_x=71;
+ field.ball_y=118;
+ field.ball_cell=field_cell_at(field.ball_x,field.ball_y);
+ auto& player=field.motion[field_motion_index(field.ball_owner)];
+ player.x=static_cast<std::uint16_t>(field.ball_x<<8);
+ player.y=static_cast<std::uint16_t>(field.ball_y<<8);
+ MatchContentIdentity identity{};
+ identity[0]=19;
+ const auto serialize=[&](const MatchRuntimeState& sample) {
+  std::ostringstream out(std::ios::binary);
+  write_match_save(out,sample,identity);
+  return out.str();
+ };
+ const auto roundtrip=[&](const MatchRuntimeState& sample) {
+  const auto saved=serialize(sample);
+  std::istringstream input(saved,std::ios::binary);
+  auto restored=load_match_save(input,identity);
+  if(restored.retained_defense_action!=sample.retained_defense_action || serialize(restored)!=saved)
+   throw std::runtime_error("Keeper outlet checkpoint changed on reload");
+ };
+ unsigned rejected_case=0;
+ const auto reject=[&](const MatchRuntimeState& invalid) {
+  ++rejected_case;
+  try { (void)serialize(invalid); }
+  catch(const std::invalid_argument&) { return; }
+  throw std::runtime_error("Invalid keeper outlet provenance accepted: "+std::to_string(rejected_case));
+ };
+ roundtrip(state);
+ // Inactive pass handoffs retain known input and UI/position residue generally.
+ auto invalid=state;
+ invalid.retained_defense_action=1;
+ roundtrip(invalid);
+ invalid.retained_defense_action=7;
+ roundtrip(invalid);
+ invalid=state;
+ invalid.session.current.field.motion[field_motion_index(field.ball_owner)].x+=256;
+ roundtrip(invalid);
+ invalid=state;
+ auto& outside=invalid.session.current.field;
+ outside.ball_x=104;
+ outside.ball_cell=field_cell_at(outside.ball_x,outside.ball_y);
+ outside.motion[field_motion_index(outside.ball_owner)].x=static_cast<std::uint16_t>(outside.ball_x<<8);
+ roundtrip(invalid);
+ invalid=state;
+ invalid.session.saved_ball_flight_flag=0;
+ // An inactive control/area checkpoint may retain a different flight flag;
+ // keeper-position knowledge is a separate current-position observation.
+ roundtrip(invalid);
+ invalid=state;
+ invalid.ball_fraction.reset();
+ roundtrip(invalid);
+ invalid=state;
+ invalid.session.action->cursor=132;
+ roundtrip(invalid);
+ invalid=state;
+ invalid.session.current.field.side=11;
+ reject(invalid);
+ s.phase=FieldSessionPhase::keeper_area_prepared;
+ s.keeper_area.emplace();
+ s.action->menu_route=2;
+ // Numeric pass area setup also permits an unopposed prefix before the prompt.
+ roundtrip(state);
+ field.selected_defenders=1;
+ s.scheduling->selected_ids[0]=13;
+ s.phase=FieldSessionPhase::human_action_menu;
+ s.action->cursor=0;
+ roundtrip(state);
+ invalid=state;
+ invalid.session.action->cursor=129;
+ reject(invalid);
+ invalid=state;
+ invalid.session.phase=FieldSessionPhase::attack_choice_pending;
+ reject(invalid);
+}
+
 static void test_retained_action_invalidation(const captain::MatchRuntimeState& base,const captain::MatchContent& content,const captain::MatchContentIdentity& identity) {
  using namespace captain;
  auto state=std::make_unique<MatchRuntimeState>(base);state->retained_defense_action=3;
@@ -3351,8 +3900,8 @@ static void test_human_shot(const captain::MatchRuntimeState& base,const captain
  auto content=std::make_unique<MatchContent>(original);auto state=std::make_unique<MatchRuntimeState>(base);state->session.action->action=0;state->session.current.clock.remaining=200;
  MatchConfig config{};config.initial=state->session;config.seed=1;config.mode=MatchTimingMode::provisional_demo;config.retained_defense_action=2;
  auto started=std::make_unique<MatchStepResult>(create_match(config,*content));assert(!started->unsupported && started->state.retained_defense_action==config.retained_defense_action);
- config.retained_defense_action=7;*started=create_match(config,*content);assert(started->unsupported==UnsupportedCapability::initialization);
- config.retained_defense_action=2;config.initial->phase=FieldSessionPhase::player_control;*started=create_match(config,*content);assert(started->unsupported==UnsupportedCapability::initialization);
+ config.retained_defense_action=7;*started=create_match(config,*content);assert(!started->unsupported && started->state.retained_defense_action==7);
+ config.retained_defense_action=2;config.initial->phase=FieldSessionPhase::player_control;*started=create_match(config,*content);assert(!started->unsupported && started->state.retained_defense_action==2);
  for(unsigned id=1;id<=21;++id)if(id!=11){state->session.current.field.roster[id].type=1;auto& player=state->session.current.field.motion[field_motion_index(static_cast<std::uint8_t>(id))];player.x=100u<<8;player.y=124u<<8;}
  content->data->attack.skill_selectors[0][0]=1;content->data->attack.moves[0].push_back({2,0,20,0});
  content->data->experience=ExperienceContent{};content->data->movement->profiles.speeds.resize(1);
@@ -3368,9 +3917,31 @@ static void test_human_shot(const captain::MatchRuntimeState& base,const captain
  assert(!result->unsupported && result->state.session.phase==FieldSessionPhase::shot_dispatch_ready);
  *state=result->state;*result=step_match(*state,{MatchInputKind::tick,state->last_sequence+1},*content);
  assert(!result->unsupported && result->state.session.phase==FieldSessionPhase::selected_attack_presentation);
- *state=result->state;*result=step_match(*state,{MatchInputKind::presentation_complete,state->last_sequence+1},*content);
- assert(result->unsupported==UnsupportedCapability::defense_action_state && result->state.last_sequence==state->last_sequence);
- {std::ostringstream current(std::ios::binary);write_match_save(current,*state,identity);auto old=current.str();assert(old.back()==0);old.pop_back();
+ *state=result->state;
+ const MatchInput complete_presentation{MatchInputKind::presentation_complete,state->last_sequence+1};
+ const auto checkpoint_bytes=[&](const MatchRuntimeState& checkpoint) {
+  std::ostringstream out(std::ios::binary);write_match_save(out,checkpoint,identity);return out.str();
+ };
+ const auto pending_checkpoint=checkpoint_bytes(*state);
+ content->data->contact.reset();
+ *result=step_match(*state,complete_presentation,*content);
+ if(result->unsupported!=UnsupportedCapability::content || checkpoint_bytes(result->state)!=pending_checkpoint)
+  throw std::runtime_error("Shot continuation did not reject missing contact content atomically");
+ content->data->contact=ContactPreludeContent{};
+ *result=step_match(*state,complete_presentation,*content);
+ if(result->unsupported!=UnsupportedCapability::defense_action_state || checkpoint_bytes(result->state)!=pending_checkpoint)
+  throw std::runtime_error("Shot continuation did not reject an unknown retained defensive action atomically");
+ {auto old=pending_checkpoint;assert(old.back()==0);old.pop_back(); // Version18 tracking flag.
+  {auto old17=old;old17[8]=17;const auto length17=static_cast<std::uint32_t>(old17.size()-17);std::uint32_t crc17=0xffffffffu;
+   for(std::size_t i=17;i<old17.size();++i){crc17^=static_cast<unsigned char>(old17[i]);for(unsigned j=0;j<8;++j)crc17=(crc17>>1)^(0xedb88320u&static_cast<std::uint32_t>(-static_cast<std::int32_t>(crc17&1)));}
+   crc17=~crc17;for(unsigned i=0;i<4;++i){old17[9+i]=static_cast<char>(length17>>(8*i));old17[13+i]=static_cast<char>(crc17>>(8*i));}
+   std::istringstream v17_input(old17,std::ios::binary);assert(!load_match_save(v17_input,identity).home_keeper_y_tracked);}
+  assert(old.back()==0);old.pop_back();
+  auto old16=old;old16[8]=16;const auto length16=static_cast<std::uint32_t>(old16.size()-17);std::uint32_t crc16=0xffffffffu;
+  for(std::size_t i=17;i<old16.size();++i){crc16^=static_cast<unsigned char>(old16[i]);for(unsigned j=0;j<8;++j)crc16=(crc16>>1)^(0xedb88320u&static_cast<std::uint32_t>(-static_cast<std::int32_t>(crc16&1)));}
+  crc16=~crc16;for(unsigned i=0;i<4;++i){old16[9+i]=static_cast<char>(length16>>(8*i));old16[13+i]=static_cast<char>(crc16>>(8*i));}
+  std::istringstream v16_input(old16,std::ios::binary);assert(!load_match_save(v16_input,identity).action5_projection);
+  assert(old.back()==0);old.pop_back();
   auto old15=old;old15[8]=15;const auto length15=static_cast<std::uint32_t>(old15.size()-17);std::uint32_t crc15=0xffffffffu;
   for(std::size_t i=17;i<old15.size();++i){crc15^=static_cast<unsigned char>(old15[i]);for(unsigned j=0;j<8;++j)crc15=(crc15>>1)^(0xedb88320u&static_cast<std::uint32_t>(-static_cast<std::int32_t>(crc15&1)));}
   crc15=~crc15;for(unsigned i=0;i<4;++i){old15[9+i]=static_cast<char>(length15>>(8*i));old15[13+i]=static_cast<char>(crc15>>(8*i));}
@@ -3386,11 +3957,13 @@ static void test_human_shot(const captain::MatchRuntimeState& base,const captain
   crc=~crc;for(unsigned i=0;i<4;++i){old[9+i]=static_cast<char>(length>>(8*i));old[13+i]=static_cast<char>(crc>>(8*i));}
   std::istringstream old_input(old,std::ios::binary);auto old_state=load_match_save(old_input,identity);assert(!old_state.retained_defense_action);
  }
- state->retained_defense_action=2;content->data->contact=ContactPreludeContent{};
+ state->retained_defense_action=2;
  std::ostringstream retained_save(std::ios::binary);write_match_save(retained_save,*state,identity);std::istringstream retained_in(retained_save.str(),std::ios::binary);*state=load_match_save(retained_in,identity);
- assert(state->retained_defense_action && *state->retained_defense_action==2);
- *result=step_match(*state,{MatchInputKind::presentation_complete,state->last_sequence+1},*content);
- assert(!result->unsupported && result->state.session.phase==FieldSessionPhase::shot_approach_ready && !result->state.retained_defense_action);
+ if(state->retained_defense_action!=2)
+  throw std::runtime_error("Shot checkpoint did not preserve the retained defensive action");
+ *result=step_match(*state,complete_presentation,*content);
+ if(result->unsupported || result->state.session.phase!=FieldSessionPhase::shot_approach_ready || result->state.retained_defense_action)
+  throw std::runtime_error("Shot continuation did not consume the retained defensive action and prepare the approach");
 }
 static void test_free_pass(const captain::MatchRuntimeState& base,const captain::MatchContent& original,std::uint64_t seq,const captain::MatchContentIdentity& identity) {
  using namespace captain;
@@ -3413,16 +3986,18 @@ static void test_free_pass(const captain::MatchRuntimeState& base,const captain:
  content.data->movement->profiles.speeds.resize(1);for(unsigned id=1;id<=21;++id)if(id!=11)state.session.current.field.roster[id].type=1;
  for(unsigned id=1;id<=21;++id)if(id!=11 && id!=state.session.current.field.ball_owner){auto& p=state.session.current.field.motion[field_motion_index(static_cast<std::uint8_t>(id))];p.x=52u<<8;p.y=84u<<8;p.status=0;}
  auto timeout=step_match(state,{MatchInputKind::presentation_complete,state.last_sequence+1},content);
- assert(!timeout.unsupported && timeout.state.session.phase==FieldSessionPhase::player_control && !timeout.state.retained_defense_action);
+ assert(!timeout.unsupported && timeout.state.session.phase==FieldSessionPhase::player_control && timeout.state.retained_defense_action==state.retained_defense_action);
  auto timeout_control=step_match(timeout.state,{MatchInputKind::tick,timeout.state.last_sequence+1},content);
  assert(!timeout_control.unsupported && timeout_control.state.session.phase==FieldSessionPhase::control_ready);
  auto long_race=state;long_race.pass_target->distance=5;timeout=step_match(long_race,{MatchInputKind::presentation_complete,long_race.last_sequence+1},content);
  assert(!timeout.unsupported && timeout.state.session.phase==FieldSessionPhase::player_control);
  long_race.pass_target->distance=6;auto unresolved=step_match(long_race,{MatchInputKind::presentation_complete,long_race.last_sequence+1},content);
- assert(unresolved.unsupported==UnsupportedCapability::action && unresolved.state.last_sequence==long_race.last_sequence);
+ assert(!unresolved.unsupported && unresolved.state.session.phase==FieldSessionPhase::player_control &&
+  unresolved.state.retained_defense_action==long_race.retained_defense_action && unresolved.state.last_sequence==long_race.last_sequence+1);
  auto opposing=state;auto& away=opposing.session.current.field.motion[field_motion_index(12)];away.x=opposing.pass_trajectory->x;away.y=opposing.pass_trajectory->y;
  auto opposing_winner=step_match(opposing,{MatchInputKind::presentation_complete,opposing.last_sequence+1},content);
- assert(!opposing_winner.unsupported && opposing_winner.state.session.phase==FieldSessionPhase::player_control && opposing_winner.state.session.current.field.side==11 && opposing_winner.state.session.current.field.ball_owner==12 && !opposing_winner.state.retained_defense_action);
+ assert(!opposing_winner.unsupported && opposing_winner.state.session.phase==FieldSessionPhase::player_control && opposing_winner.state.session.current.field.side==11 && opposing_winner.state.session.current.field.ball_owner==12 && opposing_winner.state.retained_defense_action==opposing.retained_defense_action);
+ assert(!opposing_winner.pass_outcome);
  auto opposing_control=step_match(opposing_winner.state,{MatchInputKind::tick,opposing_winner.state.last_sequence+1},content);
  assert(!opposing_control.unsupported && opposing_control.state.session.phase==FieldSessionPhase::control_ready);
  auto& winner=state.session.current.field.motion[field_motion_index(1)];winner.x=state.pass_trajectory->x;winner.y=state.pass_trajectory->y;winner.status=0;
@@ -3451,10 +4026,16 @@ static void test_human_defended_arrival(const captain::MatchRuntimeState& base,c
  std::ostringstream save(std::ios::binary);write_match_save(save,survived.state,identity);std::istringstream in(save.str(),std::ios::binary);auto restored=load_match_save(in,identity);
  auto received=step_match(restored,{MatchInputKind::presentation_complete,seq+1},content);
  assert(!received.unsupported && received.state.session.current.field.ball_owner==6);
+ assert(received.pass_outcome && received.pass_outcome->kind==PassOutcomeKind::received &&
+        received.pass_outcome->player_number==6 && received.pass_outcome->home_team);
+ assert(!survived.pass_outcome);
  auto intercepted=arrival;intercepted.session.action->power=1;auto steal=step_match(intercepted,{MatchInputKind::presentation_complete,seq},content);
  assert(!steal.unsupported && steal.state.session.phase==FieldSessionPhase::player_control && steal.state.session.current.field.ball_owner==12 && steal.state.session.current.field.side==11);
+ assert(steal.pass_outcome && steal.pass_outcome->kind==PassOutcomeKind::intercepted &&
+        steal.pass_outcome->player_number==12 && !steal.pass_outcome->home_team);
  auto deflected=arrival;deflected.session.action->power=23;auto recovery=step_match(deflected,{MatchInputKind::presentation_complete,seq},content);
  assert(!recovery.unsupported && recovery.state.session.phase==FieldSessionPhase::player_control && recovery.state.flight_defenders.empty());
+ assert(!recovery.pass_outcome);
  auto special=arrival;special.session.action->power=4;special.session.current.field.random_first=0;special.session.current.field.random_second=255;
  auto special_content=content;special_content.data->pass_flight_comparison->eligibility=128;
  auto special_steal=step_match(special,{MatchInputKind::presentation_complete,seq},special_content);
@@ -3492,9 +4073,12 @@ static void test_defended_arrival(const captain::MatchRuntimeState& base,const c
  {auto invalid=first.state;invalid.processed_flight_defenders={1,1,1,1};bool rejected=false;
   try{std::ostringstream out(std::ios::binary);write_match_save(out,invalid,identity);}catch(const std::invalid_argument&){rejected=true;}assert(rejected);}
  {std::ostringstream current(std::ios::binary);write_match_save(current,first.state,identity);auto old=current.str();
+  assert(static_cast<unsigned char>(old.back())==0);old.pop_back(); // Version18 keeper-position tracking is absent.
+  assert(static_cast<unsigned char>(old.back())==0);old.pop_back(); // Version17 action5 projection is unknown.
   assert(static_cast<unsigned char>(old.back())==0);old.pop_back(); // Version16 outlet recipient is unknown.
   assert(static_cast<unsigned char>(old.back())==0);old.pop_back(); // Version15 keeper position is unknown.
-  assert(static_cast<unsigned char>(old.back())==0);old.pop_back(); // Version14 retained action is unknown.
+  assert(static_cast<unsigned char>(old.back())==2);old.pop_back(); // Original flight comparison retained action2.
+  assert(static_cast<unsigned char>(old.back())==1);old.pop_back(); // Version14 action presence marker.
   assert(static_cast<unsigned char>(old.back())==1);old.pop_back();assert(static_cast<unsigned char>(old.back())==1);old.pop_back();old[8]=12;
   const auto length=static_cast<std::uint32_t>(old.size()-17);std::uint32_t crc=0xffffffffu;
   for(std::size_t i=17;i<old.size();++i){crc^=static_cast<unsigned char>(old[i]);for(unsigned j=0;j<8;++j)crc=(crc>>1)^(0xedb88320u&static_cast<std::uint32_t>(-static_cast<std::int32_t>(crc&1)));}
@@ -3516,14 +4100,137 @@ static void test_defended_arrival(const captain::MatchRuntimeState& base,const c
  assert(checkpoint(blocked.state).session.current.field.ball_owner==blocked.state.session.current.field.ball_owner);
  stopped=arrival;stopped.session.action->power=23;stopped.session.current.field.random_first=0;stopped.session.current.field.random_second=3;
  stopped.session.current.field.motion[field_motion_index(1)].x=200u<<8;
+ std::ostringstream boundary_input_before(std::ios::binary);write_match_save(boundary_input_before,stopped,identity);
  blocked=step_match(stopped,{MatchInputKind::presentation_complete,seq},content);
- assert(blocked.unsupported==UnsupportedCapability::defender_contact && blocked.state.last_sequence==stopped.last_sequence && blocked.state.flight_defenders==stopped.flight_defenders);
+ assert(!blocked.unsupported && blocked.state.session.phase==FieldSessionPhase::boundary_restart &&
+  blocked.state.session.current.field.ball_x==224 && blocked.state.session.current.field.ball_y==84 &&
+  blocked.state.session.current.field.selected_defenders==0 && blocked.state.retained_defense_action==2);
+ std::ostringstream boundary_input_after(std::ios::binary);write_match_save(boundary_input_after,stopped,identity);
+ assert(boundary_input_before.str()==boundary_input_after.str());
  received=step_match(survived.state,{MatchInputKind::presentation_complete,seq+1},content);
  assert(!received.unsupported && received.state.session.current.field.ball_owner==20);
  control=step_match(received.state,{MatchInputKind::tick,seq+2},content);
  assert(!control.unsupported && control.state.session.phase==FieldSessionPhase::control_ready);
 }
+
+static void random_provenance_save_tests() {
+ using namespace captain;
+ MatchConfig config{}; config.initial=PhaseSessionState{};
+ MatchContent content{};content.data=ShotContent{};
+ config.random_index=17;config.random_values_known=true;
+ auto made=create_match(config,content);
+ if(made.unsupported || !made.state.random_values_known)throw std::runtime_error("Initialization lost E2/E3 provenance");
+ const auto identity=match_content_identity("provenance",{},{});
+ auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ constexpr std::size_t version_offset=8, length_offset=9, checksum_offset=13, header_size=17;
+ const auto bytes=serial(made.state);
+ if(static_cast<unsigned char>(bytes[version_offset])!=20)throw std::runtime_error("Known values did not emit v20");
+ std::istringstream in(bytes,std::ios::binary);auto loaded=load_match_save(in,identity);
+ if(!loaded.random_values_known || loaded.random_index!=17 || serial(loaded)!=bytes)throw std::runtime_error("v20 roundtrip changed provenance");
+ config.mode=MatchTimingMode::provisional_demo;config.seed=1;
+ if(create_match(config,content).unsupported!=UnsupportedCapability::initialization)throw std::runtime_error("Demo accepted authentic value provenance");
+ loaded.mode=MatchTimingMode::provisional_demo;loaded.demo_rng=1;
+ bool rejected=false;try{serial(loaded);}catch(const std::invalid_argument&){rejected=true;}
+ if(!rejected)throw std::runtime_error("Save accepted demo value provenance");
+ // Keep the header consistent with each malformed payload so the loader reaches the intended check.
+ const auto reject_payload=[&](std::string bad, const char* test, const char* expected) {
+  const auto length=static_cast<std::uint32_t>(bad.size()-header_size);
+  std::uint32_t crc=0xffffffffu;
+  for(std::size_t i=header_size;i<bad.size();++i) {
+   crc^=static_cast<unsigned char>(bad[i]);
+   for(unsigned bit=0;bit<8;++bit)
+    crc=(crc>>1)^(0xedb88320u&static_cast<std::uint32_t>(-static_cast<std::int32_t>(crc&1)));
+  }
+  crc=~crc;
+  for(unsigned i=0;i<4;++i) {
+   bad[length_offset+i]=static_cast<char>(length>>(8*i));
+   bad[checksum_offset+i]=static_cast<char>(crc>>(8*i));
+  }
+  try {
+   std::istringstream input(bad,std::ios::binary);
+   load_match_save(input,identity);
+  } catch(const std::invalid_argument& error) {
+   if(std::string(error.what())==expected)return;
+   throw std::runtime_error(std::string(test)+" rejected at the wrong check: "+error.what());
+  }
+  throw std::runtime_error(std::string(test)+" was accepted");
+ };
+
+ auto read32=[&](std::size_t n){std::uint32_t v=0;for(unsigned i=0;i<4;++i)v|=std::uint32_t(static_cast<unsigned char>(bytes[n+i]))<<(i*8);return v;};
+ const auto mode=header_size+32+4+read32(header_size+32)+8+2+4096;
+ auto tampered_mode=bytes;
+ tampered_mode[mode]=1;tampered_mode[mode+1]=1;
+ reject_payload(tampered_mode,"Tampered demo provenance","Provisional random values cannot have original provenance");
+
+ auto missing_menu=bytes;
+ const auto runner_flag=missing_menu.size()-2;
+ missing_menu[runner_flag]=1;
+ missing_menu.insert(runner_flag+1,1,12);
+ reject_payload(missing_menu,"V20 runner without a defense menu","Saved one-two is missing its pass state");
+
+ auto trailing=bytes;
+ trailing.push_back(0);
+ reject_payload(trailing,"V20 trailing payload byte","Unexpected match save data");
+
+ auto legacy=made.state;legacy.random_values_known=false;
+ auto old=serial(legacy);if(static_cast<unsigned char>(old[version_offset])!=18)throw std::runtime_error("Legacy writer changed version");
+ std::istringstream old_in(old,std::ios::binary);if(load_match_save(old_in,identity).random_values_known)throw std::runtime_error("Legacy save invented provenance");
+
+ // Serialize a valid v19 menu and runner to exercise v20 truncation past the menu-presence check.
+ auto one_two=legacy;
+ one_two.mode=MatchTimingMode::provisional_demo;
+ one_two.demo_rng=1;
+ one_two.session.current.field.side=11;
+ one_two.session.current.field.ball_owner=12;
+ one_two.session.recovery=RecoveryContext{};
+ one_two.session.scheduling=SchedulingContext{};
+ one_two.session.action=ActionContext{};
+ one_two.session.action->action=3;
+ auto& menu=one_two.defense_menu.emplace();
+ menu.stage=MatchDefenseStage::ai_chosen;
+ menu.ai_pass_target=MatchAiPassTarget{13,30};
+ menu.one_two_runner=12;
+ auto runner_bytes=serial(one_two);
+ if(static_cast<unsigned char>(runner_bytes[version_offset])!=19)throw std::runtime_error("Runner save did not emit v19");
+ std::istringstream runner_in(runner_bytes,std::ios::binary);
+ const auto restored_runner=load_match_save(runner_in,identity);
+ if(!restored_runner.defense_menu || restored_runner.defense_menu->one_two_runner!=12 ||
+    restored_runner.random_values_known || serial(restored_runner)!=runner_bytes)
+  throw std::runtime_error("V19 runner roundtrip changed its save");
+
+ runner_bytes[version_offset]=20;
+ runner_bytes.insert(runner_bytes.size()-1,1,1); // v20 has_runner, followed by the v19 runner ID.
+ reject_payload(runner_bytes,"V20 missing provenance byte","Truncated match save");
+ runner_bytes.pop_back();
+ reject_payload(runner_bytes,"V20 missing runner byte","Truncated match save");
+}
+
+static int placeholder_random_tests(int argc,char** argv) {try {
+ using namespace captain;if(argc!=6)return 2;
+ auto read=[](const char* path){std::ifstream f(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(f),{});};
+ auto pack=read(argv[2]),distance=read(argv[3]),velocity=read(argv[4]);
+ auto identity=match_content_identity(pack,distance,velocity);
+ std::istringstream ps(pack),ds(distance),vs(velocity),saved(read(argv[5]),std::ios::binary);
+ MatchContent content{};content.data=load_shot_content(ps);content.pass_distance=read_pass_distance_content(ds);content.ball_velocity=read_ball_velocity_content(vs);
+ auto state=load_match_save(saved,identity);
+ for(unsigned n=0;n<2;++n) {
+  if(!is_placeholder_presentation_pending(state.session.phase))throw std::runtime_error("Expected pending placeholder");
+  state.random_memory.known[0x17]=state.random_memory.known[0x700]=true;
+  state.random_memory.bytes[0x17]=77;state.random_memory.bytes[0x700]=88;
+  state.random_index=17;state.random_values_known=true;
+  auto blocked=step_match(state,client_input(state,0,0),content);
+  if(!blocked.unsupported || !blocked.state.random_values_known || !blocked.state.random_index || !blocked.state.random_memory.known[0x17])throw std::runtime_error("Failed placeholder tick mutated provenance");
+  auto next=step_match(state,client_input(state,0,0,true),content);
+  if(next.unsupported || next.state.random_values_known || next.state.random_index || next.state.random_memory.known[0x17] || next.state.random_memory.known[0x700] || !next.state.random_memory.known[0x300] || next.state.random_memory.bytes[0x17]!=77 || next.state.random_memory.bytes[0x700]!=88)throw std::runtime_error("Placeholder retained stale frame inputs");
+  state=std::move(next.state);
+  if(n==0){auto announce=step_match(state,client_input(state,0,0),content);if(announce.unsupported)throw std::runtime_error("Defender announcement blocked");state=std::move(announce.state);}
+ }
+ if(state.session.phase!=FieldSessionPhase::route1_defender_wait_pending || !step_match(state,client_input(state,0,0),content).unsupported)throw std::runtime_error("Live wait guard changed");
+ std::cout<<"PASS live placeholder invalidation and guarded wait\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+
 static int regular_tests() {
+ random_provenance_save_tests();
  using namespace captain;
  MatchConfig cfg{}; static MatchContent content{};
  static auto missing=create_match(cfg,content);
@@ -3598,7 +4305,7 @@ MatchConfig demo{};demo.initial=pre;demo.mode=MatchTimingMode::provisional_demo;
  auto early_flight=step_match(prepared.state,{MatchInputKind::tick,10},content);
  assert(early_flight.unsupported==UnsupportedCapability::presentation && early_flight.state.last_sequence==9);
  auto handoff=step_match(prepared.state,{MatchInputKind::presentation_complete,10},content);
- assert(!handoff.unsupported && handoff.state.pass_stage==MatchPassStage::handoff && handoff.state.session.recovery->ball_variant==1);
+ assert(!handoff.unsupported && handoff.state.pass_stage==MatchPassStage::handoff && handoff.state.session.recovery->ball_variant==2);
  auto recipient_state=handoff.state;recipient_state.session.ordinary_pass_candidates->scanned=true;
  recipient_state.session.ordinary_pass_candidates->candidates.count=1;recipient_state.session.ordinary_pass_candidates->candidates.allied_count=1;
  recipient_state.session.ordinary_pass_candidates->candidates.ids[0]=6;recipient_state.session.ordinary_pass_recipient=6;
@@ -3650,6 +4357,16 @@ MatchConfig demo{};demo.initial=pre;demo.mode=MatchTimingMode::provisional_demo;
  };
  verify_checkpoint(c1.state);verify_checkpoint(prepared.state);verify_checkpoint(handoff.state);
  verify_checkpoint(target_result.state);verify_checkpoint(flight.state);
+ // Invalidated sampled bytes stay unavailable after the existing match-save roundtrip.
+ auto unknown_frame=crossing.state;
+ unknown_frame.random_memory.known[0x17]=true;unknown_frame.random_memory.bytes[0x17]=77;
+ unknown_frame.random_memory.known[0x700]=true;unknown_frame.random_memory.bytes[0x700]=88;
+ unknown_frame.random_index=65;
+ invalidate_unmodeled_random_frame_inputs(unknown_frame.random_memory,unknown_frame.random_index);
+ auto unknown_restored=verify_checkpoint(unknown_frame);
+ if(unknown_restored.random_index || unknown_restored.random_memory.known[0x17] || unknown_restored.random_memory.bytes[0x17]!=77 ||
+    unknown_restored.random_memory.known[0x700] || unknown_restored.random_memory.bytes[0x700]!=88)
+  throw std::runtime_error("Unmodeled-frame random invalidation did not survive save/load");
  crossing.state.random_memory.bytes[17]=77;crossing.state.random_memory.known[17]=true;
  std::ostringstream checkpoint(std::ios::binary);write_match_save(checkpoint,crossing.state,identity);
  std::istringstream resume_stream(checkpoint.str(),std::ios::binary);auto restored_match=load_match_save(resume_stream,identity);
@@ -3717,8 +4434,19 @@ MatchConfig demo{};demo.initial=pre;demo.mode=MatchTimingMode::provisional_demo;
  assert(rejected_target.unsupported==UnsupportedCapability::phase && rejected_target.state.last_sequence==flight_state.last_sequence);
  auto moved_recipient=flight_state;
  moved_recipient.session.current.field.motion[field_motion_index(6)].x+=256;
- auto unsupported_reception=step_match(moved_recipient,{MatchInputKind::presentation_complete,seq},content);
- assert(unsupported_reception.unsupported==UnsupportedCapability::phase && unsupported_reception.state.last_sequence==flight_state.last_sequence);
+ std::ostringstream moved_before(std::ios::binary);write_match_save(moved_before,moved_recipient,identity);
+ const auto moved_received=step_match(moved_recipient,{MatchInputKind::presentation_complete,seq},content);
+ const auto& current_receiver=moved_recipient.session.current.field.motion[field_motion_index(6)];
+ if(moved_received.unsupported || moved_received.state.session.current.field.ball_owner!=6 ||
+    moved_received.state.session.current.field.ball_x!=(current_receiver.x>>8) ||
+    moved_received.state.session.current.field.ball_y!=(current_receiver.y>>8) ||
+    moved_received.state.session.current.field.ball_cell!=field_cell_at(current_receiver.x>>8,current_receiver.y>>8) ||
+    !moved_received.state.ball_fraction ||
+    moved_received.state.ball_fraction->x!=static_cast<std::uint8_t>(flight_state.pass_trajectory->x) ||
+    moved_received.state.ball_fraction->y!=static_cast<std::uint8_t>(flight_state.pass_trajectory->y))
+  throw std::runtime_error("Original E6EC reception must snap to the current recipient and preserve fractions");
+ std::ostringstream moved_after(std::ios::binary);write_match_save(moved_after,moved_recipient,identity);
+ if(moved_before.str()!=moved_after.str())throw std::runtime_error("Successful current-recipient snap changed its input");
  auto received=step_match(flight_state,{MatchInputKind::presentation_complete,seq},content);
  auto resumed_received=step_match(resumed_flight,{MatchInputKind::presentation_complete,seq},content);
  assert(!received.unsupported && received.state.session.phase==FieldSessionPhase::player_control && received.state.session.current.field.ball_owner==6);
@@ -3829,6 +4557,8 @@ MatchConfig demo{};demo.initial=pre;demo.mode=MatchTimingMode::provisional_demo;
  assert(defense_ai.unsupported==UnsupportedCapability::content && defense_ai.state.last_sequence==6);
  assert(verify_checkpoint(defense_complete.state).defense_menu->stage==MatchDefenseStage::complete);
  auto legacy_menu_save=[](std::string bytes,std::uint8_t version) {
+  assert(bytes.back()==0);bytes.pop_back(); // Version18 keeper-position tracking is absent.
+  assert(bytes.back()==0);bytes.pop_back(); // Version17 action5 projection is unknown.
   assert(bytes.back()==0);bytes.pop_back(); // Version16 outlet recipient is unknown.
   assert(bytes.back()==0);bytes.pop_back(); // Version15 keeper position is unknown.
   if(bytes.back()!=0){assert(static_cast<unsigned char>(bytes.back())==6);bytes.pop_back();assert(bytes.back()==1);}
@@ -3904,7 +4634,7 @@ MatchConfig demo{};demo.initial=pre;demo.mode=MatchTimingMode::provisional_demo;
  auto ai_flight_restored=verify_checkpoint(ai_flight.state);
  assert(ai_flight_restored.defense_menu->ai_trajectory->x==ai_flight.state.defense_menu->ai_trajectory->x);
  std::ostringstream save_v9_source(std::ios::binary);write_match_save(save_v9_source,ai_flight.state,identity);
- auto save_v9=save_v9_source.str();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();save_v9[8]=9;
+ auto save_v9=save_v9_source.str();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();assert(save_v9.back()==0);save_v9.pop_back();save_v9[8]=9;
  const auto v9_length=static_cast<std::uint32_t>(save_v9.size()-17);std::uint32_t v9_crc=0xffffffffu;
  for(std::size_t i=17;i<save_v9.size();++i){v9_crc^=static_cast<unsigned char>(save_v9[i]);for(unsigned j=0;j<8;++j)v9_crc=(v9_crc>>1)^(0xedb88320u&static_cast<std::uint32_t>(-static_cast<std::int32_t>(v9_crc&1)));}
  v9_crc=~v9_crc;for(unsigned i=0;i<4;++i){save_v9[9+i]=static_cast<char>(v9_length>>(8*i));save_v9[13+i]=static_cast<char>(v9_crc>>(8*i));}
@@ -4031,25 +4761,2764 @@ static int keeper_outlet_choices(int argc,char** argv) {
  }
  if(records.peek()!=std::char_traits<char>::eof())throw std::runtime_error("Extra keeper outlet choice cases");return 0;
 }
-int main(int argc,char** argv) {
+static int player7_tackle_loss_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=5)return 2;
+ std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3;
+ MatchContent content{};content.data=load_shot_content(pack);
+ auto compared=step_match(state,{MatchInputKind::tick,1},content);
+ if(compared.unsupported || compared.state.session.phase!=FieldSessionPhase::ordinary_pass_defender_compared || compared.state.session.area_sequence_result!=1 || compared.state.session.area_contact->loss!=1 || compared.state.session.action->power!=7)
+  throw std::runtime_error("Player7 tackle comparison did not preserve original pre-contact power and loss");
+  {MatchContentIdentity identity{};identity[0]=42;std::ostringstream saved(std::ios::binary);write_match_save(saved,compared.state,identity);std::istringstream input(saved.str(),std::ios::binary);auto loaded=load_match_save(input,identity);if(loaded.session.area_sequence_result!=1 || loaded.session.area_contact->loss!=1 || loaded.session.action->power!=7)throw std::runtime_error("Player7 comparison save did not roundtrip");}
+ auto clocked=step_match(compared.state,{MatchInputKind::presentation_complete,2},content);
+ if(clocked.unsupported || clocked.state.session.phase!=FieldSessionPhase::ordinary_pass_first_contact_clock || clocked.state.session.action->power!=6 || clocked.state.session.current.clock.remaining!=174 || clocked.state.session.control->facing!=0)
+  throw std::runtime_error("Player7 tackle contact did not apply original power loss and clock");
+   {MatchContentIdentity identity{};identity[0]=42;std::ostringstream saved(std::ios::binary);write_match_save(saved,clocked.state,identity);std::istringstream input(saved.str(),std::ios::binary);auto loaded=load_match_save(input,identity);if(loaded.session.action->power!=6 || loaded.session.control->facing!=0)throw std::runtime_error("Player7 contact save did not roundtrip");}
+ auto prepared=step_match(clocked.state,{MatchInputKind::tick,3},content);
+ if(prepared.unsupported || prepared.state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_prepared || prepared.state.session.recovery->opposing_player!=20 || prepared.state.session.action->power!=6)
+  throw std::runtime_error("Player7 second defender preparation stopped");
+  auto second=step_match(prepared.state,{MatchInputKind::tick,4},content);
+ if(second.unsupported || second.state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_compared || second.state.session.area_sequence_result!=3 || second.state.session.area_contact->defense_subtype!=0)
+  throw std::runtime_error("Player7 second defender interception comparison stopped");
+ auto possession=step_match(second.state,{MatchInputKind::presentation_complete,5},content);
+ if(possession.unsupported || possession.state.session.phase!=FieldSessionPhase::player_control || possession.state.session.current.field.side!=11 || possession.state.session.current.field.ball_owner!=20 || possession.state.session.current.clock.remaining!=172)
+  throw std::runtime_error("Player7 second defender interception did not hand over possession");
+  auto ready=step_match(possession.state,{MatchInputKind::tick,6},content);
+ if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready || ready.state.session.current.field.ball_owner!=20)
+  throw std::runtime_error("Player7 intercepted pass did not reach player20 control");
+ std::ofstream ready_output(std::string(argv[4])+".ready",std::ios::binary);write_phase_session(ready_output,ready.state.session);
+ std::ofstream possession_output(std::string(argv[4])+".possession",std::ios::binary);write_phase_session(possession_output,possession.state.session);
+ std::ofstream second_output(std::string(argv[4])+".second",std::ios::binary);write_phase_session(second_output,second.state.session);
+ std::ofstream prepared_output(std::string(argv[4])+".prepared",std::ios::binary);write_phase_session(prepared_output,prepared.state.session);
+ std::ofstream output(argv[4],std::ios::binary);write_phase_session(output,clocked.state.session);
+ if(!output)throw std::runtime_error("Cannot write player7 regression checkpoint");
+ std::cout<<"Player7 first defender result1 contact matched captured result, loss, power and clock\n";
+ return 0;
+}
+static int player20_prompt_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3714555526u;state.ball_fraction=MatchBallFraction{0,0};
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const std::uint8_t inputs[]={0,4,128,0,128};
+ for(unsigned i=0;i<5;++i){auto next=step_match(state,client_input(state,0,inputs[i]),content);if(next.unsupported)throw std::runtime_error("Player20 prompt stopped");state=std::move(next.state);
+  if(state.session.control->display_parameter || state.session.control->motion_requested || state.session.action->cursor!=(i>=3?1:0) || state.session.action->flash_counter!=(i?192:13))throw std::runtime_error("Player20 prompt presentation differs from original");
+  std::ofstream file(std::string(argv[4])+std::to_string(i),std::ios::binary);write_phase_session(file,state.session);
+ }
+  if(!state.defense_menu || state.defense_menu->stage!=MatchDefenseStage::complete)throw std::runtime_error("Player20 prompt did not finish");
+ auto choice=step_match(state,client_input(state,0,0),content);
+ if(choice.unsupported || !choice.state.defense_menu || choice.state.defense_menu->stage!=MatchDefenseStage::ai_chosen || choice.state.session.action->action!=3 || !choice.state.defense_menu->ai_pass_target || choice.state.defense_menu->ai_pass_target->recipient!=12 || choice.state.defense_menu->ai_pass_target->cell!=104)throw std::runtime_error("Player20 one-two choice stopped");
+  auto attack=step_match(choice.state,client_input(choice.state,0,0),content);
+ if(attack.unsupported || !attack.state.defense_menu || attack.state.defense_menu->stage!=MatchDefenseStage::attack_prepared || attack.state.session.action->power!=9)throw std::runtime_error("Player20 one-two attack preparation stopped");
+  auto presentation=step_match(attack.state,client_input(attack.state,0,0),content);
+ if(presentation.unsupported || !presentation.state.defense_menu || presentation.state.defense_menu->stage!=MatchDefenseStage::clock_pending || presentation.state.session.recovery->ball_variant!=2 || presentation.state.session.control->facing!=64 || presentation.state.session.control->last_carrier_cell!=128)throw std::runtime_error("Player20 one-two presentation stopped");
+ auto clocked=step_match(presentation.state,client_input(presentation.state,0,0),content);
+ if(clocked.unsupported || !clocked.state.defense_menu || clocked.state.defense_menu->stage!=MatchDefenseStage::dispatch_pending || clocked.state.session.current.clock.remaining!=163)throw std::runtime_error("Player20 one-two clock stopped");
+  auto movement=step_match(clocked.state,client_input(clocked.state,0,0),content);
+ if(movement.unsupported || !movement.state.defense_menu || movement.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff || movement.state.session.current.field.random_first!=0)throw std::runtime_error("Player20 one-two field movement stopped");
+  auto target=step_match(movement.state,client_input(movement.state,0,0),content);
+ if(target.unsupported || !target.state.defense_menu || target.state.defense_menu->stage!=MatchDefenseStage::ai_pass_target_ready || target.state.defense_menu->ai_pass_target->cell!=68)throw std::runtime_error("Player20 one-two moved target differs");
+  auto flight=step_match(target.state,client_input(target.state,0,0),content);
+ if(flight.unsupported || !flight.state.defense_menu || flight.state.defense_menu->stage!=MatchDefenseStage::ai_flight_ready || !flight.state.defense_menu->ai_trajectory)throw std::runtime_error("Player20 one-two flight setup stopped");
+ const auto& trajectory=*flight.state.defense_menu->ai_trajectory;
+ if(trajectory.x!=(113u<<8) || trajectory.y!=(137u<<8) || trajectory.vx!=0xff22 || trajectory.vy!=0x006d || trajectory.direction!=108 || trajectory.flags!=1)throw std::runtime_error("Player20 one-two trajectory differs from original");
+  auto flying=flight.state;const std::uint8_t cells[]={91,79,80};
+ for(unsigned i=0;i<3;++i){auto moved=step_match(flying,client_input(flying,0,0),content);if(moved.unsupported || !moved.state.defense_menu || moved.state.defense_menu->stage!=MatchDefenseStage::ai_flight_cell || *moved.state.defense_menu->ai_ball_cell!=cells[i])throw std::runtime_error("Player20 one-two flight cell differs");
+  auto scanned=step_match(moved.state,client_input(moved.state,0,0),content);if(scanned.unsupported || scanned.state.flight_defenders!=std::vector<std::uint8_t>{7})throw std::runtime_error("Player20 one-two flight defender differs");flying=std::move(scanned.state);
+ }
+ auto arrived=step_match(flying,client_input(flying,0,0),content);if(arrived.unsupported || !arrived.state.defense_menu || arrived.state.defense_menu->stage!=MatchDefenseStage::ai_flight_arrived || *arrived.state.defense_menu->ai_ball_cell!=68)throw std::runtime_error("Player20 one-two first flight arrival differs");
+ auto blocked=step_match(arrived.state,client_input(arrived.state,0,0),content);if(blocked.unsupported || blocked.state.session.phase!=FieldSessionPhase::player_control || blocked.state.session.current.field.ball_owner!=14 || blocked.state.session.current.clock.remaining!=161 || blocked.state.session.current.field.ball_x!=82 || blocked.state.session.current.field.ball_y!=140 || !blocked.state.retained_defense_action || *blocked.state.retained_defense_action!=2)throw std::runtime_error("Player20 one-two defender recovery differs from original");
+  auto recovered=step_match(blocked.state,client_input(blocked.state,0,0),content);if(recovered.unsupported || recovered.state.session.phase!=FieldSessionPhase::control_ready || recovered.state.session.current.field.ball_owner!=14)throw std::runtime_error("Player14 one-two recovery control stopped");
+ std::ofstream recovered_output(std::string(argv[4])+"recovered",std::ios::binary);write_phase_session(recovered_output,recovered.state.session);
+ std::ofstream blocked_output(std::string(argv[4])+"blocked",std::ios::binary);write_phase_session(blocked_output,blocked.state.session);
+ std::ofstream flight_output(std::string(argv[4])+"flight",std::ios::binary);write_phase_session(flight_output,flight.state.session);
+ std::ofstream target_output(std::string(argv[4])+"target",std::ios::binary);write_phase_session(target_output,target.state.session);
+ std::ofstream movement_output(std::string(argv[4])+"movement",std::ios::binary);write_phase_session(movement_output,movement.state.session);
+ std::ofstream clock_output(std::string(argv[4])+"clock",std::ios::binary);write_phase_session(clock_output,clocked.state.session);
+ std::ofstream prepared(std::string(argv[4])+"attack",std::ios::binary);write_phase_session(prepared,attack.state.session);
+ std::ofstream chosen(std::string(argv[4])+"choice",std::ios::binary);write_phase_session(chosen,choice.state.session);
+ std::cout<<"Player20 skip defense menu matched original presentation state\n";return 0;
+}
+static int player14_shot_clock_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3075404792u;state.retained_defense_action=2;
+ MatchContent content{};content.data=load_shot_content(pack);auto next=step_match(state,client_input(state,0,0),content);
+ if(next.unsupported || next.state.session.phase!=FieldSessionPhase::shot_dispatch_ready || next.state.session.control->motion_requested!=1 || next.state.session.current.clock.remaining!=158)throw std::runtime_error("Player14 shot clock presentation differs from original");
+ std::ofstream file(argv[4],std::ios::binary);write_phase_session(file,next.state.session);return 0;
+}
+static int player14_keeper_position_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1960422448u;
+ MatchContent content{};content.data=load_shot_content(pack);auto next=step_match(state,client_input(state,0,0),content);
+ if(next.unsupported || next.state.session.phase!=FieldSessionPhase::keeper_possession || !next.state.home_keeper_y || *next.state.home_keeper_y!=124)throw std::runtime_error("Player14 shot keeper position not retained after catch");
+ std::ofstream file(argv[4],std::ios::binary);write_phase_session(file,next.state.session);return 0;
+}
+static int player14_outlet_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=650564626u;state.home_keeper_y=124;state.ball_fraction=MatchBallFraction{140,32};
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned i=0;i<40;++i){auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error("Player14 catch outlet stopped");state=std::move(next.state);
+  if(i==3 && (!state.session.control || state.session.control->facing!=64))throw std::runtime_error("Player14 catch outlet facing differs from original");
+    {std::ofstream file(std::string(argv[4])+std::to_string(i),std::ios::binary);write_phase_session(file,state.session);}
+  {std::ofstream log(std::string(argv[4])+"flight.txt",std::ios::app);log<<i<<" "<<int(state.pass_stage)<<" "<<(state.pass_cell?int(*state.pass_cell):-1)<<" "<<(state.pass_trajectory?int(state.pass_trajectory->x):-1)<<" "<<(state.pass_trajectory?int(state.pass_trajectory->y):-1)<<" "<<state.flight_defenders.size()<<"\n";}
+  if(state.session.phase==FieldSessionPhase::control_ready){if(state.session.current.field.ball_owner!=5)throw std::runtime_error("Player14 outlet recipient differs");if(!state.home_keeper_y || *state.home_keeper_y!=124)throw std::runtime_error("Home goalkeeper Y was lost after outlet");return 0;}
+ }
+ throw std::runtime_error("Player14 outlet did not reach control");
+}
+static int player5_pass_facing_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1;state.pass_stage=MatchPassStage::awaiting_presentation;state.home_keeper_y=124;
+ MatchContent content{};content.data=load_shot_content(pack);
+ auto prep=step_match(state,client_input(state,0,0),content);if(prep.unsupported || prep.state.session.phase!=FieldSessionPhase::ordinary_pass_defender_prepared || prep.state.session.control->facing!=0)throw std::runtime_error("Player5 pass defender facing differs from original");
+ auto compared=step_match(prep.state,client_input(prep.state,0,0),content);if(compared.unsupported || compared.state.session.area_sequence_result!=3)throw std::runtime_error("Player5 pass comparison stopped");
+ auto intercepted=step_match(compared.state,client_input(compared.state,0,0),content);if(intercepted.unsupported || intercepted.state.session.current.field.ball_owner!=15 || intercepted.state.session.control->facing!=0 || !intercepted.state.home_keeper_y || *intercepted.state.home_keeper_y!=124)throw std::runtime_error("Player5 pass interception differs");
+ for(auto pair:{std::pair<const char*,const PhaseSessionState&>{"prepared",prep.state.session},{"compared",compared.state.session},{"handoff",intercepted.state.session}}){std::ofstream out(std::string(argv[4])+pair.first,std::ios::binary);write_phase_session(out,pair.second);}return 0;
+}
+static int player10_late_pass_defender_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3334597895u;state.home_keeper_y=124;state.ball_fraction=MatchBallFraction{91,244};state.pass_stage=MatchPassStage::awaiting_presentation;MatchContent content{};content.data=load_shot_content(pack);std::ifstream distance(argv[5],std::ios::binary),velocity(argv[6]);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error("Player10 late first defender stopped");{std::ofstream out(argv[4],std::ios::binary);write_phase_session(out,next.state.session);}auto compared=step_match(next.state,client_input(next.state,0,0),content);if(compared.unsupported)throw std::runtime_error("Player10 late first defender comparison stopped");{std::ofstream out(std::string(argv[4])+"-compared",std::ios::binary);write_phase_session(out,compared.state.session);}auto target=step_match(compared.state,client_input(compared.state,0,0),content);if(target.unsupported || target.state.session.area_sequence_result!=4 || target.state.session.current.clock.ball_mode!=129 || !target.state.session.human_pass_cursor || *target.state.session.human_pass_cursor!=52)throw std::runtime_error("Player10 result4 target entry stopped");{std::ofstream out(std::string(argv[4])+"-target",std::ios::binary);write_phase_session(out,target.state.session);}auto moved=step_match(target.state,client_input(target.state,1,1),content);if(moved.unsupported || !moved.state.session.human_pass_cursor || *moved.state.session.human_pass_cursor!=64 || !moved.state.session.ordinary_pass_candidates || moved.state.session.ordinary_pass_candidates->candidates.allied_count!=4 || moved.state.session.ordinary_pass_candidates->candidates.ids!=std::array<std::uint8_t,4>{3,5,8,9})throw std::runtime_error(std::string("Player10 result4 target movement stopped: ")+(moved.unsupported ? capability_name(*moved.unsupported) : std::to_string(moved.state.session.ordinary_pass_candidates ? moved.state.session.ordinary_pass_candidates->candidates.allied_count : 255)));{std::ofstream out(std::string(argv[4])+"-move",std::ios::binary);write_phase_session(out,moved.state.session);}auto chooser=step_match(moved.state,client_input(moved.state,0,128),content);if(chooser.unsupported || !chooser.state.target_chooser || chooser.state.target_chooser->index!=0)throw std::runtime_error("Player10 result4 teammate chooser stopped");{MatchContentIdentity identity{};identity[0]=46;std::ostringstream save(std::ios::binary);write_match_save(save,chooser.state,identity);std::istringstream reload(save.str(),std::ios::binary);chooser.state=load_match_save(reload,identity);}auto down=step_match(chooser.state,client_input(chooser.state,4,4),content);if(down.unsupported || !down.state.target_chooser || down.state.target_chooser->index!=1)throw std::runtime_error("Player10 result4 teammate chooser movement stopped");auto empty=step_match(target.state,client_input(target.state,0,128),content);if(empty.unsupported || empty.state.pass_stage!=MatchPassStage::handoff || !empty.state.session.ordinary_pass_recipient || *empty.state.session.ordinary_pass_recipient!=255)throw std::runtime_error("Player10 result4 empty target confirmation stopped");{std::ofstream out(std::string(argv[4])+"-empty",std::ios::binary);write_phase_session(out,empty.state.session);}auto selected=step_match(chooser.state,client_input(chooser.state,0,128),content);if(selected.unsupported || selected.state.pass_stage!=MatchPassStage::handoff || !selected.state.session.ordinary_pass_recipient || *selected.state.session.ordinary_pass_recipient!=3 || selected.state.target_chooser)throw std::runtime_error("Player10 result4 teammate confirmation stopped");{std::ofstream out(std::string(argv[4])+"-selected",std::ios::binary);write_phase_session(out,selected.state.session);}for(auto pair:{std::pair<const char*,MatchRuntimeState>{"empty-clock",empty.state},{"selected-clock",selected.state}}){auto clocked=step_match(pair.second,client_input(pair.second,0,0),content);if(clocked.unsupported || clocked.state.session.current.clock.remaining!=44 || clocked.state.session.current.clock.extra_time!=6 || clocked.state.session.current.field.elapsed!=19)throw std::runtime_error("Player10 result4 clock stopped");{MatchContentIdentity identity{};identity[0]=47;std::ostringstream save(std::ios::binary);write_match_save(save,clocked.state,identity);std::istringstream reload(save.str(),std::ios::binary);clocked.state=load_match_save(reload,identity);}std::ofstream out(std::string(argv[4])+"-"+pair.first,std::ios::binary);write_phase_session(out,clocked.state.session);auto flight=step_match(clocked.state,client_input(clocked.state,0,0),content);if(flight.unsupported || !flight.state.pass_target || !flight.state.pass_trajectory || (pair.first==std::string("empty-clock") ? flight.state.pass_stage!=MatchPassStage::flight_arrived : flight.state.pass_stage!=MatchPassStage::flight_ready))throw std::runtime_error(std::string("Player10 result4 flight setup stopped ")+(flight.unsupported ? capability_name(*flight.unsupported) : "wrong stage"));std::ofstream next(std::string(argv[4])+"-"+pair.first+"-flight",std::ios::binary);write_phase_session(next,flight.state.session);next.close();if(pair.first==std::string("empty-clock")){auto variant=flight.state;variant.session.current.field.random_first=87;variant.session.current.field.random_second=102;auto reception=step_match(variant,client_input(variant,0,0),content);if(reception.unsupported || reception.state.session.current.field.ball_owner!=13 || reception.state.session.recovery->ball_variant!=1 || reception.state.session.control->facing!=0 || reception.state.retained_defense_action!=1)throw std::runtime_error(std::string("Player10 result4 varied-random reception differs: ")+(reception.unsupported ? capability_name(*reception.unsupported) : std::to_string(reception.state.retained_defense_action.value_or(255))));{std::ofstream out(std::string(argv[4])+"-varied-received",std::ios::binary);write_phase_session(out,reception.state.session);}auto control=step_match(reception.state,client_input(reception.state,0,0),content);if(control.unsupported)throw std::runtime_error("Player10 varied-random control stopped");{MatchContentIdentity identity{};identity[0]=49;for(const auto* checkpoint:{&reception.state,&control.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);const auto restored=load_match_save(reload,identity);if(restored.home_keeper_y!=124 || restored.retained_defense_action!=1)throw std::runtime_error("Player10 varied receiver save lost state");}}{std::ofstream out(std::string(argv[4])+"-varied-ready",std::ios::binary);write_phase_session(out,control.state.session);}}auto journey=flight.state;journey.session.current.field.random_first=7;journey.session.current.field.random_second=237;for(unsigned i=0;i<40 && journey.session.phase!=FieldSessionPhase::player_control;++i){auto step=step_match(journey,client_input(journey,0,0),content);if(step.unsupported)throw std::runtime_error(std::string("Player10 result4 pass reception stopped: ")+pair.first+" phase "+std::to_string(static_cast<unsigned>(journey.session.phase))+" stage "+std::to_string(static_cast<unsigned>(journey.pass_stage))+" "+capability_name(*step.unsupported));journey=std::move(step.state);}const bool empty_case=pair.first==std::string("empty-clock");if(journey.session.phase!=FieldSessionPhase::player_control || journey.session.current.field.ball_owner!=(empty_case ? 1 : 3) || journey.retained_defense_action!=1 || (empty_case ? journey.session.recovery->ball_variant!=1 : (journey.session.current.field.ball_x!=89 || journey.session.current.field.ball_y!=117)))throw std::runtime_error("Player10 result4 receiver differs");{std::ofstream out(std::string(argv[4])+"-"+pair.first+"-received",std::ios::binary);write_phase_session(out,journey.session);}auto ready=step_match(journey,client_input(journey,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player10 result4 receiver control stopped");{MatchContentIdentity identity{};identity[0]=48;for(const auto* checkpoint:{&journey,&ready.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);const auto restored=load_match_save(reload,identity);if(restored.home_keeper_y!=124 || restored.retained_defense_action!=1)throw std::runtime_error("Player10 receiver save lost state");}}{std::ofstream out(std::string(argv[4])+"-"+pair.first+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}}return 0;
+}
+static int retry_opponent12_one_two_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=2375744930u;state.ball_fraction=MatchBallFraction{0,0};
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto choice=step_match(state,client_input(state,0,0),content);if(choice.unsupported || !choice.state.defense_menu || !choice.state.defense_menu->ai_pass_target || choice.state.session.action->action!=3 || choice.state.defense_menu->ai_pass_target->recipient!=13 || choice.state.defense_menu->ai_pass_target->cell!=89)throw std::runtime_error("Opponent12 one-two choice stopped");
+ {std::ofstream out(std::string(argv[4])+"-choice",std::ios::binary);write_phase_session(out,choice.state.session);}
+ auto prepared=step_match(choice.state,client_input(choice.state,0,0),content);if(prepared.unsupported)throw std::runtime_error("Opponent12 one-two preparation stopped");
+ {std::ofstream out(std::string(argv[4])+"-prepared",std::ios::binary);write_phase_session(out,prepared.state.session);}
+ auto presentation=step_match(prepared.state,client_input(prepared.state,0,0),content);if(presentation.unsupported)throw std::runtime_error("Opponent12 one-two presentation stopped");
+ {std::ofstream out(std::string(argv[4])+"-preclock",std::ios::binary);write_phase_session(out,presentation.state.session);}
+ auto clock=step_match(presentation.state,client_input(presentation.state,0,0),content);if(clock.unsupported || clock.state.session.current.clock.remaining!=164)throw std::runtime_error("Opponent12 one-two clock stopped");
+ {std::ofstream out(std::string(argv[4])+"-clock",std::ios::binary);write_phase_session(out,clock.state.session);}
+ auto moved=step_match(clock.state,client_input(clock.state,0,0),content);if(moved.unsupported || !moved.state.defense_menu || moved.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff)throw std::runtime_error("Opponent12 one-two movement stopped");
+ auto target=step_match(moved.state,client_input(moved.state,0,0),content);if(target.unsupported || !target.state.defense_menu || target.state.defense_menu->ai_pass_target->cell!=77)throw std::runtime_error("Opponent12 one-two target stopped");
+ {std::ofstream out(std::string(argv[4])+"-target",std::ios::binary);write_phase_session(out,target.state.session);}
+ auto journey=target.state;bool swapped=false;
+ for(unsigned i=0;i<60 && journey.session.phase!=FieldSessionPhase::player_control;++i){auto next=step_match(journey,client_input(journey,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Opponent12 one-two continuation stopped at ")+std::to_string(i)+" stage "+std::to_string(journey.defense_menu ? unsigned(journey.defense_menu->stage) : 255)+": "+capability_name(*next.unsupported));journey=std::move(next.state);if(journey.session.current.field.ball_owner==13)swapped=true;std::ofstream out(std::string(argv[4])+"-step-"+std::to_string(i),std::ios::binary);write_phase_session(out,journey.session);}
+ if(!swapped || journey.session.phase!=FieldSessionPhase::player_control || journey.session.current.field.ball_owner!=12 || journey.session.current.field.ball_x!=85 || journey.session.current.field.ball_y!=132)throw std::runtime_error("Opponent12 one-two return differs");
+ auto ready=step_match(journey,client_input(journey,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Opponent12 one-two control stopped");
+ if(!journey.ball_fraction || journey.ball_fraction->x!=194 || journey.ball_fraction->y!=155)throw std::runtime_error("Opponent12 return flight fraction differs");
+ MatchContentIdentity identity{};identity[0]=55;for(const auto* checkpoint:{&choice.state,&prepared.state,&target.state,&journey,&ready.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(restored.session.phase!=checkpoint->session.phase || restored.ball_fraction.has_value()!=checkpoint->ball_fraction.has_value())throw std::runtime_error("Opponent12 one-two save lost state");}
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int retry_player3_goal_interception_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=182999993u;state.ball_fraction=MatchBallFraction{220,60};MatchContent content{};content.data=load_shot_content(pack);
+ auto handoff=step_match(state,client_input(state,0,0),content);if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=13 || handoff.state.session.current.clock.remaining!=132)throw std::runtime_error("Retry player3 goal-area interception stopped");
+ {std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Retry player3 interception control stopped");
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int retry_player5_goal_race_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1789730604u;state.ball_fraction=MatchBallFraction{220,60};state.home_keeper_y=124;MatchContent content{};content.data=load_shot_content(pack);
+ auto handoff=step_match(state,client_input(state,0,0),content);if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=3)throw std::runtime_error("Retry player5 goal-area pass race stopped");
+ {std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Retry player5 goal-area race control stopped");
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}
+ MatchContentIdentity identity{};identity[0]=58;std::ostringstream save(std::ios::binary);write_match_save(save,ready.state,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(restored.session.current.field.ball_owner!=3 || restored.home_keeper_y!=124)throw std::runtime_error("Retry goal-area race save lost context");return 0;
+}
+static int retry_player9_next_pass_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3758563556u;state.ball_fraction=MatchBallFraction{220,60};state.home_keeper_y=124;MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);unsigned targets=0;
+ for(unsigned i=0;i<16;++i){const std::uint8_t button=i==0?2:i==1?128:state.session.phase==FieldSessionPhase::ordinary_human_pass_target?(targets++==0?1:128):0;auto next=step_match(state,client_input(state,button,button),content);if(next.unsupported)throw std::runtime_error(std::string("Retry player9 pass stopped at ")+std::to_string(i)+": "+capability_name(*next.unsupported));state=std::move(next.state);std::ofstream out(std::string(argv[4])+"-"+std::to_string(i),std::ios::binary);write_phase_session(out,state.session);if(state.session.phase==FieldSessionPhase::control_ready)break;}
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=7 || state.session.current.field.ball_x!=132 || state.session.current.field.ball_y!=140 || state.session.current.clock.remaining!=161)throw std::runtime_error("Retry player9 directed pass did not return player7 control");
+ MatchContentIdentity identity{};identity[0]=57;std::ostringstream save(std::ios::binary);write_match_save(save,state,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(restored.session.current.field.ball_owner!=7 || !restored.ball_fraction)throw std::runtime_error("Retry player7 directed pass save lost control state");return 0;
+}
+static int retry_player7_next_pass_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1416990971u;state.ball_fraction=MatchBallFraction{220,60};state.home_keeper_y=124;MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned i=0;i<12;++i){const std::uint8_t button=i==0?2:i==1?128:state.session.phase==FieldSessionPhase::ordinary_human_pass_target?128:0;auto next=step_match(state,client_input(state,button,button),content);if(next.unsupported)throw std::runtime_error(std::string("Retry player7 pass stopped at ")+std::to_string(i)+": "+capability_name(*next.unsupported));state=std::move(next.state);std::ofstream out(std::string(argv[4])+"-"+std::to_string(i),std::ios::binary);write_phase_session(out,state.session);if(state.session.phase==FieldSessionPhase::control_ready)break;}
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=9 || state.session.current.clock.remaining!=161)throw std::runtime_error("Retry player7 free pass did not return player9 control");
+ MatchContentIdentity identity{};identity[0]=56;std::ostringstream save(std::ios::binary);write_match_save(save,state,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(restored.session.current.field.ball_owner!=9 || !restored.ball_fraction)throw std::runtime_error("Retry player9 save lost control state");return 0;
+}
+static int retry_shot_keeper_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=523284560u;MatchContent content{};content.data=load_shot_content(pack);
+ auto opened=step_match(state,client_input(state,0,0),content);if(opened.unsupported)throw std::runtime_error("Retry shot goalkeeper menu did not open");
+ auto selected=step_match(opened.state,client_input(opened.state,1,1),content);if(selected.unsupported)throw std::runtime_error("Retry shot goalkeeper selection stopped");
+ auto compared=step_match(selected.state,client_input(selected.state,128,128),content);if(compared.unsupported || !compared.state.session.keeper_decision || compared.state.session.keeper_decision->result_code!=3 || compared.state.session.keeper_decision->defense_action!=0)throw std::runtime_error("Retry shot goalkeeper comparison differs");
+ {std::ofstream out(std::string(argv[4])+"-compared",std::ios::binary);write_phase_session(out,compared.state.session);}
+ auto caught=step_match(compared.state,client_input(compared.state,0,0),content);if(caught.unsupported || caught.state.session.phase!=FieldSessionPhase::keeper_possession || caught.state.home_keeper_y!=124)throw std::runtime_error("Retry shot goalkeeper catch position lost");
+ {std::ofstream out(std::string(argv[4])+"-caught",std::ios::binary);write_phase_session(out,caught.state.session);}return 0;
+}
+static int retry_live_defender_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3118163044u;state.ball_fraction=MatchBallFraction{0,0};MatchContent content{};content.data=load_shot_content(pack);
+ auto compared=step_match(state,client_input(state,0,0),content);if(compared.unsupported || compared.state.session.area_sequence_result!=1)throw std::runtime_error("Live defender first comparison stopped");
+ {std::ofstream out(std::string(argv[4])+"-compared",std::ios::binary);write_phase_session(out,compared.state.session);}
+ auto clock=step_match(compared.state,client_input(compared.state,0,0),content);if(clock.unsupported || clock.state.session.current.clock.remaining!=169 || clock.state.session.action->power!=7)throw std::runtime_error("Live defender first clock stopped");
+ {std::ofstream out(std::string(argv[4])+"-clock",std::ios::binary);write_phase_session(out,clock.state.session);}
+ auto second=step_match(clock.state,client_input(clock.state,0,0),content);if(second.unsupported || second.state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_prepared)throw std::runtime_error("Live defender second preparation stopped");
+ {std::ofstream out(std::string(argv[4])+"-second",std::ios::binary);write_phase_session(out,second.state.session);}
+ auto result=step_match(second.state,client_input(second.state,0,0),content);if(result.unsupported || result.state.session.area_sequence_result!=2)throw std::runtime_error("Live defender second comparison stopped");
+ {std::ofstream out(std::string(argv[4])+"-result",std::ios::binary);write_phase_session(out,result.state.session);}
+ auto recovery=step_match(result.state,client_input(result.state,0,0),content);if(recovery.unsupported || recovery.state.session.phase!=FieldSessionPhase::ball_recovery || recovery.state.retained_defense_action!=2)throw std::runtime_error("Live defender blocked-pass recovery or retained action differs");
+ {std::ofstream out(std::string(argv[4])+"-recovery",std::ios::binary);write_phase_session(out,recovery.state.session);}
+ auto handoff=step_match(recovery.state,client_input(recovery.state,0,0),content);if(handoff.unsupported || handoff.state.session.current.field.ball_owner!=12)throw std::runtime_error(std::string("Live defender recovered possession stopped: ")+(handoff.unsupported ? capability_name(*handoff.unsupported) : "phase "+std::to_string(unsigned(handoff.state.session.phase))+" owner "+std::to_string(handoff.state.session.current.field.ball_owner)));
+ {std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto control=step_match(handoff.state,client_input(handoff.state,0,0),content);if(control.unsupported || control.state.session.phase!=FieldSessionPhase::player_control)throw std::runtime_error("Live defender recovery continuation stopped");
+ auto ready=step_match(control.state,client_input(control.state,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Live defender recovered control stopped");
+ MatchContentIdentity identity{};identity[0]=54;for(const auto* checkpoint:{&recovery.state,&handoff.state,&control.state,&ready.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(!restored.ball_fraction || restored.ball_fraction->x!=0 || restored.ball_fraction->y!=0)throw std::runtime_error("Live defender recovery save lost fractions");}
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int retry_player3_interception_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1;state.ball_fraction=MatchBallFraction{0,0};
+ MatchContent content{};content.data=load_shot_content(pack);auto handoff=step_match(state,client_input(state,0,0),content);
+ if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=16 || handoff.state.session.current.field.side!=11)throw std::runtime_error("Player3 intercepted pass did not hand off to opponent16");
+ {std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player3 intercepted pass opponent control did not start");
+ MatchContentIdentity identity{};identity[0]=53;for(const auto* checkpoint:{&handoff.state,&ready.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(!restored.ball_fraction || restored.ball_fraction->x!=0 || restored.ball_fraction->y!=0)throw std::runtime_error("Player3 interception save lost fractions");}
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int live_first_same_cell_race_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1;state.ball_fraction=MatchBallFraction{0,0};
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto handoff=step_match(state,client_input(state,0,0),content);if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=3)throw std::runtime_error("First same-cell free pass did not reach player3");
+ {std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("First same-cell free pass control did not start");
+ MatchContentIdentity identity{};identity[0]=52;for(const auto* checkpoint:{&handoff.state,&ready.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(!restored.ball_fraction || restored.ball_fraction->x!=0 || restored.ball_fraction->y!=0)throw std::runtime_error("First same-cell pass save lost fractions");}
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int live_free_pass_opponent_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1;state.ball_fraction=MatchBallFraction{0,0};
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto handoff=step_match(state,client_input(state,0,0),content);
+ if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=21 || handoff.state.session.current.field.side!=11)throw std::runtime_error("Free-pass opponent winner did not reach control");
+ {std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Free-pass opponent control did not start");
+ MatchContentIdentity identity{};identity[0]=51;for(const auto* checkpoint:{&handoff.state,&ready.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(!restored.ball_fraction || restored.ball_fraction->x!=0 || restored.ball_fraction->y!=0)throw std::runtime_error("Free-pass opponent save lost fractions");}
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int live_same_cell_teammate_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3421238237u;state.ball_fraction=MatchBallFraction{0,0};
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto handoff=step_match(state,client_input(state,0,0),content);
+ if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=4)throw std::runtime_error("Same-cell teammate pass did not reach receiver control");
+ {std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);
+ if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Same-cell teammate receiver control did not start");
+ MatchContentIdentity identity{};identity[0]=50;for(const auto* checkpoint:{&handoff.state,&ready.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream reload(save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);if(!restored.ball_fraction || restored.ball_fraction->x!=0 || restored.ball_fraction->y!=0)throw std::runtime_error("Same-cell receiver save lost ball fractions");}
+ {std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}
+ auto journey=ready.state;bool menu=false;for(unsigned i=0;i<50;++i){const bool open=journey.session.phase==FieldSessionPhase::control_ready;auto next=step_match(journey,client_input(journey,open ? 64 : 0,open ? 64 : 0),content);if(next.unsupported)throw std::runtime_error(std::string("Same-cell next decision stopped: ")+capability_name(*next.unsupported));journey=std::move(next.state);if(journey.session.phase==FieldSessionPhase::human_action_menu){menu=true;break;}}if(!menu)throw std::runtime_error("Same-cell recipient did not reach another action menu");return 0;
+}
+static int player2_clock12_defenders_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=163254044u;state.ball_fraction=MatchBallFraction{224,246};state.pass_stage=MatchPassStage::awaiting_presentation;MatchContent content{};content.data=load_shot_content(pack);std::ifstream distance(argv[5],std::ios::binary),velocity(argv[6]);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);auto prepared=step_match(state,client_input(state,0,0),content);if(prepared.unsupported)throw std::runtime_error("Player2 clock12 defender preparation stopped");auto journey=prepared.state;{std::ofstream out(std::string(argv[4])+"-prepare-0",std::ios::binary);write_phase_session(out,journey.session);}for(unsigned slot=0;slot<2;++slot){auto compared=step_match(journey,client_input(journey,0,0),content);if(compared.unsupported || compared.state.session.area_sequence_result!=1)throw std::runtime_error("Player2 clock12 defender comparison stopped at "+std::to_string(slot));{std::ofstream out(std::string(argv[4])+"-compare-"+std::to_string(slot),std::ios::binary);write_phase_session(out,compared.state.session);}auto clock=step_match(compared.state,client_input(compared.state,0,0),content);if(clock.unsupported)throw std::runtime_error("Player2 clock12 defender clock stopped at "+std::to_string(slot));{std::ofstream out(std::string(argv[4])+"-clock-"+std::to_string(slot),std::ios::binary);write_phase_session(out,clock.state.session);}auto next=step_match(clock.state,client_input(clock.state,0,0),content);if(next.unsupported)throw std::runtime_error("Player2 clock12 defender continuation stopped at "+std::to_string(slot));journey=std::move(next.state);{std::ofstream out(std::string(argv[4])+"-next-"+std::to_string(slot),std::ios::binary);write_phase_session(out,journey.session);}}auto moved=step_match(journey,client_input(journey,0,0),content);if(moved.unsupported || moved.state.session.phase!=FieldSessionPhase::ordinary_pass_field_moved)throw std::runtime_error("Player2 clock12 field movement stopped");{std::ofstream out(std::string(argv[4])+"-moved",std::ios::binary);write_phase_session(out,moved.state.session);}auto target=step_match(moved.state,client_input(moved.state,0,0),content);if(target.unsupported)throw std::runtime_error("Player2 flight target stopped");{std::ofstream out(std::string(argv[4])+"-target",std::ios::binary);write_phase_session(out,target.state.session);}auto handoff=step_match(target.state,client_input(target.state,0,0),content);if(handoff.unsupported || handoff.state.session.current.field.ball_owner!=13 || handoff.state.session.current.field.side!=11)throw std::runtime_error("Player2 same-cell race stopped");{std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);if(ready.unsupported)throw std::runtime_error("Player2 race receiver control stopped");{std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int player3_clock22_first_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=523591549u;state.ball_fraction=MatchBallFraction{224,246};state.pass_stage=MatchPassStage::awaiting_presentation;MatchContent content{};content.data=load_shot_content(pack);auto prepared=step_match(state,client_input(state,0,0),content);if(prepared.unsupported)throw std::runtime_error("Player3 clock22 defender preparation stopped");{std::ofstream out(std::string(argv[4])+"-prepared",std::ios::binary);write_phase_session(out,prepared.state.session);}auto compared=step_match(prepared.state,client_input(prepared.state,0,0),content);if(compared.unsupported || compared.state.session.area_sequence_result!=1)throw std::runtime_error("Player3 clock22 defender comparison stopped");{std::ofstream out(std::string(argv[4])+"-compared",std::ios::binary);write_phase_session(out,compared.state.session);}auto clock=step_match(compared.state,client_input(compared.state,0,0),content);if(clock.unsupported || clock.state.session.phase!=FieldSessionPhase::ordinary_pass_first_contact_clock || clock.state.session.current.clock.remaining!=21)throw std::runtime_error("Player3 clock22 first contact stopped");{std::ofstream out(std::string(argv[4])+"-clock",std::ios::binary);write_phase_session(out,clock.state.session);}auto second=step_match(clock.state,client_input(clock.state,0,0),content);if(second.unsupported || second.state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_prepared || second.state.session.recovery->opposing_player!=15)throw std::runtime_error("Player3 clock22 second defender preparation stopped");{std::ofstream out(std::string(argv[4])+"-second",std::ios::binary);write_phase_session(out,second.state.session);}auto journey=second.state;for(unsigned slot=1;slot<=3;++slot){auto compared_next=step_match(journey,client_input(journey,0,0),content);if(compared_next.unsupported || compared_next.state.session.area_sequence_result!=(slot==3 ? 2 : 1))throw std::runtime_error("Player3 later defender comparison stopped at "+std::to_string(slot));{std::ofstream out(std::string(argv[4])+"-compare-"+std::to_string(slot),std::ios::binary);write_phase_session(out,compared_next.state.session);}if(slot==3){journey=std::move(compared_next.state);break;}auto clock_next=step_match(compared_next.state,client_input(compared_next.state,0,0),content);if(clock_next.unsupported)throw std::runtime_error("Player3 later defender clock stopped at "+std::to_string(slot));{std::ofstream out(std::string(argv[4])+"-clock-"+std::to_string(slot),std::ios::binary);write_phase_session(out,clock_next.state.session);}auto prepared_next=step_match(clock_next.state,client_input(clock_next.state,0,0),content);if(prepared_next.unsupported)throw std::runtime_error("Player3 later defender preparation stopped at "+std::to_string(slot));journey=std::move(prepared_next.state);{std::ofstream out(std::string(argv[4])+"-prepare-"+std::to_string(slot+1),std::ios::binary);write_phase_session(out,journey.session);}}auto recovery=step_match(journey,client_input(journey,0,0),content);if(recovery.unsupported || recovery.state.session.phase!=FieldSessionPhase::ball_recovery || recovery.state.session.current.clock.remaining!=17)throw std::runtime_error("Player3 fourth defender recovery stopped");{std::ofstream out(std::string(argv[4])+"-recovery",std::ios::binary);write_phase_session(out,recovery.state.session);}auto post=recovery.state;for(unsigned i=0;i<8 && post.session.phase!=FieldSessionPhase::player_control;++i){auto step=step_match(post,client_input(post,0,0),content);if(step.unsupported)throw std::runtime_error(std::string("Player3 clock22 recovery continuation stopped: ")+capability_name(*step.unsupported));post=std::move(step.state);}if(post.session.phase!=FieldSessionPhase::player_control || post.session.current.field.ball_owner!=2 || post.session.current.field.ball_x!=140 || post.session.current.field.ball_y!=154)throw std::runtime_error("Player3 clock22 recovery owner differs");{std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,post.session);}auto ready=step_match(post,client_input(post,0,0),content);if(ready.unsupported)throw std::runtime_error("Player2 clock22 control stopped");{std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int player3_late_defense_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3487357690u;MatchContent content{};content.data=load_shot_content(pack);auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported || !next.state.session.ordinary_pass_defenses || next.state.session.ordinary_pass_defenses->count!=2 || next.state.session.ordinary_pass_defenses->actions[1]!=0)throw std::runtime_error("Player3 second defender block stopped");std::ofstream out(argv[4],std::ios::binary);write_phase_session(out,next.state.session);return 0;
+}
+static int player6_late_first_defender_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1455109359u;state.ball_fraction=MatchBallFraction{224,246};state.pass_stage=MatchPassStage::awaiting_presentation;MatchContent content{};content.data=load_shot_content(pack);auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported || next.state.session.recovery->ball_variant!=0 || next.state.session.control->facing!=0 || next.state.session.control->last_carrier_cell!=2)throw std::runtime_error("Player6 late first defender preparation differs");{std::ofstream out(argv[4],std::ios::binary);write_phase_session(out,next.state.session);}auto compared=step_match(next.state,client_input(next.state,0,0),content);if(compared.unsupported || compared.state.session.area_sequence_result!=2)throw std::runtime_error("Player6 late first defender comparison stopped");{std::ofstream out(std::string(argv[4])+"-compared",std::ios::binary);write_phase_session(out,compared.state.session);}auto recovery=step_match(compared.state,client_input(compared.state,0,0),content);if(recovery.unsupported || recovery.state.session.phase!=FieldSessionPhase::ball_recovery || recovery.state.session.current.clock.remaining!=27 || recovery.state.session.control->facing!=64)throw std::runtime_error("Player6 late result2 recovery stopped");{std::ofstream out(std::string(argv[4])+"-recovery",std::ios::binary);write_phase_session(out,recovery.state.session);}auto journey=recovery.state;for(unsigned i=0;i<8 && journey.session.phase!=FieldSessionPhase::player_control;++i){auto next_step=step_match(journey,client_input(journey,0,0),content);if(next_step.unsupported)throw std::runtime_error(std::string("Player6 late recovery continuation stopped: ")+capability_name(*next_step.unsupported));journey=std::move(next_step.state);}if(journey.session.phase!=FieldSessionPhase::player_control || journey.session.current.field.ball_owner!=3 || journey.session.current.field.ball_x!=116 || journey.session.current.field.ball_y!=146 || journey.session.control->facing!=0)throw std::runtime_error("Player6 late recovery owner differs");{std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,journey.session);}auto ready=step_match(journey,client_input(journey,0,0),content);if(ready.unsupported)throw std::runtime_error("Player3 late recovery control stopped");{std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int player6_late_defense_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=526346926u;MatchContent content{};content.data=load_shot_content(pack);auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported || next.state.session.phase!=FieldSessionPhase::ordinary_pass_defenses_recorded || !next.state.session.ordinary_pass_defenses || next.state.session.ordinary_pass_defenses->actions!=std::array<std::uint8_t,5>{1,1,2,1,0})throw std::runtime_error("Player6 fifth defender action stopped");std::ofstream out(argv[4],std::ios::binary);write_phase_session(out,next.state.session);return 0;
+}
+static int player13_keeper_outlet_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3047848625u;state.home_keeper_y=124;state.ball_fraction=MatchBallFraction{249,154};MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned i=0;i<4;++i){auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player13 keeper outlet stopped ")+std::to_string(i)+" "+capability_name(*next.unsupported));state=std::move(next.state);MatchContentIdentity identity{};identity[0]=48;std::ostringstream save(std::ios::binary);write_match_save(save,state,identity);std::istringstream reload(save.str(),std::ios::binary);state=load_match_save(reload,identity);std::ofstream out(std::string(argv[4])+"-"+std::to_string(i),std::ios::binary);write_phase_session(out,state.session);}for(unsigned i=0;i<40 && state.pass_stage!=MatchPassStage::flight_arrived;++i){auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error("Player13 keeper outlet flight stopped");state=std::move(next.state);}if(state.pass_stage!=MatchPassStage::flight_arrived || !state.pass_trajectory || (state.pass_trajectory->x>>8)!=116 || (state.pass_trajectory->y>>8)!=172)throw std::runtime_error("Player13 keeper outlet flight differs");auto handoff=step_match(state,client_input(state,0,0),content);if(handoff.unsupported || handoff.state.session.current.field.ball_owner!=6 || handoff.state.session.current.field.ball_x!=116 || handoff.state.session.current.field.ball_y!=170)throw std::runtime_error("Player13 keeper outlet receiver stopped");{std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);if(ready.unsupported)throw std::runtime_error("Player6 keeper outlet control stopped");{std::ofstream out(std::string(argv[4])+"-ready",std::ios::binary);write_phase_session(out,ready.state.session);}return 0;
+}
+static int player12_late_keeper_outlet_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1532543779u;state.home_keeper_y=124;state.ball_fraction=MatchBallFraction{93,0};MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned i=0;i<4;++i){auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player12 late keeper outlet stopped ")+std::to_string(i)+" "+capability_name(*next.unsupported));state=std::move(next.state);MatchContentIdentity identity{};identity[0]=43;std::ostringstream save(std::ios::binary);write_match_save(save,state,identity);std::istringstream reload(save.str(),std::ios::binary);state=load_match_save(reload,identity);std::ofstream out(std::string(argv[4])+"-"+std::to_string(i),std::ios::binary);write_phase_session(out,state.session);}for(unsigned i=0;i<40 && state.pass_stage!=MatchPassStage::flight_arrived;++i){auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player12 late outlet flight stopped ")+capability_name(*next.unsupported));state=std::move(next.state);}if(state.pass_stage!=MatchPassStage::flight_arrived || !state.pass_trajectory || (state.pass_trajectory->x>>8)!=84 || (state.pass_trajectory->y>>8)!=116 || !state.flight_defenders.empty())throw std::runtime_error("Player12 late outlet flight differs");auto handoff=step_match(state,client_input(state,0,0),content);if(handoff.unsupported || handoff.state.session.current.field.ball_owner!=10 || handoff.state.home_keeper_y!=124)throw std::runtime_error("Player10 late outlet receiver stopped");{std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}auto control=step_match(handoff.state,client_input(handoff.state,0,0),content);if(control.unsupported)throw std::runtime_error("Player10 late outlet control stopped");{std::ofstream out(std::string(argv[4])+"-control",std::ios::binary);write_phase_session(out,control.state.session);}return 0;
+}
+static int player12_late_shot_clock_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;MatchContent content{};content.data=load_shot_content(pack);auto clock=step_match(state,client_input(state,0,0),content);if(clock.unsupported)throw std::runtime_error("Player12 late shot dispatch stopped");std::ofstream out(argv[4],std::ios::binary);write_phase_session(out,clock.state.session);return 0;
+}
+static int player12_late_prompt_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1483901958u;MatchContent content{};content.data=load_shot_content(pack);
+ auto prompt=step_match(state,client_input(state,0,0),content);if(prompt.unsupported || !prompt.state.defense_menu)throw std::runtime_error("Player12 late defense prompt stopped");{std::ofstream out(argv[4],std::ios::binary);write_phase_session(out,prompt.state.session);}auto menu=prompt.state;for(unsigned i=0;i<7;++i){const std::uint8_t pressed=i==0 || i==3 ? 4 : i==1 || i==4 || i==6 ? 128 : 0;auto next=step_match(menu,client_input(menu,0,pressed),content);if(next.unsupported)throw std::runtime_error("Player12 late defense menu stopped");menu=std::move(next.state);std::ofstream out(std::string(argv[4])+"-"+std::to_string(i),std::ios::binary);write_phase_session(out,menu.session);}for(unsigned i=0;i<6;++i){auto next=step_match(menu,client_input(menu,0,0),content);if(next.unsupported)throw std::runtime_error("Player12 late defensive continuation stopped");menu=std::move(next.state);std::ofstream out(std::string(argv[4])+"-after-"+std::to_string(i),std::ios::binary);write_phase_session(out,menu.session);}return 0;
+}
+static int player17_control_area_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1036438593u;state.retained_defense_action=2;state.home_keeper_y=124;state.ball_fraction=MatchBallFraction{133,38};MatchContent content{};content.data=load_shot_content(pack);std::ifstream distance(argv[5],std::ios::binary),velocity(argv[6]);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto area=step_match(state,client_input(state,0,0),content);if(area.unsupported || area.state.session.phase!=FieldSessionPhase::goal_area_action || !area.state.ball_fraction || area.state.ball_fraction->x!=133 || area.state.ball_fraction->y!=38)throw std::runtime_error("Player17 control goal-area dispatch or fraction stopped");{std::ofstream out(argv[4],std::ios::binary);write_phase_session(out,area.state.session);}
+ auto pass=step_match(area.state,client_input(area.state,0,0),content);if(pass.unsupported || !pass.state.defense_menu || !pass.state.defense_menu->ai_pass_target || pass.state.session.action->action!=1 || pass.state.defense_menu->ai_pass_target->recipient!=12 || pass.state.defense_menu->ai_pass_target->cell!=64)throw std::runtime_error("Player17 direct goalkeeper pass choice stopped");
+ {MatchContentIdentity identity{};identity[0]=45;std::ostringstream save(std::ios::binary);write_match_save(save,pass.state,identity);std::istringstream reload(save.str(),std::ios::binary);pass.state=load_match_save(reload,identity);}
+ auto prepared=step_match(pass.state,client_input(pass.state,0,0),content);if(prepared.unsupported || !prepared.state.defense_menu || prepared.state.defense_menu->stage!=MatchDefenseStage::attack_prepared || prepared.state.session.action->power!=9)throw std::runtime_error("Player17 direct goalkeeper pass preparation stopped");{std::ofstream out(std::string(argv[4])+"-prepared",std::ios::binary);write_phase_session(out,prepared.state.session);}
+ auto dispatch=step_match(prepared.state,client_input(prepared.state,0,0),content);if(dispatch.unsupported || !dispatch.state.defense_menu || dispatch.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff)throw std::runtime_error("Player17 direct goalkeeper pass dispatch stopped");{std::ofstream out(std::string(argv[4])+"-dispatch",std::ios::binary);write_phase_session(out,dispatch.state.session);}
+ auto target=step_match(dispatch.state,client_input(dispatch.state,0,0),content);if(target.unsupported)throw std::runtime_error("Player17 direct pass target stopped");{std::ofstream out(std::string(argv[4])+"-target",std::ios::binary);write_phase_session(out,target.state.session);}
+ auto flight=step_match(target.state,client_input(target.state,0,0),content);if(flight.unsupported)throw std::runtime_error("Player17 direct pass flight setup stopped");{std::ofstream out(std::string(argv[4])+"-flight",std::ios::binary);write_phase_session(out,flight.state.session);}
+ auto journey=flight.state;for(unsigned i=0;i<30 && journey.defense_menu && journey.defense_menu->stage!=MatchDefenseStage::ai_flight_arrived;++i){auto next=step_match(journey,client_input(journey,0,0),content);if(next.unsupported)throw std::runtime_error("Player17 direct pass flight stopped");journey=std::move(next.state);}if(!journey.defense_menu || journey.defense_menu->stage!=MatchDefenseStage::ai_flight_arrived || !journey.flight_defenders.empty() || !journey.defense_menu->ai_trajectory || (journey.defense_menu->ai_trajectory->x>>8)!=92 || (journey.defense_menu->ai_trajectory->y>>8)!=116)throw std::runtime_error("Player17 direct pass arrival stopped");
+ auto handoff=step_match(journey,client_input(journey,0,0),content);if(handoff.unsupported || handoff.state.session.current.field.ball_owner!=12)throw std::runtime_error("Player17 direct pass receiver stopped");{std::ofstream out(std::string(argv[4])+"-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto control=step_match(handoff.state,client_input(handoff.state,0,0),content);if(control.unsupported || control.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player12 direct pass control stopped");{std::ofstream out(std::string(argv[4])+"-control",std::ios::binary);write_phase_session(out,control.state.session);}
+ MatchContentIdentity identity{};identity[0]=44;std::ostringstream save(std::ios::binary);write_match_save(save,area.state,identity);std::istringstream in(save.str(),std::ios::binary);const auto restored=load_match_save(in,identity);if(restored.home_keeper_y!=124 || !restored.ball_fraction || restored.ball_fraction->x!=133 || restored.ball_fraction->y!=38)throw std::runtime_error("Player17 direct goal-area save lost state");return 0;
+}
+static int player19_current_choice_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=83874245u;state.ball_fraction=MatchBallFraction{247,0};state.retained_defense_action=2;state.home_keeper_y=124;MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto choice=step_match(state,client_input(state,0,0),content);if(choice.unsupported || !choice.state.defense_menu || choice.state.session.action->action!=3 || !choice.state.defense_menu->ai_pass_target || choice.state.defense_menu->ai_pass_target->recipient!=17 || choice.state.defense_menu->ai_pass_target->cell!=51)throw std::runtime_error("Player19 one-two choice stopped");
+ {std::ofstream out(std::string(argv[4])+"choice",std::ios::binary);write_phase_session(out,choice.state.session);}
+ auto prepared=step_match(choice.state,client_input(choice.state,0,0),content);if(prepared.unsupported || !prepared.state.defense_menu || prepared.state.defense_menu->stage!=MatchDefenseStage::attack_prepared)throw std::runtime_error("Player19 one-two preparation stopped");
+ {std::ofstream out(std::string(argv[4])+"prepared",std::ios::binary);write_phase_session(out,prepared.state.session);}
+ auto pending=step_match(prepared.state,client_input(prepared.state,0,0),content);if(pending.unsupported)throw std::runtime_error("Player19 clock setup stopped");auto clock=step_match(pending.state,client_input(pending.state,0,0),content);if(clock.unsupported || clock.state.session.current.clock.remaining!=82)throw std::runtime_error("Player19 clock stopped");
+ {std::ofstream out(std::string(argv[4])+"clock",std::ios::binary);write_phase_session(out,clock.state.session);}
+ auto moved=step_match(clock.state,client_input(clock.state,0,0),content);if(moved.unsupported || !moved.state.defense_menu || moved.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff)throw std::runtime_error("Player19 movement stopped");
+ auto target=step_match(moved.state,client_input(moved.state,0,0),content);if(target.unsupported || !target.state.defense_menu || target.state.defense_menu->ai_pass_target->cell!=38)throw std::runtime_error("Player19 target stopped");
+ {std::ofstream out(std::string(argv[4])+"target",std::ios::binary);write_phase_session(out,target.state.session);}
+ auto journey=target.state;for(unsigned i=0;i<30 && (!journey.defense_menu || journey.defense_menu->stage!=MatchDefenseStage::ai_flight_arrived);++i){auto next=step_match(journey,client_input(journey,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player19 first leg stopped: ")+capability_name(*next.unsupported));journey=std::move(next.state);}
+ if(!journey.defense_menu || journey.defense_menu->stage!=MatchDefenseStage::ai_flight_arrived || journey.flight_defenders.size()!=1 || journey.flight_defenders[0]!=1)throw std::runtime_error("Player19 first-leg defender differs");
+ auto contact=step_match(journey,client_input(journey,0,0),content);if(contact.unsupported || contact.state.session.phase!=FieldSessionPhase::keeper_interaction || contact.state.session.current.field.ball_owner!=17 || contact.state.session.current.field.ball_x!=59 || contact.state.session.current.field.ball_y!=106)throw std::runtime_error("Player19 blocked one-two recovery stopped");{std::ofstream out(std::string(argv[4])+"contact",std::ios::binary);write_phase_session(out,contact.state.session);}
+ auto area=step_match(contact.state,client_input(contact.state,0,0),content);if(area.unsupported || area.state.session.phase!=FieldSessionPhase::keeper_area_prepared)throw std::runtime_error("Player17 recovered goal area stopped");{std::ofstream out(std::string(argv[4])+"area",std::ios::binary);write_phase_session(out,area.state.session);}
+ auto initial=step_match(area.state,client_input(area.state,0,0),content);if(initial.unsupported || initial.state.session.phase!=FieldSessionPhase::keeper_area_defense_initial)throw std::runtime_error(std::string("Player17 goalkeeper defense setup: ")+(initial.unsupported ? capability_name(*initial.unsupported) : "wrong state"));
+ {std::ofstream out(std::string(argv[4])+"initial",std::ios::binary);write_phase_session(out,initial.state.session);}
+ auto prompt=step_match(initial.state,client_input(initial.state,0,0),content);if(prompt.unsupported || prompt.state.session.phase!=FieldSessionPhase::keeper_area_defense_ready)throw std::runtime_error(std::string("Player17 goalkeeper defense prompt: ")+(prompt.unsupported ? capability_name(*prompt.unsupported) : "wrong phase"));
+ {std::ofstream out(std::string(argv[4])+"prompt",std::ios::binary);write_phase_session(out,prompt.state.session);}
+ auto menu=prompt.state;for(unsigned i=0;i<4;++i){const std::uint8_t pressed=i==0 ? 1 : i==1 || i==3 ? 128 : 0;auto next=step_match(menu,client_input(menu,0,pressed),content);if(next.unsupported)throw std::runtime_error("Player17 goalkeeper menu stopped");menu=std::move(next.state);std::ofstream out(std::string(argv[4])+"menu-"+std::to_string(i),std::ios::binary);write_phase_session(out,menu.session);}
+ if(menu.session.phase!=FieldSessionPhase::keeper_area_defense_complete || !menu.session.area_defense || menu.session.area_defense->actions[0]!=4)throw std::runtime_error("Player17 goalkeeper selection differs");
+ auto area_choice=step_match(menu,client_input(menu,0,0),content);if(area_choice.unsupported || area_choice.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen || area_choice.state.session.action->action!=4)throw std::runtime_error("Player17 goal-area action4 choice stopped");
+ {std::ofstream out(std::string(argv[4])+"area-choice",std::ios::binary);write_phase_session(out,area_choice.state.session);}
+ auto area_attack=step_match(area_choice.state,client_input(area_choice.state,0,0),content);if(area_attack.unsupported || area_attack.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared || area_attack.state.session.action->power!=4)throw std::runtime_error("Player17 goal-area action4 preparation stopped");
+ {std::ofstream out(std::string(argv[4])+"area-attack",std::ios::binary);write_phase_session(out,area_attack.state.session);}
+ auto resolved=step_match(area_attack.state,client_input(area_attack.state,0,0),content);if(resolved.unsupported || resolved.state.session.phase!=FieldSessionPhase::keeper_area_prefix_clock_done || resolved.state.session.current.clock.remaining!=76)throw std::runtime_error("Player17 action4 resolution stopped");
+ {std::ofstream out(std::string(argv[4])+"area-resolved",std::ios::binary);write_phase_session(out,resolved.state.session);}
+ auto area_move=step_match(resolved.state,client_input(resolved.state,0,0),content);if(area_move.unsupported || area_move.state.session.current.field.elapsed)throw std::runtime_error("Player17 action4 movement stopped");
+ {std::ofstream out(std::string(argv[4])+"area-moved",std::ios::binary);write_phase_session(out,area_move.state.session);}
+ auto returned=step_match(area_move.state,client_input(area_move.state,0,0),content);if(returned.unsupported || returned.state.session.phase!=FieldSessionPhase::player_control)throw std::runtime_error("Player17 action4 return stopped");
+ {std::ofstream out(std::string(argv[4])+"area-return",std::ios::binary);write_phase_session(out,returned.state.session);}
+ auto ready=step_match(returned.state,client_input(returned.state,0,0),content);if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player17 action4 control stopped");
+ {std::ofstream out(std::string(argv[4])+"area-control",std::ios::binary);write_phase_session(out,ready.state.session);}
+ MatchContentIdentity identity{};identity[0]=42;for(const auto* checkpoint:{&contact.state,&area.state,&initial.state,&prompt.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream in(save.str(),std::ios::binary);const auto restored=load_match_save(in,identity);if(restored.home_keeper_y!=124 || restored.retained_defense_action!=2)throw std::runtime_error("Player17 recovered area save lost state");}return 0;
+}
+static int player9_five_defender_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3558346412u;state.pass_stage=MatchPassStage::awaiting_presentation;state.ball_fraction=MatchBallFraction{234,10};MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto first=step_match(state,client_input(state,0,0),content);if(first.unsupported || first.state.session.phase!=FieldSessionPhase::ordinary_pass_defender_prepared || first.state.session.recovery->ball_variant!=0 || first.state.session.control->facing!=0 || first.state.session.control->last_carrier_cell!=4)throw std::runtime_error(std::string("Player9 defender presentation: ")+(first.unsupported?capability_name(*first.unsupported):"state")+" v="+std::to_string(first.state.session.recovery->ball_variant)+" facing="+std::to_string(first.state.session.control->facing)+" last="+std::to_string(first.state.session.control->last_carrier_cell));
+ {std::ofstream out(std::string(argv[4])+"first",std::ios::binary);write_phase_session(out,first.state.session);}
+ auto journey=first.state;for(unsigned i=0;i<18 && journey.session.phase!=FieldSessionPhase::ordinary_pass_flight_target;++i){auto next=step_match(journey,client_input(journey,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player9 defender continuation: ")+capability_name(*next.unsupported)+" phase="+std::to_string(unsigned(journey.session.phase))+" cursor="+std::to_string(journey.session.area_defender_cursor));journey=std::move(next.state);std::ofstream out(std::string(argv[4])+"step-"+std::to_string(i),std::ios::binary);write_phase_session(out,journey.session);}
+ if(journey.session.phase!=FieldSessionPhase::ordinary_pass_flight_target)throw std::runtime_error("Player9 pass target not reached");
+ auto handoff=step_match(journey,client_input(journey,0,0),content);if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=17 || handoff.state.retained_defense_action!=1)throw std::runtime_error("Player9 same-cell race or retained defense stopped");
+ {std::ofstream out(std::string(argv[4])+"handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto control=step_match(handoff.state,client_input(handoff.state,0,0),content);if(control.unsupported || control.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player17 control stopped");
+ {std::ofstream out(std::string(argv[4])+"control",std::ios::binary);write_phase_session(out,control.state.session);}return 0;
+}
+static int player20_keeper_outlet_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1751437757u;state.home_keeper_y=124;state.ball_fraction=MatchBallFraction{236,22};MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto chosen=step_match(state,client_input(state,0,0),content);if(chosen.unsupported || chosen.state.keeper_outlet_recipient!=9)throw std::runtime_error("Second keeper outlet choice differs");
+ auto setup=step_match(chosen.state,client_input(chosen.state,0,0),content);if(setup.unsupported || setup.state.session.current.field.ball_x!=4)throw std::runtime_error("Second keeper outlet setup stopped");
+ {std::ofstream out(std::string(argv[4])+"setup",std::ios::binary);write_phase_session(out,setup.state.session);}
+ auto target=step_match(setup.state,client_input(setup.state,0,0),content);if(target.unsupported || !target.state.pass_target || target.state.pass_target->destination!=76 || target.state.pass_target->distance!=5)throw std::runtime_error("Second keeper outlet target stopped");
+ auto flight=step_match(target.state,client_input(target.state,0,0),content);if(flight.unsupported || flight.state.pass_stage!=MatchPassStage::flight_ready)throw std::runtime_error("Second keeper outlet flight stopped");
+ {std::ofstream out(std::string(argv[4])+"flight",std::ios::binary);write_phase_session(out,flight.state.session);}
+ auto landed=step_match(flight.state,client_input(flight.state,0,0),content);if(landed.unsupported || landed.state.pass_stage!=MatchPassStage::flight_arrived || !landed.state.pass_trajectory || landed.state.pass_trajectory->x!=0x64ea || landed.state.pass_trajectory->y!=0x740a)throw std::runtime_error("Second keeper outlet arrival differs");
+ auto received=step_match(landed.state,client_input(landed.state,0,0),content);if(received.unsupported || received.state.session.current.field.ball_owner!=9)throw std::runtime_error("Second keeper outlet recipient stopped");
+ auto control=step_match(received.state,client_input(received.state,0,0),content);if(control.unsupported || control.state.session.phase!=FieldSessionPhase::control_ready || control.state.home_keeper_y!=124)throw std::runtime_error("Player9 outlet control stopped");
+ {std::ofstream out(std::string(argv[4])+"control",std::ios::binary);write_phase_session(out,control.state.session);}
+ MatchContentIdentity identity{};identity[0]=42;std::ostringstream save(std::ios::binary);write_match_save(save,control.state,identity);std::istringstream in(save.str(),std::ios::binary);const auto restored=load_match_save(in,identity);if(restored.home_keeper_y!=124 || restored.session.current.field.ball_owner!=9)throw std::runtime_error("Player9 outlet save lost state");return 0;
+}
+static int player20_current_choice_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=2326653692u;state.ball_fraction=MatchBallFraction{231,223};MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto choice=step_match(state,client_input(state,0,0),content);if(choice.unsupported || !choice.state.defense_menu || choice.state.session.action->action!=3 || !choice.state.defense_menu->ai_pass_target || choice.state.defense_menu->ai_pass_target->recipient!=12 || choice.state.defense_menu->ai_pass_target->cell!=98)throw std::runtime_error("Player20 one-two choice stopped");
+ {std::ofstream out(std::string(argv[4])+"choice",std::ios::binary);write_phase_session(out,choice.state.session);}
+ auto prepared=step_match(choice.state,client_input(choice.state,0,0),content);if(prepared.unsupported || !prepared.state.defense_menu || prepared.state.defense_menu->stage!=MatchDefenseStage::attack_prepared)throw std::runtime_error("Player20 one-two preparation stopped");
+ {std::ofstream out(std::string(argv[4])+"prepared",std::ios::binary);write_phase_session(out,prepared.state.session);}
+ auto pending=step_match(prepared.state,client_input(prepared.state,0,0),content);if(pending.unsupported)throw std::runtime_error("Player20 one-two clock setup stopped");
+ auto clock=step_match(pending.state,client_input(pending.state,0,0),content);if(clock.unsupported || clock.state.session.current.clock.remaining!=104)throw std::runtime_error("Player20 one-two clock stopped");
+ {std::ofstream out(std::string(argv[4])+"clock",std::ios::binary);write_phase_session(out,clock.state.session);}
+ auto moved=step_match(clock.state,client_input(clock.state,0,0),content);if(moved.unsupported || !moved.state.defense_menu || moved.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff)throw std::runtime_error("Player20 one-two movement stopped");
+ auto target=step_match(moved.state,client_input(moved.state,0,0),content);if(target.unsupported || !target.state.defense_menu || target.state.defense_menu->stage!=MatchDefenseStage::ai_pass_target_ready || target.state.defense_menu->ai_pass_target->cell!=86)throw std::runtime_error("Player20 one-two target stopped");
+ {std::ofstream out(std::string(argv[4])+"target",std::ios::binary);write_phase_session(out,target.state.session);}
+ auto journey=target.state;for(unsigned i=0;i<30 && journey.session.current.field.ball_owner!=12;++i){auto next=step_match(journey,client_input(journey,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player20 first leg stopped: ")+capability_name(*next.unsupported));journey=std::move(next.state);}
+ if(journey.session.current.field.ball_owner!=12 || !journey.defense_menu || !journey.defense_menu->ai_pass_target || journey.defense_menu->ai_pass_target->recipient!=20 || journey.defense_menu->ai_pass_target->cell!=51)throw std::runtime_error("Player20 one-two return target differs");
+ {std::ofstream out(std::string(argv[4])+"swap",std::ios::binary);write_phase_session(out,journey.session);}
+ for(unsigned i=0;i<30 && (!journey.defense_menu || journey.defense_menu->stage!=MatchDefenseStage::ai_flight_arrived);++i){auto next=step_match(journey,client_input(journey,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player20 return flight stopped: ")+capability_name(*next.unsupported));journey=std::move(next.state);}
+ if(!journey.defense_menu || journey.defense_menu->stage!=MatchDefenseStage::ai_flight_arrived || journey.flight_defenders.size()!=1 || journey.flight_defenders[0]!=1)throw std::runtime_error("Player20 return defender differs");
+ auto contact=step_match(journey,client_input(journey,0,0),content);if(contact.unsupported || contact.state.session.action->power!=11 || contact.state.session.current.clock.remaining!=103)throw std::runtime_error("Player20 return defender contact stopped");
+ {std::ofstream out(std::string(argv[4])+"contact",std::ios::binary);write_phase_session(out,contact.state.session);}
+ auto handoff=step_match(contact.state,client_input(contact.state,0,0),content);if(handoff.unsupported || handoff.state.session.current.field.ball_owner!=20 || handoff.state.session.phase!=FieldSessionPhase::player_control)throw std::runtime_error("Player20 one-two handoff stopped");
+ {std::ofstream out(std::string(argv[4])+"handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+ auto control=step_match(handoff.state,client_input(handoff.state,0,0),content);if(control.unsupported || control.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player20 one-two control stopped");
+ {std::ofstream out(std::string(argv[4])+"control",std::ios::binary);write_phase_session(out,control.state.session);}return 0;
+}
+static int player8_pass_first_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=2556598622u;state.ball_fraction=MatchBallFraction{153,58};MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto compared=step_match(state,client_input(state,0,0),content);if(compared.unsupported || compared.state.session.phase!=FieldSessionPhase::ordinary_pass_defender_compared || compared.state.session.area_sequence_result!=1)throw std::runtime_error("Player8 defender comparison stopped");
+ {std::ofstream out(std::string(argv[4])+"compared",std::ios::binary);write_phase_session(out,compared.state.session);}
+ auto clock=step_match(compared.state,client_input(compared.state,0,0),content);if(clock.unsupported || clock.state.session.phase!=FieldSessionPhase::ordinary_pass_first_contact_clock)throw std::runtime_error("Player8 defender contact stopped");
+ {std::ofstream out(std::string(argv[4])+"clock",std::ios::binary);write_phase_session(out,clock.state.session);}
+ auto dispatch=step_match(clock.state,client_input(clock.state,0,0),content);if(dispatch.unsupported || dispatch.state.session.phase!=FieldSessionPhase::ordinary_pass_dispatch_clock)throw std::runtime_error("Player8 pass dispatch stopped");
+ {std::ofstream out(std::string(argv[4])+"dispatch",std::ios::binary);write_phase_session(out,dispatch.state.session);}
+ auto moved=step_match(dispatch.state,client_input(dispatch.state,0,0),content);if(moved.unsupported || moved.state.session.phase!=FieldSessionPhase::ordinary_pass_field_moved)throw std::runtime_error("Player8 pass movement stopped");
+ {std::ofstream out(std::string(argv[4])+"moved",std::ios::binary);write_phase_session(out,moved.state.session);}
+ auto target=step_match(moved.state,client_input(moved.state,0,0),content);if(target.unsupported || target.state.session.phase!=FieldSessionPhase::ordinary_pass_flight_target)throw std::runtime_error("Player8 pass target stopped");
+ {std::ofstream out(std::string(argv[4])+"target",std::ios::binary);write_phase_session(out,target.state.session);}
+ auto flight=step_match(target.state,client_input(target.state,0,0),content);if(flight.unsupported || flight.state.session.phase!=FieldSessionPhase::player_control || flight.state.session.current.field.ball_owner!=12)throw std::runtime_error("Player8 same-cell race stopped");
+ {std::ofstream out(std::string(argv[4])+"flight",std::ios::binary);write_phase_session(out,flight.state.session);}
+ auto control=step_match(flight.state,client_input(flight.state,0,0),content);if(control.unsupported || control.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("Player12 control stopped");
+ {std::ofstream out(std::string(argv[4])+"control",std::ios::binary);write_phase_session(out,control.state.session);}return 0;
+}
+static int player16_pass_facing_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1920214989u;state.ball_fraction=MatchBallFraction{121,108};state.retained_defense_action=2;state.home_keeper_y=124;
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned i=0;i<5;++i){auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error("Player16 pass stopped");state=std::move(next.state);}
+ if(!state.defense_menu || state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff || !state.session.control || state.session.control->facing!=64 || !state.retained_defense_action || *state.retained_defense_action!=2)throw std::runtime_error("Player16 pass presentation differs from original");
+ {std::ofstream out(std::string(argv[4])+"handoff",std::ios::binary);write_phase_session(out,state.session);}
+ for(unsigned i=0;i<40 && state.session.phase!=FieldSessionPhase::keeper_interaction;++i){auto next=step_match(state,client_input(state,0,0),content);if(next.unsupported)throw std::runtime_error("Player16 pass continuation stopped");state=std::move(next.state);}
+ if(state.session.phase!=FieldSessionPhase::keeper_interaction || state.session.current.field.ball_owner!=21 || state.session.current.field.ball_x!=73 || state.session.current.field.ball_y!=111)throw std::runtime_error("Player21 goal-area entry differs from original");
+ {std::ofstream out(std::string(argv[4])+"area",std::ios::binary);write_phase_session(out,state.session);}
+ auto prepared=step_match(state,client_input(state,0,0),content);
+ if(prepared.unsupported || prepared.state.session.phase!=FieldSessionPhase::keeper_area_prepared || prepared.state.session.action->menu_route!=1)throw std::runtime_error("Player21 goal-area preparation stopped");
+ {std::ofstream out(std::string(argv[4])+"area-prepared",std::ios::binary);write_phase_session(out,prepared.state.session);}
+ auto defenders=step_match(prepared.state,client_input(prepared.state,0,0),content);
+ if(defenders.unsupported || defenders.state.session.phase!=FieldSessionPhase::keeper_area_choices_done || defenders.state.session.current.field.selected_defenders)throw std::runtime_error("Player21 empty goal-area defense differs from original");
+ {std::ofstream out(std::string(argv[4])+"area-defenders",std::ios::binary);write_phase_session(out,defenders.state.session);}
+ auto choice=step_match(defenders.state,client_input(defenders.state,0,0),content);if(choice.unsupported || choice.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen || choice.state.session.action->action!=0 || choice.state.session.recovery->attack_subtype!=1)throw std::runtime_error(std::string("Player21 goal-area shot choice: ")+(choice.unsupported ? capability_name(*choice.unsupported) : "state differs"));
+ {std::ofstream out(std::string(argv[4])+"area-choice",std::ios::binary);write_phase_session(out,choice.state.session);}
+ auto shot=step_match(choice.state,client_input(choice.state,0,0),content);if(shot.unsupported || shot.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared || shot.state.session.action->power!=6)throw std::runtime_error("Player21 shot preparation stopped or differs");
+ {std::ofstream out(std::string(argv[4])+"shot-prepared",std::ios::binary);write_phase_session(out,shot.state.session);}
+ auto clock=step_match(shot.state,client_input(shot.state,0,0),content);if(clock.unsupported || clock.state.session.phase!=FieldSessionPhase::keeper_area_prefix_clock_done || clock.state.session.current.clock.remaining!=119)throw std::runtime_error("Player21 shot clock stopped or differs");
+ {std::ofstream out(std::string(argv[4])+"shot-clock",std::ios::binary);write_phase_session(out,clock.state.session);}
+ auto moved=step_match(clock.state,client_input(clock.state,0,0),content);if(moved.unsupported || moved.state.session.current.field.elapsed!=0)throw std::runtime_error("Player21 shot movement stopped or differs");
+ {std::ofstream out(std::string(argv[4])+"shot-moved",std::ios::binary);write_phase_session(out,moved.state.session);}
+ auto approach=step_match(moved.state,client_input(moved.state,0,0),content);if(approach.unsupported || approach.state.session.phase!=FieldSessionPhase::shot_flight_pending)throw std::runtime_error("Player21 shot approach stopped");
+ {std::ofstream out(std::string(argv[4])+"shot-approach",std::ios::binary);write_phase_session(out,approach.state.session);}
+ auto flight=step_match(approach.state,client_input(approach.state,0,0),content);if(flight.unsupported || flight.state.session.phase!=FieldSessionPhase::ball_advance_ready)throw std::runtime_error("Player21 shot flight setup stopped");
+ {std::ofstream out(std::string(argv[4])+"shot-flight",std::ios::binary);write_phase_session(out,flight.state.session);}
+ auto flying=flight.state;for(unsigned i=0;i<30 && flying.session.phase!=FieldSessionPhase::keeper_presentation_pending;++i){auto next=step_match(flying,client_input(flying,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player21 shot flight stopped: ")+capability_name(*next.unsupported));flying=std::move(next.state);if(flying.session.phase==FieldSessionPhase::ball_advance_ready || flying.session.phase==FieldSessionPhase::ball_arrival_callback || flying.session.phase==FieldSessionPhase::keeper_presentation_pending){std::ofstream out(std::string(argv[4])+"shot-flight-step-"+std::to_string(i),std::ios::binary);write_phase_session(out,flying.session);}}
+ if(flying.session.phase!=FieldSessionPhase::keeper_presentation_pending)throw std::runtime_error("Player21 shot did not reach keeper");
+ for(unsigned i=0;i<4;++i){const unsigned pressed=i==1 ? 1 : i==2 ? 128 : 0;auto next=step_match(flying,client_input(flying,0,pressed),content);if(next.unsupported)throw std::runtime_error("Player21 keeper menu stopped");flying=std::move(next.state);std::ofstream out(std::string(argv[4])+"keeper-"+std::to_string(i),std::ios::binary);write_phase_session(out,flying.session);}
+ if(flying.session.phase!=FieldSessionPhase::keeper_possession || flying.session.current.field.ball_owner!=0)throw std::runtime_error("Player21 keeper catch differs");
+ auto chosen=step_match(flying,client_input(flying,0,0),content);if(chosen.unsupported || chosen.state.keeper_outlet_recipient!=8)throw std::runtime_error("Player21 keeper outlet choice differs");
+ auto setup=step_match(chosen.state,client_input(chosen.state,0,0),content);if(setup.unsupported || setup.state.session.current.field.ball_x!=4 || setup.state.session.current.field.ball_y!=124)throw std::runtime_error(std::string("Player21 keeper outlet setup: ")+(setup.unsupported ? capability_name(*setup.unsupported) : "state differs")+" keeper_y="+std::to_string(chosen.state.home_keeper_y ? *chosen.state.home_keeper_y : 255));
+ {std::ofstream out(std::string(argv[4])+"outlet-setup",std::ios::binary);write_phase_session(out,setup.state.session);}
+ auto target=step_match(setup.state,client_input(setup.state,0,0),content);if(target.unsupported || target.state.pass_stage!=MatchPassStage::target_ready)throw std::runtime_error("Player21 keeper outlet target stopped");
+ auto outlet=step_match(target.state,client_input(target.state,0,0),content);if(outlet.unsupported || outlet.state.pass_stage!=MatchPassStage::flight_ready)throw std::runtime_error("Player21 keeper outlet flight stopped");
+ {std::ofstream out(std::string(argv[4])+"outlet-flight",std::ios::binary);write_phase_session(out,outlet.state.session);}
+ auto landed=step_match(outlet.state,client_input(outlet.state,0,0),content);if(landed.unsupported || landed.state.pass_stage!=MatchPassStage::flight_arrived)throw std::runtime_error("Player21 keeper outlet arrival stopped");
+ if(!landed.state.pass_trajectory || landed.state.pass_trajectory->x!=0x7c99 || landed.state.pass_trajectory->y!=0x643a)throw std::runtime_error("Player21 keeper outlet arrival position differs");
+ {std::ofstream out(std::string(argv[4])+"outlet-arrival",std::ios::binary);write_phase_session(out,landed.state.session);}
+ auto received=step_match(landed.state,client_input(landed.state,0,0),content);if(received.unsupported || received.state.session.phase!=FieldSessionPhase::player_control || received.state.session.current.field.ball_owner!=8)throw std::runtime_error("Player21 outlet recipient stopped");
+ {std::ofstream out(std::string(argv[4])+"outlet-received",std::ios::binary);write_phase_session(out,received.state.session);}
+ auto control=step_match(received.state,client_input(received.state,0,0),content);if(control.unsupported || control.state.session.phase!=FieldSessionPhase::control_ready || control.state.home_keeper_y!=124)throw std::runtime_error("Player8 outlet control or goalkeeper position stopped");
+ {std::ofstream out(std::string(argv[4])+"outlet-control",std::ios::binary);write_phase_session(out,control.state.session);}
+ MatchContentIdentity outlet_identity{};outlet_identity[0]=43;std::ostringstream outlet_save(std::ios::binary);write_match_save(outlet_save,control.state,outlet_identity);std::istringstream outlet_in(outlet_save.str(),std::ios::binary);if(load_match_save(outlet_in,outlet_identity).home_keeper_y!=124)throw std::runtime_error("Player8 outlet save lost goalkeeper position");
+ MatchContentIdentity identity{};identity[0]=42;for(const auto* checkpoint:{&state,&prepared.state,&defenders.state}){std::ostringstream save(std::ios::binary);write_match_save(save,*checkpoint,identity);std::istringstream in(save.str(),std::ios::binary);const auto restored=load_match_save(in,identity);if(restored.retained_defense_action!=2 || restored.home_keeper_y!=124)throw std::runtime_error("Player21 goal-area state did not survive save and reload");}return 0;
+}
+static int player1_pass_first_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=2499464468u;state.home_keeper_y=124;state.ball_fraction=MatchBallFraction{121,108};
+ MatchContent content{};content.data=load_shot_content(pack);
+ auto compared=step_match(state,client_input(state,0,0),content);
+ if(compared.unsupported || compared.state.session.phase!=FieldSessionPhase::ordinary_pass_defender_compared || compared.state.session.area_sequence_result!=1 || !compared.state.session.area_contact || compared.state.session.area_contact->loss)throw std::runtime_error("Player1 pass first defender comparison differs from original");
+ {std::ofstream out(std::string(argv[4])+"compared",std::ios::binary);write_phase_session(out,compared.state.session);}
+ auto clocked=step_match(compared.state,client_input(compared.state,0,0),content);
+ if(clocked.unsupported || clocked.state.session.phase!=FieldSessionPhase::ordinary_pass_first_contact_clock || clocked.state.session.current.clock.remaining!=123)throw std::runtime_error("Player1 pass first contact clock stopped");
+ {std::ofstream out(std::string(argv[4])+"clocked",std::ios::binary);write_phase_session(out,clocked.state.session);}
+ auto second=step_match(clocked.state,client_input(clocked.state,0,0),content);
+ if(second.unsupported || second.state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_prepared || second.state.session.recovery->opposing_player!=19)throw std::runtime_error("Player1 pass second defender preparation stopped");
+ {std::ofstream out(std::string(argv[4])+"second",std::ios::binary);write_phase_session(out,second.state.session);}
+ auto blocked=step_match(second.state,client_input(second.state,0,0),content);
+ if(blocked.unsupported || blocked.state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_compared || blocked.state.session.area_sequence_result!=2)throw std::runtime_error("Player1 pass second defender block stopped");
+ {std::ofstream out(std::string(argv[4])+"blocked",std::ios::binary);write_phase_session(out,blocked.state.session);}
+ auto recovery=step_match(blocked.state,client_input(blocked.state,0,0),content);
+ if(recovery.unsupported || recovery.state.session.phase!=FieldSessionPhase::ball_recovery || recovery.state.session.current.clock.remaining!=121)throw std::runtime_error("Player1 pass block recovery stopped");
+ {std::ofstream out(std::string(argv[4])+"recovery",std::ios::binary);write_phase_session(out,recovery.state.session);}
+ auto recovered=step_match(recovery.state,client_input(recovery.state,0,0),content);
+ if(recovered.unsupported || recovered.state.session.current.field.ball_owner!=16 || recovered.state.session.current.field.side!=11)throw std::runtime_error(std::string("Player1 pass block winner differs: ")+(recovered.unsupported ? capability_name(*recovered.unsupported) : "wrong owner")+" phase="+std::to_string(unsigned(recovered.state.session.phase))+" owner="+std::to_string(recovered.state.session.current.field.ball_owner));
+ {std::ofstream out(std::string(argv[4])+"handoff",std::ios::binary);write_phase_session(out,recovered.state.session);}
+ auto control_entry=step_match(recovered.state,client_input(recovered.state,0,0),content);
+ if(control_entry.unsupported || control_entry.state.session.phase!=FieldSessionPhase::player_control)throw std::runtime_error("Player16 control entry stopped");
+ auto control=step_match(control_entry.state,client_input(control_entry.state,0,0),content);
+ if(control.unsupported || control.state.session.phase!=FieldSessionPhase::control_ready || control.state.session.current.field.ball_owner!=16)throw std::runtime_error("Player16 control setup stopped");
+ if(!control.state.ball_fraction || control.state.ball_fraction->x!=121 || control.state.ball_fraction->y!=108 || control.state.retained_defense_action!=2)throw std::runtime_error("Player1 blocked-pass state was lost");
+ MatchContentIdentity identity{};identity[0]=42;std::ostringstream save(std::ios::binary);write_match_save(save,control.state,identity);std::istringstream in(save.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+ if(restored.session.current.field.ball_owner!=16 || restored.home_keeper_y!=124)throw std::runtime_error("Player16 control state did not survive save and reload");
+ {std::ofstream out(std::string(argv[4])+"control",std::ios::binary);write_phase_session(out,control.state.session);}
+ return 0;
+}
+static int player15_one_two_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;std::ifstream source(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[5],std::ios::binary),velocity(argv[6]);
+ MatchRuntimeState state{};state.session=load_phase_session(source);state.mode=MatchTimingMode::provisional_demo;state.demo_rng=1010091720u;state.ball_fraction=MatchBallFraction{137,121};state.retained_defense_action=2;state.home_keeper_y=124;
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto choice=step_match(state,client_input(state,0,0),content);
+ if(choice.unsupported || !choice.state.defense_menu || choice.state.defense_menu->stage!=MatchDefenseStage::ai_chosen || choice.state.session.action->action!=3 || !choice.state.defense_menu->ai_pass_target || choice.state.defense_menu->ai_pass_target->recipient!=12 || choice.state.defense_menu->ai_pass_target->cell!=42)throw std::runtime_error("Player15 one-two choice stopped");
+  auto attack=step_match(choice.state,client_input(choice.state,0,0),content);
+ if(attack.unsupported || !attack.state.defense_menu || attack.state.defense_menu->stage!=MatchDefenseStage::attack_prepared || attack.state.session.action->power!=9)throw std::runtime_error("Player15 one-two preparation stopped");
+ auto presentation=step_match(attack.state,client_input(attack.state,0,0),content);if(presentation.unsupported)throw std::runtime_error("Player15 one-two presentation stopped");
+ auto clock=step_match(presentation.state,client_input(presentation.state,0,0),content);if(clock.unsupported || clock.state.session.current.clock.remaining!=148)throw std::runtime_error("Player15 one-two clock stopped");
+  auto moved=step_match(clock.state,client_input(clock.state,0,0),content);if(moved.unsupported || !moved.state.defense_menu || moved.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff)throw std::runtime_error("Player15 one-two movement stopped");
+ auto target=step_match(moved.state,client_input(moved.state,0,0),content);if(target.unsupported || !target.state.defense_menu || target.state.defense_menu->stage!=MatchDefenseStage::ai_pass_target_ready || target.state.defense_menu->ai_pass_target->cell!=30)throw std::runtime_error("Player15 one-two target stopped");
+  auto journey=target.state;bool swapped=false;for(unsigned i=0;i<50 && journey.session.phase!=FieldSessionPhase::keeper_interaction;++i){auto next=step_match(journey,client_input(journey,0,0),content);if(next.unsupported)throw std::runtime_error(std::string("Player15 one-two continuation stopped: ")+capability_name(*next.unsupported));journey=std::move(next.state);if(journey.session.current.field.ball_owner==12)swapped=true;}
+ if(!swapped || journey.session.phase!=FieldSessionPhase::keeper_interaction || journey.session.current.field.ball_owner!=15 || journey.session.current.field.ball_x!=52 || journey.session.current.field.ball_y!=131 || journey.session.current.clock.remaining!=148)throw std::runtime_error("Player15 one-two did not reach original goal area");
+ if(!journey.action5_projection || journey.action5_projection->direction!=128 || journey.action5_projection->x_fraction || journey.action5_projection->y_fraction)throw std::runtime_error("Player15 return flight projection context differs from original");
+  auto area=step_match(journey,client_input(journey,0,0),content);if(area.unsupported || area.state.session.phase!=FieldSessionPhase::keeper_area_prepared || area.state.session.action->menu_route!=1)throw std::runtime_error("Player15 one-two goal-area setup stopped");
+  auto defense=step_match(area.state,client_input(area.state,0,0),content);if(defense.unsupported || defense.state.session.phase!=FieldSessionPhase::keeper_area_defense_initial || defense.state.session.current.field.selected_defenders!=1 || defense.state.session.scheduling->selected_ids[0]!=0)throw std::runtime_error("Player15 goal-area keeper selection stopped");
+  auto prompt=step_match(defense.state,client_input(defense.state,0,0),content);if(prompt.unsupported || prompt.state.session.phase!=FieldSessionPhase::keeper_area_defense_ready)throw std::runtime_error("Player15 goal-area defense prompt stopped");
+  auto menu=prompt.state;for(unsigned i=0;i<4;++i){const std::uint8_t pressed=i==0?1:i==1?128:i==3?128:0;auto step=step_match(menu,client_input(menu,0,pressed),content);if(step.unsupported)throw std::runtime_error("Player15 goal-area keeper choice stopped");menu=std::move(step.state);std::ofstream out(std::string(argv[4])+"area-menu-"+std::to_string(i),std::ios::binary);write_phase_session(out,menu.session);}
+ if(menu.session.phase!=FieldSessionPhase::keeper_area_defense_complete || !menu.session.area_defense || menu.session.area_defense->actions[0]!=4)throw std::runtime_error("Player15 goalkeeper choice did not finish");
+ auto area_choice=step_match(menu,client_input(menu,0,0),content);
+ if(area_choice.unsupported || area_choice.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen || area_choice.state.session.action->action!=5 || area_choice.state.session.recovery->attack_subtype!=0)throw std::runtime_error("Player15 goal-area action choice differs from original");
+ {std::ofstream out(std::string(argv[4])+"area-choice",std::ios::binary);write_phase_session(out,area_choice.state.session);}
+ if(content.data->area_attack5){auto area_attack=step_match(area_choice.state,client_input(area_choice.state,0,0),content);
+  if(area_attack.unsupported || area_attack.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared || area_attack.state.session.action->power!=5 || area_attack.state.session.area_ai_target->cost!=40)throw std::runtime_error("Player15 goal-area action preparation differs from original");
+  MatchContentIdentity identity{};identity[0]=42;std::ostringstream save(std::ios::binary);write_match_save(save,area_attack.state,identity);std::istringstream saved(save.str(),std::ios::binary);auto restored=load_match_save(saved,identity);
+  if(restored.session.phase!=area_attack.state.session.phase || restored.session.action->power!=5 || restored.session.area_ai_target->cost!=40)throw std::runtime_error("Player15 prepared action did not survive save and reload");
+  if(!restored.action5_projection || restored.action5_projection->direction!=128 || restored.action5_projection->x_fraction || restored.action5_projection->y_fraction)throw std::runtime_error("Player15 projection context did not survive save and reload");
+  {std::ofstream out(std::string(argv[4])+"area-action-prepared",std::ios::binary);write_phase_session(out,area_attack.state.session);}
+  auto skipped=step_match(area_attack.state,client_input(area_attack.state,0,0),content);
+  if(skipped.unsupported || skipped.state.session.phase!=FieldSessionPhase::keeper_area_prefix_clock_done || skipped.state.session.current.clock.remaining!=147)throw std::runtime_error("Player15 keeper skip and clock differ from original");
+  {std::ofstream out(std::string(argv[4])+"area-skip-clock",std::ios::binary);write_phase_session(out,skipped.state.session);}
+  auto movement=step_match(skipped.state,client_input(skipped.state,0,0),content);
+  if(movement.unsupported || movement.state.session.current.field.elapsed)throw std::runtime_error("Player15 goal-area movement stopped");
+  {std::ofstream out(std::string(argv[4])+"area-post-movement",std::ios::binary);write_phase_session(out,movement.state.session);}
+  auto penalty=step_match(movement.state,client_input(movement.state,0,0),content);
+  if(penalty.unsupported || penalty.state.session.current.field.keepers[0].penalty!=26 || penalty.state.session.current.field.keepers[0].penalty_duration!=4)throw std::runtime_error("Player15 action5 keeper penalty differs from original");
+  std::ostringstream penalty_save(std::ios::binary);write_match_save(penalty_save,penalty.state,identity);std::istringstream penalty_in(penalty_save.str(),std::ios::binary);auto penalty_restore=load_match_save(penalty_in,identity);
+  if(penalty_restore.session.current.field.keepers[0].penalty!=26 || penalty_restore.session.current.field.keepers[0].penalty_duration!=4)throw std::runtime_error("Player15 keeper penalty did not survive save and reload");
+  {std::ofstream out(std::string(argv[4])+"area-keeper-penalty",std::ios::binary);write_phase_session(out,penalty.state.session);}
+  auto out_of_bounds=step_match(penalty_restore,client_input(penalty_restore,0,0),content);
+  if(out_of_bounds.unsupported || out_of_bounds.state.session.current.field.ball_x!=35 || out_of_bounds.state.session.current.field.ball_y!=131)throw std::runtime_error("Player15 action5 projection differs from original");
+  std::ostringstream boundary_save(std::ios::binary);write_match_save(boundary_save,out_of_bounds.state,identity);std::istringstream boundary_in(boundary_save.str(),std::ios::binary);auto boundary_restore=load_match_save(boundary_in,identity);
+  if(boundary_restore.session.current.field.ball_x!=35 || !boundary_restore.action5_projection || boundary_restore.action5_projection->direction!=128)throw std::runtime_error("Player15 out-of-bounds state did not survive save and reload");
+  auto restart=step_match(boundary_restore,client_input(boundary_restore,0,0),content);
+  if(restart.unsupported || restart.state.session.current.field.side!=0 || restart.state.session.current.field.ball_owner!=0 || restart.state.session.current.field.ball_x!=52 || restart.state.session.current.field.ball_y!=124)throw std::runtime_error("Player15 goalkeeper restart differs from original");
+  std::ostringstream restart_save(std::ios::binary);write_match_save(restart_save,restart.state,identity);std::istringstream restart_in(restart_save.str(),std::ios::binary);auto restart_restore=load_match_save(restart_in,identity);
+  if(restart_restore.session.current.field.ball_owner!=0 || !restart_restore.action5_projection || !restart_restore.home_keeper_y || *restart_restore.home_keeper_y!=124)throw std::runtime_error("Player15 goalkeeper restart did not survive save and reload");
+  auto outlet=step_match(restart_restore,client_input(restart_restore,0,0),content);
+  if(content.data->goal_kick_formation){
+   if(outlet.unsupported || outlet.state.session.current.field.ball_owner!=0 || outlet.state.session.current.field.ball_x!=4 || outlet.state.session.current.field.ball_y!=124 || outlet.state.session.current.field.ball_cell!=255)throw std::runtime_error("Goalkeeper restart formation differs from original");
+   {std::ofstream out(std::string(argv[4])+"area-goal-formation",std::ios::binary);write_phase_session(out,outlet.state.session);}
+   auto selected=step_match(outlet.state,client_input(outlet.state,0,0),content);
+   if(selected.unsupported || !selected.state.keeper_outlet_recipient || *selected.state.keeper_outlet_recipient!=1)throw std::runtime_error("Goalkeeper restart recipient differs from original");
+   std::ostringstream selected_save(std::ios::binary);write_match_save(selected_save,selected.state,identity);std::istringstream selected_in(selected_save.str(),std::ios::binary);auto selected_restore=load_match_save(selected_in,identity);
+   if(selected_restore.keeper_outlet_recipient!=1 || selected_restore.home_keeper_y!=124)throw std::runtime_error("Goalkeeper restart recipient did not survive save and reload");
+   {std::ofstream out(std::string(argv[4])+"area-goal-recipient",std::ios::binary);write_phase_session(out,selected.state.session);}
+   auto pass=step_match(selected_restore,client_input(selected_restore,0,0),content);
+   if(pass.unsupported || !pass.state.pass_target || pass.state.pass_target->recipient!=1 || pass.state.pass_target->destination!=25 || pass.state.session.action->action!=1)throw std::runtime_error("Goalkeeper restart pass preparation differs from original");
+   std::ostringstream pass_save(std::ios::binary);write_match_save(pass_save,pass.state,identity);std::istringstream pass_in(pass_save.str(),std::ios::binary);auto pass_restore=load_match_save(pass_in,identity);
+   if(!pass_restore.pass_target || pass_restore.pass_target->destination!=25 || pass_restore.keeper_outlet_recipient!=1)throw std::runtime_error("Goalkeeper restart pass did not survive save and reload");
+   {std::ofstream out(std::string(argv[4])+"area-goal-pass",std::ios::binary);write_phase_session(out,pass.state.session);}
+   auto kick_clock=step_match(pass_restore,client_input(pass_restore,0,0),content);
+   if(kick_clock.unsupported || kick_clock.state.session.current.clock.remaining!=135 || kick_clock.state.session.current.clock.extra_time!=2 || kick_clock.state.session.current.field.elapsed!=12)throw std::runtime_error("Goalkeeper restart clock differs from original");
+   {std::ofstream out(std::string(argv[4])+"area-goal-clock",std::ios::binary);write_phase_session(out,kick_clock.state.session);}
+   auto kick_flight=step_match(kick_clock.state,client_input(kick_clock.state,0,0),content);
+   if(kick_flight.unsupported || !kick_flight.state.pass_trajectory || kick_flight.state.pass_trajectory->direction!=237 || kick_flight.state.pass_cell!=255 || kick_flight.state.session.current.field.elapsed || kick_flight.state.session.current.field.selected_defenders)throw std::runtime_error("Goalkeeper restart flight setup differs from original");
+   std::ostringstream flight_save(std::ios::binary);write_match_save(flight_save,kick_flight.state,identity);std::istringstream flight_in(flight_save.str(),std::ios::binary);auto flight_restore=load_match_save(flight_in,identity);
+   if(!flight_restore.pass_trajectory || flight_restore.pass_cell!=255 || flight_restore.pass_trajectory->direction!=237)throw std::runtime_error("Goalkeeper restart flight did not survive save and reload");
+   {std::ofstream out(std::string(argv[4])+"area-goal-flight",std::ios::binary);write_phase_session(out,kick_flight.state.session);}
+   auto arrived=step_match(flight_restore,client_input(flight_restore,0,0),content);
+   if(arrived.unsupported || arrived.state.pass_stage!=MatchPassStage::flight_arrived || arrived.state.session.current.field.ball_x!=68 || arrived.state.session.current.field.ball_y!=92 || arrived.state.session.current.field.ball_cell!=25)throw std::runtime_error("Goalkeeper restart flight arrival differs from original");
+   std::ostringstream arrival_save(std::ios::binary);write_match_save(arrival_save,arrived.state,identity);std::istringstream arrival_in(arrival_save.str(),std::ios::binary);auto arrival_restore=load_match_save(arrival_in,identity);
+   if(arrival_restore.pass_stage!=MatchPassStage::flight_arrived || arrival_restore.pass_cell!=25)throw std::runtime_error("Goalkeeper restart flight arrival did not survive save and reload");
+   {std::ofstream out(std::string(argv[4])+"area-goal-arrival",std::ios::binary);write_phase_session(out,arrived.state.session);}
+   auto handoff=step_match(arrival_restore,client_input(arrival_restore,0,0),content);
+   if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::player_control || handoff.state.session.current.field.ball_owner!=1 || !handoff.state.ball_fraction || handoff.state.ball_fraction->x!=121 || handoff.state.ball_fraction->y!=108)throw std::runtime_error("Goalkeeper restart player1 handoff differs from original");
+   {std::ofstream out(std::string(argv[4])+"area-goal-handoff",std::ios::binary);write_phase_session(out,handoff.state.session);}
+   auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);
+   if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready || ready.state.session.current.field.ball_owner!=1)throw std::runtime_error("Goalkeeper restart player1 control stopped");
+   {std::ofstream out(std::string(argv[4])+"area-goal-control",std::ios::binary);write_phase_session(out,ready.state.session);}
+   auto next_menu=step_match(ready.state,client_input(ready.state,64,64),content);
+   if(next_menu.unsupported || next_menu.state.session.phase!=FieldSessionPhase::action_menu_pending)throw std::runtime_error("Player1 cannot request the next action menu");
+   {std::ofstream out(std::string(argv[4])+"area-goal-next-menu",std::ios::binary);write_phase_session(out,next_menu.state.session);}
+   auto opened=step_match(next_menu.state,client_input(next_menu.state,0,0),content);
+   if(opened.unsupported || opened.state.session.phase!=FieldSessionPhase::human_action_menu)throw std::runtime_error("Player1 action menu did not open");
+   {std::ofstream out(std::string(argv[4])+"area-goal-menu-open",std::ios::binary);write_phase_session(out,opened.state.session);}
+  } else if(!outlet.unsupported || outlet.state.session.current.field.ball_owner!=0 || outlet.state.last_sequence!=restart_restore.last_sequence)throw std::runtime_error("Unsupported goalkeeper restart outlet did not preserve its input state");
+  {std::ofstream out(std::string(argv[4])+"area-goal-kick",std::ios::binary);write_phase_session(out,restart.state.session);}
+  {std::ofstream out(std::string(argv[4])+"area-out-of-bounds",std::ios::binary);write_phase_session(out,out_of_bounds.state.session);}}
+ for(auto pair:{std::pair<const char*,const PhaseSessionState&>{"choice",choice.state.session},{"attack",attack.state.session},{"clock",clock.state.session},{"moved",moved.state.session},{"target",target.state.session},{"goalarea",journey.session},{"prepared-area",area.state.session},{"area-defense",defense.state.session},{"area-prompt",prompt.state.session}}){std::ofstream out(std::string(argv[4])+pair.first,std::ios::binary);write_phase_session(out,pair.second);}return 0;
+}
+static int live_20261117_first_pass_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5]);
+ const MatchContentIdentity identity{{1}}; // Private diagnostic save identity.
+ auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);
+ content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_defender_prepared ||
+    state.session.current.field.ball_owner!=9 || state.session.current.clock.remaining!=175)
+  throw std::runtime_error("Unexpected live first-pass starting point");
+ bool compared_first=false,clocked_first=false,compared_second=false;
+ for(unsigned index=0;index<100;++index) {
+  {std::ofstream output(std::string(argv[6])+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(output,state.session);}
+  if(state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared && state.session.area_defender_cursor==0) {
+   if(state.session.area_sequence_result!=1 || state.session.area_contact->loss!=1)throw std::runtime_error("First pass comparison differs from original");
+   compared_first=true;
+  }
+  if(state.session.phase==FieldSessionPhase::ordinary_pass_first_contact_clock) {
+   if(state.session.current.clock.remaining!=174 || state.session.action->power!=10 || state.session.control->facing!=0)throw std::runtime_error("First pass loss or facing differs from original");
+   clocked_first=true;
+  }
+  if(state.session.phase==FieldSessionPhase::ordinary_pass_next_defender_compared) {
+   if(state.session.area_sequence_result!=0 || state.session.recovery->opposing_player!=20)throw std::runtime_error("Second pass comparison differs from original");
+   compared_second=true;
+  }
+  if(state.session.phase==FieldSessionPhase::control_ready && state.session.current.field.ball_owner==2) {
+   if(!compared_first || !clocked_first || !compared_second || state.session.current.clock.remaining!=170 ||
+      state.session.current.field.ball_x!=116 || state.session.current.field.ball_y!=148)
+    throw std::runtime_error("First pass did not reach original player2 control");
+   auto requested=step_match(state,client_input(state,64,64),content);
+   if(requested.unsupported || requested.state.session.phase!=FieldSessionPhase::action_menu_pending)
+    throw std::runtime_error("First pass could not request player2's next decision");
+   {std::ofstream output(std::string(argv[6])+"-menu-pending.cmjsession",std::ios::binary);write_phase_session(output,requested.state.session);}
+   auto opened=step_match(requested.state,client_input(requested.state,0,0),content);
+   if(opened.unsupported || opened.state.session.phase!=FieldSessionPhase::human_action_menu)
+    throw std::runtime_error("First pass did not open player2's next action menu");
+   {std::ofstream output(std::string(argv[6])+"-menu-open.cmjsession",std::ios::binary);write_phase_session(output,opened.state.session);}
+   std::cout<<"Live first pass reached player2 control after "<<index<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream input(bytes.str(),std::ios::binary);auto restored=load_match_save(input,identity);
+  std::ostringstream again(std::ios::binary);write_match_save(again,restored,identity);
+  if(bytes.str()!=again.str())throw std::runtime_error("First pass save changed on reload");
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error("First pass stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("First pass did not reach control within 100 steps");
+}
+static int live_20261117_timeout_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=5)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ const MatchContentIdentity identity{{1}}; // Private diagnostic save identity.
+ auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ const auto& start=state.session.current;
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_flight_arrival ||
+    start.field.ball_owner!=9 || start.field.ball_x!=116 || start.field.ball_y!=148 ||
+    start.clock.remaining!=170)throw std::runtime_error("Unexpected live pass-timeout starting point");
+ std::ostringstream before(std::ios::binary);write_match_save(before,state,identity);
+ auto handoff=step_match(state,client_input(state,0,0),content);
+ if(handoff.unsupported)throw std::runtime_error(std::string("Live pass timeout stopped: ")+capability_name(*handoff.unsupported));
+ if(handoff.state.session.phase!=FieldSessionPhase::ordinary_pass_control_entry ||
+    handoff.state.session.current.field.ball_owner!=2 || handoff.state.session.current.field.side!=0 ||
+    handoff.state.session.current.clock.remaining!=170 ||
+    handoff.state.session.current.field.ball_x!=116 || handoff.state.session.current.field.ball_y!=148)
+  throw std::runtime_error("Live pass timeout did not hand possession to player2");
+ {std::ofstream output(std::string(argv[4])+"-handoff.cmjsession",std::ios::binary);write_phase_session(output,handoff.state.session);}
+ std::ostringstream handoff_save(std::ios::binary);write_match_save(handoff_save,handoff.state,identity);
+ std::istringstream reload(handoff_save.str(),std::ios::binary);auto restored=load_match_save(reload,identity);
+ std::ostringstream restored_save(std::ios::binary);write_match_save(restored_save,restored,identity);
+ if(handoff_save.str()!=restored_save.str())throw std::runtime_error("Pass timeout handoff changed on save and reload");
+ auto ready=step_match(restored,client_input(restored,0,0),content);
+ if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready ||
+    ready.state.session.current.field.ball_owner!=2 || ready.state.session.current.clock.remaining!=170)
+  throw std::runtime_error("Live pass timeout did not reach player2 control");
+ {std::ofstream output(std::string(argv[4])+"-ready.cmjsession",std::ios::binary);write_phase_session(output,ready.state.session);}
+ auto requested=step_match(ready.state,client_input(ready.state,64,64),content);
+ if(requested.unsupported || requested.state.session.phase!=FieldSessionPhase::action_menu_pending)
+  throw std::runtime_error("Player2 could not request another decision");
+ {std::ofstream output(std::string(argv[4])+"-menu-pending.cmjsession",std::ios::binary);write_phase_session(output,requested.state.session);}
+ auto opened=step_match(requested.state,client_input(requested.state,0,0),content);
+ if(opened.unsupported || opened.state.session.phase!=FieldSessionPhase::human_action_menu)
+  throw std::runtime_error("Player2's next action menu did not open");
+ {std::ofstream output(std::string(argv[4])+"-menu-open.cmjsession",std::ios::binary);write_phase_session(output,opened.state.session);}
+ auto selected=step_match(opened.state,client_input(opened.state,2,2),content);
+ if(selected.unsupported || selected.state.session.phase!=FieldSessionPhase::human_action_menu ||
+    selected.state.session.action->action!=1 || !(selected.state.session.action->cursor&128u))
+  throw std::runtime_error("Player2 could not select the pass icon");
+ {std::ofstream output(std::string(argv[4])+"-pass-selected.cmjsession",std::ios::binary);write_phase_session(output,selected.state.session);}
+ auto confirmed=step_match(selected.state,client_input(selected.state,128,128),content);
+ if(confirmed.unsupported || confirmed.state.session.phase!=FieldSessionPhase::attack_choice_pending ||
+    confirmed.state.session.action->action!=1)throw std::runtime_error(std::string("Player2 could not confirm another pass: ")+
+      (confirmed.unsupported ? capability_name(*confirmed.unsupported) : "phase "+std::to_string(unsigned(confirmed.state.session.phase)))+
+      " action "+std::to_string(unsigned(confirmed.state.session.action ? confirmed.state.session.action->action : 255)));
+ {std::ofstream output(std::string(argv[4])+"-pass-choice.cmjsession",std::ios::binary);write_phase_session(output,confirmed.state.session);}
+ auto target=step_match(confirmed.state,client_input(confirmed.state,0,0),content);
+ if(target.unsupported || target.state.session.phase!=FieldSessionPhase::ordinary_human_pass_target)
+  throw std::runtime_error("Player2's next pass target did not open");
+ {std::ofstream output(std::string(argv[4])+"-pass-target.cmjsession",std::ios::binary);write_phase_session(output,target.state.session);}
+ std::ostringstream still(std::ios::binary);write_match_save(still,state,identity);
+ if(before.str()!=still.str())throw std::runtime_error("Live pass timeout changed its input state");
+ auto unobserved=state;unobserved.session.current.field.random_first=1;
+ std::ostringstream unobserved_before(std::ios::binary);write_match_save(unobserved_before,unobserved,identity);
+ auto rejected=step_match(unobserved,client_input(unobserved,0,0),content);
+ if(!rejected.unsupported || *rejected.unsupported!=UnsupportedCapability::defender_contact)
+  throw std::runtime_error("Unobserved pass timeout was accepted");
+ std::ostringstream unobserved_after(std::ios::binary);write_match_save(unobserved_after,rejected.state,identity);
+ if(unobserved_before.str()!=unobserved_after.str())throw std::runtime_error("Rejected pass timeout changed the valid state");
+ std::cout<<"Live pass timeout reached player2 control\n";return 0;
+}
+static int live_20261117_followup_probe(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ const MatchContentIdentity identity{{1}};
+ auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);
+ content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned i=0;i<5 && state.session.phase!=FieldSessionPhase::control_ready;++i){
+  auto next=step_match(state,client_input(state,0,0),content);
+  if(next.unsupported)throw std::runtime_error("Follow-up probe could not reach player2 control");
+  state=std::move(next.state);
+ }
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=2)
+  throw std::runtime_error("Follow-up probe did not begin at player2 control");
+ for(auto [held,pressed]:std::array<std::pair<std::uint8_t,std::uint8_t>,5>{{{64,64},{0,0},{2,2},{128,128},{0,0}}}){
+  auto next=step_match(state,client_input(state,held,pressed),content);
+  if(next.unsupported)throw std::runtime_error("Follow-up probe could not open player2 pass target");
+  state=std::move(next.state);
+ }
+ if(state.session.phase!=FieldSessionPhase::ordinary_human_pass_target)
+  throw std::runtime_error("Follow-up probe did not reach player2 pass target");
+ for(const auto button:std::array<std::uint8_t,2>{1,4}){
+  auto branch=state;
+  for(auto [held,pressed]:std::array<std::pair<std::uint8_t,std::uint8_t>,2>{{{button,button},{128,128}}}){
+   auto next=step_match(branch,client_input(branch,held,pressed),content);
+   if(next.unsupported)throw std::runtime_error("Follow-up target control stopped");
+   branch=std::move(next.state);
+  }
+  if(branch.session.phase!=FieldSessionPhase::ordinary_human_pass_confirmed)
+   throw std::runtime_error("Follow-up target did not confirm");
+  bool reached_control=false;
+  for(unsigned index=0;index<80;++index){
+   const auto stem=std::string(argv[6])+"-"+std::to_string(button)+"-"+std::to_string(index);
+   {std::ofstream output(stem+".cmjsession",std::ios::binary);write_phase_session(output,branch.session);}
+   std::ostringstream saved_state(std::ios::binary);write_match_save(saved_state,branch,identity);
+   std::istringstream reloaded(saved_state.str(),std::ios::binary);auto restored=load_match_save(reloaded,identity);
+   std::ostringstream saved_again(std::ios::binary);write_match_save(saved_again,restored,identity);
+   if(saved_state.str()!=saved_again.str())throw std::runtime_error("Follow-up pass changed on save and reload");
+   auto next=step_match(restored,client_input(restored,0,0),content);
+   if(next.unsupported){
+    {std::ofstream output(stem+".cmjmatch",std::ios::binary);write_match_save(output,branch,identity);}
+    throw std::runtime_error(std::string("Follow-up target ")+std::to_string(button)+" stopped at phase "+
+      std::to_string(unsigned(branch.session.phase))+": "+capability_name(*next.unsupported));
+   }
+   branch=std::move(next.state);
+   if(branch.session.phase==FieldSessionPhase::control_ready || branch.session.phase==FieldSessionPhase::human_action_menu ||
+      branch.session.phase==FieldSessionPhase::ordinary_human_pass_target){
+    if(branch.session.phase!=FieldSessionPhase::control_ready || branch.session.current.field.ball_owner!=12 ||
+       branch.session.current.field.side!=11 || branch.session.current.clock.remaining!=170 ||
+       branch.session.current.field.ball_x!=(button==1 ? 124 : 116) ||
+       branch.session.current.field.ball_y!=(button==1 ? 148 : 156))
+      throw std::runtime_error("Follow-up pass did not match original opponent12 control");
+    {std::ofstream output(std::string(argv[6])+"-"+std::to_string(button)+"-final.cmjsession",std::ios::binary);write_phase_session(output,branch.session);}
+    {std::ofstream output(std::string(argv[6])+"-"+std::to_string(button)+"-final.cmjmatch",std::ios::binary);write_match_save(output,branch,identity);}
+    reached_control=true;
+    std::cout<<"target "<<unsigned(button)<<" reached phase "<<unsigned(branch.session.phase)
+             <<" clock "<<branch.session.current.clock.remaining<<" owner "<<unsigned(branch.session.current.field.ball_owner)<<"\n";
+    break;
+   }
+  }
+  if(!reached_control)throw std::runtime_error("Follow-up pass did not reach control within 80 steps");
+ }
+ return 0;
+}
+static int live_20261117_opponent12_probe(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ const MatchContentIdentity identity{{1}};
+ auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);
+ content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=12)
+  throw std::runtime_error("Opponent12 probe requires the verified follow-up pass control");
+ std::ofstream input_log(std::string(argv[6])+"-inputs.txt");
+ for(unsigned index=0;index<300;++index){
+  const auto stem=std::string(argv[6])+"-"+std::to_string(index);
+  {std::ofstream output(stem+".cmjsession",std::ios::binary);write_phase_session(output,state.session);}
+  if(state.session.phase==FieldSessionPhase::field_contact_pending){
+   {std::ofstream output(stem+".cmjmatch",std::ios::binary);write_match_save(output,state,identity);}
+   std::cout<<"reached defensive contact at step "<<index<<" clock "<<state.session.current.clock.remaining
+            <<" selected "<<unsigned(state.session.current.field.selected_defenders)<<"\n";return 0;
+  }
+  auto next=step_match(state,client_input(state,0,0),content);
+  input_log<<index<<' '<<unsigned(state.session.phase)<<' '<<next.state.demo_rng<<' '
+           <<unsigned(static_cast<std::uint8_t>(next.state.demo_rng))<<' '
+           <<unsigned(static_cast<std::uint8_t>(next.state.demo_rng>>8))<<'\n';
+  if(next.unsupported){
+   {std::ofstream output(stem+".cmjmatch",std::ios::binary);write_match_save(output,state,identity);}
+   std::cout<<"stopped at step "<<index<<" phase "<<unsigned(state.session.phase)
+            <<" clock "<<state.session.current.clock.remaining<<" owner "<<unsigned(state.session.current.field.ball_owner)
+            <<" reason "<<capability_name(*next.unsupported)<<"\n";return 0;
+  }
+  state=std::move(next.state);
+  if(state.session.current.field.side==0 && (state.session.phase==FieldSessionPhase::control_ready ||
+     state.session.phase==FieldSessionPhase::human_action_menu)){
+   std::cout<<"returned to home control at step "<<index+1<<" clock "<<state.session.current.clock.remaining
+            <<" owner "<<unsigned(state.session.current.field.ball_owner)<<"\n";return 0;
+  }
+ }
+ std::cout<<"probe limit at phase "<<unsigned(state.session.phase)<<" clock "<<state.session.current.clock.remaining<<"\n";
+ return 0;
+}
+static int live_20261117_timeout_random_sweep(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=5)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchContentIdentity identity{{1}};const auto base=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ for(unsigned sample=0;sample<256;++sample){
+  auto state=base;state.session.current.field.random_second=static_cast<std::uint8_t>(sample);
+  auto handoff=step_match(state,client_input(state,0,0),content);
+  if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::ordinary_pass_control_entry)
+   throw std::runtime_error("Pass timeout random sweep stopped at "+std::to_string(sample));
+  auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);
+  if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)
+   throw std::runtime_error("Pass timeout random sweep control stopped at "+std::to_string(sample));
+  const auto prefix=std::string(argv[4])+"-"+std::to_string(sample);
+  {std::ofstream out(prefix+"-handoff.cmjsession",std::ios::binary);write_phase_session(out,handoff.state.session);}
+  {std::ofstream out(prefix+"-ready.cmjsession",std::ios::binary);write_phase_session(out,ready.state.session);}
+ }
+ std::cout<<"256 pass timeout random samples reached control\n";return 0;
+}
+static int live_20261117_first_block_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_defender_prepared ||
+    state.session.current.field.ball_owner!=9 || state.session.current.clock.remaining!=175)
+  throw std::runtime_error("Unexpected first defender block starting point");
+ for(unsigned index=0;index<20;++index){
+  {std::ofstream out(std::string(argv[4])+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(index==1 && (state.session.phase!=FieldSessionPhase::ordinary_pass_defender_compared || state.session.area_sequence_result!=2))
+   throw std::runtime_error("First defender did not block the pass");
+  if(state.session.phase==FieldSessionPhase::control_ready){
+   const auto& f=state.session.current.field;
+   if(f.side!=0 || f.ball_owner!=3 || f.ball_x!=116 || f.ball_y!=108 || state.session.current.clock.remaining!=173)
+    throw std::runtime_error("First defender block recovered to the wrong player");
+   auto requested=step_match(state,client_input(state,64,64),content);
+   if(requested.unsupported || requested.state.session.phase!=FieldSessionPhase::action_menu_pending)
+    throw std::runtime_error("Player3 could not request the next action menu");
+   {std::ofstream out(std::string(argv[4])+"-menu-pending.cmjsession",std::ios::binary);write_phase_session(out,requested.state.session);}
+   auto menu=step_match(requested.state,client_input(requested.state,0,0),content);
+   if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu)
+    throw std::runtime_error("Player3 could not open the next action menu");
+   {std::ofstream out(std::string(argv[4])+"-menu-open.cmjsession",std::ios::binary);write_phase_session(out,menu.state.session);}
+   std::cout<<"First defender block reached player3 control after "<<index<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error(std::string("First defender block stopped at phase ")+
+      std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("First defender block did not reach control");
+}
+static int live_20261117_second_pass_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_defender_prepared ||
+    state.session.current.field.ball_owner!=2 || state.session.current.clock.remaining!=165)
+  throw std::runtime_error("Unexpected second-pass defender starting point");
+ bool first=false,second=false;
+ for(unsigned index=0;index<20;++index){
+  {std::ofstream out(std::string(argv[4])+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared){
+   if(state.session.area_sequence_result!=1 || state.session.area_contact->loss!=0)throw std::runtime_error("Second-pass first defender differs");first=true;
+  }
+  if(state.session.phase==FieldSessionPhase::ordinary_pass_next_defender_compared){
+   if(state.session.area_sequence_result!=2 || state.session.recovery->opposing_player!=13)throw std::runtime_error("Second-pass second defender differs");second=true;
+  }
+  if(state.session.phase==FieldSessionPhase::control_ready){
+   const auto& f=state.session.current.field;
+   if(!first || !second || f.side!=0 || f.ball_owner!=3 || f.ball_x!=124 || f.ball_y!=124 || state.session.current.clock.remaining!=162)
+    throw std::runtime_error("Second-pass block recovered to the wrong player");
+   auto requested=step_match(state,client_input(state,64,64),content);
+   if(requested.unsupported || requested.state.session.phase!=FieldSessionPhase::action_menu_pending)
+    throw std::runtime_error("Player3 could not request the next decision after the second pass");
+   {std::ofstream out(std::string(argv[4])+"-menu-pending.cmjsession",std::ios::binary);write_phase_session(out,requested.state.session);}
+   auto menu=step_match(requested.state,client_input(requested.state,0,0),content);
+   if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu)
+    throw std::runtime_error("Player3 could not open the next action menu after the second pass");
+   {std::ofstream out(std::string(argv[4])+"-menu-open.cmjsession",std::ios::binary);write_phase_session(out,menu.state.session);}
+   std::cout<<"Second pass reached player3 control after "<<index<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error(std::string("Second pass stopped at phase ")+
+      std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Second pass did not reach control");
+}
+static int live_20261117_second_interception_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_prepared ||
+    state.session.current.field.ball_owner!=2 || state.session.current.clock.remaining!=164)
+  throw std::runtime_error("Unexpected second-defender interception starting point");
+ for(unsigned index=0;index<8;++index){
+  {std::ofstream out(std::string(argv[4])+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(index==1 && (state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_compared || state.session.area_sequence_result!=3))
+   throw std::runtime_error("Second defender did not intercept");
+  if(state.session.phase==FieldSessionPhase::control_ready){
+   const auto& f=state.session.current.field;
+   if(f.side!=11 || f.ball_owner!=13 || state.session.current.clock.remaining!=162)
+    throw std::runtime_error("Second defender interception recovered to the wrong player");
+   std::cout<<"Second defender interception reached opponent13 control after "<<index<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error(std::string("Second interception stopped at phase ")+
+      std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Second defender interception did not reach control");
+}
+static int live_20261117_player4_race_check(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ if(state.session.phase!=FieldSessionPhase::ordinary_free_pass_contest_winner ||
+    state.session.current.field.ball_owner!=4 || state.session.current.clock.remaining!=172)
+  throw std::runtime_error("Unexpected player4 free-pass race starting point");
+ for(unsigned index=0;index<5;++index){
+  {std::ofstream out(std::string(argv[4])+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(state.session.phase==FieldSessionPhase::control_ready){
+   if(state.session.current.field.ball_owner!=4 || state.session.current.field.ball_x!=116 ||
+      state.session.current.field.ball_y!=140 || state.session.current.clock.remaining!=172)
+    throw std::runtime_error("Player4 race reached the wrong control state");
+   auto requested=step_match(state,client_input(state,64,64),content);
+   if(requested.unsupported || requested.state.session.phase!=FieldSessionPhase::action_menu_pending)
+    throw std::runtime_error("Player4 could not request the next decision");
+   {std::ofstream out(std::string(argv[4])+"-menu-pending.cmjsession",std::ios::binary);write_phase_session(out,requested.state.session);}
+   auto menu=step_match(requested.state,client_input(requested.state,0,0),content);
+   if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu)
+    throw std::runtime_error("Player4 could not open the next action menu");
+   {std::ofstream out(std::string(argv[4])+"-menu-open.cmjsession",std::ios::binary);write_phase_session(out,menu.state.session);}
+   std::cout<<"Player4 race reached control after "<<index<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error(std::string("Player4 race stopped at phase ")+
+      std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Player4 race did not reach control");
+}
+static int live_20261117_input_replay(int argc,char** argv) {
+ using namespace captain;if(argc!=9)return 2;
+ std::ifstream pack(argv[2],std::ios::binary),distance(argv[3],std::ios::binary),velocity(argv[4],std::ios::binary),log(argv[5]);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ auto created=create_first_match(3,content);
+ if(created.unsupported)throw std::runtime_error("Recorded kickoff could not be created");
+ auto state=std::move(created.state);
+ std::uint64_t sequence;unsigned phase,held,pressed,clock;std::uint32_t rng;unsigned count=0;
+ while(log>>sequence>>phase>>held>>pressed>>clock>>rng){
+  if(held>255 || pressed>255 || state.last_sequence!=sequence || unsigned(state.session.phase)!=phase ||
+     state.session.current.clock.remaining!=clock || state.demo_rng!=rng)
+   throw std::runtime_error("Recorded input diverged at row "+std::to_string(count));
+  auto next=step_match(state,client_input(state,static_cast<std::uint8_t>(held),static_cast<std::uint8_t>(pressed)),content);
+  if(next.unsupported)throw std::runtime_error(std::string("Recorded input stopped at row ")+std::to_string(count)+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);++count;
+ }
+ if(!log.eof() || !count)throw std::runtime_error("Recorded input log is missing or malformed");
+ const auto expected_owner=static_cast<unsigned>(std::stoul(argv[6]));
+ const auto expected_clock=static_cast<unsigned>(std::stoul(argv[7]));
+ for(unsigned i=0;i<60 && state.session.phase!=FieldSessionPhase::control_ready;++i){
+  auto next=step_match(state,client_input(state,0,0),content);
+  if(next.unsupported)throw std::runtime_error(std::string("Recorded continuation stopped: ")+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=expected_owner ||
+    state.session.current.clock.remaining!=expected_clock)
+  throw std::runtime_error("Recorded continuation reached an unexpected control state");
+ {std::ofstream out(std::string(argv[8])+"-control.cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+ if(state.session.current.field.side==0){
+  auto requested=step_match(state,client_input(state,64,64),content);
+  if(requested.unsupported || requested.state.session.phase!=FieldSessionPhase::action_menu_pending)
+   throw std::runtime_error("Recorded continuation could not request the next action");
+  auto menu=step_match(requested.state,client_input(requested.state,0,0),content);
+  if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu)
+   throw std::runtime_error("Recorded continuation could not open the next action menu");
+ }
+ std::cout<<"Replayed "<<count<<" window inputs to player "<<expected_owner<<" control at clock "<<expected_clock<<"\n";return 0;
+}
+static int live_20261117_player4_random_sweep(int argc,char** argv) {
+ using namespace captain;if(argc!=5)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
+ MatchContentIdentity identity{{1}};const auto base=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ for(unsigned sample=0;sample<256;++sample){
+  auto state=base;state.session.current.field.random_second=static_cast<std::uint8_t>(sample);
+  auto handoff=step_match(state,client_input(state,0,0),content);
+  if(handoff.unsupported || handoff.state.session.phase!=FieldSessionPhase::ordinary_pass_control_entry)
+   throw std::runtime_error("Player4 race random sweep stopped at "+std::to_string(sample));
+  auto ready=step_match(handoff.state,client_input(handoff.state,0,0),content);
+  if(ready.unsupported || ready.state.session.phase!=FieldSessionPhase::control_ready)
+   throw std::runtime_error("Player4 race random sweep control stopped at "+std::to_string(sample));
+  const auto prefix=std::string(argv[4])+"-"+std::to_string(sample);
+  {std::ofstream out(prefix+"-handoff.cmjsession",std::ios::binary);write_phase_session(out,handoff.state.session);}
+  {std::ofstream out(prefix+"-ready.cmjsession",std::ios::binary);write_phase_session(out,ready.state.session);}
+ }
+ std::cout<<"256 player4 race random samples reached control\n";return 0;
+}
+static int live_20261117_alternate_pass_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_defender_prepared || state.session.current.field.ball_owner!=9 || state.session.current.clock.remaining!=175)
+  throw std::runtime_error("Unexpected alternate pass starting point");
+ bool first=false,second=false;
+ for(unsigned index=0;index<30;++index){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared){
+   if(state.session.area_sequence_result!=1 || state.session.area_contact->loss!=1)throw std::runtime_error("Alternate pass first defender differs");first=true;
+  }
+  if(state.session.phase==FieldSessionPhase::ordinary_pass_next_defender_compared){
+   if(state.session.area_sequence_result!=1 || state.session.area_contact->loss!=1)throw std::runtime_error("Alternate pass second defender differs");second=true;
+  }
+  if(state.session.phase==FieldSessionPhase::control_ready){
+   const auto& f=state.session.current.field;
+   if(!first || !second || f.side!=0 || f.ball_owner!=4 || f.ball_x!=116 || f.ball_y!=140 || state.session.current.clock.remaining!=172)
+    throw std::runtime_error("Alternate pass reached unexpected control");
+   auto requested=step_match(state,client_input(state,64,64),content);
+   if(requested.unsupported || requested.state.session.phase!=FieldSessionPhase::action_menu_pending)throw std::runtime_error("Alternate pass could not request the next menu");
+   auto menu=step_match(requested.state,client_input(requested.state,0,0),content);
+   if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu)throw std::runtime_error("Alternate pass could not open the next menu");
+   std::cout<<"Alternate pass reached player4 control after "<<index<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error(std::string("Alternate pass stopped at phase ")+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Alternate pass did not reach control");
+}
+static int live_20261117_player4_followup_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_next_defender_prepared || state.session.area_defender_cursor!=2 || state.session.current.field.ball_owner!=4 || state.session.current.clock.remaining!=165)
+  throw std::runtime_error("Unexpected player4 follow-up starting point");
+ for(unsigned index=0;index<50;++index){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(state.session.phase==FieldSessionPhase::control_ready){
+   const auto& f=state.session.current.field;
+   if(f.side!=0 || f.ball_owner!=3 || f.ball_x!=152 || f.ball_y!=124 || state.session.current.clock.remaining!=161)
+    throw std::runtime_error("Player4 follow-up reached unexpected control");
+   std::cout<<"Player4 follow-up reached player3 control after "<<index<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error(std::string("Player4 follow-up stopped at phase ")+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Player4 follow-up did not reach control");
+}
+static int live_20261117_player4_followup_sweep(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};const auto base=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned sample=0;sample<=173;++sample){
+  auto state=base;state.session.current.field.random_second=static_cast<std::uint8_t>(sample);
+  for(unsigned index=0;index<40;++index){
+   {std::ofstream out(std::string(argv[6])+"-"+std::to_string(sample)+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+   if(state.session.phase==FieldSessionPhase::control_ready){
+    const auto& f=state.session.current.field;
+    if(index!=29 || f.side!=0 || f.ball_owner!=3 || f.ball_x!=152 || f.ball_y!=124 || state.session.current.clock.remaining!=161)
+     throw std::runtime_error("Player4 follow-up sweep reached unexpected control at "+std::to_string(sample));
+    break;
+   }
+   std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+   std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+   auto next=step_match(restored,client_input(restored,0,0),content);
+   if(next.unsupported)throw std::runtime_error("Player4 follow-up sweep stopped at sample "+std::to_string(sample)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+   state=std::move(next.state);
+   if(index==39)throw std::runtime_error("Player4 follow-up sweep missed control");
+  }
+ }
+ std::cout<<"174 player4 follow-up random samples reached player3 control\n";return 0;
+}
+static int live_20261117_player4_terminal_variants(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};const auto base=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned sample=174;sample<=255;++sample){
+  auto state=base;state.session.current.field.random_second=static_cast<std::uint8_t>(sample);
+  for(unsigned index=0;index<40;++index){
+   {std::ofstream out(std::string(argv[6])+"-"+std::to_string(sample)+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+   if(state.session.phase==FieldSessionPhase::control_ready){
+    const auto& f=state.session.current.field;const bool interception=sample>=248;
+    if(f.side!=11 || f.ball_owner!=(interception ? 14 : 15) || f.ball_x!=(interception ? 117 : 116-8*(sample&3)) || f.ball_y!=(interception ? 139 : 156) || state.session.current.clock.remaining!=163)
+     throw std::runtime_error("Player4 terminal variant reached unexpected control at "+std::to_string(sample));
+    break;
+   }
+   std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+   std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+   auto next=step_match(restored,client_input(restored,0,0),content);
+   if(next.unsupported)throw std::runtime_error("Player4 terminal variant "+std::to_string(sample)+" stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+   state=std::move(next.state);
+   if(index==39)throw std::runtime_error("Player4 terminal variant missed control");
+  }
+ }
+ std::cout<<"82 player4 terminal variants reached control\n";return 0;
+}
+static int live_20261117_player3_unopposed_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const std::string prefix=argv[6];unsigned index=0;
+ auto step=[&](std::uint8_t held,std::uint8_t pressed){
+  {std::ofstream out(prefix+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,held,pressed),content);
+  if(next.unsupported)throw std::runtime_error("Player3 next pass stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);++index;
+ };
+ while(state.session.phase!=FieldSessionPhase::control_ready && index<50)step(0,0);
+ if(state.session.current.field.ball_owner!=3 || state.session.area_defender_cursor!=5)throw std::runtime_error("Player3 did not retain the original defender cursor");
+ for(auto [held,pressed]:std::array<std::pair<std::uint8_t,std::uint8_t>,7>{{{64,64},{0,0},{2,2},{128,128},{0,0},{2,2},{128,128}}})step(held,pressed);
+ step(0,0);
+ if(state.session.phase!=FieldSessionPhase::ordinary_pass_prepared || state.pass_stage!=MatchPassStage::awaiting_presentation || state.session.area_defender_cursor!=5 || !state.session.ordinary_pass_recipient || *state.session.ordinary_pass_recipient!=9)
+  throw std::runtime_error("Player3 did not prepare the observed pass");
+ const auto prepared=state;
+ for(const unsigned random:{154u,155u,156u}){
+  auto branch=prepared;branch.session.current.field.random_first=static_cast<std::uint8_t>(random);
+  const auto stem=prefix+"-variant-"+std::to_string(random);
+  bool ready=false;
+  for(unsigned n=0;n<12;++n){
+   {std::ofstream out(stem+"-"+std::to_string(n)+".cmjsession",std::ios::binary);write_phase_session(out,branch.session);}
+   if(branch.session.phase==FieldSessionPhase::control_ready){
+    const auto& f=branch.session.current.field;
+    if(n!=6 || f.side!=0 || f.ball_owner!=9 || f.ball_x!=146 || f.ball_y!=127 || branch.session.current.clock.remaining!=161 || branch.session.area_defender_cursor!=5)
+     throw std::runtime_error("Player3 pass reached unexpected recipient");
+    auto pending=step_match(branch,client_input(branch,64,64),content);
+    if(pending.unsupported || pending.state.session.phase!=FieldSessionPhase::action_menu_pending)throw std::runtime_error("Player9 could not request a menu");
+    auto menu=step_match(pending.state,client_input(pending.state,0,0),content);
+    if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu)throw std::runtime_error("Player9 could not open a menu");
+    {std::ofstream out(stem+"-menu-pending.cmjsession",std::ios::binary);write_phase_session(out,pending.state.session);}
+    {std::ofstream out(stem+"-menu-open.cmjsession",std::ios::binary);write_phase_session(out,menu.state.session);}
+    if(random==155){
+     auto fourth=branch;unsigned j=0;
+     auto fourth_step=[&](std::uint8_t held,std::uint8_t pressed){
+      {std::ofstream out(prefix+"-fourth-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,fourth.session);}
+      std::ostringstream bytes(std::ios::binary);write_match_save(bytes,fourth,identity);
+      std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+      auto next=step_match(restored,client_input(restored,held,pressed),content);
+      if(next.unsupported)throw std::runtime_error("Player9 next pass stopped at phase "+std::to_string(unsigned(fourth.session.phase))+": "+capability_name(*next.unsupported));
+      fourth=std::move(next.state);++j;
+     };
+     for(auto [held,pressed]:std::array<std::pair<std::uint8_t,std::uint8_t>,7>{{{64,64},{0,0},{2,2},{128,128},{0,0},{1,1},{128,128}}})fourth_step(held,pressed);
+     for(unsigned k=0;k<30 && fourth.session.phase!=FieldSessionPhase::control_ready;++k)fourth_step(0,0);
+     {std::ofstream out(prefix+"-fourth-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,fourth.session);}
+     const auto& f=fourth.session.current.field;
+     if(j!=14 || fourth.session.phase!=FieldSessionPhase::control_ready || f.ball_owner!=3 || f.ball_x!=152 || f.ball_y!=124 || fourth.session.area_defender_cursor!=5)
+      throw std::runtime_error("Player9 pass did not return to player3 control");
+     auto next_menu=step_match(fourth,client_input(fourth,64,64),content);
+     if(next_menu.unsupported || next_menu.state.session.phase!=FieldSessionPhase::action_menu_pending)throw std::runtime_error("Player3 could not request another menu");
+     auto journey=fourth;std::ofstream log(prefix+"-neutral-input.txt");
+     for(unsigned k=0;k<200;++k){
+      {std::ofstream out(prefix+"-neutral-"+std::to_string(k)+".cmjsession",std::ios::binary);write_phase_session(out,journey.session);}
+      if(journey.session.phase==FieldSessionPhase::field_contact_pending){
+       if(k!=130 || journey.session.current.clock.remaining!=151 || journey.session.current.field.selected_defenders!=4 || journey.session.area_defender_cursor!=5)
+        throw std::runtime_error("Player3 neutral continuation reached unexpected contact");
+       {std::ofstream out(prefix+"-neutral-stop.cmjmatch",std::ios::binary);write_match_save(out,journey,identity);}
+       auto menu=step_match(journey,client_input(journey,0,0),content);
+       if(menu.unsupported || menu.state.session.phase!=FieldSessionPhase::human_action_menu || menu.state.session.area_defender_cursor!=5)
+        throw std::runtime_error("Player3 encounter could not open its action menu");
+       {std::ofstream out(prefix+"-contact-menu.cmjsession",std::ios::binary);write_phase_session(out,menu.state.session);}
+       break;
+      }
+      std::ostringstream bytes(std::ios::binary);write_match_save(bytes,journey,identity);
+      std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+      auto next=step_match(restored,client_input(restored,0,0),content);
+      if(next.unsupported)throw std::runtime_error("Player3 neutral continuation stopped at phase "+std::to_string(unsigned(journey.session.phase))+": "+capability_name(*next.unsupported));
+      log<<k<<' '<<unsigned(journey.session.phase)<<' '<<journey.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';
+      journey=std::move(next.state);
+      if(k==199)throw std::runtime_error("Player3 neutral continuation missed contact");
+     }
+    }
+    ready=true;break;
+   }
+   std::ostringstream bytes(std::ios::binary);write_match_save(bytes,branch,identity);
+   std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+   auto next=step_match(restored,client_input(restored,0,0),content);
+   if(next.unsupported)throw std::runtime_error("Player3 pass variant "+std::to_string(random)+" stopped at phase "+std::to_string(unsigned(branch.session.phase))+": "+capability_name(*next.unsupported));
+   branch=std::move(next.state);
+  }
+  if(!ready)throw std::runtime_error("Player3 pass did not reach control");
+ }
+ std::cout<<"Player3 pass and three variants reached player9's next menu\n";return 0;
+}
+static int live_20261117_contact_interception_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::field_contact_pending || state.session.current.clock.remaining!=151 || state.session.current.field.ball_owner!=3)
+  throw std::runtime_error("Unexpected player3 encounter starting point");
+ unsigned index=0;const std::string prefix=argv[6];
+ auto step=[&](std::uint8_t held,std::uint8_t pressed){
+  {std::ofstream out(prefix+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,held,pressed),content);
+  if(next.unsupported)throw std::runtime_error("Player3 encounter stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);++index;
+ };
+ for(auto [held,pressed]:std::array<std::pair<std::uint8_t,std::uint8_t>,6>{{{0,0},{2,2},{128,128},{0,0},{1,1},{128,128}}})step(held,pressed);
+ for(unsigned k=0;k<30 && state.session.phase!=FieldSessionPhase::control_ready;++k)step(0,0);
+ {std::ofstream out(prefix+"-"+std::to_string(index)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+ {std::ofstream out(prefix+"-ready.cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+ const auto& f=state.session.current.field;
+ if(index!=16 || state.session.phase!=FieldSessionPhase::control_ready || f.side!=11 || f.ball_owner!=18 || f.ball_x!=155 || f.ball_y!=126 || state.session.current.clock.remaining!=149)
+  throw std::runtime_error("Player3 encounter reached unexpected interception control");
+ std::cout<<"Player3 encounter reached opponent18 control\n";return 0;
+}
+static int live_20261117_opponent20_one_two_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::ai_cell_decision || state.session.current.clock.remaining!=145 || state.session.current.field.ball_owner!=20)
+  throw std::runtime_error("Unexpected opponent20 one-two starting point");
+ for(unsigned i=0;i<80;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(i==6 || i==7 || i==10 || i==11 || i==13 || i==14){
+   if(!state.defense_menu || !state.defense_menu->ai_pass_target)throw std::runtime_error("Opponent20 one-two lost its target");
+   const auto& menu=*state.defense_menu;const auto& target=*menu.ai_pass_target;const bool returning=i>=11;
+   if(target.recipient!=(returning ? 20 : 12) || target.cell!=(returning ? 90 : 102))throw std::runtime_error("Opponent20 one-two target differs");
+   if(i!=11 && (!menu.ai_pass_distance || *menu.ai_pass_distance!=3))throw std::runtime_error("Opponent20 one-two distance differs");
+   if(i==7 || i==10 || i==13 || i==14){
+    if(!menu.ai_trajectory || !menu.ai_ball_cell)throw std::runtime_error("Opponent20 one-two lost its trajectory");
+    const auto& t=*menu.ai_trajectory;
+    const auto x=i==7 ? 34714u : (i==10 || i==13) ? 29898u : 27850u;
+    const auto y=i==7 ? 33510u : 33798u;
+    if(t.x!=x || t.y!=y || t.direction!=(returning ? 128 : 123) || *menu.ai_ball_cell!=(i==7 ? 126 : (i==10 || i==13) ? 102 : 90))
+     throw std::runtime_error("Opponent20 one-two trajectory differs");
+   }
+   if(i==11 && (!state.ball_fraction || state.ball_fraction->x!=202 || state.ball_fraction->y!=6))throw std::runtime_error("Opponent20 one-two lost ball fractions");
+  }
+  if(state.session.phase==FieldSessionPhase::control_ready){
+   const auto& f=state.session.current.field;
+   if(f.side!=11 || f.ball_owner!=20 || f.ball_x!=111 || f.ball_y!=130 || state.session.current.clock.remaining!=144)
+    throw std::runtime_error("Opponent20 one-two reached unexpected control");
+   std::cout<<"Opponent20 one-two reached control after "<<i<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error("Opponent20 one-two stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Opponent20 one-two missed control");
+}
+static int live_20261117_opponent18_continuation(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=18 || state.session.current.clock.remaining!=149)
+  throw std::runtime_error("Unexpected opponent18 continuation starting point");
+ const std::string prefix=argv[6];std::ofstream log(prefix+"-input.txt");
+ for(unsigned i=0;i<200;++i){
+  {std::ofstream out(prefix+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(state.session.phase==FieldSessionPhase::ai_cell_decision && state.session.current.field.ball_owner==20){
+   if(i!=86 || state.session.current.clock.remaining!=145 || state.session.current.field.ball_x!=135 || state.session.current.field.ball_y!=130)
+    throw std::runtime_error("Opponent18 continuation reached unexpected decision");
+   {std::ofstream out(prefix+"-stop.cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+   std::cout<<"Opponent18 continuation reached opponent20 decision after "<<i<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error("Opponent18 continuation stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';state=std::move(next.state);
+ }
+ throw std::runtime_error("Opponent18 continuation missed its next decision");
+}
+static int live_20261117_opponent20_neutral(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=20 || state.session.current.clock.remaining!=144)
+  throw std::runtime_error("Unexpected opponent20 neutral starting point");
+ const std::string prefix=argv[6];std::ofstream log(prefix+"-input.txt");
+ for(unsigned i=0;i<300;++i){
+  {std::ofstream out(prefix+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  if(state.session.phase==FieldSessionPhase::ai_cell_decision && state.session.current.clock.remaining==132){
+   if(i!=171 || state.session.current.field.ball_owner!=20 || state.session.current.field.ball_x!=70 || state.session.current.field.ball_y!=130)
+    throw std::runtime_error("Opponent20 neutral continuation reached unexpected decision");
+   {std::ofstream out(prefix+"-stop.cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+   std::cout<<"Opponent20 continuation reached next decision after "<<i<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error("Opponent20 continuation stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';state=std::move(next.state);
+ }
+ throw std::runtime_error("Opponent20 continuation missed its next decision");
+}
+static int live_20261117_opponent19_decision(int argc,char** argv,std::uint16_t clock,std::uint8_t owner=19) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::ai_cell_decision || state.session.current.field.ball_owner!=owner || state.session.current.clock.remaining!=clock)throw std::runtime_error("Unexpected opponent decision");
+ if(clock==86 && state.retained_defense_action!=2)throw std::runtime_error("Opponent20 shot lost the original defender action");
+ if(clock==20 && owner==19 && state.retained_defense_action!=1)throw std::runtime_error("Opponent19 shot lost the original defender action");
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<120;++i){
+  if(clock==20 && owner==19 && (!state.home_keeper_y_tracked || state.home_keeper_y!=124))throw std::runtime_error("Opponent19 shot lost tracked goalkeeper position");
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<(state.defense_menu ? int(state.defense_menu->stage) : -1)<<' '<<unsigned(state.session.current.field.ball_owner)<<' '<<unsigned(state.session.current.field.ball_x)<<' '<<unsigned(state.session.current.field.ball_y)<<' '<<state.session.current.clock.remaining<<' '<<state.flight_defenders.size()<<' '<<unsigned(state.session.area_defender_cursor);
+  if(owner==18)log<<' '<<state.demo_rng;
+  log<<'\n';log.flush();
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if((clock==94 || clock==93 || clock==91 || ((clock==12 || clock==13) && owner==14) || ((clock==7 || clock==9) && owner==20)) && i==1){if(state.session.phase!=FieldSessionPhase::control_clock_pending || !state.session.action || state.session.action->action!=2)throw std::runtime_error("Opponent fallback decision differs");std::cout<<"Opponent fallback reached clock pending\n";return 0;}
+  if(clock==92 && i==1 && (state.session.phase!=FieldSessionPhase::field || !state.session.action || state.session.action->action!=1 || !state.defense_menu || !state.defense_menu->ai_pass_target || state.defense_menu->ai_pass_target->recipient!=21 || state.defense_menu->ai_pass_target->cell!=95))throw std::runtime_error("Opponent19 pass decision differs");
+  if(clock==88 && i==1 && (state.session.phase!=FieldSessionPhase::field || !state.session.action || state.session.action->action!=1 || !state.defense_menu || !state.defense_menu->ai_pass_target || state.defense_menu->ai_pass_target->recipient!=20 || state.defense_menu->ai_pass_target->cell!=67))throw std::runtime_error("Opponent21 pass decision differs");
+  if(clock==86 && i==1 && (state.session.phase!=FieldSessionPhase::field || !state.session.action || state.session.action->action!=0))throw std::runtime_error("Opponent20 shot decision differs");
+  if(clock==86 && state.session.phase==FieldSessionPhase::shot_keeper_entry){std::cout<<"Opponent shot reached goalkeeper after "<<i<<" steps\n";return 0;}
+  if(clock==20 && state.session.phase==FieldSessionPhase::shot_keeper_entry){if(i!=15 || state.session.current.clock.remaining!=19)throw std::runtime_error("Opponent19 shot reached an unexpected goalkeeper boundary");std::cout<<"Opponent19 shot reached goalkeeper after "<<i<<" steps\n";return 0;}
+  if(clock==45 && state.session.phase==FieldSessionPhase::keeper_interaction){if(state.session.current.field.ball_owner!=12 || state.session.current.field.ball_x!=54 || state.session.current.field.ball_y!=149 || state.session.current.clock.remaining!=44)throw std::runtime_error("Opponent12 one-two goal-area arrival differs");std::cout<<"Opponent12 one-two reached goal area after "<<i<<" steps\n";return 0;}
+  if(i && state.session.phase==FieldSessionPhase::control_ready){
+   if(clock==10 && owner==14 && (i!=14 || state.session.current.field.ball_owner!=20 || state.session.current.field.ball_x!=89 || state.session.current.field.ball_y!=115 || state.session.current.clock.remaining!=10 || !state.home_keeper_y_tracked || state.home_keeper_y!=124))throw std::runtime_error("Opponent14 pass reached unexpected control");
+   std::cout<<"Opponent decision returned to control after "<<i<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported){
+   if(clock==86 && state.session.phase==FieldSessionPhase::ball_advance_ready){
+    try{(void)advance_prepared_session_ball_cell(state.session);}catch(const std::invalid_argument& error){throw std::runtime_error(std::string("Shot flight diagnostic: ")+error.what());}
+   }
+   throw std::runtime_error("Opponent decision stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+" stage "+std::to_string(state.defense_menu ? unsigned(state.defense_menu->stage) : 999)+" rng "+std::to_string(state.demo_rng)+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Opponent19 decision missed continuation");
+}
+static int live_20261117_late_keeper(int argc,char** argv,bool opponent14=false,bool catch14=false,bool outlet14=false,bool opponent19=false,bool endhalf20=false) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::shot_keeper_entry || state.session.current.field.ball_owner!=(opponent19 ? 19 : opponent14 ? 14 : 20) || state.session.current.clock.remaining!=(endhalf20 ? 2 : opponent19 ? 19 : opponent14 ? 61 : 85))throw std::runtime_error("Unexpected late goalkeeper starting point");
+ if((opponent19 || endhalf20) && catch14){
+  for(const std::uint8_t y:{112,124,140}){
+   auto variant=state;variant.home_keeper_y=y;
+   for(unsigned i=0;i<6;++i){
+    if(!variant.home_keeper_y_tracked || variant.home_keeper_y!=y)throw std::runtime_error("Opponent19 catch lost tracked goalkeeper position at step "+std::to_string(i)+" phase "+std::to_string(unsigned(variant.session.phase))+" owner "+std::to_string(unsigned(variant.session.current.field.ball_owner))+" side "+std::to_string(unsigned(variant.session.current.field.side))+" xy "+std::to_string(unsigned(variant.session.current.field.ball_x))+","+std::to_string(unsigned(variant.session.current.field.ball_y))+" action "+std::to_string(variant.session.action ? unsigned(variant.session.action->action) : 255)+" retained "+std::to_string(unsigned(variant.retained_defense_action.value_or(255))));
+    std::ostringstream bytes(std::ios::binary);write_match_save(bytes,variant,identity);
+    std::istringstream in(bytes.str(),std::ios::binary);auto restored=load_match_save(in,identity);
+    if(variant.session.phase==FieldSessionPhase::keeper_decided && (!variant.session.keeper_decision || variant.session.keeper_decision->result_code!=3))throw std::runtime_error("Opponent19 catch result differs");
+    if(variant.session.phase==FieldSessionPhase::keeper_possession)break;
+    const std::uint8_t pressed=i==2 ? 1 : i==3 ? 128 : 0;
+    auto next=step_match(restored,client_input(restored,0,pressed),content);
+    if(next.unsupported)throw std::runtime_error("Keeper variant stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(variant.session.phase))+": "+std::string(capability_name(*next.unsupported)));
+    variant=std::move(next.state);
+    if(i==5)throw std::runtime_error("Opponent19 keeper variant did not catch");
+   }
+  }
+ }
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<120;++i){
+  if((opponent19 || endhalf20) && (!state.home_keeper_y_tracked || state.home_keeper_y!=124))throw std::runtime_error("Keeper route lost tracked position at step "+std::to_string(i));
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<unsigned(state.session.action ? state.session.action->menu_route : 255)<<' '<<state.demo_rng<<' '<<unsigned(state.retained_defense_action.value_or(255))<<' '<<(state.pass_trajectory ? int(state.pass_trajectory->x) : -1)<<' '<<(state.pass_trajectory ? int(state.pass_trajectory->y) : -1)<<' '<<(state.pass_cell ? int(*state.pass_cell) : -1)<<' '<<unsigned(state.pass_stage)<<' '<<state.flight_defenders.size()<<'\n';log.flush();
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if((opponent14 || opponent19 || endhalf20) && ((!catch14 && state.session.phase==FieldSessionPhase::keeper_decided) || (catch14 && !outlet14 && state.session.phase==FieldSessionPhase::keeper_possession) || (outlet14 && i>5 && (state.session.phase==FieldSessionPhase::keeper_interaction || (opponent19 && state.session.phase==FieldSessionPhase::control_ready))))){std::cout<<"Goalkeeper reached phase "<<unsigned(state.session.phase)<<" after "<<i<<" steps\n";return 0;}
+  if(!opponent14 && !opponent19 && !endhalf20 && state.session.phase==FieldSessionPhase::keeper_decided && (!state.session.keeper_decision || state.session.keeper_decision->result_code!=2 || state.session.area_defender_cursor))throw std::runtime_error("Late goalkeeper result differs");
+  if(state.session.phase==FieldSessionPhase::boundary_restart){std::cout<<"Goalkeeper deflection reached a restart after "<<i<<" steps\n";return 0;}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  const std::uint8_t pressed=i==2 ? 1 : i==3 ? 128 : 0;
+  auto next=step_match(restored,client_input(restored,0,pressed),content);
+  if(next.unsupported){
+   if(state.session.phase==FieldSessionPhase::ball_recovery && content.data->movement){
+    try{(void)advance_session_recovery(state.session,content.data->field_players,*content.data->movement);}catch(const std::invalid_argument& error){throw std::runtime_error(std::string("Goalkeeper recovery diagnostic: ")+error.what());}
+   }
+   throw std::runtime_error("Late goalkeeper stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Late goalkeeper did not decide");
+}
+static int live_20261117_late_restart(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::boundary_restart || state.session.current.field.ball_owner!=20 || state.session.current.clock.remaining!=85)throw std::runtime_error("Unexpected late restart starting point");
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<30;++i){
+  const auto& f=state.session.current.field;log<<i<<' '<<unsigned(state.session.phase)<<' '<<unsigned(f.ball_owner)<<' '<<unsigned(f.ball_x)<<' '<<unsigned(f.ball_y)<<' '<<state.session.current.clock.remaining<<' '<<(state.defense_menu ? int(state.defense_menu->stage) : -1)<<' '<<(state.defense_menu && state.defense_menu->ai_ball_cell ? int(*state.defense_menu->ai_ball_cell) : -1)<<' '<<state.flight_defenders.size()<<'\n';log.flush();
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(i==8 && state.defense_menu && state.defense_menu->stage==MatchDefenseStage::ai_flight_ready){
+   if(!state.defense_menu->ai_pass_target || state.defense_menu->ai_pass_target->recipient!=19 || state.defense_menu->ai_pass_target->cell!=6)throw std::runtime_error("Late corner target differs");
+   if(!state.defense_menu->ai_pass_distance || *state.defense_menu->ai_pass_distance!=4 || !state.defense_menu->ai_ball_cell || *state.defense_menu->ai_ball_cell!=11 || !state.defense_menu->ai_trajectory)throw std::runtime_error("Late corner flight context differs");
+   const auto& flight=*state.defense_menu->ai_trajectory;
+   if(flight.x!=13464 || flight.y!=44235 || flight.vx!=0 || flight.vy!=65280 || flight.direction!=191 || flight.flags!=1)throw std::runtime_error("Late corner flight differs");
+  }
+  if(i>=9 && i<=17){
+   const std::array<std::uint16_t,9> y{{42955,42955,40907,40907,38859,38859,36811,36811,33995}};
+   const std::array<std::uint8_t,9> cells{{10,10,9,9,8,8,7,7,6}};
+   if(!state.defense_menu || !state.defense_menu->ai_trajectory || !state.defense_menu->ai_ball_cell || !state.flight_defenders.empty())throw std::runtime_error("Late corner defender selection differs");
+   const auto& flight=*state.defense_menu->ai_trajectory;
+   if(flight.x!=13464 || flight.y!=y[i-9] || flight.vx!=0 || flight.vy!=65280 || *state.defense_menu->ai_ball_cell!=cells[i-9])throw std::runtime_error("Late corner flight cell differs");
+  }
+  if(state.session.phase==FieldSessionPhase::keeper_interaction){const auto& f=state.session.current.field;if(f.ball_owner!=19 || f.ball_x!=52 || f.ball_y!=132 || state.session.current.clock.remaining!=67)throw std::runtime_error("Late corner reached the wrong goal area");std::cout<<"Late corner reached goal area after "<<i<<" steps\n";return 0;}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error("Late restart stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Late restart did not reach the corner pass");
+}
+static int live_20261117_opponent14_outlet_area(int argc,char** argv,bool player3=false,bool player7=false,bool player2_added=false) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::keeper_interaction || state.session.current.field.ball_owner!=(player2_added ? 2 : player7 ? 7 : player3 ? 3 : 5) || state.session.current.clock.remaining!=(player2_added ? 0 : player7 ? 2 : player3 ? 48 : 61))throw std::runtime_error("Unexpected outlet area");
+ for(unsigned i=0;i<10;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(state.session.phase==FieldSessionPhase::human_action_menu){std::cout<<"Goal area reached player "<<unsigned(state.session.current.field.ball_owner)<<" menu after "<<i<<" steps\n";return 0;}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);std::istringstream in(bytes.str(),std::ios::binary);
+  auto next=step_match(load_match_save(in,identity),client_input(state,0,0),content);
+  if(next.unsupported){
+   if(state.session.phase==FieldSessionPhase::keeper_interaction){try{(void)prepare_session_keeper_area(state.session);}catch(const std::invalid_argument& e){throw std::runtime_error(std::string("Outlet area diagnostic: ")+e.what());}}
+   throw std::runtime_error("Opponent14 outlet area stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Opponent14 outlet area did not reach a menu");
+}
+static int live_20261117_late_goal_area(int argc,char** argv,unsigned route=0) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::keeper_interaction || state.session.current.field.ball_owner!=(route==2 ? 12 : route==1 ? 21 : 19) || state.session.current.clock.remaining!=(route==2 ? 44 : route==1 ? 48 : 67))throw std::runtime_error("Unexpected late goal-area starting point");
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<30;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(state.session.phase==FieldSessionPhase::keeper_area_defense_complete){std::cout<<"Late goal-area defense selected after "<<i<<" steps\n";return 0;}
+  if(route==2 && state.session.phase==FieldSessionPhase::keeper_area_defense_ready && state.home_keeper_y_tracked){
+   bool checked=false;
+   for(const std::uint8_t direction:{1,2,4,8}){
+    auto alternative=step_match(state,client_input(state,direction,direction),content);
+    if(alternative.unsupported || !alternative.state.session.area_defense)continue;
+    const auto choice=alternative.state.session.area_defense->actions[0];
+    if(choice==3){
+     if(alternative.state.home_keeper_y!=state.home_keeper_y || !alternative.state.home_keeper_y_tracked)
+      throw std::runtime_error("Original goalkeeper menu choice lost a trusted position");
+     checked=true;break;
+    }
+   }
+   if(!checked)throw std::runtime_error("No alternative goalkeeper choice was checked");
+   auto rejected=step_match(state,{MatchInputKind::action,state.last_sequence+1},content);
+   if(!rejected.unsupported || rejected.state.last_sequence!=state.last_sequence || rejected.state.home_keeper_y!=state.home_keeper_y || !rejected.state.home_keeper_y_tracked)throw std::runtime_error("Rejected goalkeeper input changed tracked position");
+  }
+  std::uint8_t pressed=0;
+  if(state.session.phase==FieldSessionPhase::keeper_area_defense_ready || state.session.phase==FieldSessionPhase::keeper_area_defense_poll){
+   if(!state.session.action || !state.session.area_defense)throw std::runtime_error("Late goal-area menu is missing");
+   const auto cursor=state.session.action->cursor;
+   pressed=(cursor>=state.session.current.field.selected_defenders || state.session.area_defense->actions[cursor]!=255) ? 128 : 1;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,pressed,pressed),content);
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<unsigned(pressed)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';log.flush();
+  if(next.unsupported){if(state.session.phase==FieldSessionPhase::keeper_interaction){try{(void)prepare_session_keeper_area(state.session);}catch(const std::invalid_argument& e){throw std::runtime_error(std::string("Late goal-area diagnostic: ")+e.what());}}throw std::runtime_error("Late goal area stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));}
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Late goal-area defense did not open");
+}
+static int live_20261117_late_area_shot(int argc,char** argv,unsigned route=0,bool supplied_keeper=false) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ if(supplied_keeper){if(route!=2 || state.home_keeper_y || state.home_keeper_y_tracked)throw std::runtime_error("Controlled keeper position needs an unknown saved state");state.home_keeper_y=124;state.home_keeper_y_tracked=true;if(!supports_tracked_home_keeper_y(state))throw std::runtime_error("Controlled keeper position is not valid at this boundary");}
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::keeper_area_defense_complete || state.session.current.field.ball_owner!=(route==2 ? 12 : route==1 ? 21 : 19) || state.session.current.clock.remaining!=(route==2 ? 44 : route==1 ? 48 : 67))throw std::runtime_error("Unexpected late area shot starting point");
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<30;++i){
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<unsigned(state.session.area_defender_cursor)<<' '<<unsigned(state.session.area_sequence_result)<<' '<<state.demo_rng<<'\n';log.flush();
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(!route && (i==3 || i==4)){const auto& c=state.session.area_contact;if(!c || state.session.area_defender_cursor!=(i==3 ? 0 : 1) || state.session.area_sequence_result!=(i==3 ? 1 : 2) || c->strength!=(i==3 ? 6 : 8) || c->loss!=(i==3 ? 1 : 2))throw std::runtime_error("Late area defender comparison differs");}
+  if(!route && i==8 && (!state.ball_fraction || state.ball_fraction->x!=152 || state.ball_fraction->y!=203 || state.session.area_defender_cursor!=1))throw std::runtime_error("Late area recovery metadata differs");
+  if(route==1 && state.session.phase==FieldSessionPhase::control_ready){if(i!=5 || state.session.current.field.ball_owner!=12 || state.session.current.field.ball_x!=85 || state.session.current.field.ball_y!=156 || state.session.current.clock.remaining!=47)throw std::runtime_error("Opponent21 action5 recovery differs");std::cout<<"Opponent21 action5 reached control after "<<i<<" steps\n";return 0;}
+  if(route==2 && i==6 && state.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && state.session.current.field.side==0 && state.session.current.field.ball_owner==0 && state.session.current.field.ball_x==52 && state.session.current.field.ball_y==124){
+   if(!state.home_keeper_y_tracked || state.home_keeper_y!=124)throw std::runtime_error("Goal-kick route lost the observed goalkeeper position");
+   auto unknown=state;unknown.home_keeper_y.reset();unknown.home_keeper_y_tracked=false;
+   const auto stopped=step_match(unknown,client_input(unknown,0,0),content);std::ostringstream before(std::ios::binary),after(std::ios::binary);write_match_save(before,unknown,identity);write_match_save(after,stopped.state,identity);
+   if(stopped.unsupported!=UnsupportedCapability::keeper_position || before.str()!=after.str())throw std::runtime_error("Goal kick did not preserve the missing-position boundary");
+   for(const std::uint8_t keeper_y:{112,124,140}){
+    auto known=state;known.home_keeper_y=keeper_y;std::ostringstream bytes(std::ios::binary);write_match_save(bytes,known,identity);std::istringstream saved_known(bytes.str(),std::ios::binary);known=load_match_save(saved_known,identity);
+    auto placed=step_match(known,client_input(known,0,0),content);
+    if(placed.unsupported || placed.state.session.current.field.ball_x!=4 || placed.state.session.current.field.ball_y!=keeper_y)throw std::runtime_error("Controlled goal-kick keeper placement differs");
+    std::ofstream checkpoint(std::string(argv[6])+"-known-"+std::to_string(keeper_y)+".cmjsession",std::ios::binary);write_phase_session(checkpoint,placed.state.session);
+    std::ostringstream verify(std::ios::binary);write_match_save(verify,placed.state,identity);std::istringstream reload(verify.str(),std::ios::binary);(void)load_match_save(reload,identity);
+   }
+  }
+  if(route==2 && i==7 && state.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && state.session.current.field.side==0 && state.session.current.field.ball_owner==0 && state.session.current.field.ball_x==4 && state.session.current.field.ball_y==124 && (!state.home_keeper_y_tracked || state.home_keeper_y!=124))throw std::runtime_error("Goal-kick formation lost the goalkeeper position");
+  if(route==2 && state.session.phase==FieldSessionPhase::control_ready && state.session.current.field.ball_owner==1 && state.session.current.clock.remaining==31){if(!state.home_keeper_y_tracked || state.home_keeper_y!=124)throw std::runtime_error("Goal-kick outlet lost the goalkeeper position");std::cout<<"Goal-kick outlet reached player1 control after "<<i<<" steps\n";return 0;}
+  if(state.session.phase==FieldSessionPhase::human_action_menu && state.session.current.field.side==0 && state.session.current.field.ball_owner==5){std::cout<<"Player5 reached a new decision after "<<i<<" steps\n";return 0;}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported){
+   if(state.session.phase==FieldSessionPhase::keeper_area_recovery_ready && content.data->movement){
+    try{(void)advance_session_area_result_recovery(state.session,content.data->field_players,*content.data->movement);}catch(const std::invalid_argument& error){throw std::runtime_error(std::string("Area recovery diagnostic: ")+error.what());}
+   }
+   throw std::runtime_error("Late area shot stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Late area shot did not reach its block");
+}
+static int live_20261117_late_player5_menu(int argc,char** argv,unsigned continuation=0) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::human_action_menu || state.session.current.field.ball_owner!=(continuation>=11 ? 2 : continuation>=8 ? 7 : continuation>=6 ? 3 : 5) || state.session.current.clock.remaining!=(continuation>=11 ? 0 : continuation>=8 ? 2 : continuation>=6 ? 48 : continuation>=3 ? 61 : 66))throw std::runtime_error("Unexpected late home-area menu");
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<120;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(i==3 && (state.session.phase!=FieldSessionPhase::ordinary_human_pass_target || !state.session.human_pass_cursor || *state.session.human_pass_cursor!=(continuation>=11 ? 41 : continuation>=8 ? 40 : continuation>=6 ? 21 : 42)))throw std::runtime_error("Initial home-area pass target differs");
+  if(continuation==7 && (i==9 || i==10)){
+   if(!state.pass_trajectory || !state.pass_cell || !state.flight_defenders.empty() ||
+      state.pass_trajectory->x!=(i==9 ? 15542 : 17590) || state.pass_trajectory->y!=40003 || *state.pass_cell!=(i==9 ? 21 : 33))
+    throw std::runtime_error("Player3 home-area pass flight differs from original");
+  }
+  if(((continuation==0 || continuation==3 || continuation==6 || continuation==8 || continuation==11) && state.session.phase==FieldSessionPhase::ordinary_human_pass_confirmed) ||
+     ((continuation==1 || continuation==4 || continuation==9) && state.session.phase==FieldSessionPhase::ordinary_pass_defenses_recorded) ||
+     (continuation==2 && i>5 && state.session.phase==FieldSessionPhase::shot_keeper_entry) ||
+     (continuation==5 && i>7 && state.session.phase==FieldSessionPhase::human_action_menu) ||
+     (continuation==7 && i>5 && state.session.phase==FieldSessionPhase::keeper_interaction) ||
+     ((continuation==10 || continuation==12) && i>7 && (state.session.phase==FieldSessionPhase::period_end || state.session.phase==FieldSessionPhase::added_time || state.session.phase==FieldSessionPhase::control_ready || state.session.phase==FieldSessionPhase::keeper_interaction))){
+   if(continuation==10 && state.session.phase==FieldSessionPhase::keeper_interaction && (state.session.current.field.ball_owner!=2 || state.session.current.field.ball_x!=74 || state.session.current.field.ball_y!=125 || state.session.current.clock.remaining || state.session.current.clock.extra_time!=3 || !state.home_keeper_y_tracked || state.home_keeper_y!=124 || state.retained_defense_action!=2))throw std::runtime_error("Player7 pass reached unexpected added-time goal area");
+   std::cout<<"Home-area pass reached phase "<<unsigned(state.session.phase)<<" after "<<i<<" steps\n";return 0;
+  }
+  const std::uint8_t pressed=continuation>=3 && continuation<=5 ? (i==0 ? 2 : (i==1 || i==6) ? 128 : (i==3 || i==5) ? 1 : 0) : (i==0 ? 2 : i==1 || i==4 ? 128 : i==3 ? 1 : 0);
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,pressed,pressed),content);
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<unsigned(pressed)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';log.flush();
+  if(next.unsupported){
+   if(continuation==10 && state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared){try{(void)advance_first_ordinary_pass_contact(state.session,*content.data->contact,*content.data->experience);}catch(const std::invalid_argument& error){throw std::runtime_error(std::string("Player7 area contact diagnostic: ")+error.what());}}
+   if(continuation==10 && state.session.phase==FieldSessionPhase::ordinary_pass_flight_target && state.ball_fraction){try{(void)begin_ordinary_pass_flight(state.session,state.ball_fraction->x,state.ball_fraction->y,content.data->movement->geometry,*content.ball_velocity);}catch(const std::invalid_argument& error){throw std::runtime_error(std::string("Player7 area flight diagnostic: ")+error.what());}}
+   throw std::runtime_error("Late home menu stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Late player5 pass did not reach its requested boundary");
+}
+static int live_20261117_contact(int argc,char** argv,std::uint8_t owner,std::uint16_t clock) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::field_contact_pending || state.session.current.field.ball_owner!=owner || state.session.current.clock.remaining!=clock)
+  throw std::runtime_error("Unexpected contact starting point");
+ const std::array<std::uint8_t,6> inputs{{0,2,128,0,1,128}};std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<120;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(owner==7 && clock==120 && state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared && (!state.session.area_contact || state.session.area_contact->result!=2 || state.session.area_contact->strength!=6 || state.session.area_contact->loss!=1))throw std::runtime_error("Player7 defender comparison differs from original");
+  if(owner==7 && clock==105 && (state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared || state.session.phase==FieldSessionPhase::ordinary_pass_next_defender_compared) && (!state.session.area_contact || state.session.area_contact->result || state.session.area_contact->strength!=3 || state.session.area_contact->loss))throw std::runtime_error("Player7 late defender comparison differs from original");
+  if(owner==2 && clock==113 && state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared && (!state.session.area_contact || state.session.area_contact->result!=1 || state.session.area_contact->strength!=3 || state.session.area_contact->loss))throw std::runtime_error("Player2 first defender comparison differs from original");
+  if(owner==2 && clock==113 && state.session.phase==FieldSessionPhase::ordinary_pass_next_defender_compared && (!state.session.area_contact || state.session.area_contact->result || state.session.area_contact->strength!=1 || state.session.area_contact->loss))throw std::runtime_error("Player2 second defender comparison differs from original");
+  if(owner==2 && clock==50 && state.session.phase==FieldSessionPhase::keeper_interaction){std::cout<<"Player2 pass reached goal area after "<<i<<" steps\n";return 0;}
+  if(i>inputs.size() && state.session.phase==FieldSessionPhase::control_ready){
+   const auto& f=state.session.current.field;
+   if(owner==7 && clock==120 && (i!=15 || f.side!=0 || f.ball_owner!=2 || f.ball_x!=132 || f.ball_y!=164 || state.session.current.clock.remaining!=118 || !state.ball_fraction || state.ball_fraction->x!=239 || state.ball_fraction->y!=33))throw std::runtime_error("Player7 blocked pass reached unexpected control");
+   if(owner==7 && clock==105 && (i!=34 || f.side!=11 || f.ball_owner!=19 || f.ball_x!=148 || f.ball_y!=164 || state.session.current.clock.remaining!=99 || state.session.area_defender_cursor!=5 || !state.ball_fraction || state.ball_fraction->x!=239 || state.ball_fraction->y!=33))throw std::runtime_error("Player7 late pass reached unexpected control");
+   if(owner==2 && clock==113 && (i!=23 || f.side!=0 || f.ball_owner!=7 || f.ball_x!=140 || f.ball_y!=164 || state.session.current.clock.remaining!=110 || state.session.area_defender_cursor!=2 || !state.ball_fraction || state.ball_fraction->x!=239 || state.ball_fraction->y!=33))throw std::runtime_error("Player2 pass reached unexpected control");
+   if(owner==1 && clock==23 && (i!=13 || f.side!=11 || f.ball_owner!=19 || f.ball_x!=69 || f.ball_y!=92 || state.session.current.clock.remaining!=22 || state.retained_defense_action!=1 || !state.home_keeper_y_tracked || state.home_keeper_y!=124))throw std::runtime_error("Goal-kick player1 pass reached unexpected control");
+   if(owner==10 && clock==16 && (i!=18 || f.side!=11 || f.ball_owner!=14 || f.ball_x!=116 || f.ball_y!=84 || state.session.current.clock.remaining!=14 || !state.home_keeper_y_tracked || state.home_keeper_y!=124))throw std::runtime_error("Goal-kick player10 pass reached unexpected control");
+   std::cout<<"Contact reached player "<<unsigned(f.ball_owner)<<" control after "<<i<<" steps, clock "<<state.session.current.clock.remaining<<"\n";return 0;
+  }
+  const auto pressed=i<inputs.size() ? inputs[i] : 0;
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,pressed,pressed),content);
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<unsigned(pressed)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';log.flush();
+  if(next.unsupported){
+   if(owner==10 && clock==16 && state.session.phase==FieldSessionPhase::ordinary_pass_flight_ready){
+    try{(void)resolve_ordinary_free_pass_contest(state.session,content.data->field_players,*content.data->movement,*content.data->pass_race);}catch(const std::invalid_argument& error){throw std::runtime_error(std::string("Player10 flight diagnostic: ")+error.what());}
+   }
+   throw std::runtime_error("Contact stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Contact missed its next control");
+}
+static int live_20261117_neutral(int argc,char** argv,std::uint8_t owner,std::uint16_t clock) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if((state.session.phase!=FieldSessionPhase::control_ready && !((owner==14 || owner==19 || owner==20 || owner==21) && clock<=94 && state.session.phase==FieldSessionPhase::control_clock_pending)) || state.session.current.field.ball_owner!=owner || state.session.current.clock.remaining!=clock)
+  throw std::runtime_error("Unexpected neutral continuation starting point");
+ if(state.session.current.field.side==11 && !state.session.current.field.selected_defenders && state.session.saved_ball_flight_flag==1){
+  auto malformed=state.session;malformed.area_defender_cursor=6;bool rejected=false;
+  try{validate_phase_session(malformed);}catch(const std::invalid_argument&){rejected=true;}
+  if(!rejected)throw std::runtime_error("Out-of-range unopposed defender cursor was accepted");
+ }
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<400;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  const auto phase=state.session.phase;
+  if(phase==FieldSessionPhase::field_contact_pending || phase==FieldSessionPhase::action_menu_pending || phase==FieldSessionPhase::goal_area_action || (owner==9 && !clock && phase==FieldSessionPhase::period_end) || (state.session.current.field.side==11 && phase==FieldSessionPhase::ai_cell_decision)){
+   std::cout<<"Player "<<unsigned(owner)<<" reached phase "<<unsigned(phase)<<" after "<<i<<" neutral steps, clock "<<state.session.current.clock.remaining<<"\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  log<<i<<' '<<unsigned(phase)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';log.flush();
+  if(next.unsupported){
+   if(owner==9 && !clock && phase==FieldSessionPhase::control_clock_pending){try{(void)advance_control_tick(restored.session,content.data->field_players,content.data->goalkeepers,*content.data->world_step);}catch(const std::invalid_argument& e){throw std::runtime_error(std::string("Added-time control diagnostic: ")+e.what());}}
+   throw std::runtime_error("Neutral continuation stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(phase))+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Neutral continuation exceeded bound");
+}
+static int live_20261117_added_interval(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::period_end || state.session.current.field.ball_owner!=9 || state.session.current.clock.remaining || state.session.current.clock.extra_time)throw std::runtime_error("Unexpected added-time interval starting point");
+ for(unsigned i=0;i<20;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(state.session.phase==FieldSessionPhase::control_ready){std::cout<<"Interval reached player "<<unsigned(state.session.current.field.ball_owner)<<" control after "<<i<<" steps\n";return 0;}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);std::istringstream in(bytes.str(),std::ios::binary);
+  const auto restored=load_match_save(in,identity);auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported){
+   if(state.session.phase==FieldSessionPhase::goal_kickoff_pending && content.data->kickoff){try{(void)prepare_session_kickoff_formation(state.session,state.session.current.field.side,content.data->kickoff->formation,true);}catch(const std::invalid_argument& e){throw std::runtime_error(std::string("Added-time kickoff diagnostic: ")+e.what());}}
+   throw std::runtime_error("Added-time interval stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  }
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Added-time interval did not reach control");
+}
+static int live_20261117_player6_menu(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::control_ready || state.session.current.field.ball_owner!=6 || state.session.current.clock.remaining!=129)
+  throw std::runtime_error("Unexpected player6 starting point");
+ const std::array<std::uint8_t,7> inputs{{64,0,2,128,0,1,128}};
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<120;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(i==8)for(const unsigned sample:{126u,128u}){
+   auto branch=state;branch.session.current.field.random_first=static_cast<std::uint8_t>(sample);
+   for(unsigned j=0;j<12;++j){
+    {std::ofstream out(std::string(argv[6])+"-variant-"+std::to_string(sample)+"-"+std::to_string(j)+".cmjsession",std::ios::binary);write_phase_session(out,branch.session);}
+    if(branch.session.phase==FieldSessionPhase::control_ready){
+     if(j!=6 || branch.session.current.field.ball_owner!=7)throw std::runtime_error("Player6 pass variant reached unexpected control");
+     break;
+    }
+    std::ostringstream bytes(std::ios::binary);write_match_save(bytes,branch,identity);
+    std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+    auto next=step_match(restored,client_input(restored,0,0),content);
+    if(next.unsupported)throw std::runtime_error("Player6 pass random variant stopped");
+    branch=std::move(next.state);
+    if(j==11)throw std::runtime_error("Player6 pass variant missed control");
+   }
+  }
+  if(i>inputs.size() && state.session.phase==FieldSessionPhase::control_ready){std::cout<<"Player6 pass reached control after "<<i<<" steps\n";return 0;}
+  const auto pressed=i<inputs.size() ? inputs[i] : 0;
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,pressed,pressed),content);
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<unsigned(pressed)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<' '
+     <<unsigned(next.state.pass_stage)<<' '<<(next.state.pass_cell ? int(*next.state.pass_cell) : -1)<<' '
+     <<(next.state.pass_trajectory ? int(next.state.pass_trajectory->x) : -1)<<' '
+     <<(next.state.pass_trajectory ? int(next.state.pass_trajectory->y) : -1)<<' '<<next.state.flight_defenders.size()<<'\n';log.flush();
+  if(next.unsupported)throw std::runtime_error("Player6 decision stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Player6 pass missed its next control");
+}
+static int live_20261117_opponent20_keeper_defense(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<120;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  const auto phase=state.session.phase;
+  if(phase==FieldSessionPhase::keeper_decided){
+   if(!state.session.keeper_decision || state.session.keeper_decision->result_code!=3 || state.session.keeper_decision->defense_action!=0 || state.session.current.field.roster[0].stamina!=380)throw std::runtime_error("Goalkeeper result differs from original");
+  }
+  if(phase==FieldSessionPhase::control_ready && state.session.current.field.ball_owner==6){std::cout<<"Goalkeeper outlet reached player control after "<<i<<" steps\n";return 0;}
+  if(!state.session.action || ((phase==FieldSessionPhase::keeper_area_defense_ready || phase==FieldSessionPhase::keeper_area_defense_poll) && !state.session.area_defense))throw std::runtime_error("Missing goalkeeper menu state");
+  std::uint8_t pressed=0;
+  if(phase==FieldSessionPhase::keeper_area_defense_ready || phase==FieldSessionPhase::keeper_area_defense_poll){
+   const auto cursor=state.session.action->cursor;
+   pressed=(cursor==1 || state.session.area_defense->actions[cursor]!=255) ? 128 : 1;
+  }
+  if(phase==FieldSessionPhase::keeper_presentation_pending && state.session.action->menu_route==4)
+   pressed=state.retained_defense_action ? 128 : 1;
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,pressed,pressed),content);
+  log<<i<<' '<<unsigned(phase)<<' '<<unsigned(pressed)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<' '
+     <<unsigned(next.state.pass_stage)<<' '<<(next.state.pass_cell ? int(*next.state.pass_cell) : -1)<<' '
+     <<(next.state.pass_trajectory ? int(next.state.pass_trajectory->x) : -1)<<' '
+     <<(next.state.pass_trajectory ? int(next.state.pass_trajectory->y) : -1)<<' '<<next.state.flight_defenders.size()<<'\n';
+  if(next.unsupported)throw std::runtime_error("Goalkeeper defense stopped at phase "+std::to_string(unsigned(phase))+" rng "+std::to_string(state.demo_rng)+" random "+std::to_string(state.session.current.field.random_first)+","+std::to_string(state.session.current.field.random_second)+" fraction "+std::to_string(state.ball_fraction ? state.ball_fraction->x : 999)+","+std::to_string(state.ball_fraction ? state.ball_fraction->y : 999)+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Goalkeeper defense did not complete");
+}
+static int live_20261117_opponent20_late_contact(int argc,char** argv,bool through_clock=false,bool through_shot=false) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);MatchContent content{};
+ content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::field_contact_pending || state.session.current.field.ball_owner!=20 || state.session.current.clock.remaining!=4)throw std::runtime_error("Unexpected late opponent20 contact");
+ std::ofstream log(std::string(argv[6])+".txt");
+ for(unsigned i=0;i<100;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if((state.defense_menu && ((!through_clock && state.defense_menu->stage==MatchDefenseStage::ai_chosen) || (through_clock && !through_shot && state.defense_menu->stage==MatchDefenseStage::dispatch_pending))) || (through_shot && state.session.phase==FieldSessionPhase::shot_keeper_entry)){std::cout<<"Late opponent20 reached phase "<<unsigned(state.session.phase)<<" after "<<i<<" steps\n";return 0;}
+  std::uint8_t pressed=0;
+  if(state.defense_menu && state.defense_menu->stage==MatchDefenseStage::polling){const auto& menu=*state.defense_menu;const auto cursor=menu.poll.cursor;
+   if(cursor>=menu.defender_count || menu.poll.defense.actions[cursor]!=255)pressed=128;
+   else {if(!content.data->area_defense_menu)throw std::runtime_error("Missing defensive directions");for(unsigned direction=0;direction<4;++direction)if(content.data->area_defense_menu->directions[0][direction]==6)pressed=static_cast<std::uint8_t>(1u<<direction);if(!pressed)throw std::runtime_error("Missing skip direction");}}
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);std::istringstream in(bytes.str(),std::ios::binary);
+  const auto restored=load_match_save(in,identity);auto next=step_match(restored,client_input(restored,pressed,pressed),content);
+  log<<i<<' '<<unsigned(state.session.phase)<<' '<<(state.defense_menu ? int(state.defense_menu->stage) : -1)<<' '<<(state.defense_menu ? int(state.defense_menu->poll.cursor) : -1)<<' '<<unsigned(pressed)<<' '<<state.demo_rng<<' '<<unsigned(next.state.session.phase)<<'\n';log.flush();
+  if(next.unsupported)throw std::runtime_error("Late opponent20 contact stopped at step "+std::to_string(i)+" phase "+std::to_string(unsigned(state.session.phase))+" selection "+std::to_string(state.defense_menu && state.defense_menu->poll.cursor<state.defense_menu->defender_count ? unsigned(state.defense_menu->poll.defense.actions[state.defense_menu->poll.cursor]) : 255)+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Late opponent20 contact missed the decision");
+}
+static int live_20261117_opponent20_goal_one_two(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ std::ifstream saved(argv[2],std::ios::binary),pack(argv[3],std::ios::binary),distance(argv[4],std::ios::binary),velocity(argv[5],std::ios::binary);
+ MatchContentIdentity identity{{1}};auto state=load_match_save(saved,identity);
+ MatchContent content{};content.data=load_shot_content(pack);
+ content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::ai_cell_decision || state.session.current.clock.remaining!=132 || state.session.current.field.ball_owner!=20)
+  throw std::runtime_error("Unexpected opponent20 goal-area one-two starting point");
+ for(unsigned i=0;i<80;++i){
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjsession",std::ios::binary);write_phase_session(out,state.session);}
+  {std::ofstream out(std::string(argv[6])+"-"+std::to_string(i)+".cmjmatch",std::ios::binary);write_match_save(out,state,identity);}
+  if(i==6 || i==7 || i==8 || i==9 || i==11 || i==12){
+   if(!state.defense_menu || !state.defense_menu->ai_pass_target)throw std::runtime_error("Goal one-two lost its target");
+   const auto& menu=*state.defense_menu;const auto& target=*menu.ai_pass_target;const bool returning=i>=9;
+   if(target.recipient!=(returning ? 20 : 12) || target.cell!=(returning ? 6 : 18))throw std::runtime_error("Goal one-two target differs");
+   if(i!=9 && (!menu.ai_pass_distance || *menu.ai_pass_distance!=3))throw std::runtime_error("Goal one-two distance differs");
+   if(i==7 || i==8 || i==11 || i==12){
+    if(!menu.ai_trajectory || !menu.ai_ball_cell)throw std::runtime_error("Goal one-two lost its trajectory");
+    const auto& t=*menu.ai_trajectory;const auto x=i==7 ? 18122u : (i==8 || i==11) ? 15611u : 13563u;
+    const auto y=i==7 ? 33286u : 33801u;
+    if(t.x!=x || t.y!=y || t.direction!=(returning ? 128 : 120) || *menu.ai_ball_cell!=(i==7 ? 30 : (i==8 || i==11) ? 18 : 6))
+     throw std::runtime_error("Goal one-two trajectory differs");
+   }
+   if(i==9 && (!state.ball_fraction || state.ball_fraction->x!=251 || state.ball_fraction->y!=9))throw std::runtime_error("Goal one-two lost ball fractions");
+  }
+  if(state.session.phase==FieldSessionPhase::keeper_area_defense_ready){
+   const auto& f=state.session.current.field;
+   if(f.side!=11 || f.ball_owner!=20 || f.ball_x!=48 || f.ball_y!=130 || state.session.current.clock.remaining!=131)
+    throw std::runtime_error("Opponent20 goal-area one-two reached unexpected boundary");
+   std::cout<<"Opponent20 one-two reached goalkeeper defense menu after "<<i<<" steps\n";return 0;
+  }
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
+  auto next=step_match(restored,client_input(restored,0,0),content);
+  if(next.unsupported)throw std::runtime_error("Opponent20 goal-area one-two stopped at phase "+std::to_string(unsigned(state.session.phase))+": "+capability_name(*next.unsupported));
+  state=std::move(next.state);
+ }
+ throw std::runtime_error("Opponent20 goal-area one-two missed the boundary");
+}
+static std::string read_clock122_menu(const std::string& p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("missing fixture");return {std::istreambuf_iterator<char>(f),{}};}
+// Original RAM is a controlled projection with native-seeded scheduler, experience and recovery.
+// Original snapshots use native-seeded scheduler, experience and recovery; these are controlled comparisons.
+// Controlled original checkpoints use native-seeded scheduler, experience and recovery.
+// Controlled original keeper observations use native-seeded scheduler, experience and recovery.
+// Controlled original checkpoints use native-seeded scheduler, experience and recovery.
+// The original outlet trace is reconstructed with native-seeded context, not a live original run.
+static int right_route_clock119_outlet_provenance_check(int argc,char** argv){try{using namespace captain;if(argc!=8)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ if(!s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("known keeper position missing");
+ std::ifstream log(argv[6]);std::string header;std::getline(log,header);unsigned seq,held,pressed,phase,clock,owner;unsigned count=0;
+ while(log>>seq>>held>>pressed>>phase>>clock>>owner){if(seq<=s.last_sequence)continue;auto next=step_match(s,client_input(s,held,pressed),c);if(next.unsupported)throw std::runtime_error("recorded route stopped at "+std::to_string(seq));s=std::move(next.state);if(unsigned(s.session.phase)!=phase||s.session.current.clock.remaining!=clock||s.session.current.field.ball_owner!=owner)throw std::runtime_error("recorded route differed at "+std::to_string(seq));if(!s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("keeper provenance lost at "+std::to_string(seq));auto bytes=serial(s);std::istringstream again(bytes,std::ios::binary);s=load_match_save(again,identity);if(serial(s)!=bytes)throw std::runtime_error("route save changed");if(seq<=1145){std::ostringstream session(std::ios::binary);write_phase_session(session,s.session);if(session.str()!=read_clock122_menu(std::string(argv[5])+"/clock154-keeper-y-baseline/"+std::to_string(seq)+".cmjsession"))throw std::runtime_error("route session changed at "+std::to_string(seq));}++count;}
+ if(s.last_sequence!=1151||count!=301||!s.keeper_outlet_recipient||*s.keeper_outlet_recipient!=9)throw std::runtime_error("outlet choice missing");std::istringstream olds(read_clock122_menu(argv[7]),std::ios::binary);auto old=load_match_save(olds,identity);std::ostringstream aa(std::ios::binary),bb(std::ios::binary);write_phase_session(aa,s.session);write_phase_session(bb,old.session);if(aa.str()!=bb.str())throw std::runtime_error("outlet state differs from actual window");auto oldbytes=serial(old);auto stopped=step_match(old,client_input(old,0,0),c);if(!stopped.unsupported||serial(stopped.state)!=oldbytes)throw std::runtime_error("unknown keeper position was accepted");auto changed=s;changed.home_keeper_y=125;changed.home_keeper_y_tracked=false;auto bad=step_match(changed,client_input(changed,0,0),c);if(!bad.unsupported||bad.state.home_keeper_y!=changed.home_keeper_y||bad.state.last_sequence!=changed.last_sequence)throw std::runtime_error("altered keeper position was accepted");
+ for(unsigned i=0;i<5;++i){auto before=serial(s);auto event=client_input(s,0,0);auto other=s;other.demo_rng^=1;auto invalid=step_match(other,event,c);if(!invalid.unsupported||serial(invalid.state)!=serial(other))throw std::runtime_error("altered outlet RNG accepted");auto wrong=event;wrong.held=wrong.pressed=8;invalid=step_match(s,wrong,c);if(!invalid.unsupported||serial(invalid.state)!=before)throw std::runtime_error("unverified outlet input accepted");other=s;other.ball_fraction->x^=1;invalid=step_match(other,event,c);if(!invalid.unsupported||serial(invalid.state)!=serial(other))throw std::runtime_error("altered outlet fraction accepted");auto next=step_match(s,event,c);if(next.unsupported)throw std::runtime_error("outlet stopped at "+std::to_string(i));s=std::move(next.state);auto bytes=serial(s);std::istringstream again(bytes,std::ios::binary);s=load_match_save(again,identity);if(serial(s)!=bytes || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("outlet provenance lost");auto stem=std::string(argv[5])+"/clock119-outlet-original-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("outlet field differs at "+std::to_string(i));auto byte=[&](unsigned k){return static_cast<unsigned char>(raw[k]);};auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& ex=*s.session.experience;std::array<unsigned char,8> ctl{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<unsigned,8> ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(unsigned j=0;j<8;++j)if(ctl[j]!=byte(ca[j]))throw std::runtime_error("outlet control differs");if(t.remaining!=unsigned(byte(0x5f7)|(byte(0x5f8)<<8))||t.extra_time!=byte(0x5f9)||t.flags!=byte(0x63e)||t.script_flags!=byte(0x615)||t.ball_mode!=byte(0x62d))throw std::runtime_error("outlet clock differs");std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<unsigned,9> ar{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(unsigned j=0;j<9;++j)if(av[j]!=byte(ar[j]))throw std::runtime_error("outlet action differs");if(s.session.scheduling->field_cycle!=byte(0x613)||ex.campaign!=byte(0x2a)||ex.opponent_stage!=byte(0x26))throw std::runtime_error("outlet context differs");for(unsigned j=0;j<11;++j)if(ex.totals[j]!=unsigned(byte(0x454+2*j)|(byte(0x455+2*j)<<8)))throw std::runtime_error("outlet experience differs");if(i==2 && (!s.pass_trajectory || s.pass_trajectory->x!=((4u<<8)|209u) || s.pass_trajectory->y!=((124u<<8)|22u)))throw std::runtime_error("outlet initial fraction differs");if(i==3 && (!s.pass_trajectory || s.pass_trajectory->x!=((68u<<8)|206u) || s.pass_trajectory->y!=((132u<<8)|40u)))throw std::runtime_error("outlet flight fraction differs");}
+ if(s.session.phase!=FieldSessionPhase::player_control||s.session.current.field.ball_owner!=9||!s.ball_fraction||s.ball_fraction->x!=206||s.ball_fraction->y!=40)throw std::runtime_error("player9 possession missing");auto last=serial(s);auto blocked=step_match(s,client_input(s,1,1),c);if(!blocked.unsupported||serial(blocked.state)!=last)throw std::runtime_error("unverified player9 input ran");
+
+ std::cout<<"Recorded keeper provenance and controlled original outlet match\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+
+
+static int right_route_clock119_catch_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned i=0;i<=1;++i){auto bytes=serial(s);std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);if(serial(s)!=bytes)throw std::runtime_error("save changed");unsigned held=0,pressed=0;auto ev=client_input(s,held,pressed);auto reject=[&](const MatchRuntimeState& candidate,MatchInput e,const char* what){auto b=serial(candidate);auto bad=step_match(candidate,e,c);if(!bad.unsupported||serial(bad.state)!=b)throw std::runtime_error(std::string("unverified ")+what+" accepted at "+std::to_string(i));};auto other=s;other.demo_rng^=1;if(s.session.phase!=FieldSessionPhase::ordinary_human_pass_target)reject(other,ev,"RNG");auto wrong=ev;wrong.held=8;wrong.pressed=8;reject(s,wrong,"input");if(s.ball_fraction){other=s;other.ball_fraction->x^=1;reject(other,ev,"fraction");}if(s.session.current.field.ball_owner==13){other=s;other.session.scheduling->field_cycle^=1;reject(other,ev,"scheduler");other=s;other.session.experience->opponent_stage=1;reject(other,ev,"experience");other=s;other.session.recovery->special_owner_flags^=1;reject(other,ev,"recovery");}if(s.session.keeper_decision){other=s;other.session.keeper_decision->result_code=2;reject(other,ev,"keeper result");other=s;other.session.keeper_decision->defense_subtype=0;reject(other,ev,"keeper subtype");}if(s.pass_target){other=s;other.pass_target->destination^=1;reject(other,ev,"target");}if(s.session.human_pass_cursor){other=s;*other.session.human_pass_cursor^=1;reject(other,ev,"target cursor");}auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("pass stopped at "+std::to_string(i)+" capability "+std::to_string(unsigned(*n.unsupported))+" stage "+std::to_string(unsigned(s.pass_stage))+" rng "+std::to_string(s.demo_rng));s=std::move(n.state);auto stem=std::string(argv[5])+"/clock119-catch-original-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs at "+std::to_string(i));auto raw=read_clock122_menu(stem+".ram");auto& ex=*s.session.experience;if(ex.campaign!=static_cast<unsigned char>(raw[0x2a]) || ex.opponent_stage!=static_cast<unsigned char>(raw[0x26]))throw std::runtime_error("experience context differs");for(unsigned j=0;j<11;++j){unsigned original=static_cast<unsigned char>(raw[0x454+j*2]) | (unsigned(static_cast<unsigned char>(raw[0x455+j*2]))<<8);if(ex.totals[j]!=original)throw std::runtime_error("experience total differs");}auto ref=read_clock122_menu(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& sched=*s.session.scheduling;std::array<unsigned char,33> got{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer,a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power&255u),static_cast<unsigned char>(a.power>>8),sched.field_cycle,sched.energy_cycle,sched.special_flags,sched.selected_ids[0],sched.selected_ids[1],sched.selected_ids[2],sched.selected_ids[3],sched.selected_ids[4]};for(unsigned k=0;k<33;++k)if(got[k]!=static_cast<unsigned char>(ref[k]))throw std::runtime_error("metadata differs step "+std::to_string(i)+" byte "+std::to_string(k));}if(s.session.phase!=FieldSessionPhase::keeper_possession || s.session.current.field.ball_owner!=0 || !s.keeper_outlet_recipient || *s.keeper_outlet_recipient!=9)throw std::runtime_error("keeper catch or outlet choice missing");auto before=serial(s);auto stop=step_match(s,client_input(s,0,0),c);if(!stop.unsupported||serial(stop.state)!=before)throw std::runtime_error("unverified outlet continued");
+
+ std::cout<<"Controlled original catch and outlet choice match\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+
+
+static int right_route_clock119_keeper_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned pre:{0u,1u})for(unsigned waits:{0u,1u,3u,10u})for(unsigned hold:{0u,1u}){if(hold && (waits!=1 || pre))continue;auto state=s;for(unsigned i=0;i<waits+3;++i){auto before=serial(state);std::istringstream reload(before,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=before)throw std::runtime_error("save changed");for(unsigned button:{2u,4u,8u}){auto ev=client_input(state,button,button);ev.held=ev.pressed=button;auto bad=step_match(state,ev,c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unsupported keeper direction accepted");}if(i==0){auto changed=state;changed.demo_rng^=1;auto bad=step_match(changed,client_input(changed,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(changed))throw std::runtime_error("initial RNG accepted");auto ev=client_input(state,128,128);ev.held=ev.pressed=128;bad=step_match(state,ev,c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("premature confirm accepted");}auto changed=state;changed.ball_fraction->x^=1;auto bad=step_match(changed,client_input(changed,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(changed))throw std::runtime_error("changed fraction accepted");unsigned pressed=i==1+(pre?waits:0)?1:i==waits+2?128:0,held=(hold && i>=2 && i<waits+2)?1:pressed;auto next=step_match(state,client_input(state,held,pressed),c);if(next.unsupported)throw std::runtime_error("keeper menu stopped at "+std::to_string(i));state=std::move(next.state);}auto stem=std::string(argv[5])+"/clock120-keeper-"+std::string(pre?"prewait":"wait")+"-1-"+std::to_string(waits)+"-original";auto raw=read_clock122_menu(stem+".ram");std::ostringstream f(std::ios::binary);write_field_state(f,state.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("keeper field differs");if(state.session.phase!=FieldSessionPhase::keeper_decided || !state.session.keeper_decision)throw std::runtime_error("keeper decision missing");auto d=*state.session.keeper_decision;auto byte=[&](unsigned k){return static_cast<unsigned char>(raw[k]);};if(d.result_code!=byte(0x612) || d.defense_action!=byte(0x43d) || d.defense_subtype!=byte(0x43e))throw std::runtime_error("keeper decision differs");auto& ctl=*state.session.control;auto& clock=state.session.current.clock;auto& action=*state.session.action;std::array<unsigned char,8> control{ctl.decision_timer,ctl.facing,ctl.controlled_player,ctl.last_carrier_cell,static_cast<unsigned char>(ctl.travel_accumulator),static_cast<unsigned char>(ctl.travel_accumulator>>8),ctl.display_parameter,ctl.motion_requested};std::array<unsigned,8> ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(unsigned j=0;j<8;++j)if(control[j]!=byte(ca[j]))throw std::runtime_error("control differs");if(clock.remaining!=unsigned(byte(0x5f7)|(byte(0x5f8)<<8))||clock.extra_time!=byte(0x5f9)||clock.flags!=byte(0x63e)||clock.script_flags!=byte(0x615)||clock.ball_mode!=byte(0x62d))throw std::runtime_error("clock differs");std::array<unsigned char,9> got{action.action,action.menu_route,action.cursor,action.flash_counter,action.auxiliary,action.move_effect,action.move_flags,static_cast<unsigned char>(action.power),static_cast<unsigned char>(action.power>>8)};std::array<unsigned,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(unsigned j=0;j<9;++j)if(got[j]!=byte(aa[j]))throw std::runtime_error("action differs");if(state.session.scheduling->field_cycle!=byte(0x613))throw std::runtime_error("scheduler differs");auto& ex=*state.session.experience;if(ex.campaign!=byte(0x2a)||ex.opponent_stage!=byte(0x26))throw std::runtime_error("experience differs");for(unsigned j=0;j<11;++j)if(ex.totals[j]!=unsigned(byte(0x454+j*2)|(byte(0x455+j*2)<<8)))throw std::runtime_error("experience total differs");auto before=serial(state);auto stop=step_match(state,client_input(state,0,0),c);if(waits==1){if(stop.unsupported||stop.state.session.phase!=FieldSessionPhase::keeper_possession)throw std::runtime_error("verified catch stopped");}else if(!stop.unsupported||serial(stop.state)!=before)throw std::runtime_error("unverified keeper outcome continued");}
+
+ std::cout<<"Controlled original keeper choice and waits match\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+
+
+static int right_route_clock122_opponent13_full_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned i=0;i<=49;++i){auto bytes=serial(s);std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);if(serial(s)!=bytes)throw std::runtime_error("save changed");unsigned held=0,pressed=0;auto ev=client_input(s,held,pressed);auto reject=[&](const MatchRuntimeState& candidate,MatchInput e,const char* what){auto b=serial(candidate);auto bad=step_match(candidate,e,c);if(!bad.unsupported||serial(bad.state)!=b)throw std::runtime_error(std::string("unverified ")+what+" accepted at "+std::to_string(i));};auto other=s;other.demo_rng^=1;if(s.session.phase!=FieldSessionPhase::ordinary_human_pass_target)reject(other,ev,"RNG");auto wrong=ev;wrong.held=8;wrong.pressed=8;reject(s,wrong,"input");if(s.session.current.field.ball_owner==13 && s.ball_fraction){other=s;other.ball_fraction->x^=1;reject(other,ev,"fraction");}if(s.session.current.field.ball_owner==13){other=s;other.session.scheduling->field_cycle^=1;reject(other,ev,"scheduler");other=s;other.session.experience->opponent_stage=1;reject(other,ev,"experience");other=s;other.session.recovery->special_owner_flags^=1;reject(other,ev,"recovery");}if(s.pass_target){other=s;other.pass_target->destination^=1;reject(other,ev,"target");}if(s.session.human_pass_cursor){other=s;*other.session.human_pass_cursor^=1;reject(other,ev,"target cursor");}auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("pass stopped at "+std::to_string(i)+" capability "+std::to_string(unsigned(*n.unsupported))+" stage "+std::to_string(unsigned(s.pass_stage))+" rng "+std::to_string(s.demo_rng));s=std::move(n.state);auto stem=std::string(argv[5])+"/clock122-opponent13-full-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs at "+std::to_string(i));auto raw=read_clock122_menu(stem+".ram");auto& ex=*s.session.experience;if(ex.campaign!=static_cast<unsigned char>(raw[0x2a]) || ex.opponent_stage!=static_cast<unsigned char>(raw[0x26]))throw std::runtime_error("experience context differs");for(unsigned j=0;j<11;++j){unsigned original=static_cast<unsigned char>(raw[0x454+j*2]) | (unsigned(static_cast<unsigned char>(raw[0x455+j*2]))<<8);if(ex.totals[j]!=original)throw std::runtime_error("experience total differs");}auto ref=read_clock122_menu(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& sched=*s.session.scheduling;std::array<unsigned char,33> got{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer,a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power&255u),static_cast<unsigned char>(a.power>>8),sched.field_cycle,sched.energy_cycle,sched.special_flags,sched.selected_ids[0],sched.selected_ids[1],sched.selected_ids[2],sched.selected_ids[3],sched.selected_ids[4]};for(unsigned k=0;k<33;++k)if(got[k]!=static_cast<unsigned char>(ref[k]))throw std::runtime_error("metadata differs step "+std::to_string(i)+" byte "+std::to_string(k));}if(s.session.phase!=FieldSessionPhase::keeper_presentation_pending || s.session.current.field.ball_owner!=13)throw std::runtime_error("goalkeeper presentation missing");auto before=serial(s);auto event=client_input(s,2,2);event.held=event.pressed=2;auto stop=step_match(s,event,c);if(!stop.unsupported||serial(stop.state)!=before)throw std::runtime_error("unverified keeper choice ran");
+
+ std::cout<<"Controlled original opponent13 shot reaches goalkeeper presentation\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+
+
+static int right_route_clock122_player4_fullpass_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned i=0;i<=9;++i){auto bytes=serial(s);std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);if(serial(s)!=bytes)throw std::runtime_error("save changed");unsigned held=i==1?1:i==3?128:0,pressed=held;auto ev=client_input(s,held,pressed);auto reject=[&](const MatchRuntimeState& candidate,MatchInput e,const char* what){auto b=serial(candidate);auto bad=step_match(candidate,e,c);if(!bad.unsupported||serial(bad.state)!=b)throw std::runtime_error(std::string("unverified ")+what+" accepted at "+std::to_string(i));};auto other=s;other.demo_rng^=1;if(s.session.phase!=FieldSessionPhase::ordinary_human_pass_target)reject(other,ev,"RNG");auto wrong=ev;wrong.held=8;wrong.pressed=8;reject(s,wrong,"input");if(s.session.current.field.ball_owner==4 && s.ball_fraction){other=s;other.ball_fraction->x^=1;reject(other,ev,"fraction");}if(s.session.current.field.ball_owner==4){other=s;other.session.scheduling->field_cycle^=1;reject(other,ev,"scheduler");other=s;other.session.experience->opponent_stage=1;reject(other,ev,"experience");other=s;other.session.recovery->special_owner_flags^=1;reject(other,ev,"recovery");}if(s.pass_target){other=s;other.pass_target->destination^=1;reject(other,ev,"target");}if(s.session.human_pass_cursor){other=s;*other.session.human_pass_cursor^=1;reject(other,ev,"target cursor");}auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("pass stopped at "+std::to_string(i)+" capability "+std::to_string(unsigned(*n.unsupported))+" stage "+std::to_string(unsigned(s.pass_stage))+" rng "+std::to_string(s.demo_rng));s=std::move(n.state);if(i>=5 && i<=7)continue;auto stem=std::string(argv[5])+"/clock122-player4-fullpass-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs at "+std::to_string(i));auto raw=read_clock122_menu(stem+".ram");auto& ex=*s.session.experience;if(ex.campaign!=static_cast<unsigned char>(raw[0x2a]) || ex.opponent_stage!=static_cast<unsigned char>(raw[0x26]))throw std::runtime_error("experience context differs");for(unsigned j=0;j<11;++j){unsigned original=static_cast<unsigned char>(raw[0x454+j*2]) | (unsigned(static_cast<unsigned char>(raw[0x455+j*2]))<<8);if(ex.totals[j]!=original)throw std::runtime_error("experience total differs");}auto ref=read_clock122_menu(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& sched=*s.session.scheduling;std::array<unsigned char,33> got{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer,a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power&255u),static_cast<unsigned char>(a.power>>8),sched.field_cycle,sched.energy_cycle,sched.special_flags,sched.selected_ids[0],sched.selected_ids[1],sched.selected_ids[2],sched.selected_ids[3],sched.selected_ids[4]};for(unsigned k=0;k<33;++k)if(got[k]!=static_cast<unsigned char>(ref[k]))throw std::runtime_error("metadata differs step "+std::to_string(i)+" byte "+std::to_string(k));}if(s.session.phase!=FieldSessionPhase::player_control || s.session.current.field.ball_owner!=13)throw std::runtime_error("opponent 13 possession missing");
+
+ // Original target observations use the native checkpoint's scheduler, experience and recovery contexts.
+ for(unsigned waits:{0u,1u,4u,10u}){std::istringstream tmp(read_clock122_menu(argv[1]),std::ios::binary);auto t=load_match_save(tmp,identity);auto open=step_match(t,client_input(t,0,0),c);if(open.unsupported)throw std::runtime_error("target setup stopped");t=std::move(open.state);for(unsigned j=0;j<waits+4;++j){auto before=serial(t);std::istringstream again(before,std::ios::binary);t=load_match_save(again,identity);unsigned held=j==waits || j==waits+1 || j==waits+2?1:0,pressed=j==waits?1:0;auto z=step_match(t,client_input(t,held,pressed),c);if(z.unsupported)throw std::runtime_error("target wait stopped");t=std::move(z.state);auto stem=std::string(argv[5])+"/clock122-player4-targetwait-original-"+std::to_string(waits)+"-"+std::to_string(j);std::ostringstream f(std::ios::binary);write_field_state(f,t.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("target wait field differs");auto raw=read_clock122_menu(stem+".ram");if(!t.session.human_pass_cursor || *t.session.human_pass_cursor!=static_cast<unsigned char>(raw[0x624]))throw std::runtime_error("target cursor differs");auto& ex=*t.session.experience;if(ex.campaign!=static_cast<unsigned char>(raw[0x2a])||ex.opponent_stage!=static_cast<unsigned char>(raw[0x26]))throw std::runtime_error("target experience differs");for(unsigned k=0;k<11;++k){unsigned value=static_cast<unsigned char>(raw[0x454+k*2])|(unsigned(static_cast<unsigned char>(raw[0x455+k*2]))<<8);if(ex.totals[k]!=value)throw std::runtime_error("target experience total differs");}}auto before=serial(t);auto bad=step_match(t,client_input(t,128,128),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified target accepted");}
+ std::cout<<"Controlled original player 4 pass reaches opponent13 possession\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+
+
+static int right_route_clock122_player4_actualpass_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+ for(unsigned i=0;i<3;++i){auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned button:{1u,4u,8u}){auto event=client_input(s,button,button);event.held=event.pressed=button;auto bad=step_match(s,event,c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified input accepted");}if(i==0){auto bad=step_match(s,client_input(s,128,128),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unselected confirm accepted");}auto next=step_match(s,client_input(s,i==0?2:i==1?2:i==2?128:0,i==0?2:i==2?128:0),c);if(next.unsupported)throw std::runtime_error("X or menu wait stopped at "+std::to_string(i));s=std::move(next.state);auto stem=std::string(argv[5])+"/clock122-player4-actualpass-original-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs");auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& ex=*s.session.experience;auto byte=[&](unsigned k){return static_cast<unsigned char>(raw[k]);};std::array<unsigned char,8> ctl{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<unsigned,8> ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(unsigned k=0;k<8;++k)if(ctl[k]!=byte(ca[k]))throw std::runtime_error("control differs");if(t.remaining!=unsigned(byte(0x5f7)|(byte(0x5f8)<<8))||t.extra_time!=byte(0x5f9)||t.flags!=byte(0x63e)||t.script_flags!=byte(0x615)||t.ball_mode!=byte(0x62d))throw std::runtime_error("clock differs");if(s.session.scheduling->field_cycle!=byte(0x613)||ex.campaign!=byte(0x2a)||ex.opponent_stage!=byte(0x26))throw std::runtime_error("context differs");for(unsigned k=0;k<11;++k)if(ex.totals[k]!=unsigned(byte(0x454+k*2)|(byte(0x455+k*2)<<8)))throw std::runtime_error("experience differs");if(i>=0){std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<unsigned,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(unsigned k=0;k<9;++k)if(av[k]!=byte(aa[k]))throw std::runtime_error("action differs");}}
+ if(s.session.phase!=FieldSessionPhase::attack_choice_pending)throw std::runtime_error("menu missing");std::cout<<"Actual player4 Pass selection matches controlled original\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+static int right_route_clock122_player4_x_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+ for(unsigned i=0;i<30;++i){auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned button:{1u,4u,8u,128u}){auto event=client_input(s,button,button);event.held=event.pressed=button;auto bad=step_match(s,event,c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified input accepted");}if(i<2){auto changed=s;changed.demo_rng^=1;auto bad=step_match(changed,client_input(changed,i==0?64:0,i==0?64:0),c);if(!bad.unsupported||serial(bad.state)!=serial(changed))throw std::runtime_error("unverified RNG accepted");}auto next=step_match(s,client_input(s,i==0?64:0,i==0?64:0),c);if(next.unsupported)throw std::runtime_error("X or menu wait stopped at "+std::to_string(i));s=std::move(next.state);auto stem=std::string(argv[5])+"/clock122-player4-x-original-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs");auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& ex=*s.session.experience;auto byte=[&](unsigned k){return static_cast<unsigned char>(raw[k]);};std::array<unsigned char,8> ctl{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<unsigned,8> ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(unsigned k=0;k<8;++k)if(ctl[k]!=byte(ca[k]))throw std::runtime_error("control differs");if(t.remaining!=unsigned(byte(0x5f7)|(byte(0x5f8)<<8))||t.extra_time!=byte(0x5f9)||t.flags!=byte(0x63e)||t.script_flags!=byte(0x615)||t.ball_mode!=byte(0x62d))throw std::runtime_error("clock differs");if(s.session.scheduling->field_cycle!=byte(0x613)||ex.campaign!=byte(0x2a)||ex.opponent_stage!=byte(0x26))throw std::runtime_error("context differs");for(unsigned k=0;k<11;++k)if(ex.totals[k]!=unsigned(byte(0x454+k*2)|(byte(0x455+k*2)<<8)))throw std::runtime_error("experience differs");if(i>=1){std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<unsigned,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(unsigned k=0;k<9;++k)if(av[k]!=byte(aa[k]))throw std::runtime_error("action differs");}}
+ if(s.session.phase!=FieldSessionPhase::human_action_menu)throw std::runtime_error("menu missing");std::cout<<"Player4 X and menu waits match controlled original\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+static int right_route_clock122_fullpass_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned i=4;i<=54;++i){auto bytes=serial(s);std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);if(serial(s)!=bytes)throw std::runtime_error("save changed");unsigned held=i==5?1:i==7?128:0,pressed=held;auto ev=client_input(s,held,pressed);auto reject=[&](const MatchRuntimeState& candidate,MatchInput e,const char* what){auto b=serial(candidate);auto bad=step_match(candidate,e,c);if(!bad.unsupported||serial(bad.state)!=b)throw std::runtime_error(std::string("unverified ")+what+" accepted at "+std::to_string(i));};auto other=s;other.demo_rng^=1;if(s.session.phase!=FieldSessionPhase::ordinary_human_pass_target)reject(other,ev,"RNG");auto wrong=ev;wrong.held=8;wrong.pressed=8;reject(s,wrong,"input");if(s.session.current.field.ball_owner==3 && s.ball_fraction){other=s;other.ball_fraction->x^=1;reject(other,ev,"fraction");}if(s.pass_target){other=s;other.pass_target->destination^=1;reject(other,ev,"target");}if(s.session.human_pass_cursor){other=s;*other.session.human_pass_cursor^=1;reject(other,ev,"target cursor");}auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("pass stopped at "+std::to_string(i)+" capability "+std::to_string(unsigned(*n.unsupported))+" stage "+std::to_string(unsigned(s.pass_stage))+" rng "+std::to_string(s.demo_rng));s=std::move(n.state);if(i>=9 && i<=11)continue;auto stem=std::string(argv[5])+"/clock122-fullpass-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs at "+std::to_string(i));auto raw=read_clock122_menu(stem+".ram");auto& ex=*s.session.experience;if(ex.campaign!=static_cast<unsigned char>(raw[0x2a]) || ex.opponent_stage!=static_cast<unsigned char>(raw[0x26]))throw std::runtime_error("experience context differs");for(unsigned j=0;j<11;++j){unsigned original=static_cast<unsigned char>(raw[0x454+j*2]) | (unsigned(static_cast<unsigned char>(raw[0x455+j*2]))<<8);if(ex.totals[j]!=original)throw std::runtime_error("experience total differs");}auto ref=read_clock122_menu(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& sched=*s.session.scheduling;std::array<unsigned char,33> got{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer,a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power&255u),static_cast<unsigned char>(a.power>>8),sched.field_cycle,sched.energy_cycle,sched.special_flags,sched.selected_ids[0],sched.selected_ids[1],sched.selected_ids[2],sched.selected_ids[3],sched.selected_ids[4]};for(unsigned k=0;k<33;++k)if(got[k]!=static_cast<unsigned char>(ref[k]))throw std::runtime_error("metadata differs step "+std::to_string(i)+" byte "+std::to_string(k));}if(s.session.phase!=FieldSessionPhase::human_action_menu || s.session.current.field.ball_owner!=4)throw std::runtime_error("player 4 menu missing");auto before=serial(s);auto stop=step_match(s,client_input(s,0,0),c);if(!stop.unsupported||serial(stop.state)!=before)throw std::runtime_error("unverified player 4 menu continued");
+
+ // Original target observations use the native checkpoint's scheduler, experience and recovery contexts.
+ for(unsigned waits:{0u,1u,4u,10u}){std::istringstream tmp(read_clock122_menu(argv[1]),std::ios::binary);auto t=load_match_save(tmp,identity);auto open=step_match(t,client_input(t,0,0),c);if(open.unsupported)throw std::runtime_error("target setup stopped");t=std::move(open.state);for(unsigned j=0;j<waits+4;++j){auto before=serial(t);std::istringstream again(before,std::ios::binary);t=load_match_save(again,identity);unsigned held=j==waits || j==waits+1 || j==waits+2?1:0,pressed=j==waits?1:0;auto z=step_match(t,client_input(t,held,pressed),c);if(z.unsupported)throw std::runtime_error("target wait stopped");t=std::move(z.state);auto stem=std::string(argv[5])+"/clock122-targetwait-original-"+std::to_string(waits)+"-"+std::to_string(j);std::ostringstream f(std::ios::binary);write_field_state(f,t.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("target wait field differs");auto raw=read_clock122_menu(stem+".ram");if(!t.session.human_pass_cursor || *t.session.human_pass_cursor!=static_cast<unsigned char>(raw[0x624]))throw std::runtime_error("target cursor differs");auto& ex=*t.session.experience;if(ex.campaign!=static_cast<unsigned char>(raw[0x2a])||ex.opponent_stage!=static_cast<unsigned char>(raw[0x26]))throw std::runtime_error("target experience differs");for(unsigned k=0;k<11;++k){unsigned value=static_cast<unsigned char>(raw[0x454+k*2])|(unsigned(static_cast<unsigned char>(raw[0x455+k*2]))<<8);if(ex.totals[k]!=value)throw std::runtime_error("target experience total differs");}}auto before=serial(t);auto bad=step_match(t,client_input(t,128,128),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified target accepted");}
+ std::cout<<"Controlled original pass through player 4 menu matches\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+
+
+static int right_route_clock122_real_menu_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& s){std::ostringstream o(std::ios::binary);write_match_save(o,s,id);return o.str();};
+ for(unsigned waits:{1u,4u,10u,59u}){auto s=initial;for(unsigned i=0;i<waits+3;++i){auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned button:{1u,4u,8u}){auto bad=step_match(s,client_input(s,button,button),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified direction accepted");}auto altered=s;altered.ball_fraction->x^=1;auto bad=step_match(altered,client_input(altered,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(altered))throw std::runtime_error("altered fraction accepted");unsigned pressed=i==waits?2:i==waits+2?128:0,held=(waits>1 && i==waits+1)?2:pressed;auto next=step_match(s,client_input(s,held,pressed),c);if(next.unsupported)throw std::runtime_error("observed menu stopped at "+std::to_string(i));s=std::move(next.state);if(waits==1){auto stem=std::string(argv[5])+"/clock122-real-menu-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("menu field differs from original");auto meta=read_clock122_menu(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;std::array<unsigned char,16> got{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer};for(unsigned k=0;k<16;++k)if(got[k]!=static_cast<unsigned char>(meta[k]))throw std::runtime_error("menu metadata differs from original");auto a=*s.session.action;auto reference=read_clock122_menu(stem+".action");std::array<unsigned char,9> action{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power&255u),static_cast<unsigned char>(a.power>>8)};for(unsigned k=0;k<9;++k)if(action[k]!=static_cast<unsigned char>(reference[k]))throw std::runtime_error("menu action differs from original");}}
+ if(s.session.phase!=FieldSessionPhase::attack_choice_pending)throw std::runtime_error("pass choice missing");}
+ std::cout<<"Actual player3 pass menu matches original and stops before target\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+static int right_route_clock122_menu_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& s){std::ostringstream o(std::ios::binary);write_match_save(o,s,id);return o.str();};
+ for(unsigned waits:{0u,1u,4u,10u})for(unsigned hold:{0u,1u}){auto s=initial;for(unsigned i=0;i<waits+3;++i){auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");if(i==0){auto n=s;n.demo_rng^=1;auto bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered RNG accepted");}for(unsigned button:{1u,2u,128u}){auto e=client_input(s,button,button);e.held=e.pressed=button;auto bad=step_match(s,e,c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified input accepted");}if(s.ball_fraction){auto n=s;n.ball_fraction->x^=1;auto bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered fraction accepted");}unsigned held=i==waits+1?64:i==waits+2&&hold?64:0,pressed=i==waits+1?64:0;auto next=step_match(s,client_input(s,held,pressed),c);if(next.unsupported)throw std::runtime_error("verified menu stopped");s=std::move(next.state);auto stem=std::string(argv[5])+"/clock122-menu-original-"+std::to_string(waits)+"-"+std::to_string(hold)+"-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs from original");auto meta=read_clock122_menu(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;std::array<unsigned char,16> actual{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer};for(unsigned k=0;k<16;++k)if(actual[k]!=static_cast<unsigned char>(meta[k]))throw std::runtime_error("control/clock differs from original");if(i==waits+2){if(s.session.phase!=FieldSessionPhase::human_action_menu || !s.session.action)throw std::runtime_error("menu did not open");auto a=*s.session.action;auto original=read_clock122_menu(stem+".action");std::array<unsigned char,9> got{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power&255u),static_cast<unsigned char>(a.power>>8)};for(unsigned k=0;k<9;++k)if(got[k]!=static_cast<unsigned char>(original[k]))throw std::runtime_error("action menu differs from original");}}
+  auto bytes=serial(s);auto stopped=step_match(s,client_input(s,1,1),c);if(!stopped.unsupported||serial(stopped.state)!=bytes)throw std::runtime_error("unverified menu choice continued");}
+ std::cout<<"Original player3 menu matches sampled waits\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+static std::string read_clock124_pass(const std::string& p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("missing fixture");return {std::istreambuf_iterator<char>(f),{}};}
+static int right_route_clock124_pass_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock124_pass(argv[2]),d=read_clock124_pass(argv[3]),v=read_clock124_pass(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock124_pass(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned i=51;i<=71;++i){
+  if(i<=51){const auto stem=std::string(argv[5])+"/clock127-long-original-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock124_pass(stem+".cmjstate"))throw std::runtime_error("original field differs at "+std::to_string(i));auto meta=read_clock124_pass(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;const std::array<unsigned char,16> actual{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer};for(unsigned k=0;k<16;++k)if(actual[k]!=static_cast<unsigned char>(meta[k]))throw std::runtime_error("original metadata differs at "+std::to_string(i));}
+  if(i>=57 && i<=70 && (i%2==1 || i==70)){unsigned f=i==70?17:(i-57)/2+10;auto raw=read_clock124_pass(std::string(argv[5])+(i==70?"/clock124-possession-post-0xe7cc-1.ram":"/clock124-possession-flight-"+std::to_string(f)+".ram"));auto w=[&](unsigned n){return unsigned(static_cast<unsigned char>(raw[n]))|(unsigned(static_cast<unsigned char>(raw[n+1]))<<8);};const auto fixture=read_clock124_pass(std::string(argv[5])+(i==70?"/clock124-original-post-0xe7cc-1.cmjstate":"/clock124-original-flight-"+std::to_string(f)+".cmjstate"));std::ostringstream state_field(std::ios::binary);write_field_state(state_field,s.session.current.field);auto native=state_field.str();for(unsigned k=0;k<native.size();++k)if(k!=11 && k!=12 && k!=13 && k!=17 && native[k]!=fixture[k])throw std::runtime_error("original flight field differs at "+std::to_string(i));if(!s.defense_menu || !s.defense_menu->ai_trajectory)throw std::runtime_error("missing flight trajectory");auto& t=*s.defense_menu->ai_trajectory;if(t.x!=w(0x634)||t.y!=w(0x636)||t.vx!=w(0x639)||t.vy!=w(0x63b)||t.direction!=static_cast<unsigned char>(raw[0x62c]))throw std::runtime_error("original trajectory differs at "+std::to_string(i));unsigned count=static_cast<unsigned char>(raw[0x600]);if(s.flight_defenders.size()!=count)throw std::runtime_error("defender count differs");for(unsigned k=0;k<count;++k)if(s.flight_defenders[k]!=static_cast<unsigned char>(raw[0x601+k]))throw std::runtime_error("defender order differs");}
+  if(i==71){auto raw=read_clock124_pass(std::string(argv[5])+"/clock124-possession-post-0xe0df-1.ram");std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock124_pass(std::string(argv[5])+"/clock124-original-possession.cmjstate") || s.session.current.clock.remaining!=122 || s.session.current.field.ball_owner!=3)throw std::runtime_error("original possession differs");}
+  auto bytes=serial(s);std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);if(serial(s)!=bytes)throw std::runtime_error("save changed at "+std::to_string(i));auto event=client_input(s,1,1);event.held=event.pressed=1;auto bad=step_match(s,event,c);if(!bad.unsupported||serial(bad.state)!=bytes)throw std::runtime_error("unverified input accepted at "+std::to_string(i));if(i<71 && s.defense_menu && s.defense_menu->ai_pass_target){for(unsigned k=0;k<2;++k){auto n=s;if(k==0)n.defense_menu->ai_pass_target->recipient=20;else n.defense_menu->ai_pass_target->cell=19;auto bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported || bad.state.last_sequence!=n.last_sequence || !bad.state.defense_menu || !bad.state.defense_menu->ai_pass_target || bad.state.defense_menu->ai_pass_target->recipient!=n.defense_menu->ai_pass_target->recipient || bad.state.defense_menu->ai_pass_target->cell!=n.defense_menu->ai_pass_target->cell)throw std::runtime_error("altered pass target accepted at "+std::to_string(i));}}
+  if(i<71){auto n=s;n.demo_rng^=1;bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered RNG accepted at "+std::to_string(i));if(s.ball_fraction){for(unsigned k=0;k<3;++k){n=s;if(k==0)n.ball_fraction->x^=1;else if(k==1)n.ball_fraction->y^=1;else n.ball_fraction.reset();bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered fraction accepted at "+std::to_string(i));}}}
+  auto next=step_match(s,client_input(s,0,0),c);if(i==71){if(next.unsupported || next.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("verified home control setup stopped");break;}if(next.unsupported)throw std::runtime_error("verified route stopped at "+std::to_string(i));s=std::move(next.state);
+ }
+
+ std::cout<<"Original neutral control and pass to home possession match\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+static std::string read_clock127_long(const std::string& p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("missing fixture");return {std::istreambuf_iterator<char>(f),{}};}
+static int right_route_clock127_long_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock127_long(argv[2]),d=read_clock127_long(argv[3]),v=read_clock127_long(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock127_long(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned i=0;i<=51;++i){const auto stem=std::string(argv[5])+"/clock127-long-original-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock127_long(stem+".cmjstate"))throw std::runtime_error("original field differs at "+std::to_string(i));auto meta=read_clock127_long(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;const std::array<unsigned char,16> actual{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer};for(unsigned k=0;k<16;++k)if(actual[k]!=static_cast<unsigned char>(meta[k]))throw std::runtime_error("original control/clock metadata differs at "+std::to_string(i)+" byte "+std::to_string(k));if(i==51 && (!s.session.action || s.session.action->action!=1 || !s.defense_menu || s.defense_menu->stage!=MatchDefenseStage::ai_chosen || !s.defense_menu->ai_pass_target || s.defense_menu->ai_pass_target->recipient!=21 || s.defense_menu->ai_pass_target->cell!=20))throw std::runtime_error("original pass choice differs");auto bytes=serial(s);std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);if(serial(s)!=bytes)throw std::runtime_error("save changed");for(unsigned button:{1u,2u,128u}){auto e=client_input(s,button,button);e.held=button;e.pressed=button;auto bad=step_match(s,e,c);if(!bad.unsupported||serial(bad.state)!=bytes)throw std::runtime_error("unverified input accepted at "+std::to_string(i));}if(i<51){auto n=s;n.demo_rng^=1;auto bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered RNG accepted at "+std::to_string(i));if(s.ball_fraction){n=s;n.ball_fraction->x^=1;bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered fraction accepted at "+std::to_string(i));}}auto next=step_match(s,client_input(s,0,0),c);if(i==51){if(next.unsupported || !next.state.defense_menu || next.state.defense_menu->stage!=MatchDefenseStage::attack_prepared)throw std::runtime_error("verified pass preparation stopped");break;}if(next.unsupported)throw std::runtime_error("verified cycle stopped at "+std::to_string(i));s=std::move(next.state);}
+ std::cout<<"Original neutral control through pass choice matches\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+static std::string read_clock127_control(const std::string& p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("missing fixture");return {std::istreambuf_iterator<char>(f),{}};}
+static int right_route_clock127_control_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock127_control(argv[2]),d=read_clock127_control(argv[3]),v=read_clock127_control(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock127_control(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ for(unsigned k=0;k<6;++k){auto n=s;if(k==0)n.demo_rng^=1;else if(k==1)n.ball_fraction->x^=1;else if(k==2)n.ball_fraction->y^=1;else if(k==3)n.session.control->controlled_player=5;else if(k==4)n.session.current.field.random_first=1;else n.session.current.field.random_second^=1;auto bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered state accepted");}
+ auto bytes=serial(s);for(unsigned button:{1u,2u,128u}){auto event=client_input(s,button,button);event.held=button;event.pressed=button;auto bad=step_match(s,event,c);if(!bad.unsupported||serial(bad.state)!=bytes)throw std::runtime_error("unverified input accepted");}
+ std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);auto next=step_match(s,client_input(s,0,0),c);if(next.unsupported)throw std::runtime_error("verified control setup stopped");s=std::move(next.state);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock127_control(argv[5]))throw std::runtime_error("control field differs from original");if(s.session.phase!=FieldSessionPhase::control_ready || !s.session.control || s.session.control->controlled_player!=10 || s.session.control->facing!=0 || s.session.control->decision_timer!=10)throw std::runtime_error("control metadata differs from original");bytes=serial(s);std::istringstream reload2(bytes,std::ios::binary);s=load_match_save(reload2,identity);if(serial(s)!=bytes)throw std::runtime_error("control save changed");auto stopped=step_match(s,client_input(s,0,0),c);if(stopped.unsupported || stopped.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("verified first control poll stopped");std::cout<<"Original control boundary matches from recorded window save\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static std::string read_held_route(const std::string& p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("missing fixture");return {std::istreambuf_iterator<char>(f),{}};}
+static int right_route_held_pass_check(int argc,char** argv){try{
+ using namespace captain;
+ if(argc!=6)return 2;auto p=read_held_route(argv[2]),d=read_held_route(argv[3]),v=read_held_route(argv[4]);auto identity=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_held_route(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,identity);
+ auto serial=[&](const MatchRuntimeState& state){std::ostringstream o(std::ios::binary);write_match_save(o,state,identity);return o.str();};
+ const std::array<unsigned,17> idx{1,2,3,4,7,8,9,11,13,15,17,19,21,23,25,26,30};const std::array<const char*,17> names{"choice-1","prepared-1","contact-1","contact-prelude-1","clock-1","movement-1","flight-1","flight-2","flight-3","flight-4","flight-5","flight-6","flight-7","flight-8","flight-9","arrival-1","contact-2"};
+ for(unsigned i=0;i<=36;++i){
+  for(unsigned j=0;j<idx.size();++j)if(i==idx[j]){std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_held_route(std::string(argv[5])+"/clock151-held-original-"+names[j]+".cmjstate"))throw std::runtime_error("original field mismatch at "+std::to_string(i));if(i>=9){auto raw=read_held_route(std::string(argv[5])+"/clock151-held-restore4-"+names[j]+".ram");auto word=[&](unsigned k){return unsigned(static_cast<unsigned char>(raw[k]))|(unsigned(static_cast<unsigned char>(raw[k+1]))<<8);};if(!s.session.ball_trajectory || !s.session.shot_flight || s.session.ball_trajectory->x!=word(0x634) || s.session.ball_trajectory->y!=word(0x636) || s.session.ball_trajectory->vx!=word(0x639) || s.session.ball_trajectory->vy!=word(0x63b) || s.session.ball_trajectory->direction!=static_cast<unsigned char>(raw[0x62c]) || s.session.shot_flight->destination!=static_cast<unsigned char>(raw[0x61b]))throw std::runtime_error("original trajectory mismatch at "+std::to_string(i));if(s.session.current.field.selected_defenders && (!s.session.scheduling || s.session.scheduling->selected_ids[0]!=static_cast<unsigned char>(raw[0x601])))throw std::runtime_error("original defender mismatch at "+std::to_string(i));}}
+  if(i==36){std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_held_route(std::string(argv[5])+"/clock151-held-original-area-1.cmjstate"))throw std::runtime_error("original final possession mismatch");}
+  if(i==1 && (!s.session.area_ai_target || s.session.area_ai_target->recipient!=20 || s.session.area_ai_target->cell!=0))throw std::runtime_error("Original pass selection mismatch");
+  if(i==2 && (!s.session.action || s.session.action->power!=6 || !s.session.area_ai_target || s.session.area_ai_target->cost!=20))throw std::runtime_error("Original attack preparation mismatch");
+  if(i==3 && (!s.session.area_contact || s.session.area_contact->defense_action!=3 || s.session.area_contact->strength!=2 || s.session.area_contact->result!=0 || s.session.area_contact->cost!=80 || !s.session.recovery || s.session.recovery->opposing_player!=6))throw std::runtime_error("Original defender 6 contact mismatch");
+  if(i==8 && (!s.session.area_ai_target || s.session.area_ai_target->cell!=0))throw std::runtime_error("Selection updated before movement finished");
+  if(i==9 && (!s.session.area_ai_target || s.session.area_ai_target->cell!=1))throw std::runtime_error("Original updated pass destination mismatch");
+  if(i==30 && (!s.session.area_contact || s.session.area_contact->defense_action!=2 || s.session.area_contact->strength!=3 || s.session.area_contact->result!=0 || s.session.area_contact->cost!=50 || !s.session.recovery || s.session.recovery->opposing_player!=9))throw std::runtime_error("Original defender 9 contact mismatch");
+  const auto bytes=serial(s);std::istringstream reload(bytes,std::ios::binary);s=load_match_save(reload,identity);if(serial(s)!=bytes)throw std::runtime_error("save changed at "+std::to_string(i));
+  auto badinput=client_input(s,1,1);badinput.held=badinput.pressed=1;auto bad=step_match(s,badinput,c);if(!bad.unsupported || serial(bad.state)!=bytes)throw std::runtime_error("unverified input accepted at "+std::to_string(i));
+  if(i<36 && s.ball_fraction){auto neighbor=s;neighbor.ball_fraction->x^=1;auto fail=step_match(neighbor,client_input(neighbor,0,0),c);if(!fail.unsupported || serial(fail.state)!=serial(neighbor))throw std::runtime_error("unverified fraction accepted at "+std::to_string(i));}
+  if(i<36){auto neighbor=s;neighbor.demo_rng^=1;auto fail=step_match(neighbor,client_input(neighbor,0,0),c);if(!fail.unsupported || serial(fail.state)!=serial(neighbor))throw std::runtime_error("unverified RNG accepted at "+std::to_string(i));}
+  auto next=step_match(s,client_input(s,0,0),c);if(i==36){if(next.unsupported || next.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("verified control setup stopped");auto after=step_match(next.state,client_input(next.state,0,0),c);if(after.unsupported || after.state.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("verified first control poll stopped");break;}if(next.unsupported)throw std::runtime_error("verified route stopped at "+std::to_string(i));s=std::move(next.state);
+ }
+ std::cout<<"Original-held pass matches through opponent 20 possession\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int right_route_corner_defense_waits_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ const auto read=[](const std::string& path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open corner prompt input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serial=[&](const MatchRuntimeState& s){std::ostringstream out(std::ios::binary);write_match_save(out,s,identity);return out.str();};auto state=load_match_save(saved,identity);
+ const auto initial=state;
+ for(unsigned waits:{0u,1u,4u,10u,32u})for(unsigned hold:{0u,1u,2u}){state=initial;
+  for(unsigned i=0;i<waits+7;++i){
+   const unsigned button=i<waits?0:i==waits?1:i==waits+1?128:i==waits+3?1:i==waits+4?128:i==waits+6?128:0;
+   const unsigned held=button?button:(i<waits&&hold?(hold==1?1:128):0);
+   const auto bytes=serial(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=bytes)throw std::runtime_error("Defense state changed on reload");
+   for(unsigned alternative:{2u,4u,8u}){auto alternate=client_input(state,alternative,alternative);alternate.held=alternative;alternate.pressed=alternative;auto bad=step_match(state,alternate,content);if(!bad.unsupported||serial(bad.state)!=bytes)throw std::runtime_error("Unverified direction accepted");}
+   auto next=step_match(state,client_input(state,held,button),content);if(next.unsupported)throw std::runtime_error("Verified defense choice stopped");state=std::move(next.state);
+   std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);auto path=std::string(argv[6])+"/clock151-wait-original-"+std::to_string(waits)+"-"+std::to_string(hold)+"-"+std::to_string(i)+".cmjstate";if(field.str()!=read(path))throw std::runtime_error("Defense field differs from original");
+  }
+  if(state.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("Defense completion missed");
+  const auto bytes=serial(state);auto stop=step_match(state,client_input(state,0,0),content);if(!stop.unsupported || serial(stop.state)!=bytes)throw std::runtime_error("Unverified resolution continued");
+ }
+
+ std::cout<<"Recorded defender choices match original through final confirmation\n";return 0;
+}
+static int right_route_corner_prompt_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ const auto read=[](const std::string& path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open corner prompt input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serial=[&](const MatchRuntimeState& s){std::ostringstream out(std::ios::binary);write_match_save(out,s,identity);return out.str();};auto state=load_match_save(saved,identity);
+ for(int k=0;k<3;++k){auto neighbor=state;if(k==0)++neighbor.demo_rng;else if(k==1)++neighbor.ball_fraction->x;else neighbor.ball_fraction.reset();auto bad=step_match(neighbor,client_input(neighbor,0,0),content);if(!bad.unsupported || serial(bad.state)!=serial(neighbor))throw std::runtime_error("Unobserved corner state accepted");}
+ const std::array<unsigned,9> steps{1,2,3,4,5,32,33,34,35};const std::array<const char*,9> names{"setup","position","taker","formation","clock","area","area-prepared","defense-initial","defense-ready"};
+ const std::array<unsigned,11> ts{8,9,11,13,15,17,19,21,23,25,27},xs{13457,13653,14045,14339,14486,14878,15270,15711,16103,16397,17519},ys{21629,22613,24581,26057,26795,28763,30731,32945,34913,36389,37905};
+ for(unsigned i=0;i<=35;++i){
+  for(unsigned j=0;j<steps.size();++j)if(i==steps[j]){std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);const auto path=std::string(argv[6])+"/clock151-corner-original-"+names[j]+".cmjstate";if(field.str()!=read(path))throw std::runtime_error("Corner field differs from original");}
+  for(unsigned j=0;j<ts.size();++j)if(i==ts[j]){if(!state.defense_menu || !state.defense_menu->ai_trajectory || state.defense_menu->ai_trajectory->x!=xs[j] || state.defense_menu->ai_trajectory->y!=ys[j])throw std::runtime_error("Corner flight differs from original");}
+  if(i==27 && state.flight_defenders!=std::vector<std::uint8_t>{1,5,7,2})throw std::runtime_error("Corner defender order differs");
+  if(i==35 && (!state.session.scheduling || state.session.current.field.selected_defenders!=2 || state.session.scheduling->selected_ids!=std::array<std::uint8_t,5>{0,6,0,0,0} || state.session.phase!=FieldSessionPhase::keeper_area_defense_ready))throw std::runtime_error("Corner defender prompt differs");
+  const auto bytes=serial(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=bytes)throw std::runtime_error("Corner state changed on reload");
+  auto nonneutral=client_input(state,i==35?2:1,i==35?2:1);nonneutral.held=i==35?2:1;nonneutral.pressed=i==35?2:1;auto bad=step_match(state,nonneutral,content);if(!bad.unsupported || serial(bad.state)!=bytes)throw std::runtime_error("Unobserved corner input accepted");
+  auto next=step_match(state,client_input(state,0,0),content);if(i==35){if(next.unsupported || next.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("Verified defender menu could not wait");break;}
+  if(next.unsupported)throw std::runtime_error("Verified corner stopped before defender prompt");state=std::move(next.state);
+ }
+ std::cout<<"Recorded corner matches original through defender prompt\n";return 0;
+}
+static int right_route_corner888_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open corner input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serial=[&](const MatchRuntimeState& s){std::ostringstream out(std::ios::binary);write_match_save(out,s,identity);return out.str();};auto state=load_match_save(saved,identity);
+ for(int k=0;k<3;++k){auto neighbor=state;if(k==0)++neighbor.demo_rng;else if(k==1)neighbor.session.keeper_decision->result_code=3;else neighbor.ball_fraction.reset();auto bad=step_match(neighbor,client_input(neighbor,0,0),content);if(!bad.unsupported || serial(bad.state)!=serial(neighbor))throw std::runtime_error("Unobserved corner rebound accepted");}
+ for(unsigned i=0;i<=2;++i){
+  if(!state.ball_fraction || state.ball_fraction->x!=145 || state.ball_fraction->y!=125)throw std::runtime_error("Corner rebound lost ball fractions");
+  if(i==2){if(state.session.phase!=FieldSessionPhase::boundary_restart)throw std::runtime_error("Original corner boundary missed");std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);if(field.str()!=read(argv[6]))throw std::runtime_error("Corner boundary differs from original field");}
+  const auto bytes=serial(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=bytes)throw std::runtime_error("Corner save changed on reload");
+  if(i==1){for(int k=0;k<2;++k){auto changed=state;if(k==0)++changed.demo_rng;else changed.ball_fraction.reset();auto invalid=step_match(changed,client_input(changed,0,0),content);if(!invalid.unsupported || serial(invalid.state)!=serial(changed))throw std::runtime_error("Altered recovery state accepted");}}
+  auto nonneutral=client_input(state,1,1);nonneutral.held=1;nonneutral.pressed=1;auto bad=step_match(state,nonneutral,content);if(!bad.unsupported || serial(bad.state)!=bytes)throw std::runtime_error("Unobserved corner input accepted");
+  auto next=step_match(state,client_input(state,0,0),content);if(i==2){if(next.unsupported || next.state.session.phase!=FieldSessionPhase::player21_corner_setup)throw std::runtime_error("Verified corner setup did not start");break;}
+  if(next.unsupported)throw std::runtime_error("Verified rebound stopped before corner boundary");state=std::move(next.state);
+ }
+ std::cout<<"Recorded rebound matches original corner boundary\n";return 0;
+}
+static int right_route_third_keeper_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ const auto read=[](const std::string& path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open keeper survey input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serial=[&](const MatchRuntimeState& s){std::ostringstream out(std::ios::binary);write_match_save(out,s,identity);return out.str();};const auto initial=load_match_save(saved,identity);
+ const std::array<unsigned,32> expected{0,2,0,2,0,0,2,0,2,2,0,0,0,2,2,0,2,0,0,2,0,0,2,0,2,0,0,2,2,0,2,2};
+ for(unsigned direction:{2u,4u,8u,128u,129u}){auto bad=step_match(initial,client_input(initial,direction,direction),content);if(!bad.unsupported || serial(bad.state)!=serial(initial))throw std::runtime_error("Unobserved keeper direction was not rejected atomically");}
+ for(bool hold:{false,true})for(unsigned waits=0;waits<expected.size();++waits){
+  if(hold && waits!=1 && waits!=3 && waits!=10)continue;
+  auto state=initial;
+  for(unsigned i=0;i<waits+2;++i){const unsigned button=i==0 ? 1 : i==waits+1 ? 128 : 0;const unsigned held=(hold && i>0 && i<waits+1) ? 1 : button;auto next=step_match(state,client_input(state,held,button),content);if(next.unsupported)throw std::runtime_error("Observed Right keeper input was rejected");state=std::move(next.state);
+   const auto bytes=serial(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=bytes)throw std::runtime_error("Keeper menu save changed on reload");}
+  if(state.session.phase!=FieldSessionPhase::keeper_decided || !state.session.keeper_decision || state.session.keeper_decision->result_code!=expected[waits] || state.session.keeper_decision->defense_action!=0 || state.session.keeper_decision->defense_subtype!=0 || state.session.current.field.roster[0].stamina!=350)throw std::runtime_error("Keeper outcome differs from original");
+  std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);if(field.str()!=read(std::string(argv[6])+"/clock151-keeper-wait-original-"+std::to_string(waits)+".cmjstate"))throw std::runtime_error("Keeper decision field differs from original");
+  const auto bytes=serial(state);auto stopped=step_match(state,client_input(state,0,0),content);if(waits==1){if(stopped.unsupported || stopped.state.session.phase!=FieldSessionPhase::ball_recovery)throw std::runtime_error("Verified corner rebound did not start");}else if(!stopped.unsupported || serial(stopped.state)!=bytes)throw std::runtime_error("Unverified keeper outcome continued");
+ }
+ std::cout<<"Right keeper choice and 32 wait timings match controlled original\n";return 0;
+}
+static int right_route_same_cell_shot_check(int argc,char** argv) {
+ using namespace captain;if(argc!=9)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open same-cell shot input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary),oldsave(read(argv[8]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serial=[&](const MatchRuntimeState& s){std::ostringstream out(std::ios::binary);write_match_save(out,s,identity);return out.str();};auto state=load_match_save(saved,identity);
+ auto old=load_match_save(oldsave,identity);if(old.ball_fraction)throw std::runtime_error("Old saved state unexpectedly has fractions");auto rejected=step_match(old,client_input(old,0,0),content);if(!rejected.unsupported || serial(rejected.state)!=serial(old))throw std::runtime_error("Old saved state guessed missing fractions");
+ for(int k=0;k<3;++k){auto neighbor=state;if(k==0)neighbor.ball_fraction.reset();else if(k==1)++neighbor.ball_fraction->x;else ++neighbor.demo_rng;auto bad=step_match(neighbor,client_input(neighbor,0,0),content);if(!bad.unsupported || serial(bad.state)!=serial(neighbor))throw std::runtime_error("Unobserved recovery state accepted");}
+ for(unsigned i=0;i<=14;++i){
+  if(i>=2 && (!state.ball_fraction || state.ball_fraction->x!=145 || state.ball_fraction->y!=125))throw std::runtime_error("Recovery lost observed ball fractions");
+  if(i==7 || i==14){std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);if(field.str()!=read(argv[i==7?6:7]))throw std::runtime_error("Same-cell shot differs from original field");}
+  if(i==7 && (!state.session.action || state.session.action->power!=8 || !state.session.recovery || state.session.recovery->attack_subtype!=1))throw std::runtime_error("Same-cell shot preparation differs");
+  const auto bytes=serial(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=bytes)throw std::runtime_error("Same-cell shot state changed on reload");
+  if(i<14){auto nonneutral=client_input(state,1,1);nonneutral.held=1;nonneutral.pressed=1;auto bad=step_match(state,nonneutral,content);if(!bad.unsupported || serial(bad.state)!=bytes)throw std::runtime_error("Unobserved shot input was not rejected atomically");}
+  auto next=step_match(state,client_input(state,0,0),content);if(i==14){if(next.unsupported || next.state.session.phase!=FieldSessionPhase::keeper_presentation_pending)throw std::runtime_error("Verified keeper menu did not wait");break;}
+  if(next.unsupported)throw std::runtime_error("Same-cell shot stopped before goalkeeper menu");state=std::move(next.state);
+ }
+ std::cout<<"Same-cell shot and preserved fractions match controlled original\n";return 0;
+}
+static int right_route_rebound871_check(int argc,char** argv) {
+ using namespace captain;if(argc!=9)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open rebound input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serial=[&](const MatchRuntimeState& s){std::ostringstream out(std::ios::binary);write_match_save(out,s,identity);return out.str();};auto state=load_match_save(saved,identity);
+ for(int k=0;k<2;++k){auto neighbor=state;if(k==0)++neighbor.demo_rng;else neighbor.session.keeper_decision->result_code=3;auto bad=step_match(neighbor,client_input(neighbor,0,0),content);if(!bad.unsupported || serial(bad.state)!=serial(neighbor))throw std::runtime_error("Unobserved keeper outcome was not rejected atomically");}
+ for(unsigned i=0;i<=6;++i){
+  if(i==2 || i==3 || i==6){std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);if(field.str()!=read(argv[i==2?6:i==3?7:8]))throw std::runtime_error("Rebound original field mismatch");}
+  if(i==6 && (!state.session.action || state.session.action->action!=0 || !state.session.recovery || state.session.recovery->attack_subtype!=1 || state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen))throw std::runtime_error("Original rebound area choice mismatch");
+  const auto bytes=serial(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=bytes)throw std::runtime_error("Rebound state changed on reload");
+  if(i>0 && i<6){auto changed=state;++changed.demo_rng;auto invalid=step_match(changed,client_input(changed,0,0),content);if(!invalid.unsupported || serial(invalid.state)!=serial(changed))throw std::runtime_error("Changed rebound random state was not rejected atomically");}
+  auto nonneutral=client_input(state,1,1);nonneutral.held=1;nonneutral.pressed=1;auto bad=step_match(state,nonneutral,content);if(!bad.unsupported || serial(bad.state)!=bytes)throw std::runtime_error("Unobserved rebound input was not rejected atomically");
+  auto next=step_match(state,client_input(state,0,0),content);if(i==6){if(next.unsupported || next.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("Verified rebound shot was not prepared");break;}
+  if(next.unsupported)throw std::runtime_error("Verified rebound stopped before area choice");state=std::move(next.state);
+ }
+ std::cout<<"Recorded rebound matches original through next area choice\n";return 0;
+}
+static int right_route_second_keeper_check(int argc,char** argv) {
+ using namespace captain;if(argc!=7)return 2;
+ const auto read=[](const std::string& path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open keeper survey input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serial=[&](const MatchRuntimeState& s){std::ostringstream out(std::ios::binary);write_match_save(out,s,identity);return out.str();};const auto initial=load_match_save(saved,identity);
+ const std::array<unsigned,32> expected{2,2,2,3,0,2,0,2,0,0,2,0,2,2,0,0,0,2,3,0,2,0,0,2,0,0,2,0,2,0,0,2};
+ for(unsigned direction:{2u,4u,8u,128u,129u}){auto bad=step_match(initial,client_input(initial,direction,direction),content);if(!bad.unsupported || serial(bad.state)!=serial(initial))throw std::runtime_error("Unobserved keeper direction was not rejected atomically");}
+ for(bool hold:{false,true})for(unsigned waits=0;waits<expected.size();++waits){
+  if(hold && waits!=1 && waits!=3 && waits!=10)continue;
+  auto state=initial;
+  for(unsigned i=0;i<waits+2;++i){const unsigned button=i==0 ? 1 : i==waits+1 ? 128 : 0;const unsigned held=(hold && i>0 && i<waits+1) ? 1 : button;auto next=step_match(state,client_input(state,held,button),content);if(next.unsupported)throw std::runtime_error("Observed Right keeper input was rejected");state=std::move(next.state);
+   const auto bytes=serial(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serial(state)!=bytes)throw std::runtime_error("Keeper menu save changed on reload");}
+  if(state.session.phase!=FieldSessionPhase::keeper_decided || !state.session.keeper_decision || state.session.keeper_decision->result_code!=expected[waits] || state.session.keeper_decision->defense_action!=0 || state.session.keeper_decision->defense_subtype!=0 || state.session.current.field.roster[0].stamina!=370)throw std::runtime_error("Keeper outcome differs from original");
+  std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);if(field.str()!=read(std::string(argv[6])+"/clock154-keeper-wait-original-"+std::to_string(waits)+".cmjstate"))throw std::runtime_error("Keeper decision field differs from original");
+  const auto bytes=serial(state);auto stopped=step_match(state,client_input(state,0,0),content);if(waits==1){if(stopped.unsupported || stopped.state.session.phase!=FieldSessionPhase::ball_recovery)throw std::runtime_error("Verified rebound did not start");}else if(!stopped.unsupported || serial(stopped.state)!=bytes)throw std::runtime_error("Unverified keeper outcome continued");
+ }
+ std::cout<<"Right keeper choice and 32 wait timings match controlled original\n";return 0;
+}
+static int right_route_goal154_check(int argc,char** argv) {
+ using namespace captain;if(argc!=13)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open goal-154 input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serialize=[&](const MatchRuntimeState& state){std::ostringstream out(std::ios::binary);write_match_save(out,state,identity);return out.str();};
+ auto state=load_match_save(saved,identity);
+ for(int k=0;k<3;++k){auto neighbor=state;if(k==0)++neighbor.demo_rng;else if(k==1)++neighbor.ball_fraction->x;else --neighbor.session.current.field.ball_x;
+  auto bad=step_match(neighbor,client_input(neighbor,0,0),content);if(!bad.unsupported || serialize(bad.state)!=serialize(neighbor))throw std::runtime_error("Unobserved goal-area state was not rejected atomically");}
+ for(unsigned i=0;i<=18;++i){
+  const unsigned steps[]={2,4,7,9,11,13,18};for(unsigned j=0;j<7;++j)if(i==steps[j]){std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);if(field.str()!=read(argv[6+j]))throw std::runtime_error("Goal-area field differs from original");}
+  if(i==2 && (!state.session.action || state.session.action->action!=0 || state.session.action->power!=8 || state.session.recovery->attack_subtype!=1))throw std::runtime_error("Goal-area shot preparation differs");
+  const unsigned fs[]={5,7,9,11,13,15},xs[]={63,91,119,246,132,145},ys[]={121,241,105,183,115,125};
+  for(unsigned j=0;j<6;++j)if(i==fs[j] && (!state.ball_fraction || state.ball_fraction->x!=xs[j] || state.ball_fraction->y!=ys[j]))throw std::runtime_error("Shot-flight fraction differs from original");
+  const auto bytes=serialize(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);if(serialize(state)!=bytes)throw std::runtime_error("Goal-area save changed on reload");
+  if(i<18){auto nonneutral=client_input(state,1,1);nonneutral.held=1;nonneutral.pressed=1;auto bad=step_match(state,nonneutral,content);if(!bad.unsupported || serialize(bad.state)!=bytes)throw std::runtime_error("Unverified goal-area input was not rejected atomically");}
+  auto next=step_match(state,client_input(state,0,0),content);if(i==18){if(!next.unsupported || serialize(next.state)!=bytes)throw std::runtime_error("Unverified goalkeeper choice not guarded");break;}
+  if(next.unsupported)throw std::runtime_error("Verified goal-area shot stopped before goalkeeper menu");state=std::move(next.state);
+ }
+ std::cout<<"Goal-area shot matches controlled original through open keeper menu\n";return 0;
+}
+static int right_route_clock154_one_two_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=9)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open clock-154 input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};
+ content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serialize=[&](const MatchRuntimeState& state){std::ostringstream out(std::ios::binary);write_match_save(out,state,identity);return out.str();};
+ auto state=load_match_save(saved,identity);
+ auto neighbor=state;--neighbor.session.current.field.ball_x;
+ auto rejected=step_match(neighbor,client_input(neighbor,0,0),content);
+ if(!rejected.unsupported || serialize(rejected.state)!=serialize(neighbor))throw std::runtime_error("Neighbor choice was not rejected atomically");
+ for(unsigned i=0;i<=19;++i){
+  if(i==5 || i==15 || i==19){std::ostringstream field(std::ios::binary);write_field_state(field,state.session.current.field);if(field.str()!=read(argv[i==5?6:i==15?7:8]))throw std::runtime_error("Original field boundary mismatch");}
+  if(i==7 || i==8 || i==10 || i==12 || i==14 || i==17 || i==18){
+   if(!state.defense_menu || !state.defense_menu->ai_trajectory)throw std::runtime_error("Missing verified flight");
+   const auto& t=*state.defense_menu->ai_trajectory;
+   const std::array<std::array<unsigned,2>,7> xy{{{{25945,37600}},{{24469,37306}},{{22501,36914}},{{22009,36816}},{{19519,35961}},{{19519,35961}},{{19519,38009}}}};
+   const unsigned j=i==7?0:i==8?1:i==10?2:i==12?3:i==14?4:i==17?5:6;
+   if(t.x!=xy[j][0] || t.y!=xy[j][1])throw std::runtime_error("Original fixed-point flight mismatch");
+  }
+  const auto bytes=serialize(state);std::istringstream reload(bytes,std::ios::binary);state=load_match_save(reload,identity);
+  if(serialize(state)!=bytes)throw std::runtime_error("Clock-154 state changed after reload");
+  if(i>0 && i<19){auto nonneutral=client_input(state,1,1);nonneutral.held=1;nonneutral.pressed=1;auto invalid=step_match(state,nonneutral,content);if(!invalid.unsupported || serialize(invalid.state)!=bytes)throw std::runtime_error("Unverified movement was not rejected atomically");}
+  auto next=step_match(state,client_input(state,0,0),content);
+  if(i==19){if(next.unsupported || next.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("Goal-area continuation did not start");break;}
+  if(next.unsupported)throw std::runtime_error("Verified clock-154 route stopped before return");state=std::move(next.state);
+ }
+ std::cout<<"Clock-154 one-two matches controlled original through return\n";return 0;
+}
+static int right_route_final_down_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=6)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open defensive poll input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};
+ content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serialize=[&](const MatchRuntimeState& state){std::ostringstream out(std::ios::binary);write_match_save(out,state,identity);return out.str();};
+ auto state=load_match_save(saved,identity);
+ if(state.session.phase!=FieldSessionPhase::field_contact_pending || !state.defense_menu || state.defense_menu->poll.cursor!=2 || state.demo_rng!=3879613693u)
+  throw std::runtime_error("Unexpected recorded defensive poll");
+ for(const unsigned direction:{1u,2u,8u}){
+  auto rejected=step_match(state,client_input(state,direction,direction),content);
+  if(rejected.unsupported!=UnsupportedCapability::action || serialize(rejected.state)!=serialize(state))throw std::runtime_error("Unrepresented defensive direction was not rejected atomically");
+ }
+ auto neighbor=state;--neighbor.session.current.field.ball_x;
+ auto rejected=step_match(neighbor,client_input(neighbor,4,4),content);
+ if(rejected.unsupported!=UnsupportedCapability::action || serialize(rejected.state)!=serialize(neighbor))throw std::runtime_error("Neighboring defensive poll was not rejected atomically");
+ auto next=step_match(state,client_input(state,4,4),content);
+ if(next.unsupported || next.state.last_sequence!=state.last_sequence+1 || next.state.demo_rng!=361824653u ||
+    next.state.session.current.field.random_first!=141 || next.state.session.current.field.random_second!=1 || !next.state.defense_menu ||
+    next.state.defense_menu->poll.cursor!=2 || next.state.defense_menu->poll.flash_counter!=192 || next.state.defense_menu->poll.defense.blink!=12 ||
+    next.state.defense_menu->poll.defense.actions!=state.defense_menu->poll.defense.actions || !next.events.empty())
+  throw std::runtime_error("Final-slot Down poll differs from original");
+ auto expected=state.session.current.field;expected.random_first=141;expected.random_second=1;
+ std::ostringstream actual_field(std::ios::binary),expected_field(std::ios::binary);write_field_state(actual_field,next.state.session.current.field);write_field_state(expected_field,expected);
+ if(actual_field.str()!=expected_field.str())throw std::runtime_error("Final-slot Down changed another field byte");
+ const auto bytes=serialize(next.state);std::istringstream in(bytes,std::ios::binary);const auto restored=load_match_save(in,identity);
+ if(serialize(restored)!=bytes)throw std::runtime_error("Defensive poll save changed on reload");
+ std::cout<<"Recorded final-slot Down poll matches original\n";return 0;
+}
+static int right_down_catch_outlet_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=6)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open catch route input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};
+ content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serialize=[&](const MatchRuntimeState& state){std::ostringstream out(std::ios::binary);write_match_save(out,state,identity);return out.str();};
+ auto state=load_match_save(saved,identity);
+ if(state.session.phase!=FieldSessionPhase::keeper_decided || !state.session.keeper_decision || state.session.keeper_decision->result_code!=3 || state.demo_rng!=1655673593u)
+  throw std::runtime_error("Unexpected recorded catch state");
+ auto neighbor=state;++neighbor.demo_rng;
+ auto rejected=step_match(neighbor,client_input(neighbor,0,0),content);
+ if(rejected.unsupported!=UnsupportedCapability::opponent_execution || serialize(rejected.state)!=serialize(neighbor))
+  throw std::runtime_error("Unobserved catch state was not rejected atomically");
+ for(unsigned i=0;i<32;++i){
+  const auto before=serialize(state);
+  if(i>0 && i<29){
+   auto nonneutral=client_input(state,1,1);nonneutral.held=1;nonneutral.pressed=1;
+   auto invalid=step_match(state,nonneutral,content);
+   if(invalid.unsupported!=UnsupportedCapability::opponent_execution || serialize(invalid.state)!=before)
+    throw std::runtime_error("Unobserved outlet input was not rejected atomically");
+  }
+  auto next=step_match(state,client_input(state,i==30 ? 64 : 0,0),content);
+  if(next.unsupported)throw std::runtime_error("Catch outlet stopped at step "+std::to_string(i));state=std::move(next.state);
+  const auto bytes=serialize(state);std::istringstream in(bytes,std::ios::binary);state=load_match_save(in,identity);
+  if(serialize(state)!=bytes)throw std::runtime_error("Catch outlet save changed on reload");
+  if(i==1 && (!state.keeper_outlet_recipient || *state.keeper_outlet_recipient!=6))throw std::runtime_error("Keeper outlet recipient differs");
+  if(i==28 && (state.session.phase!=FieldSessionPhase::player_control || state.session.current.field.ball_owner!=6 || state.session.current.field.ball_x!=118 || state.session.current.field.ball_y!=164))
+   throw std::runtime_error("Keeper outlet reception differs");
+ }
+ if(state.session.phase!=FieldSessionPhase::human_action_menu || state.session.current.field.ball_owner!=6 || state.session.current.clock.remaining!=161)
+  throw std::runtime_error("Keeper outlet next action menu differs");
+ std::cout<<"Recorded keeper catch and outlet reach player 6 action menu\n";return 0;
+}
+static int right_down_keeper_to_menu_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=6)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open keeper route input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v),saved(read(argv[2]),std::ios::binary);MatchContent content{};
+ content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ const auto serialize=[&](const MatchRuntimeState& state){std::ostringstream out(std::ios::binary);write_match_save(out,state,identity);return out.str();};
+ auto state=load_match_save(saved,identity);
+ {
+  auto opened=step_match(state,client_input(state,0,0),content);
+  if(opened.unsupported)throw std::runtime_error("Keeper menu did not open");auto late=std::move(opened.state);
+  for(unsigned i=0;i<10;++i){auto step=step_match(late,client_input(late,0,0),content);if(step.unsupported)throw std::runtime_error("Keeper wait stopped");late=std::move(step.state);}
+  for(const auto pressed:{1u,128u}){auto step=step_match(late,client_input(late,0,pressed),content);if(step.unsupported)throw std::runtime_error("Late keeper choice stopped");late=std::move(step.state);}
+  if(!late.session.keeper_decision || late.session.keeper_decision->result_code!=0)throw std::runtime_error("Late keeper result differs");
+  const auto bytes=serialize(late);auto stopped=step_match(late,client_input(late,0,0),content);
+  if(stopped.unsupported!=UnsupportedCapability::opponent_execution || serialize(stopped.state)!=bytes)throw std::runtime_error("Unverified late outcome did not stop atomically");
+ }
+ const unsigned buttons[]={0,1,128,0,0,0,0,0};
+ for(unsigned i=0;i<8;++i){
+  if(i==1){auto invalid=step_match(state,client_input(state,0,8),content);if(!invalid.unsupported || serialize(invalid.state)!=serialize(state))throw std::runtime_error("Keeper neighbor not rejected atomically");}
+  auto next=step_match(state,client_input(state,0,buttons[i]),content);
+  if(next.unsupported)throw std::runtime_error("Keeper-to-menu route stopped at "+std::to_string(i));state=std::move(next.state);
+  const auto bytes=serialize(state);std::istringstream in(bytes,std::ios::binary);state=load_match_save(in,identity);
+  if(serialize(state)!=bytes)throw std::runtime_error("Keeper route save changed on reload");
+  if(i==2 && (!state.session.keeper_decision || state.session.keeper_decision->result_code!=2 || state.session.current.field.roster[0].stamina!=380))throw std::runtime_error("Keeper save differs");
+ }
+ if(state.session.phase!=FieldSessionPhase::human_action_menu || state.session.current.field.ball_owner!=3 || state.session.current.field.selected_defenders!=3 || state.session.scheduling->selected_ids!=std::array<std::uint8_t,5>{12,13,14,0,0})
+  throw std::runtime_error("Home action menu differs");
+ std::cout<<"Keeper choice and save reach home action menu\n";return 0;
+}
+static int right_down_keeper_context_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=6)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open keeper test input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);const auto identity=match_content_identity(p,d,v);
+ std::istringstream pack(p),distance(d),velocity(v);MatchContent content{};
+ content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ for(unsigned wait=0;wait<=1;++wait){
+  std::istringstream saved(read(argv[2]),std::ios::binary);auto state=load_match_save(saved,identity);
+  state.session.action->menu_route=4;
+  state.session.current.field.random_first=wait ? 249 : 36;
+  state.session.current.field.random_second=wait ? 146 : 71;
+  const auto result=resolve_prepared_session_keeper(state.session,0,0,content.data->ai_keeper_choice->team_id,*content.data);
+  if(!result.keeper_decision || result.keeper_decision->result_code!=(wait ? 3 : 2) ||
+     result.keeper_decision->defense_subtype!=(wait ? 128 : 0) || result.current.field.roster[0].stamina!=380)
+   throw std::runtime_error("Keeper result or subtype differs from original");
+  std::ostringstream out(std::ios::binary);write_phase_session(out,result);
+  std::istringstream in(out.str(),std::ios::binary);const auto loaded=load_phase_session(in);
+  std::ostringstream again(std::ios::binary);write_phase_session(again,loaded);
+  if(out.str()!=again.str())throw std::runtime_error("Keeper comparison changed on reload");
+ }
+ std::cout<<"Keeper immediate and one-wait results match original\n";return 0;
+}
+static int right_down_clock168_choice_check(int argc,char** argv) {
+ using namespace captain;
+ if(argc!=6)return 2;
+ const auto read=[](const char* path){std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Cannot open choice test input");return std::string(std::istreambuf_iterator<char>(f),{});};
+ const auto p=read(argv[3]),d=read(argv[4]),v=read(argv[5]);
+ const auto identity=match_content_identity(p,d,v);
+ std::istringstream save(read(argv[2]),std::ios::binary),pack(p),distance(d),velocity(v);
+ auto state=load_match_save(save,identity);
+ MatchContent content{};content.data=load_shot_content(pack);content.pass_distance=read_pass_distance_content(distance);content.ball_velocity=read_ball_velocity_content(velocity);
+ if(state.session.phase!=FieldSessionPhase::ai_cell_decision || state.session.current.clock.remaining!=168 || state.session.current.field.ball_owner!=12 || state.session.area_defender_cursor!=2)
+  throw std::runtime_error("Unexpected right/down starting state");
+ auto neighbor=state;
+ neighbor.session.current.field.motion[field_motion_index(13)].x+=256;
+ std::ostringstream before(std::ios::binary);write_match_save(before,neighbor,identity);
+ auto rejected=step_match(neighbor,client_input(neighbor,0,0),content);
+ std::ostringstream after(std::ios::binary);write_match_save(after,rejected.state,identity);
+ if(rejected.unsupported!=UnsupportedCapability::opponent_action || before.str()!=after.str())
+  throw std::runtime_error("Unobserved neighboring choice was accepted or changed state");
+ auto chosen=step_match(state,client_input(state,0,0),content);
+ if(chosen.unsupported || !chosen.state.session.action || chosen.state.session.action->action!=3 || !chosen.state.defense_menu ||
+    !chosen.state.defense_menu->one_two_runner || *chosen.state.defense_menu->one_two_runner!=12 || !chosen.state.defense_menu->ai_pass_target ||
+    chosen.state.defense_menu->ai_pass_target->recipient!=13 || chosen.state.defense_menu->ai_pass_target->cell!=113 || chosen.state.session.area_defender_cursor!=2)
+  throw std::runtime_error("Right/down opponent choice differs from the recorded reference");
+ for(unsigned i=0;i<4;++i){
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,chosen.state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);auto restored=load_match_save(in,identity);
+  std::ostringstream roundtrip(std::ios::binary);write_match_save(roundtrip,restored,identity);
+  if(bytes.str()!=roundtrip.str())throw std::runtime_error("Right/down save changed on reload");
+  chosen=step_match(restored,client_input(restored,0,0),content);
+  if(chosen.unsupported)throw std::runtime_error("Right/down first-flight setup stopped");
+ }
+ if(!chosen.state.defense_menu || chosen.state.defense_menu->stage!=MatchDefenseStage::ai_pass_handoff || chosen.state.session.current.clock.remaining!=167 || chosen.state.session.area_defender_cursor!=2)
+  throw std::runtime_error("Right/down first-flight setup differs");
+ for(unsigned i=0;i<6;++i){
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,chosen.state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);auto restored=load_match_save(in,identity);
+  chosen=step_match(restored,client_input(restored,0,0),content);
+  if(chosen.unsupported)throw std::runtime_error("Right/down outward flight stopped");
+  const auto ball=match_ball_view(chosen.state);
+  if(i==2 && (ball.x!=117 || ball.y!=135 || ball.cell!=102))throw std::runtime_error("Right/down first flight cell differs");
+  if(i==4 && (ball.x!=116 || ball.y!=124 || ball.cell!=101))throw std::runtime_error("Right/down reception flight differs");
+ }
+ const auto& field=chosen.state.session.current.field;
+ if(field.ball_owner!=13 || field.ball_x!=116 || field.ball_y!=124 || field.ball_cell!=101 || chosen.state.session.area_defender_cursor!=2 ||
+    !chosen.state.defense_menu || !chosen.state.defense_menu->ai_pass_target || chosen.state.defense_menu->ai_pass_target->recipient!=12 || chosen.state.defense_menu->ai_pass_target->cell!=67)
+  throw std::runtime_error("Right/down one-two reception differs");
+ for(unsigned i=0;i<12;++i){
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,chosen.state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);auto restored=load_match_save(in,identity);
+  chosen=step_match(restored,client_input(restored,0,0),content);
+  if(chosen.unsupported)throw std::runtime_error("Right/down return flight stopped");
+  const auto ball=match_ball_view(chosen.state);
+  if(i==2 && (ball.x!=111 || ball.y!=127 || ball.cell!=89))throw std::runtime_error("Right/down return flight differs");
+ }
+ const auto& returned=chosen.state.session.current.field;
+ if(chosen.state.session.phase!=FieldSessionPhase::player_control || returned.ball_owner!=12 || returned.ball_x!=94 || returned.ball_y!=140 || returned.ball_cell!=67 || chosen.state.session.area_defender_cursor!=2)
+  throw std::runtime_error("Right/down return control differs");
+ auto different_random=chosen.state;++different_random.demo_rng;
+ std::ostringstream neighbor_before(std::ios::binary);write_match_save(neighbor_before,different_random,identity);
+ auto neighbor_result=step_match(different_random,client_input(different_random,0,0),content);
+ std::ostringstream neighbor_after(std::ios::binary);write_match_save(neighbor_after,neighbor_result.state,identity);
+ if(neighbor_result.unsupported!=UnsupportedCapability::opponent_execution || neighbor_before.str()!=neighbor_after.str())
+  throw std::runtime_error("Unobserved post-return random state was not rejected atomically");
+ for(unsigned i=0;i<39;++i){
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,chosen.state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);auto restored=load_match_save(in,identity);
+  std::ostringstream roundtrip(std::ios::binary);write_match_save(roundtrip,restored,identity);
+  if(bytes.str()!=roundtrip.str())throw std::runtime_error("Post-return save changed on reload");
+  auto nonneutral=client_input(restored,1,1);nonneutral.held=1;nonneutral.pressed=1;
+  auto unsupported=step_match(restored,nonneutral,content);
+  std::ostringstream unchanged(std::ios::binary);write_match_save(unchanged,unsupported.state,identity);
+  if(unsupported.unsupported!=UnsupportedCapability::opponent_execution || unchanged.str()!=bytes.str())
+   throw std::runtime_error("Unobserved non-neutral post-return input was not rejected atomically");
+  chosen=step_match(restored,client_input(restored,0,0),content);
+  if(chosen.unsupported)throw std::runtime_error("Right/down post-return control stopped early");
+  if(i==12 && (chosen.state.session.phase!=FieldSessionPhase::field_round_pending || chosen.state.session.current.clock.remaining!=166))
+   throw std::runtime_error("Right/down first post-return clock differs");
+  if(i==25 && (chosen.state.session.phase!=FieldSessionPhase::field_round_pending || chosen.state.session.current.clock.remaining!=165 || chosen.state.session.current.field.ball_x!=91))
+   throw std::runtime_error("Right/down second post-return clock differs");
+ }
+ if(chosen.state.session.phase!=FieldSessionPhase::control_clock_pending || chosen.state.session.current.clock.remaining!=165 ||
+    chosen.state.session.current.field.ball_x!=87 || !chosen.state.session.action || chosen.state.session.action->action!=2)
+  throw std::runtime_error("Right/down subsequent opponent choice differs");
+ auto other_rng=chosen.state;++other_rng.demo_rng;
+ std::ostringstream other_before(std::ios::binary);write_match_save(other_before,other_rng,identity);
+ auto other_result=step_match(other_rng,client_input(other_rng,0,0),content);
+ std::ostringstream other_after(std::ios::binary);write_match_save(other_after,other_result.state,identity);
+ if(other_result.unsupported!=UnsupportedCapability::opponent_execution || other_before.str()!=other_after.str())
+  throw std::runtime_error("Unobserved second random state was not rejected atomically");
+ for(unsigned i=0;i<55;++i){
+  std::ostringstream bytes(std::ios::binary);write_match_save(bytes,chosen.state,identity);
+  std::istringstream in(bytes.str(),std::ios::binary);auto restored=load_match_save(in,identity);
+  std::ostringstream roundtrip(std::ios::binary);write_match_save(roundtrip,restored,identity);
+  if(bytes.str()!=roundtrip.str())throw std::runtime_error("Shot continuation save changed on reload");
+  auto nonneutral=client_input(restored,1,1);nonneutral.held=1;nonneutral.pressed=1;
+  auto rejected_input=step_match(restored,nonneutral,content);
+  std::ostringstream unchanged(std::ios::binary);write_match_save(unchanged,rejected_input.state,identity);
+  if(rejected_input.unsupported!=UnsupportedCapability::opponent_execution || unchanged.str()!=bytes.str())
+   throw std::runtime_error("Unobserved shot-continuation input was not rejected atomically");
+  if(i==43){
+   if(restored.session.phase!=FieldSessionPhase::selected_attack_presentation || restored.retained_defense_action || !content.data->contact)
+    throw std::runtime_error("Unexpected unknown-action shot state");
+   std::string baseline;
+   for(unsigned action=0;action<=6;++action){
+    const auto tail=continue_prepared_session_attack(restored.session,*content.data->contact,action);
+    if(!tail.clock || tail.clock->continuation!=ClockContinuation::ready)throw std::runtime_error("Unknown-action tail clock differs");
+    std::ostringstream encoded(std::ios::binary);write_phase_session(encoded,tail.state);
+    if(action==0)baseline=encoded.str();else if(encoded.str()!=baseline)throw std::runtime_error("Retained defense action changes the shot tail");
+   }
+  }
+  chosen=step_match(restored,client_input(restored,0,0),content);
+  if(chosen.unsupported)throw std::runtime_error("Right/down goalkeeper continuation stopped early");
+  if(i==39 && (!chosen.state.session.action || chosen.state.session.action->action!=0 || chosen.state.session.current.field.ball_x!=77))
+   throw std::runtime_error("Right/down subsequent shot choice differs");
+ }
+ if(chosen.state.session.phase!=FieldSessionPhase::keeper_presentation_pending || chosen.state.session.current.clock.remaining!=161 || chosen.state.session.current.field.ball_x!=52 || chosen.state.session.current.field.ball_y!=124)
+  throw std::runtime_error("Right/down goalkeeper entry differs");
+ auto opened=step_match(chosen.state,client_input(chosen.state,0,0),content);
+ if(opened.unsupported || !opened.state.session.action || opened.state.session.action->menu_route!=4)
+  throw std::runtime_error("Right/down goalkeeper menu did not open");
+ std::cout<<"Right/down one-two and shot reached the goalkeeper menu\n";return 0;
+}
+static int player9_menu_wait_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& s){std::ostringstream o(std::ios::binary);write_match_save(o,s,id);return o.str();};
+ for(unsigned waits:{0u,1u,4u,10u})for(unsigned hold:{0u,1u}){auto s=initial;for(unsigned i=0;i<waits+3;++i){auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");if(i==0){auto n=s;n.demo_rng^=1;auto bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered RNG accepted");}for(unsigned button:{1u,2u,128u}){auto e=client_input(s,button,button);e.held=e.pressed=button;auto bad=step_match(s,e,c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified input accepted");}if(s.ball_fraction){auto n=s;n.ball_fraction->x^=1;auto bad=step_match(n,client_input(n,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(n))throw std::runtime_error("altered fraction accepted");}unsigned held=i==waits+1?64:i==waits+2&&hold?64:0,pressed=i==waits+1?64:0;auto next=step_match(s,client_input(s,held,pressed),c);if(next.unsupported)throw std::runtime_error("verified menu stopped");s=std::move(next.state);auto stem=std::string(argv[5])+"/clock119-player9-menu-original-"+std::to_string(waits)+"-"+std::to_string(hold)+"-"+std::to_string(i);std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs from original");auto meta=read_clock122_menu(stem+".meta");auto& x=*s.session.control;auto& t=s.session.current.clock;std::array<unsigned char,16> actual{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator&255u),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested,static_cast<unsigned char>(t.remaining&255u),static_cast<unsigned char>(t.remaining>>8),t.extra_time,t.flags,t.script_flags,t.ball_mode,s.session.current.shared_recovery_flags,s.session.current.shared_recovery_timer};for(unsigned k=0;k<16;++k)if(actual[k]!=static_cast<unsigned char>(meta[k]))throw std::runtime_error("control/clock differs from original");if(i==waits+2){if(s.session.phase!=FieldSessionPhase::human_action_menu || !s.session.action)throw std::runtime_error("menu did not open");auto a=*s.session.action;auto original=read_clock122_menu(stem+".action");std::array<unsigned char,9> got{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power&255u),static_cast<unsigned char>(a.power>>8)};for(unsigned k=0;k<9;++k)if(got[k]!=static_cast<unsigned char>(original[k]))throw std::runtime_error("action menu differs from original");}}
+  auto bytes=serial(s);auto stopped=step_match(s,client_input(s,1,1),c);if(!stopped.unsupported||serial(stopped.state)!=bytes)throw std::runtime_error("unverified menu choice continued");}
+ std::cout<<"Player9 control and menu waits match original\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+
+static int player9_menu_pass_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(std::string(argv[5])+"/clock119-player9-pass-native-3.cmjmatch"),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+ for(unsigned i=3;i<7;++i){auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned button:{1u,4u,8u}){auto event=client_input(s,button,button);event.held=event.pressed=button;auto bad=step_match(s,event,c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified input accepted");}if(i==3){auto bad=step_match(s,client_input(s,128,128),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unselected confirm accepted");}auto next=step_match(s,client_input(s,i==4?2:i==6?128:0,i==4?2:i==6?128:0),c);if(next.unsupported)throw std::runtime_error("X or menu wait stopped at "+std::to_string(i));s=std::move(next.state);auto stem=std::string(argv[5])+"/clock119-player9-pass-original-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs");auto& x=*s.session.control;auto& t=s.session.current.clock;auto& a=*s.session.action;auto& ex=*s.session.experience;auto byte=[&](unsigned k){return static_cast<unsigned char>(raw[k]);};std::array<unsigned char,8> ctl{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<unsigned,8> ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(unsigned k=0;k<8;++k)if(ctl[k]!=byte(ca[k]))throw std::runtime_error("control differs");if(t.remaining!=unsigned(byte(0x5f7)|(byte(0x5f8)<<8))||t.extra_time!=byte(0x5f9)||t.flags!=byte(0x63e)||t.script_flags!=byte(0x615)||t.ball_mode!=byte(0x62d))throw std::runtime_error("clock differs");if(s.session.scheduling->field_cycle!=byte(0x613)||ex.campaign!=byte(0x2a)||ex.opponent_stage!=byte(0x26))throw std::runtime_error("context differs");for(unsigned k=0;k<11;++k)if(ex.totals[k]!=unsigned(byte(0x454+k*2)|(byte(0x455+k*2)<<8)))throw std::runtime_error("experience differs");if(i>=0){std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<unsigned,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(unsigned k=0;k<9;++k)if(av[k]!=byte(aa[k]))throw std::runtime_error("action differs");}}
+ if(s.session.phase!=FieldSessionPhase::attack_choice_pending)throw std::runtime_error("menu missing");auto before=serial(s);auto wrong=client_input(s,0,0);wrong.action=MatchAction::shot;auto stop=step_match(s,wrong,c);if(!stop.unsupported||serial(stop.state)!=before)throw std::runtime_error("unverified action continued");std::cout<<"Player9 Pass selection matches controlled original\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int player9_target_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+for(unsigned waits:{0u,1u,4u,10u}){auto s=initial;auto opened=step_match(s,client_input(s,0,0),c);if(opened.unsupported)throw std::runtime_error("target entry stopped kind="+std::to_string(int(client_input(s,0,0).kind))+" unsupported="+std::to_string(int(*opened.unsupported)));s=std::move(opened.state);for(unsigned i=0;i<waits+4;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned button:{2u,4u,8u,64u}){auto bad=step_match(s,client_input(s,button,button),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("neighbor input accepted");}if(s.ball_fraction){auto x=s;x.ball_fraction->x^=1;auto bad=step_match(x,client_input(x,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(x))throw std::runtime_error("neighbor fraction accepted");}unsigned held=i==waits || i==waits+1 || i==waits+2?1:0,pressed=i==waits?1:0;auto n=step_match(s,client_input(s,held,pressed),c);if(n.unsupported)throw std::runtime_error("target poll stopped at "+std::to_string(i));s=std::move(n.state);auto stem=std::string(argv[5])+"/clock119-player9-actualwait-original-"+std::to_string(waits)+"-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("target field differs");if(!s.session.human_pass_cursor || *s.session.human_pass_cursor!=static_cast<unsigned char>(raw[0x624]))throw std::runtime_error("cursor differs");}auto before=serial(s);auto bad=step_match(s,client_input(s,128,128),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified target accepted");}
+auto s=initial;for(unsigned i=0;i<4;++i){unsigned b=i==1?1:i==3?128:0;auto n=step_match(s,client_input(s,b,b),c);if(n.unsupported)throw std::runtime_error("observed target stopped");s=std::move(n.state);}if(s.session.phase!=FieldSessionPhase::ordinary_human_pass_confirmed)throw std::runtime_error("target confirmation missing");auto wrong=s;wrong.demo_rng^=1;auto before=serial(wrong);auto stopped=step_match(wrong,client_input(wrong,0,0),c);if(!stopped.unsupported||serial(stopped.state)!=before)throw std::runtime_error("unverified flight random accepted");std::cout<<"Player9 target waits and cursor match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int player9_flight_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};for(unsigned i=0;i<5;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");auto wrong=s;wrong.demo_rng^=1;auto n=step_match(wrong,client_input(wrong,0,0),c);if(!n.unsupported||serial(n.state)!=serial(wrong))throw std::runtime_error("changed random accepted");wrong=s;wrong.ball_fraction->x^=1;n=step_match(wrong,client_input(wrong,0,0),c);if(!n.unsupported||serial(n.state)!=serial(wrong))throw std::runtime_error("changed fraction accepted");auto ev=client_input(s,0,0);ev.held=ev.pressed=1;n=step_match(s,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("changed input accepted");n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("flight stopped at "+std::to_string(i));s=std::move(n.state);if(i==0||i==3){auto stem=std::string(argv[5])+"/clock119-player9-actualflight-original/"+(i==0?"prepared":"flight");std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("original field differs");}if(i==4){auto raw=read_clock122_menu(std::string(argv[5])+"/clock119-player9-actualflight-original/arrival.ram");auto byte=[&](int a){return static_cast<unsigned char>(raw[a]);};if(!s.pass_trajectory||s.pass_trajectory->x!=(byte(0x634)|(byte(0x635)<<8))||s.pass_trajectory->y!=(byte(0x636)|(byte(0x637)<<8)))throw std::runtime_error("arrival fraction differs");}}
+if(s.pass_stage!=MatchPassStage::flight_arrived)throw std::runtime_error("arrival missing");auto bad=s;bad.pass_trajectory->x^=1;auto before=serial(bad);auto stopped=step_match(bad,client_input(bad,0,0),c);if(!stopped.unsupported||serial(stopped.state)!=before)throw std::runtime_error("altered contest trajectory accepted");std::cout<<"Player9 pass arrival matches controlled original\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+static int player9_area_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};for(unsigned facing:{0u,64u}){auto s=initial;s.session.control->facing=facing;for(unsigned i=0;i<3;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");auto bad=s;bad.demo_rng^=1;auto x=step_match(bad,client_input(bad,0,0),c);if(!x.unsupported||serial(x.state)!=serial(bad))throw std::runtime_error("altered random accepted");auto event=client_input(s,0,0);event.held=event.pressed=2;x=step_match(s,event,c);if(!x.unsupported||serial(x.state)!=before)throw std::runtime_error("neighbor input accepted");bad=s;bad.ball_fraction->x^=1;x=step_match(bad,client_input(bad,0,0),c);if(!x.unsupported||serial(x.state)!=serial(bad))throw std::runtime_error("altered fraction accepted");if(i==0){bad=s;bad.pass_trajectory->x^=1;x=step_match(bad,client_input(bad,0,0),c);if(!x.unsupported||serial(x.state)!=serial(bad))throw std::runtime_error("altered trajectory accepted");}x=step_match(s,client_input(s,0,0),c);if(x.unsupported)throw std::runtime_error("area route stopped at "+std::to_string(i));s=std::move(x.state);std::string stem=std::string(argv[5])+(i==0?"/clock119-player9-original-race-recovered":i==1?(facing?"/clock119-player9-area-setup-facing-64":"/clock119-player9-area-setup-facing-0"):"/clock119-player9-area-menu-facing-0");auto raw=read_clock122_menu(stem+".ram");std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("area field differs at "+std::to_string(i));auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};auto& ctl=*s.session.control;std::array<unsigned char,8> cv{ctl.decision_timer,ctl.facing,ctl.controlled_player,ctl.last_carrier_cell,static_cast<unsigned char>(ctl.travel_accumulator),static_cast<unsigned char>(ctl.travel_accumulator>>8),ctl.display_parameter,ctl.motion_requested};std::array<int,8> ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(int k=0;k<8;++k){auto expected=(i==0&&k==1)?facing:by(ca[k]);if(cv[k]!=expected)throw std::runtime_error("area control differs at "+std::to_string(i)+"/"+std::to_string(k));}if(s.session.scheduling->field_cycle!=by(0x613))throw std::runtime_error("scheduler differs");if(i>=1){auto& a=*s.session.action;std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int k=0;k<9;++k)if(av[k]!=by(aa[k]))throw std::runtime_error("area action differs");}}
+if(s.session.phase!=FieldSessionPhase::human_action_menu || s.session.current.field.selected_defenders!=2)throw std::runtime_error("human menu missing");auto altered=s;altered.action5_projection->x_fraction^=1;bool rejected=false;try{serial(altered);}catch(const std::invalid_argument&){rejected=true;}if(!rejected)throw std::runtime_error("altered projection accepted");altered=s;altered.retained_defense_action=1;rejected=false;try{serial(altered);}catch(const std::invalid_argument&){rejected=true;}if(!rejected)throw std::runtime_error("altered retained action accepted");auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("menu save changed");auto stopped=step_match(s,client_input(s,1,1),c);if(!stopped.unsupported||serial(stopped.state)!=before)throw std::runtime_error("unverified menu input accepted");}std::cout<<"Player9 recovery and converged area menu match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int player3_area_menu_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};for(unsigned mode:{0u,1u}){auto s=initial;unsigned count=mode?4:59;for(unsigned i=0;i<count;++i){auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned b:{1u,4u,8u}){auto bad=step_match(s,client_input(s,b,b),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("neighbor accepted");}auto altered=s;altered.ball_fraction->x^=1;auto bad=step_match(altered,client_input(altered,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(altered))throw std::runtime_error("fraction accepted");unsigned button=mode?(i==1?2:i==3?128:0):0;auto n=step_match(s,client_input(s,button,button),c);if(n.unsupported)throw std::runtime_error("menu stopped at "+std::to_string(i));s=std::move(n.state);auto stem=std::string(argv[5])+(mode?"/clock119-player3-areapass-original-":"/clock119-player3-areawait-original-")+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("original field mismatch");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};auto&a=*s.session.action;std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int k=0;k<9;++k)if(av[k]!=by(aa[k]))throw std::runtime_error("action mismatch");if(s.session.scheduling->field_cycle!=by(0x613))throw std::runtime_error("scheduler differs");}if(mode){if(s.session.phase!=FieldSessionPhase::attack_choice_pending)throw std::runtime_error("pass missing");auto before=serial(s);auto wrong=client_input(s,0,0);wrong.action=MatchAction::shot;auto n=step_match(s,wrong,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unverified attack accepted");}}for(unsigned waits:{0u,1u,4u,10u}){auto s=initial;for(unsigned i=0;i<waits+3;++i){auto bytes=serial(s);std::istringstream re(bytes,std::ios::binary);s=load_match_save(re,id);unsigned b=i==waits?2:i==waits+2?128:0;auto n=step_match(s,client_input(s,b,b),c);if(n.unsupported)throw std::runtime_error("varied wait stopped");s=std::move(n.state);auto stem=std::string(argv[5])+"/clock119-player3-area-varwait-original-"+std::to_string(waits)+"-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("varied wait field differs");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};auto&a=*s.session.action;std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int k=0;k<9;++k)if(av[k]!=by(aa[k]))throw std::runtime_error("varied wait action differs");}if(s.session.phase!=FieldSessionPhase::attack_choice_pending)throw std::runtime_error("varied wait pass missing");}{auto s=initial;for(unsigned i=0;i<6;++i){unsigned held=i<4?2:i==5?128:0,pressed=i==0?2:i==5?128:0;auto n=step_match(s,client_input(s,held,pressed),c);if(n.unsupported)throw std::runtime_error("held input stopped");s=std::move(n.state);auto stem=std::string(argv[5])+"/clock119-player3-area-held-original-0-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("held field differs");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};auto&a=*s.session.action;std::array<unsigned char,9> av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9> aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int k=0;k<9;++k)if(av[k]!=by(aa[k]))throw std::runtime_error("held action differs");}}std::cout<<"Player3 area waits and Pass choice match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int player3_target_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+for(unsigned waits:{0u,1u,4u,10u}){auto s=initial;auto opened=step_match(s,client_input(s,0,0),c);if(opened.unsupported)throw std::runtime_error("target entry stopped kind="+std::to_string(int(client_input(s,0,0).kind))+" unsupported="+std::to_string(int(*opened.unsupported)));s=std::move(opened.state);for(unsigned i=0;i<waits+4;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned button:{2u,4u,8u,64u}){auto bad=step_match(s,client_input(s,button,button),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("neighbor input accepted");}if(s.ball_fraction){auto x=s;x.ball_fraction->x^=1;auto bad=step_match(x,client_input(x,0,0),c);if(!bad.unsupported||serial(bad.state)!=serial(x))throw std::runtime_error("neighbor fraction accepted");}unsigned held=i==waits || i==waits+1 || i==waits+2?1:0,pressed=i==waits?1:0;auto n=step_match(s,client_input(s,held,pressed),c);if(n.unsupported)throw std::runtime_error("target poll stopped at "+std::to_string(i));s=std::move(n.state);auto stem=std::string(argv[5])+"/clock119-player3-targetwait-original-"+std::to_string(waits)+"-"+std::to_string(i);auto raw=read_clock122_menu(stem+".ram");std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("target field differs");if(!s.session.human_pass_cursor || *s.session.human_pass_cursor!=static_cast<unsigned char>(raw[0x624]))throw std::runtime_error("cursor differs");}auto before=serial(s);auto bad=step_match(s,client_input(s,128,128),c);if(!bad.unsupported||serial(bad.state)!=before)throw std::runtime_error("unverified target accepted");}
+auto s=initial;for(unsigned i=0;i<4;++i){unsigned b=i==1?1:i==3?128:0;auto n=step_match(s,client_input(s,b,b),c);if(n.unsupported)throw std::runtime_error("observed target stopped");s=std::move(n.state);}if(s.session.phase!=FieldSessionPhase::ordinary_human_pass_confirmed)throw std::runtime_error("target confirmation missing");auto bad=s;bad.demo_rng^=1;auto before=serial(bad);auto stopped=step_match(bad,client_input(bad,0,0),c);if(!stopped.unsupported||serial(stopped.state)!=before)throw std::runtime_error("unverified defender random accepted");std::cout<<"Player3 area target waits and cursor match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int player3_defense_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};for(unsigned i=0;i<3;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");auto bad=s;bad.demo_rng^=1;auto n=step_match(bad,client_input(bad,0,0),c);if(!n.unsupported||serial(n.state)!=serial(bad))throw std::runtime_error("altered rng accepted");auto event=client_input(s,0,0);event.held=event.pressed=1;n=step_match(s,event,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("input accepted");bad=s;bad.ball_fraction->x^=1;n=step_match(bad,client_input(bad,0,0),c);if(!n.unsupported||serial(n.state)!=serial(bad))throw std::runtime_error("fraction accepted");if(i>0){bad=s;bad.session.scheduling->selected_ids[1]=14;n=step_match(bad,client_input(bad,0,0),c);if(!n.unsupported||serial(n.state)!=serial(bad))throw std::runtime_error("neighbor defender accepted");}n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("defender step stopped at "+std::to_string(i));s=std::move(n.state);auto stem=std::string(argv[5])+(i==0?"/clock119-player3-original-defense-entry":"/clock119-player3-area-pass-original/defender-"+std::to_string(i));auto raw=read_clock122_menu(stem+".ram");std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("defender field differs");auto byte=[&](unsigned j){return static_cast<unsigned char>(raw[j]);};if(s.session.current.clock.ball_mode!=byte(0x62d)||s.session.scheduling->field_cycle!=byte(0x613))throw std::runtime_error("defender clock/scheduler differs");auto&ctl=*s.session.control;std::array<unsigned char,8>cv{ctl.decision_timer,ctl.facing,ctl.controlled_player,ctl.last_carrier_cell,static_cast<unsigned char>(ctl.travel_accumulator),static_cast<unsigned char>(ctl.travel_accumulator>>8),ctl.display_parameter,ctl.motion_requested};std::array<unsigned,8>ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(unsigned k=0;k<8;++k)if(cv[k]!=byte(ca[k]))throw std::runtime_error("defender control differs");if(!s.session.ordinary_pass_defenses||s.session.ordinary_pass_defenses->count!=i)throw std::runtime_error("defender count differs");for(unsigned k=0;k<i;++k)if(s.session.ordinary_pass_defenses->actions[k]!=byte(0x60b+k))throw std::runtime_error("defender action differs");}if(s.session.phase!=FieldSessionPhase::ordinary_pass_defenses_recorded)throw std::runtime_error("defender decisions missing");auto bytes=serial(s);std::istringstream re(bytes,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=bytes)throw std::runtime_error("final save changed");auto bad=s;bad.demo_rng^=1;auto badbytes=serial(bad);auto n=step_match(bad,client_input(bad,0,0),c);if(!n.unsupported||serial(n.state)!=badbytes)throw std::runtime_error("unverified preparation random accepted");std::cout<<"Player3 goal-area defender decisions match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int player3_prep_check(int argc,char** argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);for(unsigned k=0;k<4;++k){auto bad=s;auto e=client_input(bad,0,0);if(k==0)bad.demo_rng^=1;else if(k==1)bad.ball_fraction->x^=1;else if(k==2)bad.session.ordinary_pass_defenses->actions[1]=1;else e.held=e.pressed=1;auto bytes=serial(bad);auto r=step_match(bad,e,c);if(!r.unsupported||serial(r.state)!=bytes)throw std::runtime_error("altered preparation accepted "+std::to_string(k));}auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("preparation stopped");s=std::move(n.state);auto raw=read_clock122_menu(std::string(argv[5])+"/clock119-player3-prep-direct-original.ram");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(std::string(argv[5])+"/clock119-player3-prep-direct-original.cmjstate"))throw std::runtime_error("original field differs");auto&a=*s.session.action;std::array<unsigned char,9>av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9>aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int j=0;j<9;++j)if(av[j]!=by(aa[j]))throw std::runtime_error("original action differs");auto&ctl=*s.session.control;std::array<unsigned char,8>cv{ctl.decision_timer,ctl.facing,ctl.controlled_player,ctl.last_carrier_cell,static_cast<unsigned char>(ctl.travel_accumulator),static_cast<unsigned char>(ctl.travel_accumulator>>8),ctl.display_parameter,ctl.motion_requested};std::array<int,8>ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(int j=0;j<8;++j)if(cv[j]!=by(ca[j]))throw std::runtime_error("original control differs");auto& xp=*s.session.experience;if(xp.campaign!=by(0x2a)||xp.opponent_stage!=by(0x26))throw std::runtime_error("original experience context differs");for(int j=0;j<11;++j)if(xp.totals[j]!=(unsigned(by(0x454+2*j))|(unsigned(by(0x455+2*j))<<8)))throw std::runtime_error("original experience differs");if(!s.ball_fraction||s.ball_fraction->x!=by(0x634)||s.ball_fraction->y!=by(0x636))throw std::runtime_error("original fraction differs");if(s.session.current.clock.ball_mode!=by(0x62d)||s.session.scheduling->field_cycle!=by(0x613)||s.pass_stage!=MatchPassStage::awaiting_presentation)throw std::runtime_error("preparation metadata differs");auto bytes=serial(s);std::istringstream re2(bytes,std::ios::binary);s=load_match_save(re2,id);if(serial(s)!=bytes)throw std::runtime_error("prepared save changed");auto bad=s;bad.demo_rng^=1;auto badbytes=serial(bad);auto stopped=step_match(bad,client_input(bad,0,0),c);if(!stopped.unsupported||serial(stopped.state)!=badbytes)throw std::runtime_error("unverified contact random accepted");std::cout<<"Player3 local pass preparation matches controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int player3_contact_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};const char* names[]={"aligned-8a2b","aligned-8a6f","postdef-26-8bdf","postdef-26-8c31"};for(unsigned i=0;i<4;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned k=0;k<4;++k){auto bad=s;auto e=client_input(bad,0,0);if(k==0)bad.demo_rng^=1;else if(k==1)bad.ball_fraction->x^=1;else if(k==2)bad.session.scheduling->selected_ids[1]=14;else e.held=e.pressed=1;if(k==2){auto n=step_match(bad,e,c);if(!n.unsupported||n.state.last_sequence!=bad.last_sequence||n.state.session.scheduling->selected_ids!=bad.session.scheduling->selected_ids||n.state.demo_rng!=bad.demo_rng)throw std::runtime_error("neighbor defender accepted");}else{auto bytes=serial(bad);auto n=step_match(bad,e,c);if(!n.unsupported||serial(n.state)!=bytes)throw std::runtime_error("neighbor accepted "+std::to_string(i)+"/"+std::to_string(k));}}auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("contact stopped at "+std::to_string(i));s=std::move(n.state);auto stem=std::string(argv[5])+"/clock119-player3-area-pass-original/"+names[i];auto raw=read_clock122_menu(stem+".ram");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};std::ostringstream field(std::ios::binary);write_field_state(field,s.session.current.field);if(field.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs "+std::to_string(i));auto&x=*s.session.control;std::array<unsigned char,8>cv{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<int,8>ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(int j=0;j<8;++j)if(cv[j]!=by(ca[j]))throw std::runtime_error("control differs "+std::to_string(i));auto&a=*s.session.action;std::array<unsigned char,9>av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9>aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int j=0;j<9;++j)if(av[j]!=by(aa[j]))throw std::runtime_error("action differs "+std::to_string(i));auto&t=s.session.current.clock;if(t.remaining!=(by(0x5f7)|(by(0x5f8)<<8))||t.extra_time!=by(0x5f9)||t.flags!=by(0x63e)||t.script_flags!=by(0x615)||t.ball_mode!=by(0x62d))throw std::runtime_error("clock differs");if(s.session.scheduling->field_cycle!=by(0x613)||s.ball_fraction->x!=by(0x634)||s.ball_fraction->y!=by(0x636)||!s.action5_projection||s.action5_projection->direction!=by(0x62c)||s.action5_projection->x_fraction!=by(0x639)||s.action5_projection->y_fraction!=by(0x63b))throw std::runtime_error("context/fraction differs");auto&xp=*s.session.experience;if(xp.campaign!=by(0x2a)||xp.opponent_stage!=by(0x26))throw std::runtime_error("xp context differs");for(int j=0;j<11;++j)if(xp.totals[j]!=(unsigned(by(0x454+2*j))|(unsigned(by(0x455+2*j))<<8)))throw std::runtime_error("xp differs");}if(s.session.phase!=FieldSessionPhase::keeper_area_recovered_owner||s.session.current.field.side!=11||s.session.current.field.ball_owner!=12)throw std::runtime_error("opponent possession missing");auto bytes=serial(s);std::istringstream re(bytes,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=bytes)throw std::runtime_error("final save changed");auto bad=s;bad.demo_rng^=1;auto badbytes=serial(bad);auto n=step_match(bad,client_input(bad,0,0),c);if(!n.unsupported||serial(n.state)!=badbytes)throw std::runtime_error("unverified opponent random accepted");std::cout<<"Player3 defender contact and opponent12 recovery match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int opponent12_control_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};const char* names[]={"clock119-player3-area-pass-original/postdef-31-e0df","clock117-opponent12-control-original"};for(unsigned i=0;i<2;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned k=0;k<3;++k){auto bad=s;auto e=client_input(bad,0,0);if(k==0)bad.demo_rng^=1;else if(k==1)bad.ball_fraction->x^=1;else e.held=e.pressed=1;auto bytes=serial(bad);auto n=step_match(bad,e,c);if(!n.unsupported||serial(n.state)!=bytes)throw std::runtime_error("neighbor accepted");}auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("control stopped at "+std::to_string(i));s=std::move(n.state);auto stem=std::string(argv[5])+"/"+names[i];auto raw=read_clock122_menu(stem+".ram");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs");auto&x=*s.session.control;std::array<unsigned char,8>cv{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<int,8>ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(int j=0;j<8;++j)if(cv[j]!=by(ca[j]))throw std::runtime_error("control differs");auto&a=*s.session.action;std::array<unsigned char,9>av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9>aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int j=0;j<9;++j)if(av[j]!=by(aa[j]))throw std::runtime_error("action differs");auto&t=s.session.current.clock;if(t.remaining!=(by(0x5f7)|(by(0x5f8)<<8))||t.extra_time!=by(0x5f9)||t.flags!=by(0x63e)||t.script_flags!=by(0x615)||t.ball_mode!=by(0x62d))throw std::runtime_error("clock differs");if(s.session.scheduling->field_cycle!=by(0x613)||!s.ball_fraction||s.ball_fraction->x!=by(0x634)||s.ball_fraction->y!=by(0x636)||!s.action5_projection||s.action5_projection->direction!=by(0x62c)||s.action5_projection->x_fraction!=by(0x639)||s.action5_projection->y_fraction!=by(0x63b))throw std::runtime_error("projection differs");auto&xp=*s.session.experience;if(xp.campaign!=by(0x2a)||xp.opponent_stage!=by(0x26))throw std::runtime_error("xp context differs");for(int j=0;j<11;++j)if(xp.totals[j]!=(unsigned(by(0x454+2*j))|(unsigned(by(0x455+2*j))<<8)))throw std::runtime_error("xp differs");}if(s.session.phase!=FieldSessionPhase::control_ready)throw std::runtime_error("control ready missing");auto bytes=serial(s);std::istringstream re(bytes,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=bytes)throw std::runtime_error("final save changed");auto bad=s;bad.demo_rng^=1;auto badbytes=serial(bad);auto n=step_match(bad,client_input(bad,0,0),c);if(!n.unsupported||serial(n.state)!=badbytes)throw std::runtime_error("unverified control random accepted");std::cout<<"Opponent12 handoff and control match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int opponent12_cycle_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};for(unsigned i=2;i<=38;++i){auto before=serial(s);std::istringstream re(before,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned k=0;k<3;++k){auto bad=s;auto e=client_input(bad,0,0);if(k==0)bad.demo_rng^=1;else if(k==1)bad.ball_fraction->x^=1;else e.held=e.pressed=1;auto bytes=serial(bad);auto n=step_match(bad,e,c);if(!n.unsupported||serial(n.state)!=bytes)throw std::runtime_error("neighbor accepted "+std::to_string(i));}auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("cycle stopped at "+std::to_string(i));s=std::move(n.state);std::string name=i<=12?"clock117-opp12-poll-original-"+std::to_string(i):i==13?"clock117-opp12-tick-original":i==14?"clock117-opp12-world-original":"clock117-opp12-cycle-original-"+std::to_string(i);auto stem=std::string(argv[5])+"/"+name;auto raw=read_clock122_menu(stem+".ram");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs "+std::to_string(i));auto&x=*s.session.control;std::array<unsigned char,8>cv{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<int,8>ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(int j=0;j<8;++j)if(cv[j]!=by(ca[j]))throw std::runtime_error("control differs "+std::to_string(i));auto&a=*s.session.action;std::array<unsigned char,9>av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9>aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int j=0;j<9;++j)if(av[j]!=by(aa[j]))throw std::runtime_error("action differs "+std::to_string(i));auto&t=s.session.current.clock;if(t.remaining!=(by(0x5f7)|(by(0x5f8)<<8))||t.extra_time!=by(0x5f9)||t.flags!=by(0x63e)||t.script_flags!=by(0x615)||t.ball_mode!=by(0x62d))throw std::runtime_error("clock differs "+std::to_string(i));if(s.session.scheduling->field_cycle!=by(0x613)||!s.ball_fraction||s.ball_fraction->x!=by(0x634)||s.ball_fraction->y!=by(0x636)||!s.action5_projection||s.action5_projection->direction!=by(0x62c)||s.action5_projection->x_fraction!=by(0x639)||s.action5_projection->y_fraction!=by(0x63b))throw std::runtime_error("context differs "+std::to_string(i));auto&xp=*s.session.experience;if(xp.campaign!=by(0x2a)||xp.opponent_stage!=by(0x26))throw std::runtime_error("xp context differs");for(int j=0;j<11;++j)if(xp.totals[j]!=(unsigned(by(0x454+2*j))|(unsigned(by(0x455+2*j))<<8)))throw std::runtime_error("xp differs");}if(s.session.phase!=FieldSessionPhase::ai_cell_decision)throw std::runtime_error("AI decision missing");auto bytes=serial(s);std::istringstream re(bytes,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=bytes)throw std::runtime_error("final save changed");auto bad=s;bad.demo_rng^=1;auto badbytes=serial(bad);auto n=step_match(bad,client_input(bad,0,0),c);if(!n.unsupported||serial(n.state)!=badbytes)throw std::runtime_error("unverified AI random accepted");std::cout<<"Opponent12 neutral control cycles match controlled original\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+// Controlled original uses reconstructed presentation and aligned random bytes.
+// Original comparison resumes reconstructed scheduler with prepared acknowledgments.
+// Original comparison resumes a reconstructed presentation scheduler.
+// Original prompt comparison uses reconstructed presentation acknowledgments.
+// Original menu polls use reconstructed presentation and native-driven random bytes.
+// Original comparison uses native-driven RNG and a reconstructed scheduler.
+// Reconstructed original preparation and held-input comparison.
+// Original poll comparison uses reconstructed scheduler and native-driven RNG.
+// Original comparison uses native-driven RNG and reconstructed presentation.
+// Original comparison uses native-driven RNG and reconstructed presentation.
+// Original comparison uses native-driven RNG and reconstructed presentation.
+static int opponent12_finalmatrix113_check(int argc,char**argv){try{using namespace captain;if(argc!=5)return 2;auto p=read_clock122_menu(argv[1]),d=read_clock122_menu(argv[2]),v=read_clock122_menu(argv[3]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned checks=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto stem=std::string(argv[4])+"/clock113-secondactual-confirm-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);auto ref=std::string(argv[4])+"/clock113-finalconfirm-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);std::istringstream in(read_clock122_menu(stem+"/end.cmjmatch"),std::ios::binary);auto s=load_match_save(in,id);for(unsigned i=0;i<8;i++){auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip changed");for(unsigned k=0;k<2;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0){ev.held=1;ev.pressed=2;}if(k==1)bad.ball_fraction->x^=1;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unsafe neighbor");}if(i==7){auto bad=s;bad.session.area_defense->actions[0]=3;auto before=serial(bad);auto n=step_match(bad,client_input(bad,128,128),c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unverified keeper final confirmation accepted");}unsigned held=i==6?0:128,pressed=i==7?128:0;auto n=step_match(s,client_input(s,held,pressed),c);if(n.unsupported)throw std::runtime_error("stopped "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i));s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(ref+"/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+"/"+std::to_string(j));if(!s.home_keeper_y||*s.home_keeper_y!=124||!s.home_keeper_y_tracked)throw std::runtime_error("keeper lost");++checks;}if(s.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("wrong final phase");auto save=serial(s);auto stop=step_match(s,client_input(s,0,0),c);if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("unverified shot unguarded");}
+std::cout<<"PASS "<<checks<<" controlled original final confirmation checkpoints\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+// Original comparison uses native-driven RNG and reconstructed presentation.
+static int opponent12_finalactual113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};if(!s.session.area_defense||s.session.area_defense->actions[0]!=4||s.session.area_defense->actions[1]!=3||s.demo_rng!=3638891187u)throw std::runtime_error("unexpected actual choice");
+for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,128,128);if(k==0)bad.ball_fraction->x^=1;if(k==1){ev.held=1;ev.pressed=128;}if(k==2)bad.session.area_defense->actions[0]=3;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto n=step_match(s,client_input(s,128,128),c);if(n.unsupported)throw std::runtime_error("confirmation stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_defense_complete || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("wrong confirmed state");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(std::string(argv[5])+"/clock113-finalconfirm-probe/7.original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");auto stop=step_match(s,client_input(s,0,0),c);if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("unverified shot unguarded");std::cout<<"PASS controlled original final defense confirmation\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_secondprep113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+for(unsigned i=0;i<6;i++){auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,128,0);if(k==0)bad.ball_fraction->x^=1;if(k==1){ev.held=1;ev.pressed=2;}if(k==2)bad.home_keeper_y=125;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}auto ev=client_input(s,128,0);if(i==0 && ev.kind!=MatchInputKind::presentation_complete)throw std::runtime_error("client did not acknowledge");auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("stopped at "+std::to_string(i));if(i==0){if(n.events.size()!=1||n.events[0].presentation.kind!=ControlPresentationKind::sprite||n.events[0].presentation.id!=21||n.events[0].presentation.slot!=1)throw std::runtime_error("presentation differs");}s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_defense_poll || !s.session.action || s.session.action->cursor!=2 || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("next prompt state differs");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(std::string(argv[5])+"/clock113-secondprep-runtime/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(i)+"/"+std::to_string(j));}
+auto save=serial(s);auto stop=step_match(s,client_input(s,128,128),c);if(s.session.area_defense->actions[0]==4){if(stop.unsupported || stop.state.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("final confirmation stopped");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("unverified continuation unguarded");std::cout<<"PASS controlled original second choice preparation and held confirm\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+// Original comparison uses native-driven RNG and reconstructed presentation.
+static int opponent12_secondprepmatrix113_check(int argc,char**argv){try{using namespace captain;if(argc!=5)return 2;auto p=read_clock122_menu(argv[1]),d=read_clock122_menu(argv[2]),v=read_clock122_menu(argv[3]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned cases=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto stem=std::string(argv[4])+"/clock113-secondactual-confirm-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);std::istringstream in(read_clock122_menu(stem+"/end.cmjmatch"),std::ios::binary);auto s=load_match_save(in,id);auto n=step_match(s,client_input(s,128,0),c);if(n.unsupported)throw std::runtime_error("preparation stopped");if(n.events.size()!=1||n.events[0].presentation.kind!=ControlPresentationKind::sprite||n.events[0].presentation.id!=(choice==1?21:choice==2?16:19)||n.events[0].presentation.slot!=1)throw std::runtime_error("presentation differs");s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(stem+"/prepared.original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(j));if(!s.home_keeper_y||*s.home_keeper_y!=124||!s.home_keeper_y_tracked)throw std::runtime_error("keeper position lost");auto save=serial(s);std::istringstream reload(save,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");++cases;}
+std::cout<<"PASS "<<cases<<" controlled original second defender preparations\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_secondconfirmmatrix113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned checks=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto s=initial;auto dir=std::string(argv[5])+"/clock113-secondactual-confirm-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);for(unsigned i=0;i<wait+6;i++){auto bytes=serial(s);std::istringstream load(bytes,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=bytes)throw std::runtime_error("roundtrip changed");for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0){ev.held=1;ev.pressed=128;}if(k==1)bad.ball_fraction->x^=1;if(k==2){ev.held=1;ev.pressed=2;}auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unsafe neighbor");}unsigned held=i==wait+5?128:((i>=wait&&i<wait+4)?choice:0);unsigned pressed=i==wait+5?128:(i==wait?choice:0);auto ev=client_input(s,held,pressed);auto n=step_match(s,ev,c);if(n.unsupported){std::cerr<<"TRACE phase="<<int(s.session.phase)<<" keeper="<<(s.home_keeper_y?int(*s.home_keeper_y):-1)<<" tracked="<<s.home_keeper_y_tracked<<" ids="<<int(s.session.scheduling->selected_ids[0])<<","<<int(s.session.scheduling->selected_ids[1])<<" count="<<int(s.session.current.field.selected_defenders)<<" frac="<<int(s.ball_fraction->x)<<","<<int(s.ball_fraction->y)<<" proj="<<int(s.action5_projection->direction)<<","<<int(s.action5_projection->x_fraction)<<","<<int(s.action5_projection->y_fraction)<<"\n";throw std::runtime_error("poll stopped "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+" kind="+std::to_string((unsigned)ev.kind)+" held="+std::to_string(ev.held)+" pressed="+std::to_string(ev.pressed)+" capability="+std::to_string((unsigned)*n.unsupported));}s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(dir+"/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258 && a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+"/"+std::to_string(j));++checks;}if(s.session.phase!=FieldSessionPhase::keeper_area_defense_preparation || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("confirmed state differs");auto prepared=step_match(s,client_input(s,128,0),c);if(prepared.unsupported || prepared.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("second preparation stopped");s=std::move(prepared.state);auto final=serial(s);auto stopped=step_match(s,client_input(s,128,128),c);if(s.session.area_defense->actions[0]==4){if(stopped.unsupported || stopped.state.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("final confirmation stopped");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported){if(stopped.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported){if(stopped.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported){if(stopped.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported || serial(stopped.state)!=final)throw std::runtime_error("unverified continuation unguarded");}
+std::cout<<"PASS "<<checks<<" controlled original second-defender confirmation polls\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+// Original comparison uses native-driven RNG and reconstructed presentation.
+static int opponent12_secondconfirmactual113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};if(!s.session.area_defense||s.session.area_defense->actions[0]!=4||s.session.area_defense->actions[1]!=3||s.demo_rng!=3199606098u)throw std::runtime_error("unexpected actual choice");
+for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,128,128);if(k==0)bad.ball_fraction->x^=1;if(k==1){ev.held=1;ev.pressed=128;}if(k==2)bad.session.area_defense->actions[1]=255;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto n=step_match(s,client_input(s,128,128),c);if(n.unsupported)throw std::runtime_error("confirmation stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_defense_preparation || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("wrong confirmed state");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(std::string(argv[5])+"/clock113-secondactual-matrix/1-0/second-confirm.original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");auto prepared=step_match(s,client_input(s,128,0),c);if(prepared.unsupported || prepared.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("second preparation stopped");s=std::move(prepared.state);save=serial(s);auto stop=step_match(s,client_input(s,128,128),c);if(s.session.area_defense->actions[0]==4){if(stop.unsupported || stop.state.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("final confirmation stopped");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("unverified continuation unguarded");std::cout<<"PASS controlled original second-defender confirmation\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_secondactual113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned checks=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto s=initial;auto dir=std::string(argv[5])+"/clock113-secondactual-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);for(unsigned i=0;i<wait+5;i++){auto bytes=serial(s);std::istringstream load(bytes,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=bytes)throw std::runtime_error("roundtrip changed");for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0){ev.held=1;ev.pressed=128;}if(k==1)bad.ball_fraction->x^=1;if(k==2){ev.held=1;ev.pressed=2;}auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unsafe neighbor");}unsigned held=(i>=wait&&i<wait+4)?choice:0;unsigned pressed=i==wait?choice:0;auto n=step_match(s,client_input(s,held,pressed),c);if(n.unsupported)throw std::runtime_error("poll stopped "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i));s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(dir+"/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+"/"+std::to_string(j));if(!s.home_keeper_y||*s.home_keeper_y!=124||!s.home_keeper_y_tracked)throw std::runtime_error("keeper position lost");++checks;}}
+std::cout<<"PASS "<<checks<<" controlled original second-defender polls\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+// Original poll comparison uses reconstructed scheduler and native-driven RNG.
+static int opponent12_secondmatrix113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(in,id);auto prep=step_match(initial,client_input(initial,128,0),c);if(prep.unsupported)throw std::runtime_error("preparation stopped");initial=std::move(prep.state);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned checks=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto s=initial;auto dir=std::string(argv[5])+"/clock113-secondpoll-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);for(unsigned i=0;i<wait+8;i++){auto bytes=serial(s);std::istringstream load(bytes,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=bytes)throw std::runtime_error("roundtrip changed");for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0){ev.held=1;ev.pressed=128;}if(k==1)bad.ball_fraction->x^=1;if(k==2){ev.held=1;ev.pressed=2;}auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unsafe neighbor");}unsigned held=i<3?128:((i>=wait+3&&i<wait+7)?choice:0);unsigned pressed=i==wait+3?choice:0;auto n=step_match(s,client_input(s,held,pressed),c);if(n.unsupported)throw std::runtime_error("poll stopped "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i));s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(dir+"/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+"/"+std::to_string(j));if(!s.home_keeper_y||*s.home_keeper_y!=124||!s.home_keeper_y_tracked)throw std::runtime_error("keeper position lost");++checks;}}
+std::cout<<"PASS "<<checks<<" controlled original second-defender polls\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_firstprep113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+for(unsigned i=0;i<6;i++){auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,128,0);if(k==0)bad.ball_fraction->x^=1;if(k==1){ev.held=1;ev.pressed=2;}if(k==2)bad.home_keeper_y=125;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}auto ev=client_input(s,128,0);if(i==0 && ev.kind!=MatchInputKind::presentation_complete)throw std::runtime_error("client did not acknowledge");auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("stopped at "+std::to_string(i));if(i==0){if(n.events.size()!=2||n.events[0].presentation.kind!=ControlPresentationKind::sprite||n.events[0].presentation.id!=26||n.events[1].presentation.kind!=ControlPresentationKind::display||n.events[1].presentation.id!=24)throw std::runtime_error("presentation differs");}s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_defense_poll || !s.session.action || s.session.action->cursor!=1 || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("next prompt state differs");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(std::string(argv[5])+"/clock113-firstprep-runtime/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(i)+"/"+std::to_string(j));}
+auto chosen=step_match(s,client_input(s,1,1),c);if(chosen.unsupported)throw std::runtime_error("second defender choice stopped");s=std::move(chosen.state);auto confirmed=step_match(s,client_input(s,128,128),c);if(confirmed.unsupported || confirmed.state.session.phase!=FieldSessionPhase::keeper_area_defense_preparation)throw std::runtime_error("second defender confirmation stopped");s=std::move(confirmed.state);auto prepared2=step_match(s,client_input(s,128,0),c);if(prepared2.unsupported || prepared2.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("second preparation stopped");s=std::move(prepared2.state);auto save=serial(s);auto stop=step_match(s,client_input(s,128,128),c);if(s.session.area_defense->actions[0]==4){if(stop.unsupported || stop.state.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("final confirmation stopped");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("unverified continuation unguarded");std::cout<<"PASS controlled original first choice preparation and held confirm\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+// Reconstructed original preparation and held-input comparison.
+static int opponent12_firstprepmatrix113_check(int argc,char**argv){try{using namespace captain;if(argc!=5)return 2;auto p=read_clock122_menu(argv[1]),d=read_clock122_menu(argv[2]),v=read_clock122_menu(argv[3]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned cases=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto stem=std::string(argv[4])+"/clock113-confirm-both-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);std::istringstream in(read_clock122_menu(stem+"/confirm.cmjmatch"),std::ios::binary);auto s=load_match_save(in,id);auto n=step_match(s,client_input(s,128,0),c);if(n.unsupported)throw std::runtime_error("preparation stopped");if(n.events.size()!=2||n.events[0].presentation.kind!=ControlPresentationKind::sprite||n.events[0].presentation.id!=(choice==8?25:26)||n.events[1].presentation.kind!=ControlPresentationKind::display||n.events[1].presentation.id!=24)throw std::runtime_error("presentation differs");s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(stem+"/prepared.original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(j));if(!s.home_keeper_y||*s.home_keeper_y!=124||!s.home_keeper_y_tracked)throw std::runtime_error("keeper position lost");auto save=serial(s);std::istringstream reload(save,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");++cases;}
+std::cout<<"PASS "<<cases<<" controlled original keeper preparations\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_confirmmatrix113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned checks=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto s=initial;auto dir=std::string(argv[5])+"/clock113-confirm-both-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);for(unsigned i=0;i<wait+6;i++){auto bytes=serial(s);std::istringstream load(bytes,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=bytes)throw std::runtime_error("roundtrip changed");for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0){ev.held=1;ev.pressed=128;}if(k==1)bad.ball_fraction->x^=1;if(k==2){ev.held=1;ev.pressed=2;}auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unsafe neighbor");}unsigned held=i==wait+5?128:((i>=wait&&i<wait+4)?choice:0);unsigned pressed=i==wait+5?128:(i==wait?choice:0);auto ev=client_input(s,held,pressed);auto n=step_match(s,ev,c);if(n.unsupported){std::cerr<<"TRACE phase="<<int(s.session.phase)<<" keeper="<<(s.home_keeper_y?int(*s.home_keeper_y):-1)<<" tracked="<<s.home_keeper_y_tracked<<" ids="<<int(s.session.scheduling->selected_ids[0])<<","<<int(s.session.scheduling->selected_ids[1])<<" count="<<int(s.session.current.field.selected_defenders)<<" frac="<<int(s.ball_fraction->x)<<","<<int(s.ball_fraction->y)<<" proj="<<int(s.action5_projection->direction)<<","<<int(s.action5_projection->x_fraction)<<","<<int(s.action5_projection->y_fraction)<<"\n";throw std::runtime_error("poll stopped "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+" kind="+std::to_string((unsigned)ev.kind)+" held="+std::to_string(ev.held)+" pressed="+std::to_string(ev.pressed)+" capability="+std::to_string((unsigned)*n.unsupported));}s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(dir+"/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258 && a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+"/"+std::to_string(j));++checks;}if(s.session.phase!=FieldSessionPhase::keeper_area_defense_preparation || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("confirmed state differs");auto prepared=step_match(s,client_input(s,128,0),c);if(prepared.unsupported || prepared.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("first preparation stopped");s=std::move(prepared.state);auto chosen=step_match(s,client_input(s,1,1),c);if(chosen.unsupported)throw std::runtime_error("second defender choice stopped");s=std::move(chosen.state);auto confirmed=step_match(s,client_input(s,128,128),c);if(confirmed.unsupported || confirmed.state.session.phase!=FieldSessionPhase::keeper_area_defense_preparation)throw std::runtime_error("second defender confirmation stopped");s=std::move(confirmed.state);auto prepared2=step_match(s,client_input(s,128,0),c);if(prepared2.unsupported || prepared2.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("second preparation stopped");s=std::move(prepared2.state);auto final=serial(s);auto stopped=step_match(s,client_input(s,128,128),c);if(s.session.area_defense->actions[0]==4){if(stopped.unsupported || stopped.state.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("final confirmation stopped");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported){if(stopped.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported){if(stopped.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported){if(stopped.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stopped.state);final=serial(s);stopped=step_match(s,client_input(s,0,0),c);}if(!stopped.unsupported || serial(stopped.state)!=final)throw std::runtime_error("unverified continuation unguarded");}
+std::cout<<"PASS "<<checks<<" controlled original menu and confirmation polls\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+// Original comparison uses native-driven RNG and a reconstructed scheduler.
+static int opponent12_confirmactual113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};if(!s.session.area_defense||s.session.area_defense->actions[0]!=4||s.demo_rng!=2126755761u)throw std::runtime_error("unexpected actual choice");
+for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,128,128);if(k==0)bad.ball_fraction->x^=1;if(k==1){ev.held=1;ev.pressed=128;}if(k==2)bad.session.area_defense->actions[0]=255;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto n=step_match(s,client_input(s,128,128),c);if(n.unsupported)throw std::runtime_error("confirmation stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_defense_preparation || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("wrong confirmed state");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(std::string(argv[5])+"/clock113-confirm-matrix/1-10/15.original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");auto prepared=step_match(s,client_input(s,128,0),c);if(prepared.unsupported || prepared.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("first preparation stopped");s=std::move(prepared.state);auto chosen=step_match(s,client_input(s,1,1),c);if(chosen.unsupported)throw std::runtime_error("second defender choice stopped");s=std::move(chosen.state);auto confirmed=step_match(s,client_input(s,128,128),c);if(confirmed.unsupported || confirmed.state.session.phase!=FieldSessionPhase::keeper_area_defense_preparation)throw std::runtime_error("second defender confirmation stopped");s=std::move(confirmed.state);auto prepared2=step_match(s,client_input(s,128,0),c);if(prepared2.unsupported || prepared2.state.session.phase!=FieldSessionPhase::keeper_area_defense_poll)throw std::runtime_error("second preparation stopped");s=std::move(prepared2.state);save=serial(s);auto stop=step_match(s,client_input(s,128,128),c);if(s.session.area_defense->actions[0]==4){if(stop.unsupported || stop.state.session.phase!=FieldSessionPhase::keeper_area_defense_complete)throw std::runtime_error("final confirmation stopped");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::runtime_error("unexpected AI continuation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("unverified continuation unguarded");std::cout<<"PASS controlled original keeper-action confirmation\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_poll113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto initial=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};unsigned checks=0;
+for(unsigned choice:{1u,2u,8u})for(unsigned wait:{0u,1u,10u,60u}){auto s=initial;auto dir=std::string(argv[5])+"/clock113-poll-matrix/"+std::to_string(choice)+"-"+std::to_string(wait);for(unsigned i=0;i<wait+5;i++){auto bytes=serial(s);std::istringstream load(bytes,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=bytes)throw std::runtime_error("roundtrip changed");for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0){ev.held=1;ev.pressed=128;}if(k==1)bad.ball_fraction->x^=1;if(k==2){ev.held=1;ev.pressed=2;}auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("unsafe neighbor");}unsigned held=(i>=wait&&i<wait+4)?choice:0;unsigned pressed=i==wait?choice:0;auto ev=client_input(s,held,pressed);auto n=step_match(s,ev,c);if(n.unsupported){std::cerr<<"TRACE phase="<<int(s.session.phase)<<" keeper="<<(s.home_keeper_y?int(*s.home_keeper_y):-1)<<" tracked="<<s.home_keeper_y_tracked<<" ids="<<int(s.session.scheduling->selected_ids[0])<<","<<int(s.session.scheduling->selected_ids[1])<<" count="<<int(s.session.current.field.selected_defenders)<<" frac="<<int(s.ball_fraction->x)<<","<<int(s.ball_fraction->y)<<" proj="<<int(s.action5_projection->direction)<<","<<int(s.action5_projection->x_fraction)<<","<<int(s.action5_projection->y_fraction)<<"\n";throw std::runtime_error("poll stopped "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+" kind="+std::to_string((unsigned)ev.kind)+" held="+std::to_string(ev.held)+" pressed="+std::to_string(ev.pressed)+" capability="+std::to_string((unsigned)*n.unsupported));}s=std::move(n.state);std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str(),b=read_clock122_menu(dir+"/"+std::to_string(i)+".original.cmjsession");for(unsigned j=11;j<383;j++)if(j!=258 && a[j]!=b[j])throw std::runtime_error("original mismatch "+std::to_string(choice)+"/"+std::to_string(wait)+"/"+std::to_string(i)+"/"+std::to_string(j));++checks;}}
+std::cout<<"PASS "<<checks<<" controlled original menu polls\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_prompt113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-goal-defense-prompt.cmjsession");
+for(unsigned k=0;k<4;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.held=ev.pressed=1;if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;if(k==3)bad.session.area_defense->blink^=1;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto ev=client_input(s,0,0);if(ev.kind!=MatchInputKind::presentation_complete)throw std::runtime_error("client did not acknowledge setup");auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("prompt stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_defense_ready)throw std::runtime_error("wrong phase");std::array<ControlPresentationRequest,4> expected{{{ControlPresentationKind::display,19,0},{ControlPresentationKind::sprite,29,0},{ControlPresentationKind::sprite,29,1},{ControlPresentationKind::display,13,0}}};if(n.events.size()!=expected.size())throw std::runtime_error("event count differs");for(unsigned i=0;i<4;i++)if(n.events[i].presentation.kind!=expected[i].kind||n.events[i].presentation.id!=expected[i].id||n.events[i].presentation.slot!=expected[i].slot)throw std::runtime_error("event differs");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto b=o.str();for(unsigned i=11;i<324;i++)if(i!=258 && b[i]!=orig[i])throw std::runtime_error("original mismatch "+std::to_string(i));auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");auto stop=step_match(s,client_input(s,128,128),c);if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("prompt inputs unguarded");std::cout<<"PASS controlled original clock-113 defense prompt\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_selector113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-goal-defense-initial.cmjsession");
+for(unsigned k=0;k<5;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.held=ev.pressed=1;if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;if(k==3)bad.session.current.field.keepers[0].stun=1;if(k==4)bad.session.current.field.motion[field_motion_index(2)].x=static_cast<std::uint16_t>(80u<<8);auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("selection stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_defense_initial || s.session.current.field.selected_defenders!=2 || s.session.scheduling->selected_ids[0]!=0 || s.session.scheduling->selected_ids[1]!=2)throw std::runtime_error("selected defenders differ");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto b=o.str();for(unsigned i=11;i<324;i++)if(i!=258 && b[i]!=orig[i])throw std::runtime_error("original mismatch "+std::to_string(i));auto save=serial(s);std::istringstream reload(save,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=save)throw std::runtime_error("save changed");auto prompt=step_match(s,client_input(s,0,0),c);if(prompt.unsupported || prompt.state.session.phase!=FieldSessionPhase::keeper_area_defense_ready)throw std::runtime_error("defense prompt stopped");s=std::move(prompt.state);save=serial(s);auto stop=step_match(s,client_input(s,128,128),c);if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("prompt inputs unguarded");std::cout<<"PASS clock113 controlled goalkeeper and defender selection\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_area113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-area-prepared.cmjsession");
+for(int k=0;k<4;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.held=ev.pressed=1;if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;if(k==3)bad.session.control->facing=64;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("setup stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_prepared)throw std::runtime_error("wrong phase");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto b=o.str();for(unsigned i=11;i<324;i++)if(i!=258 && b[i]!=orig[i])throw std::runtime_error("original mismatch "+std::to_string(i));auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");auto selected=step_match(s,client_input(s,0,0),c);if(selected.unsupported || selected.state.session.phase!=FieldSessionPhase::keeper_area_defense_initial)throw std::runtime_error("defender selection stopped");s=std::move(selected.state);save=serial(s);auto prompt=step_match(s,client_input(s,0,0),c);if(prompt.unsupported || prompt.state.session.phase!=FieldSessionPhase::keeper_area_defense_ready)throw std::runtime_error("defense prompt stopped");s=std::move(prompt.state);save=serial(s);auto stop=step_match(s,client_input(s,128,128),c);if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("prompt inputs unguarded");std::cout<<"PASS controlled original clock-113 area setup\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_return_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto field=[&](const std::string&name){std::ostringstream o(std::ios::binary);write_field_state(o,s.session.current.field);if(o.str()!=read_clock122_menu(std::string(argv[5])+"/clock117-opp12-ai-original/"+name+".cmjstate"))throw std::runtime_error("field mismatch "+name);};
+auto choice=step_match(s,client_input(s,0,0),c);if(choice.unsupported || !choice.state.defense_menu || choice.state.defense_menu->one_two_runner!=12)throw std::runtime_error("runner not retained at choice");s=std::move(choice.state);
+auto metadata=[&](const std::string&name,bool final){std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str();auto b=read_clock122_menu(std::string(argv[5])+"/clock117-opp12-ai-original/"+name+".cmjsession");for(unsigned j=250;j<324;j++)if(!(final && j==258) && a[j]!=b[j])throw std::runtime_error("metadata mismatch "+name+" byte "+std::to_string(j));auto raw=read_clock122_menu(std::string(argv[5])+"/clock117-opp12-ai-original/"+name+".ram");if(!s.action5_projection||s.action5_projection->direction!=(unsigned char)raw[0x62c]||s.action5_projection->x_fraction!=(unsigned char)raw[0x639]||s.action5_projection->y_fraction!=(unsigned char)raw[0x63b]||!s.ball_fraction||s.ball_fraction->x!=(unsigned char)raw[0x634]||s.ball_fraction->y!=(unsigned char)raw[0x636])throw std::runtime_error("projection mismatch "+name);};
+for(int i=0;i<15;i++){
+ auto before=serial(s);std::istringstream load(before,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=before)throw std::runtime_error("save roundtrip "+std::to_string(i));
+ auto ev=client_input(s,0,0);for(int k=0;k<5;k++){auto bad=s;auto e=ev;if(k==0){e.held=1;e.pressed=1;}if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;if(k==3 && bad.defense_menu->stage>=MatchDefenseStage::ai_flight_ready)continue;if(k==3)bad.defense_menu->ai_pass_target->cell=(bad.defense_menu->ai_pass_target->cell==30 ? 18 : bad.defense_menu->ai_pass_target->cell==18 ? 30 : 7);if(k==4 && !bad.flight_defenders.empty())bad.flight_defenders[0]=8;if(k==4 && bad.flight_defenders.empty())continue;std::string old;try {old=serial(bad);} catch(const std::exception&){throw std::runtime_error("invalid neighbor save "+std::to_string(i)+"/"+std::to_string(k));}auto n=step_match(bad,e,c);if(!n.unsupported || serial(n.state)!=old)throw std::runtime_error("bad neighbor "+std::to_string(i)+"/"+std::to_string(k));}
+ if(i==9){if(s.flight_defenders.size()!=1||s.flight_defenders[0]!=7||!s.defense_menu->ai_trajectory||s.defense_menu->ai_trajectory->x!=15486||s.defense_menu->ai_trajectory->y!=34024)throw std::runtime_error("defender contact boundary");}
+ auto n=step_match(s,ev,c);if(n.unsupported)throw std::runtime_error("candidate stopped "+std::to_string(i));s=std::move(n.state);
+ if(i==0)field("26-90dd");if(i==5){field("repeat-31-e773-1");metadata("repeat-31-e773-1",false);}if(i==12){field("repeat-31-e773-3");metadata("repeat-31-e773-3",false);}if(i==14){field("repeat-31-e701-1");metadata("repeat-31-e701-1",true);}
+}
+if(s.session.phase!=FieldSessionPhase::keeper_interaction||s.session.current.clock.remaining!=113||!s.session.control||s.session.control->facing!=0||!s.action5_projection||s.action5_projection->direction!=128||s.action5_projection->x_fraction||s.action5_projection->y_fraction)throw std::runtime_error("return metadata");auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported||n.state.session.phase!=FieldSessionPhase::keeper_area_prepared)throw std::runtime_error("goal area setup stopped");s=std::move(n.state);n=step_match(s,client_input(s,0,0),c);if(n.unsupported||n.state.session.phase!=FieldSessionPhase::keeper_area_defense_initial)throw std::runtime_error("defender selection stopped");s=std::move(n.state);n=step_match(s,client_input(s,0,0),c);if(n.unsupported||n.state.session.phase!=FieldSessionPhase::keeper_area_defense_ready)throw std::runtime_error("defense prompt stopped");s=std::move(n.state);auto before=serial(s);n=step_match(s,client_input(s,128,128),c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("prompt inputs not guarded");std::cout<<"PASS bounded first-contact and one-two return\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_choice_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),saved(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(saved,id);auto serial=[&](const MatchRuntimeState& x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto before=serial(s);std::istringstream reload(before,std::ios::binary);s=load_match_save(reload,id);if(serial(s)!=before)throw std::runtime_error("save changed");for(unsigned k=0;k<4;++k){auto bad=s;auto e=client_input(bad,0,0);if(k==0)bad.demo_rng^=1;else if(k==1)bad.ball_fraction->x^=1;else if(k==2)bad.session.recovery->ball_variant=1;else e.held=e.pressed=1;auto bytes=serial(bad);auto n=step_match(bad,e,c);if(!n.unsupported||serial(n.state)!=bytes)throw std::runtime_error("neighbor accepted "+std::to_string(k));}auto n=step_match(s,client_input(s,0,0),c);if(n.unsupported)throw std::runtime_error("AI choice stopped");s=std::move(n.state);auto stem=std::string(argv[5])+"/clock117-opp12-ai-original/target13-entry";auto raw=read_clock122_menu(stem+".ram");auto by=[&](int j){return static_cast<unsigned char>(raw[j]);};std::ostringstream f(std::ios::binary);write_field_state(f,s.session.current.field);if(f.str()!=read_clock122_menu(stem+".cmjstate"))throw std::runtime_error("field differs");auto&x=*s.session.control;std::array<unsigned char,8>cv{x.decision_timer,x.facing,x.controlled_player,x.last_carrier_cell,static_cast<unsigned char>(x.travel_accumulator),static_cast<unsigned char>(x.travel_accumulator>>8),x.display_parameter,x.motion_requested};std::array<int,8>ca{0x614,0x517,0x5fd,0x617,0x642,0x643,0x8e,0x532};for(int j=0;j<8;++j)if(cv[j]!=by(ca[j]))throw std::runtime_error("control differs");auto&a=*s.session.action;std::array<unsigned char,9>av{a.action,a.menu_route,a.cursor,a.flash_counter,a.auxiliary,a.move_effect,a.move_flags,static_cast<unsigned char>(a.power),static_cast<unsigned char>(a.power>>8)};std::array<int,9>aa{0x43b,0x621,0x61e,0x61f,0x628,0x444,0x443,0x61c,0x61d};for(int j=0;j<9;++j)if(av[j]!=by(aa[j]))throw std::runtime_error("action differs");auto&t=s.session.current.clock;if(t.remaining!=(by(0x5f7)|(by(0x5f8)<<8))||t.extra_time!=by(0x5f9)||t.flags!=by(0x63e)||t.script_flags!=by(0x615)||t.ball_mode!=by(0x62d))throw std::runtime_error("clock differs");if(s.session.scheduling->field_cycle!=by(0x613)||!s.ball_fraction||s.ball_fraction->x!=by(0x634)||s.ball_fraction->y!=by(0x636)||!s.action5_projection||s.action5_projection->direction!=by(0x62c)||s.action5_projection->x_fraction!=by(0x639)||s.action5_projection->y_fraction!=by(0x63b))throw std::runtime_error("projection differs");auto&xp=*s.session.experience;if(xp.campaign!=by(0x2a)||xp.opponent_stage!=by(0x26))throw std::runtime_error("xp context differs");for(int j=0;j<11;++j)if(xp.totals[j]!=(unsigned(by(0x454+2*j))|(unsigned(by(0x455+2*j))<<8)))throw std::runtime_error("xp differs");if(!s.defense_menu||!s.defense_menu->ai_pass_target||s.defense_menu->ai_pass_target->recipient!=by(0x5fc)||s.defense_menu->ai_pass_target->cell!=by(0x638)||s.session.action->action!=3)throw std::runtime_error("one-two target differs");auto bytes=serial(s);std::istringstream re(bytes,std::ios::binary);s=load_match_save(re,id);if(serial(s)!=bytes)throw std::runtime_error("choice save changed");if(s.defense_menu->one_two_runner!=12)throw std::runtime_error("one-two runner not retained");return opponent12_return_check(argc,argv);}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+static int opponent12_ai113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-ai-return26.cmjsession");
+for(unsigned k=0;k<5;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.held=ev.pressed=1;if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;if(k==3)bad.session.area_defense->actions[1]=2;if(k==4)bad.session.scheduling->selected_ids[1]=3;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto held=step_match(s,client_input(s,128,0),c);auto neutral=step_match(s,client_input(s,0,0),c);if(held.unsupported || neutral.unsupported || serial(held.state)!=serial(neutral.state))throw std::runtime_error("held confirm differs");auto n=std::move(neutral);if(n.unsupported)throw std::runtime_error("AI choice stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_ai_chosen || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("wrong chosen state");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str();for(unsigned j=11;j<324;j++)if(j!=258 && a[j]!=orig[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");auto stop=step_match(s,client_input(s,0,0),c);if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::keeper_area_attack_prepared)throw std::runtime_error("unexpected shot preparation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("shot presentation unguarded");std::cout<<"PASS controlled original opponent AI choice\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_shot113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-shot-first-sched.cmjsession");
+for(unsigned k=0;k<3;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.held=ev.pressed=1;if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto held=step_match(s,client_input(s,128,0),c);auto neutral=step_match(s,client_input(s,0,0),c);if(held.unsupported || neutral.unsupported || serial(held.state)!=serial(neutral.state))throw std::runtime_error("held confirm differs");auto n=std::move(neutral);if(n.unsupported)throw std::runtime_error("AI choice stopped");s=std::move(n.state);if(s.session.phase!=FieldSessionPhase::keeper_area_attack_prepared || !s.home_keeper_y || *s.home_keeper_y!=124 || !s.home_keeper_y_tracked)throw std::runtime_error("wrong chosen state");std::ostringstream o(std::ios::binary);write_phase_session(o,s.session);auto a=o.str();for(unsigned j=11;j<383;j++)if(j!=258 && a[j]!=orig[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto raw=read_clock122_menu(std::string(argv[5])+"/clock113-shot-first-sched.ram");if(!s.session.area_ai_target || s.session.area_ai_target->cost!=static_cast<unsigned char>(raw[0x43f]) || s.session.action->power!=static_cast<unsigned char>(raw[0x61c]))throw std::runtime_error("cost or power mismatch");auto save=serial(s);std::istringstream load(save,std::ios::binary);s=load_match_save(load,id);if(serial(s)!=save)throw std::runtime_error("roundtrip differs");auto stop=step_match(s,client_input(s,0,0),c);if(!stop.unsupported){if(stop.state.session.phase!=FieldSessionPhase::route1_shot_presentation_pending)throw std::runtime_error("unexpected pending presentation");s=std::move(stop.state);save=serial(s);stop=step_match(s,client_input(s,0,0),c);}if(!stop.unsupported||serial(stop.state)!=save)throw std::runtime_error("shot unguarded");std::cout<<"PASS controlled original shot preparation\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_pending113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+for(unsigned k=0;k<6;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.held=ev.pressed=1;if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;if(k==3)bad.session.action->power^=1;if(k==4)bad.session.area_ai_target->cost^=1;if(k==5)bad.session.current.field.random_first^=1;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto neutral=step_match(s,client_input(s,0,0),c);auto held=step_match(s,client_input(s,128,0),c);if(neutral.unsupported||held.unsupported||serial(neutral.state)!=serial(held.state))throw std::runtime_error("pending request stopped or held differs");if(neutral.events.size()!=1||neutral.events[0].presentation.kind!=ControlPresentationKind::script||neutral.events[0].presentation.id!=1)throw std::runtime_error("missing correct placeholder request");auto pending=neutral.state;if(static_cast<unsigned>(pending.session.phase)!=518||pending.session.control->motion_requested!=s.session.control->motion_requested||pending.session.area_defender_cursor!=s.session.area_defender_cursor)throw std::runtime_error("pending changed post-presentation state early");auto bytes=serial(pending);std::istringstream load(bytes,std::ios::binary);pending=load_match_save(load,id);if(serial(pending)!=bytes)throw std::runtime_error("pending save roundtrip");auto before_paint=client_input(pending,0,0);if(before_paint.kind!=MatchInputKind::tick)throw std::runtime_error("client acknowledged without paint");auto blocked=step_match(pending,before_paint,c);if(!blocked.unsupported||serial(blocked.state)!=bytes)throw std::runtime_error("advanced without acknowledgement");auto pressed=step_match(pending,client_input(pending,1,1),c);if(!pressed.unsupported||serial(pressed.state)!=bytes)throw std::runtime_error("key acknowledged without paint");auto ack=client_input(pending,1,1,true);if(ack.kind!=MatchInputKind::presentation_complete || ack.held || ack.pressed)throw std::runtime_error("paint acknowledgement contract");auto done=step_match(pending,ack,c);if(done.unsupported||done.state.session.phase!=FieldSessionPhase::keeper_area_defense_entry||done.state.session.area_defender_cursor!=0||done.state.session.control->motion_requested!=2)throw std::runtime_error("acknowledged entry mismatch");auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-shot-reset-projected.cmjsession");std::ostringstream o(std::ios::binary);write_phase_session(o,done.state.session);auto a=o.str();for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=orig[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto post=serial(done.state);std::istringstream reload(post,std::ios::binary);if(serial(load_match_save(reload,id))!=post)throw std::runtime_error("entry save roundtrip");auto stop=step_match(done.state,client_input(done.state,0,0),c);if(stop.unsupported||stop.state.session.phase!=FieldSessionPhase::route1_defender_presentation_pending)throw std::runtime_error("defender placeholder missing");auto waiting=serial(stop.state);auto guarded=step_match(stop.state,client_input(stop.state,0,0),c);if(!guarded.unsupported||serial(guarded.state)!=waiting)throw std::runtime_error("defender placeholder advanced without acknowledgement");std::cout<<"PASS route1 pending/ack with original boundary\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+static int opponent12_defender_pending113_check(int argc,char**argv){try{using namespace captain;if(argc!=6)return 2;auto p=read_clock122_menu(argv[2]),d=read_clock122_menu(argv[3]),v=read_clock122_menu(argv[4]);auto id=match_content_identity(p,d,v);std::istringstream ps(p),ds(d),vs(v),in(read_clock122_menu(argv[1]),std::ios::binary);MatchContent c{};c.data=load_shot_content(ps);c.pass_distance=read_pass_distance_content(ds);c.ball_velocity=read_ball_velocity_content(vs);auto s=load_match_save(in,id);auto serial=[&](const MatchRuntimeState&x){std::ostringstream o(std::ios::binary);write_match_save(o,x,id);return o.str();};
+for(unsigned k=0;k<6;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.held=ev.pressed=1;if(k==1)bad.demo_rng^=1;if(k==2)bad.ball_fraction->x^=1;if(k==3)bad.session.action->power^=1;if(k==4)bad.session.area_ai_target->cost^=1;if(k==5)bad.session.current.field.random_first^=1;auto before=serial(bad);auto n=step_match(bad,ev,c);if(!n.unsupported||serial(n.state)!=before)throw std::runtime_error("neighbor accepted "+std::to_string(k));}
+auto neutral=step_match(s,client_input(s,0,0),c);auto held=step_match(s,client_input(s,128,0),c);if(neutral.unsupported||held.unsupported||serial(neutral.state)!=serial(held.state))throw std::runtime_error("announcement stopped or held differs");if(neutral.events.size()!=1||neutral.events[0].presentation.kind!=ControlPresentationKind::script||neutral.events[0].presentation.id!=2)throw std::runtime_error("wrong defender request");auto pending=neutral.state;if(static_cast<unsigned>(pending.session.phase)!=519||pending.session.control->motion_requested!=2||pending.session.area_defender_cursor!=0||pending.session.recovery->opposing_player!=0)throw std::runtime_error("pending advanced too early");auto bytes=serial(pending);std::istringstream load(bytes,std::ios::binary);pending=load_match_save(load,id);if(serial(pending)!=bytes)throw std::runtime_error("pending save roundtrip");auto ev=client_input(pending,0,0);if(ev.kind!=MatchInputKind::tick)throw std::runtime_error("ack without paint");auto blocked=step_match(pending,ev,c);if(!blocked.unsupported||serial(blocked.state)!=bytes)throw std::runtime_error("advanced before paint");auto ack=client_input(pending,1,1,true);if(ack.kind!=MatchInputKind::presentation_complete || ack.held || ack.pressed)throw std::runtime_error("paint acknowledgement invalid");auto done=step_match(pending,ack,c);if(done.unsupported||static_cast<unsigned>(done.state.session.phase)!=520||done.state.session.area_defender_cursor!=0||done.state.session.control->motion_requested!=0||done.state.session.recovery->opposing_player!=0)throw std::runtime_error("pre-wait boundary mismatch");auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-announce-before-wait.cmjsession");auto normalized=done.state.session;normalized.phase=FieldSessionPhase::keeper_area_attack_prepared;std::ostringstream o(std::ios::binary);write_phase_session(o,normalized);auto a=o.str();for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=orig[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto post=serial(done.state);std::istringstream reload(post,std::ios::binary);if(serial(load_match_save(reload,id))!=post)throw std::runtime_error("wait save roundtrip");auto stop=step_match(done.state,client_input(done.state,0,0),c);if(!stop.unsupported||serial(stop.state)!=post)throw std::runtime_error("original 20-frame wait was skipped");std::cout<<"PASS first defender pending/ack, stop before original wait\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
+
+
+int main(int argc,char** argv) try {
+#ifdef _WIN32
+ _set_error_mode(_OUT_TO_STDERR);
+ _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
+#endif
+ if(argc>1 && std::string(argv[1])=="--random-provenance") {try{random_provenance_save_tests();std::cout<<"PASS random provenance saves\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+ if(argc>1 && std::string(argv[1])=="--placeholder-random-inputs")return placeholder_random_tests(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-defender-pending")return opponent12_defender_pending113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-pending-presentation")return opponent12_pending113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-shot-preparation")return opponent12_shot113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-opponent-ai")return opponent12_ai113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-final-confirm-matrix")return opponent12_finalmatrix113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-final-confirm-actual")return opponent12_finalactual113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-second-preparation")return opponent12_secondprep113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-second-preparation-matrix")return opponent12_secondprepmatrix113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-second-confirm-matrix")return opponent12_secondconfirmmatrix113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-second-confirm-actual")return opponent12_secondconfirmactual113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-second-defender-actual")return opponent12_secondactual113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-second-defender-matrix")return opponent12_secondmatrix113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-first-preparation")return opponent12_firstprep113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-first-preparation-matrix")return opponent12_firstprepmatrix113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-defense-confirm-matrix")return opponent12_confirmmatrix113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-defense-confirm-actual")return opponent12_confirmactual113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-defense-poll")return opponent12_poll113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-defense-prompt")return opponent12_prompt113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-defender-selection")return opponent12_selector113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock113-area-setup")return opponent12_area113_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock115-opponent12-return")return opponent12_return_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock115-opponent12-choice")return opponent12_choice_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock117-opponent12-cycle")return opponent12_cycle_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock117-opponent12-control")return opponent12_control_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player3-contact"){
+#ifdef _WIN32
+  int result=1;std::thread worker([&]{result=player3_contact_check(argc-1,argv+1);});worker.join();return result;
+#else
+  return player3_contact_check(argc-1,argv+1);
+#endif
+ }
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player3-prep")return player3_prep_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player3-defense")return player3_defense_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player3-target")return player3_target_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player3-area-menu")return player3_area_menu_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player9-area")return player9_area_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player9-flight")return player9_flight_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player9-target")return player9_target_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-player9-menu"){int r=player9_menu_wait_check(argc-1,argv+1);return r?r:player9_menu_pass_check(argc-1,argv+1);}
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-outlet-provenance")return right_route_clock119_outlet_provenance_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-catch")return right_route_clock119_catch_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock119-keeper")return right_route_clock119_keeper_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock122-opponent13-full")return right_route_clock122_opponent13_full_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock122-player4-fullpass")return right_route_clock122_player4_fullpass_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock122-player4-actualpass")return right_route_clock122_player4_actualpass_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock122-player4-x")return right_route_clock122_player4_x_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock122-fullpass")return right_route_clock122_fullpass_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock122-real-menu")return right_route_clock122_real_menu_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock122-menu")return right_route_clock122_menu_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock124-pass")return right_route_clock124_pass_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock127-long")return right_route_clock127_long_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock127-control")return right_route_clock127_control_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-held-pass")return right_route_held_pass_check(argc-1,argv+1);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-corner-defense-waits")return right_route_corner_defense_waits_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-corner-prompt")return right_route_corner_prompt_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-corner888")return right_route_corner888_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-third-keeper")return right_route_third_keeper_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-same-cell-shot")return right_route_same_cell_shot_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-rebound871")return right_route_rebound871_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-second-keeper")return right_route_second_keeper_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-goal154")return right_route_goal154_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-clock154")return right_route_clock154_one_two_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-route-final-down")return right_route_final_down_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-down-catch-outlet")return right_down_catch_outlet_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-down-keeper-to-menu")return right_down_keeper_to_menu_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-down-keeper-context")return right_down_keeper_context_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-right-down-clock168-choice")return right_down_clock168_choice_check(argc,argv);
+ if(argc==3 && (std::string(argv[1])=="--write-synthetic-session" || std::string(argv[1])=="--write-synthetic-pass-target")){
+  using namespace captain;
+  const std::filesystem::path target(argv[2]);
+  if(std::filesystem::exists(target))return 1;
+  PhaseSessionState session{};
+  auto& field=session.current.field;
+  field.ball_owner=2;
+  field.ball_x=96;
+  field.ball_y=128;
+  field.ball_cell=field_cell_at(field.ball_x,field.ball_y);
+  session.current.clock.remaining=73;
+  session.score=MatchScoreContext{2,1,0};
+  if(std::string(argv[1])=="--write-synthetic-pass-target"){
+   session.phase=FieldSessionPhase::ordinary_human_pass_target;
+   session.current.clock.ball_mode=129;
+   session.control.emplace();
+   session.scheduling.emplace();
+   session.experience.emplace();
+   session.recovery.emplace();
+   session.action.emplace();
+   session.action->action=1;
+   // Artificial player positions give the pass cursor a playable field to scan.
+   for(std::uint8_t id=1;id<=21;++id){
+    if(id==11)continue;
+    const auto slot=id<11 ? id-1 : id-12;
+    auto& player=field.motion[field_motion_index(id)];
+    player.x=static_cast<std::uint16_t>(((id<11 ? 64 : 140)+(slot%5)*13)<<8);
+    player.y=static_cast<std::uint16_t>((92+(slot/5)*56+(slot%2)*8)<<8);
+   }
+   auto& carrier=field.motion[field_motion_index(field.ball_owner)];
+   carrier.x=static_cast<std::uint16_t>(field.ball_x<<8);
+   carrier.y=static_cast<std::uint16_t>(field.ball_y<<8);
+   session.human_pass_cursor=field.ball_cell;
+   session.ordinary_pass_candidates.emplace();
+  }
+  std::ofstream output(target,std::ios::binary);
+  if(!output)return 1;
+  write_phase_session(output,session);
+  output.close();
+  return output ? 0 : 1;
+ }
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-first-pass")return live_20261117_first_pass_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-timeout")return live_20261117_timeout_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-followup-pass")return live_20261117_followup_probe(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--probe-live-20261117-opponent12")return live_20261117_opponent12_probe(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-timeout-random-sweep")return live_20261117_timeout_random_sweep(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-first-block")return live_20261117_first_block_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-second-pass")return live_20261117_second_pass_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-second-interception")return live_20261117_second_interception_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player4-race")return live_20261117_player4_race_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-input-replay")return live_20261117_input_replay(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player4-random-sweep")return live_20261117_player4_random_sweep(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-alternate-pass")return live_20261117_alternate_pass_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player4-followup")return live_20261117_player4_followup_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player4-followup-sweep")return live_20261117_player4_followup_sweep(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player4-terminal-variants")return live_20261117_player4_terminal_variants(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player3-unopposed")return live_20261117_player3_unopposed_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-contact-interception")return live_20261117_contact_interception_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent20-one-two")return live_20261117_opponent20_one_two_check(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent18-continuation")return live_20261117_opponent18_continuation(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent20-neutral")return live_20261117_opponent20_neutral(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent20-goal-one-two")return live_20261117_opponent20_goal_one_two(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent20-keeper-defense")return live_20261117_opponent20_keeper_defense(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-contact")return live_20261117_opponent20_late_contact(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-shot-clock")return live_20261117_opponent20_late_contact(argc,argv,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-shot")return live_20261117_opponent20_late_contact(argc,argv,true,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player6-menu")return live_20261117_player6_menu(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player7-neutral")return live_20261117_neutral(argc,argv,7,129);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player7-late-neutral")return live_20261117_neutral(argc,argv,7,110);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-neutral")return live_20261117_neutral(argc,argv,19,99);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-return-neutral")return live_20261117_neutral(argc,argv,19,95);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-fallback-neutral")return live_20261117_neutral(argc,argv,19,94);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-second-fallback-neutral")return live_20261117_neutral(argc,argv,19,93);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent21-neutral")return live_20261117_neutral(argc,argv,21,92);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent21-fallback-neutral")return live_20261117_neutral(argc,argv,21,91);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent21-return-neutral")return live_20261117_neutral(argc,argv,21,89);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent20-late-neutral")return live_20261117_neutral(argc,argv,20,88);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-decision")return live_20261117_opponent19_decision(argc,argv,97);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-return-decision")return live_20261117_opponent19_decision(argc,argv,94);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-fallback-decision")return live_20261117_opponent19_decision(argc,argv,93);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent19-second-fallback-decision")return live_20261117_opponent19_decision(argc,argv,92);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent21-decision")return live_20261117_opponent19_decision(argc,argv,91,21);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent21-one-two")return live_20261117_opponent19_decision(argc,argv,90,21);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent21-return-pass")return live_20261117_opponent19_decision(argc,argv,88,21);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent20-late-shot")return live_20261117_opponent19_decision(argc,argv,86,20);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-keeper")return live_20261117_late_keeper(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent19-keeper")return live_20261117_late_keeper(argc,argv,false,false,false,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent19-catch")return live_20261117_late_keeper(argc,argv,false,true,false,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent19-outlet")return live_20261117_late_keeper(argc,argv,false,true,true,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-final-catch")return live_20261117_late_keeper(argc,argv,false,true,false,false,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-final-outlet")return live_20261117_late_keeper(argc,argv,false,true,true,false,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent14-keeper")return live_20261117_late_keeper(argc,argv,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent14-catch")return live_20261117_late_keeper(argc,argv,true,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent14-outlet")return live_20261117_late_keeper(argc,argv,true,true,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-opponent14-outlet-area")return live_20261117_opponent14_outlet_area(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player3-area")return live_20261117_opponent14_outlet_area(argc,argv,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player7-area")return live_20261117_opponent14_outlet_area(argc,argv,false,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-player2-area")return live_20261117_opponent14_outlet_area(argc,argv,false,false,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-restart")return live_20261117_late_restart(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-goal-area")return live_20261117_late_goal_area(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-opponent21-area")return live_20261117_late_goal_area(argc,argv,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-opponent12-area")return live_20261117_late_goal_area(argc,argv,2);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-area-shot")return live_20261117_late_area_shot(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-opponent21-action5")return live_20261117_late_area_shot(argc,argv,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-opponent12-action5")return live_20261117_late_area_shot(argc,argv,2);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-opponent12-action5-controlled")return live_20261117_late_area_shot(argc,argv,2,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player5-menu")return live_20261117_late_player5_menu(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player5-defense")return live_20261117_late_player5_menu(argc,argv,true);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player5-continue")return live_20261117_late_player5_menu(argc,argv,2);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-outlet-player5-pass")return live_20261117_late_player5_menu(argc,argv,3);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-outlet-player5-defense")return live_20261117_late_player5_menu(argc,argv,4);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-outlet-player5-continue")return live_20261117_late_player5_menu(argc,argv,5);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player3-pass")return live_20261117_late_player5_menu(argc,argv,6);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player7-pass")return live_20261117_late_player5_menu(argc,argv,8);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player7-defense")return live_20261117_late_player5_menu(argc,argv,9);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player7-continue")return live_20261117_late_player5_menu(argc,argv,10);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-player2-pass")return live_20261117_late_player5_menu(argc,argv,11);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-player2-continue")return live_20261117_late_player5_menu(argc,argv,12);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player3-continue")return live_20261117_late_player5_menu(argc,argv,7);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player2-neutral")return live_20261117_neutral(argc,argv,2,118);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player2-neutral")return live_20261117_neutral(argc,argv,2,55);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-opponent12-neutral")return live_20261117_neutral(argc,argv,12,47);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-player1-neutral")return live_20261117_neutral(argc,argv,1,31);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-player1-contact")return live_20261117_contact(argc,argv,1,23);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-player10-contact")return live_20261117_contact(argc,argv,10,16);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent19-neutral")return live_20261117_neutral(argc,argv,19,22);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent14-neutral")return live_20261117_neutral(argc,argv,14,14);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent14-fallback")return live_20261117_neutral(argc,argv,14,13);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent14-next-fallback")return live_20261117_neutral(argc,argv,14,12);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-neutral")return live_20261117_neutral(argc,argv,20,10);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-fallback")return live_20261117_neutral(argc,argv,20,9);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-next-fallback")return live_20261117_neutral(argc,argv,20,7);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-player10-neutral")return live_20261117_neutral(argc,argv,10,19);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-player9-neutral")return live_20261117_neutral(argc,argv,9,0);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-interval")return live_20261117_added_interval(argc,argv);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-interval-player18-neutral")return live_20261117_neutral(argc,argv,18,180);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-interval-player18-decision")return live_20261117_opponent19_decision(argc,argv,178,18);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-interval-player18-next")return live_20261117_neutral(argc,argv,18,177);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-added-interval-player18-next-decision")return live_20261117_opponent19_decision(argc,argv,176,18);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent19-decision")return live_20261117_opponent19_decision(argc,argv,20,19);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent14-decision")return live_20261117_opponent19_decision(argc,argv,13,14);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent14-next-decision")return live_20261117_opponent19_decision(argc,argv,12,14);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent14-third-decision")return live_20261117_opponent19_decision(argc,argv,10,14);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-decision")return live_20261117_opponent19_decision(argc,argv,9,20);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-goalkick-opponent20-next-decision")return live_20261117_opponent19_decision(argc,argv,7,20);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-opponent12-decision")return live_20261117_opponent19_decision(argc,argv,45,12);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player7-contact")return live_20261117_contact(argc,argv,7,120);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player8-contact")return live_20261117_contact(argc,argv,8,57);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player7-late-contact")return live_20261117_contact(argc,argv,7,105);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-player2-contact")return live_20261117_contact(argc,argv,2,113);
+ if(argc!=1 && std::string(argv[1])=="--check-live-20261117-late-player2-contact")return live_20261117_contact(argc,argv,2,50);
  if(argc==5 && std::string(argv[1])=="--check-equalizer-interception-control") {
   using namespace captain;std::ifstream session(argv[2],std::ios::binary),pack(argv[3],std::ios::binary);
   auto state=std::make_unique<MatchRuntimeState>();state->session=load_phase_session(session);state->mode=MatchTimingMode::provisional_demo;state->demo_rng=50075;
   auto content=std::make_unique<MatchContent>();content->data=load_shot_content(pack);MatchContentIdentity identity{};identity[0]=42;
   verify_equalizer_interception_control(*state,*content,identity,argv[4]);return 0;
  }
- if(argc!=1){if(std::string(argv[1])=="--check-player1-defended-shot")return player1_defended_shot_check(argc,argv);if(std::string(argv[1])=="--check-player2-free-pass-timeout")return player2_free_pass_timeout_check(argc,argv);if(std::string(argv[1])=="--check-player2-post-pass-contact")return player2_post_pass_contact_check(argc,argv);if(std::string(argv[1])=="--check-player3-free-pass-race")return player3_free_pass_race_check(argc,argv);if(std::string(argv[1])=="--check-five-defender-third-contact")return five_defender_third_contact_check(argc,argv);if(std::string(argv[1])=="--check-five-defender-first-contact")return five_defender_first_contact_check(argc,argv);if(std::string(argv[1])=="--check-first-keeper-recovery-fraction")return first_keeper_recovery_fraction_check(argc,argv);if(std::string(argv[1])=="--check-first-opponent-area-entry")return first_opponent_area_entry_check(argc,argv);if(std::string(argv[1])=="--check-generic-defended-shot-choice")return generic_defended_shot_choice_check(argc,argv);if(std::string(argv[1])=="--check-generic-action2-field-ai")return generic_action2_field_ai_check(argc,argv);if(std::string(argv[1])=="--check-first-generic-field-ai")return first_generic_field_ai_check(argc,argv);if(std::string(argv[1])=="--check-continuous-flight-terminal")return continuous_flight_terminal_check(argc,argv);if(std::string(argv[1])=="--check-first-encounter-fraction")return first_encounter_fraction_check(argc,argv);if(std::string(argv[1])=="--check-first-defended-free-pass-runtime")return first_defended_free_pass_runtime_check(argc,argv);if(std::string(argv[1])=="--check-first-free-pass-runtime")return first_free_pass_runtime_check(argc,argv);if(std::string(argv[1])=="--check-first-match-create")return first_match_create_check(argc,argv);if(std::string(argv[1])=="--check-first-match-roster")return first_match_roster_check(argc,argv);if(std::string(argv[1])=="--check-initial-kickoff-runtime")return initial_kickoff_runtime_check(argc,argv);if(std::string(argv[1])=="--check-flight-special")return ordinary_flight_special_check(argc,argv);if(std::string(argv[1])=="--check-flight-nonterminal")return ordinary_flight_nonterminal_check(argc,argv);if(std::string(argv[1])=="--check-ordinary-flight-defender")return ordinary_flight_defender_check(argc,argv);if(std::string(argv[1])=="--check-pass-defense-runtime")return pass_defense_runtime_check(argc,argv);if(std::string(argv[1])=="--compare-keeper-outlet-choices")return keeper_outlet_choices(argc,argv);if(std::string(argv[1])=="--compare-human-keeper-menu")return human_keeper_menu_comparison(argc,argv);if(std::string(argv[1])=="--compare-opponent-shot-defender" || std::string(argv[1])=="--compare-opponent-shot-defender-terminal")return opponent_shot_defender_comparison(argc,argv);if(std::string(argv[1])=="--compare-field-defense-skip")return defense_skip_comparison(argc,argv);if(std::string(argv[1])=="--compare-unopposed-ai-shot")return unopposed_shot_comparison(argc,argv);if(std::string(argv[1]).rfind("--compare-human-shot",0)==0 || std::string(argv[1])=="--compare-goal-kickoff")return shot_comparisons(argc,argv);return comparisons(argc,argv);}
+ if(argc!=1){if(std::string(argv[1])=="--check-retry-player3-goal-interception")return retry_player3_goal_interception_check(argc,argv);if(std::string(argv[1])=="--check-retry-player5-goal-race")return retry_player5_goal_race_check(argc,argv);if(std::string(argv[1])=="--check-retry-player9-next-pass")return retry_player9_next_pass_check(argc,argv);if(std::string(argv[1])=="--check-retry-player7-next-pass")return retry_player7_next_pass_check(argc,argv);if(std::string(argv[1])=="--check-retry-shot-keeper")return retry_shot_keeper_check(argc,argv);if(std::string(argv[1])=="--check-retry-opponent12-one-two")return retry_opponent12_one_two_check(argc,argv);if(std::string(argv[1])=="--check-retry-live-defender")return retry_live_defender_check(argc,argv);if(std::string(argv[1])=="--check-retry-player3-interception")return retry_player3_interception_check(argc,argv);if(std::string(argv[1])=="--check-live-first-same-cell-race")return live_first_same_cell_race_check(argc,argv);if(std::string(argv[1])=="--check-live-free-pass-opponent")return live_free_pass_opponent_check(argc,argv);if(std::string(argv[1])=="--check-live-same-cell-teammate")return live_same_cell_teammate_check(argc,argv);if(std::string(argv[1])=="--check-player10-late-pass-defender")return player10_late_pass_defender_check(argc,argv);if(std::string(argv[1])=="--check-player2-clock12-defenders")return player2_clock12_defenders_check(argc,argv);if(std::string(argv[1])=="--check-player3-clock22-first")return player3_clock22_first_check(argc,argv);if(std::string(argv[1])=="--check-player3-late-defense")return player3_late_defense_check(argc,argv);if(std::string(argv[1])=="--check-player6-late-first-defender")return player6_late_first_defender_check(argc,argv);if(std::string(argv[1])=="--check-player6-late-defense")return player6_late_defense_check(argc,argv);if(std::string(argv[1])=="--check-player13-keeper-outlet")return player13_keeper_outlet_check(argc,argv);if(std::string(argv[1])=="--check-player12-late-keeper-outlet")return player12_late_keeper_outlet_check(argc,argv);if(std::string(argv[1])=="--check-player12-late-shot-clock")return player12_late_shot_clock_check(argc,argv);if(std::string(argv[1])=="--check-player12-late-prompt")return player12_late_prompt_check(argc,argv);if(std::string(argv[1])=="--check-player17-control-area")return player17_control_area_check(argc,argv);if(std::string(argv[1])=="--check-player19-current-choice")return player19_current_choice_check(argc,argv);if(std::string(argv[1])=="--check-player9-five-defender")return player9_five_defender_check(argc,argv);if(std::string(argv[1])=="--check-player20-keeper-outlet")return player20_keeper_outlet_check(argc,argv);if(std::string(argv[1])=="--check-player20-current-choice")return player20_current_choice_check(argc,argv);if(std::string(argv[1])=="--check-player8-pass-first")return player8_pass_first_check(argc,argv);if(std::string(argv[1])=="--check-player16-pass-facing")return player16_pass_facing_check(argc,argv);if(std::string(argv[1])=="--check-player1-pass-first")return player1_pass_first_check(argc,argv);if(std::string(argv[1])=="--check-player15-one-two")return player15_one_two_check(argc,argv);if(std::string(argv[1])=="--check-player5-pass-facing")return player5_pass_facing_check(argc,argv);if(std::string(argv[1])=="--check-player14-outlet")return player14_outlet_check(argc,argv);if(std::string(argv[1])=="--check-player14-keeper-position")return player14_keeper_position_check(argc,argv);if(std::string(argv[1])=="--check-player14-shot-clock")return player14_shot_clock_check(argc,argv);if(std::string(argv[1])=="--check-player20-prompt")return player20_prompt_check(argc,argv);if(std::string(argv[1])=="--check-player7-tackle-loss")return player7_tackle_loss_check(argc,argv);if(std::string(argv[1])=="--check-player1-defended-shot")return player1_defended_shot_check(argc,argv);if(std::string(argv[1])=="--check-player2-free-pass-timeout")return player2_free_pass_timeout_check(argc,argv);if(std::string(argv[1])=="--check-player2-post-pass-contact")return player2_post_pass_contact_check(argc,argv);if(std::string(argv[1])=="--check-player3-free-pass-race")return player3_free_pass_race_check(argc,argv);if(std::string(argv[1])=="--check-five-defender-third-contact")return five_defender_third_contact_check(argc,argv);if(std::string(argv[1])=="--check-five-defender-first-contact")return five_defender_first_contact_check(argc,argv);if(std::string(argv[1])=="--check-first-keeper-recovery-fraction")return first_keeper_recovery_fraction_check(argc,argv);if(std::string(argv[1])=="--check-first-opponent-area-entry")return first_opponent_area_entry_check(argc,argv);if(std::string(argv[1])=="--check-generic-defended-shot-choice")return generic_defended_shot_choice_check(argc,argv);if(std::string(argv[1])=="--check-generic-action2-field-ai")return generic_action2_field_ai_check(argc,argv);if(std::string(argv[1])=="--check-first-generic-field-ai")return first_generic_field_ai_check(argc,argv);if(std::string(argv[1])=="--check-continuous-flight-terminal")return continuous_flight_terminal_check(argc,argv);if(std::string(argv[1])=="--check-first-encounter-fraction")return first_encounter_fraction_check(argc,argv);if(std::string(argv[1])=="--check-first-defended-free-pass-runtime")return first_defended_free_pass_runtime_check(argc,argv);if(std::string(argv[1])=="--check-first-free-pass-runtime")return first_free_pass_runtime_check(argc,argv);if(std::string(argv[1])=="--check-first-match-create")return first_match_create_check(argc,argv);if(std::string(argv[1])=="--check-first-match-roster")return first_match_roster_check(argc,argv);if(std::string(argv[1])=="--check-initial-kickoff-runtime")return initial_kickoff_runtime_check(argc,argv);if(std::string(argv[1])=="--check-flight-special")return ordinary_flight_special_check(argc,argv);if(std::string(argv[1])=="--check-flight-nonterminal")return ordinary_flight_nonterminal_check(argc,argv);if(std::string(argv[1])=="--check-ordinary-flight-defender")return ordinary_flight_defender_check(argc,argv);if(std::string(argv[1])=="--check-pass-defense-runtime")return pass_defense_runtime_check(argc,argv);if(std::string(argv[1])=="--compare-keeper-outlet-choices")return keeper_outlet_choices(argc,argv);if(std::string(argv[1])=="--compare-human-keeper-menu")return human_keeper_menu_comparison(argc,argv);if(std::string(argv[1])=="--compare-opponent-shot-defender" || std::string(argv[1])=="--compare-opponent-shot-defender-terminal")return opponent_shot_defender_comparison(argc,argv);if(std::string(argv[1])=="--compare-field-defense-skip")return defense_skip_comparison(argc,argv);if(std::string(argv[1])=="--compare-unopposed-ai-shot")return unopposed_shot_comparison(argc,argv);if(std::string(argv[1]).rfind("--compare-human-shot",0)==0 || std::string(argv[1])=="--compare-goal-kickoff")return shot_comparisons(argc,argv);return comparisons(argc,argv);}
  const auto result=regular_tests();
+ test_keeper_outlet_checkpoint();
  test_defended_arrival(deferred_defended_test->state,deferred_defended_test->content,deferred_defended_test->seq,deferred_defended_test->identity);
  test_human_defended_arrival(deferred_human_defended_test->state,deferred_human_defended_test->content,deferred_human_defended_test->seq,deferred_human_defended_test->identity);
  test_free_pass(deferred_free_pass_test->state,deferred_free_pass_test->content,deferred_free_pass_test->seq,deferred_free_pass_test->identity);
  test_human_shot(deferred_human_shot_test->state,deferred_human_shot_test->content,deferred_human_shot_test->identity);
  test_retained_action_invalidation(deferred_human_shot_test->state,deferred_human_shot_test->content,deferred_human_shot_test->identity);
  test_retained_action_control(deferred_retained_control_test->state,deferred_retained_control_test->content,deferred_retained_control_test->identity);
+ test_pass_recipient_menu_cursor(deferred_retained_control_test->state,deferred_retained_control_test->content,deferred_retained_control_test->identity);
+ test_unopposed_pass_variant(deferred_pass_prepared_test->state,deferred_pass_prepared_test->content);
  test_control_motion_fraction(deferred_retained_control_test->state,deferred_retained_control_test->content);
  test_pass_field_handoff(deferred_pass_prepared_test->state,deferred_pass_prepared_test->content);
  test_goal_kickoff(deferred_human_shot_test->state,deferred_human_shot_test->content,deferred_human_shot_test->identity);
  test_unopposed_ai_pass(deferred_unopposed_ai_pass_test->state,deferred_unopposed_ai_pass_test->content,deferred_unopposed_ai_pass_test->identity);
  test_opponent_shot_gate(deferred_unopposed_ai_pass_test->state,deferred_unopposed_ai_pass_test->content,deferred_unopposed_ai_pass_test->identity);
  return result;
+} catch(const std::exception& e) {
+ std::cerr<<"Match runtime test exception: "<<e.what()<<'\n';return 1;
 }

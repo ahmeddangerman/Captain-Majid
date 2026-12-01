@@ -5,6 +5,10 @@
 #include "captain/flight_contact.hpp"
 namespace captain {
 struct SessionBallStepResult;
+struct PassReceiverPosition { std::uint8_t x,y,cell; };
+// Original $E6EC reads the current receiver's integer position. Fractions and
+// all field state are retained; callers apply the returned high bytes.
+PassReceiverPosition current_pass_receiver_position(const FieldPhaseState& field,std::uint8_t recipient);
 struct AreaFlightAcknowledgement {
  std::uint8_t x_fraction,y_fraction,distance,facing,motion;
  std::uint16_t prior_vx,prior_vy;

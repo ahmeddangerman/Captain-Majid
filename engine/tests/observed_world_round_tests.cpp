@@ -643,6 +643,37 @@ int main(int argc,char** argv) {
         const auto legacy = advance_control_field_round(state, profiles, movement, control, world, buttons);
         const auto no_events = advance_observed_control_field_round(state, profiles, movement, control, world, observed);
         if (bytes(legacy.state) != bytes(no_events.state) || no_events.consumed_polls != 22) return 1;
+        // The sampled cursor shares the same round kernel and never invents missing samples.
+        auto cursor=begin_observed_field_round(state);
+        for(unsigned slot=0;slot<22;++slot) {
+            const auto before=bytes(cursor.state); const auto prior_slot=cursor.slot;
+            bool absent_rejected=false;
+            try { (void)advance_observed_field_slot(cursor,std::nullopt,profiles,movement,control,world); }
+            catch(const std::invalid_argument&) { absent_rejected=true; }
+            if(!absent_rejected || bytes(cursor.state)!=before || cursor.slot!=prior_slot) return 1;
+            if(slot==1 || slot==11 || slot==21) {
+                std::istringstream saved(before,std::ios::binary);
+                cursor.state=load_phase_session(saved); // Cursor metadata remains external to existing save formats.
+            }
+            cursor=advance_observed_field_slot(cursor,observed[slot],profiles,movement,control,world);
+            if(cursor.slot!=slot+1 || cursor.complete!=(slot==21)) return 1;
+        }
+        if(bytes(cursor.state)!=bytes(no_events.state)) return 1;
+        bool complete_rejected=false;
+        try { (void)advance_observed_field_slot(cursor,observed[0],profiles,movement,control,world); }
+        catch(const std::invalid_argument&) { complete_rejected=true; }
+        if(!complete_rejected) return 1;
+        auto malformed=begin_observed_field_round(state); malformed.state.control.reset();
+        auto travel_sample=observed[0]; travel_sample.travel_observed=true;
+        bool malformed_rejected=false;
+        try { (void)advance_observed_field_slot(malformed,travel_sample,profiles,movement,control,world); }
+        catch(const std::invalid_argument&) { malformed_rejected=true; }
+        if(!malformed_rejected || malformed.slot!=0 || malformed.state.control) return 1;
+        auto interrupted=begin_observed_field_round(state); auto interruption=observed[0]; interruption.buttons.held=64;
+        const auto interrupted_before=bytes(interrupted.state); bool interruption_rejected=false;
+        try { (void)advance_observed_field_slot(interrupted,interruption,profiles,movement,control,world); }
+        catch(const std::invalid_argument&) { interruption_rejected=true; }
+        if(!interruption_rejected || bytes(interrupted.state)!=interrupted_before || interrupted.slot!=0) return 1;
         for (auto& event : observed) {
             event.random_first = 49; event.random_second = 55;
             event.travel_observed = true; event.travel_held = 1; event.travel_speed = 928;

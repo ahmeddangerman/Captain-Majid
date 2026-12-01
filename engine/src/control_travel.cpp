@@ -26,6 +26,33 @@ PhaseSessionState advance_session_control_travel(const PhaseSessionState& input,
     return state;
 }
 
+std::uint16_t load_control_travel_speed(const FieldPlayerRecord& player, std::uint8_t side,
+                                        const PlayerProfileMappings& profiles,
+                                        const FieldPhaseContent& movement,
+                                        const ControlMovementContent& control) {
+    if (side != 0 && side != 11)
+        throw std::invalid_argument("Control travel speed requires side 0 or 11");
+    const auto& content = movement.profiles;
+    std::uint8_t speed_profile;
+    if (player.player_id == 0 || player.player_id == 11) {
+        const auto reference = resolve_player_profile_reference(player, profiles);
+        const MovementProfileEntry* entry;
+        if (reference.effective_type < 35) entry = &content.ordinary[reference.effective_type];
+        else {
+            const auto index = unsigned(reference.effective_type) - 35u;
+            if (index >= content.alternate.size())
+                throw std::invalid_argument("Missing alternate movement metadata");
+            entry = &content.alternate[index];
+        }
+        speed_profile = entry->speed_profile;
+        if (speed_profile >= content.speeds.size())
+            throw std::invalid_argument("Missing movement speed profile");
+    } else {
+        speed_profile = load_movement_profile(player, side, profiles, content).speed_profile;
+    }
+    return control.carrier_speeds[speed_profile];
+}
+
 ProfiledControlTravelResult advance_profiled_session_control_travel(
     const PhaseSessionState& input, std::uint8_t held, const PlayerProfileMappings& profiles,
     const FieldPhaseContent& movement, const ControlMovementContent& control) {
@@ -36,11 +63,10 @@ ProfiledControlTravelResult advance_profiled_session_control_travel(
     if (field.side == 0 && !(held & 15u)) return {input, std::nullopt};
     const auto id = field.ball_owner;
     const auto& stats = field.roster[id];
-    const auto profile = load_movement_profile(
+    const auto speed = load_control_travel_speed(
         {id, stats.type, static_cast<std::uint8_t>(stats.stamina),
          static_cast<std::uint8_t>(stats.stamina >> 8), stats.level},
-        field.side, profiles, movement.profiles);
-    const auto speed = control.carrier_speeds[profile.speed_profile];
+        field.side, profiles, movement, control);
     return {advance_session_control_travel(input, speed, held), speed};
 }
 }

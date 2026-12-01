@@ -43,6 +43,16 @@ unsigned number(const std::string& token) {
 }
 const char* phase_name(captain::FieldSessionPhase phase) {
     switch (phase) {
+    case captain::FieldSessionPhase::direct_keeper_prepared: return "direct goalkeeper prepared";
+    case captain::FieldSessionPhase::direct_keeper_compared: return "direct goalkeeper compared";
+    case captain::FieldSessionPhase::direct_keeper_outlet_control_entry: return "direct goalkeeper outlet control entry";
+    case captain::FieldSessionPhase::direct_keeper_outlet_received: return "direct goalkeeper outlet received";
+    case captain::FieldSessionPhase::direct_keeper_outlet_flight: return "direct goalkeeper outlet flight";
+    case captain::FieldSessionPhase::direct_keeper_outlet_target: return "direct goalkeeper outlet target";
+    case captain::FieldSessionPhase::direct_keeper_outlet_pass: return "direct goalkeeper outlet pass";
+    case captain::FieldSessionPhase::direct_keeper_outlet_placed: return "direct goalkeeper outlet placed";
+    case captain::FieldSessionPhase::direct_keeper_outlet_chosen: return "direct goalkeeper outlet chosen";
+    case captain::FieldSessionPhase::direct_keeper_possession: return "direct goalkeeper possession";
     case captain::FieldSessionPhase::player8_area_keeper_chosen: return "player8 goal-area goalkeeper chosen";
     case captain::FieldSessionPhase::player8_area_shot_prepared: return "player8 goal-area shot prepared";
     case captain::FieldSessionPhase::player8_area_keeper_compared: return "player8 goal-area goalkeeper contact compared";
@@ -1295,6 +1305,8 @@ int main(int argc, char** argv) {
         std::string capture;
         for (int i = 3; i < argc; ++i) {
             const std::string option = argv[i];
+            // Match the option in groups to keep MSVC's nesting depth bounded.
+            bool handled=true;
             if (option == "--interactive") interactive = true;
             else if (option == "--resume") run_resume = true;
             else if (option == "--recover") run_recovery = true;
@@ -1440,7 +1452,11 @@ int main(int argc, char** argv) {
             else if (option == "--prepare-basic-shot") run_prepare_basic_shot = true;
             else if (option == "--ack-sampled-unaffordable-shot") run_reject_sampled_shot = true;
             else if (option == "--begin-sampled-human-pass-target") begin_human_pass = true;
-            else if (option == "--begin-ordinary-human-pass-target") begin_ordinary_human_pass = true;
+            else handled=false;
+            if(handled)continue;
+
+            handled=true;
+            if (option == "--begin-ordinary-human-pass-target") begin_ordinary_human_pass = true;
             else if (option == "--confirm-ordinary-human-pass-target") confirm_ordinary_human_pass = true;
             else if (option == "--begin-ordinary-pass-defenses") begin_ordinary_defenses = true;
             else if (option == "--prepare-ordinary-pass") prepare_ordinary_pass = true;
@@ -1581,7 +1597,11 @@ int main(int argc, char** argv) {
                 std::array<unsigned,10> values{};for(auto& value:values)value=number(argv[++i]);
                 player5_defense=values;
             }
-            else if (option == "--capture-sampled-score24-dribble-defense") {
+            else handled=false;
+            if(handled)continue;
+
+            handled=true;
+            if (option == "--capture-sampled-score24-dribble-defense") {
                 if(i+2>=argc || score24_dribble_defense)throw std::invalid_argument("Expected one 2-4 defender action and subtype");
                 std::array<unsigned,2> values{};for(auto& value:values){value=number(argv[++i]);if(value>255)throw std::invalid_argument("Defender choice must be bytes");}
                 score24_dribble_defense=values;
@@ -1745,7 +1765,10 @@ int main(int argc, char** argv) {
                 if (++i >= argc || selected_recovery_file) throw std::invalid_argument("Expected one selected recovery file");
                 selected_recovery_file = argv[i];
             }
-            else if (option == "--dispatch-shot") {
+            else handled=false;
+            if(handled)continue;
+
+            if (option == "--dispatch-shot") {
                 if (++i >= argc || dispatch_elapsed) throw std::invalid_argument("Expected one dispatch elapsed byte");
                 dispatch_elapsed = number(argv[i]);
             }

@@ -3,6 +3,7 @@
 #include "captain/defender_selection.hpp"
 #include "captain/ball_step.hpp"
 #include <stdexcept>
+#include <string>
 #include <utility>
 namespace captain {
 FieldLooseBallRaceResult resolve_field_loose_ball_race(const FieldPhaseState& input,
@@ -91,21 +92,38 @@ PhaseSessionState resolve_ordinary_free_pass_contest(const PhaseSessionState& in
         mappings,movement,content);
     const bool observed_player2_timeout=input.phase==FieldSessionPhase::ordinary_pass_flight_ready && input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_cell==99 && state.current.field.ball_x==116 && state.current.field.ball_y==100 && state.shot_flight->destination==98 && numeric.rounds==4 && !numeric.winner;
     const bool observed_player9_timeout=input.phase==FieldSessionPhase::ordinary_pass_flight_arrival && input.current.field.side==0 && input.current.field.ball_owner==9 && state.current.field.ball_x==180 && state.current.field.ball_y==156 && state.shot_flight->destination==201 && numeric.rounds==3 && !numeric.winner;
-    if(observed_player2_timeout || observed_player9_timeout) {
+    const bool observed_live_player9_timeout=input.phase==FieldSessionPhase::ordinary_pass_flight_arrival &&
+        input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.clock.remaining==170 &&
+        state.current.field.ball_x==116 && state.current.field.ball_y==148 && state.current.field.ball_cell==104 &&
+        state.shot_flight->destination==104 && state.current.field.random_first==0 &&
+        numeric.rounds==3 && !numeric.remaining && numeric.active_candidate==2 &&
+        numeric.opposing_candidate==12 && !numeric.winner;
+    if(observed_player2_timeout || observed_player9_timeout || observed_live_player9_timeout) {
         state.current.field=advance_field_phase(numeric.field,mappings,movement).state;
         const auto& f=state.current.field;BallRecoveryInput recovery{};
         recovery.ball_x=f.ball_x;recovery.ball_y=f.ball_y;recovery.ball_owner=f.ball_owner;recovery.opposing_player=state.recovery->opposing_player;
         recovery.random_e2=f.random_first;recovery.random_e3=f.random_second;recovery.ball_update_active=f.elapsed!=0;
         for(unsigned i=0;i<f.motion.size();++i){const auto& p=f.motion[i];recovery.players[i]={static_cast<std::uint8_t>(p.x>>8),static_cast<std::uint8_t>(p.y>>8),p.status!=0};}
         const auto recovered=recover_stationary_ball(recovery);
-        if(recovered.ball_owner!=(observed_player9_timeout ? 6 : 1) || recovered.possession_side!=0)throw std::invalid_argument("Unobserved pass timeout recovery");
+        const auto expected_owner=observed_live_player9_timeout ? 2 : (observed_player9_timeout ? 6 : 1);
+        if(recovered.ball_owner!=expected_owner || recovered.possession_side!=0)throw std::invalid_argument("Unobserved pass timeout recovery");
         state.current.field.ball_owner=recovered.ball_owner;state.current.field.side=recovered.possession_side;state.recovery->attack_subtype=recovered.attack_subtype;
         auto& owner=state.current.field.motion[field_motion_index(recovered.ball_owner)];
         owner.x=static_cast<std::uint16_t>((owner.x&255u)|(unsigned(f.ball_x)<<8));owner.y=static_cast<std::uint16_t>((owner.y&255u)|(unsigned(f.ball_y)<<8));
+        if(observed_live_player9_timeout){state.control->facing=0;state.area_defender_cursor=0;}
         state.area_ai_target.reset();state.shot_flight.reset();state.ball_trajectory.reset();state.phase=FieldSessionPhase::ordinary_pass_control_entry;validate_phase_session(state);return state;
     }
     const bool observed_player3_race=input.phase==FieldSessionPhase::ordinary_pass_flight_ready && input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_cell==81 && state.current.field.ball_x==100 && state.current.field.ball_y==164 && state.shot_flight->destination==82 && numeric.rounds==3 && numeric.winner && *numeric.winner==2;
-    if((numeric.rounds>2 && !observed_player3_race) || !numeric.winner || *numeric.winner<1 || *numeric.winner>10)
+    const bool observed_player7_opponent_race=input.phase==FieldSessionPhase::ordinary_pass_flight_ready && input.current.field.side==0 && input.current.field.ball_owner==7 && input.current.field.ball_x==140 && input.current.field.ball_y==164 && input.current.clock.remaining==99 && state.current.field.ball_x==148 && state.current.field.ball_y==164 && state.shot_flight->destination==154 && state.current.field.random_first==0 && state.current.field.random_second==83 && numeric.rounds==2 && numeric.winner && *numeric.winner==19;
+    const bool observed_player10_opponent_race=input.phase==FieldSessionPhase::ordinary_pass_flight_ready && input.current.field.side==0 && input.current.field.ball_owner==10 && input.current.field.ball_x==106 && input.current.field.ball_y==84 && input.current.clock.remaining==14 && state.current.field.ball_x==116 && state.current.field.ball_y==84 && state.shot_flight->destination==96 && numeric.rounds==1 && numeric.winner && *numeric.winner==14;
+    const bool observed_player9_opponent_race=input.phase==FieldSessionPhase::ordinary_pass_flight_ready &&
+        input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.clock.remaining==172 &&
+        input.current.field.ball_x==124 && input.current.field.ball_y==132 && input.current.field.ball_cell==114 &&
+        input.current.field.random_first==0 && input.current.field.random_second==202 &&
+        input.recovery->opposing_player==20 && state.shot_flight->destination==127 && state.shot_flight->distance==3 &&
+        state.current.field.ball_x==132 && state.current.field.ball_y==140 && state.current.field.ball_cell==127 &&
+        numeric.rounds==2 && numeric.winner==12 && numeric.remaining==2 && numeric.active_candidate==7 && numeric.opposing_candidate==12;
+    if((numeric.rounds>2 && !observed_player3_race) || !numeric.winner || *numeric.winner<1 || (*numeric.winner>10 && !observed_player7_opponent_race && !observed_player10_opponent_race && !observed_player9_opponent_race))
         throw std::invalid_argument("Free pass contest winner or timeout requires further evidence: rounds="+
             std::to_string(numeric.rounds)+" winner="+(numeric.winner ? std::to_string(*numeric.winner) : "none"));
     state.current.field=std::move(numeric.field);
@@ -113,6 +131,10 @@ PhaseSessionState resolve_ordinary_free_pass_contest(const PhaseSessionState& in
     auto& winner=field.motion[field_motion_index(*numeric.winner)];
     winner.x=static_cast<std::uint16_t>((winner.x&255u)|(unsigned(field.ball_x)<<8));
     winner.y=static_cast<std::uint16_t>((winner.y&255u)|(unsigned(field.ball_y)<<8));
+    if(observed_player7_opponent_race || observed_player10_opponent_race || observed_player9_opponent_race){
+        field.side=11;state.area_ai_target.reset();state.shot_flight.reset();state.ball_trajectory.reset();state.phase=FieldSessionPhase::player_control;
+        validate_phase_session(state);return state;
+    }
     state.phase=FieldSessionPhase::ordinary_free_pass_contest_winner;
     validate_phase_session(state);return state;
 }

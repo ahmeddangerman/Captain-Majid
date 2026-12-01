@@ -2,6 +2,19 @@
 #include "captain/shot_power.hpp"
 #include <stdexcept>
 namespace captain {
+FieldDefenderPreparationResult prepare_direct_keeper_action(const FieldPlayerRecord& player,
+    std::uint8_t action,std::uint8_t subtype,const GoalkeeperProfiles& profiles,
+    const DirectKeeperMoveContent& content,const std::array<std::uint8_t,192>& strength_curve) {
+    if((player.player_id!=0 && player.player_id!=11) || (action!=5 && action!=6) || subtype!=0)
+        throw std::invalid_argument("Unsupported direct goalkeeper move");
+    const auto slot=static_cast<unsigned>(action-5);const auto skill=content.skill_selectors[slot];
+    if(skill<23 || skill>30)throw std::invalid_argument("Invalid direct goalkeeper skill selector");
+    const auto profile=resolve_player_profile_reference(player,profiles);
+    if(profile.profile_id>=profiles.skills.size())throw std::invalid_argument("Missing goalkeeper skill profile");
+    const auto& move=content.ordinary_moves[slot];
+    const auto index=standard_skill_index(profiles.skills[profile.profile_id][skill-23],player.level,move.skill_modifier);
+    return {skill,index,strength_curve[index],move.effect,static_cast<std::uint16_t>(move.cost_low|((unsigned(move.cost_high_flags)&3u)<<8))};
+}
 PreparedKeeperResult prepare_goalkeeper(const PreparedKeeperInput& input,
     const GoalkeeperProfiles& profiles, const GoalkeeperMoveContent& content) {
     if ((input.side != 0 && input.side != 11) ||

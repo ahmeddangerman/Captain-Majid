@@ -278,6 +278,31 @@ int main(){try{
  for(auto& pair:ai_attack_data.area_comparison->variation)pair={100,100};
  ai_attack_data.area_comparison->thresholds={200,100,50,0};
  ai_attack_data.field_comparison.eligibility.resize(10);
+ // Original shot dispatch skips a keeper block or a field defender who does not engage.
+ check(opponent_area_shot_skips_defender(0,4) && opponent_area_shot_skips_defender(11,4) &&
+       opponent_area_shot_skips_defender(2,5) && opponent_area_shot_skips_defender(21,6),
+       "Original shot dispatch skips matching keeper and field choices");
+ check(!opponent_area_shot_skips_defender(0,5) && !opponent_area_shot_skips_defender(2,4) &&
+       !opponent_area_shot_skips_defender(3,3),"Other shot defender choices require comparison");
+ rejects([&]{opponent_area_shot_skips_defender(22,4);});
+ rejects([&]{opponent_area_shot_skips_defender(2,7);});
+ // Controlled opponent shot: explicit random bytes only, no scheduler/presentation.
+ ai_attack_data.defense.skill_selectors[3]={1,1,1};
+ ai_attack_data.defense.moves[3]={{3,0,9,0}};
+ ai_attack_data.field_comparison.attack_groups[0]=2;
+ ai_attack_data.field_comparison.defense_groups[3]=1;
+ ai_attack_data.field_comparison.variation.resize(10);
+ ai_attack_data.field_comparison.variation[9]={100,100};
+ ai_attack_data.field_comparison.thresholds={200,100,50,0};
+ const FieldPlayerRecord shot_defender{2,1,100,0,0};
+ const auto shot_contact=compare_opponent_area_shot_defender(shot_defender,1,1,8,40,50,1,ai_attack_data);
+ check(shot_contact.defender.energy.stamina==91 && shot_contact.defender.energy.cost==9 &&
+       shot_contact.defender.preparation.move_effect==3 && shot_contact.comparison.incoming_power==8,
+       "Opponent shot field defender uses shared preparation, energy and comparison");
+ rejects([&]{compare_opponent_area_shot_defender({0,1,100,0,0},1,1,8,40,50,1,ai_attack_data);});
+ rejects([&]{compare_opponent_area_shot_defender(shot_defender,0,1,8,40,50,1,ai_attack_data);});
+ rejects([&]{compare_opponent_area_shot_defender(shot_defender,1,0,8,40,50,1,ai_attack_data);});
+ rejects([&]{compare_opponent_area_shot_defender(shot_defender,1,1,8,40,50,5,ai_attack_data);});
  auto contact_input=announced.state;const auto contact_id=contact_input.scheduling->selected_ids[0];
  contact_input.current.field.roster[contact_id].type=1;
  contact_input.current.field.roster[contact_id].stamina=100;
@@ -297,6 +322,10 @@ int main(){try{
  rejects([&]{std::istringstream bad(bad_encoding);load_phase_session(bad);});
  bad_encoding=contact_bytes;bad_encoding[411]=2;
  rejects([&]{std::istringstream bad(bad_encoding);load_phase_session(bad);});
+ auto legacy_missing_contact=contact_bytes.substr(0,398);
+ legacy_missing_contact[10]='y';
+ legacy_missing_contact.resize(412,'\0');
+ rejects([&]{std::istringstream bad(legacy_missing_contact);load_phase_session(bad);});
  auto legacy_announced=announced_bytes;legacy_announced[10]='x';legacy_announced.resize(398);
  std::istringstream legacy_announced_stream(legacy_announced);
  check(bytes(load_phase_session(legacy_announced_stream))==announced_bytes,"Legacy x announcement loads without contact context");

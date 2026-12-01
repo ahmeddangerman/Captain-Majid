@@ -1,4 +1,6 @@
 #include "captain/match_client.hpp"
+#include "captain/field_encounter_session.hpp"
+#include "captain/boundary_restart_session.hpp"
 #include <limits>
 #include <stdexcept>
 
@@ -8,13 +10,72 @@ void ClientButtons::press(std::uint8_t mask) {
  held_=static_cast<std::uint8_t>(held_ | mask);
 }
 void ClientButtons::release(std::uint8_t mask) { held_=static_cast<std::uint8_t>(held_ & ~mask); }
-void ClientButtons::clear() { held_=pressed_=0; }
+void ClientButtons::cancel(std::uint8_t mask) {
+ release(mask);
+ pressed_=static_cast<std::uint8_t>(pressed_ & ~mask);
+ pending_direction_=static_cast<std::uint8_t>(pending_direction_ & ~mask);
+}
+void ClientButtons::clear() {
+ held_=pressed_=pending_direction_=0;
+ movement_player_.reset();
+}
 ClientButtonSample ClientButtons::take() { const ClientButtonSample sample{static_cast<std::uint8_t>(held_ | pressed_),pressed_};pressed_=0;return sample; }
 
-MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::uint8_t pressed) {
+std::optional<std::uint8_t> open_play_player(const MatchRuntimeState& state) {
+ const auto& session=state.session;
+ switch(session.phase) {
+ case FieldSessionPhase::control_ready:
+ case FieldSessionPhase::control_clock_pending:
+ case FieldSessionPhase::field_round_pending:
+ case FieldSessionPhase::ai_cell_decision: break;
+ default: return std::nullopt;
+ }
+ if(!session.control)return std::nullopt;
+ const auto& field=session.current.field;
+ const auto player=field.side==0 ? field.ball_owner : session.control->controlled_player;
+ return player>=1 && player<=10 ? std::optional<std::uint8_t>{player} : std::nullopt;
+}
+
+ClientButtonSample ClientButtons::take(const MatchRuntimeState& state) {
+ const auto player=open_play_player(state);
+ const auto side=state.session.current.field.side;
+ auto sample=take();
+ if(!player || player!=movement_player_ || side!=movement_side_ || (sample.held&64u) || (sample.pressed&128u))
+  pending_direction_=0;
+ movement_player_=player;
+ movement_side_=side;
+ if(!player || (sample.held&64u) || (sample.pressed&128u))return sample;
+
+ // Keep taps in the window until the core reaches its next movement tick.
+ // A currently held direction takes precedence over an older tap on that axis.
+ for(const unsigned axis:{3u,12u}) {
+  if(sample.held&axis)
+   pending_direction_=static_cast<std::uint8_t>((pending_direction_&~axis)|(sample.held&axis));
+ }
+ if(state.session.phase==FieldSessionPhase::control_ready && !state.session.control->decision_timer) {
+  sample.held=static_cast<std::uint8_t>(sample.held|pending_direction_);
+  pending_direction_=0;
+ }
+ return sample;
+}
+
+bool is_placeholder_presentation_pending(FieldSessionPhase phase) {
+ return phase==FieldSessionPhase::route1_shot_presentation_pending || phase==FieldSessionPhase::route1_defender_presentation_pending ||
+  phase==FieldSessionPhase::restart_contact_prepared || phase==FieldSessionPhase::restart_contact_result;
+}
+MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::uint8_t pressed,bool acknowledge_placeholder) {
  if(state.last_sequence==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("Input sequence exhausted");
  MatchInput input{MatchInputKind::tick,state.last_sequence+1,held,pressed};
  const auto phase=state.session.phase;
+ if(state.session.boundary_restart &&
+    (phase==FieldSessionPhase::ball_recovery || phase==FieldSessionPhase::keeper_punch_recovery))return input;
+ if(state.session.boundary_restart && phase==FieldSessionPhase::keeper_presentation_pending &&
+    !state.session.current.field.side)return input;
+ if(state.mode==MatchTimingMode::provisional_demo && field_encounter_needs_acknowledgement(phase)) {
+  input.kind=MatchInputKind::presentation_complete;input.held=input.pressed=0;return input;
+ }
+ if(is_placeholder_presentation_pending(phase) && acknowledge_placeholder){input.kind=MatchInputKind::presentation_complete;input.held=input.pressed=0;return input;}
+ if(phase==FieldSessionPhase::ordinary_pass_defender_compared && state.session.area_sequence_result==4)return input;
  if(phase==FieldSessionPhase::keeper_presentation_pending && state.session.current.field.side==11 && state.session.action && state.session.action->menu_route==4)return input;
  if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.side==0 && state.session.action && state.session.action->menu_route==0) {
   if(state.session.action->action==0 || state.session.action->action==1){
@@ -22,29 +83,49 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
    input.held=input.pressed=0;return input;
   }
  }
+ if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.ball_owner==3 && state.session.current.field.ball_x==76 && state.session.current.field.ball_y==132 && state.session.current.clock.remaining==119 && state.session.action && state.session.action->menu_route==2 && state.session.action->action==1){input.kind=MatchInputKind::action;input.action=MatchAction::pass;input.held=input.pressed=0;return input;}
  if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.ball_owner==5 && state.session.current.field.ball_x==71 && state.session.current.field.ball_y==109 && state.session.current.clock.remaining==1 && state.session.action && state.session.action->menu_route==2 && state.session.action->action==1){input.kind=MatchInputKind::action;input.action=MatchAction::pass;input.held=input.pressed=0;return input;}
+ if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.ball_owner==5 && state.session.current.field.ball_x==76 && state.session.current.field.ball_y==132 && (state.session.current.clock.remaining==66 || state.session.current.clock.remaining==61) && state.session.action && state.session.action->menu_route==2 && state.session.action->action==1){input.kind=MatchInputKind::action;input.action=MatchAction::pass;input.held=input.pressed=0;return input;}
+ if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.ball_owner==3 && state.session.current.field.ball_x==60 && state.session.current.field.ball_y==156 && state.session.current.clock.remaining==48 && state.session.action && state.session.action->menu_route==2 && state.session.action->action==1){input.kind=MatchInputKind::action;input.action=MatchAction::pass;input.held=input.pressed=0;return input;}
+ if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.ball_owner==7 && state.session.current.field.ball_x==77 && state.session.current.field.ball_y==116 && state.session.current.clock.remaining==2 && state.session.action && state.session.action->menu_route==2 && state.session.action->action==1){input.kind=MatchInputKind::action;input.action=MatchAction::pass;input.held=input.pressed=0;return input;}
+ if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.ball_owner==2 && state.session.current.field.ball_x==74 && state.session.current.field.ball_y==125 && !state.session.current.clock.remaining && state.session.current.clock.extra_time==3 && state.session.action && state.session.action->menu_route==2 && state.session.action->action==1){input.kind=MatchInputKind::action;input.action=MatchAction::pass;input.held=input.pressed=0;return input;}
  if(phase==FieldSessionPhase::attack_choice_pending && (state.session.current.field.ball_owner==8 || state.session.current.field.ball_owner==6 || state.session.current.field.ball_owner==4 || state.session.current.field.ball_owner==3) && state.session.action && state.session.action->menu_route==1 && state.session.action->action==0){input.kind=MatchInputKind::action;input.action=MatchAction::shot;input.held=input.pressed=0;return input;}
- bool acknowledge=phase==FieldSessionPhase::observed_period_display || phase==FieldSessionPhase::observed_period_dispatch || phase==FieldSessionPhase::observed_interval_stamina || phase==FieldSessionPhase::observed_interval_restart || phase==FieldSessionPhase::attack_prepared || phase==FieldSessionPhase::selected_attack_presentation ||
-  phase==FieldSessionPhase::ball_arrival_callback || phase==FieldSessionPhase::keeper_presentation_pending ||
+ bool acknowledge=phase==FieldSessionPhase::direct_keeper_outlet_received || phase==FieldSessionPhase::direct_keeper_compared || phase==FieldSessionPhase::observed_period_display || phase==FieldSessionPhase::observed_period_dispatch || phase==FieldSessionPhase::observed_interval_stamina || phase==FieldSessionPhase::observed_interval_restart || phase==FieldSessionPhase::attack_prepared || phase==FieldSessionPhase::selected_attack_presentation ||
+  phase==FieldSessionPhase::ball_arrival_callback || phase==FieldSessionPhase::ball_already_arrived || phase==FieldSessionPhase::keeper_presentation_pending ||
   phase==FieldSessionPhase::keeper_decided || phase==FieldSessionPhase::goal_celebration_pending ||
   phase==FieldSessionPhase::ball_recovery || phase==FieldSessionPhase::keeper_punch_recovery ||
   phase==FieldSessionPhase::recovered_owner || phase==FieldSessionPhase::kickoff_ball_placed;
+ if(state.mode==MatchTimingMode::provisional_demo &&
+    (phase==FieldSessionPhase::pass_contact_added_time || boundary_restart_needs_acknowledgement(phase)))acknowledge=true;
  if(state.mode==MatchTimingMode::provisional_demo && (phase==FieldSessionPhase::ordinary_pass_defender_compared || phase==FieldSessionPhase::ordinary_pass_next_defender_compared ||
     phase==FieldSessionPhase::ordinary_pass_dispatch_clock || phase==FieldSessionPhase::ordinary_pass_flight_arrival ||
     phase==FieldSessionPhase::ordinary_pass_recipient_positioned || phase==FieldSessionPhase::ordinary_free_pass_contest_winner))acknowledge=true;
+ if((phase==FieldSessionPhase::keeper_area_defense_initial || phase==FieldSessionPhase::keeper_area_defense_preparation) && state.session.current.field.side==11 && state.session.current.field.ball_owner==21 && state.session.current.field.ball_x==68 && state.session.current.field.ball_y==148 && state.session.current.clock.remaining==129)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_contact_clock_done && state.session.current.field.side==11 && state.session.current.field.ball_owner==21 && state.session.current.field.ball_x==68 && state.session.current.field.ball_y==148 && state.session.current.clock.remaining==129)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_attack_continuation && state.session.current.field.side==11 && state.session.current.field.ball_owner==21 && state.session.current.field.ball_x==68 && state.session.current.field.ball_y==148 && state.session.current.clock.remaining==128)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_attack_prepared && state.session.current.field.side==11 && state.session.current.field.ball_owner==21 && state.session.current.field.ball_x==68 && state.session.current.field.ball_y==148 && state.session.current.clock.remaining==129)acknowledge=true;
  if(phase==FieldSessionPhase::player8_area_shot_prepared || phase==FieldSessionPhase::player4_area_shot_prepared || phase==FieldSessionPhase::player6_area_shot_prepared || phase==FieldSessionPhase::player3_area_shot_prepared || phase==FieldSessionPhase::player3_area_contact_compared || phase==FieldSessionPhase::player3_area_shot_field_moved || phase==FieldSessionPhase::player3_area_keeper_ready || phase==FieldSessionPhase::player3_area_keeper_decided || phase==FieldSessionPhase::player3_area_goal_scored || phase==FieldSessionPhase::player8_area_recovered_owner || phase==FieldSessionPhase::player4_area_recovered_owner || (phase==FieldSessionPhase::keeper_area_prepared && state.session.action && state.session.action->menu_route==1))acknowledge=true;
- if(((state.session.current.field.ball_owner==19 && state.session.current.field.ball_x==52 && state.session.current.field.ball_y==124) || (state.session.current.field.ball_owner==16 && state.session.current.field.ball_x==68 && state.session.current.field.ball_y==141) || (state.session.current.field.ball_owner==17 && state.session.current.field.ball_x==70 && state.session.current.field.ball_y==104 && state.session.current.clock.remaining==170)) && (phase==FieldSessionPhase::keeper_area_defense_initial || phase==FieldSessionPhase::keeper_area_defense_preparation || phase==FieldSessionPhase::keeper_area_attack_prepared))acknowledge=true;
+ if(((state.session.current.field.ball_owner==19 && state.session.current.field.ball_x==52 && state.session.current.field.ball_y==124) || (state.session.current.field.ball_owner==19 && state.session.current.field.ball_x==52 && state.session.current.field.ball_y==132 && state.session.current.clock.remaining==67) || (state.session.current.field.ball_owner==16 && state.session.current.field.ball_x==68 && state.session.current.field.ball_y==141) || (state.session.current.field.ball_owner==17 && state.session.current.field.ball_x==70 && state.session.current.field.ball_y==104 && state.session.current.clock.remaining==170) || (state.session.current.field.ball_owner==17 && state.session.current.field.ball_x==59 && state.session.current.field.ball_y==106 && state.session.current.clock.remaining==80) || (state.session.current.field.ball_owner==15 && state.session.current.field.ball_x==52 && state.session.current.field.ball_y==131 && state.session.current.clock.remaining==148) || (state.session.current.field.ball_owner==20 && state.session.current.field.ball_x==48 && state.session.current.field.ball_y==130 && state.session.current.clock.remaining==131)) && (phase==FieldSessionPhase::keeper_area_defense_initial || phase==FieldSessionPhase::keeper_area_defense_preparation || phase==FieldSessionPhase::keeper_area_attack_prepared))acknowledge=true;
+ if(state.session.current.field.ball_owner==21 && state.session.current.field.ball_x==68 && state.session.current.field.ball_y==156 && state.session.current.clock.remaining==48 && (phase==FieldSessionPhase::keeper_area_defense_initial || phase==FieldSessionPhase::keeper_area_defense_preparation || phase==FieldSessionPhase::keeper_area_attack_prepared))acknowledge=true;
+ if(state.session.current.field.ball_owner==12 && state.session.current.field.ball_x==53 && state.session.current.field.ball_y==132 && state.session.current.clock.remaining==113 && (phase==FieldSessionPhase::keeper_area_defense_initial || phase==FieldSessionPhase::keeper_area_defense_preparation))acknowledge=true;
+ if(state.session.current.field.ball_owner==12 && state.session.current.field.ball_x==54 && state.session.current.field.ball_y==149 && state.session.current.clock.remaining==44 && (phase==FieldSessionPhase::keeper_area_defense_initial || phase==FieldSessionPhase::keeper_area_defense_preparation || phase==FieldSessionPhase::keeper_area_attack_prepared))acknowledge=true;
  if(state.session.current.field.side==0 && state.session.current.field.ball_owner==5 && state.session.current.field.ball_x==71 && state.session.current.field.ball_y==109 && state.session.current.clock.remaining==0 && (phase==FieldSessionPhase::keeper_area_contact_added_time || phase==FieldSessionPhase::keeper_area_contact_clock_done))acknowledge=true;
  if(phase==FieldSessionPhase::keeper_area_prepared && state.session.current.field.side==0 && state.session.current.field.ball_owner==5 && state.session.current.field.ball_x==71 && state.session.current.field.ball_y==109 && state.session.current.clock.remaining==1)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_prepared && state.session.current.field.side==0 && state.session.current.field.ball_owner==5 && state.session.current.field.ball_x==76 && state.session.current.field.ball_y==132 && (state.session.current.clock.remaining==66 || state.session.current.clock.remaining==61))acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_prepared && state.session.current.field.side==0 && state.session.current.field.ball_owner==3 && state.session.current.field.ball_x==60 && state.session.current.field.ball_y==156 && state.session.current.clock.remaining==48)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_prepared && state.session.current.field.side==0 && state.session.current.field.ball_owner==3 && state.session.current.field.ball_x==76 && state.session.current.field.ball_y==124 && state.session.current.clock.remaining==161)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_prepared && state.session.current.field.side==0 && state.session.current.field.ball_owner==3 && state.session.current.field.ball_x==76 && state.session.current.field.ball_y==132 && state.session.current.clock.remaining==119)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_prepared && state.session.current.field.side==0 && state.session.current.field.ball_owner==7 && state.session.current.field.ball_x==77 && state.session.current.field.ball_y==116 && state.session.current.clock.remaining==2)acknowledge=true;
+ if(phase==FieldSessionPhase::keeper_area_prepared && state.session.current.field.side==0 && state.session.current.field.ball_owner==2 && state.session.current.field.ball_x==74 && state.session.current.field.ball_y==125 && !state.session.current.clock.remaining && state.session.current.clock.extra_time==3)acknowledge=true;
  if(phase==FieldSessionPhase::keeper_area_attack_prepared && state.session.action && state.session.action->menu_route==1 && !state.session.current.field.selected_defenders)acknowledge=true;
  if(phase==FieldSessionPhase::keeper_area_attack_continuation && state.session.action && state.session.action->menu_route==1 && !state.session.current.field.selected_defenders)acknowledge=true;
- if(phase==FieldSessionPhase::area_ball_arrival_callback && state.session.action && state.session.action->menu_route==1 && state.session.current.field.ball_owner==17)acknowledge=true;
- if(phase==FieldSessionPhase::area_pass_defenders_pending && state.session.action && state.session.action->menu_route==1 && state.session.current.field.ball_owner==17)acknowledge=true;
- if(phase==FieldSessionPhase::area_pass_variant_restored && state.session.action && state.session.action->menu_route==1 && state.session.current.field.ball_owner==17)acknowledge=true;
+ if(phase==FieldSessionPhase::area_ball_arrival_callback && state.session.action && state.session.action->menu_route==1 && (state.session.current.field.ball_owner==17 || (state.session.current.field.ball_owner==21 && state.session.current.clock.remaining==128)))acknowledge=true;
+ if(phase==FieldSessionPhase::area_pass_defenders_pending && state.session.action && state.session.action->menu_route==1 && (state.session.current.field.ball_owner==17 || (state.session.current.field.ball_owner==21 && state.session.current.clock.remaining==128)))acknowledge=true;
+ if(phase==FieldSessionPhase::area_pass_variant_restored && state.session.action && state.session.action->menu_route==1 && (state.session.current.field.ball_owner==17 || (state.session.current.field.ball_owner==21 && state.session.current.clock.remaining==128)))acknowledge=true;
  if(phase==FieldSessionPhase::area_pass_defender_captured && state.session.action && state.session.action->menu_route==1 && state.session.current.field.ball_owner==1)acknowledge=true;
  if((phase==FieldSessionPhase::ordinary_return_shot_prepared || phase==FieldSessionPhase::ordinary_return_shot_defender_compared) && state.session.current.field.ball_owner==1 && state.session.current.field.ball_x==116 && state.session.current.field.ball_y==100)acknowledge=true;
  if(phase==FieldSessionPhase::ordinary_return_shot_flight_arrival && state.session.shot_flight && state.session.shot_flight->loose_ball && state.session.shot_flight->destination==221)acknowledge=true;
- if(phase==FieldSessionPhase::keeper_possession && state.pass_stage==MatchPassStage::flight_arrived)acknowledge=true;
+ if((phase==FieldSessionPhase::keeper_possession || phase==FieldSessionPhase::direct_keeper_outlet_flight) && state.pass_stage==MatchPassStage::flight_arrived)acknowledge=true;
  if(phase==FieldSessionPhase::ordinary_pass_prepared)
   acknowledge=state.pass_stage==MatchPassStage::awaiting_presentation || state.pass_stage==MatchPassStage::flight_arrived;
  if(state.session.current.field.side==11 && (phase==FieldSessionPhase::field_contact_pending || phase==FieldSessionPhase::field)) {

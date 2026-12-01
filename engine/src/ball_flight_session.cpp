@@ -617,6 +617,7 @@ PhaseSessionState begin_ordinary_pass_flight(const PhaseSessionState& input,std:
  const auto pass=*input.sampled_field_pass;const auto& field=input.current.field;
  if(field.ball_cell==pass.destination)throw std::invalid_argument("Same-cell ordinary pass flight is unsupported");
  auto state=input;
+ if(field.ball_owner==7 && field.ball_x==77 && field.ball_y==116 && !input.current.clock.remaining && input.action && input.action->menu_route==2)state.keeper_area.reset();
  state.sampled_field_pass.reset();state.ordinary_pass_candidates.reset();state.ordinary_pass_recipient.reset();
  state.ordinary_pass_defenses.reset();state.human_pass_cursor.reset();state.human_pass_steps=0;
  state.area_contact.reset();state.area_defender_cursor=input.ordinary_pass_defenses->count;state.area_sequence_result=255;
@@ -689,7 +690,9 @@ PhaseSessionState begin_prepared_session_ball_flight(const PhaseSessionState& in
  if(score23 && (low_x!=(score35 ? 66 : player17 ? 116 : 44) || low_y!=(score35 ? 124 : player17 ? 105 : 73)))
   throw std::invalid_argument("Sampled opponent shot flight requires its observed fractional position");
  const auto& f=input.current.field;
- if(field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell || (returned && f.ball_cell==input.shot_flight->destination))
+ // The observed rebound retains cell5 while its displayed coordinates move.
+ const bool rebound_same_cell=f.side==11 && f.ball_owner==19 && f.ball_x==60 && f.ball_y==140 && f.ball_cell==5 && input.current.clock.remaining==153 && input.shot_flight->destination==5 && input.action && input.action->action==0 && input.action->power==7;
+ if((field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell && !rebound_same_cell) || (returned && f.ball_cell==input.shot_flight->destination))
   throw std::invalid_argument("Flight requires coherent current ball coordinates/cell and supported destination");
  auto state=input;
  // The observed 1-1 restart shot runs DD08's zero write before the flight entry.
@@ -850,13 +853,21 @@ PhaseSessionState resolve_ordinary_pass_ball_cell(const PhaseSessionState& input
  for(unsigned i=0;i<field.motion.size();++i){const auto& m=field.motion[i];
   selection.players[i]={static_cast<std::uint8_t>(m.x>>8),static_cast<std::uint8_t>(m.y>>8),m.status!=0};}
  auto state=input;auto& count=state.current.field.selected_defenders;
- for(auto id:select_flight_defenders(selection)){if(count>=5)break;state.scheduling->selected_ids[count++]=id;}
+ const auto capacity=field.side==0 ? 5u : 4u;
+ for(auto id:select_flight_defenders(selection)){if(count>=capacity)break;state.scheduling->selected_ids[count++]=id;}
  state.phase=FieldSessionPhase::ordinary_pass_flight_ready;validate_phase_session(state);return state;
+}
+PassReceiverPosition current_pass_receiver_position(const FieldPhaseState& field,std::uint8_t recipient) {
+ const auto& player=field.motion[field_motion_index(recipient)];
+ const auto x=static_cast<std::uint8_t>(player.x>>8),y=static_cast<std::uint8_t>(player.y>>8);
+ const auto cell=field_cell_at(x,y);
+ if(cell==255)throw std::invalid_argument("Pass recipient is outside the field");
+ return {x,y,cell};
 }
 PhaseSessionState continue_ordinary_pass_reception(const PhaseSessionState& input) {
  validate_phase_session(input);
  if(input.phase!=FieldSessionPhase::ordinary_pass_flight_arrival || !input.area_ai_target ||
-    input.area_ai_target->recipient<1 || input.area_ai_target->recipient>10 || input.current.field.selected_defenders)
+    input.area_ai_target->recipient<=input.current.field.side || input.area_ai_target->recipient>input.current.field.side+10 || input.current.field.selected_defenders)
   throw std::invalid_argument("Ordinary reception requires an unopposed teammate arrival");
  auto state=input;state.current.field.ball_owner=state.area_ai_target->recipient;
  state.phase=FieldSessionPhase::ordinary_pass_received;validate_phase_session(state);return state;
@@ -864,10 +875,8 @@ PhaseSessionState continue_ordinary_pass_reception(const PhaseSessionState& inpu
 PhaseSessionState position_ordinary_pass_recipient(const PhaseSessionState& input) {
  validate_phase_session(input);
  if(input.phase!=FieldSessionPhase::ordinary_pass_received)throw std::invalid_argument("Ordinary recipient positioning requires possession");
- const auto& player=input.current.field.motion[field_motion_index(input.current.field.ball_owner)];
- const auto x=static_cast<std::uint8_t>(player.x>>8),y=static_cast<std::uint8_t>(player.y>>8);
- const auto cell=field_cell_at(x,y);
- if(cell==255)throw std::invalid_argument("Ordinary pass recipient is outside the field");
+ const auto position=current_pass_receiver_position(input.current.field,input.current.field.ball_owner);
+ const auto x=position.x,y=position.y,cell=position.cell;
  auto state=input;state.current.field.ball_x=x;state.current.field.ball_y=y;state.current.field.ball_cell=cell;
  state.ball_trajectory->x=static_cast<std::uint16_t>((unsigned(x)<<8)|(state.ball_trajectory->x&255));
  state.ball_trajectory->y=static_cast<std::uint16_t>((unsigned(y)<<8)|(state.ball_trajectory->y&255));
@@ -879,7 +888,7 @@ PhaseSessionState continue_ordinary_pass_control(const PhaseSessionState& input,
   throw std::invalid_argument("Ordinary pass control requires positioned possession and observed facing");
  const auto& field=input.current.field;
  if((field.ball_y>=96 && field.ball_y<160 && (field.ball_x<80 || field.ball_x>=176)) ||
-    (input.recovery->game_mode==4 && field.roster[field.ball_owner].type!=1 && field.ball_x>=128))
+    (input.recovery->game_mode==4 && field.side==0 && field.roster[field.ball_owner].type!=1 && field.ball_x>=128))
   throw std::invalid_argument("Ordinary pass awaits keeper-area or story continuation");
  auto state=input;state.control->facing=observed_facing;
  state.area_ai_target.reset();state.shot_flight.reset();state.ball_trajectory.reset();

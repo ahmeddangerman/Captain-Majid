@@ -3,6 +3,16 @@
 #include <stdexcept>
 
 namespace captain {
+std::uint8_t postcompare_defender_result(std::uint8_t result_code, std::uint8_t selected_count,
+    std::uint8_t defender_id, std::uint8_t defense_action, std::uint8_t ball_x,
+    std::uint8_t ball_y, std::uint8_t random_first) {
+    if (!selected_count || result_code ||
+        ((defender_id == 0 || defender_id == 11) ? defense_action == 4 :
+         defense_action == 5 || defense_action == 6)) return result_code;
+    const bool keeper_area = ball_y >= 96 && ball_y < 160 && (ball_x < 80 || ball_x >= 176);
+    return random_first <= (keeper_area ? 15 : 63) ? 4 : result_code;
+}
+
 DefenderOutcomeResult resolve_defender_outcome(const DefenderOutcomeInput& input) {
     if ((input.possession_side != 0 && input.possession_side != 11) || input.result_code > 4) {
         throw std::invalid_argument("Defender outcome needs a valid side and result code");

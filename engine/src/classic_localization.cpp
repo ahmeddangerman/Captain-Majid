@@ -1,0 +1,350 @@
+#include "captain/classic_localization.hpp"
+
+#include <array>
+
+namespace captain {
+namespace {
+
+constexpr std::wstring_view pick(ClassicLanguage language,
+                                 std::wstring_view en,
+                                 std::wstring_view ar,
+                                 std::wstring_view ja) noexcept {
+    const auto idx = static_cast<unsigned>(language);
+    if (idx == 1u) return ar;
+    if (idx == 2u) return ja;
+    return en;
+}
+
+char ascii_lower(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+std::wstring ltr_number(std::uint64_t value, bool rtl) {
+    auto digits = std::to_wstring(value);
+    return rtl ? (L"\u200e" + digits + L"\u200e") : digits;
+}
+
+} // namespace
+
+std::optional<ClassicLanguage> parse_classic_language(std::string_view code) {
+    std::string normalized;
+    normalized.reserve(code.size());
+    for (char c : code) normalized.push_back(ascii_lower(c));
+    if (normalized == "en" || normalized == "english") return ClassicLanguage::english;
+    if (normalized == "ar" || normalized == "arabic") return ClassicLanguage::arabic;
+    if (normalized == "ja" || normalized == "jp" || normalized == "japanese") return ClassicLanguage::japanese;
+    return std::nullopt;
+}
+
+std::optional<ClassicLanguage> parse_classic_language(std::wstring_view code) {
+    std::string narrow;
+    narrow.reserve(code.size());
+    for (wchar_t c : code) {
+        if (c > 127) return std::nullopt;
+        narrow.push_back(static_cast<char>(c));
+    }
+    return parse_classic_language(std::string_view{narrow});
+}
+
+ClassicChromeText classic_chrome_text(ClassicLanguage language) {
+    ClassicChromeText out{};
+    out.right_to_left = is_classic_rtl(language);
+    out.game_title = pick(language,
+        L"Captain Majid",
+        L"الكابتن ماجد",
+        L"キャプテン翼II");
+    out.live_subtitle = pick(language,
+        L"Classic Mode (Development)",
+        L"الطور الكلاسيكي (نسخة التطوير)",
+        L"クラシックモード（開発版）");
+    out.replay_subtitle = pick(language,
+        L"Classic Replay",
+        L"إعادة المباراة الكلاسيكية",
+        L"クラシックリプレイ");
+    out.clock_prefix = pick(language,
+        L"Clock",
+        L"الوقت",
+        L"残り時間");
+    out.open_play_controls = pick(language,
+        L"Arrow keys  Move player\nZ  Confirm\nX  Menu / back\nSpace  Pause",
+        L"الأسهم  تحريك اللاعب\nZ  تأكيد\nX  القائمة / رجوع\nSpace  إيقاف مؤقت",
+        L"矢印キー  移動\nZ  決定\nX  コマンド / 戻る\nSpace  一時停止");
+    out.menu_controls = pick(language,
+        L"Arrow keys  Choose in menus\nZ  Confirm\nX  Menu / back\nSpace  Pause",
+        L"الأسهم  الاختيار من القائمة\nZ  تأكيد\nX  القائمة / رجوع\nSpace  إيقاف مؤقت",
+        L"矢印キー  コマンド選択\nZ  決定\nX  戻る\nSpace  一時停止");
+    out.replay_controls = pick(language,
+        L"Space  Play / pause\nUp / Down  Step\nLeft / Right  Skip one second\nPage Up / Down  Match events\nHome / End  Start / finish",
+        L"Space  تشغيل / إيقاف\nأعلى / أسفل  خطوة\nيمين / يسار  تخطي ثانية\nPage Up / Down  أحداث المباراة\nHome / End  البداية / النهاية",
+        L"Space  再生 / 停止\n上 / 下  1ステップ\n左 / 右  1秒スキップ\nPage Up / Down  イベント移動\nHome / End  最初 / 最後");
+    out.pass_target_help = pick(language,
+        L"Move the gold target, then press Z.\nX returns to the action menu.",
+        L"حرّك المؤشر الذهبي ثم اضغط Z للتمرير.\nاضغط X للعودة إلى القائمة.",
+        L"黄色いカーソルを動かして Z でパス。\nX でコマンド選択に戻る。");
+    out.teammate_chooser_help = pick(language,
+        L"Up / down to select a teammate.\nZ confirms, X returns.",
+        L"أعلى / أسفل لاختيار زميل.\nاضغط Z للتأكيد أو X للرجوع.",
+        L"上 / 下で味方を選択。\nZ で決定、X で戻る。");
+    out.defenders_set_prompt = pick(language,
+        L"Defenders set. Press Z to continue.",
+        L"تم تحديد الدفاع. اضغط Z للمتابعة.",
+        L"ディフェンス決定。Z で続行。");
+    out.confirm_each_choice_hint = pick(language,
+        L"Z confirms each choice.",
+        L"اضغط Z لتأكيد كل اختيار.",
+        L"Z で各選択を決定。");
+    out.checkpoint_hint = pick(language,
+        L"F5 saves a checkpoint",
+        L"اضغط F5 لحفظ نقطة استعادة",
+        L"F5 でチェックポイント保存");
+    out.legend_line = pick(language,
+        L"Blue: home    Red: opponent    White square: your player",
+        L"الأزرق: فريقك    الأحمر: الخصم    المربع الأبيض: لاعبك الحالي",
+        L"青：味方    赤：相手    白枠：操作中の選手");
+    out.placeholder_Subline = pick(language,
+        L"Original animation and timing pending",
+        L"الرسوم المتحركة والتوقيت الأصلي قيد الاستكمال",
+        L"原作演出・タイミングは未実装");
+    return out;
+}
+
+std::wstring_view classic_banner_text(ClassicBannerKind kind, ClassicLanguage language) {
+    switch (kind) {
+    case ClassicBannerKind::play_in_progress:
+        return pick(language, L"Play in progress", L"اللعب جارٍ", L"試合進行中");
+    case ClassicBannerKind::kickoff:
+        return pick(language, L"Kickoff", L"ضربة البداية", L"キックオフ");
+    case ClassicBannerKind::your_possession:
+        return pick(language, L"Your possession", L"الكرة مع فريقك", L"味方ボール");
+    case ClassicBannerKind::opponent_possession:
+        return pick(language, L"Opponent possession", L"الكرة مع الخصم", L"相手ボール");
+    case ClassicBannerKind::choose_action:
+        return pick(language, L"Choose an action", L"اختر إجراءً", L"コマンドを選択");
+    case ClassicBannerKind::choose_pass_target:
+        return pick(language, L"Choose a pass target", L"اختر موقع التمرير", L"パス先を選択");
+    case ClassicBannerKind::choose_teammate:
+        return pick(language, L"Choose a teammate", L"اختر زميلًا", L"パス相手を選択");
+    case ClassicBannerKind::choose_defense:
+        return pick(language, L"Choose a defense", L"اختر خطة الدفاع", L"ディフェンス選択");
+    case ClassicBannerKind::choose_keeper_action:
+        return pick(language, L"Choose a goalkeeper action", L"اختر تصدي الحارس", L"キーパーコマンド選択");
+    case ClassicBannerKind::shot_placeholder:
+        return pick(language, L"Shot presentation placeholder", L"مشهد التسديدة (مؤقت)", L"シュート演出（仮）");
+    case ClassicBannerKind::defender_placeholder:
+        return pick(language, L"Defender announcement placeholder", L"إعلان المدافع (مؤقت)", L"ディフェンダー表示（仮）");
+    case ClassicBannerKind::goal:
+        return pick(language, L"Goal!", L"هدف!", L"ゴール！");
+    case ClassicBannerKind::halftime:
+        return pick(language, L"Halftime", L"نهاية الشوط الأول", L"ハーフタイム");
+    case ClassicBannerKind::full_time:
+        return pick(language, L"Full Time", L"نهاية المباراة", L"試合終了");
+    case ClassicBannerKind::paused:
+        return pick(language, L"Paused", L"إيقاف مؤقت", L"一時停止");
+    case ClassicBannerKind::play_stopped:
+        return pick(language, L"Play stopped", L"توقف اللعب", L"進行停止");
+    case ClassicBannerKind::replay_playing:
+        return pick(language, L"Playing", L"جاري التشغيل", L"再生中");
+    case ClassicBannerKind::replay_paused:
+        return pick(language, L"Paused", L"متوقف مؤقتًا", L"一時停止中");
+    case ClassicBannerKind::replay_ended:
+        return pick(language, L"End of recording", L"نهاية التسجيل", L"記録終了");
+    case ClassicBannerKind::restart_comparison:
+        return pick(language,L"Free-kick comparison",L"مقارنة الركلة الحرة",L"フリーキックの判定");
+    case ClassicBannerKind::restart_result:
+        return pick(language,L"Free-kick result",L"نتيجة الركلة الحرة",L"フリーキックの結果");
+    case ClassicBannerKind::restart_editor_options:
+        return pick(language,L"Edit player positions",L"تعديل مواقع اللاعبين",L"選手の配置");
+    case ClassicBannerKind::restart_editor_player:
+        return pick(language,L"Choose a home player",L"اختر لاعبًا من فريقك",L"味方選手を選択");
+    case ClassicBannerKind::restart_editor_move:
+        return pick(language,L"Move player",L"حرّك اللاعب",L"選手を移動");
+    case ClassicBannerKind::restart_options:
+        return pick(language,L"Restart options",L"خيارات استئناف اللعب",L"再開メニュー");
+    case ClassicBannerKind::restart_tactics:
+        return pick(language,L"Team tactics",L"خطط الفريق",L"チーム戦術");
+    }
+    return pick(language, L"Play in progress", L"اللعب جارٍ", L"試合進行中");
+}
+
+std::wstring_view classic_direction_label(ClassicDirectionSlot slot, ClassicLanguage language) {
+    switch (slot) {
+    case ClassicDirectionSlot::right:
+        return pick(language, L"Right", L"يمين", L"右");
+    case ClassicDirectionSlot::left:
+        return pick(language, L"Left", L"يسار", L"左");
+    case ClassicDirectionSlot::down:
+        return pick(language, L"Down", L"أسفل", L"下");
+    case ClassicDirectionSlot::up:
+        return pick(language, L"Up", L"أعلى", L"上");
+    }
+    return pick(language, L"Right", L"يمين", L"右");
+}
+
+std::wstring classic_action_label(ClassicActionMenuKind menu, std::uint8_t action_code, ClassicLanguage language) {
+    if (action_code == 255u) {
+        return std::wstring(pick(language, L"Unavailable", L"غير متاح", L"選択不可"));
+    }
+    switch (menu) {
+    case ClassicActionMenuKind::attack:
+        switch (action_code) {
+        case 0: return std::wstring(pick(language, L"Shot", L"تسديدة", L"シュート"));
+        case 1: return std::wstring(pick(language, L"Pass", L"تمريرة", L"パス"));
+        case 2: return std::wstring(pick(language, L"Dribble", L"مراوغة", L"ドリブル"));
+        case 3: return std::wstring(pick(language, L"One-Two", L"هجمة ثنائية (ون-تو)", L"ワンツー"));
+        case 4: return std::wstring(pick(language, L"Clear", L"تشتيت", L"クリア"));
+        case 5: return std::wstring(pick(language, L"Volley / Header", L"تسديدة مباشرة", L"ダイレクト"));
+        case 6: return std::wstring(pick(language, L"Special Move", L"حركة خاصة", L"必殺技"));
+        default: break;
+        }
+        break;
+    case ClassicActionMenuKind::keeper_save:
+        switch (action_code) {
+        case 0: return std::wstring(pick(language, L"Catch", L"إمساك الكرة", L"キャッチ"));
+        case 1: return std::wstring(pick(language, L"Punch", L"إبعاد بالقبضة", L"パンチング"));
+        case 2: return std::wstring(pick(language, L"Special Save", L"تصدٍ خاص", L"必殺セービング"));
+        default: break;
+        }
+        break;
+    case ClassicActionMenuKind::field_defense:
+        switch (action_code) {
+        case 0: return std::wstring(pick(language, L"Tackle", L"زحلقة (افتكاك)", L"タックル"));
+        case 1: return std::wstring(pick(language, L"Intercept", L"قطع التمريرة", L"パスカット"));
+        case 2: return std::wstring(pick(language, L"Block", L"اعتراض (صد)", L"ブロック"));
+        case 6: return std::wstring(pick(language, L"Do Nothing", L"عدم التدخل", L"なにもしない"));
+        default: break;
+        }
+        break;
+    case ClassicActionMenuKind::area_field_defense:
+        switch (action_code) {
+        case 2: return std::wstring(pick(language, L"Intercept", L"قطع التمريرة", L"パスカット"));
+        case 3: return std::wstring(pick(language, L"Block", L"اعتراض التسديدة", L"ブロック"));
+        case 5: return std::wstring(pick(language, L"Mark / Clear", L"تغطية / تشتيت", L"マーク"));
+        case 6: return std::wstring(pick(language, L"Do Nothing", L"عدم التدخل", L"なにもしない"));
+        default: break;
+        }
+        break;
+    case ClassicActionMenuKind::area_keeper_defense:
+        switch (action_code) {
+        case 3: return std::wstring(pick(language, L"Charge Out", L"خروج الحارس", L"とびだす"));
+        case 4: return std::wstring(pick(language, L"Stay in Goal", L"البقاء في المرمى", L"キーパー待機"));
+        default: break;
+        }
+        break;
+    }
+    const bool rtl = is_classic_rtl(language);
+    std::wstring fallback(pick(language, L"Action ", L"إجراء ", L"アクション "));
+    fallback += ltr_number(action_code, rtl);
+    return fallback;
+}
+
+std::wstring classic_restart_style_text(unsigned style, ClassicLanguage language) {
+    return std::wstring(pick(language,L"Style ",L"أسلوب ",L"方式 ")) + ltr_number(style,is_classic_rtl(language));
+}
+std::wstring_view classic_restart_editor_option_text(bool done,ClassicLanguage language) {
+    return done ? pick(language,L"Done",L"انتهيت",L"完了") :
+                  pick(language,L"Move players",L"تحريك اللاعبين",L"選手を移動");
+}
+std::wstring_view classic_restart_editor_help(ClassicBannerKind stage,ClassicLanguage language) {
+    switch(stage) {
+    case ClassicBannerKind::restart_editor_options:
+        return pick(language,L"Up / down  Choose\nZ  Confirm\nSpace  Pause",
+            L"أعلى / أسفل  اختيار\nZ  تأكيد\nSpace  إيقاف مؤقت",
+            L"上下キー  選択\nZ  決定\nSpace  一時停止");
+    case ClassicBannerKind::restart_editor_player:
+        return pick(language,L"Arrow keys  Move target\nZ  Select player\nX  Options\nSpace  Pause",
+            L"الأسهم  تحريك المؤشر\nZ  اختيار اللاعب\nX  الخيارات\nSpace  إيقاف مؤقت",
+            L"矢印キー  カーソル移動\nZ  選手を選択\nX  メニュー\nSpace  一時停止");
+    case ClassicBannerKind::restart_editor_move:
+        return pick(language,L"Arrow keys  Move player\nZ  Keep position\nX  Cancel move\nSpace  Pause",
+            L"الأسهم  تحريك اللاعب\nZ  تثبيت الموقع\nX  إلغاء التحريك\nSpace  إيقاف مؤقت",
+            L"矢印キー  選手を移動\nZ  位置を確定\nX  移動を取り消す\nSpace  一時停止");
+    default:return L"";
+    }
+}
+std::wstring_view classic_restart_editor_empty_text(ClassicLanguage language) {
+    return pick(language,L"No selectable player",L"لا يمكن اختيار لاعب هنا",L"選択できる選手がいません");
+}
+std::wstring classic_restart_editor_move_text(std::uint8_t player_id,ClassicLanguage language) {
+    if(language==ClassicLanguage::japanese)return L"選手"+ltr_number(player_id,false)+L"を移動";
+    return std::wstring(classic_banner_text(ClassicBannerKind::restart_editor_move,language))+L" "+
+           ltr_number(player_id,is_classic_rtl(language));
+}
+std::wstring_view classic_restart_option_text(bool tactics,ClassicLanguage language) {
+    return tactics ? pick(language,L"Team tactics",L"خطط الفريق",L"チーム戦術") :
+                     pick(language,L"Continue",L"متابعة",L"続ける");
+}
+std::wstring_view classic_restart_tactics_notice(ClassicLanguage language) {
+    return pick(language,L"This menu is not available yet.",L"هذه القائمة غير متاحة حاليًا.",L"このメニューはまだ利用できません。");
+}
+std::wstring classic_restart_duel_text(std::uint8_t attack,std::uint8_t keeper,
+                                     std::optional<std::uint8_t> result,ClassicLanguage language) {
+    const auto rtl=is_classic_rtl(language);
+    auto text=std::wstring(pick(language,L"Attack: ",L"الهجوم: ",L"攻撃: "))+ltr_number(attack,rtl);
+    text+=std::wstring(pick(language,L"\nKeeper: ",L"\nالحارس: ",L"\nキーパー: "))+ltr_number(keeper,rtl);
+    if(result)text+=std::wstring(pick(language,L"\nResult: ",L"\nالنتيجة: ",L"\n結果: "))+ltr_number(*result,rtl);
+    return text;
+}
+
+std::wstring classic_clock_text(std::uint16_t remaining, ClassicLanguage language) {
+    const bool rtl = is_classic_rtl(language);
+    std::wstring label(classic_chrome_text(language).clock_prefix);
+    label += L"  ";
+    label += ltr_number(remaining, rtl);
+    return label;
+}
+
+std::wstring classic_score_text(std::optional<std::uint8_t> home_goals,
+                                std::optional<std::uint8_t> away_goals,
+                                ClassicLanguage language) {
+    if (!home_goals || !away_goals) {
+        return L"?  :  ?";
+    }
+    const bool rtl = is_classic_rtl(language);
+    // In RTL layout, home team sits on the right side of the scoreline, matching Practice RTL convention.
+    const auto left_num = rtl ? *away_goals : *home_goals;
+    const auto right_num = rtl ? *home_goals : *away_goals;
+    return ltr_number(left_num, rtl) + L"  :  " + ltr_number(right_num, rtl);
+}
+
+std::wstring classic_controlled_player_text(std::uint8_t player_id, bool ball_carrier, ClassicLanguage language) {
+    const bool rtl = is_classic_rtl(language);
+    const auto num = ltr_number(player_id, rtl);
+    if (language == ClassicLanguage::arabic) {
+        return L"تتحكم باللاعب " + num + (ball_carrier ? L" (حامل الكرة)" : L" (مدافع)");
+    }
+    if (language == ClassicLanguage::japanese) {
+        return L"操作選手 " + num + (ball_carrier ? L"（ボール保持）" : L"（ディフェンス）");
+    }
+    return L"You control player " + num + (ball_carrier ? L" (ball carrier)" : L" (defender)");
+}
+
+std::wstring classic_player_slot_text(std::uint8_t player_id, ClassicLanguage language) {
+    if (player_id == 0u || player_id == 11u) {
+        return std::wstring(pick(language, L"Goalkeeper", L"حارس المرمى", L"ゴールキーパー"));
+    }
+    const bool rtl = is_classic_rtl(language);
+    const auto num = ltr_number(player_id, rtl);
+    if (language == ClassicLanguage::arabic) return L"اللاعب " + num;
+    if (language == ClassicLanguage::japanese) return L"選手 " + num;
+    return L"Player " + num;
+}
+
+std::wstring classic_defender_order_text(unsigned index_one_based, unsigned total, ClassicLanguage language) {
+    const bool rtl = is_classic_rtl(language);
+    const auto idx = ltr_number(index_one_based, rtl);
+    const auto cnt = ltr_number(total, rtl);
+    if (language == ClassicLanguage::arabic) return L"المدافع " + idx + L" من " + cnt;
+    if (language == ClassicLanguage::japanese) return L"ディフェンダー " + idx + L" / " + cnt;
+    return L"Defender " + idx + L" of " + cnt;
+}
+
+std::wstring classic_replay_step_text(std::uint64_t current_step, std::uint64_t total_steps, ClassicLanguage language) {
+    const bool rtl = is_classic_rtl(language);
+    const auto cur = ltr_number(current_step, rtl);
+    const auto tot = ltr_number(total_steps, rtl);
+    if (language == ClassicLanguage::arabic) return L"الخطوة " + cur + L" / " + tot;
+    if (language == ClassicLanguage::japanese) return L"ステップ " + cur + L" / " + tot;
+    return L"Step " + cur + L" / " + tot;
+}
+
+} // namespace captain

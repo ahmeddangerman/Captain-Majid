@@ -55,6 +55,8 @@ AiAreaChoice choose_generic_ai_field_candidate(std::uint8_t id,std::uint8_t flag
  std::uint8_t alternate,std::uint8_t x,std::uint8_t y,std::uint8_t random,
  const PlayerProfileMappings& profiles,const AiFieldChoiceContent& content);
 struct AiAreaAction { AiAreaChoice choice; std::uint8_t action,subtype; };
+// Original ordinary-shot fallback; nonzero special subtypes take precedence.
+std::uint8_t resolve_goal_area_action_subtype(std::uint8_t action,std::uint8_t special,std::uint8_t variant);
 struct AiAreaPlan { std::uint8_t action,subtype,random_first; std::optional<std::uint8_t> recipient{},cell{}; };
 // Field route candidate2: fallback or a pass with a proven empty special-option list.
 AiAreaPlan plan_ai_field_pass_candidate(std::uint8_t type,std::uint8_t flags,std::uint8_t alternate,
@@ -106,6 +108,10 @@ std::uint8_t choose_generic_ai_pass_defense(std::uint8_t id,std::uint8_t flags,s
  const std::array<std::uint8_t,10>& home_types,const PlayerProfileMappings& profiles,const AiPassDefenseContent& content);
 // Observed ordinary shot defenses in the attacking goal area for generic opponent records.
 std::uint8_t choose_generic_ai_goal_area_shot_defense(std::uint8_t id,std::uint8_t flags,std::uint8_t alternate,
+ std::uint8_t x,std::uint8_t y,std::uint8_t random,const PlayerProfileMappings& profiles,
+ const AiAreaChoiceContent& area,const AiPassDefenseContent& defense);
+// Goal-area pass defenses for the observed generic home-area encounters.
+std::uint8_t choose_generic_ai_goal_area_pass_defense(std::uint8_t id,std::uint8_t flags,std::uint8_t alternate,
  std::uint8_t x,std::uint8_t y,std::uint8_t random,const PlayerProfileMappings& profiles,
  const AiAreaChoiceContent& area,const AiPassDefenseContent& defense);
 // Direct opponent types only; generic team resolution and final adjustments pending.

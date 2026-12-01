@@ -28,4 +28,10 @@ BallVelocityContent read_ball_velocity_content(std::istream& input) {
 BallVelocity calculate_ball_velocity(std::uint8_t direction,const BallVelocityContent& content) {
  return {project(static_cast<std::uint8_t>(unsigned(direction)+64u),content),project(direction,content)};
 }
+Action5BallProjection project_action5_ball(std::uint8_t x,std::uint8_t y,std::uint8_t x_fraction,std::uint8_t y_fraction,std::uint8_t direction,const BallVelocityContent& content) {
+ const auto velocity=calculate_ball_velocity(direction,content);
+ const auto px=static_cast<std::uint16_t>((unsigned(x)<<8)+x_fraction+17u*velocity.x);
+ const auto py=static_cast<std::uint16_t>((unsigned(y)<<8)+y_fraction+17u*velocity.y);
+ return {static_cast<std::uint8_t>(px>>8),static_cast<std::uint8_t>(py>>8)};
+}
 }

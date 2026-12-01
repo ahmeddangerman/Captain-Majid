@@ -2,8 +2,11 @@
 #include "captain/defender_selection.hpp"
 #include <stdexcept>
 namespace captain {
-BallStepResult advance_ball_to_next_cell(const BallStepInput& input) {
- if(input.current_cell>=240 || input.destination>=240 ||
+BallStepResult advance_ball_to_next_cell(const BallStepInput& input,BallStepOrigin origin) {
+ const bool keeper_outside=input.current_cell==255 && (input.y>>8)>=80 && (input.y>>8)<176 &&
+    ((origin==BallStepOrigin::home_keeper_outlet && (input.x>>8)<48) ||
+     (origin==BallStepOrigin::boundary_keeper_release && ((input.x>>8)<48 || (input.x>>8)>=208)));
+ if((input.current_cell>=240 && !keeper_outside) || input.destination>=240 ||
     field_cell_at(input.x>>8,input.y>>8)!=input.current_cell)
   throw std::invalid_argument("Ball step requires coherent interior coordinates/cells");
  if(input.current_cell==input.destination)

@@ -11,14 +11,20 @@ void redraw(std::vector<ControlPresentationRequest>& requests) {
 }
 RestartOptionsResult open_prepared_restart_options(const PhaseSessionState& input) {
     validate_phase_session(input);
-    if (input.phase != FieldSessionPhase::selected_field_restart &&
+    const bool goal_foul=input.boundary_restart && input.boundary_restart->caller==BoundaryRestartCaller::goal_foul &&
+        input.phase==FieldSessionPhase::goal_celebration_pending && input.area_sequence_result==0;
+    const bool scored=input.boundary_restart && input.boundary_restart->scored_goal && input.phase==FieldSessionPhase::goal_celebration_pending;
+    const bool general=input.boundary_restart && (input.phase==FieldSessionPhase::restart_options_pending || goal_foul || scored);
+    if (!general && input.phase != FieldSessionPhase::selected_field_restart &&
         input.phase != FieldSessionPhase::selected_goal_restart)
         throw std::invalid_argument("Prepared restart options require a routed restart");
     RestartOptionsResult result{input};
     result.state.restart_options = RestartOptionsContext{
-        input.phase == FieldSessionPhase::selected_goal_restart,4};
+        general?input.boundary_restart->caller==BoundaryRestartCaller::goal_foul:
+                input.phase == FieldSessionPhase::selected_goal_restart,4};
     result.state.phase = FieldSessionPhase::restart_options;
     result.state.current.clock.ball_mode = 0;
+    if(result.state.control)result.state.control->motion_requested=0; // Actual98A4/9D1B redraw.
     redraw(result.presentation);
     result.presentation.push_back({ControlPresentationKind::display,51});
     result.presentation.push_back({ControlPresentationKind::sprite,4});

@@ -5,6 +5,28 @@
 #include <iostream>
 #include <string>
 int main(int argc,char** argv) try {
+ for (unsigned v : {0u,1u,2u,255u}) {
+  if (captain::resolve_goal_area_action_subtype(0,0,static_cast<std::uint8_t>(v))!=v) return 1;
+  if (captain::resolve_goal_area_action_subtype(0,0x83,static_cast<std::uint8_t>(v))!=0x83) return 1;
+  if (captain::resolve_goal_area_action_subtype(1,0,static_cast<std::uint8_t>(v))!=0) return 1;
+  if (captain::resolve_goal_area_action_subtype(1,7,static_cast<std::uint8_t>(v))!=7) return 1;
+ }
+ if(argc==2 && std::string(argv[1])=="--opponent-shot-skip") {
+  unsigned id,action;
+  while(std::cin>>id>>action) {
+   if(id>255 || action>255)return 2;
+   std::cout<<captain::opponent_area_shot_skips_defender(static_cast<std::uint8_t>(id),static_cast<std::uint8_t>(action))<<'\n';
+  }
+  return std::cin.eof()?0:2;
+ }
+ if(argc==2 && std::string(argv[1])=="--goal-area-subtype") {
+  unsigned action,special,variant;
+  while(std::cin>>action>>special>>variant) {
+   if(action>255 || special>255 || variant>255)return 2;
+   std::cout<<unsigned(captain::resolve_goal_area_action_subtype(static_cast<std::uint8_t>(action),static_cast<std::uint8_t>(special),static_cast<std::uint8_t>(variant)))<<'\n';
+  }
+  return 0;
+ }
  if(argc==2 && std::string(argv[1])=="--one-two-recipient") {
   unsigned carrier,x,y;std::array<std::array<std::uint8_t,2>,10> positions{};
   while(std::cin>>carrier>>x>>y) {
@@ -33,6 +55,17 @@ int main(int argc,char** argv) try {
    for(auto& t:teammates){unsigned value;if(!(std::cin>>value) || value>255)return 2;t=static_cast<std::uint8_t>(value);}
    if(id>255 || flags>255 || alternate>255 || x>255 || y>255 || random>255 || variant>255)return 2;
    try{std::cout<<unsigned(captain::choose_generic_ai_pass_defense(id,flags,alternate,x,y,random,variant,teammates,content.field_players,*content.ai_pass_defense))<<'\n';}
+   catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
+  }
+  return std::cin.eof()?0:2;
+ }
+ if(argc==3 && std::string(argv[1])=="--area-pass-defender-generic") {
+  std::ifstream file(argv[2],std::ios::binary);const auto content=captain::load_shot_content(file);
+  if(!content.ai_area_choice || !content.ai_pass_defense)return 2;
+  unsigned id,flags,alternate,x,y,random;
+  while(std::cin>>id>>flags>>alternate>>x>>y>>random){
+   if(id>255 || flags>255 || alternate>255 || x>255 || y>255 || random>255)return 2;
+   try{std::cout<<unsigned(captain::choose_generic_ai_goal_area_pass_defense(id,flags,alternate,x,y,random,content.field_players,*content.ai_area_choice,*content.ai_pass_defense))<<'\n';}
    catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
   return std::cin.eof()?0:2;
@@ -129,6 +162,17 @@ int main(int argc,char** argv) try {
    try {const auto result=captain::choose_ai_field_candidate(type,flags,alt,x,y,r,*content.ai_field_choice);
     std::cout<<unsigned(result.category)<<' '<<unsigned(result.row)<<' '<<unsigned(result.candidate)<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
+  }
+  return std::cin.eof()?0:2;
+ }
+ if(argc==3 && std::string(argv[1])=="--opponent-shot-contact") {
+  std::ifstream file(argv[2],std::ios::binary);const auto content=captain::load_shot_content(file);
+  unsigned id,type,stamina,level,subtype,variant,power,first,second,mode;
+  while(std::cin>>id>>type>>stamina>>level>>subtype>>variant>>power>>first>>second>>mode) {
+   if(id>255 || type>255 || stamina>65535 || level>255 || subtype>255 || variant>255 || power>65535 || first>255 || second>255 || mode>255)return 2;
+   const auto r=captain::compare_opponent_area_shot_defender({static_cast<std::uint8_t>(id),static_cast<std::uint8_t>(type),static_cast<std::uint8_t>(stamina),static_cast<std::uint8_t>(stamina>>8),static_cast<std::uint8_t>(level)},static_cast<std::uint8_t>(subtype),static_cast<std::uint8_t>(variant),static_cast<std::uint16_t>(power),static_cast<std::uint8_t>(first),static_cast<std::uint8_t>(second),static_cast<std::uint8_t>(mode),content);
+   const auto& d=r.defender;const auto& z=r.comparison;
+   std::cout<<d.energy.stamina<<' '<<d.energy.cost<<' '<<unsigned(d.preparation.move_effect)<<' '<<z.defender_power<<' '<<unsigned(z.strength)<<' '<<unsigned(z.loss)<<' '<<unsigned(z.score)<<' '<<unsigned(z.result_code)<<' '<<unsigned(z.subtype)<<' '<<z.incoming_power<<'\n';
   }
   return std::cin.eof()?0:2;
  }
@@ -237,6 +281,12 @@ int main(int argc,char** argv) try {
  auto keeper_special=captain::choose_opponent_keeper_action({11,0,0,0,0},mapping,0,0,keeper);
  auto keeper_regular=captain::choose_opponent_keeper_action({11,0,0,0,0},mapping,0,1,keeper);
  if(keeper_special.action!=0 || keeper_special.subtype!=2 || keeper_regular.action!=1 || keeper_regular.subtype)return 1;
+ for(unsigned i=8;i<12;++i)keeper.rows[0][i]=0x55;
+ const auto direct_keeper=captain::choose_opponent_keeper_action({11,0,0,0,0},mapping,3,181,keeper);
+ if(direct_keeper.action!=5 || direct_keeper.subtype!=0)return 1;
+ for(unsigned i=8;i<12;++i)keeper.rows[0][i]=0x66;
+ const auto direct_keeper6=captain::choose_opponent_keeper_action({11,0,0,0,0},mapping,3,181,keeper);
+ if(direct_keeper6.action!=6 || direct_keeper6.subtype!=0)return 1;
  try {captain::choose_opponent_keeper_action({11,0,0,0,0},mapping,2,0,keeper);return 1;}catch(const std::invalid_argument&){}
  captain::AiFieldChoiceContent field{};field.profile_rows.fill(255);field.profile_rows[23]=0;field.rows.resize(1);
  for(auto& pair:field.low_x_categories)pair={255,255};

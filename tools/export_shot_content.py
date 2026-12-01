@@ -5,6 +5,7 @@ import hashlib
 import struct
 from pathlib import Path
 from reference_cartridge import ReferenceCartridge
+from export_goal_area_keeper_cells import goal_area_keeper_cells
 from verify_action_strength import PAYLOAD_SHA256
 
 
@@ -32,21 +33,107 @@ def no_variant_zero_shot_option(memory, pointer):
     raise ValueError('Shot option list lacks a bounded terminator')
 
 
-def selected_team_bytes(stats, team_id):
+def read_goal_foul_menu_content(menu):
+    """Read the away route5 owning background/title, separate from home arrays."""
+    if bytes(menu[0xD54F:0xD552]) != bytes(menu[0xD6DE + 7:0xD6DE + 10]):
+        raise ValueError('Goal foul keeper icons differ from the supplied shared action icons')
+    if bytes(menu[0xD36A:0xD36E]) != bytes(menu[0xD6E8 + 20:0xD6E8 + 24]):
+        raise ValueError('Goal foul keeper directions differ from the supplied route5 action row')
+    return bytes((menu[0xD35E], menu[0xD361]))
+
+
+def read_boundary_foul_wall_content(gameplay):
+    """Read the distinct A10 wall comparison pair and style-zero thresholds."""
+    pointer = word(gameplay, 0x8D93 + 2 * 10)
+    if not 0x8000 <= pointer <= 0xBFFE:
+        raise ValueError('Foul wall comparison pointer leaves gameplay banks')
+    variation = bytes(gameplay[pointer:pointer + 2])
+    thresholds = bytes(gameplay[0x8B46:0x8B4A])
+    if len(variation) != 2 or len(thresholds) != 4 or not variation[0]:
+        raise ValueError('Invalid foul wall comparison variation')
+    if thresholds[-1] or any(a < b for a, b in zip(thresholds, thresholds[1:])):
+        raise ValueError('Foul wall thresholds must descend to zero')
+    return variation + thresholds
+
+
+def read_goal_foul_content(stats, gameplay):
+    """Read dedicated physical action7..9 rows and their owning comparison."""
+    def record(memory, pointer, length):
+        if not 0x8000 <= pointer or pointer + length > 0xC000:
+            raise ValueError('Goal foul record leaves owning mapped banks')
+        data = bytes(memory[pointer:pointer + length])
+        if len(data) != length:
+            raise ValueError('Truncated goal foul record')
+        return data
+    thresholds = record(stats, 0x8528, 6)
+    for offset in (0, 3):
+        if thresholds[offset + 2] or not thresholds[offset] >= thresholds[offset + 1] >= thresholds[offset + 2]:
+            raise ValueError('Invalid goal foul opponent thresholds')
+    attack_selectors = bytearray(); attack_moves = bytearray()
+    keeper_selectors = bytearray(); keeper_moves = bytearray()
+    for action in range(7, 10):
+        selectors = record(stats, 0x8206 + 3 * action, 3)
+        if not 1 <= selectors[0] <= 30 or any(value != 255 and not 1 <= value <= 30 for value in selectors[1:]):
+            raise ValueError('Invalid goal foul attack skill selector')
+        attack_selectors.extend(selectors)
+        attack_moves.extend(record(stats, word(stats, 0x9460 + 2 * action), 4))
+        selector = stats[0x82C0 + action]
+        if not 23 <= selector <= 30:
+            raise ValueError('Invalid goal foul goalkeeper skill selector')
+        keeper_selectors.append(selector)
+        keeper_moves.extend(record(stats, word(stats, 0x959E + 2 * action), 4))
+    variation = record(gameplay, word(gameplay, 0x8D93 + 18), 2)
+    if not variation[0]:
+        raise ValueError('Goal foul comparison requires a nonzero variation range')
+    return bytes(thresholds + attack_selectors + attack_moves + keeper_selectors + keeper_moves + variation)
+
+
+def read_boundary_foul_regions(gameplay):
+    """Read the five owning FF-terminated bank26 foul-region lists."""
+    regions = []
+    for index in range(5):
+        pointer = word(gameplay, 0x9FB9 + 2 * index)
+        cells = bytearray()
+        for _ in range(241):
+            if not 0x8000 <= pointer < 0xC000:
+                raise ValueError('Foul region list leaves mapped gameplay banks')
+            cell = gameplay[pointer]; pointer += 1
+            if cell == 255:
+                regions.append(bytes(cells))
+                break
+            if cell >= 240 or len(cells) >= 240:
+                raise ValueError('Invalid or oversized foul region list')
+            cells.append(cell)
+        else:
+            raise ValueError('Foul region list lacks a bounded terminator')
+    return regions
+
+
+def selected_team_bytes(stats, team_id, minimum_size=0):
     """Read a caller-selected, original team record; selection remains external."""
     if team_id not in (3, 4, 5, 6):
         raise ValueError('Only traced team IDs 3..6 are supported')
     pointer = word(stats, 0xBAB2 + 2 * (team_id - 3))
-    size = max(stats[0x818E:0x8199]) + 1
+    size = max(max(stats[0x818E:0x8199]) + 1, minimum_size)
     if not (0x8000 <= pointer and pointer + size <= 0xC000):
         raise ValueError('Selected team record is outside the mapped team banks')
     return bytes(stats[pointer:pointer + size])
 
 
-def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False):
+def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False, include_direct_keeper=False, include_area_attack5=False, include_goal_kick=False, include_approach_next=False, include_keeper_cells=False, include_field_encounter=False, include_boundary_restart=False, include_boundary_foul_regions=False, include_goal_foul=False, include_boundary_foul_wall=False):
     if len(rom) != 393232 or rom[:4] != b'NES\x1a' or hashlib.sha256(rom[16:]).hexdigest() != PAYLOAD_SHA256:
         raise ValueError('ROM does not match verified Japanese reference')
     prg = rom[16:262160]
+    include_goal_foul = include_goal_foul or include_boundary_foul_wall
+    include_boundary_foul_regions = include_boundary_foul_regions or include_goal_foul
+    include_boundary_restart = include_boundary_restart or include_boundary_foul_regions
+    include_field_encounter = include_field_encounter or include_boundary_restart
+    include_keeper_cells = include_keeper_cells or include_field_encounter
+    include_approach_next = include_approach_next or include_keeper_cells
+    include_goal_kick = include_goal_kick or include_approach_next
+    include_area_attack5 = include_area_attack5 or include_goal_kick
+    include_direct_keeper = include_direct_keeper or include_area_attack5
+    include_one_two_flight = include_one_two_flight or include_direct_keeper
     include_keeper_defense_menu = include_keeper_defense_menu or include_one_two_flight
     include_corner_formations = include_corner_formations or include_keeper_defense_menu
     include_area_shot_field = include_area_shot_field or include_corner_formations
@@ -72,7 +159,7 @@ def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass
     include_pass_flight = include_pass_flight or include_pass_race
     include_field_ai_pass = include_field_ai_pass or include_pass_flight
     include_field_ai = include_field_ai or include_field_ai_pass
-    data = bytearray((b'CMJSHOTg' if include_one_two_flight else b'CMJSHOTf' if include_keeper_defense_menu else b'CMJSHOTe' if include_corner_formations else b'CMJSHOTd' if include_area_shot_field else b'CMJSHOTc' if include_area_shot_keeper else b'CMJSHOTb' if include_goal_area_ai else b'CMJSHOTa' if include_pass_action2 else b'CMJSHOTZ' if include_generic_pass_defense else b'CMJSHOTY' if include_first_match else b'CMJSHOTX' if include_pass_defense else b'CMJSHOTT' if include_keeper_menu else b'CMJSHOTS' if include_cell_shots else b'CMJSHOTR' if include_cell_ai else b'CMJSHOTQ' if include_kickoff else b'CMJSHOTP' if include_keeper_ai else b'CMJSHOTO' if include_pass_race else b'CMJSHOTN' if include_pass_flight else b'CMJSHOTM' if include_field_ai_pass else b'CMJSHOTL' if include_field_ai else b'CMJSHOTK') + hashlib.sha256(rom[16:]).digest())
+    data = bytearray((b'CMJSHOTm' if include_field_encounter else b'CMJSHOTl' if include_keeper_cells else b'CMJSHOTk' if include_approach_next else b'CMJSHOTj' if include_goal_kick else b'CMJSHOTi' if include_area_attack5 else b'CMJSHOTh' if include_direct_keeper else b'CMJSHOTg' if include_one_two_flight else b'CMJSHOTf' if include_keeper_defense_menu else b'CMJSHOTe' if include_corner_formations else b'CMJSHOTd' if include_area_shot_field else b'CMJSHOTc' if include_area_shot_keeper else b'CMJSHOTb' if include_goal_area_ai else b'CMJSHOTa' if include_pass_action2 else b'CMJSHOTZ' if include_generic_pass_defense else b'CMJSHOTY' if include_first_match else b'CMJSHOTX' if include_pass_defense else b'CMJSHOTT' if include_keeper_menu else b'CMJSHOTS' if include_cell_shots else b'CMJSHOTR' if include_cell_ai else b'CMJSHOTQ' if include_kickoff else b'CMJSHOTP' if include_keeper_ai else b'CMJSHOTO' if include_pass_race else b'CMJSHOTN' if include_pass_flight else b'CMJSHOTM' if include_field_ai_pass else b'CMJSHOTL' if include_field_ai else b'CMJSHOTK') + hashlib.sha256(rom[16:]).digest())
 
     def vector(values):
         data.extend(struct.pack('<H', len(values)))
@@ -348,6 +435,91 @@ def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass
         pointer=word(gameplay,0x8D9D);index=3*4+2
         data.extend((gameplay[pointer+2*index],gameplay[pointer+2*index+1],gameplay[0x88EB+index]))
         data.extend(gameplay[0x8294:0x8298])
+    if include_direct_keeper:
+        data.extend(stats[0x82C0+i] for i in (5,6))
+        for action in (5,6):
+            pointer=word(stats,0x959E+2*action)
+            if not 0x8000<=pointer<=0xBFFC:raise ValueError('Invalid direct keeper move pointer')
+            data.extend(stats[pointer:pointer+4])
+        pointer=word(gameplay,0x8D9B)
+        for index in (0,1):
+            data.extend((gameplay[pointer+2*index],gameplay[pointer+2*index+1],int(bool(gameplay[0x87D7+index]&128))))
+        data.extend(gameplay[0x87DD:0x87E1])
+    if include_area_attack5:
+        data.extend(stats[0x8215:0x8218])
+        start=word(stats,0x946a);end=word(stats,0x946c)
+        if not 0x9474<=start<end<=0x9554 or end-start!=4:raise ValueError('Unsupported area attack5 move bounds')
+        data.append(1);data.extend(stats[start:end])
+    if include_goal_kick:
+        pointer=word(gameplay,0x9ff0+20)
+        if pointer<0x8000 or pointer+22>0xc000 or gameplay[0xa0f8+10]!=255:raise ValueError('Invalid goalkeeper restart formation')
+        cells=bytes(gameplay[pointer:pointer+22])
+        if cells[0]!=255 or cells[11]!=255 or any(value>=240 and value!=255 for value in cells):raise ValueError('Invalid goalkeeper restart cells')
+        data.extend(cells)
+    if include_approach_next:
+        # This byte follows the inner distance table and is read by the observed edge-cell shot.
+        data.append(gameplay[0xDDFD])
+    if include_keeper_cells:
+        data.extend(goal_area_keeper_cells(rom))
+    if include_field_encounter:
+        # Ordinary field80C2 uses selector0/direct pairs. Grouped834C area
+        # content above and the sampled pass subsets do not supply this table.
+        pointer = word(gameplay, 0x8D93)
+        if not 0x8000 <= pointer <= 0xC000 - 32:
+            raise ValueError('Invalid ordinary field comparison pointer')
+        pairs = bytes(gameplay[pointer:pointer + 32])
+        eligibility = bytes(gameplay[0x827C:0x828C])
+        thresholds = bytes(gameplay[0x828C:0x8298])
+        for index in range(16):
+            if index % 4 == 3:
+                if pairs[2 * index:2 * index + 2] != bytes(2) or eligibility[index]:
+                    raise ValueError('Unreachable ordinary field defense content')
+            elif not pairs[2 * index]:
+                raise ValueError('Missing ordinary field comparison range')
+        for defense in range(3):
+            row = thresholds[4 * defense:4 * defense + 4]
+            if row[-1] or any(row[i] > row[i - 1] for i in range(1, 4)):
+                raise ValueError('Invalid ordinary field comparison thresholds')
+        data.extend(pairs + eligibility + thresholds)
+        data.extend(gameplay[0x8278:0x827C])
+        #90DD loads9109,X before C603;90E4 is its JMP operand, not data.
+        data.extend(gameplay[0x9109:0x910D])
+        for raw_type in range(118):
+            group = word(stats, 0x8E1B + 2 * raw_type)
+            if not groups <= group <= 0x934D - 8:
+                raise ValueError('Invalid ordinary one-two option group')
+            pointer = word(stats, group + 6)
+            if pointer and not 0x934D <= pointer < 0x9460:
+                raise ValueError('Invalid ordinary one-two option pointer')
+            data.append(int(pointer == 0))
+    if include_boundary_restart:
+        team = selected_team_bytes(stats, team_id, 9)
+        metadata = team[6:9]
+        flags, action_row, recipient_row = metadata
+        if not 12 <= (flags >> 4) + 10 <= 21 or flags & 1 or action_row >= 32 or recipient_row >= 48:
+            raise ValueError('Unsupported original corner team or formation content')
+        actions = bytes(stats[0xB12E + 48 * action_row:0xB12E + 48 * action_row + 4])
+        if any((pair & 15) not in (1, 2) or (pair >> 4) not in (1, 2) for pair in actions):
+            raise ValueError('Unsupported original corner action')
+        takers = bytes(gameplay[0x92EA:0x92EE])
+        navigation = bytes(gameplay[0x9EBB:0x9EE3])
+        if any(not 1 <= player <= 10 for player in takers + navigation):
+            raise ValueError('Invalid original restart taker or navigation')
+        data[7] = ord('n')
+        data.extend(takers + navigation + metadata + actions)
+    if include_boundary_foul_regions:
+        regions = read_boundary_foul_regions(gameplay)
+        data[7] = ord('o')
+        data.extend(len(cells) for cells in regions)
+        for cells in regions:
+            data.extend(cells)
+    if include_goal_foul:
+        data[7] = ord('p')
+        data.extend(read_goal_foul_content(stats, gameplay))
+    if include_boundary_foul_wall:
+        data[7] = ord('q')
+        data.extend(read_boundary_foul_wall_content(gameplay))
+        data.extend(read_goal_foul_menu_content(menu))
     return bytes(data)
 
 
@@ -375,11 +547,33 @@ def main():
     parser.add_argument('--include-corner-formations', action='store_true', help='Include original restart formations (CMJSHOTe)')
     parser.add_argument('--include-keeper-defense-menu', action='store_true', help='Include goalkeeper defensive direction and icon tables (CMJSHOTf)')
     parser.add_argument('--include-one-two-flight', action='store_true', help='Include ordinary one-two return flight comparison (CMJSHOTg)')
+    parser.add_argument('--include-direct-keeper', action='store_true', help='Include ordinary direct goalkeeper action5/6 data (CMJSHOTh)')
+    parser.add_argument('--include-area-attack5', action='store_true', help='Include opponent goal-area action5 data (CMJSHOTi)')
+    parser.add_argument('--include-goal-kick', action='store_true', help='Include goalkeeper restart formation (CMJSHOTj)')
+    parser.add_argument('--include-approach-next', action='store_true', help='Include observed byte after the shot distance table (CMJSHOTk)')
+    parser.add_argument('--include-keeper-cells', action='store_true', help='Include goal-area goalkeeper selection cells (CMJSHOTl)')
+    parser.add_argument('--include-field-encounter', action='store_true', help='Include raw ordinary field comparison and flow content (CMJSHOTm)')
+    parser.add_argument('--include-boundary-restart', action='store_true', help='Include owning throw-in and corner selection tables (CMJSHOTn)')
+    parser.add_argument('--include-boundary-foul-regions', action='store_true', help='Include ordered field-foul region lists after restart tables (CMJSHOTo)')
+    parser.add_argument('--include-goal-foul', action='store_true', help='Include dedicated goal-foul action7..9 content after region tables (CMJSHOTp)')
+    parser.add_argument('--include-boundary-foul-wall', action='store_true', help='Include dedicated A10 foul-wall comparison content (CMJSHOTq)')
     args = parser.parse_args()
     if args.output.suffix != '.cmjpack':
         parser.error('Output must use the .cmjpack extension (ignored by Git)')
     try:
-        data = export_data(args.rom.read_bytes(), args.team_id, args.include_field_ai, args.include_field_ai_pass, args.include_pass_flight, args.include_pass_race, args.include_keeper_ai, args.include_kickoff, args.include_cell_ai, args.include_cell_shots, args.include_keeper_menu, args.include_pass_defense, args.include_first_match, args.include_generic_pass_defense, args.include_pass_action2, args.include_goal_area_ai, args.include_area_shot_keeper, args.include_area_shot_field, args.include_corner_formations, args.include_keeper_defense_menu, args.include_one_two_flight)
+        if args.include_field_encounter or args.include_boundary_restart or args.include_boundary_foul_regions or args.include_goal_foul or args.include_boundary_foul_wall:
+            private = (Path(__file__).resolve().parents[2] / 'Captain-Majid-analysis').resolve()
+            if not args.output.resolve().is_relative_to(private):
+                raise ValueError('Field encounter packs must remain in private Captain-Majid-analysis')
+        data = export_data(args.rom.read_bytes(), args.team_id, args.include_field_ai, args.include_field_ai_pass, args.include_pass_flight, args.include_pass_race, args.include_keeper_ai, args.include_kickoff, args.include_cell_ai, args.include_cell_shots, args.include_keeper_menu, args.include_pass_defense, args.include_first_match, args.include_generic_pass_defense, args.include_pass_action2, args.include_goal_area_ai, args.include_area_shot_keeper, args.include_area_shot_field, args.include_corner_formations, args.include_keeper_defense_menu, args.include_one_two_flight, args.include_direct_keeper, args.include_area_attack5, args.include_goal_kick, args.include_approach_next, args.include_keeper_cells, args.include_field_encounter)
+        if args.include_boundary_foul_wall:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_boundary_foul_wall=True)
+        elif args.include_goal_foul:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_goal_foul=True)
+        elif args.include_boundary_foul_regions:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_boundary_foul_regions=True)
+        elif args.include_boundary_restart:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_boundary_restart=True)
         with args.output.open('xb') as output:
             output.write(data)
     except (OSError, ValueError) as error:

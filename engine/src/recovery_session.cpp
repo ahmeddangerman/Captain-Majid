@@ -1,4 +1,4 @@
-#include "captain/recovery_session.hpp"
+﻿#include "captain/recovery_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/clearance_race.hpp"
 #include <stdexcept>
@@ -159,21 +159,41 @@ PhaseSessionState prepare_area_pass_keeper(const PhaseSessionState& input) {
  state.keeper_area=KeeperAreaContext{};state.phase=FieldSessionPhase::area_pass_keeper_prepared;
  validate_phase_session(state);return state;
 }
+namespace {
+bool coherent_goal_area_pass_recovery(const PhaseSessionState& state) {
+ const auto& field=state.current.field;
+ return state.phase==FieldSessionPhase::keeper_interaction && (field.side==0 || field.side==11) &&
+    field.ball_owner>field.side && field.ball_owner<=field.side+10 && field.selected_defenders<=5 &&
+    in_field_goal_area(field.ball_x,field.ball_y) && state.action &&
+    (state.action->action==1 || state.action->action==3) && state.action->menu_route<6 &&
+    state.recovery && state.control && state.scheduling && state.experience &&
+    state.area_defender_cursor<=5 && state.saved_ball_flight_flag<=1 &&
+    (state.area_sequence_result<=4 || state.area_sequence_result==255) &&
+    !state.pending && !state.shot_progress && !state.ball_trajectory && !state.shot_flight &&
+    !state.area_contact && !state.area_defense && !state.keeper_area && !state.area_ai_target &&
+    !state.ordinary_pass_defenses && !state.ordinary_pass_candidates && !state.ordinary_pass_recipient &&
+    !state.human_pass_cursor && !state.human_defense_choices && !state.clearance_flight && !state.clearance_race;
+}
+}
+bool is_goal_area_pass_receipt(const PhaseSessionState& state) {
+ return coherent_goal_area_pass_recovery(state) && !state.current.field.selected_defenders &&
+    state.saved_ball_flight_flag==1 && field_cell_at(state.current.field.ball_x,state.current.field.ball_y)==state.current.field.ball_cell;
+}
+bool is_opponent_goal_area_pass_receipt(const PhaseSessionState& state) {
+ return is_goal_area_pass_receipt(state);
+}
 PhaseSessionState prepare_session_keeper_area(const PhaseSessionState& input) {
  validate_phase_session(input);
  const auto& f=input.current.field;
- const bool corner_keeper_pass_recovery=f.side==0 && f.ball_owner==5 && f.ball_x==71 && f.ball_y==109 && input.current.clock.remaining==1 && input.action && input.action->action==1 && input.recovery && input.recovery->ball_variant==1;
- const bool corner13_pass_recovery=f.side==11 && f.ball_owner==16 && f.ball_x==68 && f.ball_y==141 && input.current.clock.remaining==4 && input.action && input.action->action==1 && input.recovery && input.recovery->ball_variant==1;
- const bool corner17_pass_recovery=f.side==11 && f.ball_owner==19 && f.ball_x==52 && f.ball_y==124 && input.current.clock.remaining==6 && input.action && input.action->action==1 && input.recovery && input.recovery->ball_variant==1;
- const bool interval17_one_two=f.side==11 && f.ball_owner==17 && ((f.ball_x==70 && f.ball_y==104 && input.current.clock.remaining==170) || (f.ball_x==77 && f.ball_y==107 && input.current.clock.remaining==156)) && input.action && input.action->action==3 && input.recovery && input.recovery->ball_variant==1;
- const bool player6_pass_recovery=f.side==0 && f.ball_owner==6 && f.ball_x==180 && f.ball_y==156 && input.action && input.action->action==1 && input.recovery && input.recovery->opposing_player==16 && input.recovery->ball_variant==2;
- if(input.phase!=FieldSessionPhase::keeper_interaction || !input.action || !input.scheduling ||
-    (input.action->action && !player6_pass_recovery && !corner17_pass_recovery && !corner13_pass_recovery && !corner_keeper_pass_recovery && !interval17_one_two) || f.ball_y<96 || f.ball_y>=160 || (f.ball_x>=80 && f.ball_x<176))
-  throw std::invalid_argument("Keeper-area setup requires an ordinary recovered ball in the goal area");
+ const bool restart=input.boundary_restart && input.phase==FieldSessionPhase::restart_area_entry;
+ if((input.phase!=FieldSessionPhase::keeper_interaction && !restart) || !input.action || !input.scheduling ||
+    (!restart && input.action->action && !coherent_goal_area_pass_recovery(input)) || !in_field_goal_area(f.ball_x,f.ball_y))
+  throw std::invalid_argument("Keeper-area setup requires an ordinary recovered ball or consumed pass receipt in the goal area");
  auto state=input;auto& field=state.current.field;
  if(!state.recovery->ball_variant)state.recovery->ball_variant=(field.random_first&1u)+1;
  state.action->menu_route=(field.ball_x<80 ? 0 : 11)==field.side ? 2 : 1;
  select_goal_area_cell_defenders(state);
+ if(restart && state.shot_flight)state.shot_flight->counter=255;
  state.keeper_area=KeeperAreaContext{};state.phase=FieldSessionPhase::keeper_area_prepared;
  validate_phase_session(state);return state;
 }
@@ -289,6 +309,7 @@ RecoverySessionResult advance_session_shot_loose_recovery(const PhaseSessionStat
  if(input.phase!=FieldSessionPhase::shot_loose_recovery)
   throw std::invalid_argument("Loose recovery requires prepared post-presentation shot entry");
  auto prepared=input;prepared.shot_flight.reset();prepared.ball_trajectory.reset();
+ prepared.human_defense_choices.reset();
  prepared.phase=FieldSessionPhase::ball_recovery;
  return recover(prepared,{},false,false,primary,movement,FieldSessionPhase::recovered_owner);
 }
@@ -323,7 +344,7 @@ RecoverySessionResult advance_session_area_pass_blocked_recovery(const PhaseSess
 RecoverySessionResult advance_session_area_result_recovery(const PhaseSessionState& input,
  const PlayerProfileMappings& primary,const FieldPhaseContent& movement) {
     validate_phase_session(input);
-    if(input.phase!=FieldSessionPhase::keeper_area_recovery_ready || !input.area_contact ||
+    if(input.phase!=FieldSessionPhase::keeper_area_recovery_ready || !input.area_contact || input.ball_trajectory ||
        (input.area_contact->result!=2 && !(input.area_contact->result==3 && input.area_contact->defense_action==4)))
         throw std::invalid_argument("Area loose-ball recovery requires result2 or result3/action4");
     std::vector<RecoveryDefender> selected;
@@ -385,14 +406,16 @@ PhaseSessionState continue_session_area_action6_recovery(const PhaseSessionState
 RecoverySessionResult advance_session_clearance_recovery(const PhaseSessionState& input,
     const std::vector<RecoveryDefender>& selected,const PlayerProfileMappings& primary,const FieldPhaseContent& movement) {
     validate_phase_session(input);
-    if(input.phase!=FieldSessionPhase::clearance_recovery_ready || selected.size()!=input.current.field.selected_defenders)
+    if(input.phase!=FieldSessionPhase::clearance_recovery_ready || !input.shot_progress ||
+       selected.size()!=input.current.field.selected_defenders)
         throw std::invalid_argument("Clearance recovery requires its saved complete prefix");
     validate_selected_actions(input,selected);
     return recover(input,selected,true,false,primary,movement);
 }
 PhaseSessionState continue_session_selected_recovery(const PhaseSessionState& input) {
     validate_phase_session(input);
-    if (input.phase != FieldSessionPhase::selected_recovered_owner && input.phase != FieldSessionPhase::clearance_recovered_owner)
+    if ((input.phase != FieldSessionPhase::selected_recovered_owner && input.phase != FieldSessionPhase::clearance_recovered_owner) ||
+        !input.shot_progress)
         throw std::invalid_argument("No selected recovered-owner handoff to continue");
     const auto& field=input.current.field;
     const auto& owner=field.motion[field_motion_index(field.ball_owner)];
@@ -409,7 +432,7 @@ PhaseSessionState continue_session_selected_recovery(const PhaseSessionState& in
 
 PhaseSessionState continue_session_area_ordinary_recovery(const PhaseSessionState& input,std::uint8_t facing) {
     validate_phase_session(input);
-    if (input.phase!=FieldSessionPhase::keeper_area_recovered_owner || (facing!=0 && facing!=64))
+    if (input.phase!=FieldSessionPhase::keeper_area_recovered_owner || input.ball_trajectory || (facing!=0 && facing!=64))
         throw std::invalid_argument("Area ordinary recovery needs a saved handoff and captured facing");
     const auto& field=input.current.field;
     const auto& owner=field.motion[field_motion_index(field.ball_owner)];
@@ -425,7 +448,7 @@ PhaseSessionState continue_session_area_ordinary_recovery(const PhaseSessionStat
 
 PhaseSessionState continue_session_area_story_recovery(const PhaseSessionState& input,std::uint8_t facing) {
     validate_phase_session(input);
-    if (input.phase!=FieldSessionPhase::keeper_area_recovered_owner || (facing!=0 && facing!=64))
+    if (input.phase!=FieldSessionPhase::keeper_area_recovered_owner || input.ball_trajectory || (facing!=0 && facing!=64))
         throw std::invalid_argument("Area story recovery needs a saved handoff and captured facing");
     const auto& field=input.current.field;
     const auto& owner=field.motion[field_motion_index(field.ball_owner)];
@@ -442,7 +465,8 @@ PhaseSessionState continue_session_area_story_recovery(const PhaseSessionState& 
 PhaseSessionState continue_session_recovery(const PhaseSessionState& post_presentation) {
     validate_phase_session(post_presentation);
     const bool area = post_presentation.phase == FieldSessionPhase::keeper_area_recovered_owner;
-    if ((post_presentation.phase != FieldSessionPhase::recovered_owner && !area) || !post_presentation.recovery)
+    if ((post_presentation.phase != FieldSessionPhase::recovered_owner && !area) || !post_presentation.recovery ||
+        (area && post_presentation.ball_trajectory))
         throw std::invalid_argument("No recovered-owner handoff to continue");
     auto state = post_presentation;
     const auto& field = state.current.field;

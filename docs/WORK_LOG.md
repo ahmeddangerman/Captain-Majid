@@ -1,5 +1,2592 @@
 # Development log
 
+## 2026-12-01 - Task008 verified and promoted; next009
+
+Both root launchers now select `build/task008-msvc-final/captain-match-window.exe`, SHA256 `92baf70923938a4d08ee940b6e0d916d42c49943be775b77de6e074f8ed71f8c`. Play uses the verified private Q8 content. Review preserves each recording's L/M/Q identity and explicitly supplies the matching N restart provider only for old L/M; no implicit overlay or old-recording rewrite. Actual root-CMD Play(Q) accepts10 normal-timer samples and saves exact F5/end bytes. Actual Review restores L1294->1293->1294, M25->24->25 and Q10->9->10 frames with unchanged recording files and rules markers.
+
+Clean MSVC Release and assertions-enabled Debug builds complete334 steps each; both full isolated CTest suites pass115/115. Unregistered keeper-provenance binaries also pass in both configurations. Native primary1294/alternate1890 input logs and approved start/end/stop saves remain byte-identical, with exact playback rendering.134 archived interval snapshots and separate legacy checks pass. Actual stored501/502 cases execute with L+N and M+N in sixteen scenarios/two saved advances each, plus sixteen atomic missing-provider rejects. No approved baseline changed.
+
+The four corner coordinate/clock admission blocks and numeric execution handlers are replaced by structural legacy adapters and general restart kernels. New Q8 adds owning region, goal-foul and distinct wall/menu providers; all derived content stays private, and old formats retain their verified re-export/reader contracts. Current live one-two flags/fractions follow the original owning operation. The discovered old-M mismatch is resolved only in recording playback: current replay is tried first, then unversioned provisional recordings may retry four general historical transitions, accepted only on exact final serialized equality. Strict/original-backed and explicitly current-revision recordings cannot use that retry. New recordings write `recording.rules` revision2; malformed/future markers reject. The old-M source27 files remain unchanged, and historical replay shows a localized older-recording note.
+
+Final Release original gates pass137 checkpoints over five SAME-CPU chains/three starting configurations, and all11286 cached canonical checkpoints across19 sections, with zero new CPU chains in the cached replay. The canonical source covers471 CPU chains/455 fixture configurations; older matrices and89/107 followups overlap and are not added. Both decoded CMJSESSION and CMJMATCH continue after every command. Controlled RNG/cooperative presentation observations do not establish original live timing, rendering or audio/NMI.
+
+The final Window passes171 callback/save/resume/read-only Review scenarios plus six legacy/current-note views in EN/AR/JA. All159 expanded/scored/additional/followup starts contain byte-identical genuine source sessions;345 newly created recording markers have exact current-revision bytes. Actual one-two picker entry/cancel is reached from its preceding real state; bare538 is not claimed to reconstruct the omitted outer chooser. Root accepted selected final images, including RTL older-note and current-note absence. Both final SDL builds pass9/9 argument/load/render guards, including unchanged historical-M rendering and rejection when the same old expectation is explicitly marked current. SDL remains an English placeholder host; no full SDL gameplay claim. Three existing nonfatal SDL warnings remain. All verified Win32/CLI/SDL client stacks reserve8MiB.
+
+The682-entry final source freeze matches except the two intended matching CMDs. Work branch, credential-pattern/private-format/root-artifact checks pass. The explicit274-path public closure builds the isolated Debug native Window and replay-compatibility unit in121 steps without unrelated assets/editor/site/Android work. Runtime literal count falls2065->2045 (RNG164/clock447/XY976); phase655->638 (0/127/334). This narrow metric is not a zero-hardcoding claim. Private authority includes final-stages, Lane A's25CA original reports and `gui-resume-20261201/final-launchers-1796144442908082500/verification.json`; consolidated ignored report: `build/task008-driver/gui-final177-replay92ba-report-20261201.md`. Earlier failed candidate/QA attempts remain archived. Overall progress is unmeasured; a complete freely playable match remains unverified. Continue009 special moves, then010..015. Suggested Sol high; Astra high for independent review.
+
+Before publication, Git maintenance exposed three damaged historical build-artifact objects in a local Codex checkpoint. Exact private archive copies restored their recorded object hashes; all820 objects were rebuilt and independently verified. The original pack remains backed up privately. HEAD, index, config, refs, reflogs and stash stayed unchanged, and `git fsck --full` exits0. No game source, recording or approved baseline changed during this metadata repair.
+
+## 2026-12-01 - Task008 replay compatibility verified in Debug; refreshed gates pending
+
+Task007 remains promoted. Replay-only historical compatibility now passes focused checks while current live physics stays unchanged. The actual unmodified old-M25-input recording selects the historical replay path and matches all24 retained forward/reverse checkpoints plus start/end; all27 source files remain unchanged. Current exact replay is tried first, historical retry is restricted to unversioned provisional recordings and requires an exact final serialized match, and new rules-revision markers or strict/original-backed mode block that retry.
+
+Debug WindowE215 passes six older-note/current-note-absence image checks. Root accepted Arabic/Japanese older-recording notes and English current-note absence; the old recording remains read-only. This resolves the prior scoped M discrepancy in Debug, not the complete final Release launcher gate. Sources were refrozen at16:49:32UTC (682 source/build/tool/launcher hashes), and the explicit public closure is274 paths including the recording revision header and dedicated tests. Root is rebuilding clean Release and Debug with115 configured checks; no new full-suite, final launcher or promotion success is claimed yet. All9534 candidate reports below remain interim. Overall progress is unmeasured; a freely playable complete match remains unverified. Finish the refreshed gates and actual launchers, then009..015. Suggested Sol high; Astra high for independent review.
+
+## 2026-12-01 - Task008 candidate gates passed; old-M replay blocks promotion
+
+Task007 remains promoted. The Task008 candidate completed clean MSVC Release and assertions-enabled Debug builds (331 build steps each), and both full isolated CTest suites pass114/114. Native1294/1890 inputs and all four approved start/end/stop/input files match exactly, including corrected whole-stage playback rendering.134 archive snapshots and the separate legacy checks pass. Unregistered keeper provenance also passes on both final configurations; Win32/CLI and both SDL builds reserve8MiB. The first primary render attempt had a QA argument-order error, preserved and corrected before the whole primary stage passed. No approved route baseline changed.
+
+Frozen candidate Window9534e449 passes171 scoped EN/AR/JA GUI cases (135 prior scenarios plus36 from twelve genuine post-restart exports). The thirteenth export is byte evidence for an outer runtime chooser and is intentionally not started as a bare session; actual one-two entry/cancel is reached through the preceding real input path. All159 expanded/scored/additional/post-restart native starts contain byte-identical official source sessions. Root accepted selected final menu, active-preparation, picker/cancel images for bounded rendering. Both final SDL builds pass7/7 argument/load/render guards; this is no full SDL gameplay claim. Actual archived501/502 L+N/M+N execution passes sixteen scenarios/two saved advances each, plus sixteen atomic missing-provider cases, with unchanged sources and base identities.
+
+Promotion is held by an actual root-CMD old-M replay failure. Play with Q and old-L Review pass; the previously retained nine-partner M recording fails its final checkpoint comparison. Private prefix checks and an exact four-input native capture locate the first state discrepancy at one-two entry, after three byte-identical checkpoints. The owning flags/fraction rule versus older provisional expectations is under original-source review; no conclusion or baseline rewrite is assumed. Both root CMDs were restored to007, and commit/push remain held. Two owned hidden error dialogs were recorded and closed through verified HWNDs; no process was forcibly terminated. Root chose a replay-only compatibility path: current exact replay is tried first; only an unversioned provisional recording may retry four general historical transitions, and acceptance still requires an exact final serialized match. New recordings carry a rules-revision marker; strict/original-backed playback and malformed/future markers cannot use the historical retry. The compatibility tests and fresh client-note verification are pending; all9534 candidate gates above predate this new source revision. Current live gameplay rules and every old recording remain unchanged.
+
+Final Release original evidence passes137 checkpoints over five SAME-CPU chains/three starting configurations, plus all11286 cached canonical checkpoints with zero new CPU execution in the cached replay. Earlier89/107 followups and scoped matrices overlap and are not added. Original CPU, provisional callback/render checks and complete-match play remain separate claims. All ROM-derived packs/observations/saves remain private; the explicit272-path public source closure also builds the Debug native host in an isolated tree, preserving unrelated work. Resolve the old-M replay/fidelity contract, then repeat affected gates before promotion and009..015. Overall progress is unmeasured; a freely playable complete match, original timing/presentation and native audio/NMI remain unverified. Suggested GPT-6.2 Sol high; Astra high for the final compatibility review.
+
+## 2026-12-01 - Task008 unified original proof; final candidate held
+
+Task007 remains promoted; Task008 is incomplete. Fresh default original/native verification passes11286 exact checkpoints over471 executed CPU chains and455 distinct fixture configurations, across all19 declared sections and227/230/238/241-column projections. Every command continues from decoded CMJSESSION and CMJMATCH. This is frozen3BA923df/Q8 evidence, not the later source head. Earlier8128, regional/goal740, editor44, shot682, recovery56, wall610, free583, kickoff82 and keeper/options361 scopes overlap this unified capture and must not be added. It includes28 read-only return rows, one decoded-flight assertion and92 unchanged prepared goal-script request cores. Private authority: `qa-task008-20261201-lane-a/canonical11286-native-3ba-v1/verification.json`.
+
+Latest post-restart proof on frozenA0B1936A passes137 checkpoints over five SAME-CPU chains from three starting RAM configurations: next home action, movement, away action, one-two picker/cancel and an active defensive prefix with authentic subtype/AI-loop writes. Both decoded codecs continue every command. This supersedes overlapping89/107-row scopes; read-only HDC assertions remain distinct from CPU advances. The same frozenA0B1 replays all11286 canonical checkpoints with zero new original CPU chains. Private authority: `post-restart-followup137-public-native-v4` and `canonical11286-cached-native-a0b1-v1` under the Lane A analysis root. Root froze sources after isolated focused18/18 passed; a later phase-only inactive pre-area role/helper and test diagnostics are included in that focused checkpoint. Clean serial Release/Debug builds are now root-owned candidate gates, not yet final successes. Exact1294/1890 recordings/playbacks,134 archives, legacy corners, final privacy/freeze checks, new post-restart GUI and matching launcher promotion remain pending. The earlier interrupted Release candidate is not final build evidence.
+
+Frozen Win32 b1a37a7e now paints actual Continue/Tactics selection at40 with correct trilingual help, and honestly marks genuine41 tactics entry unavailable (complete tactics behavior belongs to011). Scored154 GUI54/54 and additional real41/keeper-goal59/outlet592/574/547 GUI21/21 pass scripted input, exact F5/resume and read-only Review. Phase9 cases stop at save/resume; they do not prove the next ordinary action. CLI retained-action9 guards6/6 and SDL argument/load/render guards7/7 pass, including actual Q/scored154 loading. These are bounded host checks, not full SDL gameplay, original numeric parity, original rendering, live timing or audio/NMI.
+
+The latest frozen Win32 scope passes135/135 scenarios: expanded48, historical12, scored54 and additional21. All123 expanded/scored/additional native starts embed byte-identical official source sessions and matching full content identities. The earlier expanded43/48 run remains archived with five shutdown failures: Windows event records confirm process exceptions after the QA harness posted WM_CLOSE to all owned top-level windows, including IME/tooltips. Closing only the verified game HWND passes the targeted12 and complete48 reruns on the identical binary, without production changes. Root inspected six actual editor/options/tactics/outlet photos and accepts the bounded wording, geometry and rendering, including the corrected Japanese player-ID heading and excluded-carrier empty selection. This acceptance remains pre-P1 runtime evidence; final-head callback/ordinary-action checks require a new freeze.
+
+Stable private Q8 and explicit N supplier copies were verified against unchanged source/export/native-reader/common-body evidence. They remain outside the checkout. Future Play/Review launcher changes are prepared by root only; current public launchers still use007. No implicit provider discovery or old-save-byte change is authorized. The proposed stunned-keeper R2 provider was stopped without production mutation after original causal traces showed CF59 clears the supplied stun before ordinary DD11-to8006.
+
+Latest literal/privacy snapshot is a WIP observation from15:06:10UTC: runtime2045/phase638 versus007 baselines2065/655,679 source/build/tool/launcher hashes, work branch and no public private-format/root artifacts. It is not a settled final source freeze and must be refreshed after the pending runtime fixes. The explicit keeper+7/penalty cleanup correction in the earlier entry remains in force. Overall progress is unmeasured; a freely playable complete native match remains unverified. Finish008 gates, then009..015. Suggested GPT-6.2 Sol high for execution and Astra high for final review.
+
+## 2026-12-01 - Task008 provider integration and explicit keeper cleanup correction (not promoted)
+
+Task007 remains the promoted Play/Review build; Task008 is incomplete. Goal/throw continuation, contact snapshots and structural legacy corner execution now share general kernels. Root removed the four coordinate/clock corner admission blocks and old numeric handlers; the five-event historical adapter instead consumes an explicitly supplied verified N provider. Old save content identities remain unchanged. Supplement supplier synthetic tests and actual private L/N and M/N loading pass; pack hashes remain unchanged. SDL and CLI `--restart-provider PACK` hosts now compile against the unchanged Debug library and each pass five actual argument/load guards. CLI saves preserve the base full identity; SDL dummy renders match with/without the provider and input hashes remain unchanged.131 library/header/host-source hashes match before/after. SDL retains three pre-existing nonfatal warnings; no warning-free or full SDL gameplay claim.
+
+Fresh canonical original/native evidence passes8128/8128 exact227/238-column checkpoints across334 retained CPU chains on frozen boundary driver E2EC94B6. It includes the old7246 rows,818 rows over20 corner-contact chains and64 natural plain-foul rows; do not add the old matrices again. Both CMJSESSION and CMJMATCH are decoded before continuing every row. The declared complete matrix remains bounded restart coverage, with28 unchanged return duplicates and overlapping same-cell receipt fixtures. Ordinary shot-contact/keeper, regional/goal-foul session and special branches remain integration work; no complete restart domain or freely playable match claim. Cooperative scripts/frames, supplied RNG and presentation postconditions remain explicit.
+
+Separate bounded regional/goal session proof on frozen FF9C/q8 passes740 exact238/241-column checkpoints across46 retained chains, including genuine goal choice/preparation/result states through582. Both decoded codecs continue after every command. The36 goal chains correlate with the value research and are not independent extra value-proof evidence. Genuine home/away editor exports on EF5F pass44 exact238-column checkpoints across two CPU chains, including actual script56-to-motion0 redraw; official prefix exports reuse those observations. These are interim checkpoints, not final-head or complete-match proof.
+
+The separate P goal-foul value proof passes432648 native rows and1,054,098 original-compared scalar columns on value driver52E588 with unchanged P pack d7fd5a1f.2322 away-carry placeholder/API columns are checked separately as0, not claimed as original carry matches. Included36 correlated original chains comprise12 natural callers and24 explicitly labelled9366 RNG cuts,144 rows; do not add the earlier correlated-only run again. These stateless value commands establish no goal-foul session/save-codec coverage. Separately,16 original-only action-knownness tail chains (12 summary cases plus4 result2 continuations) record no043B/043D tail writes; this supports preserving inactive7..9 rather than inventing replacement values.
+
+The new lowercase CMJSHOTo adds five variable-length ordered field-foul cell lists after N. Synthetic helper/parser RED-to-GREEN and exporter tests pass. Private extraction matches the owning40 cells, adds45 bytes, and preserves exact L/M/N re-exports and the first-fixture gate. The next lowercase CMJSHOTp adds44 dedicated bytes for physical goal-foul actions7..9, preserves old l/m/n/o exports, and reuses existing profile/strength data. Its native validator/parser and typed kernel focused tests pass; actual private L/M/N/O/P readers retain exact identities and raw hashes. Original whole goal-foul caller/result/score/recovery verification is still pending. O alone remains regions only; neither format is a full playable-match claim. Existing explicit legacy supplier still requires N, with no silent O/P overlay. Unreleased lowercaseq now appends eight bytes after unchanged P: the distinct A10 wall variation/threshold provider6 plus owning away goal-menu background/title2. The earlier six-byte q prototype was never promoted and is superseded. Actual old l..p re-exports and current l..q8 native readers retain exact identities/raw hashes. Dedicated A10 data is not aliased to the coincidentally equal P/A9 pair; shared icons/directions are reused only after owning-byte equality checks. This is content/reader evidence, not a full wall-result/caller proof.
+
+New post-goal transport adds an explicit scored-goal caller marker in CMJSESSION154 (flag512), with old152/153 writing retained when false. B's589/154 focused16/16 checkpoint on61EF includes the marker/native roundtrip tests. Private QA layout checks pass5/5 for139/HDC/154; a genuine cached14-row139 export checks keeper9 with HDC[0,5]. Actual post-goal154 GUI and the remaining goal0 original caller path are not yet complete.
+
+**Correction, 2026-12-01:** the earlier claim that CF4F preserves `KeeperRecoveryState.penalty` was wrong. That field aliases physical keeper+7/Y-low and must clear to0. Four fresh original-only cleanup cases preserve physical+5,+6,+8,+9, clear keeper+7 and clear status+10 for all22 players. B corrected the native begin operation and tests after a witnessed failure. Earlier passing suites predate this correction; they are not evidence for current final sources.
+
+Fresh frozen308824c0/q8 passes all48 expanded EN/AR/JA scripted GUI cases plus twelve historical543/554/557 cases. All eighteen editor cases exercise actual options, valid/empty player selection, movement, X cancel/old-cell restoration, Z keep/Done, F5 exact resume and read-only Review; the actual selected player and target are now visible. All six582 callbacks execute: home582?556?65/base139, away582?556?551/base145, preserving actual keeper9 with genuinely absent HDC. Real HDC[0,5] is independently checked by an official cached14-row65 export, not fabricated into GUI fixtures. All48 native start sessions remain byte-identical to A's genuine exports and current content identities/hashes match. Fresh CLI retained9 six-case guards and continuation pass. Root image review remains required; two text-only refinements (natural Japanese move-player word order and 'No selectable player' for an excluded carrier) await a fresh image build. Earlier ec50/e513 failures remain archived. These are callback/save/UI checks, not original comparison parity, NMI/audio or final Task008 gates.
+
+Current WIP metrics versus007: runtime2065->2045 (RNG164,clock447,XY976), phase655->638 (RNG0,clock127,XY334). Branch/private-format/root-artifact checks pass;678 source/build/verifier/launcher hashes were captured without a final freeze. The fresh combined focused Debug checkpoint passes16/16 on frozen EF5F9BD3, including q8/provider/readers, goal result1/2 session tails, editor-motion/shot-variant guards, provisional578 F5 provenance, keeper-choice priority, pure wall/flight helpers, old pass APIs and continuation/runtime/live clock checks. Root preserves inactive physical7..9 and rejects contradictory keeper choices. That checkpoint predates root's later standalone goal0 full-kickoff continuation GREEN and B's new586/587 wall-session integration. A later cached shot audit on8f602 matches682 exact238-column checkpoints across24 true original chains, including results0/1/2/3 and DD11-to8006 entry, with both codecs continued every command. Later cached wall proof on61EF matches610 checkpoints over29 retained original chains (25 duels/four clock edges), full238/227 columns and both decoded codecs every operation. Goal result1/2 recovery matches56 checkpoints over four natural HDC[0,5] chains with241/230 columns on BE137 and61EF, superseding earlier direction/reader failures without overwriting them. These cached checks are not new independent CPU executions. Later FEDF goal0 caller proof matches82 checkpoints through actual options/kickoff, and free-target proof matches583 checkpoints over eighteen retained true callers, including script62, area-before-script62 and zero-distance counter wrap/timeouts; both codecs continue every command. Earlier goal0 ordering failures remain archived. The latest FEDF focused16/16 checkpoint predates new runtime2/58 recovery REDs and optional presentation-move input changes; neither16/16 nor helper success is a full goal/shot/wall lifecycle or final-source gate claim. Older full Release/Debug106/106 and focused10/10 predate current cleanup/foul/host changes. Full final builds, original reruns,1294/1890 exact recordings/playbacks,134 archived sessions, legacy cases, actual corrected GUI and matching launcher promotion remain pending.
+
+Private evidence: `qa-task008-20261201-lane-a/boundary7246-native-af9d-v1`, `keeper-cleanup-physical-alias-v1`, `qa-task008-20261201-provider-o-1796125708133912600`, `qa-task008-20261201-explicit-provider-1796125748353063900`, `qa-task008-20261201-provider-p-1796126126226003400`, `qa-task008-20261201-content-readers-1796126675928761000`, the private match-lab/SDL provider reports and ignored `build/task008-driver` reports. No approved baseline or launcher changed. Overall progress remains unmeasured; a complete freely playable native match, original presentation and native audio/NMI remain unverified. Finish008 gates, then009..015. Suggested GPT-6.2 Sol high; Astra high final review.
+
+## 2026-11-30 - Task 007 delivered: ordinary field encounters and human/AI menus
+
+Promoted matching Play/Review to `build/task007-msvc-final/captain-match-window.exe`, SHA-256 `218F4606DEF0BB17F68EA432250727CEEF29FD0AA089C9B114C1138C8F3BD350`. Play now uses the verified private M186 content; Review resolves each recording's declared content identity, then the native reader validates CRC/state/identity. Old-L recordings and their baselines stay unchanged. M186 adds186 genuine provider bytes (raw comparison60, flow8, positive empty-one-two option facts118); it is30131 bytes, SHA-25694b93a2caddf483ca1d266077114cd9818a24c9605a5c1444d95fd4d6e8f23c1. Immutable old-L re-export remains byte-identical; no ROM-derived tables were placed in public source.
+
+Final full MSVC Release103/103 and Debug103/103 CTest passed. Both clients reserve8388608 bytes stack;86 C++ test binaries are covered including manual keeper provenance. Fresh native1294/1890 inputs and start/end/stop saves and exact final-frame playbacks match approved bytes. Actual promoted Play, old-L Review520/519/520 and new-M Review passed; both replay paths restored their frame and changed no recording files.134 archive session snapshots and two legacy empty-area captures preserve exact bytes. Six synthetic content-selection/header tests passed.358 source/build/verifier hashes, branchwork and private-format/root-artifact audits passed.
+
+The shared field kernel uses true raw selector0 comparison content and actual operation ordering for both sides, all ordinary attack choices, human defense and home AI defense, result0..4 XP/loss/status/clock, prefix progression and recovery. The existing grouped area table is not substituted. Reusable general524..537 states and538 partner picker use existing codec fields and preserve old readers/writer layouts. Prepared ordinary pass/one-two and shot tails hand off without repeating energy/clock. Strict mode requires actual RNG/presentation/position observations where consumed; provisional host scheduling and acknowledgements remain declared.
+
+Fresh root all-section original verification passes23060 native rows:17790 original CPU checkpoints and5270 strict duplicate comparisons of those same observations. Coverage includes11520 raw comparisons (results0/1/2/3:8240/240/580/2460;480 special-branch observations without special continuation),500 SAME-CPU field chains,696 actual comparisons/results0..4 (513/38/14/20/111),800 home AI-prefix choices over2400 defenders,160 energy preparations including80 type32,14 blocked pickups,12 genuine added-time resumes,16 pass/one-two tails and8 shot tails. CPU execution uses frozen supplied E2/E3 and cooperative scripts with captured postconditions. It does not establish live NMI, sound RAM, APU/PPU or rendered original scenes. Supplementary earlier focused proofs overlap this final capture and are not added to its totals.
+
+Current keeperY follows actual write sets rather than sampled phase/owner/clock/XY eligibility.500 controlled chains preserve its value or absence;250 start tracked and250 absent. Only the newly executed DC07 formation supplies a fresh output, with structural equality required through its immediate setup; historical context cannot resurrect unknown coordinates. The full manual gate caught an obsolete pending-action discard expectation and a real fresh-formation stale-Y hole. Only verified affected expectations changed; the actual stale-Y/atomic rejection remains tested. Another original-driven correction preserves known ball low bytes through537-to-shot numeric transitions when no new trajectory writes them, and applies authentic strict home-menu presentation captures.
+
+Actual native EN/AR defensive menus passed count1/count4 registration, full-prefix scratch, Back and non-skip confirmation. Valid named-home raw4 passed dribble and full nine-partner one-two Left/Right wrapping, A/B, empty A/B dialog and every checkpoint's codec roundtrip. The chosen globalindex5/partner7 save reopened in the actual Win32 client and rendered correct Arabic. The new picker uses an ephemeral four-row view, not fictitious NES RAM; global0625 survives actual A/B. Root fixed duplicated/clipped help found in visual QA without changing old pass geometry or localization sources. Initial raw1 special-dribble and invalid home raw0 constructor attempts remain archived as failures, not claimed ordinary gameplay proof or bypassed guards. Valid named-home original traces cover three true menu-to-preparation flows and28 original043D-preserving openings.
+
+Actual15-to18 F5 exposed a reader omission. The same coherent inactive context now admits18/19;560 actual-input saved-state checks and560 malformed-value atomic rejects passed. Allprior043D0..6 also survive one-two numeric handoffs until a genuine write. Active prefixes and special option bounds remain strict; inactive residue survives actual non-writing operations. No save field/layout/version bump occurred.
+
+Runtime literal metrics fall2134->2065, phase657->655; decimal RNG/clock/XY respectively164/469/1009->164/456/983 and0/127/350->0/127/350. The new pure kernel has zero profiles.64 of67 protected files are unchanged; only necessary client/client-tests/Win32 integration differ. The manual keeper test is separately baseline-audited. All classic_agy/localization/CHR/Practice sources are untouched. Verified match_clock_view is build-integrated, not yet live display behavior. See private qa-task007-20261130/handoff-final.json and lane reports for exact logs/hashes and preserved failures.
+
+Result4's genuine restart handoff is now008 work, nonempty attacking/defending specials are009, and active615-bit128 clock continuation plus full match progression remain010. Primary still520/113 and alternate12/96; no freely playable complete native match, original presentation or native audio/NMI claim. No fresh007 Linux build success. Overall progress unmeasured; immediately re-read the three task pointers and execute008, then009/010. Suggested GPT-6.2 Sol high; Astra high final review.
+
+## 2026-11-30 - Task 006 delivered: general passes, one-two, interception and receipt
+
+Promoted `build/task006-msvc-final/captain-match-window.exe`, SHA-256
+`BF2C918E789DC555AAEC4F7DE2C6548603E8DDDDE938126CD5BF3C003B7825A6`. Clean independent MSVC Release and complete assertions-enabled
+Debug builds both passed99/99 CTest.82 C++ binaries are covered including the
+explicit keeper provenance test; both client PE stacks are8388608 bytes. Fresh
+native1294/1890 inputs and start/end/stop saves are byte-identical to the approved
+immutable baselines; exact recorded-input playbacks rendered. Actual Play/Review
+launchers selected the promoted executable. Review stepped520/519/520, restored
+its frame hash and changed no recording file.134 archived interval snapshots and
+two legacy empty-area snapshots retain exact bytes. Final348-entry engine/build/
+verifier source manifest matches; branch remains work, no tracked private formats
+or loose root build artifacts. No baseline was changed.
+
+The shared general-pass kernel uses original action1/action3 comparison pairs,
+preparation, result0/1 loss/reward/clock, result2 double defender XP and recovery,
+result3 single reward and transfer, current receiver coordinates/fractions,
+byte-wrapped one-two X arithmetic and full byte-count loose races. Three native
+pass representations remain adapters for saved/replayed event compatibility.
+General phase523 retains the completed contact/clock and resumes after added-time
+presentation without repeating rewards, loss or time. Its provisional client ACK
+has a witnessed RED/GREEN test; strict mode still needs genuine observations.
+Phase/readers now distinguish inactive cursor0..5 from active5home/4away bounds,
+including current receipt, interception, restart and period handoffs. No new save
+fields/layout/version; no route-specific phase was added.
+
+Main original evidence:3032 distinct CPU checkpoints,3708 gameplay native matches
+(2412 pure+1296 strict),40 separately counted atomic rejects;1772 CMJMATCH and1932
+CMJSESSION byte-roundtrip operations.1756 constructed cases/chains include1200
+arithmetic microcases, not that many complete passes. Eight genuine duplicate
+accumulated prefixes, results0..3,6/256-round races, currentXY/fractions, clock
+zero/added-time and strict missing-observation errors are covered. A fresh root
+CPU run used a second approved RAM seed; its unchanged observations were replayed
+against the final driver binary. Explicit facing/motion/display0469 observations
+preserve presentation/XP alias order instead of inventing those effects.
+
+Additional original640 area setups across all20 field owners/both pass actions/
+goal regions/variants/cursors match227 native columns and phase roundtrips. The
+shared recovery helper removes14 owner/XY/clock eligibility profiles. Zero-prefix
+shots skip82B8 and preserve0616 through moving flight after061B clears, keeper
+entry and actual chooser; comparison8596 resets it.264 original chains/4152 CPU
+points support this, plus a separately reported216-point overlapping extension.
+Minimal continuation/keeper validators were corrected, keeping nonempty and
+postcomparison bounds strict. Related Debug recovery/area10/10 passed.
+
+An apparent baseline conflict was resolved by tracing further rather than adding
+a new proxy.384 caller probes and two actual incoming-save projections prove the
+same8B4A rectangle entry. Continued original execution then distinguishes no
+selected defender/keeper (automatic8298 choice) from keeper+defender D3A6 human
+input. The general provisional policy coalesces genuinely no-choice ordinary AI
+area setup; strict mode retains both area entries. Positive empty special-shot
+pointer content guards ordinary AI behavior. recorded_goal154_family and
+original_clock113 classifiers were removed. New human-prompt entry conservatively
+invalidates stale prior-pass defensive-action knowledge; the save reader was not
+weakened to accept it as a current keeper action. Both original baselines pass.
+Earlier pending compatibility question was withdrawn when this distinction was
+proved; no approval or baseline update was required.
+
+Every meaningful regression has retained RED/GREEN evidence, including obsolete
+sampled save-rejection tests changed to structural roundtrip positives only after
+original proof. Genuine malformed side/prefix/context/result negatives remain.
+Own metric: runtime2396->2134(-262),phase800->657(-143), with exact regex and narrow
+RNG/clock/XY counts in CLI_HANDOFF and private scope-metrics-final.json. Protected
+73-file audit: only the authorized match_client.cpp provisional523 ACK differs;
+other72 unchanged. All parallel AGY/localization/CHR/UI/Practice sources unchanged.
+Three pending AGY stats/input_map/match_flow modules are build/unit integrated;
+their rules were not newly traced as gameplay. New match_clock_view waits for007.
+No blanket commit/push was made; inherited dirty work is preserved.
+
+Private final proof: qa-task006-20261130/handoff-final.json,release-final8,
+debug-final8,verified-native-final2,verified-root-current-final,launcher-final,
+verified-checks-final2,archived-interval-final2 and original/phase/runtime reports.
+Failed/superseded attempts remain archived. Extra Linux Make attempts fail GCC
+internal compiler errors in differing unchanged files under GCC15 O2,GCC13 O2
+and GCC13 O0; no006 Linux pass claimed. Captured/frozen CPU observations and
+prepared acknowledgements are not live sound/NMI/PPU or rendered original scenes.
+Active615-bit128 added-time continuation remains atomic unsupported. Primary
+ends520/113,alternate12/96; full freely playable native match unverified, overall
+progress unmeasured. Continue007 immediately after rereading task/queue/registry.
+Suggested GPT-6.2 Sol high; Astra high for whole-shift final review.
+
+## 2026-11-30 - Task 005 delivered: wait provenance, contiguous area shots and general opening
+
+The promoted executable is `build/task005-msvc-final/captain-match-window.exe`,
+SHA-256 `8920C429328604A947B1C4937F852A9FBB2C3424F3A742642C836C1B852E8E6E`.
+Clean independent MSVC Release and complete assertions-enabled Debug builds each
+passed 94/94 registered CTests; all 77 C++ test binaries are covered including the
+unregistered keeper-position provenance binary. Both client PE stack reserves
+are 8388608 bytes. Fresh native primary 1294/alternate 1890 inputs and start/end/stop
+saves are byte-identical to baseline, both exact playbacks rendered, and actual
+Play/Review launcher checks selected this executable. Review stepped 520/519/520,
+restored its frame hash, and did not modify the recording. 134 archived interval
+sessions and two older empty-area-shot cases round-trip byte-identically.
+
+**Wait/sound provenance.** New `check_classic_wait_original.py` verifies 4824
+native queue rows:1200 single-frame comparisons,164 multiframe transitions in
+24 rows, and 24600 explicitly provisional countdown frames. It also runs 600
+captured RNG calls,600 bank 12 sound calls,600 opposite-carry variants and 600
+external-RAM poison sound calls against original PRG. The captured sound calls
+compare all 2048 RAM bytes, exit registers, banks and 7126 APU writes. The genuine
+source replay matches 1500 full-state hashes. Its 300 measured NMIs contain two
+20-frame waits at clock 3/owner 19. A second replay changes only 05F7/8 after frame 122
+to clock 113, with 121 prior hashes matching; its NMI/sound/tasks still execute
+original code. This controlled clock 113 fixture is not the current native
+phase 520 encounter, whose sound/command/index history remains unknown.
+
+Measured order: NMI PPU/OAM/mapper work, C7E4 RNG, C7E7 controller polling,
+C820 RTI, then cooperative work. A cooperative round can straddle video frames:
+739 of 746 timer decrements precede that frame's sound call and 7 follow it in
+each capture. Do not assume a universal timer/sound order. Observed bank 12
+8000..816D branches read initial RAM only within 0700..07FF; F0..F7,FB..FD and
+stack 1F6..1FA are scratch written before use. ROM banks 12/13, entry CPU state,
+mapper and prior command history remain explicit inputs. Poisoning other RAM
+preserves the observed sound/APU results; this is bounded branch coverage,
+not a complete native sound engine or whole-frame input model. Queue structs
+now reject malformed active kinds/countdowns and unequal observed cursor
+lengths, with two witnessed RED/GREEN regressions and six verifier negatives.
+
+**Contiguous shot pipeline.** `area_shot_pipeline` shares existing numeric
+kernels through explicit observations and integrates into `step_match` after
+its isolated historical adapter. Original-backed random-dependent steps require
+known/frozen samples; provisional waits use the explicit xorshift/countdown
+scheduler and invalidate original provenance. The same 1298 original checkpoints
+across 106 retained-state chains match the pure driver and strict runtime,
+2596 native comparisons. Coverage: owners 12..21, defender counts 0..4,46 actual
+field contacts,26 blocks including six boundary restarts (two each throw-in,
+corner and goal kick),20 deflections (18 winners and two timeouts),38 goals to
+kickoff, seven catches/outlets with varied current Y, seven punches, eight
+rebounds and six stunned decisions. Every checkpoint save round-trips. Native
+state is retained across the chain; supplied RNG/presentation/fraction/current-Y
+inputs are observations, not a reinjected outcome. Goal 60, prepared outlet 57,
+and recovery/restart entries remain explicit handoffs. Missing current keeper Y
+never falls back to historical kickoff formation.
+
+Root review found missing strict random gating on contact/prefix/post-script 8
+clocks. The new test failed with 'Strict zero-crossing clock accepted unknown
+added-time random provenance', then passed after all three general clock
+calculations required a frozen sample. E2=0/128 yields added time 0/12 and missing
+samples reject atomically. Full Release/Debug, original comparisons, native
+recordings and launcher checks were rerun on the corrected promoted binary.
+
+**Opening/special alignment.** Factory validation is now unconditional and the
+opening predicate no longer fixes campaign/stage 0, clock 180 or side 0.204 native
+fixture save cases and 612 constructed original fixtures cover campaigns 0..2,
+stages 0..33, both prepared sides and three level patterns including 127. Original
+numeric initialization and DAE 9 placement match 1224 boundaries;378 fixtures use
+180 ticks and 234 use 210. Team 3 naturally forces home; its deliberately supplied
+away-side fixture is not claimed to be natural original startup. 17952 cost CPU
+comparisons and 72 controlled context catalogs verify the 10-bit mask, raw encoded
+Misugi exemption and ordinary defense exemption, raw-cost chooser checks before
+the execution surcharge, exhausted ordinary pass availability, and ground/low/high
+filters. Three discrepancies were corrected with RED/GREEN tests. Conditional
+teammate/story catalogs, presentation and live startup remain partial.
+
+**Build integration and hygiene.** The four start-of-task registry modules
+penalty_session, campaign, classic_agy_tactics and classic_agy_password are now
+wired in CMake/Make and passed Release/Debug tests without source edits. This is
+build integration, not original-rule validation of provisional PK, campaign
+promotion or native password encoding. New AGY match_stats/input_map/match_flow
+entries arrived later and remain pending for 006. The explicitly named roster
+temp test was deleted. Existing 50 protected files retain hashes; UI, Practice,
+localization, chr and AGY sources were not edited. No save layout/version or
+route-specific phase was added. Targeted literal owner/clock/XY/demo_rng
+comparison count: runtime 2400→2396; phase_session 802→800. Many legacy profiles
+remain. Private outputs stayed outside Git; root scratch artifacts remain zero.
+
+Additional Linux verification: isolated Make all+check passed with 75 referenced
+C++ test binaries using `-j1`. The missing explicit algorithm include was fixed
+from a compiler RED. Parallel link attempts failed on differing libc/BFD symbols;
+the exact failed link and a minimal probe subsequently linked, but root cause is
+unproven. Do not claim fresh `-j2` success. One private copied QA script had a BOM
+encoding error; it was corrected and the archive/manual checks reran successfully.
+
+Final proof is under `../Captain-Majid-analysis/qa-task005-20261130`: Release/Debug
+ctest.log; verified-native-final; launcher-final; wait/verified-clock-final;
+pipeline/original-clock-final; kickoff/original-clock-final; archived-interval-clock-final;
+verified-checks-clock-final; linux-serial-result.json; handoff-final.json. Earlier
+failed/intermediate attempts are preserved and superseded. No blanket commit or
+push combined this with inherited dirty work. Primary remains 520/113 and
+alternate 12/96; no complete native match, original animation/audio or authentic
+current-native wait history is claimed. Overall progress is unmeasured. Continue
+immediately with 006 after rereading the queue/registry; suggested GPT-6.2 Sol high,
+Astra high for the final review.
+
+## 2026-11-30 - Task 004 completed: general keeper resolution and original period rules
+
+Both Classic launchers use `build/task004-msvc-final/captain-match-window.exe`,
+SHA-256 `B3E89171EFC0903B1CAA00C9C91DEBE86D1D550F4B3681DBA01C0808F1838252`.
+The independently built MSVC Release candidate passed **86/86 CTest checks**:
+all 82 existing checks and four new keeper/period suites. There are 69 C++ test
+binaries: 68 run through CTest and the keeper-position provenance binary was
+also run explicitly. The independent Debug build passed the entire runtime
+suite and five keeper/period/result suites, **6/6 CTest**, with assertions enabled.
+The final client PE stack reserve is 8,388,608 bytes. Make runs the four new
+ROM-free suites too; no fresh Linux build is claimed for this task.
+
+Keeper entry/choice/comparison is general across home0 and away11, field-shot
+and Task003 opponent-area origins. Original normal entry preserves $0616;
+bank26 $8594/$8596 resets it unconditionally after comparison/story override.
+Stunned $8912/$8914 does the same without ordinary stamina/comparison. The five
+owner/clock/score/coordinate cursor patches in `keeper_session.cpp` are gone.
+Its literal owner/clock/XY comparison counts decreased 5/8/2 -> 0/0/0. Runtime
+period integration also removed five owner, one clock and four XY literal
+comparisons; no new route whitelist was introduced. Only general pending
+result/shootout phases521/522 were added. Existing phase numbers/readers remain.
+
+Human catch/punch inputs0/1 and ordinary away AI choices0/1/3 use the shared
+preparation, stamina, calculation and story rules. Requested special subtype
+or action2 rejects atomically; a naturally produced comparison critical flag
+0x80 is retained separately. Original AI category0 (normal shot routes0/4)
+contains actions0/1/2, never4. Category1 contains3/4; action4 is the earlier
+bank26 $8321..$8328 skip, outside this normal-shot continuation. Its injected
+route1 guard cases are not claimed as normal-shot gameplay execution.
+Historical sampled overlay adapters now use the shared calculation while
+preserving their old represented phase/cursor bytes. All eight sampled keeper
+snapshot outputs matched Task003 serialization; these compatibility encodings
+are distinct from the new original $8596 comparison checkpoint.
+
+General keeper outcomes cover score/XP, catches, punches/rebounds, stationary
+recovery, corner/goal-kick/throw-in entries, goal restart and automatic outlet
+preparation. They preserve original fractions and stale cells where required.
+Every general outlet now requires an explicit current/tracked keeper Y; a
+historical kickoff formation is not current position evidence. Goal scripts,
+recovery scheduler waits and the pass after outlet setup remain separate.
+
+Final keeper comparison verification matched **2,334 original CPU boundaries**:
+1,182 entries, 768 stunned decisions (all256 RNG bytes on away/open, home/open
+and home/area), 100 away AI decisions and 284 explicit decisions (260 original
+human menu catch/punch cases and24 story probes). Both sides cover normal
+results0..3, 20 critical cases and story overrides. Original human menu code
+executed520 bank30 $D2B4 polls. A further **30 native atomic rejection checks**
+cover21 injected route1/action4 skips,8 nonzero subtypes and1 valid-profile
+action2 case. These30 are not counted as original continuation matches. The
+early invalid-row action2 pin was replaced by a valid row in the final oracle.
+
+The outcome verifier matched **376 exact prepared checkpoints**:188 outcome
+entries (80 goals at $85F0,56 rebounds at $8640,32 catches at $865B and20 punches
+at $86AE),80 post-goal $85DD boundaries,76 recoveries (69 owners at $8C31,
+3 corners at $92EE,2 goal kicks at $955E and2 throw-ins at $911C) and32 automatic
+outlet preparations at bank30 $DE38. Four added cases vary current keeper Y107
+and139 on both sides while retaining a different historical formation Y.
+The comparison covers score wrapping, XP saturation, original attack-subtype
+masking, special-owner cleanup and both normal/stunned goal paths. Caller
+acknowledgements and frozen RNG do not implement live presentation or timing.
+
+Bank30 period rules corrected the integrated `classic_result` defaults: extra
+time halves are **90**, not60. Regulation is180, or210 for opponent14/18 or>=26
+($D128..$D193). The original context explicitly supplies period $0027, stage,
+opponent team and opening kickoff side $044F; current possession is not the
+opening side. Next period1/3 uses opening side XOR11, period2 uses opening side.
+Stamina recovery indices are1,2,0 respectively. Bank0 $83BA selects immediate
+PK for tied regulation stages6..10, the loss scene for tied regulation stage22,
+and the advance/reset route for a tied stage32 after extra time. Other normal
+stages use ET then PK; controlled hypothetical tied-ET branches with different
+policy select replay. The returned score outcome and scene route stay separate.
+PK first kicker uses a separately observed E2 high bit at bank26 $95F5..$9602.
+No penalty kicks, result scenes or campaign progression were invented.
+Configurable alternative clock/draw policies remain separate from the original
+context-aware rule and are not described as NES behavior.
+
+General saved period stages reuse504..507 and reach next-period kickoff60 or
+pending match result521/PK522. `$DA98/$DA9A/$DA9D` clears ball/script modes,
+`$DAA0/$DAA2` requests display51, and `$CEFE..$CF1C` clears $0469 before dispatch.
+The unstored added-time byte is preserved until the original clock reset.
+`$D022..$D092` restores stamina, `$CF1F` clears interval scratch, and `$CF4F`
+clears player status and keeper penalty/stun later at kickoff setup. Bank26
+`$904E` handles signed opponent temporary flags; bank30 `$DB9E..$DBE9` handles
+the halftime adjustments for opponents12/18/35. Full CPU routes reached $DB1E;
+the saved kickoff handoff is compared at $DAE9 before further kickoff work.
+
+Runtime no longer gates period end on two owners/coordinates or action1.
+`MatchContent.period_transition` supplies explicit period/stage/opening-side,
+optional score, special flags and post-menu travel observations. `MatchStepResult`
+returns period resolution metadata. Neither adds a serialized runtime field or
+save version. Display/ack can proceed without period metadata; the dispatcher
+and later boundaries reject missing or conflicting provenance atomically.
+Old private long-interval callers must supply this context instead of relying
+on the retired owner-selected travel constants. Special flags cannot default
+to zero when SchedulingContext is absent. Explicit false observations cannot
+be authenticated by these pure helpers; genuine observations remain the
+caller's responsibility.
+
+Final period verification matched **532 original/native comparisons**:428 pure
+decisions (408 stage×period×score combinations and20 full routes),20 displays,
+20 display acknowledgements,20 staged decisions, and11 each of stamina,
+complete FieldPhaseState, restart and kickoff projections. Original full-time
+branches reached bank0 $8206/$81E6/$81D1; PK first-side capture reached bank26
+$9602. In total the three suites matched **3,242 original CPU comparisons**,
+plus the30 separately counted native rejection cases.
+
+Independent review reported three Important findings and a post-stun cursor
+issue, regraded Important because it admitted an unusable saved state. All
+four reproduced RED before repair. Fixes removed formation-Y inference from
+both outlet preparation and validation; require captured special flags when
+missing, with saved/observed conflict rejection; enforce cleared interval
+scratch; and end the pre-comparison cursor exception at phase54. Focused tests
+then passed4/4. The extended CPU oracle independently reproduced stale-Y failure
+and native area-result255 versus original0 at $CF32 before their repairs.
+
+A seeded audit also confirmed that $CF32 clears **both** $0468/$0469. The engine
+aliases these bytes as experience slot10: after the display-flag write the
+correct word is exactly0100, not old-low OR0100. A direct2,654-instruction
+original probe cleared seeded120/52 to0/0; the retained-low regression failed
+before repair. Final period fixtures now seed the low byte and compare all22
+reset/kickoff projections. $0612/$0616/$061B clear to0; all control bytes clear
+before observed display travel; action $043B/$0443/$0444 remains preserved.
+Sixteen malformed-reset mutations are rejected. A narrow old interval encoding
+(area-result3,flight-flag1, kickoff selector1/clock180, otherwise valid reset
+fields) remains readable/byte-preserving and is canonicalized only on advance.
+All **134 archived interval snapshots** round-tripped byte-identically on the
+final build. No material review finding or deferred minor remains.
+
+Fresh final native windows matched every **1,294 primary / 1,890 alternate
+input**, with byte-identical start/end/stop saves and exact playback renders.
+Both start hashes remain
+`e255ee3b658fbb43805aab4aa776b89796354ad4a26d98047170aa6c9e213472`;
+primary end/stop remains
+`06735cd4f0df497ddf141b45d43af9f111244a867c81f1d1dbeacf126d19e31a`;
+alternate end/stop remains
+`a69c7c05b76ca62fd5a3e494881180e075d444829640940eda89ab1482df1817`.
+Actual promoted Play recorded10 frames and an F5 checkpoint; actual Review
+stepped520 ->519 ->520 without changing its recording. The final source/build
+graph was up to date. Malformed v20, legacy snapshots and provenance/privacy
+checks passed. All42 protected UI/localization/Practice source hashes stayed
+unchanged; `match_client.cpp` and `match_save.cpp` are unchanged. Parallel
+`classic_special_moves*` files were not edited. No root scratch binaries or
+ROM-derived outputs were added to Git. Inherited dirty work stays in place;
+there was no blanket commit, push or change to public main.
+
+Private final proof: `../Captain-Majid-analysis/qa-task004-20261130/`, especially
+`ctest.log`, `debug-verified.log`, `keeper/verified/verification.json`,
+`keeper-outcomes/verified/verification.json`, `period/verified/verification.json`,
+`period/archived-interval-verified/verification.json`, `verified-native/*/route-results.json`,
+`launcher-results.json`, `verified-checks/final-check-results.json` and
+`final-clause-counts.json`. Public reproducible verifiers are
+`check_general_keeper_original.py`, `check_keeper_outcome_session_original.py`
+and `check_classic_period_original.py` in tools; their help lists private inputs.
+Intermediate fixture/packed-nibble mistakes and stale partial-build attempts
+are not passing evidence; the final reports supersede them.
+
+Live primary remains guarded at phase520/clock113 before the authentic20-frame
+scheduler/sound-RAM wait; alternate ends at phase12/clock96. Full native match,
+live scheduler/audio/RNG, special saves, later result/PK/campaign presentation
+and continuation beyond the newly verified pending handoffs remain unverified.
+Overall progress is unmeasured. Next: original wait/scheduler/RNG context, then
+controlled live integration of these general helpers. Suggested model:
+GPT-6.2 Sol high. Stop after Task004.
+
+## 2026-11-30 - Task 003 completed: trilingual Classic, Debug repair and area-shot continuations
+
+Both Classic launchers now use the independently MSVC Release-built
+`build/task003-msvc-final/captain-match-window.exe`, SHA-256
+`49B190A584A0BFB5AE270E46EFE4EB804B81C1AE2FD1CFE131D458FA30EE5B92`.
+Its verified PE stack reserve remains 8,388,608 bytes. The final Windows suite
+passed **81/81**: all 79 previously registered checks, including localization
+and CHR tiles, plus two newly registered ROM-free area-shot regression suites.
+The final independent Debug build passed the entire assertions-enabled
+`match-runtime-tests` and both new suites (3/3 CTest). Make also runs both new
+suites. No save version or FieldSessionPhase enum was added.
+
+Classic accepts `--language en|ar|ja`, with English as the default. The Win32
+HUD, action menus, replay labels and placeholders consume the integrated
+localization API. Arabic uses the Arabic font charset and RTL text flags, with
+the HUD on the left and pitch on the right. Rendering and paint acknowledgement
+share the same mirrored banner rectangle. The gate checks both the invalidated
+region and the actual BeginPaint visible clip; a successful clipped BitBlt alone
+does not acknowledge presentation. Six isolated language/placeholder cases
+(12 live windows) passed suppressed-paint, one-pixel clip, pause/reload and
+exact-banner coverage tests; Arabic additionally rejected paint of the old LTR
+banner. Pending saves, accepted inputs and end saves matched across languages.
+Fifteen recorded menu frames were also rendered and visually checked across
+the three languages. The registered checkpoint test covers trilingual rendering,
+replay and malformed CLI arguments. Localization/tile module sources and the
+parallel `classic_result*` files were left untouched.
+
+The pre-existing Debug `test_human_shot` failure was reproduced. Its incomplete
+fixture lacked contact content, so the runtime correctly rejected missing
+content before reaching the retained-defender check expected by the assertion.
+NDEBUG hid that incorrect assertion in Release. The repaired test makes both
+prerequisites explicit, exercises both rejection reasons with active checks,
+verifies byte-identical state on rejection, and checks save/reload plus action
+consumption into the approach stage. No gameplay rule was weakened to make it
+pass. Final complete Debug and Release runtime suites pass.
+
+General pure helpers in `area_shot_continuation` reuse existing phases4/44..54
+for side11 normal shots, subtypes1/2, after the captured area prefix. The
+contiguous original comparison now covers prefix movement and attacker XP,
+then an explicit script8 facing/motion acknowledgement, SEC contact clock,
+approach, numeric flight/cell callbacks and normal or stunned home-keeper entry.
+The original approach consumes one E2 bit and targets home-goal cell5 or6.
+Neither subtype reaches the wide/loose approach branch; subtype0 is outside
+this helper. Flight clears the old flight flag and selected queue, preserves
+fractional coordinates, and preserves the previous velocity on the original
+same-cell early return. Moving arrival retains the original center snap.
+Arrival with newly queued field defenders rejects atomically rather than
+inventing their resolution. Nonzero active-keeper continuation ($0617) remains
+unsupported. No presentation, authentic frame, audio or random update is inferred.
+
+The final controlled nonterminal verifier matched **554 original CPU
+boundaries**: 64 prefix clocks (45 ready/16 added-time/3 period-end), 45 contiguous
+movement/attacker-XP dispatches, 50 attack clocks (47 ready/2 added-time/1 end),
+2 attack added-time resumes, 45 approaches (21 subtype1/24 subtype2), 45 flight
+setups (35 moving/10 same-cell), 129 numeric crossings/arrivals, 94 cell callbacks,
+40 keeper entries and 40 keeper setups (28 normal/12 stunned). Five callbacks
+selected new defenders. A further **5 native atomic rejection checks** cover
+their unsupported arrival; these five are not original continuation matches.
+The suite varies owner, selected prefix, ball coordinates/fractions, clock,
+random bytes and prior velocity. Original trace boundaries include bank26
+$83D1/$8408/$8410, bank30 $DCFD/$DD08/$DD1C and bank31 $E773/$E7B4/$E7CC.
+
+General `area_shot_terminal` helpers implement result2 stationary recovery and
+result3/action3 deflection, preserving the attacker until original possession
+resolution. Both handlers apply field-defender XP selector2 after movement.
+Result2 follows $8BDF through jitter/recovery or a boundary handler entry;
+its recovered owner is placed at the ball while the original stale ball cell
+and fractional bytes remain preserved. Result3 follows $C630 -> $E678 -> $DE96,
+flips the side before the race and reuses the existing numeric contest. It does
+not use action2's immediate capture. A small common clearance-placement helper
+preserves the original byte arithmetic. Legacy recovery/clearance APIs now
+reject these distinct contexts before dereferencing absent shot progress.
+
+The final terminal verifier matched **320 original CPU boundaries across 118
+cases**: result2 dispatch70, recovered-owner52 and boundary entries18 (4 throw-ins,
+7 corners, 7 goal kicks); result3 dispatch48, deflection setup48, home winners18,
+away winners12, timeouts18, timeout recovery acknowledgements18 and recovered
+owners18. Overlapping coverage includes31 action5 recovery catches,39 nearest
+recoveries and6 special-owner cleanups. Restart handlers stop before their
+scripts at $911C/$92EE/$955E; race wins stop before presentation at $DF0D;
+recovery stops before later keeper/story/control work at $8C31. Controlled CPU
+acknowledgements and frozen frame/random inputs do not establish live timing.
+
+Independent review found and reproduced malformed-snapshot gaps. RED/GREEN
+tests now reject incoherent/exterior flight cells, stationary moving flight,
+wrong goal targets, impossible selected queues and clock boundaries, missing
+arrival snaps, misplaced recovered/winning owners, and stale field/keeper
+status after the CF4F restart reset. Positive tests retain same-cell velocity,
+player fractions, keeper timers/durations and the result2 stale cell. Review
+closed with no remaining material finding. An initial integration CTest attempt
+raced a relink and hit a Windows file lock; sequential final builds/checks
+passed. A verification rerun correctly refused existing capture outputs and
+was rerun into a fresh private directory. The UI visible-clip regression also
+failed against the earlier update-region-only gate before the fix.
+
+Fresh final-executable native windows matched **all1,294 primary and1,890
+alternate inputs**, with byte-identical start/end/stop saves and exact playback
+renders. Both start saves hash
+`e255ee3b658fbb43805aab4aa776b89796354ad4a26d98047170aa6c9e213472`.
+Primary end/stop hash
+`06735cd4f0df497ddf141b45d43af9f111244a867c81f1d1dbeacf126d19e31a`;
+alternate end/stop hash
+`a69c7c05b76ca62fd5a3e494881180e075d444829640940eda89ab1482df1817`.
+Actual Play recorded10 frames and an F5 checkpoint; actual Review stepped
+520 -> 519 -> 520 using the promoted executable without changing the recording.
+Legacy phase snapshots remain byte-identical to the prior serializer;
+malformed v20, provenance and privacy rejection checks passed.
+
+Final evidence is private under `../Captain-Majid-analysis/qa-task003-20261130/`:
+`ctest.log`, `debug-final.log`, `continuation-original/promoted/verification.json`,
+`terminal/promoted/verification.json`, `ui/paint-promoted/results.log`,
+`promoted-native/{primary,alternate}/route-results.json`, `launcher-results.json`
+and `promoted-checks/final-check-results.json`. Reproducible source verifiers
+are `tools/check_area_shot_continuation_original.py` (CMake target
+`area-shot-continuation-original-driver`) and `tools/check_area_shot_terminal_original.py`
+(target `area-shot-terminal-tests`); their help documents private input paths.
+No ROM-derived outputs were placed in Git. Existing dirty work was preserved
+without a blanket commit or push.
+
+Live primary still stops honestly at phase520/clock113 before the unmodeled
+20-frame scheduler/sound-RAM wait; alternate ends at phase12/clock96. These pure
+continuations are not wired past that guard. A complete native match, result,
+authentic live scheduler/audio/RNG and later contact/restart/presentation
+continuations remain unverified. Overall progress is unmeasured. Next: trace
+that authentic wait context before live integration. Suggested model:
+GPT-6.2 Sol with high reasoning. Stop after Task003.
+
+## 2026-11-30 - Task 002 completed: stack, general defender sessions and keeper provenance
+
+The promoted native Windows executable is
+`build/task002-msvc-final/captain-match-window.exe`, SHA-256
+`110776FB067E9D17E4F8F8679300FCAA3BF30E075EB6843AB6053575FAF95398`.
+Both Classic launchers use it. Its PE header reserves 8,388,608 stack bytes,
+instead of Task001's 1,048,576. Independent MSVC and GNU-target Clang/MinGW
+builds verified the two platform link options. Four checksum-valid malformed
+v20 payload cases reach the intended rejection checks: absent defense menu,
+missing runner, missing provenance, and trailing payload. Positive v18/v19/v20
+roundtrips remain covered; no save format/version was added for Task002.
+
+General pure session helpers now process normal opponent area-shot defenders
+using existing phases81..93 and supplied state/random bytes. They accept the
+full opponent attacker and home defender ID ranges, varied coordinates/clocks,
+subtypes1/2 and variants1/2. Keeper action4 and field actions5/6 skip without
+contact stamina, XP or time. Eligible field action3 stores preparation, energy,
+comparison and the area postcompare result. Unsupported actions reject without
+mutating the source. Contact clock pauses, explicit captured result presentation,
+cursor advancement and prefix exhaustion remain distinct saved boundaries.
+Terminal results retain phase89 and their original pending-handler route; they
+do not fabricate ball recovery, deflected flight, direct possession or restart
+presentation. The live phase520 wait remains guarded and does not call these
+helpers. The separate post-loop nonterminal dispatch awards attacker XP once.
+
+Original instruction tracing corrected several assumptions in the task text:
+
+- Area bank26:$8382 calls $8E33 unconditionally. Bit7 of $0617 gates the separate
+  field path at $814C, rather than the area check.
+- Area result1 preserves incoming power and attacker effect $0444. Defender
+  effect $0445 is separate. The subtraction at $81A0 and its power1/loss2 clamp
+  to0 belong to ordinary field result1 and were independently traced/tested.
+- Area attacker XP selector1 occurs once at $8408, after the prefix clock and
+  movement, whenever a selected prefix existed; even all-skipped prefixes count.
+  Results2/3 instead award defender XP later in their original handlers. Result4
+  awards no XP. The new loop stops before these terminal handlers.
+- Action3/result3 enters $C630's deflected-ball continuation; it does not take
+  action2's immediate defender-owner transfer. The original owner remains the
+  attacker at this saved entry.
+- Story state is $0446 (`recovery.game_mode`); comparison/menu context is $0621
+  (`action.menu_route`). The current ball cell is $05FE, distinct from destination
+  $0638. The corrected verifier varies story values0/5/128/255 independently.
+
+Final controlled original/native verification matched 791 projected session
+boundaries: 405 defender steps, 139 contact clocks, 67 explicit presentation/loop
+advances, 90 prefix clocks and 90 isolated post-movement XP operations. Coverage
+included result0:195, result1:1, result2:2, result3:59, result4:40, 108 skipped
+slots and 197 weakened comparisons; contact clocks included6 added-time and3
+period-end boundaries, prefix clocks12 added-time and6 period-end boundaries.
+The 90 XP cases start with elapsed0 at original $8408; they are not a new
+contiguous movement-plus-XP comparison. Existing movement code is composed by
+the production dispatcher. Sixteen separate original instruction traces resolve
+the area/field and terminal-route differences. All original observations use
+controlled RAM, supplied frozen random bytes and explicit cooperative
+acknowledgements, not live NMI/audio scheduling or an organic playable match.
+
+Keeper RAM provenance is documented in `KEEPER_STATE.md`. Home X/Y integer bytes
+are $0306/$0308, away $038A/$038C. Keeper handlers reuse +5/+6/+7 as timer,
+duration and penalty; those aliases do not overwrite the integer Y byte at +8.
+Only kickoff formation wrote Y integers in the watched coverage. Independent
+execution of 704 original traces across19 categories passed, including kickoff,
+field/control, menu/choice, shot entry, comparison, catch, punch, rebound, outlet
+and goal kick. Proven phase/side/action invariance replaced route coordinates:
+the principal group fell25->10 clock/owner alternatives and114->34 phase
+alternatives. Missing/stale provenance still rejects. Existing untraced
+exceptions remain explicit. The optional keeper action3 test now preserves Y,
+as both actions3/4 were traced through their menu preparation.
+
+Fresh read-only review found and closed four Important issues: public legacy
+presentation/skip bypasses, irrelevant saved contexts, legacy empty-shot snapshot
+compatibility, and RAM/context mapping. Public-API, malformed-context and story
+regressions failed before their fixes and pass now. Explicit post-presentation
+facing/motion is required instead of assuming terminal 0/0. Two genuine prior
+empty-shot snapshots load, roundtrip and reserialize byte-identically to Task001.
+The area verifier refuses outputs outside the private analysis directory.
+Earlier projected comparisons are superseded by `part-b-final-corrected`.
+
+Final verification: clean independent MSVC C++17 Release build followed by
+tracked review-fix rebuilds; PE stack check; all77 registered Windows checks
+passed (51.26 seconds); new always-active area and keeper units, malformed-v20
+checks, 791 corrected area comparisons, 704 keeper traces and legacy snapshot
+comparisons passed. Fresh normal-timer native windows on an isolated desktop
+matched every primary1294 and alternate1890 input and byte-identical
+start/end/stop saves. Exact playbacks passed. Primary remains phase520/clock113;
+alternate remains phase12/clock96. Promoted Play recorded/checkpointed correctly;
+Review stepped 520->519->520 with identical restored pixels and unchanged files.
+Both actual launchers ran the promoted executable and exited; no game remains.
+
+During the keeper work an additional assertions-enabled legacy runtime run
+reproduced the same pre-existing `test_human_shot` assertion in Task001 and the
+PartC candidate. That unrelated assertion was not changed; the required final
+Release suite and the new always-active checks pass. Recorded original samples
+and phase invariance do not establish every untraced keeper action or live timing.
+
+Private evidence: `../Captain-Majid-analysis/qa-task002-20261130/`, especially
+`ctest.log`, `final-check-results.json`, `area-differential-final.log`,
+`part-b-final-corrected/verification.json`, `keeper-positions-independent.json`,
+`route-results.json`, `launcher-results.json`, PartA PE headers and original
+ordering traces. Root has zero loose build binaries. No new phase enums or
+runtime route/RNG whitelists were added. Parallel `classic_localization*` and
+`chr_tile*` source files were left untouched. Inherited changes remain uncommitted.
+
+Task002 implementation and required verification are complete. Overall progress
+is unmeasured. A complete native match/result remains unverified; the next scope
+is authentic wait scheduler/audio/RNG context and remaining terminal/shot
+continuations. Suggested model: GPT-6.2 Sol, high reasoning. Stop after Task002.
+
+## 2026-11-30 - Task 001 completed: stability, clients and conservative RNG provenance
+
+Resumed the interrupted Task 001 from its existing changes and ledger. The
+promoted Windows executable is `build/task001-msvc-final/captain-match-window.exe`,
+SHA-256 `647B1620367392B6CCF4767069845852DFE940E3536AF55ED6E0DEAD037C5D1F`.
+Both `Play Classic Match.cmd` and `Review Classic Recording.cmd` use this exact
+executable. No inherited changes were committed or pushed.
+
+Practice relay teardown now owns and closes accepted sockets, drains handlers
+before releasing the upstream adapter, and reports a bounded timeout if an
+upstream command is stuck. The standalone host still terminates its owned match
+process when that drain fails. The retry-window test closes home before the
+relay/adapter. An independent review exposed the blocked-upstream dependency;
+a deterministic regression failed before the bound/cancellation fix and passed
+afterward. Protocol failures remain visible rather than being broadly ignored.
+
+Classic SDL now draws both pending placeholder banners and acknowledges each
+only after SDL_RenderPresent for that phase/sequence. Reload and stale presented
+frames cannot supply acknowledgement. Its tick deadline accumulates the period
+and clamps long stalls. Separate MSVC SDL verification also exposed an existing
+cross-CRT FILE* crash in render-check; Classic now encodes to SDL memory and
+writes through its own CRT, preserving exclusive output creation. The existing
+checkpoint test failed before this fix and passed afterward. No Practice
+gameplay features were added. All 61 loose root build products were archived in
+the private evidence folder; root artifact ignore rules were added.
+
+Runtime random provenance explicitly represents whether E2/E3 values and the
+index are known. The compatible three-argument invalidator clears those flags
+and sampled RAM knownness after actual acknowledgements of the two unmodeled
+placeholders, before reprojecting field bytes. Failed steps remain atomic and
+intra-frame external knownness remains covered by the full runtime tests.
+Provisional mode rejects authentic-value provenance. Original-backed states
+with known values use CMJMATCH v20 with explicit runner presence; legacy v18/v19
+readers and provisional writes retain their previous layout.
+
+The pure observed announcement-wait cursor requires explicit sequential field,
+RAM, carry and provenance observations. Review found omitted all-zero fields
+could otherwise fabricate a player sample; that case failed before making the
+field capture optional/required and passed afterward. Captured frames122..142
+matched all 20 countdown/RNG updates with incoming carry1 explicitly assumed.
+Final captured RNG was index83/E2=38/E3=121. Passing those bytes into the shared
+shot-defender helpers is numeric plumbing with a synthetic defender, not an
+observed shot outcome. The cursor is not connected to the live wait.
+
+Verification: explicit clean MSVC C++17 Release build (/EHsc, NOMINMAX); final
+Windows CTest 77/77, zero failures (52.85 seconds); 10/10 consecutive isolated
+retry-window runs after the final teardown change; focused provenance/save,
+live-placeholder invalidation, original wait and bounded-upstream regressions;
+separate SDL-enabled MSVC checkpoint/presentation/timer check passed. Automated
+normal-timer native windows matched every prior primary1294 and alternate1890
+input row and byte-identical start/end/stop saves. Primary paused on focus loss
+at input59 and resumed with neutral buttons; the final complete input comparison
+still matched. Separate exact recorded-input playback/render checks passed for
+both. The actual Play launcher recorded and saved a checkpoint on an isolated
+desktop; Review opened the current recording and stepped 520 -> 519 -> 520 with
+identical restored pixels and unchanged recording files. No game window remained.
+
+Evidence: `../Captain-Majid-analysis/qa-task001-20261130/` includes final build,
+CTest, 10-run, focused and SDL logs, route-results.json, launcher-results.json,
+screenshots, pre-task snapshot diff and the archived root artifacts. Initial
+build attempts and a launcher harness pipe-inheritance failure are preserved;
+the corrected final launch smoke passed. Independent review's two Important
+findings were fixed; its Minor suggestion for an additional checksum-valid
+malformed-v20-runner-tail regression is deferred. Valid runner-present v20
+states remain excluded by existing mode validation.
+
+Decisions: retained the dirty `work` checkout because a new HEAD checkout would
+omit the actual baseline; isolated builds and a review of pre-task snapshots
+avoid claiming inherited work as Task001. Preserved mode restrictions and
+existing route guards; relaxing them would invent unsupported provenance.
+Included the bounded SDL screenshot fix because the requested MSVC SDL check
+otherwise crashes. These decisions add no new route whitelist or phase enum.
+
+Task 001 implementation and requested verification are complete. Overall
+progress remains unmeasured. Live Classic still stops at phase520/clock113;
+authentic scheduler/audio/RNG context, defender resolution, shot outcome and a
+complete native match/result remain unverified. Next engineering scope is the
+authentic scheduler/RNG gap, under a separately scoped next task. Suggested
+model: GPT-6.2 Sol, high reasoning. Stopping after Task001 as requested.
+
+## 2026-11-30 - Paused after private sound-state pilot
+
+The user requested finishing the current task and pausing. The native launcher remains `classic-native-20261130-randomfresh`, primary automated window phase520/clock113 before the defender wait, alternate phase12/clock96; both matched 1,294/1,890 baseline inputs and final saves. Latest clean Windows suite passed 77/77. No test or game process remained open.
+
+Original reference research found the wait requires original RNG index, two prior random bytes, carry and three indexed RAM samples each frame while concurrent scheduler/sound tasks continue. The native first-match uses provisional xorshift and does not maintain original sound task RAM, command history or task scheduler. In a genuine related trace, bank12 sound tasks changed sampled data; one stale-byte counterfactual changed an RNG result. Kickoff reference captured 311 ordered sound-task entry/exit states (13,250 original frame hashes matched); the private C++ command-initialization pilot matched 124 original-CPU cases, not a full task.
+
+Private direct C++ channel lifecycle pilot (`../Captain-Majid-analysis/qa-sync-kickoff-20261130/sound-channel-lifecycle-pilot.cpp`) matched 276 consecutive channel4 original updates with 18 note transitions; all 256 sound RAM bytes matched each individually captured boundary and 29 channel bytes continuously. Independent QA captured all 552 boundaries in an uninterrupted reference replay (13,250 hashes matched), reran the C++ model on them, and checked invalid bank/note/envelope pointers reject atomically. Private per-invocation survey accepted 1,099 of 1,185 captured invocations with exact sound-RAM match and rejected 86 unsupported commands/effects; this is not continuous multi-channel coverage. QA found unchanged private pilot failed clang++ tokenization of `0x870e+j`; a whitespace-only private copy compiled for safety checks. Evidence `../Captain-Majid-analysis/qa-original-channel4-276-20261130/trace` and `qa-sync-kickoff-20261130`. No pilot code/data was integrated into the public engine; Python-only special-channel exploration was not independently verified. The pilot is not audible playback, a complete sound task or live scheduler/RNG. Phase520, shot outcome, full match and result remain unverified.
+
+## 2026-11-30 - Conservative random-input freshness
+
+Genuine related original trace spans 1,500 hash-verified frames; one tail byte changed 129→128 shortly before an RNG call, and a controlled stale-byte counterfactual changes the result 108/45→108/44. Separate sound-origin trace from startup through frame68975 matched hashes and recorded 62,012 value-changing writes across 42 sampled addresses. This is a related original route, not proof of current target sound state. Private evidence `qa-original-wait-sound-20261130`, `qa-original-wait-rng-20261130`, `qa-original-wait-sound-origin-20261130`.
+
+Added explicitly invoked `invalidate_unmodeled_random_frame_inputs`, which clears optional random index and known flags for sampled zero-page, player and sound/tail ranges, without changing stored byte values. Tests exercise all 256 indices, required refresh of both field and external samples, save/load preservation and a genuine two-frame captured-memory comparison; E2/E3 knownness remains unrepresented. The helper is NOT invoked in live flow and does not simulate missing scheduler/audio data. An earlier in-flight build was discarded while coverage/index fixes were added; final clean independent build passed runtime random, match-save, authentic sample and all 77 Windows checks.
+
+Automated native primary window matched all 1,294 earlier inputs and final save; alternate matched all 1,890 and final save, with one focus pause/resume without input differences. Separate recorded-input playbacks passed. Candidate SHA-256 A3E82708463488B92805AE7929FFADE5DC5101F6F31ACA8B48F54E8F5B6162F1; promoted launcher opened, recorded and closed on an isolated desktop. Private evidence `qa-randomfresh-independent-20261130`, `qa-classic-rngfresh-left-20261130` and primary capture. Primary still stops at phase520/clock113 before original scheduler wait; shot outcome, full match and result remain unverified.
+
+## 2026-11-30 - Shared opponent-shot defender rules
+
+Two pure reusable helpers model bounded opponent normal area-shot vs home field defender action3 and the shot-side keeper/field skip dispatch. The numeric helper composes existing defender preparation, energy, field comparison and contact routines; it does not advance presentation, RNG, state or live play. Independently built helper matched 402 controlled original CPU preparation/energy/comparison cases covering all four results and 154 shot-dispatch ID/action cases. A genuine related original encounter independently shows keeper0/action4 skipped and field defender3/action3 compared; that encounter's result does not establish the current native outcome. Private evidence `qa-shotcontact-independent-20261130`, original call traces `qa-original-shot-contact-20261130`.
+
+Genuine related original wait trace showed 23 random calls with carry1 and native reference formula matching recorded inputs/outputs; its memory/index values do not establish current native wait values (`qa-original-wait-rng-20261130`). Current native target's defender preparation agrees with a bounded original CPU call given identical supplied values, but 65,536 constructed RNG pairs yield all four possible result codes. This is sensitivity analysis, not an outcome prediction. Live first match retains provisional xorshift and lacks original wait's index and sampled sound/tail memory; phase520 remains guarded.
+
+Independent clean Windows build passed 402+154 original comparisons, relevant units and all 77 registered checks. Fresh automated native primary and alternate windows matched all 1,294 and 1,890 prior input rows and final saves. Earlier numeric-only candidate windows missed timed key presses on three attempts; a timestamped primary retry matched, but those earlier attempts are preserved and not claimed as exact. Latest combined candidate hash 569220E81E1E6D1464B87DA17506F6034BDE7486BDE5261C20B6F19561840E47; promoted launcher opened, recorded and closed on an isolated desktop. Private evidence `qa-classic-shotdispatch-left-20261130` and matching primary capture. Full match/result unverified.
+
+## 2026-11-30 - Shared observed field-slot kernel
+
+Original and native kickoff comparisons found matching represented field/player bytes at a kickoff anchor but different RNG; the same pass target led to different outcomes in two separately recorded original timing branches, so this alone did not establish a native rules error. At the first complete field round, supplying original per-slot observations to the shared helper from native seq17 matched the original-verified full final session; four original rounds passed, and 21 intermediate field/motion projections independently matched original instruction boundaries. These are controlled observed inputs, not autonomous native RNG or timing parity. Evidence private `qa-sync-kickoff-20261130`, `qa-world-cursor-independent-20261130`.
+
+Extracted shared player-slot/finalization kernel for batch and diagnostic observed cursor, rejecting missing samples and presentation/menu interruptions atomically. Diagnostic cursor is not connected to live play or production saves; the temporary private envelope lacks production identity/CRC and is not a supported save format. Independent clean build passed four original field-round adapters, save/load checks in the private wrapper, and 77/77 registered Windows checks. Fresh automated native primary matched all 1,294 inputs and final save; alternate exact retry matched all 1,890 and final save. Initial alternate run used a shorter driver and adaptive choices after row1815; it was preserved and not treated as equivalent. Candidate SHA-256 1CE36B3D42318E2E5279AC5342E7116AEF139E06EE047897CE2661B880A56950; promoted launcher opened, recorded and closed on an isolated desktop. Private evidence `qa-classic-cursor-primary-20261130`, `qa-classic-cursor-left-exact-20261130`, `qa-slotkernel-independent-20261130`. Primary still stops at phase520/clock113 before original scheduler wait; full match/result unverified.
+
+## 2026-11-30 - Classic first defender announcement
+
+The bounded clock113 continuation enters a persisted first-defender announcement placeholder (phase519); shared Windows paint gating requires a full actual paint before acknowledgment, including after saved-state reload. It then stops at phase520 before the original scheduler wait. The controlled original comparison is reconstructed/injected; an authentic related encounter independently corroborates announcement order, not this exact scenario's timing or outcome. The placeholder is not original animation.
+
+Independent Windows build passed focused 518/519 comparisons, suppressed/partial/full paint and pending save/reload tests for each placeholder, and all 77 registered checks. A fresh automated native primary window matched 1,292 prior inputs and advanced at rows1293/1294 to phase520/clock113; alternate fresh window matched all 1,890 inputs and final save. Windows paused/resumed on focus interruptions without accepted-input differences. Candidate SHA-256 641EED2262CBD0D567A696AEE06B40E7D060AC19720943EE3A84C72361A8A080; promoted launcher opened, recorded and closed on an isolated desktop. Private evidence: `qa-classic-defenderpaint-primary-20261130`, `qa-classic-defenderpaint-left-20261130`.
+
+Genuine related original wait trace shows a task timer counts 20 to0 while other tasks and random bytes change; 1,500 frame hashes match. Shared `advance_reference_random` matched 20 frame-end transitions with captured RAM/index and assumed CPU carry1, conditional rather than scheduler parity. Live phase520 lacks original random index and sound/tail samples; the launcher starts with provisional xorshift and native input rows are not original video frames. Do not inject unrelated original checkpoint data or claim faithful timing. Evidence: private `qa-original-announcement-wait-20261130` and `genuine-wait-rng-check.cpp`. Shot outcome and full match remain open.
+
+## 2026-11-29 - Paused after shot placeholder paint gate
+
+The clock113 shot preparation now enters persisted phase518, explicitly pending a placeholder presentation. A normal tick cannot acknowledge it; an explicit acknowledgment moves to guarded phase80 with cursor0/motion2. Windows blocks progression before painting, consumes no buttons while blocked, and requires its full placeholder area in the update region before acknowledging. Reloading pending requires a fresh paint. Recorded-input playback reconstructs acknowledgment for determinism; it is not proof of an on-screen animation. Controlled original reconstruction and a related genuine original encounter support the initial request/reset order; neither proves this route's live original timing or outcome.
+
+Tests reproduced premature advance when paint was suppressed and when an unrelated 30x30 region alone was painted; after the gate, both remain pending until full paint, then acknowledge once. Pending save/reload passed. Independent Windows candidate passed 21 focused comparisons and all 77 registered tests; primary automated native window matched 1,290 baseline inputs then pending/ack rows1291/1292 to phase80 with expected save; alternate exact replay and native window matched all 1,890 rows and final save. SHA-256 33B7F110EA8B6AFB8148EA6A5EBB9995153B954826855B8CCECF5C9EC231F326. Launcher startup/record/close passed. Evidence private `qa-windows-shotpaint-20261129`, `qa-classic-paintgate-exact-primary-20261129`, and `qa-classic-paintgate-left-20261129`; the placeholder screenshot uses render-check, while paint gating was tested in a real window. User paused work; no full match or result is established.
+
+## 2026-11-29 - Shared ordinary-shot subtype rule
+
+Original bank28 $8A50–$8A61 keeps a nonzero special subtype and, only for an ordinary shot with zero special subtype, copies $044E to subtype. A new shared native helper implements this rule and replaces the direct subtype assignment in the guarded clock113 choice without broadening accepted state. Controlled original CPU/native comparison covers 64 combinations including non-shot and special overrides; genuine subtype1 and subtype2 original writes were independently traced with frame hashes. In the sampled routes, bank30 $DCEC set variant as `(RNG & 1) + 1`; native recovery already has that rule. This is not proof for all variant writes or end-to-end special moves. Private evidence: `../Captain-Majid-analysis/qa-original-subtype-windows-independent-20261129`, `qa-original-subtype-write-20261129`, and `qa-original-variant-write-20261129`.
+
+A clean Windows build passed the 64 CPU comparisons, 20 prior focused Classic comparisons and all 77 registered checks. Fresh automated native windows matched the primary 1,290 and alternate 1,890 input rows and each final save; the primary still stops at phase79/clock113 before presentation. Binary hash remained unchanged, and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence: `qa-classic-subtypehelper113-window-20261129` and `qa-classic-subtypehelper113-left-20261129` in the private analysis directory. Shot presentation/outcome, full match and result remain unverified.
+
+Cursor investigation: reconstructed original RAM $0616 is 1 at shot preparation, while the native phase79 save holds a canonical processing cursor 0. The older projected comparison did not independently compare this newer serialized field. Genuine original write traces show $0616 reset at bank26 $82B8, increment through announcements, reset again at $82F6, then advance during defender processing; the reconstructed trace shows the same reset order with artificial acknowledgments. Native initializes its processing cursor to0. The earlier values are from different stages and do not by themselves prove a defect or validate the projected outcome. Evidence: `../Captain-Majid-analysis/qa-clock113-cursor-trace-20261129` and `qa-original-cursor-write-20261129`. Authentic original timing and this specific shot outcome remain unverified.
+
+## 2026-11-29 - Additional Classic shot and result research
+
+An independent full 448,000-frame original replay matched all recorded state hashes and provided a genuine player12, two-defender pre-choice checkpoint at frame444683, ball70/149, clock22. Sixteen combinations of both defender choices were recorded and independently replayed: all 24,000 frame hashes and selection snapshots matched, but no target subtype1 shot appeared at the instrumented original PCs; observed shots were subtype2. This finite sample does not prove why the subtype differs or exclude other timings. Private evidence: `../Captain-Majid-analysis/qa-original-pairmatrix-independent-20261129`. A separate 20-case original choice/timing matrix produced 30,000 matching frame hashes and no exact target; report labels were corrected to actual initial frame59820. Evidence: `qa-original-choice-matrix-independent-20261129`. No native shot presentation or outcome was enabled.
+
+Read-only result review found an original 1-0 route's 0:00 score and referee/commentary captures, followed by separately captured story and bracket images. Later transition timing and other results are unverified. The Classic client has a narrow halftime transition but no established Classic full-time/result flow; Practice's result screen is not evidence of Classic completion. A fresh isolated launcher startup/recording/closure check passed for `shotprep113`; the last full Windows suite remains 76/77 due the separate Practice networking teardown, which also failed its retry.
+
+## 2026-11-29 - Classic opponent shot preparation at clock113
+
+The bounded shot preparation reuses the shared helper and matches reconstructed original shared session bytes, raw shot power 7 and cost 90 from the actual preceding window save. Native optional area-target metadata and newer serialization fields lack original exporter counterparts and are not independent reference evidence. A red/green focused test covers neutral and held Confirm, save/reload, and atomic rejection of changed RNG, fraction and unrelated input. Some changed defender states fail save validation earlier and were not counted as gameplay-guard tests. Original scheduler and RNG are reconstructed/native-driven; presentation stays guarded.
+
+An independent clean Windows build passed 20 focused comparisons and 76/77 registered checks. Separate Practice `test_win32_retries_an_unreachable_explicit_match_host` failed TCP adapter close with WinError 10053 both in the full suite and isolated retry; no Practice changes were made. A fresh automated normal-timer window matched 1,289 prior inputs, prepared the shot on neutral input1290 and stopped at phase79/clock113; save matched the controlled fixture. Alternate replay and fresh window matched all 1,890 inputs and final save; driver exited 0. Binary hash stayed unchanged and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-shotprep113-window-20261129` and `qa-classic-shotprep113-left-20261129`. Original flight trace requires 334 artificial scheduler acknowledgments, so live timing/presentation, shot outcome, full match and result remain open.
+
+A hash-checked scan of all 102,400 frame boundaries in one original recording found no simultaneous opponent-side, two-defender, normal-shot subtype1 and cost90 signature. This excludes only that frame-boundary predicate in that recording, not within-frame transitions or other routes. Evidence: `../Captain-Majid-analysis/qa-original-oppshot-scan-20261129/report.json`.
+
+A subsequent instruction-level search of the same full recording found no match at the requested $CB0F or bank26:$829D predicates. All 102,400 frame-end state hashes matched; hooks observed $CB0F 276,744 times (bank not independently verified) and $829D with bank marker26 15 times. This is limited to one recording and those predicates; full PPU/APU states would bracket a matching frame rather than capture the exact instruction. Evidence: `../Captain-Majid-analysis/qa-original-shotpc-20261129/positive-check/report.json`. No genuine equivalent presentation context was found; the phase79 guard remains.
+
+A fresh original reference continuation was recorded from an authentic checkpoint and eventually reached 0:00 and a post-match Meeting; this was original-game reference play, not native completion. On restoring its initial checkpoint, serialized states differed through frame58; sampled NES RAM matched, but video differed at frame15 and audio differed in 53 of the first 100 frames. Serialized states converged at frame59; replay from the converged checkpoint matched all 19,941 subsequent saved-state hashes, without a complete audio/video equivalence claim. Later recorded segments through branch34 independently matched their per-frame state hashes. Instruction scans found no exact target shot in the scanned branches; several genuine one-defender shots differed in subtype or context. Evidence: private `qa-original-newshot-*` and `qa-original-branch-instruction-20261129` artifacts. The target presentation remains unverified and guarded.
+
+A targeted normal-input original branch from the genuine frame68975 checkpoint reached the same two-defender choices [4,3], normal shot subtype1 and cost90 at branch frame279. Independent instruction-level replay reproduced all 279 hashes and captured four matching $CB0F instruction hits; full states bracket the frame, not a complete mid-instruction PPU/APU snapshot. This related shot has opponent19, different position, clock and RNG. A further 1,500 neutral frames independently reproduced all hashes and showed a loose-ball scene followed by a defender choice, unlike the reconstructed clock113 projection toward a goalkeeper prompt. Evidence: `../Captain-Majid-analysis/qa-original-targeted68675-instruction-20261129` and `qa-original-targeted-follow-instruction-20261129`. The discrepancy prevents claiming an equivalent outcome or unguarding the native shot.
+
+From authentic original pre-selection frame59820, the recorded Block choice leads to player12 passing to opponent21; a timing-only Block branch led to an interception, and was corrected after a directional survey showed Block had already been selected at the later checkpoint. Verified alternatives: Do Nothing led to passes to opponents20/17; Tackle led player12 to a genuine shot near (52,132), but with one defender/subtype0; Pass Cut led to opponents16/18. Branches and follow-ons reproduced their full-state hashes. Private evidence: `qa-original-player12-prepoll-alt-20261129`, `qa-original-player12-prepoll-tackle-20261129`, `qa-original-player12-tackle-follow-20261129`, and `qa-original-player12-prepoll-passcut-20261129`. None establishes the native two-defender/subtype1 presentation or outcome.
+
+Independent QA confirmed the three alternate original choices against the authentic initial state and every branch hash. A finite Tackle timing matrix (waits 0/20/60/120/240) selected Tackle in each case; all 20,000 frame hashes matched on independent replay and no exact target instruction predicate occurred. This does not exclude other timings or routes. Reports: `../Captain-Majid-analysis/qa-original-prepoll-independent-20261129` and `qa-original-tacklematrix-independent-20261129`. The native phase79 presentation remains guarded.
+
+## 2026-11-29 - Classic opponent shot choice at clock113
+
+The bounded opponent area choice uses the shared data-driven selector for the sampled phase72 state and stops before shot preparation. The focused original comparison starts from the actual preceding window save, checks neutral and held Confirm, save/reload and rejection of altered RNG, defender, fraction and inputs. Original scheduler and RNG are reconstructed/native-driven; malformed projection states rejected by save validation were not counted as gameplay-guard checks.
+
+An independent clean Windows build passed 19 focused comparisons and all 77 registered checks. A fresh automated normal-timer window matched 1,288 prior inputs, accepted neutral input1289 and stopped at phase78/clock113; save matched the controlled fixture. Primary window paused at input847 and resumed with no accepted-input differences. Alternate replay and fresh window matched all 1,890 inputs and final save, with a focus pause/resume but no accepted-input changes. Driver exited 0; binary hash stayed unchanged; the promoted launcher opened, recorded and closed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-aichoice113-window-20261129` and `qa-classic-ai113-left-20261129`.
+
+Private shot-preparation research from the actual phase78 save matches reconstructed original represented session bytes through offset 382 except native phase encoding, with power 7 and cost 90. Original export lacks the native optional area-target marker and newer serialization fields; raw original cost matches. This is not yet a verified native-window shot, presentation, outcome or full match.
+
+## 2026-11-29 - Classic final defense confirmed at clock113
+
+The bounded final confirmation advances the sampled defender choices to the opponent decision, retaining the keeper position and stopping before opponent execution. Controlled original checks cover the actual prior window save, 96 checkpoints over 12 timings/second choices, save/reload and altered-input/state rejection. An alternative first keeper choice remains guarded pending position provenance. Original scheduler and RNG context are reconstructed/native-driven.
+
+An independent clean Windows build passed 18 focused comparisons and all 77 registered checks. A fresh automated normal-timer window matched 1,287 prior inputs, accepted final Confirm at input1288 and stopped at phase72/clock113; its save matched the controlled fixture byte-for-byte. The window paused at input1119 and resumed without accepted-input differences. Alternate replay and fresh window matched 1,890 inputs and final save; driver exited 0. Binary hash stayed unchanged and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-finalconfirm113-window-20261129` and `qa-classic-finalconfirm113-left-20261129`. Opponent decision, full match and result remain open.
+
+## 2026-11-29 - Classic final defensive confirmation boundary
+
+The bounded preparation of the second defender choice preserves keeper position, handles held Confirm and stops before final confirmation. Controlled comparisons cover 12 sampled second-defender cases and the actual preceding window save, save/reload and guarded final input. Original scheduler/acknowledgments and RNG are reconstructed/native-driven; another first-keeper choice lacks final-phase keeper-position provenance.
+
+An independent clean Windows build passed 16 focused comparisons and all 77 registered checks. A fresh automated normal-timer window matched 1,280 earlier inputs, held Confirm through preparation and five polls, released at input1287 and stopped on final Confirm at phase70/clock113; its save matched the controlled fixture. Alternate replay and fresh window matched all 1,890 inputs and final save; driver exited 0. Binary hash remained unchanged and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-secondprep113-window-20261129` and `qa-classic-secondprep113-left-20261129`. Final confirmation, opponent response, full match and result remain open.
+
+## 2026-11-29 - Classic second defender choice confirmed
+
+The bounded second-defender confirmation uses the shared menu and preserves known keeper position, stopping before preparation. Controlled original tests cover 285 checkpoints over 12 wait/direction/hold cases and the actual preceding window save, including save/reload and rejection of altered state. Scheduler and RNG context are reconstructed/native-driven; final confirmation for a different first goalkeeper choice requires separate provenance verification.
+
+An independent clean build passed 14 focused comparisons and all 77 registered Windows tests. A fresh automated normal-timer window matched 1,279 prior inputs, accepted Confirm at 1280 and stopped at phase71/clock113; save matched controlled fixture. Alternate replay and fresh window matched all 1,890 inputs and final save; driver exited 0. Binary hash remained unchanged and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-secondconfirm113-window-20261129` and `qa-classic-secondconfirm113-left-20261129`. Full match and result remain open.
+
+## 2026-11-29 - Classic second defender menu movement
+
+The shared defensive menu now accepts the sampled second-defender wait, direction and held inputs for this bounded state; confirmation remains guarded. Controlled comparisons cover 273 checkpoints from the actual saved window state and 309 from an earlier state, wait/direction/hold schedules, save/reload and guarded confirmation. Original scheduler and RNG are reconstructed/native-driven.
+
+The independently clean-built Windows candidate passed twelve focused comparisons and all 77 registered tests. A fresh automated normal-timer window matched 1,274 previous inputs, accepted Right, three held polls and release, then stopped on Confirm at phase70/clock113; the save matched the controlled fixture. Alternate replay and fresh window matched all 1,890 inputs and final save. Both windows paused and resumed after focus loss without accepted-input differences; driver exited 0. Binary hash remained unchanged and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-def2dir113-window-20261129` and `qa-classic-second113-left-20261129`. Full match and result remain open.
+
+## 2026-11-29 - Classic clock113 second defender prompt
+
+The bounded preparation after the goalkeeper choice advances to the second defender prompt, preserving the known goalkeeper position and accepting held Confirm without another press. Controlled original comparisons cover two keeper choices and 12 preparation cases, presentation requests, save/reload and held-key waits; original scheduler and acknowledgments are reconstructed and RNG native-driven. The next defender's direction remains guarded.
+
+An independent clean Windows build passed ten focused checks and all 77 registered checks. A fresh automated normal-timer window matched 1,267 previous inputs, held Confirm through preparation and five polls, released, and stopped on Right at input1274, phase70/clock113; its save matched the controlled fixture. Alternate exact replay and fresh window matched all 1,890 inputs and final save. Candidate hash stayed unchanged; the promoted launcher opened, recorded and closed on an isolated desktop. Evidence is private under `../Captain-Majid-analysis/qa-classic-prep1-113-window-20261129` and `qa-classic-firstprep113-left-20261129`. Full match and result remain open.
+
+## 2026-11-29 - Classic clock113 goalkeeper choice confirmed
+
+The scoped confirmation preserves the keeper position for two sampled choices and stops before preparing the next defender prompt. Focused red/green tests cover the actual prior window save, 285 reconstructed-original menu/confirmation checkpoints across 12 timings and choices, save/reload and atomic rejection of unsupported state or input. The original scheduler is reconstructed and RNG driven from native checkpoints.
+
+An independent clean build recompiled the changed files and passed eight focused comparisons and all 77 Windows checks. A fresh automated normal-timer native window matched 1,266 earlier inputs, accepted Confirm at input1267 and stopped at phase71, clock113; its save matched the controlled fixture byte-for-byte. Alternate replay and fresh window matched all 1,890 inputs and final save. Candidate hash stayed unchanged; the promoted launcher opened, recorded and closed on an isolated desktop. Evidence remains private under `../Captain-Majid-analysis/qa-classic-confirm113-window-20261129` and `qa-classic-confirm113-left-20261129`. Full match and result remain open.
+
+## 2026-11-29 - Classic clock113 defensive menu movement
+
+The sampled prompt now accepts tested waiting, direction changes and held input while retaining a known goalkeeper position. A regression from the actual native-window save first reproduced that the prior private candidate discarded the keeper position after choosing action3, causing the next held input to stop. A narrowly scoped preservation change passed 273 reconstructed-original polls across 12 wait/direction/hold schedules, save/reload and atomic rejection of unsupported changes; original scheduler and random inputs were reconstructed/native-driven.
+
+A clean independent Windows build explicitly recompiled all changed units, passed six focused tests and all 77 registered checks. A fresh automated normal-timer window matched all 1,251 previous inputs, accepted ten neutral polls, Right press, three held polls and release, and stopped at guarded Confirm, phase70/clock113. Its represented session matched the controlled reference. Alternate replay and fresh window matched 1,890 inputs and final save; the window paused and resumed after focus loss. Candidate hash remained unchanged and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence remains private under `../Captain-Majid-analysis/qa-classic-promptwait113-window-20261129` and `qa-classic-menuwait113-left-20261129`. Confirmation and downstream outcomes remain unverified.
+
+## 2026-11-29 - Classic clock113 defensive prompt
+
+The bounded prompt continuation uses the shared presentation preparation and matches reconstructed original represented session bytes and four prepared display/sprite requests; player input remains guarded. The original scheduler required reconstructed acknowledgments, so this does not show live original presentation. Focused tests include save/reload and atomic rejection of altered state.
+
+The independently built candidate passed five focused comparisons and all 77 Windows checks. An automated normal-timer native window matched 1,250 previous inputs and reached phase69 at clock113 on input1251. The alternate exact replay and fresh window matched all 1,890 inputs and final save; the window briefly paused and resumed after focus loss. Candidate hashes matched, and the updated launcher opened, recorded and closed on an isolated desktop. Evidence remains private under `../Captain-Majid-analysis/qa-classic-prompt113-window-20261129` and `qa-classic-prompt113-left-20261129`.
+
+A later private menu-wait probe exposed loss of a known keeper position after a direction change. A scoped preservation candidate passed 273 reconstructed-original polls across waits, directions and held inputs, but is not yet in the promoted launcher; confirmation and outcomes remain guarded.
+
+## 2026-11-29 - Classic clock113 defender selection
+
+Using the existing keeper and defender selectors, the bounded continuation selects keeper0 and defender2. Focused red/green checks compare the represented session with a reconstructed original snapshot, exercise save/reload and reject modified input, RNG, fractions, keeper status and player position. The original snapshot required reconstructed scheduler and 252 prepared acknowledgments; live presentation is not verified.
+
+The independent Windows candidate passed four focused comparisons and all 77 registered checks. A fresh automated normal-timer window matched all 1,249 prior inputs and advanced to phase67, clock113 at input1250, stopping before the defensive prompt. The alternate replay and window matched all 1,890 inputs and their final save; the private driver exited 0 after its cleanup race was corrected. Binary hashes matched, and the promoted launcher opened, recorded and closed on an isolated desktop. Evidence is private under `../Captain-Majid-analysis/qa-classic-defender113-window-20261129` and `qa-classic-defender113-left-20261129`. A complete match and result are unverified.
+
+A scan of all 102,400 frame-boundary states in one genuine original recording found no exact clock113, owner12, ball(53,132) combination; every replayed state hash matched its recorded hash. This excludes that exact state only at frame boundaries in this recording, not between frames or on other routes. Evidence: `../Captain-Majid-analysis/qa-original-area113-scan-20261129/report.json`.
+
+## 2026-11-29 - Classic clock113 goal-area setup
+
+The area setup after opponent12's one-two is implemented with a guard specific to the recorded state. Its controlled original comparison passes, including save/reload and rejection of changed input or state; the original scheduler and presentation were reconstructed, so this does not establish uninterrupted original behavior. A later defender-selection increment is in progress and must be verified separately.
+
+Windows candidate `qa-classic-area113-immutable-20261129` passed three focused comparisons and all 77 registered checks. An automated normal-timer native window matched all 1,248 previously recorded inputs, then advanced to phase65 at clock113 on input1249 and stopped before presentation. Its stop save matched the controlled fixture byte-for-byte. The alternate route's 1,890 input rows and stop save matched in replay and a fresh window; its driver reported a cleanup error when sending key-up after the window had closed. The candidate hash stayed unchanged. Evidence remains private under `../Captain-Majid-analysis/qa-classic-area113-retry2-20261129` and `qa-classic-area113-left-20261129`. Neither a complete match nor a result screen has been verified.
+
+## 2026-11-28 - Classic opponent12 one-two return
+
+From the exact phase0 clock115 window fixture, the bounded continuation retains runner12, resolves defender7 between the outward and return passes, updates projected trajectory/facing, and returns possession to player12 at (53,132), clock113. Controlled original comparisons cover first-leg setup, defender ordering/contact, return-flight setup and final fields/metadata/fractions; original presentation is reconstructed and RNG aligned. Focused red/green tests cover save/reload at every step, byte-for-byte atomic rejection of changed input/RNG/fraction/target/defender, and a guard before goal-area execution. An earlier private shortcut that carried defender7 into the return in the wrong order was rejected.
+
+The immutable Windows candidate passed five focused checks. The full suite was 76/77 due to the separate Practice network teardown; that test passed on isolated retry. A fresh automated normal-timer native window matched all 1,233 previous inputs, completed the one-two and stopped at input1248, phase7, clock113. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-opponent12return-window-20261128`, `qa-classic-opponent12return-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; complete match and result screen remain open.
+
+Private reconstructed-scheduler research suggests a goal-area prompt with keeper0 and defender2 after the return, but no authentic continuous original presentation or complete outcome has been established. The phase7 guard remains.
+
+## 2026-11-28 - Classic opponent12 one-two choice
+
+From QA's exact phase12 clock115 save, the existing field selector with aligned RNG chooses opponent12's one-two toward player13/cell30, matching reconstructed-original field/control/action/clock/experience/scheduler/fractions at the choice. Focused red/green tests cover save/reload and changed input/RNG/fraction/variant rejection; execution stays guarded. Original CPU/presentation context is reconstructed.
+
+The immutable Windows candidate passed focused comparisons and all 77 registered checks. An initial native window had one held-X timing difference but the final save matched; a fresh automated normal-timer exact-schedule retry matched all 1,232 prior rows and stopped at phase0, clock115 after input1233. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-opponent12choice-retry2-20261128`, `qa-classic-opponent12choice-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+Private original tracing shows defender7 is processed between the outward and return passes. A shortcut that carried defender7 into the return matched final field bytes but used the wrong ordering and is not accepted. The following contact/return, full match and result remain open.
+
+## 2026-11-28 - Classic opponent12 neutral cycles
+
+From the exact opponent12 phase9 window save, a bounded 37-step continuation matches reconstructed original field, control, action, clock, experience, scheduler, fractions and scratch across neutral polls and two field rounds with aligned RNG. Focused red/green tests cover save/reload and altered RNG/input/fraction rejection; the next AI choice is guarded. Original timing and presentation are reconstructed.
+
+The immutable Windows candidate passed focused comparisons and all 77 registered tests. A fresh automated normal-timer native window matched all 1,195 earlier inputs and stopped at phase12, clock115 after 37 neutral steps. The alternate exact 1,890-input replay passed; its fresh window ended at the same phase12/clock96 and byte-identical final save but had one held-Confirm input instead of neutral, so it was not an exact-input repeat. Binary hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-opponent12cycle-window-20261128`, `qa-classic-opponent12cycle-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result remain open.
+
+## 2026-11-28 - Classic opponent12 control handoff
+
+From the exact phase95 window save, a bounded continuation matches controlled original field, control, action, clock, experience, scheduler, ball fractions and scratch projection through opponent12 control-ready. Focused red/green checks include save/reload and altered input/RNG/fraction rejection; the next control input remains guarded. Original presentation and RNG are reconstructed/aligned.
+
+The immutable Windows candidate passed focused comparisons and all 77 registered checks. An initial fresh window diverged by one confirmation poll and was not counted as an exact retry; a second automated normal-timer window matched all 1,193 earlier inputs, advanced through handoff and stopped at phase9, clock117 after 1195. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-opponent12-retry2-20261128`, `qa-classic-opponent12-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; complete match and result screen remain open.
+
+## 2026-11-28 - Classic defender contact to opponent12
+
+From the exact phase335 window save, the bounded continuation matches controlled original defender13 comparison (action2/result2/strength5/loss1), contact, clock update, recovery and opponent12 possession at (84,132), clock117. It preserves ball fractions and updates the saved prior-flight direction 241 to1 as observed. Four original checkpoints compare field, control, action, clock, scheduler, experience and scratch projection; focused red/green includes save/reload and changed input/RNG/fraction/defender checks. Original presentation is reconstructed and RNG aligned; next opponent control is guarded.
+
+The integrated focused test initially exited 0xC00000FD on the large Windows test main stack after its negative checks; standalone normal-main check passed and the focused entry passed on a fresh standard worker thread without a larger custom stack. The immutable candidate then passed focused comparisons and all 77 registered tests. Crucially, a fresh automated normal-timer native window matched all 1,189 prior inputs and crossed this contact on its normal main thread without crashing, stopping at phase95, clock117 after input1193. This is one route, not proof every contact is safe. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-contact119-window-20261128`, `qa-classic-contact119-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic recovered pass preparation
+
+From the exact phase334 window save, a narrow preparation increment matches the original direct $804C?$804F routine for field, action, control, clock, experience and fractions with aligned RNG; power is6. Focused red/green, save/reload and altered input/RNG/fraction/defender checks passed. The original routine was resumed from reconstructed RAM while presentation remained stalled; defender contact and presentation are guarded and not proven by that direct test.
+
+The immutable Windows candidate passed three focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,188 earlier inputs, advanced through preparation and stopped after input1189 at phase335, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player3prep-window-20261128`, `qa-classic-player3prep-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+A later reconstructed original projection initially appeared to recover to player8, but this omitted alignment of the actual preparation RNG. With 235/109 aligned, first defender13 has action2/result2/strength5/loss1 and recovery instead selects opponent12 at clock117. That result remains under comparison, not window-verified. Full match, result screen and live timing remain open.
+
+## 2026-11-28 - Classic recovered pass defender selection
+
+The actual confirmed target save matches the private phase332 starting fixture. Controlled original tracing established the ball mode changes from129 to0 before defender selection; the existing native validator assumed129 for this case. The original chooses defender13 action2 and defender15 action4. The prior native fallback chose action1 for defender15; reusing the existing goal-area pass-defense selector matches both original choices with aligned RNG. Bounded eligibility and validators plus save/reload and altered input/RNG/fraction/neighbor checks passed focused red/green. Preparation remains guarded. The original uses reconstructed state and presentation.
+
+The immutable Windows candidate passed three focused checks and 76/77 registered checks; the unrelated Practice network teardown failed. A fresh automated normal-timer native window matched all 1,185 earlier inputs, advanced three neutral defender-selection steps and stopped at phase334, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player3def-window-20261128`, `qa-classic-player3def-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+The aligned original action2/4 trace stalls in its reconstructed presentation scheduler before full preparation; an earlier action2/2 trace is not equivalent. A direct original power routine comparison gives power6 but does not prove the complete presentation or outcome. Full match and result remain open.
+
+## 2026-11-28 - Classic recovered player3 target
+
+From the actual recovered player3 Pass save, controlled original and native match target initialization, sampled waiting, held Right cursor movement and confirmation at cell54, with RNG aligned and reconstructed goal-area context. A bounded target menu supports those observed inputs; defender selection remains guarded. Focused red/green checks include wait/held cases, save/reload and altered input/RNG/fraction rejection. The next mode-change boundary and defender decisions are being researched separately.
+
+The immutable Windows candidate passed three focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,181 prior inputs, opened target at 1182, accepted Right at 1183 and Confirm at 1185, then stopped at phase332, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player3target-window-20261128`, `qa-classic-player3target-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic recovered player3 Pass choice
+
+From the exact recovered player3 area-menu window save, controlled original and native match 59 neutral waits and sampled Left/Confirm Pass with aligned RNG. Bounded menu support includes held Left, alternate-direction rejection and save/reload; the next attack phase remains guarded. The original scheduler/presentation and recovery are reconstructed, not a continuous original game.
+
+The immutable Windows candidate passed two focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,177 earlier inputs, accepted Left at 1179 and Confirm at 1181, then stopped at phase19, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player3area-window-20261128`, `qa-classic-player3area-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic loose-ball recovery to player3 area menu
+
+From the exact phase335 window save, controlled original race/recovery selects home player3 and reaches an area interaction. The reconstructed presentation leaves facing uncertain (0 or 64); both original paths converge to 0 at the human menu. The bounded native continuation preserves the intermediate facing through setup, matches the controlled menu boundary, roundtrips saves and guards altered input/RNG/fractions/trajectory and unverified choices. Focused red/green and five checks passed. The original recovery resumes from captured RAM with a constructed scheduler; this is not an uninterrupted original execution.
+
+The immutable Windows candidate passed five focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,174 prior inputs, recovered to player3 at 1175, opened the area menu at 1177 and stopped on the next neutral input at phase18, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Hashes matched before/after; the actual updated launcher opened the tested binary and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player9area-window-20261128`, `qa-classic-player9area-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic player9 loose-pass flight
+
+From the exact phase332 window save, controlled original and native match pass preparation, flight entry and fixed-point arrival at (76+126/256,132+232/256). A bounded flight increment checks save/reload and altered input/RNG/fractions, stopping before the loose-ball contest. Original timer/RNG and presentation context are reconstructed and native-seeded.
+
+The immutable Windows candidate passed four focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,169 prior inputs, advanced five neutral flight steps and stopped after 1174 at phase335, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player9flight-window-20261128`, `qa-classic-player9flight-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+Private original recovery resumed from a captured reconstructed race boundary selects home player3, but facing differs (native64 versus reconstructed original0). Original presentation writes depend on context not established by the current route. Continuing either facing reaches keeper-area entry with only that byte differing, but later effects remain unchecked. The contest remains guarded; full match and result screen remain open.
+
+## 2026-11-28 - Classic player9 target menu
+
+From the actual player9 Pass save, controlled original and native target polling match sampled waits and held Right, including real cursor movement. A bounded target menu supports those observations and guards other directions and unverified destinations/flight. Focused red/green tests cover actual save, waits, held keys, save/reload, fractions and neighboring rejection. The original is reconstructed with native-seeded timer/RNG; the loose-ball contest is not verified.
+
+The immutable Windows candidate passed three focused checks and 76/77 registered checks; the unrelated Practice network teardown failed. A fresh automated normal-timer native window matched all 1,165 prior inputs, accepted Right/neutral/Confirm and stopped phase332, clock119 before pass execution. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Executable hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player9target-window-20261128`, `qa-classic-player9target-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic player9 Pass menu
+
+From the actual player9 outlet save, the bounded control/menu continuation matches controlled original field, clock, control, action, experience and scheduler through sampled waits, X and Pass selection. Focused red/green tests include save/reload, held-key and neighboring-state rejection. The original comparison resumes reconstructed control context after an outlet; it is not a continuous original presentation. Target/flight and loose-ball contest remain guarded.
+
+The immutable Windows candidate passed two focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,156 prior inputs, opened player9 menu and selected Pass, then stopped at phase19, clock119. Exact alternate 1,890-input replay and final checkpoint passed; a fresh alternate window diverged at input1712 and stopped at clock107, so it was not a same-input repeat. Binary hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player9menu-window-20261128`, `qa-classic-player9menu-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+A fresh full original scan matched all 102,400 frame hashes; 216 home-keeper possession frames with the questioned byte4 were all from a goal-kick sequence. A separate restored-state scan produced hash mismatches and was not counted. Neither establishes this exact catch outlet; full match and result remain open.
+
+## 2026-11-28 - Classic keeper provenance and outlet
+
+The known home keeper Y=124 was discarded at input851. A narrowly bounded continuation carries that value from the actual input850 save through the catch and outlet, without filling unknown older saves. The focused red/green regression replays 301 recorded inputs with save/reload each step, checks 295 unchanged represented baseline sessions, compares five controlled-original outlet boundaries and final fractions, and rejects old unknown/altered position, input, RNG and fraction states. The sampled outlet reaches home player9; next control remains guarded. The original comparison uses projected/native-seeded context and cooperative presentation.
+
+The immutable Windows build passed five focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched 1,151 prior inputs, continued the outlet and stopped at player9 input1156, phase1, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-provenance-window-20261128`, `qa-classic-provenance-left-20261128`, `qa-original-keeper-outlet-trace-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+A related genuine original duration-4 sequence matched 305 frame hashes but screenshots show a goal kick, so it is not proof of the current catch outlet. Original live timing, full match and result remain open.
+
+## 2026-11-28 - Classic clock119 keeper catch
+
+The actual keeper choice produced result3/action0/subtype128. A bounded continuation matches controlled original field, control, clock, action, experience and scheduler through the catch and recipient9 outlet choice, preserving the sampled +2 experience. Focused red/green tests cover save/reload and altered RNG/input/fraction/result/subtype/neighbor rejection. The unknown keeper position is not fabricated and the outlet flight stays guarded. Original observations use projected, native-seeded context and aligned RNG.
+
+The immutable Windows candidate passed four focused comparisons and all 77 registered tests. A fresh automated normal-timer native window matched the prior 1,149 inputs, reached keeper possession at 1150 and stopped after 1151 at phase57, clock119. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after; actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-catch119-window-20261128`, `qa-classic-catch119-left-20261128`, `qa-original-keeper-duration-scan-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+Private research identified known keeper Y=124 lost at input851; a scoped replay carrying it across 295 saved steps matched represented baseline sessions but is not yet integrated. Reconstructed original uses a reused keeper duration/X byte of 4; a full 102,400-frame genuine original scan matched all hashes and found value4 at 23,186 frame boundaries, including a related keeper-possession sequence, but not proof of this exact route. With privately supplied Y=124, controlled original/native outlet flight and player9 possession match; production remains guarded until provenance and subsequent scheduler are supported. Full match and result remain open.
+
+## 2026-11-28 - Classic clock119 goalkeeper choice
+
+From the actual opponent13 shot presentation save, controlled original and native matched sampled Right goalkeeper decisions for waits and held Right, including result, subtype, stamina, field/control/clock/action/experience/scheduler. A bounded choice now allows waiting and Right/confirm, with all outcome continuations guarded. Focused red/green and prior checks passed; original context is native-seeded and live timing remains unverified.
+
+The immutable Windows candidate passed four focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched 1,145 prior inputs, accepted Right/Confirm at 1147/1149, and stopped at phase56, clock119 after the actual result-3 catch. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Executable hashes matched before/after; actual launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-keeper119-window-20261128`, `qa-classic-keeper119-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+Private catch research found native lost known keeper Y=124 at input851; a broad private preservation replay retained it across 295 saved steps but is not production-safe. Reconstructed original catch traces use keeper X=4 and Y=124; the X provenance is not established and a related authentic original checkpoint has X=52. Preserve the guard until the actual route's keeper position and outlet are supported rather than guessed.
+
+## 2026-11-28 - Classic opponent 13 shot
+
+From the exact native input1095 opponent13 save, a bounded neutral continuation matches controlled original field, control, clock, action, experience and scheduler through shot choice, preparation, flight and goalkeeper presentation at clock119. Seven retained-defense-action values produced the same checked continuation in both original and native; the implementation verifies equivalence before proceeding. Focused red/green and four earlier checks passed, covering save/reload and altered input/RNG/fraction/context rejection. Original projections explicitly use native-seeded context and aligned RNG, not independently verified live state.
+
+The immutable Windows candidate passed five focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched the prior 1,095 inputs and stopped at input1145, phase53, clock119, before goalkeeper choice. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Binary hashes matched before/after. The actual updated launcher opened the tested copy and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-opp13-window-20261128`, `qa-classic-opp13-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic player 4 Right pass
+
+The actual input1085 player4 pass save matched the private starting fixture. The bounded continuation supports observed target waits/held-Right cursor movement and the sampled free pass to opponent 13; the following opponent action remains guarded. Focused tests cover target and final possession fields, control, clock, action, experience and scheduler, with save/reload and altered input/RNG/fraction/cursor/target/context rejection. Controlled original comparisons explicitly seed scheduler, experience and recovery from native and align RNG; these values are not independently authenticated original live state.
+
+The immutable Windows candidate passed four focused checks and all 77 registered tests. An initial automated native-window run accepted the pass but differed in one menu-input timing; the exact input order also matched its controlled original projection. A fresh recorded-schedule window then matched all 1,085 prior inputs, selected Right/neutral/confirm at 1087?1089, and stopped at opponent13 possession at input1095, phase1, clock122. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Executable hashes matched before/after. Actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player4full-exact-retry-20261128`, `qa-classic-player4full-left-exact-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result remain open.
+
+## 2026-11-28 - Classic player 4 Pass selection
+
+From the actual player-4 menu save, sampled Left, held Left, neutral and Confirm matched the controlled original for field, control, clock, action, scheduler and experience with aligned RNG and native-seeded context. Added a bounded Pass choice with save/reload, other-direction and premature-confirm rejection; target selection remains guarded. Focused red/green and prior player4/menu/pass tests passed. Original live timing and seeded state provenance remain unverified.
+
+The immutable Windows build passed three focused comparisons. Full suite passed 76/77: an unrelated Practice scene test posted key-up after its window closed; it passed on isolated retry. A fresh automated normal-timer native window matched 1,082 prior inputs, accepted Left at 1083 and Confirm at 1085, and stopped at phase 19, clock 122. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Hashes matched before/after; actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player4pass-window-20261128`, `qa-classic-player4pass-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Prior builds remain; complete match and result screen remain open.
+
+## 2026-11-28 - Classic player 4 action menu
+
+From the actual player-4 X-at-input-1080 saved state, controlled original and native open the immediate action menu without defenders and match 28 neutral menu waits in field, clock, control, action, experience and scheduler. Native-seeded original scheduler/experience/recovery context and aligned RNG are assumptions, not independent original provenance. A bounded X-to-menu change passed focused red/green, save/reload and neighboring-input/RNG checks; menu choices remain guarded.
+
+The immutable Windows candidate passed four focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,079 prior inputs, accepted X at 1080, opened the menu at 1081, and stopped on Left after input 1082. The alternate route matched all 1,890 baseline inputs and its final save in fresh window and replay. Binary hashes matched before/after. The actual updated launcher opened the tested copy and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-player4x-window-20261128`, `qa-classic-player4x-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; complete match and result screen remain open.
+
+## 2026-11-28 - Classic player 3 pass reaches player 4
+
+From the actual phase-19 window save, compared the sampled Right target and free pass through player 4 possession and a later defender menu. Controlled original field, control, clock, action, scheduler, experience and recovery comparisons required seeding scheduler, experience and recovery context from native; their authentic original values were not independently established. A flash-counter discrepancy was due to an omitted neutral poll in the comparison script, and a target metadata discrepancy to a variable-length snapshot offset error; both were corrected before comparison. The bounded candidate supports sampled target waits and held-Right cursor movement, guards unverified destinations and limits pass execution to sampled timing. Focused red/green tests cover save/reload and altered input/RNG/fraction/target/cursor rejection.
+
+The immutable Windows candidate passed three focused checks and all 77 registered tests. A fresh automated normal-timer native window matched the previous 1,065 inputs, selected Right/neutral/confirm at 1067?1069, and player 4 received at 1075. An X action attempt stopped after input 1079, phase 9, clock 122; the later five-defender menu was not observed. Exact alternate 1,890-input replay and final checkpoint passed; a fresh alternate window diverged at input 98 and stopped at clock 172, so it was not an exact-input repeat. Executable hashes matched before/after. Actual updated launcher startup/recording passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-fullpass-window-20261128`, `qa-classic-fullpass-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic player 3 Pass menu
+
+The actual player-3 menu save followed six neutral polls before opening. With original RNG aligned at each poll, controlled comparison matched 59 neutral menu waits and sampled Left/Pass/confirm, including field, control, clock and action bytes. A bounded change allows normal waiting and the sampled Pass selection; the target/flight step remains guarded. Focused red/green tests cover waits 1/4/10/59, held Left, save/reload, altered ball fraction and other directions rejected. Original observations use reconstructed state and do not establish live timing.
+
+The immutable Windows candidate passed both focused comparisons and all 77 registered checks. An initial fresh window took four differing inputs and was not treated as an exact replay; the corrected recorded-schedule retry matched all 1,061 inputs, then accepted Left and Confirm and stopped at phase 19, clock 122. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Executable hashes matched before/after. The actual updated launcher opened the copied tested build and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-realmenu-exact-retry-20261128`, `qa-classic-realmenu-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+Later private research found the original projected scheduler cycle differed from native at an earlier corner entry, a byte omitted by earlier field comparisons. Setting original $0613 to the actual native corner-entry value makes the subsequent scheduler and player-4 defender scan agree, but the authenticity of that injected value is not proven. A separate flash difference came from a skipped neutral poll in the observer and disappeared after correcting the input schedule. Do not treat the injected scheduler as independent original evidence.
+
+## 2026-11-28 - Classic player 3 action menu
+
+From the actual player-3 interception save, bounded control setup and normal X menu input to the sampled action menu at clock 122. Controlled original comparison covered eight wait/menu-button combinations and field, control, clock and menu bytes, with aligned RNG and reconstructed state. Focused red/green and earlier pass tests passed; unobserved timer expiry and menu choices remain guarded.
+
+The immutable Windows candidate passed both focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched all 1,052 prior inputs, accepted X at 1060 and opened the menu at 1061; the next input stopped at phase 18. The alternate route matched all 1,890 baseline inputs and final save in a fresh window and replay; executable hashes matched before/after. The actual updated launcher opened the copied tested build and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-menu122-window-20261128`, `qa-classic-menu122-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Prior builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic pass intercepted by player 3
+
+From the exact clock-124 native save, bounded the observed opponent pass to player 21: seven fixed-point flight boundaries and defender order [3,4] match controlled original observations, and player 3 intercepts and gains possession at clock 122. Focused red/green and prior control checks cover trajectory, field state, save/reload and changed input/RNG/fraction/target rejection. The following control setup remains guarded. Original observations use projected state, aligned RNG and cooperative presentation.
+
+The immutable Windows candidate passed both focused checks and all 77 registered tests. Two adaptive window attempts diverged before the target and were not counted as same-input tests; replaying the full recorded schedule in a fresh automated normal-timer window matched all prior 1,032 inputs and stopped at input 1052, phase 1, clock 122, owner 3. The alternate route matched all 1,890 baseline inputs and final save in fresh window and replay. Executable hashes matched before/after. The tested binary was copied to `build/classic-native-20261128-pass124`; actual launcher startup and recording creation passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-pass124-exact-20261128`, `qa-classic-pass124-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic neutral control through clock 124
+
+Continued from the actual clock-127 phase-9 save through four sets of control polls and three world rounds to opponent 20 choosing a pass at clock 124. Controlled original and native represented field, control and clock checkpoints matched with per-step RNG aligned. The original clears two clock presentation flags after this choice; the bounded native route now mirrors that. Focused tests failed before and passed after 51 steps, roundtripping saves and rejecting changed input, RNG and fractions. Pass execution remains guarded; original live timing is unverified.
+
+The immutable Windows candidate passed three focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched 981 earlier inputs and stopped at input 1032, phase 0, clock 124. The alternate route matched all 1,890 baseline inputs and its final save in fresh window and replay; focus pauses with no key held were resumed. Executable hashes matched before/after. The tested binary was copied to `build/classic-native-20261128-long127` and the launcher updated; its actual startup and recording creation passed on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-long127-window-20261128`, `qa-classic-long127-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic control setup after opponent pass
+
+From the actual opponent-20 possession save, a bounded continuation uses existing control setup and matches the controlled original field at home-player-10 selection, facing and timer. The next decision remains guarded; focused red/green checks roundtrip saves and reject altered RNG, field random, controlled player, ball fractions and input. The original comparison uses projected state and does not establish live timing.
+
+The pinned Windows candidate passed both focused comparisons. Its registered suite passed 76/77: the previously observed separate Practice network teardown failed, then passed one isolated retry; the underlying intermittent cause is unknown. An immutable automated normal-timer native window matched the previous 980 inputs, advanced to phase 9 at clock 127, and stopped on the next unsupported action. Its executable hash matched before/after. The alternate route matched all 1,890 baseline inputs and final save in a fresh window and replay, with matching executable hashes. The actual updated launcher opened the copied binary and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-control127-window-20261128`, `qa-classic-control127-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain; full match and result screen remain open.
+
+## 2026-11-28 - Classic held-defense pass to opponent 20
+
+After the actual held-confirm defender choices, the projected original initially failed because the projected controlled-player ID was inherited incorrectly. Restoring the actual saved player 4 fixed that presentation context. A related genuine original defender encounter from the recorded match also had controlled player 4, but was not the same corner. The uninterrupted 102,400-frame original scan matched its recorded hashes and captured related defender states; it did not establish this exact corner, and one separate state-restore sample failed its next-hash check.
+
+The observed opponent action is a pass to player 20. Its initial defender action-3 uses strength/4, distinct from the existing area-contact classification. A controlled survey matched 384 original strength calculations and the exported tables. The bounded 36-step continuation matches choice, preparation, defender 6 and 9 contact costs/results, movement, nine fixed-point flight boundaries and opponent-20 possession. Focused tests cover save/reload, altered input, RNG and fractions. The original comparisons use projected state, aligned RNG and cooperative presentation.
+
+The first independent Windows build failed because the new test lacked a namespace declaration; after correction, all three focused checks and all 77 registered tests passed. An immutable, hash-checked automated normal-timer window matched 944 prior inputs and stopped at input 980, phase 101, clock 127, owner 20. The alternate route matched all 1,890 input rows and final save in a fresh window and replay. The actual updated launcher opened the copied tested binary and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-heldpass-window-20261128`, `qa-classic-heldpass-left-20261128`, `qa-original-corner-frame-scan-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain. Full match, result screen and live timing remain unverified.
+
+## 2026-11-28 - Classic defender choices and held Confirm
+
+Compared the sampled corner defense prompt against the original through goalkeeper 0 and defender 6 choosing Right/confirm and final confirmation. Controlled polls aligned RNG; field/menu bytes and baseline-relative session metadata changes matched. Added bounded normal waiting and the sampled choices; other directions and unresolved attack execution remain guarded. A further review found held Confirm across neutral polls was incorrectly rejected, so a focused red/green follow-up added that supported behavior. Fifteen controlled original wait/held scenarios, save/reload and neighboring rejection passed. Observations used reconstructed state, supplied RNG and cooperative presentation.
+
+The immutable Windows candidate passed its focused comparison and all 77 registered checks. A fresh automated normal-timer native window matched 925 prior input rows, accepted Right/confirm for both defenders and held Confirm through four neutral polls after each, then accepted final confirm and stopped at phase 72, clock 129. Candidate SHA-256 matched before and after. The alternate baseline matched all 1,890 input rows and final save in a fresh window and replay, also with matching executable hashes. The actual updated launcher opened the copied tested binary and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-heldconfirm-retry-20261128`, `qa-classic-heldconfirm-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain.
+
+The actual held-key state leads the controlled original selector to candidate 2/action 1, with cost 20 and power 6; the native selector/preparation agree. Subsequent original presentation context remains unresolved, so attack resolution stays guarded. Full match and result screen remain open.
+
+## 2026-11-28 - Classic corner to defender prompt
+
+Continued the actual result-2 boundary into the sampled opponent corner: the controlled original and candidate match setup, 11 fixed-point flight positions, four flight defenders, player-21 reception and the two-defender prompt. A native client presentation acknowledgement and snapshot validation for the observed reception were needed. Focused tests failed before and passed after, including save/reload and neighboring input/RNG/fraction rejection. Original observations use projected state, supplied RNG and cooperative presentation.
+
+The immutable Windows candidate passed both focused comparisons and all 77 registered checks. A fresh automated normal-timer native window matched 890 prior inputs and stopped at input 925, phase 69, clock 129, opponent 21, on unsupported defender action. The 151-to-133 setup clock change matches 18 controlled-original elapsed units; the rest of the transition reaches 129, but live timing is not verified. The alternate baseline matched all 1,890 input rows and its final save in a fresh window and in replay. Executable hashes matched before and after both window routes. The actual updated launcher opened the tested binary and created its recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-cornerprompt-window-20261128`, `qa-classic-cornerprompt-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain. Full match and result screen remain open.
+
+## 2026-11-28 - Classic rebound to corner boundary
+
+Corrected the initial private interpretation of the actual third-keeper result-2 rebound: original recovery reaches a boundary restart, not ordinary player recovery. A bounded continuation preserves observed fractions and reaches the matched original corner-boundary state; focused tests reject altered outcome, RNG, fractions and non-neutral input and roundtrip saves. Controlled original observations use projected state, supplied RNG and cooperative presentation. Further private corner setup, flight and defender research is not yet in the launcher.
+
+The pinned candidate passed its focused original comparison and 76 of 77 registered Windows checks; the known separate Practice network teardown failed. QA used an immutable executable, recorded matching SHA-256 before and after, matched all 888 previous inputs in a fresh normal-timer native window and stopped at input 890, phase 5, clock 151. The same immutable build passed exact alternate 1,890-input replay; a fresh alternate window diverged at input 1062 and stopped at clock 150, so it is not a same-input repeat. The updated actual launcher opened the matching copied binary and created a recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-corner888-window-20261128`, `qa-classic-corner888-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain intact. Full match and result screen remain open.
+
+## 2026-11-28 - Corrected Windows build identity
+
+The executable copied into `build/classic-native-20261128-samecell` was copied during a Ninja build. A buffered build log led to an incorrect report that the copy preceded linking; the copied file's creation time 13:08:31, last-write 13:08:14 and SHA-256 B2C073846AB9CDBCB10F7E365E062A1DC6FF664C1AD20E2FDAA0B37E3C3428A3 match the newly linked third-keeper candidate, not the earlier same-cell-only snapshot. Its third-keeper build passed the controlled focused check and all 77 registered Windows tests. The launcher points to the copy and was startup-checked, but its run predated this identity correction. The later native-window test was instructed to use the newly linked pinned path and reached the third-keeper choice, but its driver did not independently record the binary hash. A new native run of a byte-identical immutable copy recorded the same hash before and after, reproduced all 888 inputs and the final save, and stopped at phase 56, clock 151. Earlier updates that call the launcher executable the same-cell-only build should be read with this correction.
+
+The actual recorded third-keeper outcome was result 2 at clock 151. An initial private interpretation of its rebound as ordinary opponent recovery was wrong: the original recovery observer actually stopped at a boundary restart. Corrected tracing shows an opponent corner; no production change was made from the mistaken interpretation. Full match and result remain unverified.
+
+## 2026-11-28 - Classic preserved rebound fractions and same-cell shot
+
+Original RAM and the actual pre-recovery native save both retained ball fractions 145/125 through the second keeper rebound, but native recovery discarded them. Preserved those observed fractions for this bounded case and continued the same-cell shot through the next keeper menu. Focused tests failed before and passed after, comparing represented original fields and fractions, roundtripping each step, and rejecting missing/altered fractions, altered RNG and non-neutral inputs. The previously captured post-recovery save without fractions is rejected rather than reconstructed. Earlier keeper and rebound focused tests passed. Original observations use controlled projected state and RNG, not verified live timing.
+
+The pinned Windows candidate passed its focused original comparison and 76/77 registered checks; the previously observed unrelated Practice TCP teardown failed. A fresh automated native window matched the earlier 877 Right-route inputs and reached the third keeper menu at clock 151, stopping on Right after accepted input 885. The alternate fresh native window matched all 1,890 baseline inputs and end save; exact replay also passed. The tested executable was copied to `build/classic-native-20261128-samecell` and the launcher points to it; isolated launcher startup and recording creation passed. Evidence: `../Captain-Majid-analysis/qa-classic-same-cell-20261128`, `qa-classic-same-cell-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Full match and result screen remain open.
+
+## 2026-11-28 - Classic opponent recovery after second keeper choice
+
+The actual second-keeper window outcome was result 2, action 0, stamina 370, RNG 116/92; its phase session matched the corresponding controlled one-wait original fixture. Added the bounded neutral continuation through opponent 13's recovery, goal-area entry and next shot choice. Focused tests compare three represented original snapshots, reject altered RNG/result and roundtrip saves; shot execution remains guarded. The original uses projected state, injected random values and cooperative presentation.
+
+The pinned Windows build passed the focused comparison and all 77 registered checks. A fresh automated native window matched 871 earlier inputs and stopped at input 877, phase 78, clock 152, opponent 13. Exact alternate 1,890-input replay and final checkpoint passed; a fresh alternate window diverged at input 230 and stopped at clock 172, so it is not a same-input repeat. The actual updated launcher opened the tested copied executable and created a recording on an isolated desktop. Earlier builds remain. Evidence: `../Captain-Majid-analysis/qa-classic-rebound-20261128`, `qa-classic-rebound-left-20261128`, and `rebirth-qa-20261125/right-down-projection`.
+
+The next original shot begins in its target cell and the original retains ball fractions 145/125 through the rebound. The current window save discarded them. Preserve and verify those fractions, or prove them unnecessary, before extending this shot; do not invent them when loading the existing save. Full match and result screen remain open.
+
+## 2026-11-28 - Classic second goalkeeper choice
+
+Compared the actual second goalkeeper-menu window state with constructed original CPU observations for Right after waits 0?31, plus held-Right waits of 1, 3 and 10. Decision result, action, subtype, stamina, random and 239 represented field bytes matched; results varied with timing. Added a bounded choice accepting Right, passive/held-Right waits and confirm, computing rather than forcing the outcome. Other directions, confirm before selection and all outcome continuations remain guarded atomically. Focused red/green checks and save/reload passed for each sampled state. The comparison used projected state, injected random values and cooperative original presentation, not live timing.
+
+The pinned Windows build passed the focused check and all 77 registered tests. A fresh automated normal-timer native window matched the prior 868 input rows, accepted Right and confirm, and stopped at phase 56, clock 152 after the actual result-2 rebound. The alternate exact baseline replay and final checkpoint passed; a fresh alternate window followed different inputs from row 583 and stopped at clock 167 on pass-flight defender contact, so it was not a same-input regression test. The actual updated launcher opened the copied tested executable and created a recording on an isolated desktop. Prior builds remain. Evidence: `../Captain-Majid-analysis/qa-classic-second-keeper-20261128`, `qa-classic-second-keeper-left-20261128`, and `rebirth-qa-20261125/right-down-projection`.
+
+Private continuation from the actual rebound matches controlled original recovery to opponent 13 and the next goal-area entry; its follow-up remains under investigation. Full match and result screen remain open.
+
+## 2026-11-28 - Classic goal-area shot to second keeper menu
+
+Traced the exact player-16 return state at clock 153. The controlled original enters the goal area when 96 <= Y < 160 and X < 80 or X >= 176; a separate 16-case original boundary survey matched that rectangle. The original immediately chooses a no-defender shot. A bounded native continuation uses the existing content-driven selector, matches controlled original field checkpoints and six fixed-point shot-flight boundaries through the opened goalkeeper menu, and guards altered RNG, fraction, neighboring position and non-neutral input. Focused tests failed before and passed after; an older test expecting the former stop was updated to check the now-supported transition. These traces use inherited state, injected random values and cooperative presentation.
+
+The pinned Windows build passed both focused comparisons and all 77 registered tests. A fresh automated normal-timer native window matched all 850 previous rows, opened the second keeper menu at clock 152 and stopped when Right was attempted after accepted input 868. The alternate exact 1,890-row replay and final checkpoint passed; a fresh alternate window reached the same clock-96 stop but diverged in input at row 1855 and produced a different final save. The actual updated launcher opened the tested copied build and created its recording on an isolated desktop. Earlier builds remain. Private evidence: `../Captain-Majid-analysis/qa-classic-area153-right-20261128`, `qa-classic-area153-left-20261128`, and `rebirth-qa-20261125/right-down-projection`.
+
+A full original-recording scan validated 102,400 frame hashes and found no sampled frame with side 11, player 16 and clock 153; it does not rule out between-frame behavior. Keeper choice waits are being studied under controlled RNG; actual choice and downstream results are still unsupported. Full match and result screen remain open.
+
+## 2026-11-28 - Classic clock-154 opponent one-two
+
+Reproduced opponent 16's clock-154 stop from the exact fresh native-window save. A controlled original projection showed action 3, a pass to player 15 and return to player 16. The two flight directions, seven fixed-point ball boundaries and three represented field snapshots matched the native candidate after projecting the initial ball fractions. The focused regression failed before and passed after the bounded continuation, including save/reload and rejection of a changed position and non-neutral flight input. The next return-control step remains guarded. The original comparison used inherited unrepresented state, explicitly supplied random values and cooperative presentation; it is not a live full-match replay.
+
+The CPU-8-pinned Windows candidate passed all 77 registered checks, including the Practice network check that failed on the prior run; that intermittent failure's cause is unknown. A fresh automated normal-timer native-window run matched all 831 earlier input rows and stopped at input 850, phase 1, clock 153 after the one-two. The alternate kickoff matched all 1,890 recorded inputs and the final save in both fresh window and replay; a no-held-key focus pause was resumed. The updated actual launcher opened the tested copied build and created its recording on an isolated desktop. Evidence: `../Captain-Majid-analysis/qa-classic-clock154-right-20261128`, `qa-classic-clock154-left-20261128` and `rebirth-qa-20261125/right-down-projection`. Earlier builds remain intact.
+
+Research into the immediate post-return transition continues; a constructed original caller selected another attack directly, but its inherited context and live timing need further evidence. Full time and result remain open.
+
+## 2026-11-28 - Classic final defensive-slot Down
+
+Reproduced the actual window stop with two defenders skipped and the cursor on final confirmation. A projected original defensive-menu poll showed Down left represented state and unrepresented scratch unchanged; other directions wrote scratch. Added a narrowly scoped no-op for the observed Down. A focused regression failed before and passed after, covering random 141/1, unchanged field/menu, save/reload and atomic rejection of the other directions and a changed-position neighbor. This is a controlled CPU observation with reconstructed caller and menu state.
+
+The rebuilt Windows candidate passed 76 of 77 registered tests. The unrelated Practice window TCP adapter teardown failed in the full run and an isolated retry; the cause is unknown, and the Classic runtime and native-window checkpoint checks passed. In a fresh automated native Windows run on the normal timer, the first 735 inputs matched, Down was accepted at 736, and play stopped at input 831, phase 12, clock 154, opponent 16. The actual launcher opened the copied tested executable, created a recording and closed on an isolated desktop. Exact replay of the alternate 1,890-input baseline and final checkpoint passed. A fresh alternate window lost focus with Right held, diverged at input 1308 and stopped at clock 130; it is not a valid exact-input repeat. Evidence: `../Captain-Majid-analysis/qa-classic-defense-right-20261128`, `qa-classic-defense-left-20261128`, and `rebirth-qa-20261125/right-down-projection`; test logs are `build/qa-classic-windows-20261128/pinned-defense-test.log` and `pinned-defense-retry.log`.
+
+The window clock-154 save exactly matches a private state-level continuation. Controlled original research reached an opponent action, but later flight/possession still require comparison. Full time and result remain unverified.
+
+## 2026-11-28 - Classic keeper catch and continuation
+
+Implemented the bounded result-3 goalkeeper catch observed in the actual native window. Constructed original/native comparisons with injected random values matched 11 outlet ball positions including fractions and all 239 represented field bytes at catch, player-6 control and action-menu entry. The focused regression failed before and passed after, roundtripping saves and rejecting altered-RNG and non-neutral neighboring states. Earlier focused checks also passed.
+
+The separate CPU-8-pinned Windows build passed all 77 registered CTests. A fresh automated normal-timer native-window run played from kickoff through the goalkeeper choice, catch, outlet and home menus for players 6, 7 and 2 before an opponent-choice stop at clock 159. Another run chose a Right pass from player 6, continued with further passes, and stopped at input 735, phase 15, clock 160 on Down at the defensive menu's final confirmation slot. Later pass sequences are native-window observations, not all independently original-compared. The alternate kickoff route reproduced all 1,890 prior input rows and its final save in a fresh window, with one neutral focus pause resumed. The actual updated launcher opened the tested copied build, created a recording and closed on an isolated desktop. Prior builds remain. Private evidence: `../Captain-Majid-analysis/qa-classic-catch-outlet-20261128`, `qa-classic-catch-right-target-20261128`, `qa-classic-catch-outlet-left-20261128`, and `rebirth-qa-20261125/right-down-projection`.
+
+A projected original defensive-menu comparison indicates Down at that final slot leaves represented state and unrepresented scratch unchanged; other directions can alter scratch. This next case remains under investigation. Complete match, full time and result screen remain open.
+
+## 2026-11-28 - Classic keeper choice and context correction
+
+A controlled one-wait keeper comparison initially showed a mismatch that field-byte equality alone missed: original result 3/subtype 128, native result 2/subtype 0. The original human-keeper menu comparison used context 4 while native hard-coded 3. Corrected the context when the human menu is open. The focused test failed before and passed after, with save/reload; ten controlled wait/direction samples and 24 older keeper cases matched original result, subtype, stamina and represented field bytes. The original observations used projected state, injected RNG and cooperative presentation.
+
+Added a bounded interactive keeper path: passive waits, the sampled Right choice and confirm; unverified choices and non-result-2 continuations stop atomically. A focused test covers one save to player 3's home action menu and a different result stopped without state mutation. The actual native Windows run matched the earlier 514 inputs, selected Right and confirmed; its timing produced result 3 (a catch), which matched the corresponding constructed original comparison. It stopped at phase 56, clock 161 before the catch continuation. The alternate fresh window reached the same clock-96 final save but differed in one held-X input; a separate exact 1,890-input replay and final checkpoint passed. All 77 registered Windows tests passed, and the actual updated launcher opened its copied tested build and created a recording on an isolated desktop.
+
+Private evidence is in `../Captain-Majid-analysis/qa-classic-keeper-choice-20261128`, `qa-classic-keeper-choice-left-20261128`, and `rebirth-qa-20261125/right-down-projection`. Further controlled original/native research follows result 3 through a keeper outlet to player 6; it is not yet implemented or played in the window. Complete Classic play, full time, result presentation and live timing remain unverified.
+
+## 2026-11-28 - Classic shot to goalkeeper presentation
+
+Extended the neutral-only Right+Down continuation through the opponent shot to goalkeeper presentation entry. A private focused test failed before the change and passed after 55 saved/reloaded steps, checking non-neutral rejection at each step and the atomic stop before the goalkeeper choice. The original projected CPU comparison matched represented field checkpoints through shot arrival and keeper entry using imposed random values; its live timing is not verified. The earlier unknown retained defense action was tested for all seven values, with equal native effects in this exact state, and the runtime checks equivalence before proceeding.
+
+The first Windows rebuild failed with a corrupt-library linker error. A separate clean build pinned to logical CPU 8 then succeeded and all 77 registered Windows tests passed; the underlying intermittent system issue remains unknown. A fresh normal-timer native window matched all previous 459 inputs and stopped at input 514, phase 53, clock 161. Another Left+Down window matched all 1,890 prior inputs and its end save, with the known clock-96 stop. Both used automated input. The updated launcher was separately opened and closed on an isolated desktop and created its start recording; earlier builds remain intact. Evidence is in `../Captain-Majid-analysis/qa-classic-keeper-right-20261128`, `qa-classic-keeper-left-20261128`, and `rebirth-qa-20261125/right-down-projection`.
+
+A private original/native keeper survey found a result mismatch after one neutral menu wait despite matching field bytes. The constructed original used keeper comparison context 4 while the native used 3; the consequence and other cases require verification before removing the choice guard. Interactive keeper control, the full match and result screen are not yet verified.
+
+## 2026-11-28 - Classic post-return decision
+
+Extended the bounded Right+Down one-two continuation through opponent 12's action-2 decision at clock 165. Constructed original CPU checkpoints matched all 239 represented field bytes with explicitly supplied random values; this does not verify live frame RNG or rendering. A regression failed before the continuation and passed afterward, exercising save/reload and altered-RNG atomic rejection. Review found that defensive inputs could affect the neutral-only observed sequence; the new guard rejects non-neutral inputs atomically across 39 sampled intermediate states, with a failing-before and passing-after check.
+
+The 77 registered Windows tests passed on the rebuilt candidate. An automated native window with the normal timer matched the previous 420-input prefix and stopped at input 459, phase 10, clock 165. A separate Left+Down window repeated all 1,890 baseline inputs and its end save, reaching another home action menu before the known clock-96 stop. The verified executable was copied to `build/classic-native-20261128-next`, retaining the earlier build; `Play Classic Match.cmd` was updated to point to it. Private window evidence is under `../Captain-Majid-analysis/qa-classic-next-right-20261128` and `qa-classic-next-left-20261128`.
+
+Further private investigation traced an unopposed opponent shot to a goalkeeper entry using constructed original state and imposed random values. Seven possible inherited defense-action values produced the same native shot-tail session in this case; the true original live value remains unknown. This research is not yet implemented or verified in the launcher. Full time and result remain open.
+
+## 2026-11-28 - Classic clock-168 stop and one-two
+
+Two native Windows runs independently reproduced the Right+Down kickoff stop with 397 identical accepted inputs and the same saved state. A constructed original CPU continuation selected opponent 12's one-two with player 13; its seven flight/reception boundaries and return-control boundary matched 239 represented field bytes, with independently sampled fractional ball positions at seven points. Its inherited unrepresented RAM, cooperative acknowledgements and injected random bytes mean this is not a continuous original match or live timing proof. A focused regression failed before the bounded choice/flight change and passed afterward, including save/reload and rejection of a changed partner position. A post-return cursor validation exception was reproduced and guarded atomically.
+
+A fresh native Windows window using automated keys and the normal timer matched the earlier 397 inputs, passed the old stop and safely stopped at input 420, phase 1, clock 167 after the return. A fresh alternate Left+Down native window matched all 1,890 earlier inputs and the end save, reached a later home decision and stopped at phase 12, clock 96. A transient focus pause with no held key was resumed; a separate mistimed attempt was discarded. All 77 registered Windows CTest checks passed for the guarded build. The actual updated `Play Classic Match.cmd` launched the same byte-identical build and created a recording on an isolated desktop. Private evidence is in `../Captain-Majid-analysis/qa-classic-guarded-right-20261128`, `qa-classic-guarded-left-20261128`, and `rebirth-qa-20261125/right-down-projection`.
+
+At the next field round, an initially incorrect injected RNG value produced seven apparent differences. Correcting that input made all 239 represented field bytes match through the next clock boundary. This is a controlled projection, and inherited original state and live scheduling still need investigation. No full Classic match, result screen, live original timing or manual playthrough was established. Earlier editor changes remain preserved outside this Classic task.
+
+## 2026-11-27 - Packaged dribbling speed comparison
+
+On an isolated Windows desktop, automated controls selected each of the four dribbling speeds in the extracted Rebirth editor and held the same direction for six match ticks from the same practice kickoff. Slow, Standard, Fast and Fastest moved the player 6, 12, 18 and 24 field units respectively. Each short recording replayed successfully. This verifies one controlled movement situation in the original practice engine, not Classic fidelity or every movement case.
+
+## 2026-11-27 - Packaged difficulty pressure comparison
+
+On an isolated Windows desktop, automated mouse and keyboard controls selected Story, Original and Hard in the extracted Rebirth editor and started the same five-second practice setup without moving the ball carrier. The opponent gained possession with 16, 58 and 72 match ticks remaining respectively: Hard pressured fastest, Original was intermediate and Story gave the most time. Each partial recording replayed successfully. This compares one controlled practice situation and does not establish Classic fidelity or all difficulty behavior.
+
+## 2026-11-27 - Packaged goal objective and fixture selection
+
+On an isolated Windows desktop, automated controls used the extracted Rebirth editor's actual dropdowns to choose Home-team goals and the Slate–River fixture, then set an Arabic instruction, one goal, 37 points and goalkeepers. In the native match the player passed, moved into range, aimed away from the keeper and scored, earning 37 points. The match continued to a 1-2 result; Stop and Review worked, and all 468 ticks replayed with the completed goal objective and reward. The pass, recovery and goal objective types have each now been sampled through actual packaged controls. These were automated tests, not a manual session or Classic verification.
+
+Repeated the same packaged goal-challenge setup with a central shot. The keeper saved it, the challenge missed at 0/1 and the 0-2 result carried zero points. Stop and Review worked and all 467 ticks replayed. The two runs used the same fixture and settings but were separate timed inputs, not identical recorded states.
+
+## 2026-11-27 - Packaged recovery challenge and rule controls
+
+On an isolated Windows desktop, automated mouse and keyboard controls used the extracted Rebirth editor's actual dropdowns to choose Ball recoveries, Hard difficulty and Fast dribbling, then set an Arabic instruction, one recovery, 37 points and goalkeepers. The native match lost possession, the player tackled to recover it and earned 37 points. The match reached a 0-3 result, the packaged Stop and Review controls worked, and all 454 ticks replayed with the completed recovery objective and chosen rules. This covers one sampled original practice route using automated controls, not a manual session or Classic fidelity.
+
+## 2026-11-27 - Open the moved game through the packaged editor
+
+On an isolated Windows desktop, automated controls exported an unsaved Arabic scene and lineup to an Arabic-named folder, copied the export to another Arabic-named folder, restarted the frozen Cedar Cup editor and selected the copy using its actual Open game folder control. The reopened game retained the Arabic text, team and dragged non-kickoff player position. It recorded a goalkeeper-enabled 0-1 match and closing scene, and Review reopened the unchanged recording. All 214 ticks replayed with 37 points; original source files stayed intact. The first automation attempt treated folder navigation as final selection; the corrected driver selected the folder and passed. This was automated, not a hands-on user session.
+
+## 2026-11-27 - Packaged export to Arabic-named folders
+
+Repeated the frozen Cedar Cup editor's unsaved scene and lineup export on an isolated Windows desktop, choosing an Arabic folder name in the native export dialog. The exported game was copied to a different Arabic-named folder and reopened in the frozen editor. Automated controls recorded a goalkeeper-enabled match using the edited Arabic team and dragged non-kickoff position, reached a 0-1 result and closing scene, and used Review. The original files and recording remained unchanged, and all 212 ticks replayed with 37 points. This used actual packaged controls and a test-copy workspace, not a hands-on session.
+
+## 2026-11-27 - Packaged export, relocation and match
+
+On an isolated Windows desktop, automated controls used the frozen Cedar Cup editor to enter an Arabic team name, drag a non-kickoff player to (53, 32), edit Arabic dialogue and set a one-pass objective worth 37 points. Without saving the scene, the editor exported a new game folder. The test copied that export to a different location, reopened the moved folder in the frozen editor and recorded a goalkeeper-enabled match. The native kickoff used the edited player position, the match reached a 0-1 result and closing scene, and the editor's Review button opened the unchanged recording. All 212 ticks replayed with 37 points; original source files remained unchanged. This used automated controls on a separate desktop, not a hands-on user session. The first attempt hit a test-driver assumption about the number of native file-dialog controls; a fresh retry accepted the default export name and passed.
+
+## 2026-11-27 - Packaged drag-to-position through kickoff
+
+On an isolated Windows desktop, automated mouse input dragged the second home player in the frozen Cedar Cup lineup editor to (53, 32), saved the new Arabic-named lineup, and recorded a goalkeeper-enabled match. The native kickoff state placed that non-kickoff player at (53, 32). The match continued to a 0-1 result and closing scene; the editor's Review button opened the recording and all 212 ticks replayed with 37 points. Source files stayed intact. The first test-driver attempt used coordinates without initializing Qt's display scaling and did not move the player; the corrected driver initialized the same scaling as the visual probe and passed. This is automated isolated-desktop evidence, not a hands-on user session.
+
+## 2026-11-27 - Packaged Arabic lineup through a match
+
+On an isolated Windows desktop, automated controls used the extracted Cedar Cup editor's actual lineup dialog to name the home team الرياح and change its first player's stored position to (61, 29), saving a new lineup under the default name. The original lineup stayed unchanged. The editor recorded a goalkeeper-enabled match using that lineup, selected a pass, reached a 0-1 result and closing scene, and reopened the recording through its Review button. All 214 ticks replayed with 37 points. The recorded fixture retained the Arabic name and edited coordinates; as the lineup editor explains, the kickoff taker's actual position is reset at kickoff. An Arabic 16:9 replay frame showed the team name. This was automated on an isolated desktop, not a manual user session.
+
+Captured the actual frozen lineup dialog on a separate desktop after entering the Arabic name. The inspected frame showed the Arabic name aligned at the right side of its field and the Latin away name aligned at the left. The frame is `build/cedar-bundle-check-20261127/isolated-frozen-lineup-capture/lineup.png`.
+
+## 2026-11-27 - Packaged full-time objective deadline
+
+Loaded a full-time, five-pass scenario in the extracted Rebirth editor on an isolated Windows desktop. Automated controls completed four passes before halftime; the challenge remained active at 4/5 with zero points. A fifth pass in the second half awarded 37. The goalkeeper-enabled practice match ended 0-1, the packaged Stop and Review controls worked, and all 471 ticks replayed with the completed objective and reward. The scenario was prepared as a file and loaded in the frozen editor; changing the deadline through the frozen editor's dropdown was not verified by this run. It was automated, not a hands-on user session.
+
+Repeated the route using the frozen editor's actual deadline dropdown to select Full time, along with its controls for five passes, 37 points, Arabic text and goalkeepers. Four passes remained active at halftime with zero points; the fifth in the second half awarded 37. The 0-1 match reached full time, Stop and Review worked, and all 465 ticks replayed. The test used automated mouse and keyboard input on an isolated Windows desktop, not a manual session.
+
+## 2026-11-27 - Three authored languages in the packaged editor
+
+On an isolated Windows desktop, automated controls entered custom Arabic, English and Japanese objective text in the extracted Rebirth editor, enabled goalkeepers and played a one-pass, 37-point challenge through a 0-1 full-time result. Stop and Review worked, and the 256-tick recording replayed with all three authored texts intact. Generated kickoff frames for each language at 4:3 and 16:9; the three 16:9 frames were visually inspected and showed the respective text. This covers the sampled objective and uses placeholder graphics and automated controls, not a manual hands-on session.
+
+## 2026-11-27 - Packaged four-pass deadline outcome
+
+Repeated the packaged five-pass Arabic challenge on an isolated Windows desktop, this time stopping at four passes. It reached halftime with the objective missed at 4/5 and zero points, then continued to a 0-2 full-time result. The packaged Stop and Review controls worked, and all 469 ticks replayed with the same missed objective and zero award. This was automated using the frozen editor and an isolated recording folder, not a hands-on desktop session.
+
+## 2026-11-27 - Packaged five-pass producer workflow
+
+On an isolated Windows desktop, automated controls used the extracted Rebirth editor to set a five-pass objective, 37 points, an Arabic instruction, ten-second halves and goalkeepers. In the native match, passes one through four earned zero, the fifth earned 37 and the sixth did not add another award. The match continued to a 0-2 full-time result; the editor's Stop and Review controls worked, and all 483 recorded ticks replayed with the 5/5 objective and 37 points. Generated 4:3 and 16:9 Arabic kickoff frames contained the authored instruction; the 16:9 frame was visually inspected. This used the actual frozen editor, its real controls and an isolated recording folder, but it was automated rather than a hands-on session on the user's screen.
+
+## 2026-11-27 - Packaged scene editor Record and Review
+
+On an isolated Windows desktop, automation used the extracted Cedar Cup editor's real controls to edit Arabic dialogue and set a one-pass, 37-point objective in a test-copy scene. It chose the default name in the editor's Record playtest dialog, opened the unsaved preview, confirmed the running draft contained the Arabic edit, and played a goalkeeper-enabled match through a 0-1 result and closing scene. It then used the editor's own Review last playtest button. Review left the recording unchanged, the test-copy source files were unchanged, and match lab replayed all 213 ticks with 37 points. The match launched directly from the frozen scene preview; no recording wrapper was used. These were automated controls on a separate desktop, not a hands-on session on the user's screen.
+
+An earlier picker-automation attempt supplied a custom filename to the wrong native control; the dialog accepted its default name in the isolated test-copy folder instead. No user source files were affected. The successful retry explicitly tested the default recording name; choosing a custom filename remains unverified.
+
+A further isolated-desktop run entered a custom filename through the native dialog's focused filename control, then used Record and Review through a complete goalkeeper-enabled 0-1 match. The custom-named recording remained unchanged by review, source scenes were unchanged, and all 212 ticks replayed with 37 points. This verifies the custom filename route with automated controls in a test-copy folder.
+
+Repeated the packaged Record and Review route with an Arabic recording filename. The match reached 0-1, the 212-tick recording replayed with 37 points, and review did not modify it. This used automated controls and a test-copy folder on the isolated desktop.
+
+## 2026-11-27 - Packaged scene editor through a match
+
+On an isolated Windows desktop, Windows UI Automation operated the extracted `Cedar Cup Editor - Windows 20261127 Arabic Scene.zip`. It opened a test copy of a scene, changed the Arabic dialogue, set a one-pass objective worth 37 points and launched the unsaved preview. The running scene draft contained the edited Arabic text. Automated native controls completed a pass in a goalkeeper-enabled match, continued to a 0-1 final result and reached its closing scene. A test-only helper inserted an input-log path when launching the real match and forwarded its exit code. The packaged native replay opened the recording, and match lab reproduced all 212 ticks with 37 points. Original test-copy scene files remained unchanged. This used the frozen editor and actual Windows controls on a separate desktop, but the test-only helper supplied recording and the editor's own Record and Review buttons remain separate checks. It was not a hands-on playtest on the user's screen.
+
+An earlier attempt to automate the native file picker did not complete, so it did not launch or modify the test scene. The successful run supplied the scene path at startup and did not use that picker.
+
+## 2026-11-27 - Packaged Rebirth recovery through real controls
+
+Added an optional `--recording-dir` argument so automated or separate editor sessions can use a chosen recording folder without touching the normal playtest. All 69 editor and packaging tests passed. The new `build/Rebirth Editor - Windows 20261127 Recovery Isolated.zip` passed archive integrity checking.
+
+On a separate Windows desktop, Windows UI Automation operated the actual extracted editor: set a one-pass objective worth 37 points, entered Arabic objective text, enabled goalkeepers, played a pass and used Stop preview. A second match was stopped while its previous recording was locked; the new recording was recovered without changing the old one. After restarting the packaged editor, Resume reopened the recovered match, which reached a 0-1 result. Stop preview saved it, Review reopened it without modifying either recording, and all 258 recorded ticks replayed with the Arabic objective and 37 points. The run used an explicitly isolated recording folder and did not switch the user's screen. It was automated, not a hands-on playtest.
+
+An earlier attempt assumed that changing APPDATA environment variables isolated Qt's standard data folder, but Qt used the normal Windows data location. The run stopped before replacing any earlier recording. It left only its own partial temporary folder `rebirth-play-nrp_hlbg` under the normal Rebirth Editor data directory; it was left intact. The optional recording-folder argument was added and the successful retry used the isolated folder.
+
+## 2026-11-27 - Stop Preview and restart on an isolated desktop
+
+Created a separate Windows desktop without switching the user's screen, and ran the source Rebirth editor there with its real QProcess and the packaged native match client. Automated input completed a pass for 37 points, then clicked the editor's actual Stop preview button. The recording was saved. After closing and reopening the editor, Resume reopened that match; automated input continued to a 0-1 full-time result, and Stop preview saved it again. Match lab replayed all 213 ticks with the same 37 points. This uses actual process termination and editor buttons on an isolated desktop, not a manually visible desktop playtest or the frozen editor executable.
+
+## 2026-11-27 - Restore a recovered playtest after reopening
+
+The Rebirth editor now remembers a separately recovered recording when it can safely save the preference, so reopening the editor selects it for Resume and Review. The original playtest remains untouched. Missing, invalid, oversized or out-of-folder recovery preferences fall back to the default recording. If the preference cannot be saved, the recording remains on disk and the status tells the user to keep its displayed path. A Windows file-lock regression failed before this follow-up and passed after it. All 65 editor and packaging tests passed. A hidden-window run recovered a match, resumed it to a 0-1 result with 37 points, closed and reopened the editor, and selected the recovered recording automatically; all 211 ticks replayed. The refreshed `build/Rebirth Editor - Windows 20261127 Recovery Resume.zip` passed archive integrity, packaged startup without development Python on PATH, and Arabic kickoff rendering. The frozen editor's visible recovery flow remains unverified.
+
+Also locked both the previous recording and the recovery preference file in Windows. The editor retained the new recording, left the old one intact and displayed the path to keep. The expanded editor and packaging suite passed all 66 checks.
+
+An invalid playtest draft also now cleans up its temporary directory after the recovery changes. The regression failed before the fix; all 67 editor and packaging checks passed afterward. Rebuilt `build/Rebirth Editor - Windows 20261127 Recovery Stable.zip`; its archive integrity, packaged editor startup without development Python on PATH, and Arabic kickoff frame passed. This remains a hidden automated check.
+
+An additional hidden-window integration run locked the old recording, resumed the recovered match through full time, used Review, and reopened the editor. Review left both recordings byte-for-byte unchanged, the unsaved Arabic edit stayed intact, and the reopened editor selected the recovered recording. All 213 recovered ticks replayed with the 0-1 result and 37 points. This used the source editor and hidden wrapper, not the visible frozen package.
+
+Repeated the workflow and actually pressed Resume after reopening the editor. The recovered full-time result reopened with 37 points, the old recording remained unchanged, and the 213-tick recording replayed. The Windows lock regression also covers a second consecutive recovery: earlier recordings are retained and reopening selects the latest recovered file.
+
+Repeated recovery, resume, review and editor restart with the goalkeeper option enabled. The recovered recording retained that option, ended 0-1 with 37 points and replayed all 212 ticks. The first driver attempt read the variable-length recording header before the first state row; the specific orphaned test process was stopped, the driver waited for the row, and the retry passed. These checks do not establish a goalkeeper save in this particular match.
+
+The same goalkeeper-enabled recovery, review and restart workflow also passed in an Arabic-named recording folder. The recovered recording retained the goalkeeper setting and replayed 212 ticks at 0-1 with 37 points. Both the old recording and the unsaved Arabic editor text remained intact.
+
+Checked that an invalid old recovery preference is cleared after a new default playtest saves successfully. The expanded editor and packaging suite passed all 68 checks.
+
+## 2026-11-27 - Keep a playtest when the previous recording is locked
+
+A controlled Windows file lock reproduced a data-loss bug: when the editor could not replace the previous playtest, it deleted the new recording while cleaning its temporary directory. The editor now keeps the new recording in its playtest folder, points Resume, Review and Export to it for the current session, and shows the saved path; the previous file remains intact. The focused regression failed before the change and passed afterward. All 64 editor and packaging tests passed.
+
+A hidden-window integration run locked an actual earlier recording, played a new match until a pass earned 37 points, closed it and resumed the recovered recording to a 0-1 final result. The original remained unchanged, the unsaved Arabic draft remained in the editor, and all 213 recovered ticks replayed. The fallback recording stays on disk after closing the editor, but reopening the editor still selects the original default playtest; use the displayed path to find the recovered file later. The refreshed `build/Rebirth Editor - Windows 20261127 Recovery.zip` passed archive integrity checking, started the packaged editor without development Python on PATH and rendered an Arabic kickoff. These were automated hidden-window checks, not a visible frozen-editor playtest.
+
+## 2026-11-27 - Arabic scene text alignment
+
+The scene editor's Arabic text field had right-to-left direction but Qt mirrored its requested alignment to the left. A native hidden Qt render reproduced the visible problem. The field now uses an absolute right alignment, matching the already-correct Rebirth objective field. A regression failed before the fix and passed afterward; all 63 editor and packaging checks passed. A native hidden render of the actual scene field showed the Arabic text at the right edge. The new `build/Cedar Cup Editor - Windows 20261127 Arabic Scene.zip` passed archive integrity checking; its editor and preview started, its Arabic kickoff rendered, and its native match-result check passed without development Python on PATH. These checks used hidden windows, not visible desktop interaction.
+
+Exported a sample game using background and character image files with Arabic names in an Arabic-named source folder. After copying the exported folder to another Arabic-named location, the source preview reopened both images with their expected pixels; the source images remained unchanged. This was a source-editor automation check, not a visible desktop playtest.
+
+Also supplied damaged artwork in a linked loss ending. Export rejected that ending before creating a destination, confirming that image validation covers linked scenes as well as the opening scene.
+
+Generated valid PNG, BMP, JPG and JPEG images, exported each as scene artwork and reopened each exported scene successfully in the source preview. These are the image types offered by the editor's file chooser.
+
+Repeated the eleven-player 0-0 draw through the source scene preview's actual QProcess completion signal. A small wrapper launched the native match hidden to avoid interrupting the active desktop; automated input saved the shot and confirmed full time. The match exited with the draw code, the signal opened the draw ending without manually invoking the result handler, and all 211 recorded ticks replayed. The wrapper means this is not a visible editor interaction.
+
+Repeated the actual completion-signal check for a 1-0 win with 37 points and a 0-1 loss with zero points. The corresponding win and loss endings opened automatically, and their 220- and 209-tick recordings replayed. Together with the draw, all three result branches have a full sampled hidden-window match and actual completion-event check. These use the source preview and a hidden-launch wrapper, not the frozen editor's visible workflow.
+
+Exported the win scenario as a new portable game folder, then repeated the full 1-0 win using the source preview's real process-completion event and a hidden-launch wrapper. The exported win ending opened, and all 220 recorded ticks replayed with the 37-point award. This verifies one exported win route, not the visible frozen-editor workflow.
+
+Exported and ran the draw and loss scenarios the same way. Their respective endings opened through the actual completion event, and recordings replayed at 0-0 over 211 ticks and 0-1 over 209 ticks. The three exported examples now cover all result endings in automated hidden-window matches.
+
+Generated and inspected Arabic 16:9 replay frames at each of those three final results. The frames showed the expected win, draw and loss labels, scores and point totals. These are generated replay frames using placeholder graphics, not visible hands-on play.
+
+With the same hidden wrapper and source preview, closed a match at kickoff. The process returned normally without opening an ending, and its four-tick partial recording replayed. The first attempt hit a test-driver race while reading the newly created child-process ID file; the specific orphaned test process was stopped, the driver was corrected to wait for complete content, and the retry passed.
+
+Resumed that four-tick recording in the packaged client, completed a pass for the configured 37 points, and continued through a 0-1 full-time result. The new 215-tick recording replayed with the completed objective and reward. The source partial recording was unchanged. This used automated hidden-window input and a direct resume argument, not the editor's visible Resume control.
+
+Then exercised the source Rebirth editor's actual Play and Resume buttons using a hidden-launch wrapper and its real QProcess signals. A pass earned 37 points, closing the native match saved the playtest, and Resume reopened it paused. An unsaved Arabic objective edit in the editor remained intact while the old match continued to a 0-1 full-time result. The editor kept the new recording, and all 213 ticks replayed with the original completed objective and 37 points. This did not use the Stop preview button or a visible desktop session.
+
+A second complete automated run additionally used the editor's Review button after resuming and finishing. Closing the review preserved both the saved recording byte for byte and the unsaved Arabic edit. The final 212-tick recording replayed at 0-1 with 37 points. It used the source editor, actual process-completion signals and the hidden wrapper.
+
+Generated two 16:9 Arabic kickoff frames with 120-character objective strings differing only at the last character. The frames differed, and the inspected example wrapped within the objective panel. This focused render check is not a complete Arabic typography review.
+
+## 2026-11-27 - Validate exported scene art and packaging runtimes
+
+The scene exporter previously checked only that a background or character image file existed. A damaged image could therefore be exported successfully and then stop the scene preview from opening. Export now decodes the image first and reports the problem without creating the destination; it preserves the source. Both damaged-background and damaged-character regressions failed before the fix and passed after it. Valid-image export remains covered by the editor suite.
+
+A first rebuilt offline package started the editor but the match could not start because the chosen source executable did not have its required C++ runtime libraries beside it. A corrected package, `build/Cedar Cup Editor - Windows 20261127 Art Checked Complete.zip`, includes the libraries; its archive passed an integrity check, and its extracted editor and preview started, rendered the Arabic kickoff and passed the automated match-result check. Packaging now inspects the executable imports and rejects a build if either imported C++ runtime is missing. Its regression reproduced the previous successful but unusable package and now passes for both missing libraries. All 62 editor and packaging tests passed. These are hidden-window and automated checks. The first incomplete archive remains in build for diagnosis and should not be used.
+
+Rebuilt again with the new runtime guard in place as `build/Cedar Cup Editor - Windows 20261127 Art Verified.zip`. The archive passed integrity checking and its extracted editor, preview, Arabic kickoff frame and automated native result test passed with development Python removed from PATH. Visible desktop interaction remains unverified.
+
+## 2026-11-27 - Controlling a goalkeeper against one shot
+
+Resumed the same recorded original practice match at an incoming shot in three hidden Windows clients. Holding Up moved the home keeper toward the shot and produced a save at 0-0. Remaining still or holding Down produced a goal at 0-1. All three recordings replayed through the outcome at tick 137, with the original recording unchanged. The match itself already displays the goalkeeper controls. This was automated input in hidden windows; it was not a visible hands-on playtest.
+
+After the save, two more resumed runs chose different teammates for the keeper's pass. The indicated blocked target was intercepted; the alternate reached player 2. A further run chose another pass, which reached player 1, and continued through halftime to a 0-1 final score. The three complete recordings replayed successfully (421, 423 and 427 ticks). These are sampled outcomes of the original practice engine, not Classic gameplay.
+
+Repeated the upward save input at 4:3 and compared it with the 16:9 recording. All 137 recorded input and game-state rows matched exactly, including goalkeeper position, timing, score and save. Each recording replayed, and Arabic frames for all three outcomes rendered at both aspect ratios. This covers this practice shot, not every aspect-ratio interaction.
+
+Rendered a 120-character Arabic objective at kickoff in both aspect ratios using the packaged client. The inspected 16:9 frame kept the objective in its panel with right-aligned Arabic text. This is a generated frame, not a visible gameplay check or comprehensive Arabic typography review.
+
+Ran two more shortened goalkeeper-enabled matches using automated input with the four-player and eleven-player sample formations. The home goalkeeper saved two shots in the four-player run and one in the eleven-player run; both matches reached a 0-0 result and replayed all 208 ticks. The input driver moved the goalkeeper toward the shot target. These are limited automated routes, not tests of every formation or shot.
+
+Checked distinct ending selection using two further automated matches. The eleven-player match finished 0-0 after a save and the client reported a draw; scene-preview logic selected the draw ending. The three-player match included a completed pass, aimed goal and home keeper save, finished 1-0 with 37 points, and the client reported a home win; the preview selected the win ending. The 211- and 220-tick recordings replayed with their respective results. These runs used hidden native windows; the test passed the reported process result to the preview logic and did not operate the visible editor.
+
+Resumed the same eleven-player save three times and selected three different outlet targets. The first was marked blocked and intercepted. The second and third each reached their selected teammate and opened the next action menu; each subsequent pass to the blocked first teammate was intercepted. All three runs reached a 0-1 final result and replayed. The initial test driver stopped at the expected post-goal kickoff because it did not press Z; the corrected driver pressed Z and completed the branches.
+
+## 2026-11-27 - Windows SDL goalkeeper replay
+
+The Windows SDL build loaded the goalkeeper-enabled recording at the save and rendered an English frame. This particular SDL build rejected Arabic and Japanese with its existing message that the Unicode-enabled SDL build is required. The separately packaged Windows native client rendered Arabic in earlier checks. No Linux or mobile behavior was tested in this run.
+
+## 2026-11-27 - Team-name editing direction
+
+The lineup editor now sets each team-name field's direction and alignment from its first strong writing character. Arabic names edit right-to-left, including names with leading digits, and Latin names edit left-to-right. The direction updates when the user changes the name. A regression check failed before the change, and all 60 editor checks passed afterward. A hidden native Qt render showed the Arabic name right-aligned. The refreshed Windows package started its editor and preview, rendered Arabic kickoff and passed its native result-report check. The direction check used Qt automation, and visible desktop interaction remains open.
+
+## 2026-11-27 - Network cleanup retry investigation
+
+Repeated the previously intermittent Windows unreachable-host and reconnect test 20 times on selected logical processor 8. All 20 passed. The earlier connection-aborted error during test cleanup was not reproduced, so its cause remains unconfirmed. No network handling was changed.
+
+## 2026-11-27 - Five-pass challenge with goalkeepers
+
+An automated hidden Windows playtest enabled goalkeepers in the scene settings and used a five-pass challenge worth 37 points. Passes one through four earned zero, the fifth earned 37 and a sixth did not add more points. The original practice match reached halftime and finished 0–8. The loss ending was selected, and match lab replayed all 1,234 recorded ticks with the same completed objective and reward. This used a source-editor draft and the bundled native match client.
+
+## 2026-11-27 - Recovery objective with goalkeepers
+
+In a hidden Windows playtest with goalkeepers enabled, an opponent intercepted the first pass. The player recovered possession, completed a one-recovery objective and earned 37 points. The shortened original match finished 0–2. Match lab replayed all 412 ticks with the same recovery objective and reward. This uses the packaged client and automated input.
+
+## 2026-11-27 - Goal objective with goalkeepers
+
+Two hidden Windows playtests exercised a home-goal objective with goalkeepers enabled. A central shot was saved, the objective missed at 0/1 and the match ended 0–2 with zero points. An aimed shot scored, completed the 1/1 objective for 37 points and the match ended 1–1. Match lab replayed all 418 and 421 ticks respectively, preserving both outcomes. These automated checks used the packaged client.
+
+## 2026-11-27 - Goalkeepers across sample team sizes
+
+Enabled the goalkeeper rule for each of the 13 existing original sample lineups and used automated Windows input to choose a pass and continue through shortened halves. All 13 matches reached full time and their recordings replayed successfully. The set included three-, four- and eleven-player teams, all three languages and both aspect ratios across the runs. These checks used hidden windows and cover the sampled routes.
+
+## 2026-11-27 - Goalkeeper match resume and alternative shot
+
+In a hidden Windows run, resumed the goalkeeper-enabled match immediately after the opponent's save, continued to a 0–2 result and replayed the new recording with its goalkeeper setting, save and 37-point reward intact. A second resumed run reached home possession, selected and completed another pass to player 2, then finished 0–2. Its 426 recorded ticks replayed successfully. In a separate playtest of the same lineup, aiming a shot away from the goalkeeper scored. That match ended 1–1 and all 421 ticks replayed with the goal and reward. The save and goal recordings were loaded at kickoff, the decisive event and the result in both view sizes. A generated Arabic replay frame of the goal is in `build/cedar-bundle-check-20261127/goalkeeper-goal-arabic.bmp`. These were automated match-window checks. The visible editor workflow remains open.
+
+## 2026-11-27 - Resume a goalkeeper match
+
+Resumed the recorded goalkeeper-enabled practice match immediately after its save, using the bundled Windows client in a hidden window. It continued through halftime to a 0–2 result with 37 points. The new recording retained the goalkeeper setting and replayed the earlier save and final award. The original recording remained unchanged. The visible editor Resume workflow remains open.
+
+## 2026-11-27 - Optional Rebirth goalkeepers
+
+Rebirth scenarios now support an optional `goalkeepers=on` field. The Rebirth editor exposes a checkbox and the scene editor offers On, Off or the scenario setting. The native match reuses the existing `PracticeRules::goalkeeping` logic. Older scenarios omit the field and retain their original behavior. The setting is embedded in new recordings and restored on replay. Checks cover old files, invalid values, all scenario settings together, explicit scene overrides, the goalkeeper save event and replayed save statistics.
+
+In an automated hidden Windows playtest of the packaged client, a home pass earned 37 points, a central shot was saved by the opposing goalkeeper and the match reached a 0–2 result. Match lab replayed all 417 ticks including the save. A second run enabled goalkeepers through a scene override, reached the same outcome and replayed all 419 ticks. Its kickoff, save and final state each rendered in Arabic in both aspect ratios. An Arabic replay frame at the save is in `build/cedar-bundle-check-20261127/goalkeeper-save-arabic.bmp`. The 59 editor checks and the C++ match, peer and input checks passed. The Windows match-window suite passed 41 tests with six skips on retry. Its earlier run had an intermittent network-adapter teardown error, and the affected case passed three isolated retries. Thirteen earlier match recordings replayed on the updated engine. Both Windows desktop and SDL clients compiled. The two offline Windows packages started or passed their focused checks. The new option has not had a visible editor playtest or a Linux build.
+
+## 2026-11-27 - Resume an authored objective
+
+Resumed the recorded Arabic five-pass challenge at a selected four-pass checkpoint in the bundled Windows match client. Automated input completed the fifth pass for 37 points and a sixth without another award. The new recording replayed all 59 ticks with the objective complete and the same 37 points, while the source recording remained unchanged. This check used a hidden match window and resumed from a selected point in a prior recording. It did not verify the editor's visible Resume button.
+
+## 2026-11-27 - Preserve long scene text
+
+The scene loader accepts long dialogue, but the editor's default text-field limit silently truncated a 33,000-character line on open. Increased the field limit to retain values accepted by the scene format. The regression failed before the fix, and all 56 scene and Rebirth editor checks passed afterward. The latest Windows package started its editor and preview, rendered Arabic kickoff and passed the native result-report check. A hidden-window packaged match reached the 0–3 loss ending with 37 points, and match lab replayed all 344 ticks. This checks data preservation, not the legibility of such long dialogue in a scene preview.
+
+## 2026-11-27 - Shared engine across sample lineups
+
+Used automated input with the bundled Windows client to select a pass and play each of the 13 existing original sample lineups through five-second halves and full time. The runs included three-, four- and eleven-player teams. Arabic, English and Japanese and both aspect ratios were used across the set. Every recording replayed successfully in match lab. The bundled Windows client also loaded each recording and rendered its final state in Arabic at both 4:3 and 16:9, producing 26 frames. These hidden-window checks establish these sampled routes, not all actions or all combinations of settings.
+
+## 2026-11-27 - Authored Arabic objective
+
+In a source-editor test, set the completed-pass target to five, reward to 37 and a custom Arabic objective in the right-to-left field. Captured the unsaved draft from the Play action and supplied it to the bundled native client in a separate hidden-window playtest. Four passes earned zero, the fifth earned 37 and the sixth left the award unchanged. The original match ended 0–15, the recording retained the authored Arabic text, and all 1,244 ticks replayed with the same objective and reward. Generated 4:3 and 16:9 kickoff frames showed the authored Arabic text in the objective box. This used a mocked editor launch followed by real match input. The end-to-end visible editor interaction remains open.
+
+## 2026-11-27 - Full-time objective deadline
+
+With the objective deadline set to full time, an automated hidden Windows playtest completed four passes in the first half and remained active at 4/5 with zero points at halftime. A fifth completed pass in the second half awarded 37 points. The original match ended 0–6, and all 627 recorded ticks replayed with the completed objective and reward. The recording contains the five-pass full-time instructions in Arabic, English and Japanese. This verifies the bundled match client with a source-editor draft.
+
+## 2026-11-27 - Four-pass deadline outcome
+
+In a second hidden-window playtest of the five-pass objective, four completed passes earned zero points. At halftime the objective was marked missed at 4/5, and the original match finished 0–7 with zero points. Match lab replayed all 628 ticks and confirmed the missed objective and zero award. A further run completed a pass to player 2 in the second half after missing the deadline. The objective stayed missed at 4/5 with zero points through a 0–6 result. Its 627 recorded ticks replayed successfully. The one-off drivers printed a stale 37-point phrase in their final status lines. Their recorded results and explicit checks show zero points.
+
+## 2026-11-27 - Alternate pass target
+
+A second automated Windows playtest selected the next pass target using the right arrow. The recording shows the pass went to player 3. The earlier otherwise comparable playtest selected player 2. Both reached open play, earned the one-pass award, finished 0–3 and replayed successfully. The alternate recording contained 338 ticks. A follow-up repeat made a second pass after the alternate target, continued through a 0–4 result and replayed all 341 ticks with 37 points. These checks use the original Cedar Cup practice match and hidden windows.
+
+## 2026-11-27 - Five-pass objective to full time
+
+Used the source editor to export a draft with five completed passes worth 37 points, 30-second halves, Hard difficulty and dribble speed 3. Automated input in the bundled Windows match client recorded zero points on passes one through four, 37 on pass five and 37 after pass six. The original match reached halftime and ended 0–15. The loss ending was selected from the reported result. Match lab replayed all 1,241 recorded ticks, preserving the 5/5 objective and 37 points. The source scenario was unchanged. This used a hidden match window and a source-editor preview, so visible interaction and the entire frozen-editor workflow remain separate checks.
+
+## 2026-11-27 - Validate game inputs before launch
+
+The scene preview and export now check a custom lineup before use. They reject the combination of a custom lineup and a scenario with an explicitly selected built-in fixture, which the native client cannot load. Preview also checks the scenario before launching. Focused regression checks reproduced the previous missed errors. All 55 scene and Rebirth editor checks passed. The editor and native client agreed on acceptance or rejection for 96 generated scenario and lineup combinations covering half-length and speed boundaries, three difficulties and fixture choices, for six checks using existing scenarios, and for 60 generated lineup cases covering multilingual names and pitch boundaries. All 13 existing practice lineups loaded in both the editor parser and native client, and the native client rendered 78 kickoff frames covering those lineups in Arabic, English and Japanese at both aspect ratios. The refreshed Windows package started both editor processes and passed its native result-report check. A hidden-window packaged match reached a 0–3 ending with 37 points, and match lab replayed all 342 ticks. Frame generation is an automated check. Visible interaction remains open.
+
+## 2026-11-27 - Preserve extra scene information
+
+The editor previously discarded unrecognized scene fields and extra language entries when saving an otherwise valid scene. It now retains them through save and export. The regression reproduced both losses before the fix. Fifty-two scene and Rebirth editor checks passed. Extra fields are kept as data. Export resolves and copies only the recognized asset fields. The refreshed Windows package opened its editor and preview, rendered an Arabic kickoff and passed the native result-report test. Three automated packaged matches on selected processors each reached the 0–3 loss ending with 37 points, and all three recordings replayed successfully. One recording replayed successfully five times each on logical processors 8, 9 and 10 with identical summaries. These were hidden-window checks.
+
+## 2026-11-27 - Archive integrity retry
+
+Retested the earlier Linux editor archive after gzip reported CRC errors. The unchanged archive has the same SHA-256 on Windows and Ubuntu, and `gzip -t` succeeded on this attempt with Linux logical processors 0, 6, 8, 10, 12, 14, 16 and 18. Earlier failures remain unexplained. These checks do not establish the cause or rule out intermittent system instability.
+
+## 2026-11-27 - Preserve scene values during editing
+
+Fixed two cases where opening and saving a valid existing scene could alter values. Pauses over 600,000 milliseconds were clamped by the editor, and coordinates with more than two decimal places were rounded. The full supported pause range is now available, and unchanged coordinates retain their stored precision. Position controls display two decimal places and use the entered value when changed. The regression checks failed before the fixes. All 51 scene and Rebirth editor checks passed afterward on each of logical processors 8, 9 and 10. The refreshed Windows package started its editor and preview, rendered an Arabic kickoff and passed its bundled native result-report test. An automated packaged match reached the loss ending at 0–3 with 37 points, and all 340 recorded ticks replayed successfully. Visible desktop verification is open.
+
+## 2026-11-27 - Packaged scene and match route
+
+The extracted `Cedar Cup Editor - Windows 20261127 Lineup.zip` preview opened an exported original game with a changed loss scene. Automated input advanced the packaged preview into its bundled native match, reached a 0–3 full-time result with 37 points, confirmed the ending and closed the preview. Match lab reproduced the result across all 689 recorded ticks. The match paused after losing focus and the automation resumed it with Space. The broader Windows match-window suite passed 41 cases with six skips against the identical executable in the build directory. An initial run from the editor folder reported five errors because that folder did not contain the suite's companion match-lab executable. This was a hidden-window check. Visible interaction remains open.
+
+## 2026-11-27 - Edited linked ending through full time
+
+Used the scene list to select the loss ending, edit its text without saving that scene, and export the complete original game. A hidden Windows match reached halftime and full time, and the confirmed 0–3 result opened the edited ending. Match lab replayed all 334 ticks and reproduced the 37-point reward. This tested the source editor and native client using automated input. The packaged preview started with the exported game and remained running. Its complete packaged workflow and visible desktop interaction remain to be verified.
+
+## 2026-11-27 - Edited lineup through full time
+
+Used the scene editor to save an Arabic team name and an adjusted player position, export the game folder and run a shortened match through the Windows native client with automated input. The match ended 0–3 with the 37-point objective completed and selected the loss ending. The match lab replayed all 334 ticks and reproduced the score and award. The recording retained the edited team and position. Forty-eight scene and Rebirth editor tests passed. This run used a hidden window. Visible interaction remains to be checked.
+
+## 2026-11-27 - Team lineup editor
+
+Added a pitch view for editing player positions and team names. The editor reads the two existing Practice lineup formats, writes a new file and links it to the scene. Automated Windows tests checked Arabic names, source preservation, export and existing three-, four- and eleven-player formations. The native window recorded an edited Arabic team and a player at 61,29. Match lab replayed its first two ticks. Forty-seven editor tests passed. Dragging on a visible desktop and a complete match with this lineup remain unverified.
+
+## 2026-11-27 - Editable match settings and result-specific endings
+
+The scene editor applies authored difficulty, half length and dribble speed to the next preview using the existing match settings. Authors can attach different ending scenes to a home win, draw and loss. The native Windows and SDL clients report the confirmed result to the scene preview. Existing files can use a single ending. An early exit returns directly to the editor.
+
+Forty-four Windows editor checks and the separate C++ match, peer, input and replay checks passed. The extracted Windows offline package started both editor processes without the development Python path. Its native window rendered Arabic kickoff and passed the completion and result report tests. A hidden Windows playtest used the real game with an exported scene configured for eight-second halves on Hard with dribble speed 3. It reached halftime, finished 0–3, earned 37 points once and supplied the loss code. The editor selected the loss scene. The match lab replayed all 335 ticks. The source scenario kept its original bytes. This integration captured a result from a hidden native window and passed it to the Qt preview. It did not use the visible desktop. Local Linux builds of the new native result option remain open because Ubuntu and Alpine compilers hit internal errors in several source files.
+
+## 2026-11-27 - Export and move an original game folder
+
+The scene editor exports the current draft, its linked opening and closing scenes, and the referenced artwork, match settings and lineup. The exported copy opens from `opening.json`. Copy failures roll back the incomplete folder, and existing folders stay intact.
+
+Forty-one Windows scene and Rebirth checks passed. An Ubuntu virtual-display run using current editor code, the extracted SDL executable and bundled Qt moved an export into a folder with an Arabic name, moved the source aside, played a shortened match to a 0–3 result with one point, opened the closing scene and reopened the recording. GNU gzip and Python gzip on the Ubuntu test machine reported integrity errors for a compressed package with the same SHA-256 as the file checked on Windows. Windows decompressed the package successfully and Ubuntu extracted that tar and completed an earlier packaged match test. Further Linux compressed archive verification is open.
+
+## 2026-11-27 - Original match to closing scene
+
+An authored match scene can supply a closing scene. On the result screen, confirming full time in this mode returns to the scene preview. Closing the match without confirming returns to the editor. Standalone matches retain their rematch action. The closing scene can end the preview without requiring another match executable.
+
+A focused Win32 test reached full time, confirmed it, and verified the completed exit signal and final recorded tick. A separate early close returned normally. The Windows Practice window suite passed on retry after an unrelated network teardown error. Ubuntu SDL was built with GCC at `-O2` after intermittent compiler errors. The Practice test passed. A virtual-display Ubuntu run advanced through two scenes, completed a short match at 0–1 with one point, confirmed the closing scene, and reopened the recording. Qt used offscreen rendering for the scene windows because the test image lacks the Qt XCB cursor dependency. The SDL match used an X11 virtual display. The latest closing scene was not retested in the visible Windows desktop after window activation failed.
+
+## 2026-11-27 - Linked Cedar Cup opening through full time
+
+The editor can send one original scene to another. Each link resolves relative to the scene that owns it. The preview validates the chain, rejects missing files and loops, and applies each scene's own pause. The terminal scene supplies the match settings. Existing single-scene files continue to open. Cedar Cup includes an optional linked opening.
+
+A visible Windows run using a temporary copy and ten-second halves showed both Arabic scenes, kickoff, a completed pass, halftime, second-half kickoff and a 3–0 Flint win. The scene editor's review button reopened the same result with Cedar's one-point reward. The match lab independently replayed all 2,154 ticks to that score and reward. Sixteen scene editor tests and 18 Rebirth editor tests passed. Visible input was automated through the normal keyboard controls.
+
+## 2026-11-27 - Visible Cedar Cup edit, play and review
+
+Used the Windows scene launcher on a temporary Cedar Cup game folder. The visible editor accepted Arabic dialogue, five required passes and 37 points. The visible opening and match displayed the Arabic text. Keyboard play showed zero points after four passes and 37 after the fifth. Added **Review last playtest** to the scene editor. After a second visible playtest, the new button opened the Arabic replay and End showed the completed challenge with 37 points. Closing the replay returned to the editor and preserved the draft. Thirteen scene editor tests passed, including empty-recording handling and draft preservation. The visible playtest ended in the first half. Earlier hidden-window automation covers an edited short match through full time.
+
+## 2026-11-27 - Edit the Cedar Cup pass challenge
+
+The scene editor can override the required pass count and points independently when previewing an original match. A changed count supplies matching Arabic, English and Japanese instructions for the configured deadline in the temporary match. The saved scene retains the override and the source scenario retains its authored rules and text. Older scenes inherit the match's pass count.
+
+Eleven scene editor tests, 18 Rebirth editor tests and six selected CTest checks passed. In a scripted hidden Windows playtest using the Cedar Cup launcher's match executable, an unsaved draft set five passes and 37 points. Normal match commands earned zero on passes one through four, 37 on pass five, and still 37 on pass six. A follow-up using a temporary copy with eight-second halves reached halftime and full time with 37 points. All 346 recorded ticks replayed to a 0–3 away win with the objective completed, and the Windows playback rendered the final frame with Arabic selected. All sample files were byte-identical after the runs. Test processes were pinned to logical processors 8, 9 and 10 to avoid the previously observed instability on processors 4 and 5. These results came from automated window input and replay. Manual play and audible playback remain unchecked.
+
+## 2026-11-26 - Independent system instability evidence
+
+The private video diagnostic captured impossible differences between a 64-bit packed palette result and its constituent lookup bytes. To separate game behavior from the test environment, compiled a standalone synthetic palette calculation using no game data. An optimized build intermittently produced incorrect results; rerunning the same calculation with identical inputs returned the expected result. The same executable pinned to each logical processor failed on CPUs 4 and 5, while CPUs 0-3 and 6-31 each passed one 32-million-case run. Five additional runs each on CPUs 6 and 7 passed; CPUs 4 and 5 continued to show intermittent failures.
+
+Reduced the calculation further to a standalone single x86 high-byte register-read function; disassembly showed a `movzbl %ch, %eax` followed by return. On CPUs 4 and 5 it sometimes returned zero for a nonzero high byte, while the same call immediately repeated returned the expected byte. Five runs each on CPUs 6 and 7 passed; a 32-logical-processor scan observed a failure only on CPU 4. The OS topology reports CPUs 4 and 5 are siblings on physical core 2. This is not a conclusive diagnosis of hardware, firmware, OS or virtualization, nor proof that the recorded game halt has this cause. It does establish that affected calculations cannot be relied on without further investigation. Private synthetic programs and results: `../Captain-Majid-analysis/native-reference-window/video-determinism-20261126/resume-packed-affinity.c`, `resume-highbyte-cpu.c`, and `resume-highbyte-scan.log`. No system-wide affinity, BIOS, voltage, or hardware settings were changed. The user was advised to save and back up important work.
+
+## 2026-11-26 - Accelerated reference audio queue
+
+The long headless SDL reference replay was manually stopped after its working set grew to approximately 700 MB: accelerated `--smoke` runs produced audio faster than the dummy playback device could consume the queued samples. A synthetic-core regression reproduced 262,144 queued bytes after a single audio-heavy frame. The host now counts generated samples without queueing playback in bounded smoke/replay runs; ordinary interactive runs retain audio queueing. The synthetic test confirms zero queued bytes in smoke mode and a nonzero queue in normal mode, and the existing synthetic save and replay-capture checks pass. A short 120-frame original-core headless smoke check and a 20-frame recorded state comparison also passed. The CMake build and all 77 selected non-window tests passed. The new CMake development executable is in `build/reference-cmake-20261126`; the separately installed original-game launcher has not been replaced. No audible manual test was performed. This addresses test-host memory growth, not the unexplained experimental CPU halt.
+
+A further headless replay with the updated host matched all 102,400 recorded original states from the saved startup frame through the first-match final whistle. A separate longer 448,000-frame replay was started as another check; after approximately 300 CPU seconds its working set was about 17 MB. This in-progress measurement is not a completed comparison and does not establish a manual playthrough.
+
+## 2026-11-26 - Private replay mismatch capture
+
+The reference replay checker can optionally write a new private evidence directory containing the previous serialized state, the first differing state and its one-based frame number. It rejects destinations outside `../Captain-Majid-analysis`, refuses existing destinations, preserves the mismatch failure if evidence cannot be written, and leaves the default behavior unchanged. Eight synthetic checker cases passed. An actual headless reference-host replay matched all 20 recorded original states; after intentionally changing the expected third hash, the checker reported frame 3 and the two captured states independently matched the original second- and third-frame hashes. This is a diagnostic aid: restoring the earlier state is not guaranteed to reproduce missing transient context. The Windows CMake build succeeded and all 76 selected non-window CTest checks passed; the two potentially visible window checks were not run in this increment. Existing work and the regular original-game launcher remain preserved.
+
+## 2026-11-26 - Resumed intermittent-halt investigation
+
+With all translated-rule substitutions disabled, a private instruction-recording build matched the 448,000-frame encounter-to-final route five consecutive times. At a controlled 2,000-frame checkpoint, its last 65,536 recorded instructions matched a separately instrumented reference build byte for byte, with matching serialized states and audio. A separate same-process test restored the encounter and matched 30 consecutive 5,000-frame replays. Three further stock-core long repeats matched, and an AddressSanitizer build matched one complete 448,000-frame route without a reported address error. These passing tests do not reproduce or explain the earlier halt; added instrumentation and sanitizers can change its occurrence. The experimental build remains untrusted and the original launcher remains unchanged.
+
+An UndefinedBehaviorSanitizer build reported five locations during initialization or a 5,000-frame replay: a signed shift in PPU table initialization, two out-of-range pointer constructions in cartridge mapping, a callback type mismatch, and a signed audio shift. The same short replay nevertheless matched every recorded state and audio hash. A separate one-variable private build changed only the PPU initialization shift to unsigned; that specific sanitizer report disappeared and the same 5,000 states/audio still matched. No causal link to the intermittent CPU halt has been established. Diagnostic builds, raw state, traces and route evidence remain outside the checkout under `../Captain-Majid-analysis/native-reference-window/speed-loader-shadow-20261126`.
+
+To check that the address sanitizer was active rather than merely silent, a separate private negative-control build performed a deliberate one-byte global buffer overflow when a test-only flag was set. AddressSanitizer stopped on the first frame and reported the intended overflow. This confirms detection of that injected error, not all possible memory faults or the earlier halt.
+
+The instruction-recording build also restored the original state immediately before the earlier frame-181,458 halt 50 times. In each trial the next 5,000 recorded states and audio hashes matched the original. These are restored-state tests and cannot rule out missing transient state or a failure that occurs only during uninterrupted play.
+
+## 2026-11-26 - Session handoff and reliability investigation
+
+The private instrumented emulator core intermittently halted the emulated CPU on the 448,000-frame recorded route, including a control with experimental substitutions disabled. Two stock-core repeats matched the recorded state and audio hashes. A previously identical serialized state did not reproduce the halt after reload, so the cause remains unknown and the experimental core is not ready for promotion. Individual successful route comparisons remain useful evidence, but do not establish reliable full-match play. A video-repeat discrepancy also remains unresolved. Further diagnostic repetitions were stopped at the user's request; partial runs are not counted as passes. No manual window playthrough was performed in this session. The existing stock-core original-game launcher and prior uncommitted work remain preserved.
+
+Final verification: the Windows CMake build was up to date, all 77 registered CTest checks passed, and the stock reference host passed its 120-frame headless smoke check, including quick input and invalid-file/state handling. `git diff --check` passed with line-ending warnings. These checks do not resolve the experimental-core halt or establish a manually playable native full match.
+
+## 2026-11-26 - Full-match random shadow and guarded stepped experiment
+
+Added a private, physical-bank-checked stepped translation for the final 38-instruction-position speed-table segment. On the first 102,400-frame recorded match, every original serialized state and audio hash matched with pass, velocity, random, control-travel and this segment active. The SDL reference host separately matched all 102,400 original states with the same segment active. The segment entered 50,772 times, used both guarded project C++ speed bytes on 44,051 eligible entries, and fell back to translated values for 9,322 writes in other selector contexts. Those fallback writes are expected; there were no tracked same-stack collisions. Earlier loader code and mapper changes still execute as original instructions. Both recorded 1,400-frame pass choices matched state and audio. Corrupting the C++ prediction forced safe fallback; forcing wrong writes caused an original-state mismatch at frame 21.
+
+The separate 448,000-frame encounter-to-final route also matched every original state and audio hash with the speed-table segment active. That run recorded 341,688 eligible uses of each guarded speed byte, 19,118 fallback writes in other selector contexts and no tracked same-stack collisions. The route contains long menu waits and is not a manual playthrough.
+
+Forced an interrupt at each of the 38 bank-verified positions across 18 constructed cases per position; all 684 interrupts were confirmed served, and three subsequent states matched for every original/native case. Captured 152 artificially stalled serialized states across those positions and four injected cases; fresh original and translated processes matched three subsequent states for each. A deliberately wrong write after restore differed in all three states. These are controlled timing and one saved encounter, not proof of every naturally occurring interrupt or save. Private source and evidence: `../Captain-Majid-analysis/native-reference-window/speed-loader-shadow-20261126`.
+
+Narrowed a follow-up candidate to the tested speed selector; other selectors now execute original instructions rather than the translated segment. The full 102,400-frame route, two 1,400-frame pass routes and 684 forced-interrupt cases matched the original. All 152 artificially stalled saved states matched three subsequent states; when restoring after the segment entry, instrumentation confirmed that the first resumed instruction used the original because temporary tracking was absent. The candidate used both guarded C++ speed bytes on 44,051 eligible full-route calls, with no guarded-write fallback or context collisions. A synthetic same-address/different-physical-bank test also matched the original; deliberately disabling the bank guard caused a detected mismatch. This test injects its own mapper and CPU context and does not establish all games or mapper configurations. On the separate 448,000-frame route the first attempt reported a state mismatch at frame 337,804; a full repeat matched every state and audio hash. A subsequent continuous control with the narrowed candidate disabled differed at frame 204,143. Another saved checkpoint differed immediately from the uninterrupted baseline identically with and without the candidate. These findings suggest comparison/reference instability but do not establish its cause, so the narrower candidate's long-route reliability remains open. The broader earlier candidate matched that long route, but this does not resolve the failures.
+
+Another full narrow-candidate repeat failed at frame 181,458. The captured previous serialized state was byte-identical to the original, while the failing state had a halted emulated CPU and widespread CPU, RAM and mapper differences. Replaying the saved previous state for one frame in fresh original, four-rule and narrow-candidate processes matched the uninterrupted original in all three; none reproduced the captured failure. The same experimental core, with all experimental substitutions and shadows disabled, halted at frame 337,297. The stock original core completed two independent full repeats with matching states/audio. This points to the instrumented core or its build rather than uniquely to the new speed candidate, but the root cause remains unproved and no fix is claimed.
+
+Investigated the earlier original-only pixel variation using private rendering instrumentation. On repeated 5,250-frame replays with matching serialized states, changed pixels were already present in the background buffer before sprite composition and RGB conversion. In instrumented examples the same tile-pen and palette values were observed, but the packed tile output differed. A direct `memcpy` store did not eliminate the symptom. Disabling alias optimizations, initializing automatic variables and disabling vectorization each failed to prevent differences in further independent runs. A direct scalar palette gather remained stable in three additional sets of three short replays and in two separate 102,400-frame full-match state, audio and RGB-hash recordings. A single packed-control full run differed from the scalar run in 188 video frames despite matching all state and audio hashes. Instrumentation itself changes reproduction, and the independently supplied official prebuilt core also showed repeated-run differences using a separately built core's saved state, so neither root cause nor a generally accurate fix is established. No renderer change was adopted. Do not infer exact visual equivalence from matching state/audio hashes. Private evidence: `../Captain-Majid-analysis/native-reference-window/video-determinism-20261126`.
+
+Constructed a second continuous original input route starting at a saved first-match encounter, using the other recorded pass target, progressing through halftime and the second half to a 1–0 final-whistle screenshot. Concatenation from the saved checkpoint matched each of nine previously captured segment-end states. The resulting 448,000-frame route includes long menu waits and is not an opening-to-full-time human playthrough. The private four-rule experiment matched all original serialized states and audio hashes over the whole route: 42 pass calls, 148 velocity calls with no mismatches, 408,607 random entries and returns, and 341,547 speed-loaded travel calls using both guarded C++ bytes with no fallback. The project C++ speed lookup matched all 341,547 original loader results. The SDL reference host separately matched all 448,000 original states with those experiments active. This is a different gameplay sequence and pass target, but the same 1–0 outcome; exact video fidelity, other outcomes and standalone native completion are not established. Private evidence: `../Captain-Majid-analysis/native-reference-window/speed-loader-shadow-20261126/distinct-match-original` and `control-travel-shadow-20261126`.
+
+A second 102,400-frame full-length replay changed five direction-input frames, and the original and private four-rule experiment matched all game-state and audio hashes for that input sequence. Its pass and velocity call logs were identical to the first match recording, so this is an input variation, not evidence of a distinct pass target or match route. The two genuinely different pass choices remain supported by the separately captured 1,400-frame encounters.
+
+Extended the private control-travel experiment to execute the input gate and call into the original speed loader as translated steps, alongside the already translated accumulator arithmetic. The complete recorded first-match route matched every one of 102,400 original state and audio hashes with all four experiments enabled. Telemetry recorded 89,164 gate entries, 43,953 calls into the original speed loader, and 453,101 gate instruction steps. Both different 1,400-frame recorded pass choices also matched all states and audio. A deliberately inverted gate caused a detected state difference at frame 1. Constructed forced-interrupt checks matched at all eight gate positions across 18 cases each, with all 144 interrupts served. Sixty-four artificially stalled gate states across those eight positions restored in fresh original and translated processes and matched three subsequent states; 56 used guarded fallback after losing temporary context. These checks do not prove every natural interruption or save. Private evidence: `../Captain-Majid-analysis/native-reference-window/control-travel-shadow-20261126`.
+
+Compared the existing C++ player-speed selection against the original loader during the recorded full match, using the selected private content pack and actual observed player records. Initially 43,476 accepted comparisons matched, while 477 calls rejected at the field-player-only guard; all 477 used the home keeper slot (74 with side 0 and 403 with side 11). Added a distinct control-travel speed lookup for goalkeeper slots, preserving the field-movement rule's goalkeeper rejection and all session validation. The actual project C++ lookup subsequently matched all 43,953 original speed-loaded calls, with no rejected cases or mismatches; 2,427 used side 0 and 41,526 side 11. All original game-state and audio hashes matched with the four stepped experiments active.
+
+The project C++ lookup also matched 3,950 controlled original-CPU goalkeeper cases across both keeper slots, sides, player types, levels and alternate profiles using one private team context, and the pre-existing 4,082 field-player speed/travel fixtures still matched. Focused tests cover both keeper slots, alternate profiles, the field-only guard, and a valid home-keeper session with active and neutral input. In a separate 1,400-frame scene, all 45 supported speed calls matched and deliberately corrupting the C++ prediction was detected on all 45 without changing original gameplay state or audio. This is a shadow comparison; the original still loads every speed. The Windows build and all 77 registered CTest checks passed. Private evidence: `../Captain-Majid-analysis/native-reference-window/speed-loader-shadow-20261126`.
+
+Extended the private experiment with instruction-stepped control-travel accumulator arithmetic after the original input gate and speed loader. Each native C++ byte is used only if it matches the translated step; otherwise the translated step supplies that write. With pass, velocity, random and control-travel experiments enabled together, the complete 102,400-frame recorded route matched all original state and audio hashes. Telemetry recorded 43,953 uses of each guarded travel byte, zero travel fallback writes, 919,807 translated travel instruction steps, 89,164 random entries and returns, 26 pass calls and 570 matching velocity calls. Opcode and operand return perturbations were enabled. In a 1,400-frame recorded encounter all states and audio matched, including 45 speed-loaded travel calls. Corrupting the C++ prediction forced all 90 travel writes to fall back while preserving the original states and audio; an intentionally wrong written value produced a detected state divergence at frame 21.
+
+Forced an interrupt at each of the 22 translated travel instruction positions over 18 constructed travel/facing cases per position. All original/native states matched over three frames for all 396 combinations; branch paths meant 324 injected interrupts were actually served. This uses one saved encounter with altered RAM and artificial interrupt timing; it does not establish every natural interruption, naturally timed mid-call saves or complete native movement. This earlier run used the original gate and speed loader; later work translated the gate as described above. Other game code and emulator timing/hardware remain in use. Private evidence: `../Captain-Majid-analysis/native-reference-window/control-travel-shadow-20261126`.
+
+Captured 152 serialized mid-call states across all 22 translated travel positions with artificially stalled CPU timing and eight injected travel/facing cases; 24 branch-dependent combinations did not reach their selected position. Fresh original and translated processes restored each state and matched all three subsequent states; 144 cases exercised guarded fallback after the transient prediction was lost. Deliberately corrupting a restored write caused all three subsequent state comparisons to differ. The separate alternate pass choice also matched all 1,400 states and audio hashes with all four experiments active. These remain constructed or recorded automated cases and do not prove naturally timed saves or complete native gameplay.
+
+Added a private observer for the existing C++ control-travel accumulator rule, using speed as loaded by the original. Across the recorded first match it observed 89,164 entries and returns, checked 89,164 results with zero mismatches or context collisions, and classified 43,953 as speed-loaded and 45,211 as gated. All 102,400 serialized states and audio hashes matched the original while pass, velocity and random experiments were enabled. In a separate 1,400-frame pass route, 45 calls loaded speed and 1,355 were gated; every comparison matched, and deliberately corrupting each prediction was detected on all 1,400 calls without changing the original states or audio. This is a shadow, not replacement: the original travel routine and speed loader still execute. It tests the accumulator, not the complete player-movement or scheduling system. Private source and evidence: `../Captain-Majid-analysis/native-reference-window/control-travel-shadow-20261126`.
+
+Completed the previously interrupted 102,400-frame match shadow. Every original state and audio hash matched, with 89,164 random entries and returns, no random result or cycle mismatches and no observer-slot collisions. The pass and velocity experiments remained active. The shadow did not replace the original random routine.
+
+Built a private instruction-stepped random candidate. It uses the project C++ output for each of two writes only when it agrees with the result of the translated steps; otherwise it uses that stepped result. In two complete independent recorded-match runs with all three rule experiments active, all 102,400 state and audio hashes matched the original. Each run observed 89,164 random entries and returns, 89,164 uses of each guarded C++ value, no fallback writes, 26 applied pass results and 570 matching velocity calls. The SDL reference host independently matched all 102,400 states with the same three experiments, recording the same random counts. Test-only opcode and operand perturbations were enabled. A second recorded pass choice matched all 1,400 states in the SDL reference host with the three experiments enabled. These were automated replays, not manual play.
+
+Test-only interruption exposed a same-stack re-entry that invalidated the observer context; a regression was added and a guard now falls back on collisions. Across 13 instruction positions and 18 injected cases, original and candidate states matched in the constructed forced-interrupt suite; 234 interrupts were confirmed served and 432 guarded writes fell back. Separately, 72 controlled input-mutation cases matched, and 104 artificially stalled mid-call save states were restored in fresh processes with three subsequent matching states each. Deliberately wrong writes were detected; deliberately wrong predictions exercised safe fallback. These conditions do not prove all naturally occurring interrupt and save timing. The emulator remains responsible for the bus, scheduler, hardware and the rest of the game, and the ordinary launcher is unchanged. Full-match visual equivalence is not established. Private evidence: `../Captain-Majid-analysis/native-reference-window/random-boundary-20261126`.
+
+Next extend control-travel coverage to more movement contexts and investigate the speed loader or another meaningful field-movement boundary; the speed loader remains original. Overall completion remains unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Random-decision boundary and session stop
+
+Added a bounded CPU-call wrapper around the existing native random-step rule, including intermediate rotations, registers, flags, stack return and instruction cycles. A private original-CPU oracle matched 331,072 controlled calls, including all index/first-byte/carry combinations with varied other inputs and 200,000 additional random contexts. The isolated CPU comparison does not include interrupts or live hardware. In an automated 1,400-frame recorded encounter, a private emulator shadow checked 1,400 actual calls with no result or cycle mismatches; a deliberately corrupted shadow was detected on all 1,400, while the original continued to execute. Both shadow and corruption runs retained the original's frame states and audio hashes.
+
+A longer full-match random shadow was stopped at the authorized session endpoint. Its 36,608 fully written frame-state and audio-hash records match the original prefix, but the process was stopped before it could report aggregate random-call mismatch counters, so full-route random-shadow correctness is not established. The previous full-match check of the pass and velocity translations had already completed successfully. The Windows build and all 77 registered CTest checks passed. No human full-match window test was performed. Private evidence: `../Captain-Majid-analysis/native-reference-window/random-boundary-20261126`. Next restart and complete the full-match random shadow, then assess safe instruction-stepped integration. Overall completion remains unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Reference save preservation
+
+The reference host now creates its temporary game-save file exclusively and leaves an existing temporary file untouched instead of truncating it. A successful write is flushed before the current save is replaced; write/replace failures retain the temporary file. An initial reproduction showed the prior implementation overwrote an existing temporary save. A unit test now checks preservation, successful replacement and empty saves. A separate end-to-end host test uses a synthetic emulator core and game file to verify normal save loading/writing, rejection of an existing temporary save and rejection of an invalid-size existing save. This does not establish that the real game's full-story save continuation works. The Windows build and all 77 registered CTest checks passed; the refreshed `Open Original Game.cmd` target passed its 120-frame focused smoke test. Overall completion is unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Recorded first match through final whistle
+
+Built a private, reproducible input route from a saved original startup frame through the first match. The scripted original emulator reached halftime at São Paulo 1–0 Fluminense, resumed the second half, reached the 1–0 final whistle and advanced into the next story segment. The route required directional action selection and explicit exits from lineup and team-meeting menus. A separate 102,400-frame SDL reference-host replay produced exactly the same final serialized state as the observed original final-whistle checkpoint. These were automated runs with dummy video/audio drivers; screenshots came from the emulated core and no person played the complete match in a real window.
+
+Replayed the same entire input route in a private original-emulator control and in the combined stepped-native experiment. All 102,400 per-frame serialized states and audio-output hashes matched. The native experiment recorded 26 complete pass-distance/helper calls, all with C++ results applied, and 570 velocity calls with matching shadow results and both C++ byte lookups. Test-only perturbation counted 11,733 fetched-opcode and 5,822 operand return values. The emulator still handled bus reads, event timing, hardware and the rest of the game. Exact video comparison remains open because the original-only reference has intermittent pixel differences; one recorded win does not establish every match, result, difficulty or story branch. Evidence, private screenshots and input logs are in `../Captain-Majid-analysis/native-reference-window/match-route-discovery-20261126`.
+
+The reference host can now stream frame states directly to the replay checker instead of writing a large intermediate trace; a three-frame focused test and a 1,400-frame recorded comparison passed, and a deliberately wrong first-frame hash was detected. The complete 102,400-frame SDL host replay also matched every original state with both translations enabled; telemetry confirmed 26 pass and 570 velocity calls. It remained a headless automated test. Overall completion remains unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Pass-distance mid-call save/restore
+
+Captured 380 actual frame-boundary emulator save states while paused inside the pass-distance routine or its helper, covering all 46 translated instruction positions and nine injected field/target examples. A test-only artificial CPU stall made these save points possible; branch-dependent paths skipped 34 unreachable combinations. For each saved state, fresh original and stepped-native processes matched all three subsequent frame states, with traces confirming the saved instruction and the pass return executed in native steps. A deliberately corrupted native result changed all three frames after a separate restore at the lookup. This checks real serialization and process restart under constructed timing, including restoring inside the helper; it does not prove naturally timed saves, all inputs or full-game continuity. Private evidence: `../Captain-Majid-analysis/native-reference-window/pass-midcall-20261126/suite`. Overall completion remains unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Ball-velocity mid-call save/restore
+
+Captured actual emulator save states at a frame boundary while the CPU was inside the velocity calculation, using a test-only forced CPU stall to make that boundary reachable. Across all 24 translated instruction positions and eight injected direction values, 165 reachable states were saved; branch paths skipped the other combinations. Each state was loaded by fresh original and translated processes. All three subsequent frame states matched for every saved case, and the translated trace confirmed execution resumed at the saved instruction and reached the return. At one restored position, deliberately corrupting the translated value changed all three compared frames. This is a real serialize/reload check with artificial timing and inputs, not proof that a naturally occurring mid-call save or every interrupt arrangement works. The emulator continues to supply timing and hardware. Private evidence: `../Captain-Majid-analysis/native-reference-window/ball-velocity-boundary-20261126/midcall-suite`; overall completion remains unmeasured. Suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Two translated rules together and interruption checks
+
+Enabled the stepped pass-distance routine, its helper and both stepped ball-velocity entry points together in the private original-game emulator experiment. Two different 1,400-frame recorded pass routes each matched every original serialized state. Telemetry confirmed one pass/helper entry and return and two complete velocity calls in each route; the corresponding C++ bridges were invoked. Test-only perturbation of fetched opcode and operand return values remained enabled. This establishes that the selected translations coexist in these recorded scenarios, not that the complete game runs natively.
+
+For the velocity pilot, forced interrupts at each of its 24 translated instruction positions across 20 injected directions from one checkpoint. The original and native versions produced matching frame states for every case, and 708 interrupts were confirmed served. Both versions completed 40 calls per position; native logs confirmed both C++ lookups on each call. A deliberately corrupted native result under a forced interruption changed all 20 frame states in a negative control. Branch-dependent paths mean not every direction exercised every position. These are artificial interrupts and injected inputs, not exhaustive hardware scheduling or real mid-call save/restore. Private evidence: `../Captain-Majid-analysis/native-reference-window/ball-velocity-boundary-20261126/interrupt-suite-verified`. Overall completion remains unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Stepped native ball velocity pilot
+
+Built a private instruction-stepped translation of the two ball-velocity entry points, using the project C++ rule for each low/high magnitude lookup. The emulator still performs original bus reads and provides CPU scheduling, audio, graphics, interrupts and all remaining game code. A test deliberately scrambled fetched instruction and operand return values while the compiled steps used their native constants. From one saved encounter, 256 injected directions produced 256 matching original/native frame states; the original and native each recorded 512 complete calls, and native telemetry recorded both C++ lookup bytes for each. The native run counted 8,972 perturbed opcode returns and 4,340 operand returns. Deliberately corrupting the native result changed all 256 states. These are constructed direction inputs at one checkpoint, not 256 actual match situations.
+
+Two 1,400-frame recorded pass routes matched every original frame state, each with two complete stepped velocity calls and four C++ byte lookups. In a longer 5,250-frame encounter, all frame states and audio hashes matched the original control; eight calls and 16 C++ byte lookups were observed. Video hashes differed on two frames, consistent with the separately documented original-only visual inconsistency; exact visual fidelity remains unverified. These are headless automated runs, not interactive play. Interrupted execution, real mid-call restore, broader contexts and a complete native match remain open. Private source and evidence: `../Captain-Majid-analysis/native-reference-window/ball-velocity-boundary-20261126`. Overall completion remains unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Ball velocity CPU boundary
+
+Added a bounded CPU-call wrapper around the existing ball-velocity rule, covering both axes and reporting register, status-stack, caller-return and instruction-cycle effects. The original's two entry points were compared with the actual project C++ function for all 131,072 combinations of axis, direction and status, plus 20,000 randomized call contexts. An additional 32,768 controlled calls used eight synthetic content tables including zero, carry and signed-wrap edges. All captured registers, flags, return state, instruction cycles and stack writes matched. These isolated CPU tests omit interrupts and live hardware scheduling.
+
+In a private original-emulator shadow, eight velocity calls during one 5,250-frame recorded encounter matched the new C++ boundary. All serialized states and audio hashes matched the non-shadow control; the previously documented intermittent video differences remained. Deliberately corrupting the shadow result was detected on all eight calls and did not alter game state because the original still executes. Two additional 1,400-frame SDL reference-host replays matched every original state, each observing two matching velocity calls. All these runs were automated, not manual gameplay or replacement of the original routine.
+
+A synthetic edge test initially failed because its expected pushed status incorrectly included the negative flag after a shift. An independent original-CPU check confirmed the expected status and the test was corrected. The Windows CMake build and all 74 CTest checks then passed. Original ROM data and experimental emulator changes stay under `../Captain-Majid-analysis/native-reference-window/ball-velocity-boundary-20261126`. The complete match, event-aware direct replacement of this routine, live gameplay timing and full story remain unverified. Overall completion is unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Visual replay diagnostic
+
+Investigated intermittent RGB differences during an original-only 5,250-frame encounter replay. Three runs from the same checkpoint in one process kept every serialized state identical, while the existing reference core produced small video differences on multiple frames. A privately rebuilt, otherwise unchanged renderer also reproduced the differences. An isolated experiment replacing its optimized background palette gather with the documented direct palette lookup produced no video differences in three runs, repeated in a second process; a cross-build comparison retained identical state and audio for all 5,250 frames and differed in video on two frames. An instrumented palette check also removed the symptoms and observed no inconsistent pair values, so the precise root cause is not established: changing the code or timing can affect reproduction. These are limited headless tests, not independent evidence that the experimental renderer is fully correct. The reference launcher still uses the existing core, and exact extended-run visual equivalence remains unverified. Private artifacts: `../Captain-Majid-analysis/native-reference-window/video-determinism-20261126`.
+
+## 2026-11-26 - Supported goalkeeper outlets and language-independent keys
+
+Extended the project pass CPU boundary to reuse the existing keeper-outlet distance calculation when the origin is left of the field and the supplied 20-entry distance table covers the result. Unsupported out-of-table cases still throw and the private emulator bridge falls back to the original result. A private original-CPU differential covered all 933,120 supported goalkeeper-coordinate/target combinations, with one deterministic CPU setup per case, plus 20,000 randomized CPU/stack cases. Register, status, return, instruction-cycle, scratch and stack effects matched; no live hardware or interrupts are represented in that isolated oracle.
+
+From a single saved pre-pass checkpoint, injected 800 supported keeper-coordinate cases and 267 beyond the captured table. The original, project C++ shadow and stepped microprogram produced identical serialized frame states for all 1,067; the shadow and native distance bridge explicitly reported 800 supported and 267 fallback cases. These are synthetic coordinate variations, not observed goalkeeper possessions. The original still executes in the shadow run; longer outlet translation remains unimplemented. The Windows CMake build and all 73 CTest checks passed.
+
+Updated the SDL reference host to identify Z and X by physical key position before falling back to the logical key, so their mapping does not depend on the active keyboard language. A simulated key event with an unknown logical symbol reached the appropriate A/B inputs in the automated smoke check. No actual Arabic-keyboard playthrough or manual pass confirmation was verified. A 29,999-frame automated startup continuation matched with and without the shadow loaded, but did not invoke this pass boundary and therefore is not native-rule coverage. Original-only video comparisons in the separate extended encounter remained nondeterministic at a few pixels; see the next entry. Private evidence: `../Captain-Majid-analysis/native-reference-window/boundary-keeper` and `microprogram-static`. Overall completion remains unmeasured; suggested model: GPT-6.2 Sol, high reasoning.
+
+## 2026-11-26 - Native pass boundary, live shadow and DMA timing
+
+Made the private stepped C translation use a compiled timing map and constant native operands for both the pass routine and helper. Original bus reads are still performed to preserve hardware effects, but their returned opcode and operand values are not used by the translated semantics. In a test, scrambling the fetched opcode values initially changed the states; using the compiled timing map restored the 1,067 matching controlled states. Scrambling both opcode and operand return values initially changed all 108 frames in a 27-case sample; constant native operands restored all 108 matches. The expanded 1,067-case run matched every original frame state and counted 91,218 perturbed opcode results and 53,264 perturbed operand results. Two 1,400-frame window-host replay routes matched all saved states with both perturbations enabled. The 46-position forced-interrupt suite likewise matched over four frames per case, serving 1,151 interrupts across 27 injected combinations at each position. These tests do not physically alter the game file or bus-visible values. The translation still relies on the emulator for scheduling, memory/bus activity, hardware and all other game code, and on the native distance bridge for the final value; it is not a stand-alone game. Private implementation and evidence: `../Captain-Majid-analysis/native-reference-window/microprogram-static`.
+
+Expanded the controlled forced-interrupt comparison to all 46 instruction positions in the translated routine and helper. For each position, 27 injected coordinate/target combinations ran for four captured frames in both original and stepped-native modes. Branch-dependent paths meant 1,151 interrupts were actually served across the suite; original and native state hashes matched every frame, and telemetry confirmed each stepped routine and helper entered and returned. A deliberately corrupted native result changed all 108 captured frames in a separate 27-case negative control at one position. These are synthesized interruptions from one saved checkpoint; they do not prove real save/restore, nested re-entry or all interrupt timings. Private suite: `../Captain-Majid-analysis/native-reference-window/microprogram-interrupt-suite`.
+
+An extended 5,250-frame recorded continuation compared the original, the stepped microprogram and the C++ shadow. All serialized game states and audio-output hashes matched; the microprogram and shadow each encountered one eligible pass call. One RGB frame differed from the first original run. A repeat of the original core against itself also had five differing video-frame hashes despite identical state and audio. Further original-only captures found six differing frames in one pair, involving 2–12 pixels per frame; the locations varied. The cause remains unknown, and visual equivalence for that extended run is not claimed. These were headless automated replays from one saved encounter, not full matches.
+
+A controlled forced-interrupt experiment interrupted the helper at one instruction boundary in each of 1,067 injected variations. The original and stepped native variants produced identical serialized frame states; instrumentation confirmed the interrupt was served and the helper entered and returned in each case. A separate simulation cleared private tracking at helper entry; the original guard then fell back to interpreted code, while a stack-derived guard retained native dispatch and matched all 1,067 frame states. This simulates loss of transient context, not a real mid-call save/restore test. Other interrupt positions, nested calls and actual mid-call recovery remain open. Evidence is under `../Captain-Majid-analysis/native-reference-window/microprogram-interrupt` and `microprogram-restart`.
+
+Extended the private address-dispatched C microprogram to include the routine's cell-to-position helper as well as the pass routine. Helper dispatch is limited to the captured main call's stack context; unrelated calls fall back to the emulator. The microprogram still fetches the original opcode/operand data and uses emulator timing and hardware services. It matched the original's full serialized frame state for 1,067 injected variations from one saved encounter, with both routine and helper entry/return observed for each. Two recorded pass routes also matched all 1,400 frame-state hashes and recorded one native entry/return for each segment. Interrupt/re-entry, mid-call save/restore, other game contexts and eliminating the original instruction data remain open. The native semantics execute as C steps; the rest of the game remains emulated. Private source and traces: `../Captain-Majid-analysis/native-reference-window/microprogram-pilot`.
+
+Added an in-field native C++ pass-distance CPU boundary with explicit CPU status, stack and return inputs. The output includes register and status values, instruction-cycle count, scratch/distance values and the helper's two stack writes; it does not execute hardware or interrupts. A private differential harness compared the project implementation with a bounded original CPU for all 3,686,400 valid field coordinate and target combinations, varying one deterministic CPU input per combination. It compared registers, flags, stack pointer, return PC, cycle total and reported scratch/stack values, and confirmed the original made only the expected ordered writes. An additional 20,000 random cases varied status including decimal flag, stack position and return bytes. The CPU oracle models the reference core's binary arithmetic when the decimal flag is set. These are controlled calls, not full playthroughs or exhaustive combinations of all CPU states.
+
+Added bounded input replay and private frame-state trace options to the SDL reference host. From a recorded encounter, two different pass routes each matched 1,400 original per-frame state hashes while running the earlier instruction-stepped native pilot. A deliberate wrong result diverged. A paced Windows playback process ran 1,400 frames with that pilot enabled, and its telemetry confirmed one translated call. Its captured image cannot be reliably attributed to that process because another game window was in the foreground, so visual playback is unverified. No original data or captures were added to the repository.
+
+Instrumented original FCEUmm call entry and return, then replayed 1,067 controlled input variations from one saved pre-pass frame. Initially 720 cycle totals differed by four; registers, flags, returns, scratch, distance and stack matched in all cases. The reference core performed four audio DMA reads during each of those 720 calls and none during the other 347. After subtracting the measured DMA reads, instruction-cycle totals matched all 1,067; the observer's serialized frame states stayed identical to the uninstrumented baseline. A private bridge then ran the project C++ boundary as a shadow alongside the original core: 1,067/1,067 observed calls matched, and a deliberately corrupted result was detected in all 1,067. Both 1,400-frame reference-window routes also matched with the shadow active. Shadow execution does not replace original instructions. Interrupts, other contexts, a full live match and full-story play remain unverified. All 73 Windows CTest checks passed. Evidence and private tools: `../Captain-Majid-analysis/native-reference-window`. Next design safe event-aware execution and broaden contexts before any direct substitution. Overall progress remains unmeasured. Suggested model: GPT-6.2 Sol with high reasoning.
+
+## 2026-11-26 - Original game in a Windows reference window
+
+Added an optional SDL/libretro host and Windows launcher to run a user-supplied original game and separate emulator core. The application accepts keyboard input, presents the core's frames, queues audio, provides an isolated save directory and can restore a compatible private state for diagnostics. The local launcher settings remain under ignored `build/`; original data and emulator binaries are not committed. The core and original game remain responsible for gameplay. The earlier native translation pilot is not yet connected to this host.
+
+An actual Windows window displayed the original opening from startup. Another window restored an existing original encounter, displayed a match decision and changed the selected option to pass using the left key. Confirming the pass and continuing play were not demonstrated. The launcher produced another window. A smoke check with dummy video/audio ran 120 frames, received video and audio samples and input polls, detected a quick simulated button press, and rejected missing core/game files and an invalid state. The quick-input test initially failed; retaining short keypresses until the next core frame fixed the sampled failure. Both direct Windows compilation and the CMake reference target succeeded. Audible sound, complete live match, full story, non-Windows platforms and save continuation remain unverified. Next run from startup through a match decision and connect the separate routine-replacement experiment. Overall progress is unmeasured. Suggested model: GPT-6.2 Sol with high reasoning.
+
+## 2026-11-26 - Incremental translation integration pilot
+
+A follow-up implemented an address-dispatched, instruction-stepped native C translation from the selected routine's entry through its return, using the existing C++ calculation for the resulting distance. A helper remains original/emulated, and instruction fetches, CPU state, memory bus and timing still use the emulator. Two recorded pass-target routes each reached entry and return exactly once. Each compared 1,400 frame-by-frame serialized states, normalized RGB video frames and audio outputs matched its control. A separate reference core matched the first control. The intentionally altered native result changed serialized state in 560 frames, beginning at the call, but did not change the compared RGB or audio within this interval. One earlier build failed its baseline comparison because the emulator's opcode header had an include guard that suppressed the second inclusion; this was fixed privately and the controls were rerun. These sampled paths do not establish general branch, interrupt or full-match coverage and are not a standalone native implementation.
+
+Built an isolated private Windows experiment that loads the existing native C++ pass-distance function into an emulator running the original game. The original calculation still executes; the experiment substitutes the native result only at the final lookup, so it is not a full routine replacement. From a saved original encounter, two recorded input routes selected different pass targets and each reached one native calculation. For each route, all 1,400 compared frame-by-frame serialized states, video frames and audio outputs matched an otherwise identical original-result run. One baseline also matched a separately built existing reference core for all three comparisons. An intentionally altered native result changed serialized state from the invocation frame onward (560 frames), while picture and sound remained identical over the sampled interval; this is a negative control for state sensitivity, not proof that every error would be detected. Standalone original-CPU and native distance outputs matched 22,560 controlled in-field cases.
+
+All replay checks were automated; no interactive window, complete match, standalone native routine substitution, or overall game completion was verified. Evidence and experimental emulator source stay in `../Captain-Majid-analysis/native-routine-pilot-20261126`; the existing engine and uncommitted work were not replaced. Next broaden boundary and interrupt comparisons and develop a cleaner whole-routine implementation before using this pilot to estimate the full project. Overall progress is unmeasured. Suggested model: GPT-6.2 Sol with high reasoning.
+
+## 2026-11-25 - Cross-platform replay and Cedar Cup full time
+
+The SDL Classic window uses the same read-only recording reader as Windows. Windows and Ubuntu windows stepped through the same completed pass and interception. Both also jumped between halftime at step 2815 and second-half kickoff at step 2819 using the same recorded interval. A Windows render check validated the Ubuntu recording through step 3091. The SDL Rebirth viewer showed pass results at the exact recorded ticks in English, Arabic and Japanese. Windows and SDL share the banner text.
+
+Cedar Cup ran through both one-minute halves in a real Ubuntu SDL window. The first completed pass awarded a point. The match was 0–12 at halftime and ended 0–26 with the point retained. Windows validated the 2,505 recorded controls and rendered the same away-win result. The test used the shipped Cedar Cup lineup and scenario. Captures are under `../Captain-Majid-analysis/rebirth-qa-20261125/shared-pass-replay`.
+
+Added **Record playtest** to the scene editor. The user chooses a new recording path and can review the result in Rebirth. A real Windows scene preview recorded the Cedar Cup lineup and a 17-point draft reward under an Arabic filename. The recording replayed to the same award, and the source files and unsaved draft stayed intact. The focused editor checks also cover the existing-file rejection.
+
+## 2026-11-25 - Classic recording viewer
+
+The Windows Classic replay opens an existing start checkpoint and its accepted input log, checks each row against the native match rules, and validates the final checkpoint when present. The viewer reuses the live match screen and pass banners. A replay can start from a checkpoint with a nonzero sequence. Failed inputs stay in diagnostics. The launcher opens a selected recording read-only in a separate Windows build.
+
+Actual Windows windows jumped to player 4's kickoff reception at step 333, stepped back and forward, and played the two-step checkpoint recording into opponent 13's interception at step 756. Both recordings stayed byte-identical. A 1,890-step recording rendered at its verified final checkpoint. Automated coverage also rejected altered log data and opened a valid recording without a final checkpoint. All 72 Windows checks passed. Evidence is under `../Captain-Majid-analysis/rebirth-qa-20261125/classic-replay-viewer`.
+
+## 2026-11-25 - Pass outcomes during Windows replay
+
+The Practice replay derives pass receipts and interceptions by running the recorded inputs through the same rules. The Windows viewer draws the existing live banner at the verified tick and clears it after two seconds of recorded time or a match boundary. Seeking backward and forward derives the banner from the selected tick. Existing recording files and event shortcuts keep their formats and behavior.
+
+In the Windows viewer, two existing recordings showed a completed pass at step 52 and an Arabic interception banner at step 5. Captures confirmed the banner cleared one step back and reappeared on the same frame when stepping forward. The development editor opened the interception recording, verified its final frame and retained its unsaved objective. Both source recordings kept their exact bytes. Evidence is under `../Captain-Majid-analysis/rebirth-qa-20261125/shared-pass-replay`.
+
+All 72 Windows checks, the focused Debug Practice check and 25 editor tests passed. The replay display has local Windows coverage. Classic recordings still use the checkpoint and diagnostic workflow.
+
+## 2026-11-25 - Direct pass interceptions in the shared match display
+
+Extended the shared pass result to distinguish reception and interception. Both match rules report confirmed transfers after awarding possession. The Practice rules retain their existing general interception event for statistics and objectives. A blocked shot, deflection and recovery of a loose pass leave the pass interception result empty. Save and replay formats are unaffected.
+
+A Windows Cedar Cup playtest used a private lineup variant with an away player in the passing lane. Ordinary controls confirmed the pass, Flint player 1 gained possession, and the Arabic banner appeared with the pass objective at zero. The Classic Windows window loaded a copy of the previously compared interception checkpoint at sequence 754, clock 164. Two accepted ticks reproduced the comparison and turnover to opponent 13 at clock 162. The screen displayed the English interception banner. The test reused existing rules. Screenshots and logs are under `../Captain-Majid-analysis/rebirth-qa-20261125/shared-pass-interception`.
+
+All 72 Windows checks passed. The focused Debug checks covered direct interceptions, completed passes, a deflection, a blocked shot and an opponent loose-ball recovery. All 25 editor tests passed.
+
+## 2026-11-25 - Shared match display for a completed pass
+
+Added a pass-reception result with a team and player number. The existing Classic reception paths and Practice flight resolution supply it after control is awarded. The Windows match window draws the same confirmation for both and clears it after two seconds. Practice uses the selected Arabic, English or Japanese display language. Match state, objectives, input recordings and save formats keep their existing representations.
+
+In the Cedar Cup Windows preview, player 2 received the pass and the Arabic banner appeared. The authored one- and three-point awards still appeared in their respective runs. Classic's left-and-down pass showed player 4's confirmation at input 338, and a separate run matched all 400 inputs through the next action menu. The right-and-down run matched the first 360 inputs of its earlier recording and the window showed opponent possession without a pass confirmation. Screenshots and logs are under `../Captain-Majid-analysis/rebirth-qa-20261125/shared-pass-reception`.
+
+All 72 registered Windows checks passed, as did the focused Debug match runtime and Practice checks and all 25 editor tests. The automated Practice render test reproduced the missing banner before the change, then passed after the change. This checkpoint extends the local Windows display. Replay, network and SDL display coverage remain separate.
+
+## 2026-11-25 - Editable second-game Windows proof
+
+Added a folder-based Cedar Cup sample with original dialogue, custom teams and a pass objective. The scene editor opens a game's `opening.json`, supports a team lineup file and previews unsaved Arabic dialogue and pass reward edits. The native Practice window accepts a lineup with a Rebirth scenario. The new replay header embeds both so the recording remains playable without either source file. Existing recordings retain their formats.
+
+An actual Windows editor session launched Cedar versus Flint twice through the opening scene. Normal controls earned one point, then three after changing the reward and opening Arabic line. Inspected screenshots showed the right-to-left line and both awards. The source files stayed byte-identical. Before and after Windows Classic windows reproduced all 400 accepted input rows through the next action menu at player 4, clock 167. The comparison covered that pass. It used the existing Classic window and private development content. No Classic gameplay code changed.
+
+All 72 native Windows checks and 25 editor tests passed. The Windows SDL build passed the focused self-contained replay test. The new desktop flow has no Linux, macOS or mobile window verification. Evidence is under `../Captain-Majid-analysis/rebirth-qa-20261125/two-game-proof`.
+
+## 2026-11-25 - Reusable scene authoring preview
+
+Added a Windows-first scene editor and preview for one editable scene. A scene file chooses a background, character image and normalized placement, Arabic/English/Japanese dialogue, pause and Rebirth match scenario. The editor and preview share drawing code, and Save As preserves references across directories and drives. The starter uses placeholder art. This is an editor-to-practice-match workflow; the original campaign does not yet load the scene format.
+
+On a private Windows desktop, changed an unsaved Arabic line and position, opened the 16:9 preview, confirmed into the native match and sent the kickoff key. The source starter retained its bytes and the editor kept its unsaved draft. The double-click launcher separately opened its starter and closed normally. Six automated editor tests passed. The standalone preview was also checked in a real Windows window for the pause, right-to-left presentation, artwork, match launch and launch-failure recovery. Classic's next observed stop is opponent action selection at clock 168, with a constructed reference trace documented below.
+
+## 2026-11-25 - Right/down pass opponent decision research
+
+The Windows retry reached phase 12 at clock 168 after the loose-ball handoff. A neutral-input original continuation from the earlier projected capture reached the same clock but differed from the stopped native field in 27 of 239 bytes, including random and player motion, so it is not an exact full-route comparison. Projecting the stopped native field into the original AI entry matched all 239 field bytes. With its existing random 51/208, that constructed original chose action 2. The native demo advances its random generator first, to 117/116. Repeating the constructed original selection with that next random chose a one-two, action 3 subtype 0, with player 12 passing to player 13 at cell 113. The existing runtime selects candidate 4 but rejects it because its supported one-two guard requires the partner to occupy the same grid column and not be ahead of the carrier. Player 13 is at (122,124), ahead and above player 12 at (118,140). The action was observed through the first flight entry, not through reception and return.
+
+These are controlled CPU observations with inherited unrepresented RAM, reconstructed caller state, and cooperative display acknowledgements. They do not verify live timing or the complete one-two. Evidence remains under `../Captain-Majid-analysis/rebirth-qa-20261125/right-down-projection/`, including `next-random-ai-flight/report.json` and `diagnose-ai.cpp`. No gameplay guard was changed for this unverified flight.
+
+## 2026-11-25 - Player 9 free-pass opponent possession
+
+The free-target contest accepts the observed player-9 clock-172 case when the initial and arrival positions, random bytes, opponent context, distance, candidates and race outcome match the recorded case. The shared existing handoff gives the ball to opponent 12 and enters player control. The direct helper failed before the change and passed after it. All 72 registered Windows tests passed.
+
+A fresh Windows game with normal controls aimed right then down and crossed the previous phase-345 stop. Opponent 12 took possession. Play stopped later at phase 12, clock 168, on the opponent attack choice. The score was 0–0 and 397 inputs were accepted. The controlled original continuation moved the same carrier and reached AI selection, but presentation waits and inherited RAM were reconstructed and its later menu did not resolve within the bound. The player-visible retry did not reach another home action menu.
+
+## 2026-11-25 - Weekly allowance cutoff
+
+Stopped on the first reading of 45 percent remaining. All assigned agents had completed and reported their windows closed. The final private native handoff comparison matched 239 field bytes and all 312 compared session bytes at both original possession transfer and player-control entry. This validates the exact captured case in a private candidate. Production acceptance and a fresh native window retry remain the next task. The default Windows launcher passed 72 checks and integrated Ubuntu passed 73. Latest offline editor kits are Saved Playtests, dated 2026-11-25.
+
+## 2026-11-25 - Windows Classic playtest capture
+
+Two subsequent real Windows runs started from kickoff with different pass targets at clock 175. Left then Down reached player 4’s next action menu and later decisions before stopping at clock 96, phase 12, on an opponent attack choice. Its 1,890 accepted input rows and final state matched the earlier Ubuntu run. Right then Down left the ball loose and stopped at clock 172, phase 345, after 331 accepted inputs. Both windows closed normally and kept automatic screenshots, rejected inputs and matching final saves. These runs used the real timer and ordinary controls in a private Windows desktop. The right-target route is the first remaining failure for these two choices.
+
+Investigating the right-target save corrected the apparent cause. Zero defenders were selected in flight. The pass arrived loose, and opponent 12 won the race in two rounds. The resolver rejects its ensuing possession because that handoff needs further evidence. The runtime now reports “possession after a loose-ball race” and records the original reason. A separate hidden default Windows window reopened the stopped save, reproduced that report and kept the saved state byte for byte. All 72 default Windows checks passed after the diagnostic change.
+
+The editor’s Recordings menu exports a named playtest and opens a chosen recording for review. Actual Ubuntu dialogs exported and reopened an Arabic-named file. The packaged game showed the fifth pass at tick 103 with 250 points, and one tick earlier showed four passes and zero. The other resume slot and unsaved draft kept their contents. Windows and Ubuntu each passed all 18 editor tests, including an export interrupted by a simulated full disk.
+
+The packaged Windows editor then exported `تمريراتي الخمس.cmjpractice` through its actual native Save dialog. The exported bytes matched the latest recording, and the original slot’s timestamp stayed identical. A separate packaged Windows run opened a chosen recording while retaining an unsaved objective. Both Windows windows closed normally. The final kits are named Saved Playtests and dated 2026-11-25.
+
+Final integrated verification passed all 72 checks in the default Windows MSVC launch directory and all 73 checks in the Ubuntu Clang Release build with SDL Classic. The new diagnostic regression initially exceeded the Windows test executable’s stack limit. Moving it into a separate test function corrected that test failure. The exact original-game comparison for the clock-172 loose-ball handoff is prepared in the private QA readiness note and remains the next fidelity task.
+
+A subsequent bounded original CPU observation used the exact saved flight projected into RAM and reached player-control entry in 0.21 seconds. The original selected players 7 and 12, ran two contest rounds and gave opponent 12 possession on side 11. This agrees with the native winner calculation. The observation used 83 cooperative display acknowledgements, inherited unrepresented RAM and a reconstructed return stack. It is a controlled CPU observation. Native post-handoff field comparison and a new window retry remain pending. Evidence remains private under the dated right-down-projection QA directory.
+
+The Windows Classic window now uses the same input and checkpoint recorder as the SDL window. The local Play Classic Match launcher opens kickoff and keeps each run in a fresh private folder. A fresh native Windows window advanced ten inputs, paused with F5, and closed with the same saved state. Two further native Windows windows resumed prior saves, accepted 50 inputs each and stopped at clock 96, 0–0. The engine reported an unsupported opponent attack choice. Each captured a stop image, the rejected input and the exact prior state. Both final saves matched earlier runs in the alternate frame. These were resumed checks of the existing blocker.
+
+Automated Windows tests checked repeated F5, safe reuse of a destination and a retry after an unsupported input. Both the Windows and Linux match tools saved and reopened checkpoints whose names contain Arabic and Japanese. The unchanged SDL window produced identical bytes across 21 compared input and checkpoint files.
+
+Review found two recorder failures and a hidden feedback message. F5 could overwrite a pre-existing temporary file. A partially failed stop capture could never finish on retry. Exclusive staging now protects existing files, and a retry fills only missing stop artifacts from the first rejected move. Actual synthetic Windows windows preserved the first diagnostic, state and screenshot across retries. The SDL X11 test also preserved an existing staging file. F5 feedback now appears at a stopped match.
+
+## 2026-11-25 - Playtest review, objective deadlines and the Windows launcher
+
+The Linux x64 editor and game ran from a fresh offline package. A full-time recovery objective showed zero points at halftime, paid 93 for the second-half recovery and retained 93 at the 0–3 result. Review jumped from kickoff to a match event and full time. Returning to kickoff reproduced the opening image. Closing Review preserved the saved match and the editable draft.
+
+Windows and Linux replayed the same 24,031 previously captured controls for Slate’s 2–0 win. One goal came in each half. A two-goal objective with a halftime deadline expired at one goal and paid zero. With a full-time deadline, Slate earned 75 points on the second goal. Confirming a rematch cleared the score and points and kept the chosen deadline. Both platforms recorded identical match inputs and states for each scenario.
+
+The development editor was still launching a Windows binary that rejected goals. Rebuilding its configured MSVC Release directory fixed the launcher’s Arabic widescreen full-time goal preview. The rebuilt default game rendered the preview and all 72 registered tests passed.
+
+## 2026-11-24 - Editor resume and scoring objectives
+
+The editor saves the most recent successful playtest locally so the current draft can stay open while a saved game resumes. Native Windows and SDL previews stopped cleanly mid-pass and reopened with the earlier recording bytes intact. An independent Ubuntu editor test restored a 250-point award while a new seven-pass, 500-point draft remained unsaved. The Linux x64 offline kit launched its bundled editor and game from a fresh extraction on Ubuntu 24.04. The Windows kit was checked for archive integrity and matching editor and native game files.
+
+Rebirth now counts completed home goals for a first-half objective. A defender's interception, a shot in flight, an away goal and a goal after halftime each had a tested zero-award route. A goal on the last first-half tick counted. In the SDL package, a Quarry goal paid 80, and reopening the editor and resuming that playtest restored its 1–0 score and 80 points. The full Windows CMake suite passed 72 checks. Windows and Ubuntu matched byte for byte in the two long scoring replays and both replayed on emulated ARM64.
+
+## 2026-11-24 - Reopened Windows Rebirth match to full time
+
+The late Windows Slate–River session resumed the saved match with 9:29.1 remaining, used its Japanese display and finished 2–0 with 250 points. Windows and Ubuntu independently replayed the 24,031-step recording. The earlier save kept its original bytes. A second ARM64 emulation batch matched all 144 saved Rebirth timelines from the three fixtures after an initial isolated emulator exit. Windows and Ubuntu passed the synthetic save corruption and output-preservation checks. Offscreen editor tests also confirmed that an immediate Stop or Close clears the preview process and draft, including while it is still starting on Ubuntu.
+
+## 2026-11-24 - Authored Arabic Rebirth objective and platform checks
+
+Three agents worked on distinct parts of the project. The first producer workflow edits a local Rebirth scenario and launches the existing match controls. It supports pass or recovery targets before halftime, one reward, Arabic, English and Japanese descriptions, half duration, dribble speed and difficulty. The current authoring loop runs offline. An actual Windows and Ubuntu editor session opened the three-pass sample, changed the target to five and set 250 points. Captures show zero through four and 250 on the fifth. The build uses the supplied description in the right-to-left match layout. The original file retained its bytes.
+
+The Windows Hard preview used dribbling speed 4 and six-second halves. Its recording followed the match to a 0–3 result while retaining the 250 points. Opening that recording in Japanese and starting a rematch reset the score and points. Identical opening samples moved the pressing defender one unit on Story, two on Original and three on Hard after six ticks. A directional sample moved the home carrier by the authored speed.
+
+A Japanese Windows recovery preview earned zero points on the first two recoveries, 75 on the third, then kept that total through full time. Automated Windows and Ubuntu runs covered all 24 combinations of objective type, speed and difficulty. In each combination one run earned points and one finished the first half one qualifying action short. The two platforms agreed across all 48 full-match recordings and 1,200 interrupted restarts per platform. An automated fifth pass that arrived on the final first-half tick earned its reward. Sending it one tick later left it in flight at the whistle and earned zero.
+
+The offline Windows archive opened and played from a fresh extraction. An Ubuntu X11 editor test launched and closed 24 live previews in the same editor. Each preview used that iteration's draft and then cleared its temporary copy.
+
+The fixture selector reuses the existing three Practice lineups. Actual Windows and Ubuntu previews from the same editor played all three. Both new lineups paid 250 on the fifth pass, reached full time and reset on rematch. Automated runs used one control script to play 144 routes across the three lineups and generated identical Windows and Ubuntu recordings across 164,824 ticks. Earlier recordings still reopen as Harbor–Summit. One separate 20-minute Ubuntu Arabic window run reopened at halftime and reached full time with 250 points. The Windows and Alpine replays agreed with all 24,844 recorded steps.
+
+The 4:3 and 16:9 Windows Practice clients replayed 212 matching input steps through a pass, interception, tackle, shot, halftime and a 1–0 result. Linux SDL replayed the same saved route. The synthetic Classic checkpoint rendered both ratios through the same Win32 presentation code. The Arabic Linux SDL window also accepted mouse clicks on the on-screen controls, completed a pass, reopened a saved match and showed another action menu. The initial save checksum remained identical.
+
+Played both Classic Windows routes from kickoff in both frames. The runs each accepted 1,890 input steps to the same 0–0 save at clock 96. The next input stopped on a defender in the return-pass sequence. The new SDL Classic window used the same runtime and normal keyboard controls. Live Ubuntu runs matched the clock-96 saves for both choices and the clock-148 stop for the direct teammate pass. Synthetic tests checked save and resume across the aspect ratios. A wide Windows recording is in Videos.
+
+In a separate prepared match route, Windows and Ubuntu accepted and continued from all 2,145 tested checkpoints after correcting the save validator for a completed home keeper outlet. The 2,139 previously accepted states retained their original bytes. Both previously rejected pass menus saved with F5 and reopened in the other aspect ratio on Linux, reaching the expected second-half stop.
+
+Added an SDL development build bundle target for macOS and an Android project using the shared Practice runtime. Android Java and bridge type checks passed on the development PC. Android APK, device and macOS launch tests are pending.
+
+Windows Release and Debug each passed all 72 registered checks. Ubuntu passed 73 with both SDL windows and the X11 controls test. The Alpine build passed 72 after a transient Python helper error, which did not recur in ten focused repeats. Ubuntu's clean Make build and checks passed, and the Clang address and undefined behavior sanitizer build passed 69 headless checks. The emulated Linux ARM64 SDL window reproduced keyboard, save and switch-aspect behavior at 800×600. Desktop replay reports for all 48 original Harbor routes matched under QEMU with a Cortex-A53 CPU selection. Other emulator CPU settings produced intermittent illegal-instruction exits.
+
+The final live Ubuntu Slate–River Hard preview used 4:3, saved and reopened at halftime and reached full time with 250 points. Windows and Alpine replayed its 24,563 recorded steps successfully. The separate Windows Slate–River run closed normally just before the cutoff. Its Japanese continuation saved at tick 12,644, Slate 1–0 River, with 9:29.1 left and all 250 points. Windows and Ubuntu replayed the same checkpoint. Its recording is `integrated-slate-20m-144651/whole-match.txt` in the private Rebirth QA workspace. The queued longer runs were held for the 3:00 PM handoff.
+
+## 2026-11-23 - Verified native checkpoint resume and pass boundaries
+
+Reproduced the clock-148 reception stop from the original native diagnostic checkpoint at sequence 1165, phase 335. The recorded target and final cell are both 43. The ball ended at (76, 140) while player 4 stood at (74, 138). No flight defenders were pending. The previous state reserialized byte for byte after the rejected step. The new diagnostic names the receiver position mismatch. The existing synthetic test checks the specific rejection and byte-identical state preservation.
+
+The old window treated `--resume` as a snapshot filename. The new Win32 command uses the existing content-identity and save checks, including optional distance and velocity files. The new Windows regression generates its own fixture. It failed against the prior executable and passed against the one with resume support. The staged tests also covered a relocated Unicode path, invalid content, a truncated save and initialization flags on resume. Existing kickoff and positional-snapshot render checks matched the old executable byte for byte.
+
+Scripted Windows controls from kickoff tried the left pass to player 4 and the up pass to player 3. Both stopped at the same reception check. A right pass into space reached player 2's action menu at sequence 1220 and clock 144 under the actual window timer. A second pass from that play sequence reached player 4 winning the ball at sequence 1250 and clock 138. The window stopped at the missing handoff from the free-pass contest winner. The pass logic was preserved.
+
+Open-play directional input moved player 2 in all four directions. A continuous Windows window run from kickoff used the space pass, moved across the field, reached another menu at clock 114 and made another pass. The opponent took possession and the next decision stopped at clock 111, sequence 1647, phase 12. The independent Ubuntu replay of all 1,648 window inputs produced the same final checkpoint. Other choices exposed a separate checkpoint validation gap at an opponent keeper-area transition.
+
+In a separate prepared-checkpoint run the Windows window advanced from the end of the first half through halftime and the second-half kickoff at 0-0, then reached clock 176. The Windows display now labels the existing interval as Halftime. All final registered checks passed on Windows Release and Debug, 72 each, and on Ubuntu Debug, 71. This did not verify an uninterrupted native match through halftime from kickoff. All recordings and comparison data are outside Git.
+
+The packaged Windows executable itself opened the prepared interval save and displayed Halftime, then showed second-half opponent possession. It also reopened the documented open-play save and accepted rightward player movement. Versions 16 and 17 of the synthetic save opened with the same view as version 18. On Ubuntu, Clang Make checks passed. GCC Make stopped with an internal compiler error in two attempts.
+
+An extended live window run from the same prepared checkpoint continued past the earlier clock-176 decision. It stopped at clock 164, phase 43, because the prior defensive action was unknown. This was a continuation from the prepared interval save.
+
+Recorded the continuous kickoff-to-clock-111 run in the Windows window with scripted keyboard controls and the normal match timer. The event log and both checkpoints matched the earlier run byte for byte. Verified that the 2-minute, 23-second video decodes from kickoff through the visible stop message. Copied it to Windows Videos as `Captain Majid - native kickoff to clock 111 - 2026-11-23.mp4` and verified the copy by hash.
+
+The packaged Windows build reopened and rendered 13 saved states from these runs, including both stopped passes, open play, the recorded run's final state, halftime and second-half kickoff. The Windows and Ubuntu labs produced identical saves after one continuation attempt at each state. They agreed on which states waited for input, required a presentation acknowledgement or reached the missing opponent choice. The packaged build rejected the incomplete file from the private keeper-area diagnostic before drawing, while the production lab writes through a temporary file and removes it if validation fails.
+
+The packaged Windows process reopened the clock-114 action menu from the recorded run. Its normal timer accepted the pass choice, target movement and confirmation. It then showed opponent possession and defender control at clocks 110 and 108 before stopping at clock 107, phase 12, with the same missing opponent attack choice. This branch began at the saved menu.
+
+Varying the wait before selecting the follow-up pass reached a two-defender decision. A separate continuous run from kickoff used the same timed inputs with the normal Windows timer. At clock 107 the player selected and confirmed Skip for both defenders, play returned to the pitch, and the next unsupported opponent choice stopped the match at clock 103. An independent Ubuntu replay checked all 1,772 inputs against the live run and saved an identical final checkpoint. Verified and copied the 2-minute, 18-second recording to Windows Videos as `Captain Majid - native kickoff to clock 103 - 2026-11-23.mp4`. The clock-103 and clock-111 stops both proposed an opponent one-two in ordinary field play. The runtime only handles specific cases of that choice. Separate checks confirmed that both stops and the prepared second-half stop at clock 164 preserve the complete previous state.
+
+A fresh GCC 13 Debug CMake build on Ubuntu passed all 71 tests. The serial GCC 13 Make check completed both on retry and in a fresh build directory after the two earlier compiler failures. No source change was needed for those reruns.
+
+The packaged Windows executable reopened the new defense-menu checkpoint. After Space it showed defender one, accepted Down and Z for each defender, and displayed the final confirmation. Another Z returned to the field and the clock advanced from 107 to 104. An Ubuntu build with address and undefined-behavior checks passed all 71 registered tests with the existing optional font library leak suppression.
+
+A fresh cross-compiled Linux ARM64 engine under QEMU replayed the same 1,772 inputs and produced the identical Windows clock-103 checkpoint. It also agreed with x64 Ubuntu on the 1-0 result after 24,067 inputs from the recovered Practice match. These were command-line checks on emulated ARM64.
+
+Repeated the prepared interval in the native window with seven defensive input sequences. Five stopped at clock 164 because the opponent shot needed a prior defensive action. A sixth stopped at the same check at clock 165. The downward movement sequence reached a defender menu, accepted a Skip choice and stopped at the opponent decision at clock 168. These replay probes stepped the window timer directly. The earlier native-window tests used the normal timer.
+
+Started a separate live window at an earlier prepared first-half added-time action menu. Left and Z selected Pass, then Right and Z aimed and completed player 2's pass to player 9. Verified the receiving player's control, Halftime at 0-0, second-half kickoff and opponent possession using the normal Windows timer. The window again reached clock 164 from this prepared segment. There was no save load between the added-time menu and the second-half stop.
+
+Checked the historical native saves against the kickoff input recordings. None of the 1,652 distinct saved positions matched the supplied kickoff routes exactly. An exact chain within the prepared end-of-half recordings starts just after a goalkeeper catch at clock 2. Replayed those 101 native inputs under the normal Windows timer. The keeper outlet, two pass menus, player 9's reception, Halftime and second-half possession all appeared at 0-0. The window's end save matched the previously verified second-half checkpoint byte for byte. This run loaded a single save after the catch.
+
+Started five inputs earlier on a prepared opponent shot and selected Catch with the normal Right and Z controls. The keeper took possession and distributed the ball. The first pass menu preserved a defensive choice that the save writer rejected. Captured the reason privately. The live window could continue through both passes, Halftime and second-half kickoff without loading another save. Its final checkpoint again matched the verified second-half state byte for byte.
+
+Verified a longer prepared segment from goalkeeper possession at clock 61. One continuous real-timer Windows run used 798 recorded inputs to reach two more goalkeeper catches, the final passes and second-half possession at 0-0. The one intermediate save rejection recurred, play continued without loading another save, and the final save matched the previously verified second-half checkpoint. This segment started from an existing save at clock 61.
+
+After the later reboot, repeated a 1,525-input Windows run from a single prepared save at clock 129. It reached the same second-half possession checkpoint byte for byte after the pass and defense sequences. The normal Windows timer ran throughout. The first-pass-menu save rejection recurred and did not stop live play.
+
+Linked recorded native inputs to three earlier starting saves. The clock-132, clock-144 and clock-151 cases ran through halftime and reached the same second-half checkpoint with the normal Windows timer. The longest began at the player 3 encounter at clock 151 and used 1,877 inputs over 117 seconds. No other save was loaded. This verified the existing prepared route. It does not connect the kickoff-to-clock-103 run to halftime. Thirty-two additional timed pass probes from the clock-114 menu reached the same clock-103 opponent choice or an earlier stop.
+
+Independent x64 Ubuntu and emulated ARM64 replay of the clock-151 window inputs produced the same second-half save byte for byte. Eighteen additional second-half defensive timing probes reached the previous stops at clocks 164, 165 or 168. The packaged executable also ran the exact first-match command from the guide. Space advanced the live window from kickoff to player 9 possession, and Escape closed it cleanly.
+
+After the final reboot, Windows Release passed 72 checks. The concurrent Debug run hit a socket abort in the test adapter during teardown. The individual Windows window test passed on retry, and the complete serial Debug run passed all 72 checks.
+
+Replayed the native kickoff again under the normal timer. At the clock-114 follow-up menu, moving the target up twice selected player 8. The previous recording moved the target left twice into space. Both runs accepted two defensive Skip choices and produced byte-identical clock-103 failure checkpoints. The alternate run matched all 1,772 inputs in its independently checked route.
+
+Extended the clock-151 prepared window run without another load. It passed through halftime and second-half kickoff at 0-0, then stopped at the missing retained defensive action at clock 164. The saved result matched the previously reached second-half stop. X64 Ubuntu and emulated ARM64 replayed all 2,145 inputs from this run and produced byte-identical final saves.
+
+## 2026-11-23 - Shared Practice starter and recovery
+
+Added a two-minute Granite vs Cedar starter to `build/practice-lan-20261123.zip` with exact PowerShell commands and an Away reopen command. The normal 20-minute kickoff is the original file, and both kickoff recordings start with no played inputs. Verified the exact previous archive hash before and after preparing the new one.
+
+The existing SDL window safely rejected a two-minute and 20-minute kickoff mismatch but gave no recovery instruction. The peer now displays "Use this match's kickoff or save." This change leaves the host rejection and recording format intact. The peer regression reproduced the generic message before the fix and passed afterward. The final SDL screenshot confirms that the whole replacement sentence fits, and both untouched seed recordings were checked. The final Windows and Ubuntu builds each passed 71 registered tests.
+
+Fresh portable Windows windows finished the starter 0-0 after Away reopened at halftime. The guide was then tested from separate extractions on the same PC. Away selected the wrong kickoff, closed and reopened with the correct file, passed out from the keeper and resumed after halftime using the continued recording filename. The host and both players matched all 2,433 steps. The Windows and Linux replayers independently reached the same 0-0 result.
+
+The 20-minute Windows match used the host Wi-Fi address on the same PC. The wrong kickoff at halftime left the host and both Away files intact. Reopening from the correct recording restored the 1-0 score and Away seat, and both windows finished 1-0. The three full-time recordings matched across all 24,040 steps and replayed independently on Windows and Linux. Both Windows full-time renders matched. The starter also worked from a single folder with Arabic and Japanese characters in its name and with the November 22 window in the Away seat. The Ubuntu Make checks and a portable Windows solo run with a system-only PATH passed.
+
+A separate 20-minute run connected Windows and a native SDL window in the Ubuntu guest through the PC's private Wi-Fi address. The Away window reopened at halftime and the match finished 1-0 with all 24,030 steps matching across the host, Windows and Ubuntu. The Linux window showed the full-time result and independent Windows and Linux replays agreed.
+
+The final guide distinguishes joining at kickoff from reopening during play. A fresh extraction of that archive rejected a stale kickoff at halftime, reopened Away with its latest recording, and finished 0-0 with all 2,436 steps matching. Both Windows and Ubuntu replayed the three full-time recordings.
+
+Two unexpected Windows restarts interrupted a separate 20-minute recovery run. After the first, both player saves matched through step 3,873 and the host was an exact prefix ending 27 steps earlier. Restarted from the agreed player checkpoint. The second restart interrupted the optional one-hour halftime hold, and all three files matched at step 12,050. Resumed from those files, checked an Away pass in the second half, and finished 1-0 through 24,067 byte-identical steps. Both Windows result renders matched. The host and both player recordings replayed independently in Windows and Ubuntu. Both CTest suites passed all 71 checks after the first restart.
+
+The final native executables were also tested in a separate shared Practice kit. An unexpected Windows reboot at 16:43 interrupted that test about 57 minutes after the planned Away disconnect at halftime. The host and Home's recordings matched byte for byte through step 12,039, and Away's was an exact prefix through 12,038. Reopened the host and both players from those files. Away returned, kicked off, passed to a teammate and saw the match finish 1-0. All three complete recordings matched across 24,059 steps and produced the same result in independent Windows and Ubuntu replay. After the reboot the Windows Release suite passed 72 checks and the Ubuntu suite passed 71.
+
+Reopened the recovered full-time recording in the packaged Windows window. The visible result showed Granite winning 1-0. Z started a 0-0 local rematch. The window then accepted kickoff and a pass to a teammate. The rematch recording retained every line of the previous match and added the new inputs.
+
+A fresh one-hour verification attempt began at 16:46. Another Windows reboot at 17:24 interrupted it. Both saved halftime files still matched the 12,039-input recovery point byte for byte. Restarted the final checks with an 18-minute hold to leave enough time for a full second half before the 18:00 cutoff.
+
+The 18-minute hold completed with the host and Home saves unchanged. Away reopened from its earlier save, caught up by one input, and completed a pass after the second-half kickoff. The match finished 1-0 around 17:56 Riyadh. The host and both players had identical recordings through 24,060 inputs, confirmed in independent Windows and Ubuntu replay on November 24. The packaged Windows window reopened the recovered result and closed cleanly, and both test ports were closed. The one-hour uninterrupted test remains pending after the earlier reboots.
+
+## 2026-11-22 - Prepared a transferable Windows kit for shared Practice
+
+Generated `build/practice-lan-20261122.zip` from the verified portable Windows build. It contains both executables, the two Python host files, a Granite–Cedar kickoff generated by the window, and `Start here.txt`. Both player launches start from the same ten-minute halves. The original portable folder remains available for a solo launch.
+
+An attempted host launch using an existing recording name preserved that file but printed a Python traceback. The host now reports startup failures directly, including a missing match lab, and keeps the match lab's advice to choose a new recording filename. The Windows and Ubuntu regression checks passed, and an extracted copy confirmed byte-identical saves and an available listen port after both failures. All 71 checks passed on the portable Windows and Ubuntu suites.
+
+The first extracted Windows kit finished a 20-minute 0–0 match through 24,025 matching steps. It restarted the host while a shot was in flight and reopened the Away window at halftime. The updated archive was then extracted again. Its Windows host and window, and a separately staged Ubuntu window, used the host's private Wi-Fi address and finished a 20-minute 1–0 match after a halftime host restart. The recordings matched all 24,022 steps. The same archive reopened that result, started a rematch and passed to player two, with all three copies agreeing through step 24,041. These runs used scripted window controls and one physical Windows PC.
+
+A Windows match ran from a folder with an Arabic name. The players used Arabic and Japanese interfaces, reopened the Away window at halftime and finished 1–0 with 24,021 matching recorded steps. Both result screens were rendered and inspected. In a separate run, Home stayed connected for 13 minutes with the clock stopped and Away absent. The queued kickoff counted once when Away joined. After restarting the host at halftime, the match finished 1–0 through 24,031 matching steps.
+
+Portable Windows, Ubuntu and emulated Linux ARM64 independently replayed all four completed kit matches and agreed across 96,099 recorded steps. The final Windows development, portable Windows and Ubuntu suites each passed all 71 checks. The archive was checked against the verified executable copies and the current host source.
+
+The closing check deliberately reused the filename of a save with five minutes left. After the host reported the conflict, the extracted kit retried on port 17777 with a fresh output filename. Both windows reopened the second half and finished 1–0 with matching recordings. The original saves stayed byte-identical.
+
+## 2026-11-22 - Improved shared Practice response and verified recovery during play
+
+The optional buffered connection now confirms individual inputs. The first window starts with room for two outstanding inputs and adjusts the limit to its connection after play begins. A late-join trace reproduced eight turns accumulating before the second window joined. With the fix, that queue stayed at two and the first window's median command response in the late-join run fell from 349 ms to 101 ms.
+
+At 90 ms of simulated round-trip delay, the updated eight-minute match took 8 minutes 11 seconds. The host, Windows window and Linux SDL window agreed through all 9,640 recorded steps. Compared with the three-input version in the same match, the median of the scripted Linux commands improved from 291 ms to 99 ms and Windows stayed near 155 ms. Short matches with a direct connection and with uneven delay also ended in agreement.
+
+The Windows and SDL windows completed a 1–0 home win. One test dropped a pass before the host received it and another cut the reply after the pass was recorded. After reconnecting, the pass counted once and the intended player took over in both runs. A separate run restarted the host while a shot was in flight. The keeper saved it after the restart, passed to a teammate, and play reached full time. Both replay tools verified the recordings from the host and both windows.
+
+The four Debug builds each passed all 71 registered tests. They used Clang and MSVC on Windows, Clang on Ubuntu and GCC on Alpine. A fresh 11-a-side Team Play match in Arabic on Windows reached full time with the Alpine SDL client after reopening that client at halftime. Windows and Ubuntu also completed two fixtures in one series under both a direct connection and uneven delay. A late Windows client recovered all 256 available turns, then played the next turn with the host and SDL client. The Windows and Linux window tests used one physical PC. The two-computer match is pending. Evidence is kept outside the checkout under `practice-qa-20261121`.
+
+Windows and Linux Release builds and the instrumented Ubuntu Debug build also passed 71 checks each. The integrated Windows and Linux windows finished a 20-minute match in 20 minutes 21 seconds at 1–0 after a halftime host restart. Their recordings matched the host through 24,034 steps. The Windows host reached 1–0 twice with the SDL guest on its virtual and Wi-Fi interfaces. Both runs restarted the host at halftime. A separate Team Play match exercised 59 movement sequences and 208 button decisions through a 2–0 result. A short 12-fixture series retained its standings after restarting the host and ended with one win and eleven draws.
+
+An active 20-minute Team Play match produced 30,824 identical recorded steps after 2,697 scripted button decisions. Windows and Linux independently replayed its 19–4 result and agreed on 518 passes, 162 shots, 220 interceptions and three tackles. The live corner, free-kick and penalty scenarios also reached the next field action and full time. The optional Windows SDL build passed 73 registered checks and rendered the saved 1–0 result. A host restarted from a recording with an incomplete final line continued from its last complete turn.
+
+The Linux guest restarted during a separate Windows-hosted Team Play run. The three recordings matched at the interruption, with 170.4 seconds left in the second half and Home leading 17–0. Reopening the host and both windows from their independent saves restored the shot in flight. Scripted play reached a 19–0 result with all 28,734 recorded steps in agreement. In a separate gamepad check, the SDL away window reconnected after a host restart, detached and reattached a virtual gamepad, passed out from the keeper with that controller and finished the match.
+
+A Windows and Ubuntu Release series of twelve eight-minute fixtures also resumed after the unexpected guest restart. The host's recording was two steps ahead of the Windows copy and one ahead of the SDL copy. Reopening each participant from its own save restored fixture eight and its standings. The finished series matched across all 115,445 recorded steps and ended with one win and eleven draws. An independent twelve-fixture series with memory and undefined-behavior checks on Ubuntu matched all 38,653 recorded steps and finished with the same standings. That run used the existing fontconfig suppression.
+
+The emulated Linux ARM64 and Windows windows completed twelve four-minute fixtures with the same 57,917 recorded steps. The private replay check needed more than its original 90-second timeout under emulation. An independent replay completed and matched Windows. A twelve-fixture rematch check reset the standings after the last result and finished the new first fixture with one draw. Two native Windows windows also finished 1–0 in 20 minutes 7 seconds after reopening one window at halftime. Their host and client recordings matched 24,020 steps.
+
+In a separate match the simulated round-trip delay changed from 90 ms to 350 ms and then to 24 ms while both clients stayed connected. Each sample of 400 confirmed steps took 20.13–20.41 seconds. The host and both windows agreed through the 0–0 result at step 3,033.
+
+The SDL away player paused for 65 minutes mid-match. The host clock stayed still and the same connection resumed, then reached a matching 0–0 result through 637 steps. A Windows save 257 steps behind the host left the shared match unchanged. Reopening a recent recording restored play and reached the same 1–0 result in all three copies. The Arabic SDL keyboard check used Arabic key symbols in the away window and completed a goalkeeper outlet and a match after a host restart.
+
+A Windows Release build links the C++ runtime into both executables. The import tables list only Windows libraries. All 71 registered tests passed. Identical copies in `build/practice-portable-20261122` contain the match window and lab. From a fresh working folder with the Windows system PATH, the copied window started Practice through setup, saved during pass selection, reopened from setup, and reached a 0–3 result through 609 ticks. The original recording stayed intact. The same portable executable and Ubuntu SDL then finished a shared 1–0 match after a planned halftime host restart. All 9,635 steps agreed and the 90 ms simulated round-trip run took 8 minutes 12 seconds.
+
+Windows and Alpine completed a twelve-fixture series with 20-minute matches, simulated 140 ms round-trip delay and uneven delivery. The screenshot step timed out after fixture four in the private test driver. Replaying that large save with a longer timeout let the driver reopen all three participants at the same standings. A planned host restart after fixture six also preserved play. The final result was one win and eleven draws. All 290,361 recorded steps matched and both builds replayed them independently. The portable Windows build separately opened the 241,750-step fixture-ten save and rendered the same Arabic result screen in 1.6 seconds.
+
+Five independent replays of the full series agreed. They used Windows Clang, the copied portable MSVC build, Ubuntu Clang, Alpine GCC and emulated Linux ARM64. The copied Windows window rendered the same final Arabic standings screen from the full series in 1.92 seconds.
+
+The copied portable Windows executables also hosted and played both sides of a 20-minute match with the Windows system PATH. After a halftime host restart, all three 1–0 recordings agreed through 24,020 steps. An instrumented Ubuntu and Windows match used 310 ms of simulated round-trip delay and restarted the host at halftime. It exercised 598 movement sequences and 2,064 scripted decisions. Its 11–4 result matched all 27,150 confirmed steps. The Alpine client also finished a 20-minute match after a held pass confirmation and a halftime host restart. Another test bridge exited at the second-half kickoff. Reopening from the three independent recordings continued the match and reached agreement through 24,056 steps.
+
+The portable Windows host and both portable Windows windows finished twelve six-minute fixtures. The first session's private memory sampler could not start on the reduced PATH. Using the full path to the system sampler and reopening the three recordings restored the first result. The host also restarted after fixture six. Every participant matched all 86,687 steps through the final standings of one win and eleven draws.
+
+The final verification at 16:46 Riyadh rebuilt the Windows and Ubuntu development targets. Windows Debug, Ubuntu Debug and portable Windows Release each passed 71 registered tests. The primary Windows and Ubuntu windows reached a matching 1–0 result after a halftime host restart. The copied portable window reopened a solo save and reached full time again. Its window and lab files matched the binaries tested by CTest.
+
+The last portable Windows and Ubuntu Team Play run finished 3–1 with matching recordings after a halftime host restart. It exercised 244 open-play movement sequences and 812 scripted decisions through 8,982 confirmed steps. The day's final audit found 57 complete shared cases with byte-identical host and client recordings, covering 915,827 steps.
+
+## 2026-11-21 - Brought Practice rejoin time below one second
+
+The client used to ask for each missed turn separately. It now fetches up to 32 turns per reply, validates the complete reply and checks the recovered match state against the host before continuing. An earlier host that cannot send groups can still return one turn at a time. The recording format and the 256-turn window still apply.
+
+A Windows window with a 200-turn gap took 20.55 seconds on a simulated 90 ms round-trip connection before the change. Three repeats took 0.95 seconds each, and the final build took 0.94 seconds. The Windows, SDL and host recordings matched through the first new turn. A full scripted Windows and Linux window run then restarted the host at halftime and reached the same 0-0 result in both clients and both replay tools. The final SDL client also closed a 200-turn gap. A separate test with the earlier host response confirmed fallback to single-turn requests.
+
+One Ubuntu GCC Debug build crashed while rejecting a malformed group. Moving recovery validation into its own function resolved the reproduction. The final Windows and Linux Debug suites each passed all 71 registered tests. The Linux peer test passed 20 repeated runs. Logs and recordings are in `practice-qa-20261121`. The network test still uses a Windows PC and its Linux guest. The next check needs two physical computers.
+
+## 2026-11-21 - Tested full Practice matches and private-network reconnects
+
+In four scripted Windows window runs, Slate–River's two different opening targets both received the ball and opened another action menu. Bay–Grove recovered the ball after an interception. Granite–Cedar's away keeper saved a shot, passed to an outfield teammate and the receiver opened another action menu. In route order the results were 0–3, 0–2, 0–2 and 0–0. The recorded inputs replayed to each result. A separate native Windows and Linux simulation matched 847,771 ticks over 1,152 generated Practice matches. It checked pass previews against actual receivers and interceptions, possession after tackles, and goalkeeper catches.
+
+The host can bind to an explicit private IPv4 address. The Windows and SDL clients can use the same address for a shared match and reconnect through it. The default remains localhost. The first connection now runs through the existing in-window retry path. Before the fix the SDL client exited immediately in a test network with no route. The same SDL window now stays open, reconnects after the test network is available and reaches full time. The registered Windows and Linux Debug suites each passed 71 checks. The local Linux GCC Release build encountered internal optimizer errors, so the final Linux build used Debug.
+
+The Windows window and SDL window on a WSL2 guest used the guest's private network interface. Both finished 0–0 after a client reopen at halftime, and a separate run reached the same result after restarting the host. Host and client recordings matched in both runs. The same flow also finished with 50 ms of delay in each direction on the Windows connection. The reverse guest-to-Windows probe connected to the bound listener on Windows itself and timed out from the guest. A match between two physical computers remains pending. Private results and scripts are in `practice-qa-20261121`.
+
+The ten-minute shared Practice match finished after 12,021 confirmed ticks with matching host and client recordings. Windows received 20 ms of controlled delay in each direction. A separate short match resumed after a host restart while a shot was in flight and delivered it to the same goalkeeper. Two further reconnection tests dropped the Windows connection immediately before the host received a pass confirmation or immediately before the Windows client received the reply. The pass resolved after reconnection in both cases.
+
+Review identified a retry problem when the host port was already in use. The host now reserves the port before the match lab opens its recording. The regression reproduced a consumed recording filename before the fix and now verifies that the corrected host can reuse that filename. The guide also explains which recording to use when reopening a client that has fallen beyond the host's recent history.
+
+The final long-running checks completed four Practice matches with 20, 45, 60 and 80 ms of added delay in each direction on the Windows connection. All three recordings matched at every turn through full time. The total was 38,081 confirmed turns. At 45 ms each way, the eight-minute match took about 16.5 minutes. A short match also finished with 130 ms of added delay each way. The result matched after a connection split into small messages and after two 3.5-second delays.
+
+The equipment for this session was one Windows PC with a Linux WSL2 guest. Both native Windows windows also completed a match after restarting the Windows host. The shared graphical checks separately verified an 11-a-side match with the Windows display in Arabic and a 1-0 home win. The final rerun passed all 71 registered tests on Windows and Linux Debug. The launch guide and the screenshots and recordings in `practice-qa-20261121` support a follow-up test on physical computers.
+
+## 2026-11-21 - Played past two home goalkeeper catches in the Classic window
+
+The home keeper caught shots from opponents 15 and 12. In both cases the scripted Windows run returned control to player 9, who could open the action menu. On his next pass the window stopped at sequence 1165, phase 335, clock 148. The input log, final screenshot and save are in the private folder `classic-window-20261121/defense-proof-060708054`. The video in Videos shows the earlier run through the first outlet. The final run used the same native window, checked save and load at each step after the five-defender pass, and was not recorded as a video.
+
+In the original CPU comparison, 35 goalkeeper release positions produced the expected origin and cell. Across 6,900 supported goalkeeper passes the distance matched the original. The first outlet reached player 9 at (98,141) and clock 151 in both engines. The original also kept the previous goalkeeper choice through the turnover to opponent 12. The final changes track the known goalkeeper position across those unopposed plays. The registered Windows tests and the extended original comparison passed on earlier builds. The full suites still need a rerun on the final revision. The account meter reached 100% weekly usage at handoff.
+
+## 2026-11-21 - Verified the alternate opening up to the home goalkeeper's catch
+
+The original retained the last resolved field defender's action across the pass, the turnover, and the opponent's shot. The native engine now carries that value forward from the last defender on a completed pass to a teammate. On the sampled unopposed shot, six original cursor values stayed unchanged through the shot's flight. All 48 controlled keeper comparisons cleared the cursor at the same original instruction. The original also kept the incoming motion request during shot dispatch, as checked across 40 ordinary shots. The Windows build used those rules to let the player choose Right, then Z to catch the shot at clock 151.
+
+Private evidence is in `classic-window-20261121`. The native window replay checked save and load on each step after the five-defender pass. Nineteen checkpoints matched the original represented state, including the retained cursor, from the shot choice to the goalkeeper receiving the ball. The video in Videos was made with scripted Windows keyboard and timer messages. A manual keyboard run of this route and Classic full time are still pending.
+
+## 2026-11-21 - Recovered the goal-area loose ball in the Classic window
+
+The original goal-area action at clock 154 carries the previous pass direction and velocity into a loose ball. The incoming pass projected it to (55,164). Both teams chased it for four rounds. The usual loose-ball recovery gave player 4 possession. The native engine now keeps those flight values across the goal-area menu and uses the same recovery routine as an empty pass. The player's position, opponent, control state, clock and defender cursor matched at the original handoff and return to control.
+
+The native Windows window replayed the alternate opening from kickoff through player 4's recovery and next pass. It stopped at opponent 15's field decision at clock 152. The input log, screenshots, final save and capture are retained privately. The on-screen check used scripted key messages and timer ticks. Classic full time remains unverified.
+
+## 2026-11-21 - Classic goal-area receipt and opponent's choice
+
+Opponent 19's pass to opponent 15 used to enter ordinary play. The original routes the pass to the goal area using the receiver's position. The reconstructed original agreed across 243 samples, including both boundaries of each goal area and three receivers. The new private content pack adds the original nine goalkeeper selection cells. Its earlier payload matches the previous pack byte for byte. Both versions load. Truncated data, invalid cells, trailing data and an unknown version were rejected by the Windows executable.
+
+The window now reaches the goal-area decision at clock 154. The represented original and native states matched at entry, setup, empty defensive choice, attack selection, preparation and clock. In the original, the attack sends the loose ball to (55,164) and player 4 recovers it. The Windows recording stops before that outcome. A separate set of 160 original selections for candidate 1 across all ten generic opposing players gave action 5 and subtype 0 with the sampled ball variant.
+
+## 2026-11-21 - Retried both Classic kickoff passes in the Windows window
+
+Scripted Windows keyboard messages and timer ticks replayed the two November 17 openings from kickoff, with no match state loaded or injected. Both reached the receiver's action menu. On the alternate opening player 4 passed to player 3, who passed to player 9. Player 9 passed back left to player 3, who could reopen the menu and make another pass. Opponent 21 won that ball and later passed to opponent 19. On the other opening, the window stopped at opponent 14's decision at clock 160. Each run has its own input log, final state, and video. The live keyboard test by a person remains the earlier November 17 run.
+
+The previous validator rejected a legal retained defender cursor on an unopposed receiver's menu. Six controlled original-game runs retained each possible cursor from 0 through 5 across the menu and the subsequent pass selection. The corrected Windows run matched the original receiver and four menu checkpoints. The original ordinary pass routine also selected a flight variant using the move effect and the random byte. Its 1,024 controlled combinations explained why a fifth pass used a different variant. The engine now applies the shared rule to unopposed ordinary passes.
+
+The alternate opening ran to clock 152, but original comparison found an earlier difference at clock 154. Opponent 15 receives opponent 19's pass in the goal area at (70,156). That receipt needs the goal-area interaction. A difference in the animation-facing byte also remains at some earlier pass boundaries. The two window runs used production input and drawing code on an isolated Windows desktop with scripted timing. The earlier second-half result remains an automated checkpoint. No Classic full-time result was verified.
+
+## 2026-11-20 - Restore a shot and verify Arabic on Linux ARM64
+
+The shared Windows and Linux windows reopened the match at tick 25 while the ball was in flight. Both showed the restored shot scoring on its original tick. Play resumed through the Away restart, halftime and a 1–0 result. Both client recordings matched the ARM64 host through tick 432 and agreed on one Home pass and shot and two Away passes.
+
+The emulated ARM64 window with Unicode enabled recognized both players under the Arabic keyboard layout. Both passed and finished 0–0. The final screen showed joined, right-to-left Arabic text, and the Japanese kickoff also rendered with an installed CJK font. Windows replayed all 218 recorded ticks from the Arabic match.
+
+One ARM64 stress run reported a mismatch at tick 3654. The isolated game then matched x86 byte for byte on three retries. The full rerun matched x86 across 108 matches and 990,712 ticks with digest `145aaccc6a8420a7`. A window test using a Japanese filename also encountered a QEMU translation assertion. Ten targeted retries and all 21 applicable window checks passed using QEMU's one-instruction mode. Physical ARM hardware remains unverified. [QEMU user-mode guide](https://www.qemu.org/docs/master/user/main.html)
+
+## 2026-11-20 - Verify Linux ARM64 gameplay under emulation
+
+Clang built the engine and the SDL window for Linux ARM64 in an isolated Ubuntu test environment. All 54 core checks passed using QEMU's Cortex-A53 setting. Three of those checks had stopped with an illegal instruction on QEMU's default CPU setting. The ARM64 engine also replayed the earlier 30,503-tick match to its 20–3 result.
+
+Normal keyboard input in the emulated ARM64 SDL window completed two halves of Lumen–Shore with a goal and passes by both teams. Windows replayed its recording to the same 1–0 result. The native Windows and Linux clients also played a shared 1–0 match with an emulated ARM64 host. All three matched the recording and full-time stats through tick 433. The current native Windows Clang, Visual Studio Debug and Linux SDL suites each passed all 71 checks. Both Windows builds opened the default menu with a system-only PATH and a separate working directory.
+
+## 2026-11-20 - Send inputs immediately and measure buffering
+
+The two app windows now send the sample as soon as they read the controls. At 50 ms of added round-trip delay the five-second half took 6.3 seconds. At 24 ms added it took 5.3 seconds. The Windows window again recovered a kickoff press exactly once after encountering a seat that was still closing.
+
+A separate experiment ran the 442-tick recording through three copies of the C++ engine. Each client could send controls two ticks sooner and hold up to four unconfirmed samples. At 50 ms and 100 ms of added round-trip delay with jitter, the full series took 22.05 seconds, with matching recordings and full-time reports. Median press confirmation took 127 ms and 153 ms. With a 400 ms interruption on the Away sample at tick 117, all three engines reached the same result in 22.38 seconds. A four-sample limit reduced median confirmation delay in that interrupted run from 450 ms to 195 ms. This experiment used recorded controls. Live control feel across separate computers still needs testing.
+
+## 2026-11-20 - Shorten the confirmation path and retry a closing seat
+
+A local relay added 12 ms or 25 ms each way to the Windows and Linux window test. Combining both player inputs and the state check in one reply cut a five-second half from 10.2 seconds to 5.0 at the first setting and from 17.7 to 7.9 at the second. Both clients still reproduce the full checkpoint and running statistics before showing a committed tick. The earlier state and history replies remain supported.
+
+Hidden Windows automation forced a disconnect before the kickoff press reached the host, then made the first rejoin attempt see an occupied seat. The same Space press completed the rejoin and applied the original kickoff press once. This route is now in the window suite. The SDL windows also recovered a confirmed but missed tick after the host restarted and completed play at tick 222. The full Windows Clang, Visual Studio Debug and Linux SDL suites passed, and both Windows window suites passed with the new regression check.
+
+## 2026-11-20 - Recover time lost in the shared match clock
+
+With a native Windows Home window and a Linux SDL Away window, two attempts at a five-second half took 10.0 and 10.5 seconds. A host trace showed about 98 ms between confirmed ticks even though the host handled each input in milliseconds. The windows were advancing the schedule while the previous input was pending, and follow-up requests waited another timer cycle. After the window and socket fixes, the same route took 5.5 seconds and the host confirmed ticks about every 50 ms. The two windows played the two-match series through tick 440 with equal recordings. A separate Windows run retried one unconfirmed kickoff press exactly once. Windows Clang, Visual Studio Debug and Linux SDL each passed all 71 tests.
+
+## 2026-11-20 - Recover open windows and preserve their input
+
+Both app windows reconnect with Space after a socket or host failure. The host reloads its recent input history from confirmed recording rows on restart. In an SDL window test, the host recorded tick 114 while both windows only had tick 113. The restarted host used the same port. Both open windows recovered tick 114 and finished 0–0 at tick 223 with matching recordings.
+
+Hidden Windows automation disconnected before the host staged a kickoff press. Reconnect retried the press exactly once. It also finished separate matches after the relay reported a host failure and a recording failure. The Linux host now releases its port if the match engine exits. A file-size-limit check confirmed that the relay exits and the last confirmed row remains intact.
+
+The SDL Away window resumed from halftime with one virtual gamepad. The controller navigated the actions, confirmed a pass and finished at tick 238. Windows input tests verified the same seat assignment. All 71 Windows and Linux checks passed.
+
+## 2026-11-20 - Mixed Windows and Linux series and latest save position
+
+A native Windows client using hidden-window input and a live Linux SDL window shared a host on the same computer. They finished Lumen–Shore at 0–0 and advanced to eleven-a-side Breakwater–Pinecrest. Left selected player 11, the pass completed, and the away side played the second half. Both apps and the host agreed through two draws at tick 432.
+
+The host and both windows now accept `--at-tick latest` to resume from the last complete row of a recording. The mixed-platform test appended an incomplete row to a copy of the series log, reopened tick 433, and started a fresh series. The source copy retained its incomplete tail and each continuation retained only the confirmed rows before play continued. All 71 Windows and Linux checks passed.
+
+## 2026-11-20 - Reopen a shared match from the kickoff recording
+
+Both app windows can fetch recent confirmed inputs after reopening. They verify the recovered match position and statistics before applying it. A Linux SDL window and a hidden Windows window each recovered from a halftime close and finished their shared matches. A Windows test staged a neutral input from the previous connection. The old input committed at tick 1, and the new player's buffered confirm kicked off at tick 2. Both 71-check suites passed.
+
+The shared windows now show the selected seat and a waiting message in English, Arabic and Japanese. The Arabic Linux window displayed the waiting message with the right-to-left layout, completed passes on both sides, reopened at halftime and matched the host's final result at tick 218.
+
+## 2026-11-20 - Two app windows can share Practice Match
+
+The native and SDL windows now accept a localhost host and a Home or Away seat. Each app sends only its own sample. Both independently confirm the next match state before recording it. The Linux window test used both keyboard streams, completed passes on both sides, held the game for five seconds without losing the connection, and finished the 0–0 draw at tick 221. Hidden native Windows automation confirmed the same results at tick 213. Both clients matched their host recording through full time. All 71 Windows and Linux CMake checks passed.
+
+The earlier Windows test with one window restarted at halftime used an isolated input fixture. That fresh window reconstructed the first 105 ticks from the host's recent inputs and matched both the result screen and recording at tick 210. Review also found and fixed an SDL pause cancellation when both controllers press Start in one event batch and a Windows command-reading failure after a malformed control byte. Both fixes have regression tests. The Linux window verified the two gamepads pause once and resume to full time. The Linux Make build and check suite passed. The instrumented Linux match and replay tests and the 990,712-tick simulation passed. The graphical check used a suppression for allocations retained by Fontconfig at exit.
+
+## 2026-11-20 - Record a 1–0 match and rebuild Visual Studio Debug
+
+The live Linux window captured a 1–0 Lumen–Shore match from opening kickoff through halftime and the full-time screen. Scripted keyboard inputs used both teams, completed three passes and scored one goal. The result showed the pass and shot totals. The verified video is in Videos. Windows replay reached the same result from the 673-tick capture. The first recording revealed that Local Versus only displayed the home continue key. The new capture confirms both keys appear at halftime and full time. The series result also displays both keys when Local Versus is active.
+
+Visual Studio Debug reproduced a compiler nesting error in the phase development command parser. Splitting its option branches into smaller groups preserved the existing options and built the program. The Debug kickoff test then hit its default stack limit. It now uses the same stack reserve as the larger snapshot test. The complete Visual Studio Debug build and all 70 tests passed. All 70 Windows Clang and Linux SDL checks passed as well.
+
+## 2026-11-20 - Pass target directions and shared match recovery
+
+The eleven-a-side Breakwater–Pinecrest window reproduced Left and Right both moving to player 3. Fresh Practice and Local Versus matches now select the previous teammate with Left or Up and the next with Right or Down. The two retry routes selected players 11 and 3, completed both passes, and opened a new action menu. The new recording version identifies this behavior. Earlier saves and replays retain their original selection order. The old 30,701-tick stress recording still ended 4–1. Windows and Linux agreed across 108 generated matches and 990,712 ticks with the new controls.
+
+The local replica keeps the last 256 confirmed input pairs for a rejoining client. A separate engine caught up through those inputs at halftime and reached the same full-time result. The optional input log stores each tick before it is acknowledged. The test stopped and restarted the host from its own log while one player input was pending. Both players resubmitted and finished the match. Linux also rejected a partial write without losing the previous confirmed tick. All 70 Windows and 70 Linux checks and five focused Visual Studio Release checks passed.
+
+## 2026-11-20 - Two gamepads in the native Windows window
+
+Windows practice setup and matches now accept Xbox-compatible gamepads. The application scans for available controllers and keeps the other side assigned after a disconnect. A held button on a newly connected controller or after a pause does not trigger a new action until released.
+
+The native window on an isolated Windows desktop accepted two simulated controllers through kickoff, passes for both sides, a home disconnect and reconnect, halftime pause and resume, and a draw at tick 326. The recording shows both sticks on the same tick and the away input still held after the home controller disconnected. The away controller started a rematch. All 70 Windows checks and the five Visual Studio Release practice checks passed. Physical controllers remain unverified.
+
+## 2026-11-20 - Keep two gamepads assigned in the SDL window
+
+The SDL window binds each gamepad to a side when a Local Versus match starts. Unplugging a controller releases its movement and buttons while leaving the other player's controller and simultaneous keyboard input intact. Either pad can pause, continue after halftime, or start a rematch.
+
+The Linux window used two virtual gamepads from setup through a 0–0 draw and rematch. Both sticks produced input on the same tick. Home unplugged while both players were moving. Away kept moving, and home reconnected and passed. Away paused and resumed at halftime and completed a pass in the second half. All 70 Linux checks passed with Arabic and Japanese enabled. Physical controllers remain to be tested.
+
+## 2026-11-20 - Choose Local Versus in setup and reconnect a delayed player
+
+Setup now cycles through Practice Match, Practice Series, Local Versus Match, and Local Versus Series. Each mode looks up its own save. The Linux window selected Local Versus with a solo save alongside it, reopened the halftime save and reached full time at tick 236. A custom Local Versus series finished both fixtures after reopening with only its save. The save carried the fixture data. The hidden Windows window test exercised setup mode selection and both input streams.
+
+The SDL window uses familiar physical key positions on Arabic keyboard layouts. The Arabic-language window accepted both movement streams, opening kickoffs and passes and finished 0–0. Windows replay confirmed the draw.
+
+The replica holds on the last shared tick until both seats send an input. Its configuration comparison checks gameplay settings and formations while allowing display-name changes. An integration test ran two player connections through loopback, including an away reconnect with one input pending at halftime. Both finished at tick 210. All 69 Windows checks and the four Visual Studio Release practice checks passed.
+
+## 2026-11-20 - Keep two practice engines in sync
+
+The match lab can load a Local Versus starting point and advance on numbered input pairs. The loopback test sends the same steps to two processes, checks every state, and restarts one process at halftime. Duplicate and invalid steps leave the last confirmed state intact. Both processes finished the same 210-tick match. Linux, Windows Clang and Windows MSVC also matched the 242 live-recorded ticks across a halftime restart.
+
+All 69 Windows and 70 Linux checks passed, including the new loopback check. The four Visual Studio Release practice checks passed. The separate full Visual Studio Debug build reached a compiler nesting limit in the legacy phase development executable.
+
+## 2026-11-20 - Local Versus with two input streams
+
+Windows and SDL now accept `--versus`. Each player controls their team's movement, menus, set pieces, and keeper. The match resolves the two samples in order, and a valid tackle takes priority if both players press their action buttons on the same tick. Each recording stores both samples. Setup keeps Local Versus saves in their own folder.
+
+Linux keyboard play moved both players at once, completed passes from both sides, saved a shot with the away keeper, resumed at halftime and finished 0–0 at tick 242. The away player started the rematch. Windows replay confirmed the result, and hidden Windows input verified the bindings. All 68 Windows and 69 Linux checks and the three Visual Studio Release practice checks passed.
+
+## 2026-11-20 - Team play through on-screen controls
+
+Linux pointer input selected the eleven-a-side Breakwater–Pinecrest fixture in a resized window, completed two passes and the challenge, paused and continued, reached the 0–3 full-time report, and reset the challenge on rematch. The Windows and Visual Studio CLIs reproduced the result at tick 849. This exercised the on-screen controls on desktop SDL.
+
+## 2026-11-20 - Full-time saves and fouls, plus a Visual Studio release build
+
+Saves and fouls are counted from resolved events and displayed alongside the match result and challenge. Linux window play recorded one home foul and a saved penalty. The 0–1 result at tick 223 showed one save and one foul. The Windows release renderer showed the same report. All 68 native Windows and 69 Linux checks passed. Windows and Linux produced matching recordings and stats across 108 generated matches and 932,809 ticks.
+
+The Visual Studio solution generator succeeded after inheriting the SDK library paths from Developer PowerShell. The generated solution built the native Release window, replay CLI and focused practice tests. The tests passed, and replay reproduced the live full-time outcome.
+
+## 2026-11-20 - Keepers respond to nearby dribbles
+
+Linux window play reproduced the keeper letting a dribble cross the goal line. The updated rules gave the keeper possession on the same route. A tackle from the front recovered the ball, the next action produced an aimed goal, and the match reached a 1–1 draw. The Windows CLI reproduced the latest result at tick 230 and still reproduced the earlier 1–0 checkpoint at tick 32.
+
+The Visual Studio compiler built the practice targets from Developer PowerShell with Ninja after explicit standard library and Windows header fixes. Its focused test and replay passed. The separate solution generator could not find `ucrtd.lib` during CMake's compiler probe. The regular Windows and Linux suites passed all 68 and 69 checks.
+
+## 2026-11-20 - Penalties in Team play
+
+Tackles from behind in the marked area now award a penalty. The user chooses the aim on home penalties and can move the keeper on opponent attempts. Only the goalkeeper resolves the shot. Older recordings preserve their original rules.
+
+Linux keyboard play scored an aimed home penalty and moved the home keeper down to save the opponent's low shot in a separate fixture. Both reached full time at tick 227, with a 1–1 draw and a 0–2 loss. The Windows CLI reproduced both results. All 68 Windows and 69 Linux checks passed. The Linux build needed a serial retry after an intermittent GCC internal error.
+
+## 2026-11-20 - Free kicks in Team play
+
+A tackle from directly behind can now give either team a free kick. The restart uses the existing target selection and pass resolution. The match clock waits during the selection. A defensive hint shows when the selected defender is behind the ball carrier.
+
+Linux keyboard play took a home free kick to a confirmed teammate and a separate opponent free kick following a manual tackle. Both matches finished 0–1. The Windows CLI reproduced the results at ticks 227 and 225 and still replayed the earlier recovery challenge. All 68 Windows and 69 Linux checks passed.
+
+## 2026-11-20 - Reuse teams across a series
+
+Added a team file format that stores the name and home-side formation once. A schedule can pair two of these files. The away formation is mirrored horizontally. The engine rejects lineups that pair different roster sizes and records the resolved fixtures in the existing save format.
+
+Linux window play selected Home and Away from the schedule picker and finished the first fixture. It reopened the second fixture after the temporary schedule and team files were removed and finished the series. The Windows CLI reproduced the final record at tick 410. All 68 Windows and 69 Linux checks passed.
+
+## 2026-11-20 - Imported Arabic and Japanese team names
+
+Custom fixtures now accept UTF-8 team names. The Linux SDL Unicode window selected the mixed Arabic and Japanese fixture in Arabic, finished it 0–1, and displayed the replay in Japanese and English. Windows replay matched the result. The first Windows screenshot exposed visible direction marks, which were removed in the final render check. All 68 Windows and 69 Linux checks passed.
+
+## 2026-11-20 - Select Match or Series on one setup screen
+
+The ordinary desktop launch exposes a Mode row. With a configured save folder, the menu looks up the selected mode's save and writes continuations in that mode's folder. The Linux window switched to Series, reopened its save and played all three fixtures. The Windows CLI reproduced the three results at tick 614. The source saves stayed intact. Windows hidden input covered the same save selection. All 68 Windows and 69 Linux checks passed.
+
+## 2026-11-20 - Ball-recovery challenge in a match or series
+
+The Challenge row offers completed passes or ball recoveries. Recovery counts successful home tackles and interceptions before halftime. The challenge observes the match result of each action. Recordings carry the objective type and progress, and previous pass-challenge recordings retain their format.
+
+The Linux window selected the recovery challenge from setup, recovered possession with a tackle at tick 16 and reached full time 0–1. The challenge reset on rematch. A second run missed the target at halftime. Windows replay reported the completed and missed outcomes. All 68 Windows and 69 Linux checks passed. [Launch guide](PLAYABLE_DEMO.md#ball-recovery-challenge)
+
+## 2026-11-20 - Opponent reads forward passing lanes
+
+Team play checks nearby defensive pressure and chooses a clear advancing pass with the same interception calculation the match uses to resolve the kick. The opponent continues dribbling when no candidate is clear. A new recording version preserves the previous Team play behavior for old saves.
+
+The Linux window played Bluff–Spruce to the final whistle. Spruce skipped its blocked option, completed the pass to player 3 at tick 129, and led 1–0 at full time. Windows replay reproduced the result at tick 216 and still replayed Dune–Willow with the earlier rules. All 68 Windows and 69 Linux checks passed. [Launch guide](PLAYABLE_DEMO.md#practice-with-team-movement)
+
+## 2026-11-20 - Team movement and touchline tackle deflections
+
+Team play adds formation movement during open play. The user-controlled player, the ball carrier, the pressing defender, and keepers keep their own movement rules. A tackle close to a touchline deflects the ball out, and the team that had possession gets the throw-in. The new recording version keeps earlier rule sets readable.
+
+Linux keyboard play moved Dune's off-ball teammate, drew a tackle deflection, changed throw-in targets and completed the restart. The match reached a 0–1 result at tick 224, which Windows replay confirmed. Windows and Linux independently replayed 108 generated matches and agreed across 934,742 ticks, including 223 throw-ins and 133 corners. All 68 Windows and 69 Linux checks passed. [Launch guide](PLAYABLE_DEMO.md#practice-with-team-movement)
+
+## 2026-11-20 - Choose the practice rules from setup
+
+The Rules row offers Basic, Goalkeepers, and Goalkeepers + restarts. Match and series setup share this choice. Saved-match continuation still uses the recording's rules. Linux keyboard play selected Cliff–Cove and the restart rules, took a home corner, and reached a 0–1 result. A hidden Windows input test selected the rule alongside a separate lineup, duration, and language. All 68 Windows and 69 Linux checks passed.
+
+## 2026-11-20 - Touchline exits and parried shots restart play
+
+The original practice engine now produces throw-ins for a home dribble over the touchline and corners for a keeper parry or defending last touch beyond the goal line. The clock waits during the restart. The restart uses the existing pass logic with room to release the ball. A new recording version preserves these rules and the final goalkeeper build's recordings still replay.
+
+Two Cliff–Cove keyboard runs in the Linux window reached 0–1 after different restarts. The throw-in changed possession and the home corner passed to the confirmed teammate after cycling the targets. The Windows CLI reproduced both full-time states at ticks 226 and 235. All 68 Windows and 69 Linux checks passed. [Launch guide](PLAYABLE_DEMO.md#practice-with-throw-ins-and-corners)
+
+## 2026-11-20 - Goalkeeping enters the reusable practice rules
+
+Added opt-in goalkeeper rules using the last lineup slot for each keeper. The same match engine resolves a straight save, aimed goal, defender interception, or missed shot. A miss that goes out waits for goal-kick input, then returns to open play through the shared pass flight. Inbound shots can be defended through normal directional controls. The rules are stored in a new recording version. Automated checks exercised built-in and custom matches and series and replayed earlier formats.
+
+The Linux window played Granite–Cedar three ways. It tested a center save, an out-of-range miss and completed goal kick, and a corner finish followed by a home keeper save in the second half. The latter reached the 1–0 full-time screen and a rematch. Windows replay verified that result, and a hidden Windows window restored the Linux goal-kick save and took the kick. All 68 Windows and 69 Linux checks passed. [Launch guide](PLAYABLE_DEMO.md#practice-with-goalkeepers)
+
+## 2026-11-20 - Schedule picker in Practice Series setup
+
+Added a Schedule row when opening a catalog of prepared series. The built-in series is first, then the `.series` files in filename order. Settings for duration, language, and challenges apply to the selected series. A schedule is loaded on confirmation, and a broken entry leaves the picker open. [Launch guide](PLAYABLE_DEMO.md#choose-a-series-schedule)
+
+Keyboard play in the Linux window selected Weekend Series from this picker and completed both fixtures, including save recovery after moving the source files. Hidden Windows input selected a valid Unicode-named schedule after a broken entry. All 68 Windows checks and 69 Linux checks passed. The test windows closed.
+
+## 2026-11-20 - Practice Series loads a fixture schedule
+
+Added an ordered schedule of 2 to 12 fixtures on Windows and SDL. Entries can select a built-in fixture or a fixture file relative to the schedule. The new recording embeds every fixture's names and formation, and verifies the current fixture number and running results. Earlier built-in series and single-match recordings still replay. [Launch guide and sample](PLAYABLE_DEMO.md#choose-a-series-schedule)
+
+The Linux window advanced from three-a-side Lighthouse–Orchard to eleven-a-side Breakwater–Pinecrest. After moving the schedule and both fixture files, reopening restored the pass target and first result. Player 11 received the pass. The series finished at tick 425 and restarted at Lighthouse. The Windows CLI verified the same final summary and restart. All 68 Windows checks and 69 Linux checks passed.
+
+## 2026-11-20 - Practice Series survives closing the game
+
+The series setup can reopen the latest series save. The recording verifies the fixture number and running result at every tick. The built-in fixture order is fixed for this format. A continued save uses a new file. Discovery filters by recording mode and ignores a destination while its initial prefix is being copied. Automatically saved series and single matches have separate folders.
+
+The Linux window reopened the second fixture at its pass menu with the first result intact. The test appended an interrupted final row before reopening, and the new save copied the complete input prefix. The resumed series played through the third final whistle, reopened on the final summary, and reset on confirmation. A hidden Windows window opened that Linux save and played its pending pass. Windows also replayed the complete series. All 68 Windows checks and 69 Linux checks passed. [Launch and continue instructions](PLAYABLE_DEMO.md#practice-series)
+
+## 2026-11-20 - Results carry across practice fixtures
+
+Added a three-match Practice Series on Windows and SDL. The existing match rules play each fixture. A resolved final whistle adds one win, draw, or loss. The next fixture starts at kickoff with fresh match statistics and challenge progress. The final summary shows the running record and starts a new series on confirmation.
+
+The Linux window completed Harbor–Summit, Slate–River, and Quarry–Vale through the normal keyboard controls. All three losses appeared in sequence on the record, the final summary stayed on screen, and the new series reset the record. Automated play verified a draw, a loss, and a win across the same three fixtures. Legacy recordings still replay. Series progress currently lasts for the open session. [Launch guide](PLAYABLE_DEMO.md#practice-series)
+
+## 2026-11-19 - Practice Match saves, eleven-a-side play and portable controls
+
+Fixture files now support three to eleven players per side. Breakwater versus Pinecrest went from kickoff through a 0–0 result and rematch in the Linux window. Player 11 received a pass, the return pass completed the challenge, and the away team took the second-half kickoff. The full-time report shows both teams' completed passes, shots, tackles and interceptions. Older recordings still open.
+
+The Windows and Ubuntu simulations agreed across 216 generated matches, 1,909,473 ticks, and team sizes from three to eleven. Their longest seeded recording was byte-identical. The Linux SDL window also took a live eleven-a-side run with a virtual gamepad, including a disconnect and reconnect. A separate resized window completed the match and replay navigation with on-screen mouse controls. Controller disconnects preserve held keyboard and pointer input in tests. Focus loss and application backgrounding pause the session.
+
+With `--save-directory`, setup can continue the latest match in a new save file. Saves omit idle menu ticks. The Linux window reopened Breakwater at its second pass menu, continued from one completed pass, completed the challenge, and finished 0–0. The final report showed two passes and one tackle. Native Windows replay verified this result, and a hidden Windows window test verified recovery after an interrupted final row. The prior save file remains available for inspection. [Launch and save instructions](PLAYABLE_DEMO.md#continue-a-saved-match)
+
+A separate Linux window run played two opening passes, then let the clock run for two ten-minute halves, confirming restarts as needed. It reached full time at tick 24,255 and the complete 24,257-tick recording replayed through the 0–167 away win. This covered sustained play and capture with very little defensive input. The final build passed 68 native Windows checks and 69 Ubuntu checks. The English Windows SDL build also passed its focused input and window checks.
+
+## 2026-11-19 - Pass challenge, fixture menu and SDL localization
+
+Added a pass challenge that observes the resolved match events. It counts confirmed home passes before halftime, saves progress in recordings, and resets for a rematch. An actual first-half pass that arrived on the halftime tick still counted. The same inputs produced identical match states with the challenge on and off. Added the optional challenge and a folder of imported fixtures to the setup screen.
+
+On an isolated Linux display, selected Lighthouse and a two-pass challenge from setup. Continued a recording from one completed pass, reached two, kept the count through an additional pass and the 1–0 result, and reset it on rematch. A separate 1–0 win missed the challenge at halftime with one completed pass. The Windows CLI independently verified the two outcomes. Hidden Windows tests covered imported fixture selection and a confirmed challenge pass.
+
+The SDL Unicode build renders the existing Arabic and Japanese practice text. The Linux window switched to Arabic from setup and finished Lighthouse 1–0 with a completed challenge. The resulting recording opened in the Japanese viewer and responded to Home and End. The English-only SDL build remains available. The full Linux suite passed for both builds, but an older Python pass-distance test failed on one repeat. An isolated Python 3.13 test environment with bytecode caching disabled also passed the focused SDL checks.
+
+## 2026-11-19 - Fixtures loaded from data
+
+Practice Match can load team names and formations from a fixture file on Win32 and SDL. The two example matchups share the same match rules. Recordings embed the custom fixture, while the older built-in lineup recordings retain their format. Both clients tested a Unicode fixture filename and reopened a recording after the fixture file was removed.
+
+Keyboard play in an isolated Linux X11 display completed Lighthouse–Orchard and Foundry–Meadow 1–0. Their opening passes found different players. Both reached a rematch, and Lighthouse also resumed from a recorded halftime and finished again. Windows replay verified the two full-time scores at ticks 237 and 233. The name display tests confirmed punctuation on SDL and the full matchup label in English and Arabic on Win32. All 68 native Windows checks and 69 Linux checks passed.
+
+## 2026-11-19 - Practice Match events for future objectives
+
+Practice Match now reports completed passes, interceptions, tackles, goals and period boundaries separately from the screen text. These events come from the resolved action, and replay emits them only after verifying each checkpoint. Replay seeking now uses those events. Existing recording files still load and play through the same match states.
+
+All 68 Windows checks and all 69 Linux checks passed. The isolated Linux X11 window verified both Quarry pass targets, movement after reception, a 1–0 win and a rematch. The earlier Windows 2–2 recording still reached full time at tick 2761 in the Linux viewer. These checks cover Practice Match. Classic full time and a second reusable Classic fixture remain open.
+
+## 2026-11-18 - Recorded match playback and SDL keyboard verification
+
+The ten-minute Windows recorder check wrote 12,001 neutral ticks. The full recording replayed with the kickoff state intact. Added `--watch` to the Windows and SDL practice windows. The playback model seeks among verified states and pauses at the end. The Windows renderer displayed the recorded Slate 2–2 result in English, Arabic and Japanese, and the SDL renderer displayed the same result in English. The completed 48.25-second clip in Videos was rendered from the Windows input recording, with repeated waiting frames shortened.
+
+Moved input capture into a shared writer and added `--input-log` to SDL. Tests verified new ticks, Unicode paths and continuation through a selected tick with its original line endings. An injected Linux short write reproduced a partially written row. The writer now restores the file to the last committed tick before reporting a write failure. Fixed stale SDL startup focus notifications and delayed capture creation until the window starts successfully.
+
+An isolated X11 display received keyboard input through the SDL window. Both opening routes found their intended recipients. The first recipient moved and reached another decision. The other route reached a home goal, halftime, the 1–0 Quarry result and a rematch. Replay keys jumped to all four goals and the 2–2 Slate result at tick 2761. Focus loss paused playback. The result view now clears leftover possession notices.
+
+Added the SDL matchup and half-length selector. Both clients process setup taps in order, even when settings are changed within one game tick. The final German QWERTZ run tested rapid setup taps after a focus change and completed both pass routes, including the 1–0 result and rematch. The hidden Win32 window test changed to Arabic, applied the selected kickoff settings and verified that a held confirm key leaves kickoff waiting for a new press.
+
+Ubuntu WSL reported virtual-disk corruption. The separate Alpine `CaptainPracticeQA` distribution provided the Linux build and X11 display. The latest native Windows suite passed all 68 checks. The optional SDL checks passed on Windows and Linux. The wider Alpine suite intermittently failed in the older Python pass-distance test. A Windows test failure during the keyboard fix opened a Visual C++ runtime dialog. The final rerun used error reporting settings that suppressed dialogs in test processes.
+
+## 2026-11-18 - Timing, replay diagnostics and code review
+
+The Windows and SDL practice clients now schedule 50-millisecond game ticks from a steady clock. They catch up after short delays, cap recovery after a long stall, and clear the schedule on resume. A hidden Windows timing check recorded 121 ticks in six seconds and replayed them exactly. The keyboard review caught a held Z crossing from setup to kickoff, so the Windows practice client now ignores repeated keydown messages. The SDL input test verifies that a held start key leaves the kickoff waiting for a new press.
+
+The replay CLI opened and verified a recording with Arabic and Japanese characters in the filename. The log reader rejects oversized rows and signed values in unsigned fields. The new timeline reports validated decisions and match events with tick numbers. A shot warning uses the existing scoring-range rule, and the replay records still agree. A stress harness completed 432 seeded practice matches with half lengths from five to 600 seconds. Its longest captured example replayed all 28,091 ticks.
+
+The latest Windows build passed 67 checks, including the replay CLI regression. The focused Release tests passed with assertions active. The Linux CMake and Make checks recovered from intermittent host linker and Python faults without changing system packages. The focused AddressSanitizer and UndefinedBehaviorSanitizer runs passed for Practice Match and the older snapshot fallback.
+
+## 2026-11-18 - Windows setup and SDL practice client
+
+Added a Windows launch screen for choosing the matchup, half length and language. Direct command-line starts and replay resumes still work. Verified the setup screen offscreen in English, Arabic and Japanese, and checked the setting changes and start command in automation. The latest desktop check found Windows locked, so live setup verification remains pending.
+
+Built an optional SDL2 practice window using the shared C++ match, UI text and replay reader. Downloaded the Linux SDK and runtime libraries into the WSL user cache without upgrading or installing system packages. The SDL input test used key events to score, tackle, complete both halves and start a rematch. Offscreen Linux captures showed the Quarry kickoff, a blocked pass and Slate's recorded 2–2 draw. All 67 registered Linux checks passed with SDL enabled.
+
+## 2026-11-18 - Third practice lineup and localized display
+
+Moved the original team names and formations into a shared table. Quarry versus Vale used the same movement and action rules and reached a live 1–0 result after scoring and regaining possession in both halves. The 830-tick recording replayed exactly. A serial Linux rebuild with retries for intermittent linker failures finished, and all 66 registered Linux tests passed. All 66 Windows tests passed at the same checkpoint.
+
+Added independent English, Arabic and Japanese practice text. The Arabic layout places the instructions on the left and displays the home score on the right, in the same order as the team names. Offscreen samples covered kickoff, the action menu, the passing warning and full time. The localized keyboard run is pending because the Windows desktop was locked.
+
+## 2026-11-18 - Live draw and Linux snapshot reader check
+
+Completed Slate versus River with 20-second halves in the Windows window. Both opening targets received the ball. Slate scored, recovered possession, carried a 1–1 score into the second half and equalized after going behind. The window showed 2–2 and `Draw` at full time. The resulting 2,912-tick log replayed exactly. In a separate live test the new passing warning cleared on switching from player 2 to player 3, who received the confirmed pass.
+
+Replayed the earlier Windows 1–0 match on Linux. The full Linux suite exposed a disengaged optional access while reading an older snapshot. The committed branch baseline reproduced it. The fallback for the legacy announcement state now executes before the contact-result branch, and a missing required record is rejected as invalid data. All 66 Windows checks and the two focused Linux checks passed after the fix. The full Linux rebuild is pending following intermittent failures in the local GNU linker.
+
+## 2026-11-18 - Full Slate match and reusable checkpoints
+
+The Windows window restored the earlier 1–1 recording at River's kickoff. Keyboard movement and X recovered possession and opened Slate's action menu. The new recording kept the original 1,113 ticks as its prefix. A pass to player 2 was intercepted when the defender was still in its path. A later pass to player 3 reached him.
+
+A fresh Slate versus River run with five-second halves went from the opening pass through a Slate goal, a tackle, another action menu and a successful pass to player 3. The 1–0 halftime score carried into the second half. Slate regained possession again and won 1–0. Z reset the 0–0 score, period and clock. The recording replayed 1,007 ticks. Tick 778 produced the same result, and tick 882 produced the reset.
+
+Added tick selection for replay and resume. The new passing cue uses the same positions and interception check as the flight. The tests cover the blocked and clear paths after a tackle, and the captured blocked path was inspected in an offscreen render. The existing recordings still replay.
+
+## 2026-11-18 - Slate equalizer captured in Windows
+
+Added opt-in tick recording to the original Practice Match. The replay tool checks each resulting state and identifies the first mismatch. The first interrupted Slate recording contained 218 neutral ticks. In a later Windows run a pass to Slate player 2, Down taps and Shoot produced a 1–1 equalizer. The recorded 1,113 ticks replayed exactly through River's kickoff. Windows control stopped exposing the window before any inputs for the defensive attempt arrived.
+
+The model supplies the Windows tackle cue from the same range check used to resolve X. A regression test exercises both sides of that range boundary in Slate and continues from a goal to a tackle, the next action menu, full time and rematch. Rebuilt the Windows executable and ran all 66 registered checks successfully.
+
+## 2026-11-18 - Full live practice match
+
+Ran Harbor versus Summit through a full match using the Windows keyboard controls with 20-second halves. Tested passes to players 2 and 3 from fresh home kickoffs, verified that a Down tap moved each recipient, and used X to open the follow-up action menu. Confirmed the halftime score stayed 0–2 at the away kickoff. The match ended 0–7 with Summit named as winner. Z reset the score to 0–0, set the clock back to 20 seconds and returned to the first-half home kickoff. Left the rematch paused in open play and released computer control.
+
+Live evidence covers the first original practice lineup. The other lineup and the remaining result types are covered by automated tests. Overall completion is unmeasured.
+
+## 2026-11-18 - Live practice pass and interrupted playtest
+
+Verified the first opening pass with Windows keyboard input. The game showed the pass setup, ball flight, and player 2 with the ball and white control marker. The live route later showed the opponent's goal and the resulting 0–1 home kickoff. The opponent scored before a movement tap and follow-up menu could be verified. Computer Use then reported intervening user input and stopped exposing the game window. A fresh lineup 2 window became inaccessible before its alternate pass could be confirmed. Both game processes were running on the subsequent read-only check, so the loss of window access does not establish a crash.
+
+Both focused test executables passed. The previously inspected offscreen captures cover both pass receptions, halftime and the final result. Next verify live movement and the next action after each opening target, then both halves and rematch.
+
+## 2026-11-18 - Input buffering and complete original practice fixture
+
+The desktop used to consume direction taps at the next window timer update, while open-play movement could still be waiting on an engine decision tick. Buffered directions in the desktop client until that tick, with reset on possession or player changes, menus, and pause or focus loss. The visible marker now follows the actual controlled player, including on defense.
+
+Added a portable practice match model with two original lineups and no external content. The same desktop button adapter drives movement, passes, shots, defensive possession, both halves and the result. Windows CMake build and all 66 registered commands passed. Automated scenarios exercised both opening pass targets on both lineups and completed home-win, away-win and drawn matches. Checked the kickoff render offscreen. The native Windows computer-control pipe could not connect, so the updated build has no verified live keyboard play through halftime or full time. The existing game fixture remains at the previously recorded verification point.
+
+## 2026-11-18 - Verification of the interrupted November 17 work
+
+The alternate-opening replay cleared the clock 43 restart after the engine began retaining the current goalkeeper position through supported states. The position and its tracking flag round-tripped in match saves. Older formats remain readable and do not infer the tracking flag. The replay continued through the late catches, outlets and passes, player 9's added time control, and the end of the first half. The period transition reset the field and restored stamina before the 0–0 second-half kickoff. The focused comparison passed through opponent 18's first second-half decision at clock 178 and its return to control at clock 177. A separate comparison reached the next decision at clock 176. Its outcome is unverified. The original CPU traces used controlled randomness and host display acknowledgements. One inactive defender cursor differed in the player 1 pass target initialization and was normalized explicitly for that checkpoint.
+
+Rebuilt the Windows programs on November 18 and ran all 65 registered test commands successfully. The last interactive window run stopped at player 4's follow-up pass, phase 339, clock 165. No new live run was captured. Full time and the result screen remain unverified. Overall completion is unmeasured.
+
+## 2026-11-17 - Original-compared goal kick and keeper-position blocker
+
+Extended the recorded alternate-opening replay through player3's pass, opponent21's defended area action5, opponent12's recovery and one-two, and a goalkeeper defensive choice to the goal-kick setup at clock43. The reconstructed original and native match at the choice, attack preparation, clocks, field movement, both pass flights, goal-area selection, out-of-bounds projection and restart setup. The restart now reports the missing home goalkeeper position without mutating its saved state; that position is currently discarded when the earlier catch outlet hands possession to player5. Separately, controlled original traces with keeper Y 112, 124 and 140 preserve each value across sampled movement, the one-two, defense and formation. Native goal-kick placement matches the original when those positions are supplied explicitly. The controlled positions do not prove the actual replay retains any position.
+
+Full Windows CMake build, focused route checker, 65/65 registered direct commands and `git diff --check` passed. The last actual window run stopped earlier at player4's pass, phase339/clock165; the new continuations have not been tested live. Next track and invalidate the goalkeeper's current position through normal play, then retry the same controls and restart. Halftime, full time and result remain unverified; overall completion is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Original goal-area defense and player3 menu
+
+The second player5 pass exposed an incorrect ordinary-field AI choice inside the goal area. The original selects from its area-specific content table; native now uses that table for both observed defenders, matching all 256 first random-byte values in each fixed scenario. The special defense, loose-ball recovery to player8, player8's blocked pass, player2's five-defender choice and first block now continue to player3's home-area menu at clock48. Original and native represented states match throughout the automated route; these are reconstructed original observations with cooperative display acknowledgements, not live timing or complete match coverage.
+
+Full Windows CMake build, focused route checker, 65/65 registered direct commands and `git diff --check` passed. The last actual window run stopped earlier at player4's pass, phase339/clock165; later changes need a window retry. Continue with player3's decision and verify the first new failure against the original. Halftime, full time and result remain unverified; overall completion is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Goal-area block and goalkeeper outlet return to player5
+
+Extended the captured alternate-opening replay through player5's pass, an original goal-area block, opponent14 recovery and a shot caught by the goalkeeper. The goalkeeper's automatic pass returns to player5 at (76,132), clock61, where the original selects opponent14 and opens the home-area menu. Native now preserves the captured ball mode and defensive action, and recognizes that the outlet recipient is in the goal area. Original and native comparisons cover the block, clock and movement, possession, opponent decisions, shot flight, catch, all three outlet cells/callbacks and the returned menu. The first ordinary-control outlet implementation was corrected after the original showed the area interaction. These are bounded reconstructed original observations with cooperative acknowledgements, not live presentation.
+
+Full Windows CMake build, focused original route checker, 65/65 registered direct commands and `git diff --check` passed. The last actual window run stopped earlier at player4's pass, phase339/clock165; later changes have not been played live. Continue with player5's next decision and retry the window when available. Halftime, full time, result and overall completion remain unverified/unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Corner defense returns to player5 decision
+
+After the captured alternate opening, automated normal-input replay follows the goalkeeper's deflection out, the original opponent corner and pass, and three player defensive choices. The original first defender weakens the shot; the second blocks it. Native and controlled original states match through the contact clock, loose-ball recovery, player5 possession at (76,132), clock66, and the home-area action menu. Corner pass trajectory cells and its no-defender selection also match. The checker uses reconstructed original states and cooperative acknowledgements; this does not verify live rendering, timing or general coverage.
+
+The last actual window run stopped earlier on player4's pass, phase339/clock165; later fixes remain untested in the window. The full Windows CMake build, focused route comparison, pack compatibility, `git diff --check` and all 65 registered direct commands passed. Next choose player5's action and compare its continuation with the original, then retry the rebuilt window when available. Halftime, full time and result remain unverified; overall progress is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Automated opponent shot to goalkeeper entry
+
+Extended the captured first-match replay through opponent21's one-two and pass and opponent20's shot to goalkeeper entry at clock85. The defender cursor remains after its selection count clears, and the original's earlier defender-action byte persists through the unopposed actions; the native route now retains those values. Controlled original observations match shot selection, preparation, clock, trajectory and ten flight/arrival boundaries. The first broad cursor validation caused an existing kickoff regression, so it was narrowed to this observed first-match score and clock context; the regression check and 65/65 registered direct commands then passed. Full Windows build and focused route checker passed.
+
+These results are automated from reconstructed original state with cooperative acknowledgements. The last actual window play stopped at player4's pass, phase339/clock165; later fixes have not been tested there. Next investigate the goalkeeper choice and retry the rebuilt window. Halftime, full time, result and overall completion remain unverified/unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Automated continuation through opponent21 control
+
+From the captured alternate-opening route, original-compared normal-input replay now continues from player2 at clock118 through a defended pass, player7's five-defender pass, opponent19's recovery and defended one-two, two further opponent decisions, and a pass to opponent21 control at clock92. The bounded native changes preserve the observed defender cursor, pass contact and possession state; save/reload is exercised in the focused checks. Original traces reconstruct represented state and use cooperative presentation acknowledgements, so this is not a continuous original presentation or general match-coverage claim.
+
+The latest actual window run still stopped at player4's pass, phase339/clock165; the later continuation has not been played in the window. The full Windows CMake build, focused original route checker, pack compatibility check, `git diff --check`, and 65/65 registered direct commands passed. Next trace opponent21's decision and retry the updated route in the window when available. Halftime, full time and result screen remain unverified; overall progress is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Controlled continuation through goalkeeper catch and player2 recovery
+
+The most recent actual window run still stopped on player4's pass at phase339, clock165. Subsequent normal-client-input replays, not window play, continue through player3/player9 decisions, opponent18 and opponent20 passes, a goalkeeper catch and outlet, player6's pass, and a player7 blocked pass to player2 control at clock118. The original comparisons cover the selected menus and represented states, 12 outlet flight cells and their callbacks, 117 neutral player7 boundaries, and player6's pass under three adjacent random values. The player7 defender trace was reconstructed from the represented checkpoint and used host presentation acknowledgements. This is bounded evidence, not a full match or proof of live timing.
+
+Added a private `CMJSHOTk` extension for the observed byte after the shot-distance table, preserving older pack formats. The private pack is `../Captain-Majid-analysis/field-ai-k-20261117.cmjpack`; its prior payload, strict malformed-input rejection, and the edge lookup were checked. Windows CMake build, the focused original route checker, `git diff --check`, and 65/65 registered direct test commands passed. Computer Use later reported an Escape-key stop; no post-fix live retry was achieved. Continue with player2's decision and retry the window when available. Halftime, full time, result and overall completion remain unverified/unmeasured. Suggested model: GPT-6.1 Terra High.
+
+The captured player4 defender encounter now also covers all 256 values of the second random byte with the first byte and other state held fixed: continued passes, blocks and special interceptions match reconstructed original contact and control checkpoints, with flight coordinates checked on continued passes. This is a controlled scenario, not proof of general match coverage. The reproducible checker is `tools/check_live_player4_followup_random_20261117.py`.
+
+## 2026-11-17 - Live alternate pass and player4 follow-up
+
+The `live-retry-1030` Windows diagnostic completed the alternate kickoff pass through normal controls, gave player4 possession and opened the next action menu. A pass aimed at player3 stopped at phase339, clock165. The screenshot, input log and exact state remain under `../Captain-Majid-analysis/window-diagnostic-20261115/live-retry-1030/`; the video `C:\Users\Wonderment Creatives\Videos\Captain-Majid-live-20261117-alternate-retry.mp4` is 63.7 seconds. The subsequent rebuilt diagnostic window could not be activated and was closed.
+
+Using the recorded defender choices, recipient3 and ball fractions 224/2, a constructed original trace resolves defender14 as result1 with one power loss, defenders16 and17 as result0, and passes to player3 at (152,124), clock161. Native now handles this bounded path and the consumed defender cursor. Twenty-two represented checkpoints match, including the flight; 761 logged inputs replay from kickoff through player3 control and the next menu. Every focused continuation step saves and reloads. The original uses reconstructed state and cooperative presentation acknowledgements; the repaired continuation has not yet been run in the window. The focused checker and all 65 registered direct commands pass after a Windows rebuild; `git diff --check` passed. Full match and overall completion remain unverified/unmeasured. Next retry in the window when it can be activated and investigate the next stop. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Player4 free-pass race and opponent13 interception
+
+The latest diagnostic window selected a different kickoff pass target, cell103, and stopped at phase351, clock172. Its input log, screenshot and save are in `../Captain-Majid-analysis/window-diagnostic-20261115/live-retry-1005/`. Headless replay reproduced the stop from 401 logged inputs. A constructed original continuation from the recorded defender preparation matched represented initial and flight checkpoints and gave player4 possession at (116,140). Native now accepts this bounded handoff, clears the consumed defender cursor, and matches original handoff, control and next action-menu checkpoints. Replaying the log plus one step reaches player4 control and its next menu. The fix has not been played in the window.
+
+The previous window retry reached the second pass and stopped at phase339, clock164 (`live-retry-0955`). In the constructed original continuation the second defender, opponent13, intercepts. Native now matches the original defender comparison, possession handoff and opponent13 control at clock162; replaying 755 logged inputs plus two steps reaches that control. Both paths are included in the focused route checker and exercise save/reload. These original comparisons use constructed state and cooperative presentation acknowledgements, and do not prove live original timing or complete match play. Overall progress remains unmeasured; halftime, full time and result screen remain unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Live second decision and defender continuations
+
+The rebuilt diagnostic window completed the first pass and reached a second action menu at clock165. Selecting a second pass stopped at phase336. Its screenshot, exact state and input log are under `../Captain-Majid-analysis/window-diagnostic-20261115/live-retry-0945/`; the video is in the user's Videos folder as `Captain-Majid-live-20261117-defender-fix.mp4`. This live run stopped before a third decision.
+
+From the captured phase336 state, a constructed original CPU continuation found a nonterminal action1 defender result1, then an action2 result2 block and player3 recovery at (124,124), clock162. Native now follows this bounded sequence; nine represented comparisons match through recovery/control, and the subsequent original and native menu checkpoints also match with runtime random samples normalized. Save/reload is exercised at each native step. A fresh headless replay of all 762 recorded window input rows reaches the same player3 control and another action menu. `tools/check_window_route_20261115.py` covers the new checkpoints.
+
+An earlier retry stopped at the previous phase347 timeout with random byte133. The captured original and native states match at handoff/control after allowing the same calculated race for all second-byte samples. A 256-value constructed original sweep matched the represented handoff and control states; `tools/check_live_timeout_random_20261117.py` reproduces the check. Another retry hit a first-defender result2 block at phase336; a bounded native continuation matches original through player3 control at clock173 and the next menu. Both investigations use constructed CPU state and cooperative acknowledgements, not continuous live original timing. The final repaired second pass still needs a window retry. Full match, halftime and result screen remain unverified; overall progress is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-17 - Live phase347 capture, timeout recovery and next decision
+
+The normal-input first-match window stopped at phase336/clock175 on one run and phase347/clock170 on a diagnostic retry of the same pass target. Captured the latter's exact match save, phase session, input logs and screenshot in `../Captain-Majid-analysis/window-diagnostic-20261115/live-20261117-phase347-clock170/`, then closed the window and released computer control. The first run's recorded video is in the user's Videos folder. Both runs were before the latest repair.
+
+A constructed original CPU continuation overlaid represented fields from the phase347 save onto the matched bank31 flight checkpoint. The overlay matched the captured represented fields at E7CF, then reached player2 possession at (116,148), clock170. The native loose-ball race already gave rounds3, active candidate2, opposing candidate12 and no winner; the timeout gate rejected this case. Added a bounded continuation for the two observed random samples, restored facing0 at handoff and cleared the consumed defender cursor so the next menu can open. A focused regression failed before the change. Both samples now reach player2 control headlessly. The second sample opens the next pass target through normal client input; the first also reaches the next action menu. Four adjacent player2 pass target directions and confirmations match controlled original checkpoints. Two follow-up pass targets, cells116 and105, reach opponent12 at (124,148) and (116,156). A continuous constructed original CPU observer matches their represented preparation, flight, possession handoff and control boundaries. The route checker includes these comparisons, with provisional random bytes normalized at menu polls. Match save/reload and atomic rejection of an unobserved random sample are covered.
+
+Windows CMake build passed, the focused original route checker passed, and 65/65 registered commands passed using the private direct runner after the core fix. A neutral-input replay from each opponent12 control state matches 67 further original control/field boundaries and reaches a defensive contact at clock165. The first attempt falsely reported movement differences because the original field round was given the final random bytes instead of the recorded input sample; correcting the injected sample removed the differences. The upcoming defensive choices are not yet compared. No repaired build was played in the window after computer control was released. The first live failure on the new build is therefore unknown; another kickoff pass target, halftime, full time and the result screen remain unverified. Overall completion percentage is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-16 - Paused for tomorrow: continued recorded match
+
+The recorded two-pass retry now continues in headless tests through opponent12's one-two, an opponent shot, a goalkeeper catch and outlet, and further human passes. Controlled original comparisons match the one-two's represented checkpoints, the shot and keeper selection, and the player7/player9 passing control states. Two further passes and 273 directional control/movement boundaries were also compared privately, followed by a player5 same-cell race to player3 and 65 more control boundaries. At the race the original presentation trace did not complete; its control checkpoint was separately resumed, so this is not continuous original presentation evidence.
+
+The next encounter intercepted player3's pass by opponent13 at clock133. A bounded native handler was added and its prior version reached opponent13 control at clock132; the control-ready snapshot matched the original. A final facing adjustment was made after that test and has NOT been rebuilt or verified. Resume by rebuilding match-runtime-tests, rerunning --check-retry-player3-goal-interception on `../Captain-Majid-analysis/window-diagnostic-20261115/retry15-replay-later-571.cmjsession`, comparing handoff and ready to `retry-player3-contact-original-31-e0df-1.ram` and `...-e145-1.ram`, then continue the recorded route. The private replay source and inputs are in that directory. Add the newest race/interception and the player5/player3 movement comparisons to `tools/check_window_route_20261115.py` before claiming full coverage.
+
+The focused route checker passed after the opponent one-two, shot and two subsequent pass additions. All 65 registered test commands passed before the newer changes; rerun them after rebuilding. These later continuations were automated, not verified in the window. The previous live window reached the second-pass defender stop. Halftime, full time and the result screen remain unverified; overall progress is unmeasured. Preserve all uncommitted work and private original data. Suggested model: GPT-6.1 Terra High.
+
+
+## 2026-11-16 - Captured two-pass defender retry
+
+A fresh diagnostic Windows run from kickoff made a first pass and reached another action menu. A second pass stopped at phase336, clock170. The private diagnostic logged the actual inputs and the stopped state. At the first defender, the sampled action2 comparison produces result1 and reduces power from8 to7; the next action2 comparison produces result2. The controlled original trace, using the represented stopped state, recorded defense actions and cooperative presentation acknowledgements, agrees with the native first comparison, clock, second preparation and comparison. The blocked-pass recovery reaches opponent12 at clock167; represented recovery, handoff and control checkpoints match the original. The new path includes save/load checks of the recovered states.
+
+Other bounded scenarios added in this work include a same-cell pass to player4, a free-pass race won by opponent21, a first-pass same-cell race won by player3 and a sampled interception by opponent16. Their represented handoffs and control checkpoints match controlled original observations. The logged two-pass route that led to the same-cell teammate case replays headlessly through another action menu. These fixes are guarded to the observed states and do not establish general pass coverage. The earlier video stopped at phase345; a controlled phase345 variant was studied, but the exact video state was not captured and equivalence is unproven.
+
+The Windows build and focused original comparisons passed. A further window retry reached the first pass target but paused after losing focus, so the latest exact defender fix has not yet been confirmed in a complete window replay. A previous live retry reached the second-pass phase336 stop before that fix. The full registered test run was started after the changes; consult the latest result before claiming it passed. Next retry the logged sequence in the Windows development window, capture the next stopped state and compare it to the original. Halftime, full time and the result screen remain unverified; overall progress is unmeasured. Suggested model: GPT-6.1 Terra High. Private captures and input logs remain outside the repository in `../Captain-Majid-analysis/window-diagnostic-20261115`.
+
+
+## 2026-11-16 - Live second-pass diagnostic
+
+A Windows playtest from first-match kickoff selected a pass, returned to a player decision, then stopped after a second pass at clock164 with `pass-flight defender contact`, phase345. The 60-second video is in the user's Videos folder. This is live-window evidence, not a complete match.
+
+A separately built diagnostic copy outside the checkout logged normal window inputs and snapshots. Replaying its input log deterministically reproduced an adjacent failure at clock164, phase344 (not the video's exact phase345). The captured state has player3 at (116,132), cell102, passing to player4 whose resolved target is also cell102; distance2, opponent20 and random bytes 0/243. `begin_ordinary_pass_flight` explicitly rejects same-cell flight, so this accounts for the diagnostic stop. The diagnostic is a separate timing-dependent run and does not prove the video had identical state.
+
+A constructed original CPU probe overlaid represented native fields onto an unrelated original RAM checkpoint and resumed at the flight routine. It proceeded through ball-flight checkpoints and assigned player4 possession, but inherited unrepresented prior velocity/stack state from that checkpoint. This observation is insufficient to determine the correct rule for the recorded pass. No gameplay change was made. Next reconstruct the matching original state from the preceding pass, including retained velocity and fractions; compare the phase344/345 paths, implement the underlying rule, and retry in the window. Existing private diagnostic files are in `../Captain-Majid-analysis/window-diagnostic-20261115`. The overall match remains incomplete and progress unmeasured. Suggested model: GPT-6.1 Terra High.
+
+
+## 2026-11-16 - Result-4 pass and clock-9 recovery
+
+The recorded player10 five-defender pass now uses the original post-comparison result-4 target menu, accepts the existing target and a teammate choice through normal input, and continues through the clock, flight and reception. The sampled unchanged target reaches player1 or opponent13 depending on the controlled random bytes; selecting cell64 reaches player3. The target menu, clock and receiver checkpoints agree with controlled original observations, and the sampled receiver/control states survive save/load. This does not cover every possible target or random state.
+
+Correction to the previous entry: the first original follow-up used five forced action-2 defenses, whereas the recorded native route actually selects [1,2,1,1,2]. Each of those choices was independently checked against the original decision routine, and the controlled original follow-up was repeated with those mixed choices. The retained final defense action is 1.
+
+On the sampled opponent13 continuation, controlled original/native checkpoints match through a goalkeeper catch and outlet to player6, player6's blocked pass, player3's blocked pass, and player2's two-defender pass. The latter reaches a same-cell race at clock9; original and native choose opponent13, and their represented target, possession and control checkpoints match. Another 67 control, AI decision and movement boundaries match through the next defender contact. These comparisons use private recorded states, controlled random samples and cooperative presentation acknowledgements, not a live presentation trace. A subsequent native-only replay continues to phase10 at clock1, opponent20 at (107,134), then stops because the clock-presentation path rejects the saved kickoff goalkeeper positions; the intervening continuation and the clock1 failure still require original comparison. The alternate player3 target was compared through reception, but its later route has a separate unsupported pass and was not reverified here.
+
+The Windows CMake build and focused original comparison passed. All 65 registered commands passed using the direct test runner after the engine changes; `git diff --check` passed. The Windows window could not be controlled in this session because the native computer-use connection was unavailable. Earlier interactive kickoff tests reached a later player decision for two targets; all extended claims above are automated. Halftime, full time and result screen remain unverified. Overall progress is unmeasured. Next reproduce and compare the clock1 transition and preceding opponent decisions with the original, then fix the first proven mismatch and retry both kickoff choices in the window. Suggested model: GPT-6.1 Terra High. Private evidence remains outside the checkout in `../Captain-Majid-analysis/window-diagnostic-20261115`.
+
+
+## 2026-11-15 - Keeper outlet to player10 and five-defender pass
+
+Further original-only investigation: after the matched defender comparison (result 0), the original calls the field-position/random check at bank26 $8E33. For this sampled ball position and random byte 7 it changes the sequence result to 4, then enters $9366. Holding confirm for cooperative acknowledgements advances farther, but also reaches a later action menu; the later player1 possession cannot yet be attributed solely to this pass. A bounded original trace reaches a new pass-target menu at $D80A with player10 still in possession and clock62; the later player1 possession followed an additional confirmation at that menu. The initial cursor is cell52; bounded directional polls move it to cells64, 40, 53 and 51 for buttons 1, 2, 4 and 8 respectively. In isolated target-confirmation observations, cell64 selects teammate3, while cells40, 53 and 51 retain the empty-target marker; the ensuing full action has not been traced for these alternatives. A new native numeric post-comparison helper matches 9,216 constructed original CPU cases across result, selected count, defender/action, position and threshold samples. It is not yet wired into match progression. In a confirm-assisted original continuation, selecting the unchanged cell52 creates a same-cell pass: the clock advances from 62 to 44, field movement runs, and player1 receives at (80,115). A second controlled original run moves to cell64 before confirming; it also advances the clock to 44, then gives player3 possession at (89,117). These observations include cooperative display acknowledgements and a second target confirmation; they do not verify the native behavior or other targets. The native result-4 transition and target menu remain unsupported. The keeper outlet and direct goalkeeper-area pass states were also checked through save/load.
+
+For the sampled shot from player12, native and controlled original represented states match the flight, home-keeper menu, keeper catch and subsequent outlet to player10. Original keeper choice at the recorded random sample is player10; the guarded native outlet now handles its x=4 pass setup, flight to (84,116), and player10 reception at (80,115). Outlet setup and flight state survive save/load. A further 39 controlled player10 movement/clock boundaries match through field contact.
+
+The recorded player10 pass selects five opponents. Its attacker preparation and first defender preparation and comparison now match controlled original checkpoints after correcting the sampled deferred presentation state. The native replay stops at phase337, clock62, before the first defender's contact continuation. The current original cooperative observer also stalls in a display routine after that first comparison, so further original execution must be traced before changing the next rule. This is the first verified blocker on this recorded route; no full match or timing fidelity is established. Evidence is under `../Captain-Majid-analysis/window-diagnostic-20261115`. The extended route was not played in the Windows window: both available Windows control interfaces reported that the native computer-use connection was unavailable on this attempt. Earlier two kickoff targets reached later decisions interactively. Next reproduce the first defender's post-comparison behavior against the original, implement it and retry, then test both kickoff routes in the window. Halftime, full time and results remain unverified; overall progress is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+
+## 2026-11-15 - Direct goalkeeper-area pass and next encounter
+
+The sampled player17 direct goalkeeper-area action at clock 72 now selects action 1 and player12/cell64, prepares power 9, and takes the observed direct pass path without ordinary field movement. Controlled original/native represented checkpoints agree at preparation, dispatch, flight setup and receiver control; the native clears the selected goalkeeper prefix early, so the comparison normalizes that marker. The original continuation was resumed at the prepared action with cooperative presentation acknowledgements; it is not continuous live presentation evidence. The flight reaches (92,116), and player12 takes control at (95,112).
+
+A further 39 controlled boundaries match up to the next two-defender encounter. Corrected retained goalkeeper-route menu fields and a control marker in the sampled encounter; original/native now match the defensive menu polls, opponent action2, preparation, clock and return to control. Another 37 controlled boundaries match through the following shot decision. Its choice, preparation, clock, approach, target and initial flight match in the controlled comparison, including a corrected motion marker at the clock boundary. A longer native-only replay reaches home keeper possession at clock 65 and stops at an unsupported automatic outlet; the intervening shot/keeper sequence still needs original comparison, so this is not yet a verified first blocker.
+
+The Windows window was not retested for this extended route. Earlier interactive kickoff choices reached another decision for two targets; complete match, halftime, full time and result screen remain unverified. Next compare the sampled shot flight and keeper result to original, then implement the first verified failure and retry both kickoff targets in the window. Overall progress is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+
+
+## 2026-11-15 - Player17 action4 returns to control
+
+The sampled opponent17 action4 now passes the goalkeeper choice, advances the original four-tick clock, runs field movement and returns to player17 control. Native and original represented checkpoints match at action preparation, clock76, field movement and control. The transitional control-entry snapshot canonicalizes the selected goalkeeper prefix earlier than the original, so exact equality at that intermediate boundary is not claimed. A further 51 controlled player17 boundaries match, including an original action2 decision observed through its real scheduler. A later control tick at (55,117) reaches the original goal-area action at clock72 and is represented in native; the subsequent opponent goal-area sequence remains the next blocker. Controlled random samples and cooperative presentation acknowledgements do not establish live timing or a playable full match.
+
+The focused original comparison includes the new action4 and goal-area boundary. Earlier Windows kickoff interactions reached another player decision for two targets, but this extended continuation remains headless. Next trace the original goal-area action after clock72, implement its supported choices and continue from the same recorded controls, then retry both kickoff routes in the development window. Halftime, full time and result screen remain unverified; overall progress is unmeasured. Suggested model: GPT-6.1 Terra High.
+
+
+## 2026-11-15 - Recorded route reaches another goalkeeper choice
+
+Continued the sampled first-match route using the native engine and controlled original CPU observations. Player21's goal-area shot now matches the original through preparation, clock, flight, goalkeeper choice and catch. The original keeper retains Y=124 while penalized; the guarded outlet starts at x=4 and reaches player8. A same-cell player8 pass is contested and opponent12 wins; his pass reaches opponent20. Player20's one-two is weakened by player1 and returns to player20, whose shot is caught. A second guarded outlet reaches player9. For player9's five-defender pass, the original delays parts of the defender presentation until the fifth defender; native now matches each represented preparation, comparison and clock checkpoint. Another same-cell race gives opponent17 possession.
+
+Opponent17 passes to player19. Player19's one-two is blocked by player1 using the original one-two comparison table; the loose ball is recovered by opponent17 at (59,106), clock 80. The original and native match recovery, goal-area preparation, goalkeeper selection and four directional/confirmation menu checkpoints; goalkeeper action4 is selected. The recorded-input replay now matches the original opponent17 goal-area choice and preparation: action4/subtype0, power4, using controlled random bytes 103/163. It stops at phase79, clock80, because resolution against the goalkeeper is unsupported. An original-only confirm-assisted trace records result0 and returns player17 to control at clock76; the native continuation has not yet been implemented. These are bounded recorded cases with controlled random samples and cooperative presentation acknowledgements, not general fidelity or a full match. The expanded `tools/check_window_route_20261115.py` checks 705 recorded control/field boundaries and the documented state checkpoints, using private evidence in `../Captain-Majid-analysis/window-diagnostic-20261115`. The newer goalkeeper-area recovery and prompt states, and the player8 and player9 outlet control states, survive match-save roundtrips; this is not a claim that every new intermediate state supports save/reload.
+
+The Windows CMake build succeeded. All 65 registered test commands passed using the direct runner (not CTest), the expanded focused original comparison passed, and 768 action5 projection cases matched the original. A window was opened for a live retry, but capture showed the user's active browser instead of the target window; no gameplay input was sent. Earlier live kickoff tests reached a subsequent player decision for two targets; all later route checks remain headless. Halftime, full time and the result screen are unverified; overall progress remains unmeasured. Next isolate opponent17 action4 resolution against the goalkeeper, compare its execution and result to the original, then continue and repeat both kickoff routes through window controls. Suggested model: GPT-6.1 Terra High.
+
+
+## 2026-11-15 - Goalkeeper restart and player21 goal-area choice
+
+The sampled action5 goalkeeper restart now continues through formation, player1 outlet, pass flight and player1 control. A subsequent player1 pass meets defenders 17 and 19: original and native agree on the nonterminal first contact, block, player16 recovery and control. Player16 then passes to player21, who enters the goal area. Original/native represented snapshots match the pass handoff, area entry, preparation, empty defender selection and the sampled shot choice (action 0/subtype 1, random 44/45). The original retains defensive action 2 and goalkeeper Y 124 through this sequence; native preserves them. The three player21 area states survive save/reload. `tools/check_window_route_20261115.py` includes these checkpoints alongside 208 earlier and 143 player1 controlled journey boundaries. Private original evidence remains under `../Captain-Majid-analysis/window-diagnostic-20261115`.
+
+The continuous recorded-input headless replay now stops at player21 shot execution, phase 78, clock 120, score 0-0; that is the first known blocker on this sampled continuation. Random samples and presentation acknowledgements were controlled, and this does not establish live presentation fidelity. The Windows window was not interactively retested for this continuation because another game was active; offscreen renders of the new numbered goalkeeper defense menu were inspected. Earlier live kickoff choices reached the next player decision. Full match, halftime, final whistle and result screen remain unverified; overall progress is unmeasured. Next compare player21 shot preparation and resolution with the original, implement the supported route, and retry both kickoff choices in the window. Suggested model: GPT-6.1 Terra High.
+
+
+## 2026-11-15 - Goal-area prompt and action5 preparation
+
+The Windows development renderer now shows the goal-area defensive prompt, its directional options and selection. Inspected offscreen renders from the recorded prompt and selected-choice snapshots; live keyboard use was not retested because another game was active. The labels use provisional action numbers pending verified names. The existing headless menu-control comparison remains valid.
+
+With the recorded player15 goalkeeper choice and controlled random 71/206, original and native represented states now match at opponent action5/subtype0 selection. A new optional CMJSHOTi extension exports private action5 selector and move data; with this pack, the original and native also match the prepared power5/cost40 state. The older h pack still loads and matches through choice but lacks action5 preparation data. For the sampled goalkeeper action4, the original skips the defender comparison; native now matches the original through that skip, clock decrement, player movement and action5 goalkeeper-penalty application. Preparation and penalty states survive match-save roundtrips. An action5 projection helper matches 768 original CPU cases across all 256 directions and three coordinate/fraction samples. The return flight now retains its direction and velocity low bytes in the match state; match-save version 17 persists them and older save versions remain readable. The sampled native replay matches the original out-of-bounds ball position (35,131) and the ensuing home goalkeeper restart placement (52,124), including cleared statuses and goalkeeper penalty. The restart state survives match-save roundtrip. The goalkeeper restart formation now also matches the original using the new private j pack; the sampled goalkeeper selects player1 as its outlet recipient, and that selection survives match-save roundtrip. The next unsupported step is executing the outlet; the original-only trace continues to player1 control at score 0-0 and clock 135. The original-only confirm-assisted trace later reaches home player1 at (68,92), clock135, score 0-0; it does not establish the missing intermediate rule or live original presentation.
+
+Original routine $9e0d uses restart formation selection 10, now exported in CMJSHOTj. The original keeper Y at $0308 is retained through this sampled route; native now retains its captured value across the player5 interception and player15 restart. Private pack: ../Captain-Majid-analysis/field-ai-j-20261115.cmjpack. Older h and i packs remain readable. Full Windows build succeeded. The focused original/native checker ran with both h and i packs and matched the new represented checkpoints; 208 controlled journey boundaries remain matched. Full-match progress is unmeasured; halftime, full time and the result screen are unverified. Next trace and implement the goalkeeper outlet from the restart formation to player1, then repeat both kickoff routes through window controls. Suggested model: GPT-6.1 Terra High.
+
+
+## 2026-11-15 - Recorded window route reaches goalkeeper defense
+
+Further original-only investigation: with confirm supplied at simulated presentation acknowledgements, the controlled player15 action-5 trace continued to an original player1 control boundary (ball 68,92; clock 135; score 0-0). This is an observation of one seeded path, not an implemented native rule or a live presentation verification. The cooperative trace reached that boundary after 759 acknowledgements; its intermediate resolution still needs to be isolated before implementing the continuation.
+
+Reproduced the prior phase 336 stop in a private diagnostic window from first-match kickoff. The recorded pass to player 7 encounters opponents 19, 20 and 21. At the first defender, original CPU and native both produce result 1, loss 1; the original reduces pass power 7 to 6 during contact and changes facing. Defender 20 then intercepts; represented original/native states match preparation, both comparisons, contact, possession and player-20 control. Match-save roundtrips cover the new result-1 comparison and clocked state. The previous generic message called this flight contact, but the stop was a pre-flight defender comparison.
+
+With the recorded native input sequence and explicitly injected provisional random bytes, original/native represented states match 65 subsequent player-20 control/field boundaries and his action-2 decision, then the single-defender skip menu and action-3 one-two choice. The one-two reaches defender 7: the original uses the one-two comparison table, giving result 2, not the ordinary-pass table's result 0. Native now uses that table for this observed route; the block, opponent player-14 recovery and control setup match. The retained defensive action is preserved from this observed block. Another 39 controlled player-14 boundaries and two AI choices match; its ordinary shot, nine flight/keeper-entry boundaries, keeper menu and catch match. The keeper Y from the original kickoff formation is retained for this sampled catch. The automatic outlet reaches home player 5; five flight cell/callback pairs and five represented outlet checkpoints match. A further 39 controlled control/field boundaries reach player 5's defended decision. His pass is intercepted by player 15; preparation, comparison and possession match after correcting the observed facing. Another 64 controlled player-15 boundaries and an intervening AI choice match.
+
+Player 15 chooses an ordinary one-two with player 12. Original/native represented choice, preparation, clock, moved target, returned goal-area entry, goal-area setup, keeper selection, defensive prompt and four goalkeeper-menu states match. The headless replay reaches completed goalkeeper action 4 at clock 148, then stops at phase 72: the opponent goal-area AI continuation is not implemented for this case. An original-only controlled observation with the next random bytes 71/206 selects opponent action 5/subtype 0, power 5; it reaches result 0 and clock 147 before an initial observer limit; a later confirm-assisted trace reached the player1 boundary described above. No native outcome beyond the completed menu is claimed.
+
+Private captured inputs, RAM, temporary diagnostic executable and original traces are under ../Captain-Majid-analysis/window-diagnostic-20261115. `tools/check_window_route_20261115.py` runs the focused saved-state regressions and compares represented checkpoints against those private traces. The full Windows CMake build passed. All 65 registered test commands passed through a direct runner because ctest was not available on PATH or in the local CMake bundle; this is not a CTest invocation. The normal window was rebuilt, but the post-fix end-to-end retry was interrupted after player 7 possession when focus changed; the later route was exercised headlessly, not visually verified. Timing, random scheduling, presentation acknowledgements, live audio, halftime, full time and the result screen remain unverified. All pre-existing uncommitted work remains; no ROM-derived files were added to Git. Overall progress is unmeasured. Next expose and verify the goal-area defense prompt in the window, isolate and implement the observed action-5 continuation against the original, then resume from the same controls and repeat both kickoff targets. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-15 - Live first-match pass checks
+
+Built the Windows development window from the current worktree and played two fresh first-match starts using the h private pack and default seed. In the first run, a pass targeted left reached home player 3 and the next action menu opened. In the second, a pass targeted down reached home player 7 and the next action menu opened. A subsequent pass targeted right stopped visibly at unsupported pass-flight defender contact, phase 336, with the previous state preserved. Input timing was interactive, so these observations alone do not establish deterministic original parity or exact defender details. The first two passes were not independently compared against the original in this run. No gameplay rules were changed. The current tree's full test suite was not run in this session; the window target built successfully. Next reproduce the phase 336 state with a recorded input/state capture, compare its defender contact with the original, and implement only the evidenced underlying route before retrying both live paths. Halftime, full time and result screen remain unverified; overall progress is unmeasured.
+
+
+## 2026-11-15 - Phase 336 diagnosis
+
+The previous window message labels the stop as pass-flight defender contact, but phase 336 is ordinary_pass_defender_prepared: the defender comparison before pass dispatch. The runtime catches invalid_argument from compare_first_ordinary_pass_defender and maps it to the generic contact message; it can also stop if the prepared defender has a move effect. The comparison deliberately rejects outcomes that have not been observed or implemented, so the message alone does not identify the exact rejected condition. Existing private first-encounter captures cover other controlled scenarios, not this player 7 window run. The window does not currently record the stopped state or input timing, so the exact live run cannot yet be reconstructed from its screenshot. No engine change or original comparison was made. Next capture the stopped session and input sequence privately, inspect its defender preparation and calculated comparison, reproduce it with the original CPU observer, then implement and verify the specific result. The previous two window kickoff observations remain as recorded; no additional live play or tests were performed. Full match progress remains unmeasured.
+
+
+## 2026-11-14 - Player6 pass intercepted by player12
+
+Continued the controlled opponent player17 journey through an ordinary shot: the original and native match shot preparation, 13 flight and goalkeeper-entry boundaries, and home goalkeeper0's result3 catch. The keeper outlet reaches home player6, and 377 further control boundaries match to a four-defender encounter at (207,157), clock91. With captured pass target inputs, defender choices are 1, 2, 0, 2 for players12, 13, 15 and21. The first defender intercepts: the original and native match pass preparation, defender preparation, comparison, handoff at clock90 and subsequent player12 control at (201,157), side11. The sampled third defender's block and terminal interception are narrowly guarded to the observed context; unsupported cases remain explicit. Handoff and control snapshots roundtrip.
+
+The continuous private original/native checker passes through player12 control. The Windows full build passed; the 65-test CTest run is in progress for the current engine build. Original input and random samples are controlled and presentation requests are acknowledged; this is not live timing, audio, rendering or general match coverage. Private evidence: ../Captain-Majid-analysis/home6-four-defender-pass-20261114. Work remains uncommitted. Next compare player12's continuation and next decision against the original, then extend only observed behavior. Overall progress is unmeasured; a complete playable match and desktop acceptance remain unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Opponent passes onward to player17
+
+Continued the controlled goalkeeper-outlet sequence from player19 control. Original/native states match 24 control boundaries to player19's decision at clock131, its action2 choice and clock, and 38 more boundaries to another decision at clock128. Both then choose action1 toward player17, initially cell97. Corrected the captured pass-presentation facing for this specific player19 scenario; original/native represented states match pass preparation, clock, handoff, target, flight setup, player17 reception and control setup. The route uses controlled random samples and acknowledged display requests; it is not evidence of unsimulated live timing, audio or graphics. The continuous checker passes through this player17 control boundary.
+
+Full Windows build and all65 CTests passed before the latest narrow facing change and new private replay regressions; rerun the full suite for the latest tree. Private original observations stay outside Git. Next continue player17's control to the next decision or contact and compare original behavior, then extend any evidenced gap. Current work remains uncommitted; overall progress is unmeasured, and a complete playable match and desktop acceptance remain unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Player19 next decision traced in original
+
+After the compared player21-to-player19 pass and control setup, a separate controlled original CPU continuation with the corresponding provisional random sequence reached player19's next cell decision after24 control/clock/field boundaries: owner19 at (135,120), clock131, no defenders. The original choice for the following controlled seed is action2/subtype0; an additional original-only observation returns to player19 control at clock130. These new observations have not yet been compared to native checkpoints and are not proof of a live match. Private original checkpoint: ../Captain-Majid-analysis/player8-direct-outlet-control-20261114/player19-next-original.ram. The existing replay checker now accepts a future player19 journey log but no native journey is asserted yet. The full Windows test run is underway after the player21 pass changes. Next capture the corresponding native journey and compare each original boundary, choice and continuation. Overall progress remains unmeasured; a complete playable match and live desktop acceptance remain unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Player21 pass reaches player19 control
+
+With corrected original random-byte injection, the controlled player21 continuation matches through 13 movement/control boundaries and contact with home defender4. Traced the original to its defensive menu; native now reproduces the observed field presentation resets and menu cursor/flash changes for this scenario. Original/native snapshots match the menu, defender4 skip direction, confirmation, registration and completion. With these explicitly supplied inputs, both choose player21 ordinary pass action1 initially toward player19, prepare power7, and match the pass clock and handoff. Following the field movement, the target is player19 at cell137, distance3. Flight setup and three cell/callback pairs match, including defender4 entering the flight prefix; the skip-defense continuation reaches player19 and original/native control setup matches. Ball ownership at that final compared boundary is side11/player19.
+
+This is one controlled input/random sequence with display acknowledgements, not general confrontation, unassisted AI, live presentation or a complete match. The corrected continuous checker passes through player19 control; private original state remains outside Git. Full Windows build and all65 CTests passed on a preceding intermediate tree; a fresh full run is required for the latest changes. Current work remains uncommitted. Next continue player19's control to its next decision or interaction, compare every boundary, and extend only evidenced behavior. Overall progress is unmeasured and live desktop acceptance remains unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Player21 contact matches after correcting replay input
+
+Corrected the comparison harness for the first player21 field round: the original must receive the random bytes at the start of the round, while the earlier diagnostic incorrectly supplied the byte left after the native round had consumed random bits. With the corrected input19/217, the original and native represented states match through all13 control and movement boundaries, reaching contact with home defender4 at clock134. The prior movement mismatch and original-only defender observation were artifacts of the incorrectly injected random byte; the temporary native guard has been removed. The complete controlled outlet now continues from goalkeeper11 possession through player21 reception and defender4 contact. As before, presentation acknowledgements and fixed random inputs are not evidence of live hardware timing or graphics.
+
+The corrected continuous checker passes. A Windows full-build/65-CTest run was started on the prior guarded tree; rerun it after these final source and checker changes. Next trace the actual original confrontation menu for player21 versus defender4, compare its inputs, attacker choice and contact, and continue until control changes. Private data remains outside Git; work is uncommitted. Overall progress is unmeasured and a complete playable match and desktop acceptance remain unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Player21 outlet continuation and guarded movement mismatch
+
+After goalkeeper11's result3 possession, preserved original ball fractions181/106 through the goal-area entry and outlet, reproducing flight initialization and four original cell/defender-callback pairs. The controlled outlet arrives at cell174, opponent player21 receives, and original/native represented states match through control entry and setup at (163,132), clock135. Another 12 native control/clock boundaries match the original up to field-round pending at clock134. The original-only next round selects home defender4, but two actors' movement/target bytes differ from the native calculation. The sampled native transition is now guarded as unsupported and leaves the input state unchanged; no defender-contact or later result is claimed as native parity.
+
+The preceding full Windows build and all65 CTests passed before the final guarded-round and diagnostic changes; run the full suite again for the latest tree. The continuous private original/native checker passes through the 12 matched player21 boundaries. Evidence for the original disputed round: ../Captain-Majid-analysis/player8-direct-outlet-control-20261114/player21-first-round-original.ram. The original CPU observer uses controlled random inputs and cooperative display acknowledgements, not NMI, live rendering, audio or hardware timing. Next isolate the two movement/target differences against original field-round actor polling, implement the evidenced correction, remove the guard only after a regression matches, and continue confrontation/control. Current work remains uncommitted; overall progress is unmeasured and a complete playable match and desktop acceptance are unverified. Suggested model: GPT-6 Astra High for original actor-poll tracing.
+
+## 2026-11-14 - Goalkeeper outlet reaches player21 control
+
+Preserved the existing ball fractions when the controlled player8 journey enters the captured goal-area action. The original retains fractions181/106 throughout this route; the native previously discarded them. The goalkeeper outlet now initializes direction128 and velocity(-256,0), traverses cells222, 210, 198 and186 with four empty defender callbacks, arrives at cell174 and transfers possession to opponent player21. Original/native represented state matches at each of those flight cells, callbacks, arrival, player21 handoff, control entry and control setup. Player21 controls at (163,132), clock135. The native flight and intermediate possession states save/reload. This is a guarded, controlled sequence with acknowledged presentation; it does not establish general goalkeeper-outlet coverage, live timing/rendering, or a completed match.
+
+Continuous original/native replay passed through player21 control. Full Windows build passed; the all65 CTest run was started after the final code changes and is still running at the time of this log entry. Private stack-preserving evidence: ../Captain-Majid-analysis/player8-direct-outlet-control-20261114. Current work remains uncommitted. Next continue the controlled player21 control cycle to the next decision/contact and compare its original behavior; finish and record the running test suite. Overall progress remains unmeasured and desktop acceptance is unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Goalkeeper outlet target reproduced
+
+Continued goalkeeper11's captured result3 possession through original C633/DDFD. The native replay now selects outlet player21 from the captured random byte, places the ball at (204,132) using the saved goalkeeper position, chooses ordinary pass action1, and resolves target cell174, distance4 and counter26. Added saved phases511..514; each roundtrips, and the target is validated against player21's position. Original/native represented snapshots match at DE11, DE2B, DE35 and DE64. Original-only flight initialization at E773 is captured but not yet implemented or compared: player21 has not yet been shown to receive the pass. Original presentation waits remain explicit acknowledgements, not live rendering, audio or frame scheduling.
+
+Full Windows build and all65 CTests passed; the complete continuous original/native checker passed through the new target state. Private traces: ../Captain-Majid-analysis/player8-direct-outlet-flight-20261114; current work remains uncommitted. Next implement and compare this outlet's numeric flight and each defender/arrival boundary, then follow actual possession and control. Overall progress is unmeasured; a complete playable match and desktop acceptance remain unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Direct goalkeeper possession reached in native replay
+
+Connected the controlled player8 direct shot to goalkeeper11 preparation, comparison and result3 possession in saved native phases508..510. Original and native represented session bytes match at bank26:873A preparation, bank26:8771 comparison and fixed-bank C633 possession; the native keeper owns the ball on side11 at (197,124). Each new state saves and reloads; tests reject an incorrect owner and an inappropriate presentation input without changing the state. The transition uses the verified action5 content, base8/effect152/cost50 and comparison strength4/score64/result3. It is narrowly guarded to this captured route, not general goalkeeper-action or live-match coverage. The original comparison reads a prior shot-distance byte that is not represented here; this path only proceeds when the keeper timer is zero, for which that byte cannot affect the adjustment.
+
+A full Windows build and all65 CTests passed. The h-pack continuous replay and original checker passed through the new possession boundary. Original display effects are acknowledged rather than rendering or hardware timing. Older g content remains supported for earlier replay stages but lacks the new direct-keeper section. Private original evidence remains outside Git under ../Captain-Majid-analysis/player8-direct-shot-handoff-20261114; current work is uncommitted. Next trace original C633 goalkeeper possession to its next playable action, then implement and compare its represented boundaries. Overall progress remains unmeasured; a complete playable match and live desktop acceptance are unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Direct goalkeeper preparation verified; original possession traced
+
+Added optional CMJSHOTh content for direct goalkeeper actions5/6, exporting each move by its own original pointer (action6 aliases an earlier record), the skill selectors and ordinary-shot comparison tables. Previous pack versions remain readable; a private h pack is identical to its g predecessor apart from the version byte and the appended 20-byte section. Implemented subtype0 goalkeeper preparation using the existing profile and strength curves. A controlled original-CPU differential matches 1,536 constructed cases across actions5/6, all 256 levels and three low-stamina values; in the captured action5 case the original and native preparation yield base8, effect152 and cost50. Preparation does not itself debit stamina. This validates preparation, not other subtypes or the later match-runtime transition.
+
+Extended the stack-preserving original shot observer through the result3 handler. In the controlled player8 shot, original possession changes from side0/player8 to side11/goalkeeper11 at bank30:C633; ball coordinates remain (197,124). This is original-only: native still stops after shot preparation, before direct goalkeeper preparation, comparison and possession. The observer acknowledges 322 cooperative presentation waits and does not emulate live timing, rendering or audio. Full Windows build, all65 CTests, 512 direct-comparison differential cases, and the continuous original/native replay using the h pack passed. Private output is in ../Captain-Majid-analysis/player8-direct-shot-handoff-20261114 and field-ai-h-20261114.cmjpack; no original data is committed. Next add saved, validated runtime phases for goalkeeper preparation, comparison and result3 possession, compare each boundary with the original, then continue from the keeper handoff. Current worktree remains uncommitted. Overall progress is unmeasured; a complete playable match and live desktop acceptance remain unverified. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Direct goalkeeper comparison arithmetic verified
+
+Implemented a separate direct goal-area keeper comparison: original 64-based attack ratio, keeper state adjustment divided by4, saturation and original thresholds. The original special-action context is the menu route, not the variation-table selector: an initial action6 test exposed this distinction and the implementation keeps them separate. Added check_direct_keeper_comparison_original.py; 512 constructed original CPU comparisons match for actions5/6 across varied power, goalkeeper base strength, random bytes and timer/penalty values. The supplied goalkeeper base and original action0 table entries are controlled inputs; this does not yet verify goalkeeper preparation or a live match outcome. Full Windows build, all65 CTests, continuous replay and existing original checker pass.
+
+Original bank28:828F chooses keeper skill selectors from82C0 (action5=28, action6=27), then move pointers from959E+2*action. Subtype0 records for both cost50; the action6 pointer aliases an earlier address, so do not assume sorted move lists. Original direct mode4 variation pointer is8D9B with action0/action5 index0 and action0/action6 index1, eligibility at87D7 and thresholds87DD. Private source remains in ../Captain-Majid-analysis. Next export bounded direct-keeper move and comparison content in a backward-compatible pack section, implement goalkeeper preparation, then connect the verified comparison and original result handler. Current worktree remains uncommitted. Overall progress unmeasured; complete playable match and visible desktop acceptance remain unfinished. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Player8 direct goalkeeper shot prepared
+
+Implemented the captured route3 ordinary-shot preparation after player8 selects action0 against goalkeeper11. The keeper's preselected action5 is retained; player8 spends80 stamina and the shot power is4. Native and stack-preserving original represented states match at bank26:871B, and the prepared state saves/reloads. The continuous checker reconstructs the original from E2AB with the two captured menu-poll random seeds and verifies this boundary. Full Windows build, all65 CTests, continuous original checker and 256-value direct keeper AI differential passed.
+
+The original next prepares goalkeeper action5 and compares through873A/8771 (result3 in the controlled sample). Native deliberately stops after attack preparation: action5 keeper preparation and its separate mode4 comparison/handler remain unimplemented. Trace the original goalkeeper profile/move tables and mode4 range/threshold content before implementing; preserve original arithmetic and record possession. Controlled random/presentation acknowledgements are not live original frame, rendering or audio evidence. Private trace: ../Captain-Majid-analysis/player8-direct-shot-repro-20261114. Current worktree remains uncommitted. Overall progress unmeasured; complete playable match and visible desktop acceptance remain unfinished. Suggested model: GPT-6 Astra for original-call tracing.
+
+## 2026-11-14 - Direct goalkeeper choice sampled and retained
+
+Traced player8's route3 goalkeeper selection from goal-area entry E2AB with its caller stack intact. The goalkeeper chooses before the human menu, based on the entry random byte. For this first-fixture generic keeper, 256 constructed byte samples produced original action5/subtype0 for128 values and action6/subtype0 for128; the native selector now matches all256. Other keeper profiles and route/action combinations remain guarded. The captured entry random32 selects action5, which native now retains through both shot-menu polls and save/reload. Added tools/check_direct_keeper_ai_original.py and a reproducible --shot-poll-seeds option to trace_goal_area_action.py. Full Windows build, all65 CTests, continuous original checker and 256-sample differential passed.
+
+The stack-preserving original shot replay with menu poll seeds4037149555 and2840287669 reaches action0 power4, goalkeeper action5/subtype0 and result3 at8771. This is an original-only observation: native shot preparation and goalkeeper comparison/outcome remain unsupported. A diagnostic that restarted at8732 initially appeared to produce action5 for every random byte because it reused the previously selected action; the corrected verifier starts at E2AB and observes selection before the menu. Private trace: ../Captain-Majid-analysis/player8-direct-shot-repro-20261114. Next trace the selected keeper-action5 comparison data and handler, then implement and compare preparation, contact and resulting possession. Current changes remain uncommitted; overall progress is unmeasured, and a complete playable match and live desktop acceptance remain unfinished. Suggested model: GPT-6 Astra for original-call tracing.
+
+## 2026-11-14 - Player8 direct goalkeeper menu and shot selection
+
+Traced original player8 goal-area action E2AB through bank26:86F6 to the human menu: it selects goalkeeper11, sets menu route3 and preserves the earlier defender cursor2/flight flag1. Native now reproduces the captured menu state and ordinary-shot direction/confirmation polls; all represented boundaries match, and the menu saves/reloads. Added tools/trace_goal_area_action.py and integrated the original menu and poll comparisons into the continuous checker. Windows build, all65 CTests and the private continuous original comparison passed. Acknowledged menu presentation does not verify live graphics, audio or frame timing.
+
+Next trace the selected action0 shot and goalkeeper choice/comparison in the original from this route3 menu, preserving its call stack. Native currently returns unsupported phase at the selected-shot preparation boundary; do not infer a goalkeeper outcome. Private checkpoints: ../Captain-Majid-analysis/player8-direct-goal-menu-20261114 and rebound-two-defender-repro-20261114/player8-goal-area.ram. The original trace sets no extra menu choices, uses captured state, and acknowledges107 display waits. Current changes remain uncommitted. Overall progress unmeasured; complete playable match and visible desktop acceptance remain unfinished. Suggested model: GPT-6 Astra for original-call tracing.
+
+## 2026-11-14 - Player8 reaches attacking goal area
+
+Continued from player8 control at (163,124), clock145. Original/native represented states match through 129 control and movement boundaries to goal-area action at (197,124), clock135. The saved prior pass leaves defender cursor2 and flight flag1 at this boundary in the original; the native phase validator now preserves that captured state. Added this bounded goal-area transition and save/reload test. The control-clock runtime now converts unsupported invalid-argument transitions into an atomic capability error instead of throwing out of step_match. Windows build, all65 CTests, continuous replay and extended original comparisons passed.
+
+Next trace and implement the goal-area action/menu with the actual captured goalkeeper positions. The original still has retained kickoff formation and pass residue; do not clear these without observing original writes. Private original checkpoints: ../Captain-Majid-analysis/rebound-two-defender-repro-20261114/player8-goal-area.ram; native checkpoint: equalizer-continuous-verified-rebound-player8-journey-128.cmjsession. Random inputs and display acknowledgements are controlled, not live original timing/rendering. Current changes remain uncommitted. Overall progress unmeasured; complete playable match and visible desktop acceptance remain unfinished. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Two-defender pass reaches player8 control
+
+Implemented the sampled pass dispatch after defender20, including a separately verified clock tick and field movement. Original/native match the dispatch, target, seven flight boundaries, arrival, recipient handoff and control: home player8 controls at (163,124), clock145. Control saves/reloads. Extended the original observer with explicit independently verified defender-action inputs and numbered contact/flight snapshots; a fresh private replay reproduced the full comparison via --two-defender-original ../Captain-Majid-analysis/rebound-two-defender-repro-20261114. Actions1/1 and random137/92 are controlled; presentation is acknowledged, not live NMI/audio/rendering. Windows build, all65 CTests and continuous private replay/checker passed.
+
+Next follow player8 possession toward a playable match. The implementation is bounded to captured contexts; overall progress remains unmeasured, and visible desktop acceptance is unfinished. Current worktree remains uncommitted. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Two-defender contact comparisons verified
+
+Traced original writes to ball variant without resetting the menu call stack. For the sampled pass, variant stays0 through first defender17; it becomes2 before defender20. The same original boundaries show facing0/last-cell1 at the first defender, then facing64/last-cell129 at the second. Updated the bounded runtime transitions and result1 handling accordingly. Original/native represented states match both defender preparations, both comparisons (score149, result1, strength3, loss0), and both contact-clock updates. The continuous test asserts arrival at the second contact clock; the next dispatch remains explicitly unsupported. The reusable checker accepts --two-defender-original for these six boundaries. All65 CTests, Windows build and full private original comparison passed.
+
+Original choice actions1/1 were independently checked with the native-sampled bytes. The original replay explicitly sets those verified actions, fixes random137/92 at preparation/comparison, and acknowledges presentation; it is not live original rendering or timing. Next trace original dispatch at80ED and compare the subsequent pass flight and recipient possession before extending the runtime. Private checkpoints: ../Captain-Majid-analysis/rebound-variant-write-observation; native files use equalizer-continuous-verified-rebound-two-defender-pass prefix. Current changes remain uncommitted. Overall progress is unmeasured; complete playable match and visible desktop acceptance remain unfinished. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Two-defender ordinary pass investigation
+
+At player5's clock148 encounter with defenders17/20, selected ordinary pass and aimed at player8. Original/native action-menu polls and pass-target initialization match; the reusable checker now covers these boundaries. Original generic AI choices at the native sampled random bytes are action1/subtype0 for both defenders. The native continuous diagnostic reaches the first defender comparison but returns unsupported capability7. All65 CTests and the extended original checker pass; the diagnostic intentionally records that unsupported result rather than treating it as a passing contact comparison.
+
+A constructed original replay with both verified choices explicitly set and random137/92 before attacker preparation/comparison gives first result1, strength3/loss0, and eventually player8 control. However, its defender-prepared RAM has ball variant0 while the native checkpoint has variant2; the full represented boundary comparison therefore fails. Do not implement the result or claim end-to-end parity until this discrepancy is traced through the original presentation/callback and sampling order. A separate controlled155/195 replay gives first-defender interception and player17 control, but is a different sample and does not validate the native sequence. Private observations: ../Captain-Majid-analysis/rebound-two-defender-pass-real-20261114 and rebound-two-defender-pass-20261114; native diagnostic files share equalizer-continuous-verified-rebound-two-defender-pass prefix. Next trace ball-variant writes without resetting the original call stack, reconcile presentation semantics, then compare both defender contacts and possession. Overall progress unmeasured; playable match and visible desktop acceptance remain unfinished. Suggested model: GPT-6 Astra for original-call tracing.
+
+## 2026-11-14 - Home kickoff reaches two-defender action menu
+
+Continued the 1-2 kickoff with player5 moving right. Original and native represented states match through 65 control, clock and field boundaries, then contact with defenders17 and20 at clock148 and the resulting human action menu. Extended the continuous replay and original checker to cover the journey and menu. All65 CTests and the private original comparison passed. No new gameplay rule was inferred; this increment verifies existing behavior. Controlled random samples and presentation acknowledgements are not live NMI, audio or rendering.
+
+Next choose and trace an action against both defenders, compare contact outcomes and possession, and continue the playable match. Current private original checkpoints are ../Captain-Majid-analysis/rebound19-shot-original/journey-last.ram and contact-menu.ram; native snapshots share prefix equalizer-continuous-verified. The current worktree remains uncommitted. Overall progress is unmeasured; complete playable match and visible desktop acceptance are unfinished. Suggested model: GPT-6.1 Terra High.
+
+## 2026-11-14 - Rebound goal restart and kickoff compared
+
+Continued player19's verified 1-2 rebound goal through post-goal cleanup, kickoff formation, receiver selection, ball placement, handoff and control. All six represented boundaries match the original: home player5 controls at (108,108), clock153. The restart saves/reloads byte-identically. The reusable original checker now includes these boundaries. Windows build, all65 CTests and the continuous private replay/original comparison passed. Controlled presentation acknowledgements do not verify live original rendering, NMI, audio or frame timing.
+
+Next follow player5's possession from this 1-2 kickoff and trace the next unsupported gameplay action. The represented match remains incomplete; overall progress is unmeasured, and visible desktop acceptance remains pending. Suggested model: GPT-6.1 Terra High. Private evidence: ../Captain-Majid-analysis/rebound19-shot-original.
+
+## 2026-11-14 - Player19 rebound shot and goal compared
+
+Continued the goalkeeper punch recovery to player19's unopposed shot. Original/native represented states match defensive selection, shot choice/preparation, clock and field movement, goalkeeper entry and comparison, and goal registration: score 1-2. Original retains the previous ball cell5 and fractional bytes249/166 during recovery; its next shot checks that retained cell before calculating flight, reaching the keeper without a flight. Native now preserves that observed bounded behavior and the intermediate states and goal save/reload. Extended the private original checker with --rebound-shot-original. Windows full build, all65 CTests, continuous replay and original comparisons passed.
+
+This is one controlled sequence, with acknowledged presentation rather than live original rendering. Next compare and implement the post-goal restart and continue the match; restart is not yet verified for this goal. Private evidence: ../Captain-Majid-analysis/rebound19-shot-original. Overall progress remains unmeasured; a complete playable match and visible desktop acceptance remain unfinished. Suggested model: GPT-6.1 Terra High.
+
 ## 2026-11-14 - Unopposed shot, goalkeeper punch and rebound verified
 
 Continued player17's power7 shot through no-defender dispatch, all five flight boundaries, goalkeeper entry and result2 punch. Original/native represented states match through player19 recovering the rebound at (60,140), clock154, and entering goal-area phase65. Rebound goal-area state saves/reloads byte-identically. Added durable comparisons for these shot/save/rebound boundaries to check_confirmed_pass_contact.py via --shot-original. Full Windows build, all65 tests, continuous replay and original comparisons passed.
@@ -455,7 +3042,7 @@ An original-only cooperative trace started from a captured first-fixture action 
 
 Added a provisional first-match constructor and Windows `--first-match` entry using private Y content. Y retains X and exports the first original home lineup; the engine computes level-zero stamina from existing profile and stamina-curve tables. Original CPU routines A8B7 and DB62 matched all 22 roster records in the first-match emulator capture. Instrumented original startup showed presentation initialization writes $0469=1; the snapshot model currently stores that shared byte as the high byte of experience slot10. This is a captured first-fixture initialization, not general campaign setup.
 
-Without a RAM snapshot, the engine builds the represented 0–0/30:00 first-fixture state and carries it through formation, kickoff receiver and player control. Eight emulator runs intervened on the first kickoff random byte; the native formation, handoff and control state matched all five possible receivers after explicitly normalizing provisional versus original presentation RNG. The default demo seed is 3. The development window's off-screen render check succeeded, but a live-window startup has not been verified. A neutral native run reached the first two-defender action menu at clock175; generic opponents and multiple-defender pass handling remain unfinished. The original timing, audiovisual presentation and complete match remain unverified. Private evidence: ../Captain-Majid-analysis/libretro-isolated-6d1ef9ee/built-first-kickoff-rng-*-20261112, first-match-seed*-native-20261112, initial-kickoff-preformation-20261112.cmjsession and field-ai-y-20261112.cmjpack. Fresh Windows build and 65 registered tests passed; Y/X compatibility and malformed-pack checks passed. Next compare and implement first-fixture generic opponent choices and multi-defender encounters. Overall progress is unmeasured; suggested model GPT-6.1 Terra High.
+Without a RAM snapshot, the engine builds the represented 0â€“0/30:00 first-fixture state and carries it through formation, kickoff receiver and player control. Eight emulator runs intervened on the first kickoff random byte; the native formation, handoff and control state matched all five possible receivers after explicitly normalizing provisional versus original presentation RNG. The default demo seed is 3. The development window's off-screen render check succeeded, but a live-window startup has not been verified. A neutral native run reached the first two-defender action menu at clock175; generic opponents and multiple-defender pass handling remain unfinished. The original timing, audiovisual presentation and complete match remain unverified. Private evidence: ../Captain-Majid-analysis/libretro-isolated-6d1ef9ee/built-first-kickoff-rng-*-20261112, first-match-seed*-native-20261112, initial-kickoff-preformation-20261112.cmjsession and field-ai-y-20261112.cmjpack. Fresh Windows build and 65 registered tests passed; Y/X compatibility and malformed-pack checks passed. Next compare and implement first-fixture generic opponent choices and multi-defender encounters. Overall progress is unmeasured; suggested model GPT-6.1 Terra High.
 
 ## 2026-11-12 - Pass-flight defender and possession
 
@@ -1462,7 +4049,7 @@ Extended the general ordinary-pass state to first-defender preparation and obser
 
 ## 2026-11-09 - Ordinary pass choice recording and preparation
 
-Added score-independent phases333–335/version150 for ordered, explicitly supplied defender choices (currently action1/subtype0) and existing profile-based attacker preparation. The captured startup matched its two choices and preparation, owner9 stamina733→713 and power12; 24 earlier original cases with three defenders matched the same general operations. No defender AI is generated, and defender processing from the new phase remains pending. All 62 registered Windows tests and the 576/1,152-boundary phase317 regressions passed. Overall progress is unmeasured; suggested model Terra High.
+Added score-independent phases333â€“335/version150 for ordered, explicitly supplied defender choices (currently action1/subtype0) and existing profile-based attacker preparation. The captured startup matched its two choices and preparation, owner9 stamina733â†’713 and power12; 24 earlier original cases with three defenders matched the same general operations. No defender AI is generated, and defender processing from the new phase remains pending. All 62 registered Windows tests and the 576/1,152-boundary phase317 regressions passed. Overall progress is unmeasured; suggested model Terra High.
 
 ## 2026-11-09 - Ordinary target confirmation
 
@@ -1938,7 +4525,7 @@ Next trace goal presentation, restart and kickoff. Original input states are con
 
 ## 2026-11-07 - sampled contact returns to field control
 
-- Added a guarded captured presentation checkpoint including observed movement, elapsed/region changes and clock440→439; connected it to the existing opponent control setup and cleared the completed defender choices. Focused tests failed before each implementation and passed afterward, including serialization and changed-owner rejection.
+- Added a guarded captured presentation checkpoint including observed movement, elapsed/region changes and clock440â†’439; connected it to the existing opponent control setup and cleared the completed defender choices. Focused tests failed before each implementation and passed afterward, including serialization and changed-owner rejection.
 - Controlled original/native represented-state comparisons passed: 24 presentation captures, 24 control setups, 264 no-input polls, 24 clock/field-round entries and 24 no-input field updates returning to control. Capture supplies the player movement; it is not live presentation simulation.
 - Original scheduler/presentation acknowledgements are constructed and no live NMI/audio/video or complete playable match is verified. Overall progress remains unmeasured. The prior AI choice and strength remain captured; expand original evidence before implementing them.
 - Full Windows CMake build and all 45 test executables passed. Private evidence: ../Captain-Majid-analysis/area-action4-keeper-result4-restart-20261106/stage0-field-contact-control-20261107. Next extend subsequent field-play inputs/contacts and replace captured presentation/AI with verified live behavior. Suggested model: Sol 6.1 High.
@@ -1977,7 +4564,7 @@ This is the running reference for work between chat updates. Entries distinguish
 - **Next major milestone:** coherent persistent match state and supported phase transitions, with explicit simulation randomness for future online play.
 - **Suggested model:** Sol 6.1 High for original-code tracing and C++ integration. This is a judgment about the task, not a benchmark result.
 
-## 2026-10-27 — completed local checkpoints
+## 2026-10-27 â€” completed local checkpoints
 
 | Commit | Change | Evidence and limits |
 | --- | --- | --- |
@@ -1989,12 +4576,12 @@ This is the running reference for work between chat updates. Entries distinguish
 | `b7ee43d` | Added ordered elapsed keeper recovery. | Original caller observations, native build/usage and fresh static review; full match timing remains pending. |
 | `a7bd1f6` | Extended original tracing through goal/punch/rebound handoffs and corrected the scene's keeper-stage count. | Four continuous original observations, native build/usage and fresh static review; explicit presentation acknowledgements remain necessary. |
 | `2d2ad7c` | Added both native shot directions, controlled original catch observation and separate flight-contact records. | Mirrored slots/energy and explicit input masks reviewed statically; movement selection remained separate. |
-| `61db9dd` | Connected one later flight-contact burst and private pack version3. | Crowded power33→21/ratio22 inspected; terminal handlers remain pending. Make/CMake builds and static review recorded. |
+| `61db9dd` | Connected one later flight-contact burst and private pack version3. | Crowded power33â†’21/ratio22 inspected; terminal handlers remain pending. Make/CMake builds and static review recorded. |
 | `7460549` | Selected candidates from one position/status snapshot. | Cell/cap/borrow rules traced in the original, native builds/usage and fresh static review recorded. Continuous movement remains separate. |
 | `824c253` | Captured terminal later-flight player/recovery handoffs. | Two continuous original observations and fresh static review; native terminal handlers remain pending. |
 | `28cd887` | Added raw16-bit coordinate stepping and stateless development query. | Original boundary observations, Make/CMake builds, normal queries and fresh static review. Full movement remains pending. |
 
-## 2026-10-27 20:25 UTC — resumed work
+## 2026-10-27 20:25 UTC â€” resumed work
 
 - Resumed the uncommitted shot approach increment: original distance adjustment, destination cell, final target position, and loose-ball routing.
 - Eight isolated original observations and four continuous shot observations are recorded privately. These are research observations, not a native differential suite.
@@ -2012,12 +4599,12 @@ Local source commit: `b8d19e0`.
 - Author review covered route gates, subtype handling, separate random stages and pack layout. Independent review remains incomplete due to its usage limit. No automated tests were added or run.
 - Keeper recovery research is next; this does not change the rough full-port estimate yet.
 
-### Keeper recovery — in progress
+### Keeper recovery â€” in progress
 
 - Original inspection identified wrapped byte subtraction, stun precedence, and a single penalty reduction per update.
 - Implementation follows the [recovery plan](superpowers/plans/2026-10-27-keeper-recovery.md). The scene will accept an explicit pre-shot elapsed step; a complete match clock is still pending.
 
-### 2026-10-27 20:33 UTC — recovery implemented
+### 2026-10-27 20:33 UTC â€” recovery implemented
 
 Local source commit: `b7ee43d`.
 
@@ -2027,7 +4614,7 @@ Local source commit: `b7ee43d`.
 - A fresh independent read-only review of both approach and recovery reported no actionable correctness findings, including static inspection of the original routines. It did not run tests or establish full-match equivalence.
 - Full-port estimate remains roughly7%: these are stronger engine components, not a playable match. Next work is the original outcome and next-phase boundary.
 
-### 2026-10-27 20:43 UTC — original goal/save handoffs reached
+### 2026-10-27 20:43 UTC â€” original goal/save handoffs reached
 
 - Diagnosed the stalled original goal trace: omitted graphics-transfer consumption allowed its queue to overwrite script state. Added an opt-in, separately logged one-descriptor host acknowledgement; no original subroutine calls are skipped and full NMI/PPU/audio remain unmodeled.
 - Four original observations now reach goal, punch or rebound handoffs before the next phase. Details and counts are in [continuous shot outcomes](CONTINUOUS_SHOT_OUTCOMES.md).
@@ -2036,28 +4623,28 @@ Local source commit: `b7ee43d`.
 
 Checkpoint evidence: `make -j2 all` completed successfully. Normal interactive usage inspected all four native scenes, including goal count1/active0/kickoff4. Fresh independent static review found no actionable issues and checked the four original reports; no automated tests were added or run.
 
-### Mirrored catch — current work
+### Mirrored catch â€” current work
 
 - The opposite-side original keeper choice now reaches a continuous catch handoff using a disclosed A+Right input mask. A controlled observation retains power33, ratio35 and keeper stamina980; the native scene now supports this mirrored calculation too.
-- A crowded observation identifies four later flight contacts, reducing power33→21. These belong to a different caller from the initial selected-defender loop. The native scene does not yet reconstruct their movement/selection/scheduling.
+- A crowded observation identifies four later flight contacts, reducing power33â†’21. These belong to a different caller from the initial selected-defender loop. The native scene does not yet reconstruct their movement/selection/scheduling.
 - Added separate flight-contact records and an explicit button-mask option to make the original observations reproducible. Details are in [both directions and catch research](MIRRORED_SHOT_SCENE.md).
 - The full-port estimate remains roughly7%. Catch/shot components and their evidence have improved; there is still no playable match or online service.
 
 Checkpoint evidence: Production `make -j2 all` completed successfully. Normal usage inspected mirrored catch, side0 recovery and version1 defaults. Fresh independent static review found no actionable issues and checked both original reports. No automated tests were added or run.
 
-### Later flight-contact calculation — implemented
+### Later flight-contact calculation â€” implemented
 
 Local source commit: `61db9dd`.
 
 - Added one caller-supplied burst after approach and before loose-ball/keeper-status routing. It loads player/move data, applies later result1 loss, and leaves defender stamina unchanged.
-- The crowded native catch now gives four contacts, power33→21 and keeper ratio22, with inspected catch/stamina fields agreeing with the original crowded observation. Live position-based selection and repeated flight-frame scheduling are still missing.
+- The crowded native catch now gives four contacts, power33â†’21 and keeper ratio22, with inspected catch/stamina fields agreeing with the original crowded observation. Live position-based selection and repeated flight-frame scheduling are still missing.
 - Terminal later-flight results stop and report a pending handoff with no keeper calculation; their handler state is not presented as implemented.
 - Private content version3 adds16bytes; versions1/2 remain readable. Original data/exports stay outside Git.
 - Make and CMake production builds completed with no warnings/errors in their captured output; CMake tests were disabled. Normal usage covered crowded catch, controlled catch, older default packs, goal and a pending terminal boundary. No automated tests were added or run.
 - Fresh independent static review found no runtime blocker and corrected one eligibility-table locator. Its two reference values were unchanged, so existing numerical observations remain the same. The reviewed exporter produced a new private11,833-byte pack.
 - Next: select contacts from live positions and implement terminal/restart/recovery phase transitions in persistent state. Full-port estimate remains roughly7%, with no playable match yet.
 
-### Position-snapshot flight selection — implemented
+### Position-snapshot flight selection â€” implemented
 
 Local source commit: `7460549`.
 
@@ -2068,7 +4655,7 @@ Local source commit: `7460549`.
 
 Checkpoint evidence: Make/CMake production builds completed with no warnings/errors. Normal usage retained crowded catch power21/ratio22 and controlled goal power224/kickoff4. Fresh independent static review reported no actionable defects, including cell/status filters, scan/cap/borrow rules and scene placement. Full movement and terminal phase state remain the next work.
 
-### Terminal later-flight research — checkpoint complete
+### Terminal later-flight research â€” checkpoint complete
 
 Local source commit: `824c253`.
 
@@ -2079,7 +4666,7 @@ Local source commit: `824c253`.
 
 Checkpoint evidence: Two original outcome-mode traces and a separate keeper-mode trace reach witnessed pre-keeper boundaries without skipped calls. Native level5 usage still labels the result2 handoff pending. Fresh independent static review found no actionable issues and checked the saved reports. No native terminal handler or new test was added.
 
-### Native position arithmetic — implemented
+### Native position arithmetic â€” implemented
 
 - Traced the next movement dependency: terminal possession changes also update nineteen field-player records, so committing only a new owner would leave inconsistent state.
 - Added original raw16-bit coordinate addition/clamping, retaining fractional bytes and wrap order. Six original observations are recorded privately; the native query is stateless and does not advance the fixture.
@@ -2101,7 +4688,7 @@ Checkpoint evidence: Make/CMake production builds completed without warnings/err
 
 Keep original data private, retain explicit scheduling limits, and continue with Sol6.1 High for tracing/integration. Overall percentage is unmeasured; report achieved capabilities and remaining checkpoints.
 
-## 2026-10-27 21:34 UTC — continuous work resumed
+## 2026-10-27 21:34 UTC â€” continuous work resumed
 
 - User authorized successive tasks without routine approval pauses. Continue from movement into terminal transitions and persistent state while the session is available.
 - Retired the unsupported overall7% figure and added observable [port completion checkpoints](PORT_STATUS.md). Historical percentages are not current measurements.
@@ -2115,7 +4702,7 @@ Local source commit: `fa205cc`.
 - Eight private original observations and normal native query outputs agree on the inspected position/direction/iteration fields. Production Make compilation completed without diagnostics; no automated tests were added/run.
 - Working through the [native field phase plan](superpowers/plans/2026-10-27-native-field-phase.md) continuously. Next are profile speeds, positioning AI and the ordered roster update; independent whole-plan review follows integration.
 
-### Native team phase and prepared terminal tails — checkpoint complete
+### Native team phase and prepared terminal tails â€” checkpoint complete
 
 - Added secondary movement profiles, formation/tactic target selection, and an ordered native field update. Private version4 content keeps original data separate and retains old pack readers.
 - Added239-byte typed field snapshots and `captain-field-lab`, whose state persists between commands. Private snapshots/outputs remain outside Git and exclusive saves refuse existing files.
@@ -2126,7 +4713,7 @@ Local source commit: `fa205cc`.
 
 Checkpoint evidence: Make/CMake production builds completed without warning/error lines. Interactive advancement retains positions across commands. One fresh independent static review found no material implementation defect; current capability summaries were brought up to date. Native/observed snapshot agreement is limited to represented state and the disclosed interrupt-free/prepared boundaries. No automated tests were added/run.
 
-### Native contact clock and phase session — implemented
+### Native contact clock and phase session â€” implemented
 
 - Previous field-phase checkpoint is local commit `3e6d8e6`.
 - Added contact elapsed/status rules, ordered keeper recovery and match-clock events, using private version5 content. Existing content versions remain readable.
@@ -2137,7 +4724,7 @@ Checkpoint evidence: Make/CMake production builds completed without warning/erro
 
 Checkpoint review: One fresh independent static review found no material findings and checked original contact/clock branches, ordering, deferred continuations and bounded formats. Source is committed locally; no ROM/derived files or webpage changes are included. Work continues into rewards/recovery.
 
-## 2026-10-28 — terminal reward integration and handoff
+## 2026-10-28 â€” terminal reward integration and handoff
 
 - Contact-clock/session source checkpoint is local commit `f611ecc`.
 - Added native named-player experience accounting from private replaceable mappings/factors. Original low-byte scaling and16-bit saturation are preserved; experience does not occupy coordinate fields or silently update levels.
@@ -2149,63 +4736,63 @@ Checkpoint review: One fresh independent static review found no material finding
 
 Final checkpoint: One fresh independent static review found no material findings, including original reward byte arithmetic and mapping, saturation, grant counts, resume behavior, backward formats and atomic session updates. Make/CMake production commands returned0 without diagnostics; no automated tests were added/run. Current task is complete as a local source checkpoint. No public push, website change or private game-data upload was performed.
 
-## 2026-10-28 — persistent recovery and prepared control tail
+## 2026-10-28 â€” persistent recovery and prepared control tail
 
 - Resumed from local source commit `92d87ce` under the user's request for the next step. Reused the existing isolated `work` branch and private tools/data; no public website changes.
 - Corrected a research description: original9070 performs special-owner cleanup, not a random-generator call. Added a bounded original recovery observation tool with explicit host scheduler/frame/input/display acknowledgements.
 - Split ball jitter from recipient selection so native field advancement occurs in the original order. Committed ownership updates preserve fractions, clock, experience and keeper role state; possession sound is an event.
 - Added optional recovery context and bounded296-byte session3 snapshots, retaining versions1/2 with missing context explicit. Native `recover` and `continue-recovery` commands retain state and pause at restart, keeper-area and story gates.
-- Eight original recovery observations and seven subsequent boundary observations agree with native represented saved state in manual hash inspection. Joined rewarded contact→recovery→prepared control usage retains clock452/experience2 and transfers owner14/side11 to player2/side0. Repeated recovery after control is rejected without mutation.
+- Eight original recovery observations and seven subsequent boundary observations agree with native represented saved state in manual hash inspection. Joined rewarded contactâ†’recoveryâ†’prepared control usage retains clock452/experience2 and transfers owner14/side11 to player2/side0. Repeated recovery after control is rejected without mutation.
 - Production builds and whole-plan static review are being finalized. No automated tests added/run; observations do not establish live NMI/full-match equivalence. See [NATIVE_RECOVERY_SESSION.md](NATIVE_RECOVERY_SESSION.md).
 
 Review checkpoint: One fresh independent static review found no material implementation findings, including original byte inspection of keeper/story gates, special-owner cleanup and ball-variant initialization. Completed the planned9070 documentation correction in its remaining historical descriptions/comment and marked README's session2 reference as historical. Reviewer ran no code/builds/tests. Legacy session1/2 usage loads with recovery context absent and rejects recovery without mutating state.
 
 Final checkpoint: Make/CMake production commands returned0 without warning/error lines after the final format guards. Fresh normal recovery/control command outputs retain the documented original snapshot hashes. Source saved locally; no private data or website changes included. No automated tests added/run. Next resume point is native player-control setup/actions, followed by explicit recovery restart/keeper/story handling and live frame/ball/random scheduling. Overall completion remains unmeasured.
 
-## 2026-10-28 — field-carrier control setup
+## 2026-10-28 â€” field-carrier control setup
 
-- Resumed from local source commit `c81afdd`. Extended original observation mode through E0DF→E145, stopping before live controller/frame logic and recording ordered presentation requests.
+- Resumed from local source commit `c81afdd`. Extended original observation mode through E0DFâ†’E145, stopping before live controller/frame logic and recording ordered presentation requests.
 - Added control setup for both possession sides, ball/cell refresh from the carrier, decision/facing initialization and nearest available controlled-defender selection for opposing possession. Reused the recovery nearest-player primitive.
 - Preserved original special-owner cleanup and the0469 high-byte write through the existing represented slot10. Clock values/ordinary experience totals and coordinate fractions are retained; script/ball flags are initialized as in the original setup.
-- Added optional seven-byte control context and304-byte session4 snapshots, retaining readers1–3 with missing context explicit. Native `setup-control` yields phase9 control-ready, distinct from phase1 handler entry.
+- Added optional seven-byte control context and304-byte session4 snapshots, retaining readers1â€“3 with missing context explicit. Native `setup-control` yields phase9 control-ready, distinct from phase1 handler entry.
 - Seven private original/native represented saved-state observations agree in manual hash inspection, including stale ball coordinates, count clearing, unavailable defenders, side normalization and both field edges. See [NATIVE_CONTROL_SETUP.md](NATIVE_CONTROL_SETUP.md).
 - Production builds, joined-session usage and fresh whole-plan static review are being finalized. No automated tests added/run. Live inputs/actions, full frame timing, presentation and a complete match remain unfinished; overall completion stays unmeasured.
 
-Final checkpoint: Make/CMake production builds returned0 without warning/error lines. Joined rewarded contact→recovery→prepared control→setup produces the same documented304-byte original control-ready hash. Repeated setup and legacy session3 without control context are rejected without mutating state. One fresh independent static review found no material findings and inspected original setup/selection bytes; it executed no code/builds/tests. Source saved locally, no public push or private data publication. Next: logical button/decision handling and carrier movement, with frame/clock scheduling still explicit work ahead.
+Final checkpoint: Make/CMake production builds returned0 without warning/error lines. Joined rewarded contactâ†’recoveryâ†’prepared controlâ†’setup produces the same documented304-byte original control-ready hash. Repeated setup and legacy session3 without control context are rejected without mutating state. One fresh independent static review found no material findings and inspected original setup/selection bytes; it executed no code/builds/tests. Source saved locally, no public push or private data publication. Next: logical button/decision handling and carrier movement, with frame/clock scheduling still explicit work ahead.
 
-## 2026-10-28 — logical input polls and controlled movement
+## 2026-10-28 â€” logical input polls and controlled movement
 
 - Resumed from local source commit `48e3873`. Added one staged post-yield input poll with explicit held/pressed masks, native per-poll flags/facing, defender cycling, decision timer and raw controlled movement.
 - Preserved original priority rules: side0 heldB before movement, side11 pressedA over B, opposite axis bits choosing positive motion, full-speed diagonals, and no invented status gate for controlled movement.
-- Imported private selector32 speed data in content7, distinct from team movement selectors33/34. Session5 adds the overwritten-on-poll motion byte; versions1–4 remain readable, including version4 setup checkpoints.
+- Imported private selector32 speed data in content7, distinct from team movement selectors33/34. Session5 adds the overwritten-on-poll motion byte; versions1â€“4 remain readable, including version4 setup checkpoints.
 - Sixteen private original/native represented305-byte state observations agree in manual hash inspection. Repeated native usage from a version4 snapshot waits ten polls and steps on the eleventh, agreeing with the original timer0 result; another poll is rejected at the clock boundary without mutation.
 - Added explicit clock10/menu11/AI12 pause phases. No clock/stamina/AI/menu progression or live frame/random schedule is inferred. See [NATIVE_CONTROL_INPUT.md](NATIVE_CONTROL_INPUT.md).
 - Production builds and one fresh whole-plan review are being finalized. No automated tests added/run; full playable match remains unfinished and overall progress stays unmeasured.
 
 Final checkpoint: Make/CMake production builds returned0 with no warning/error lines. One fresh independent static review found no material findings after inspecting original input/movement bytes, the bounded codecs/guards and existing observation/persistent-usage records. No repository code/builds/tests were executed by the reviewer; no automated tests were added/run for this increment. Source saved locally; no public push or private data publication. Next resume point is phase10 clock progression and phase11/12 menu/AI decisions, followed by stamina/other-player updates and live frame/random scheduling.
 
-## 2026-10-28 — continuous work: ordinary control cycles
+## 2026-10-28 â€” continuous work: ordinary control cycles
 
 - User renewed all-in continuous authorization; work continues across successive engine checkpoints while the session is available. Remaining usage is not observable. Resumed from local commit `46b01b9`; no public push or website changes.
 - Connected the post-input clock to keeper recovery, added-time/period boundaries, defending-keeper goal-area gate, human-side stamina regeneration/carrier drain and a22-poll ordered field round.
 - Field rounds share button handling, preserve postpoll controlled-defender choice, region/RNG/target/speed/status ordering, and select nearby defenders every fifth cycle. Menu interruption retains its processed prefix; contact/special/story routes remain explicit.
 - Added private content8 and314-byte session6 with optional scheduling/selected-prefix data; retained old readers and canonicalized unused selection slots. No original assets/data staged.
 - Twenty-six original boundary observations agree with current native represented state in manual hash inspection. Corrected two derived assumptions using original evidence: the goal-area gate reads defending-keeper stun, and full E233 refresh clears the newly represented cosmetic motion flag.
-- Normal native usage completes five walking cycles matching every original saved boundary: X91→109, clock452→447, then contact with defender16. No automated tests added/run. See [NATIVE_CONTROL_CYCLE.md](NATIVE_CONTROL_CYCLE.md).
+- Normal native usage completes five walking cycles matching every original saved boundary: X91â†’109, clock452â†’447, then contact with defender16. No automated tests added/run. See [NATIVE_CONTROL_CYCLE.md](NATIVE_CONTROL_CYCLE.md).
 - Final production builds and fresh whole-plan review are in progress. After this checkpoint, continue into pending encounter/action flow rather than stopping for routine approval. Overall port completion remains unmeasured; no complete playable match yet.
 
 Checkpoint complete: Final Make/CMake production builds returned0 without warning/error lines. One fresh independent static review found no material findings and checked original order/energy/player-loop/interrupt bytes, bounded formats and atomic errors. Reviewer ran no builds/tests/simulation. No automated tests added/run. Source saved locally; continuing into encounter/action selection under the user's continuous authorization.
 
-## Paused at user request — 2026-10-28
+## Paused at user request â€” 2026-10-28
 
 - Last completed local source checkpoint: `eeeef17` (ordinary control cycles). No push or private-data publication.
 - The next action-menu increment is unfinished and uncommitted. Its spec/plan are `superpowers/specs/2026-10-28-native-action-menu-design.md` and `superpowers/plans/2026-10-28-native-action-menu.md`.
 - Added bounded private menu observations in `tools/trace_action_menu.py`; original contact menu opens, direction+A confirms an ordinary shot, and a prepared8F72 observation returns stamina917/power45/subtype128 for the inspected input. These are research observations, not tests.
-- In-progress source adds action context/phases18–20, menu opening/polling and prepared basic-shot functions in `action_menu.hpp/.cpp`. This source has not been built or reviewed. Session7/content9 codecs/export and lab integration are still missing; finish those before claiming the increment complete.
+- In-progress source adds action context/phases18â€“20, menu opening/polling and prepared basic-shot functions in `action_menu.hpp/.cpp`. This source has not been built or reviewed. Session7/content9 codecs/export and lab integration are still missing; finish those before claiming the increment complete.
 - Original presentation observations: opening resets display parameter/motion flag and0469high byte; contact entry clears facing, while free-menu entry preserves it. Cursor flash counter is preserved during opening. Special-move inventory, pass targets and opposing menus remain outside this increment.
 - Resume from this marker and the existing uncommitted changes. Work stopped on the user's explicit pause; no further builds, tests, review dispatch or implementation should run until resumed.
 
-## 2026-10-28 — native action menu and prepared ordinary shot
+## 2026-10-28 â€” native action menu and prepared ordinary shot
 
 - Resumed from the user-requested pause at local commit `eeeef17`. Scope is the existing action-menu plan only; the user asked to stop again after this milestone. No public push or website changes.
 - Added private content9 with original menu direction/icon/title/background tables, and session7 with optional nine-byte action context. Session7 is324bytes; older snapshots still load with the new context absent and reject menu entry rather than inventing action data.
@@ -2217,7 +4804,7 @@ Checkpoint complete: Final Make/CMake production builds returned0 without warnin
 - Final Make and CMake production builds returned0 without warning/error lines. No automated tests were added or run. The next gameplay task is defender decision/shot-flight continuation. Overall completion remains unmeasured.
 - GitHub publication remains blocked: the managed network rejects GitHub API requests and `gh auth status` reports an invalid `GH_TOKEN`. I did not push code because I could not verify or set repository privacy. All project and website edits are local only.
 
-## 2026-10-28 — reusable prepared-shot continuation
+## 2026-10-28 â€” reusable prepared-shot continuation
 
 - Extracted `resolve_prepared_shot_continuation` as a public pure API for action0 shots whose attacker preparation is already committed. The caller supplies the post-cost roster and prepared power/subtype; the function does not debit the attacker again.
 - `resolve_complete_prepared_shot` now performs its existing attacker preparation once, then delegates the existing field-contact, approach, flight, keeper and outcome sequence to the extracted function.
@@ -2225,7 +4812,7 @@ Checkpoint complete: Final Make/CMake production builds returned0 without warnin
 - `make -j2 all` completed with exit code0. No automated tests were added or run under the active developer instruction.
 - Next: connect explicit defense decisions and downstream shot handoffs to persistent match state without inferring scheduling or charging attack stamina twice. Overall port completion remains unmeasured.
 
-## 2026-10-28 — persistent selected shot defenses
+## 2026-10-28 â€” persistent selected shot defenses
 
 - Resumed from `13bc9d5` under the user's continuous-work authorization.
 - Added a session wrapper using saved post-cost roster, power/subtype and selected
@@ -2234,7 +4821,7 @@ Checkpoint complete: Final Make/CMake production builds returned0 without warnin
   is repeated. Nonterminal per-contact presentation/clock scheduling is not added.
 - Result2/3 joins existing rewarded terminal clock/recovery, including deferred
   added-time possession. Result0/1 pauses at phase21 before flight; result4 at
-  phase22 before restart. Session8 keeps324bytes and legacy readers1–7.
+  phase22 before restart. Session8 keeps324bytes and legacy readers1â€“7.
 - The CLI accepts strictly bounded defense-choice files, including an empty file
   for zero defenders. Invalid, reordered, duplicate and repeated operations reject.
 - Focused regression first failed against an unimplemented stub. Its synthetic
@@ -2265,13 +4852,13 @@ observations and tool bytecode compilation completed. Reviewer findings were fix
 with failing-then-passing regressions; no other material review findings reported.
 Daily website note updated separately; engine/private research remains local.
 
-## 2026-10-28 — ordered selected-shot clock progression
+## 2026-10-28 â€” ordered selected-shot clock progression
 
 - Added one-defender-at-a-time session progression with9095 status selection,
   interruption-before-status ordering, retained random samples and clock/keeper
   recovery before the next comparison. Final prefix/no-defender clock is an
   explicit elapsed step; no attacker preparation/debit repeats.
-- Added phase23–27 and330-byte session9 progress. Both contact and final-clock
+- Added phase23â€“27 and330-byte session9 progress. Both contact and final-clock
   added-time pauses save/resume without replay; period-end refuses continuation.
   This stops at original field dispatch, before rewards/possession/presentation.
 - Added strict staged CLI operations and final RAM capture to the original tracer.
@@ -2289,13 +4876,13 @@ Daily website note updated separately; engine/private research remains local.
 - Next: original selected-field dispatcher routes and presentation side effects,
   then approach/flight/keeper state. Overall port completion remains unmeasured.
 
-## 2026-10-28 — terminal selected-result dispatch
+## 2026-10-28 â€” terminal selected-result dispatch
 
 - Continued timed phase27 through original83F5 field advance and selected-result
   handlers. Results2/3 grant exactly one selector2 reward. Action2 capture transfers
   possession and rejoins player control; action0 preserves ownership for animation.
   Result2 retains ball and selection at recovery entry; result4 stops at restart.
-- Added phase28–30 and session10 marker A, retaining330bytes and readers1–9.
+- Added phase28â€“30 and session10 marker A, retaining330bytes and readers1â€“9.
   CLI resolve-shot-result is atomic and rejects replay/nonterminal result0/1.
 - Extended original observer with terminal dispatch-only mode. Four original/native
   dispatcher observations match324 prior represented bytes with phase/version
@@ -2305,14 +4892,14 @@ Daily website note updated separately; engine/private research remains local.
   save/resume coverage. Full suite and production Make build returned0 with clean
   compiler output, using an archive of the same core sources to avoid redundant
   compiles. CMake remains unavailable. Fresh review found no material issues.
-- Manual capture→setup-control rejoins control-ready state with selected defender1.
+- Manual captureâ†’setup-control rejoins control-ready state with selected defender1.
   All four result handoffs reject repeated dispatch without source snapshot writes.
 - See NATIVE_SELECTED_RESULT_DISPATCH.md for exact boundaries/evidence. Next:
   selected recovery with saved prefix/action context, defense animation/restart,
   then nonterminal approach/flight/keeper routes. Overall completion unmeasured;
   full playable match and online match remain unfinished.
 
-## 2026-10-28 — selected blocked-ball recovery
+## 2026-10-28 â€” selected blocked-ball recovery
 
 - Workspace resumed after transient unavailability; source checkpoint was e10a078.
 - Connected phase28 recovery with explicit full-prefix actions, including the
@@ -2321,7 +4908,7 @@ Daily website note updated separately; engine/private research remains local.
 - Added retained-prefix recovered-owner31 and boundary32. Side11 possession may
   preserve the attacking selection; control setup clears it later. Ordinary
   prepared continuation rejoins control; keeper/story cases remain safely pending.
-- Session11 marker B remains330bytes and reads versions1–10. CLI action files are
+- Session11 marker B remains330bytes and reads versions1â€“10. CLI action files are
   strict; repeated recovery rejects before applying jitter again.
 - Regression exposed missing new-phase validation, then passed after integration.
   Full native/CLI/adapter/loopback/reference suite and production Make build passed
@@ -2335,14 +4922,14 @@ Daily website note updated separately; engine/private research remains local.
   nonterminal shot approach/flight/keeper integration. Overall port unmeasured;
   full playable match and online play remain unfinished.
 
-## 2026-10-28 — capture clearance setup
+## 2026-10-28 â€” capture clearance setup
 
 - Traced E678: the action0 capture animation begins a clearance, switching active
   side and selecting a reflected target while retaining the original carrier.
   Connected through E6CC, stopping before DE96 flight scheduling. Music/task2 are
   explicit requests, with no extra clock, energy, rewards or generated randomness.
 - Added private replaceable destination export/load, phase33 and one-byte saved
-  distance context. Session12 marker C is332bytes and reads versions1–11.
+  distance context. Session12 marker C is332bytes and reads versions1â€“11.
 - Regression failed against the throwing stub, then passed all32 synthetic
   sample/reflection combinations. Full native/CLI/adapter/loopback/reference suite
   and production Make build passed using a same-source core archive. Reviewer
@@ -2356,7 +4943,7 @@ Daily website note updated separately; engine/private research remains local.
 - Next: clearance DE96 flight/recovery, then restart/keeper/story and nonterminal
   shot followup. Overall port completion remains unmeasured; no full playable match.
 
-## 2026-10-28 — clearance arrival race
+## 2026-10-28 â€” clearance arrival race
 
 - Connected DE96 bounded candidate race: nearest eligible players excluding old
   carrier/opposing player, active-first selector35 then other selector36 movement,
@@ -2365,7 +4952,7 @@ Daily website note updated separately; engine/private research remains local.
   before DF0D presentation. Timeout stops DED4 before script52/recovery. No clock,
   stamina, experience or generated randomness is added; elapsed becomes1.
 - Added private replacement speed export/load, phase34/35 and original race-byte
-  context. Session13 marker D is336bytes and reads versions1–12.
+  context. Session13 marker D is336bytes and reads versions1â€“12.
 - Regression failed against stub, then passed. Review found no material findings;
   added its suggested distinct nonzero selector35/36 checks. Full Make suite/build
   passed using a same-source core archive, with clean compiler logs. CMake absent.
@@ -2376,15 +4963,15 @@ Daily website note updated separately; engine/private research remains local.
 - Next: winner presentation/control and timeout recovery, then remaining restart,
   keeper/story and shot followup. Overall completion remains unmeasured.
 
-## 2026-10-28 — clearance winner and timeout handoffs
+## 2026-10-28 â€” clearance winner and timeout handoffs
 
-- Traced winner DF0D→E0DF and timeout DED4→8BE5. Prepared winner continuation
+- Traced winner DF0Dâ†’E0DF and timeout DED4â†’8BE5. Prepared winner continuation
   now rejoins player control; timeout retains its exact later recovery entry,
   without repeating owner cleanup or jitter. Keeper-area winners remain pending.
 - Shared recovery now supports movement-onward clearance entry36 and recovered
   state37 with retained selected actions/context. Ordinary prepared tails rejoin
   control, clearing transient contexts; control setup owns prefix clearing.
-- Session14 marker E retains336bytes and readers1–13. Regression failed against
+- Session14 marker E retains336bytes and readers1â€“13. Regression failed against
   stub, then passed. Full native/CLI/adapter/loopback/reference suite and production
   Make build returned0 with clean compiler logs using a same-source archive.
 - Seven original/native handoff/recovery observations match324 prior represented
@@ -2397,12 +4984,12 @@ Daily website note updated separately; engine/private research remains local.
 - Next: restart/keeper/story and nonterminal shot followup/goal flow. Overall
   completion unmeasured; full playable match and online match remain unfinished.
 
-## 2026-10-28 — restart route and local CLI transition
+## 2026-10-28 â€” restart route and local CLI transition
 
 - Continued selected restart30 through original9366 situation clear and branch.
   New38/39 distinguish field versus opposing goal-area setup; later restart UI
   remains pending. No repeated reset/movement/reward/clock. Session15 marker F
-  remains336bytes, preserving readers1–14.
+  remains336bytes, preserving readers1â€“14.
 - Focused regression failed against stub, then passed. Full suite and production
   Make build returned0 with clean diagnostics. Four original/native route states
   match324 prior represented bytes after phase/version normalization. Review found
@@ -2415,7 +5002,7 @@ Daily website note updated separately; engine/private research remains local.
   shot/goal integration. Overall completion unmeasured; full match unfinished.
 
 
-## 2026-10-28 — prepared shared restart options
+## 2026-10-28 â€” prepared shared restart options
 
 - User chose to continue in the cloud. Traced shared restart options9880..98D5
   after explicitly prepared opening scripts; live scripts/frame tasks are outside
@@ -2439,7 +5026,7 @@ Daily website note updated separately; engine/private research remains local.
   nonterminal shot/goal integration. Overall port completion remains unmeasured.
 
 
-## 2026-10-28 — nonterminal shots reach attacking presentation
+## 2026-10-28 â€” nonterminal shots reach attacking presentation
 
 - User requested continuous work and original comparison at every gameplay step;
   recorded that requirement in AGENTS.md. Continued phase27 result0/1 through
@@ -2454,15 +5041,15 @@ Daily website note updated separately; engine/private research remains local.
   native metadata excluded from ROM-memory claims. Original observer skips no
   calls/frames on this boundary. Added repeatable private-input comparison command
   tools/check_nonterminal_dispatch_original.py; all four generated cases pass.
-- Independent review found no material issue. Added its positiveG→H restart-save
+- Independent review found no material issue. Added its positiveGâ†’H restart-save
   regression (passes) and updated the prior dispatcher documentation. Evidence and
   commands in NATIVE_NONTERMINAL_DISPATCH.md. Engine source remains private/local.
-- Next original step is script8→8410 status/clock→847F keeper status→ordinary
+- Next original step is script8â†’8410 status/clockâ†’847F keeper statusâ†’ordinary
   actionC618/DCFD. Live scripts, actual shot flight, goal/keeper integration,
   complete matches and online play remain unfinished. Overall port unmeasured.
 
 
-## 2026-10-28 — reusable native build and next timing observation
+## 2026-10-28 â€” reusable native build and next timing observation
 
 - Replaced Make's repeated per-program compilation of all core sources with52
   reusable objects and build/libcaptain-core.a. Kept CORE override support and
@@ -2471,7 +5058,7 @@ Daily website note updated separately; engine/private research remains local.
   make -n all reports nothing to do. Logs: /tmp/cm-native-archive-build.log and
   /tmp/cm-native-archive-suite.log. No temporary archive override was needed.
 - Next-step original-only reconnaissance starts at8410 after prepared script8,
-  reachesC618 with clock449→448, defender12 status0→6, elapsed0→1. Three disclosed
+  reachesC618 with clock449â†’448, defender12 status0â†’6, elapsed0â†’1. Three disclosed
   host frame acknowledgements occurred. Captures/report are private at
   ../Captain-Majid-analysis/attack-prelude-recon-07goh9ab. This is not yet connected
   to native phase43 and not proof of complete script/frame equivalence.
@@ -2485,7 +5072,7 @@ Daily website note updated separately; engine/private research remains local.
   /tmp/cm-archive-final-build.log and /tmp/cm-archive-final-suite.log.
 
 
-## 2026-10-29 — prepared attacking clock and unopposed continuation
+## 2026-10-29 â€” prepared attacking clock and unopposed continuation
 
 - Continued phase43 after explicitly acknowledged script8 through8410/9095 and
   inactive847F toC618 shot approach. Uses original defender status/clock arithmetic;
@@ -2505,7 +5092,7 @@ Daily website note updated separately; engine/private research remains local.
   Overall port remains unmeasured; no complete playable match or online match.
 
 
-## 2026-10-29 — saved shot distance/destination
+## 2026-10-29 â€” saved shot distance/destination
 
 - Continued phase45 through originalDCFD..DD08 using the existing approach math.
   Saved phase46 counter255, distance, destination and loose/keeper route; only the
@@ -2524,7 +5111,7 @@ Daily website note updated separately; engine/private research remains local.
   keeper/goal integration. Overall completion unmeasured; full match unfinished.
 
 
-## 2026-10-29 — exact ball velocity projection
+## 2026-10-29 â€” exact ball velocity projection
 
 - Added pure CE4A/CE4D signed16-bit ball velocity projection with replaceable
  64-word quarter-wave content. Preserves quadrant/sign/index and horizontal+64
@@ -2539,7 +5126,7 @@ Daily website note updated separately; engine/private research remains local.
  and explicit cell/arrival callbacks. Overall port remains unmeasured.
 
 
-## 2026-10-29 — numeric ball coordinate/cell advancement
+## 2026-10-29 â€” numeric ball coordinate/cell advancement
 
 - Added prepared E778 numeric ball loop: repeated same-frame16-bit additions,
   new-cell boundary, destination high-byte snap with fraction retention, and
@@ -2560,7 +5147,7 @@ Daily website note updated separately; engine/private research remains local.
   keeper/goal integration toward one complete match. Overall port unmeasured.
 
 
-## 2026-10-29 — composed trajectory verification
+## 2026-10-29 â€” composed trajectory verification
 
 - Extended the ball-step oracle to feed approved projection content into native
   direction projection and then numeric stepping. All256direction cases match
@@ -2576,7 +5163,7 @@ Daily website note updated separately; engine/private research remains local.
   coordinate bytes. No new playable-match or renderer claim.
 
 
-## 2026-10-29 — saved fractional flight and first-cell boundaries
+## 2026-10-29 â€” saved fractional flight and first-cell boundaries
 
 - Connected phase46 numeric setup using explicit fractional input, direction and
   private projection content; clears original prefix/elapsed, removes selected
@@ -2614,7 +5201,7 @@ Daily website note updated separately; engine/private research remains local.
   production build passed cleanly. Next is arrival8835/keeper/goal continuation.
 
 
-## 2026-10-29 — empty arrival and loose-ball possession
+## 2026-10-29 â€” empty arrival and loose-ball possession
 
 - Added empty arrival49/early-return50 dispatch to51 loose presentation boundary or
   52 keeper entry; queued defenders reject atomically. Prepared loose recovery
@@ -2636,17 +5223,17 @@ Daily website note updated separately; engine/private research remains local.
   aerial case and expected-loose assertion now pass. Evidence:
   approach-final-subtype-guard. Historical reports retained without rewriting.
 - Ruling: reuse shared recovery with an explicit generic phase6 output for this
-  caller, retaining clearance37 default for existing callers — original8BE5 is a
+  caller, retaining clearance37 default for existing callers â€” original8BE5 is a
   generic owner handoff; using37 would require unrelated clearance metadata and
   reject opposing-side saves. Cost if caller semantics change: revise output route.
 - Next: prepared keeper entry52, queued arrival encounters, keeper/goal continuation
   and live frame/input/presentation toward a complete match. Overall unmeasured.
 
 
-## 2026-10-29 — saved keeper entry and stunned decision
+## 2026-10-29 â€” saved keeper entry and stunned decision
 
-- Added native52→53 normal keeper selection or54 stunned entry; source opposing
-  keeper status selects the route. Prepared54→55 saves original random decision
+- Added native52â†’53 normal keeper selection or54 stunned entry; source opposing
+  keeper status selects the route. Prepared54â†’55 saves original random decision
   before display12. Normal53 narrowly allows keeper ID11 in selected prefix;
   ordinary field/flight queues remain field-player-only. NewM358bytes appends
   keeper cursor/result context, preserving readers1..L and strict phase invariants.
@@ -2654,7 +5241,7 @@ Daily website note updated separately; engine/private research remains local.
   observer initially rejected the speculative three-threshold fixture; actual
   scan8928 contains two reachable bytes16,0, followed by opcodeA0. Corrected API
   and tests use exactly two thresholds ending0, result0..1. Ruling: expose that
-  two-byte content explicitly — avoids treating code bytes as a third outcome —
+  two-byte content explicitly â€” avoids treating code bytes as a third outcome â€”
   cost for another ROM with altered algorithm is a content/parser extension.
 - Four original status routes and all256random decisions match represented saved
   bytes with every original instruction executed, no skipped presentation calls.
@@ -2668,7 +5255,7 @@ Daily website note updated separately; engine/private research remains local.
   evidence and reproduction commands are in NATIVE_KEEPER_ARRIVAL.md.
 
 
-## 2026-10-29 — persistent prepared normal keeper comparison
+## 2026-10-29 â€” persistent prepared normal keeper comparison
 
 - Connected53 to56 before display9 using existing keeper profile/move preparation,
   energy/variation/comparison and story override. Caller explicitly acknowledges
@@ -2695,7 +5282,7 @@ Daily website note updated separately; engine/private research remains local.
   Make suite/build pass cleanly; CMake unavailable. Engine remains private.
 
 
-## 2026-10-29 — persistent keeper saves and recovery handoffs
+## 2026-10-29 â€” persistent keeper saves and recovery handoffs
 
 - Added prepared56 result2/3 save resolution: raw keeper experience selector3 once,
   timer/penalty, rebound2 recovery, catch57 keeper ownership and punch58 no-jitter
@@ -2730,9 +5317,9 @@ Daily website note updated separately; engine/private research remains local.
   CMake unavailable. No other material review findings. Engine code stays private.
 
 
-## 2026-10-29 — persistent score and scorer reward
+## 2026-10-29 â€” persistent score and scorer reward
 
-- Added55/56→59 scored-goal preparation for result0 or result1 with subtype&63<3.
+- Added55/56â†’59 scored-goal preparation for result0 or result1 with subtype&63<3.
   Explicit0028/0029/0629 baseline avoids guessed scores; saved score must agree.
   Award scorer selector0 once, increment side0 byte with wrap, retain right score/
   kickoff/time/RNG/ball/possession/status and save before goal presentation.
@@ -2744,7 +5331,7 @@ Daily website note updated separately; engine/private research remains local.
   subtype masks, types1/33/64, score wrap and reward saturation. Evidence:
   scored-goal-final. Eight full prepared numeric flights match each
   cell/callback and eligible normal/stunned goal registration: full-flight-scored-goal.
-- Ruling: stop at85F0 after85ED score increment, before goal presentation1 — initial
+- Ruling: stop at85F0 after85ED score increment, before goal presentation1 â€” initial
  85B7 target blocks atC52A/CAAE and needs a presentation acknowledgement. All prior
   original instructions/reward calls execute; no skipped calls. Cost: presentation1,
   celebration30/987B, side flip, cleanup and kickoff remain explicitly pending.
@@ -2764,9 +5351,9 @@ Daily website note updated separately; engine/private research remains local.
   do not skip that UI silently when adding85BF keeper-cleanup/kickoff continuation.
 
 
-## 2026-10-29 — prepared post-goal kickoff handoff
+## 2026-10-29 â€” prepared post-goal kickoff handoff
 
-- Added phase59→60 after explicitly acknowledged goal presentations and post-goal
+- Added phase59â†’60 after explicitly acknowledged goal presentations and post-goal
   menu with captured ball mode0. Switches side, clears defending keeper timer/
   penalty/stun, retains penalty duration and score, sets kickoff4, preserves the
   original keeper prefix and saves the prior scorer until actual kickoff setup.
@@ -2780,7 +5367,7 @@ Daily website note updated separately; engine/private research remains local.
   remains the website. ROMs, patches and derived private inputs remain outside Git.
 
 
-## 2026-10-29 — kickoff team and receiver calculations
+## 2026-10-29 â€” kickoff team and receiver calculations
 
 - Original kickoff DB4B..DB61 can choose a side from opponent team and random;
   team3 always chooses side0. Native pure selection reproduces that rule. Later
@@ -2796,7 +5383,7 @@ Daily website note updated separately; engine/private research remains local.
   formation/reset and connect kickoff selection to a coherent persistent session.
 
 
-## 2026-10-29 — original kickoff formation placement
+## 2026-10-29 â€” original kickoff formation placement
 
 - Added native DC07 formation placement for all22 raw player coordinate pairs,
   explicit on-ball/off-ball content, four formations each side and both possession
@@ -2811,9 +5398,9 @@ Daily website note updated separately; engine/private research remains local.
   playable match remain unfinished; overall progress remains unmeasured.
 
 
-## 2026-10-29 — saved kickoff formation and keeper coordinates
+## 2026-10-29 â€” saved kickoff formation and keeper coordinates
 
-- Added phase60→61 at an explicitly prepared boundary after original earlier reset
+- Added phase60â†’61 at an explicitly prepared boundary after original earlier reset
   and team selection. Selected side is explicit, original DAE9 sets owner=side+8,
   DC07 places22 raw records and keeper Y high bytes are saved. The existing keeper
   timer/duration/penalty aliases are handled as original X/Y bytes; previous Y high
@@ -2831,9 +5418,9 @@ Daily website note updated separately; engine/private research remains local.
   are not silently simulated. Cost: live reset/menu, second original side field,
   receiver/ball setup and playable kickoff are still pending. Overall unmeasured.
 
-## 2026-10-29 — saved kickoff receiver selection
+## 2026-10-29 â€” saved kickoff receiver selection
 
-- Added phase61→62, saving the selected receiver while preserving the current
+- Added phase61â†’62, saving the selected receiver while preserving the current
   carrier, formation, keeper coordinates and other session state. Explicit
   random byte and five candidate slots; no implicit ball positioning or display.
 - Snapshot28S370bytes adds receiver presence/value; legacy R formation snapshots
@@ -2846,9 +5433,9 @@ Daily website note updated separately; engine/private research remains local.
   presentation and live kickoff remain outside this comparison.
 - Overall completion is unmeasured; there is no complete playable match.
 
-## 2026-10-29 — saved kickoff ball placement
+## 2026-10-29 â€” saved kickoff ball placement
 
-- Added phase62→63: original DB0B/E6EC copies integer ball position from the
+- Added phase62â†’63: original DB0B/E6EC copies integer ball position from the
   existing side+8 carrier and computes the cell before kickoff presentation.
   Receiver remains saved and ownership is not transferred prematurely. Snapshot29T
   retains the same size and legacy readers; phase63 is rejected by older formats.
@@ -2860,9 +5447,9 @@ Daily website note updated separately; engine/private research remains local.
   kickoff-ball-session-interior. Earlier reset, presentation and receiver handoff
   still need work; overall completion remains unmeasured.
 
-## 2026-10-29 — prepared kickoff possession handoff
+## 2026-10-29 â€” prepared kickoff possession handoff
 
-- Added phase63→64 after explicit caller acknowledgement of display36. Original
+- Added phase63â†’64 after explicit caller acknowledgement of display36. Original
   DB13..DB1E assigns the saved receiver as owner and resets controlled player
   `$05FD` to1; ball position and kickoff formation context remain saved. Stops
   before stack reset and E0DF control setup. Snapshot30U370bytes reads through T.
@@ -2872,7 +5459,7 @@ Daily website note updated separately; engine/private research remains local.
   comparisons reverified with new snapshot version. Display itself is not run,
   and its effects are caller-supplied; full kickoff/match remain unfinished.
 
-## 2026-10-29 — prepared kickoff into control setup
+## 2026-10-29 â€” prepared kickoff into control setup
 
 - Connected phase64 to existing E0DF..E145 control setup with saved keeper Y
   carried into phase9 and receiver metadata consumed. Snapshot31V keeps layout,
@@ -2887,9 +5474,9 @@ Daily website note updated separately; engine/private research remains local.
   until their original effects are traced. Earlier reset/team choice, live kickoff,
   complete match and full presentation remain unfinished; progress unmeasured.
 
-## 2026-10-29 — kickoff control polling with keeper positions
+## 2026-10-29 â€” kickoff control polling with keeper positions
 
-- Allowed saved keeper Y context through control phases9–12 (wait, clock, action
+- Allowed saved keeper Y context through control phases9â€“12 (wait, clock, action
   menu and AI cell boundary), while keeping later phases guarded. Snapshot32W
   maintains the same layout and validates legacy version31 kickoff phase9.
 - Focused saved-menu regression failed on the old validator then passed. 80
@@ -2900,9 +5487,9 @@ Daily website note updated separately; engine/private research remains local.
   The 32 control-setup comparisons were reverified in snapshot32. Later clock,
   menu/AI continuations with saved keeper positions are still guarded.
 
-## 2026-10-29 — ordinary kickoff clock/energy
+## 2026-10-29 â€” ordinary kickoff clock/energy
 
-- Saved goalkeeper coordinates now survive phase10→13 via ordinary control clock,
+- Saved goalkeeper coordinates now survive phase10â†’13 via ordinary control clock,
   keeper recovery and energy updates. Snapshot33X allows the new keeper-context
   phase13; prior formats still load. Unsupported goal-area/added-time/period-end
   paths reject atomically instead of returning a state with unsupported context.
@@ -2913,7 +5500,7 @@ Daily website note updated separately; engine/private research remains local.
   Original display36 assumed acknowledged; no actual NMI/audio/PPU. The field
   round and exceptional clock routes still require original comparison.
 
-## 2026-10-29 — first idle field round after kickoff
+## 2026-10-29 â€” first idle field round after kickoff
 
 - The previously enabled phase13 can use the existing field-round operation and
   return to phase9 while retaining goalkeeper Y. Thirty-two original CPU
@@ -2924,7 +5511,7 @@ Daily website note updated separately; engine/private research remains local.
   interruptions, exceptional clock branches, real presentation and live matches
   require further work. No additional gameplay behavior was invented.
 
-## 2026-10-29 — chained kickoff movement and menu opening
+## 2026-10-29 â€” chained kickoff movement and menu opening
 
 - Verified 256 native sequences from prepared kickoff control setup with every
   native output feeding the next operation, across both teams/all16 formation
@@ -2943,7 +5530,7 @@ Daily website note updated separately; engine/private research remains local.
 - Final Make check/all completed with no compiler diagnostics. Source-only Arabic
   daily note update accompanies the engine checkpoint; no browser rendering claim.
 
-## 2026-10-29 — kickoff menu confirmation and ordinary shot preparation
+## 2026-10-29 â€” kickoff menu confirmation and ordinary shot preparation
 
 - Enabled retained kickoff keeper coordinates in phases19/20, connecting the
   existing menu-confirmation and basic-shot operations to saved kickoff menus.
@@ -2963,13 +5550,13 @@ Daily website note updated separately; engine/private research remains local.
   note updated separately on website main; source verification is not a browser
   rendering claim. Source/ROM-derived private data remain separate.
 
-## 2026-10-29 — kickoff unopposed shot through destination
+## 2026-10-29 â€” kickoff unopposed shot through destination
 
 - Retained keeper Y at27/43/45/46; snapshot36a370bytes explicitly follows Z and
   retains prior readers. No-field-defender kickoff shot joins final clock,
   ordered field movement, prepared attacking clock and saved destination.
-- ROM comparison exposed two missing initial script1 effects (facing64→0,
-  motion0→2). Watched original writes ED0F/ED32/bank24:8701 confirm source;
+- ROM comparison exposed two missing initial script1 effects (facing64â†’0,
+  motion0â†’2). Watched original writes ED0F/ED32/bank24:8701 confirm source;
   regression failed before fixing the completed-presentation capture. Original
   observer includes script1 under host acknowledgements; script8 explicitly
   acknowledged later. No native rendering/frame-frequency claim.
@@ -2979,9 +5566,9 @@ Daily website note updated separately; engine/private research remains local.
   Numeric flight and selected defenders with keeper context remain next work.
 - Final Make check/all pass. Private ROM and derived inputs remain outside Git.
 
-## 2026-10-29 — numeric kickoff ball flight
+## 2026-10-29 â€” numeric kickoff ball flight
 
-- Extended retained keeper coordinates to flight phases47–49, snapshot37b370bytes.
+- Extended retained keeper coordinates to flight phases47â€“49, snapshot37b370bytes.
   Real setup regression failed on old validation, then passed. Compatibility,
   roundtrip, cell callback and arrival tests cover retained goalkeeper coordinates.
 - 16 original CPU flight sequences match456 complete represented boundaries,
@@ -2993,7 +5580,7 @@ Daily website note updated separately; engine/private research remains local.
   task/random updates. Arrival resolution and keeper continuation remain next.
 - Final Make check/all pass; raw ROM and all generated observations stay private.
 
-## 2026-10-29 — kickoff flight to normal goalkeeper entry
+## 2026-10-29 â€” kickoff flight to normal goalkeeper entry
 
 - Added retained keeper coordinates at52/53; snapshot38c370bytes supports legacy
   readers and rejects older markers claiming the new combinations. Regression
@@ -3006,20 +5593,20 @@ Daily website note updated separately; engine/private research remains local.
   Host frame acknowledgements remain explicit; no full hardware/match claim.
 - Final Make check/all pass; ROM and private generated evidence remain outside Git.
 
-## 2026-10-29 — prepared kickoff normal keeper comparison
+## 2026-10-29 â€” prepared kickoff normal keeper comparison
 
 - Retained keeper Y through phase56; snapshot39d370bytes reads previous formats.
   Real comparison regression failed on old guard, then passed; decision roundtrip,
   legacy c setup, forbidden old marker and replay rejection covered.
 - Extended original flight verifier with explicit keeper-choice input after
-  acknowledged presentation. 128 comparisons (4actions×2subtypes×16formations)
+  acknowledged presentation. 128 comparisons (4actionsÃ—2subtypesÃ—16formations)
   match; with preceding flight/entry there are616 matched boundaries. All128
   original results are0 for these actual inputs. Do not claim save/rebound outcome
   coverage. Evidence: kickoff-keeper-decisions-first. Goal registration and
   outcome/presentation remain next work; no hardware/full-match claim.
 - Final Make check/all pass. Source and private generated content stay separate.
 
-## 2026-10-29 — saved goal from the kickoff shot
+## 2026-10-29 â€” saved goal from the kickoff shot
 
 - Retained goalkeeper Y through score/scorer reward phase59. Snapshot40e370bytes
   reads earlier formats; old d decisions load, old d goal-with-context rejects.
@@ -3034,7 +5621,7 @@ Daily website note updated separately; engine/private research remains local.
 - Final Make check/all pass without compiler diagnostics. Public Arabic daily
   note updated separately on main; no browser rendering verification claimed.
 
-## 2026-10-29 — prepared post-goal restart with kickoff coordinates
+## 2026-10-29 â€” prepared post-goal restart with kickoff coordinates
 
 - Preserved goalkeeper Y at60; snapshot41f370bytes retains prior readers and
   rejects old markers claiming this new combination. Regression failed before
@@ -3046,7 +5633,7 @@ Daily website note updated separately; engine/private research remains local.
   those presentations or the next kickoff's earlier reset/team selection.
 - Final Make check/all pass. ROM and all generated private evidence stay outside Git.
 
-## 2026-10-29 — controlled keeper save handoffs with kickoff coordinates
+## 2026-10-29 â€” controlled keeper save handoffs with kickoff coordinates
 
 - Retained keeper Y through rebound2/catch57/punch58. Snapshot42g370bytes retains
   previous readers; real rebound regression failed under prior guard then passed.
@@ -3061,7 +5648,7 @@ Daily website note updated separately; engine/private research remains local.
   updated on website main separately; no browser rendering claim. Private ROM,
   observations, derived content and state remain outside source control.
 
-## 2026-10-29 — controlled punch recovery with keeper coordinates
+## 2026-10-29 â€” controlled punch recovery with keeper coordinates
 
 - Extended saved keeper Y to recovered field-owner phase6, snapshot43h370bytes.
   Punch-recovery regression failed under the old phase guard, then passed.
@@ -3077,12 +5664,12 @@ Daily website note updated separately; engine/private research remains local.
 - Final Make check/all pass without compiler diagnostics. Private generated
   content and ROM remain outside Git; source-only public daily note updated.
 
-## 2026-10-29 — controlled rebound jitter recovery
+## 2026-10-29 â€” controlled rebound jitter recovery
 
 - Restored py65 under private analysis/python-deps after temporary execution files
   disappeared. Fresh Make check/all confirmed the committed punch checkpoint;
   regenerated verification logs are kept under analysis rather than /tmp.
-- Enabled retained keeper Y through existing rebound jitter recovery2→6. Original
+- Enabled retained keeper Y through existing rebound jitter recovery2â†’6. Original
   rebound motion flag remains2 in tested inputs, distinct from punch acknowledgement.
   Real regression failed on the deliberate guard before passing with support.
 - 128 controlled non-goal handlers plus64 rebound and16 punch recoveries match
@@ -3094,7 +5681,7 @@ Daily website note updated separately; engine/private research remains local.
   after restoration. Actual next control/keeper-area/story phases remain pending.
 - Final Make check/all pass for rebound recovery. Private content stays outside Git.
 
-## 2026-10-29 — recovered ball to control or keeper-area pause
+## 2026-10-29 â€” recovered ball to control or keeper-area pause
 
 - Retained keeper Y at1/7, snapshot44i370bytes. Real player-control serialization
   regression failed before support, then passed. Both continuation roundtrips,
@@ -3109,9 +5696,9 @@ Daily website note updated separately; engine/private research remains local.
 - Final Make check/all pass without compiler diagnostics. Raw ROM/private data
   remain outside Git. Public daily summary is maintained separately on main.
 
-## 2026-10-29 — prepared keeper-area interaction setup
+## 2026-10-29 â€” prepared keeper-area interaction setup
 
-- Added phase7→65 numeric8B4A..8B73 setup: preserve/generate variant, route1/2
+- Added phase7â†’65 numeric8B4A..8B73 setup: preserve/generate variant, route1/2
   based on area/possession, clear prefix, counter255 and exact-cell field scan.
   Captures new KeeperAreaContext; optional kickoff keeper Y remains retained.
   CLI/interactive prepare-keeper-area support the operation before its menu.
@@ -3131,7 +5718,7 @@ Daily website note updated separately; engine/private research remains local.
   lab rebuild and earlier full Make check complete without compiler diagnostics.
   Daily Arabic note is updated separately on main with source-only verification.
 
-## 2026-10-29 — prepared own-area menu and AI entry
+## 2026-10-29 â€” prepared own-area menu and AI entry
 
 - Added route2 menu entry from65: radius10 field scan replaces earlier exact-cell
   prefix, keeper warnings/overlay/human route2 display requests, captured common
@@ -3149,13 +5736,13 @@ Daily website note updated separately; engine/private research remains local.
 - Full Make check/all pass without compiler diagnostics. Source-only public notes
   remain on main; ROM and derived evidence remain outside Git.
 
-## 2026-10-29 — human own-area choices and defensive-entry correction
+## 2026-10-29 â€” human own-area choices and defensive-entry correction
 
 - Retained area context at human confirmation19; snapshot47l372bytes reads prior
   k menus but rejects old k confirmed-area output. Focused regression failed on
   the old phase-context guard before passing. Roundtrip, legacy input and route2
   ordinary-shot rejection covered.
-- 512 original poll comparisons (all256pressed bytes×inactive/active seeds) match
+- 512 original poll comparisons (all256pressed bytesÃ—inactive/active seeds) match
   complete snapshots and sprite requests:280 menu states,232 confirmations,
   original chosen actions1/4/6. Evidence: keeper-area-choices-first, including24
   opening cases. Action execution remains pending; final facing during opening
@@ -3167,9 +5754,9 @@ Daily website note updated separately; engine/private research remains local.
 - Full Make check/all pass without compiler diagnostics. Source/private evidence
   remain separate; continuing into original defensive-menu initialization.
 
-## 2026-10-29 — initial defensive choices and empty return
+## 2026-10-29 â€” initial defensive choices and empty return
 
-- Added phase66→67 for nonempty prefixes: cursor0, four FF action slots, canonical
+- Added phase66â†’67 for nonempty prefixes: cursor0, four FF action slots, canonical
   unused zero subtypes and explicitly captured0620 blink. Empty prefix returns68
   without initialization or cursor changes. Stops before D390 presentation or
   at8B8F area action entry. Real stub regression failed before passing.
@@ -3184,9 +5771,9 @@ Daily website note updated separately; engine/private research remains local.
 - Full Make check/all pass without compiler diagnostics. Private captured ROM data
   remain separate from the source; continuing with defensive prompt preparation.
 
-## 2026-10-29 — defensive prompt requests and private menu content
+## 2026-10-29 â€” defensive prompt requests and private menu content
 
-- Added initialized67→69 prompt boundary, snapshot49n382bytes. Emits count label,
+- Added initialized67â†’69 prompt boundary, snapshot49n382bytes. Emits count label,
   blank sprite29 for each explicit slot and private selected-player subject label.
   Typed presentation requests gain default0 slot; earlier callers remain valid.
   Real stub regression failed before implementation. Roundtrip/legacy m input,
@@ -3204,7 +5791,7 @@ Daily website note updated separately; engine/private research remains local.
 - Full Make check/all pass without compiler diagnostics. Interactive prompt save
   matches flag output. Source and private ROM/content/evidence stay separate.
 
-## 2026-10-29 — defensive directions, back, blink and confirmation
+## 2026-10-29 â€” defensive directions, back, blink and confirmation
 
 - Added phase69/70 sampled defensive input and phase71 pause before D3D4 action
   preparation. Direction priority, B returning a slot, blink timing and icon slots
@@ -3223,21 +5810,21 @@ Daily website note updated separately; engine/private research remains local.
   Next: inspect the original confirmed defensive-action loader and connect the
   supported preparation paths without bypassing special-move choices.
 
-## 2026-10-29 — ordinary defensive registration and menu return
+## 2026-10-29 â€” ordinary defensive registration and menu return
 
-- Connected phase71 through original no-special field actions3–6: subtype0/icon,
+- Connected phase71 through original no-special field actions3â€“6: subtype0/icon,
   next-slot subject prompt, last-slot wait and captured B return. A on a later full
   poll clears the overlay and returns72 before area action execution. An original
   comparison exposed the cleanup request; a failing regression then confirmed
-  its addition. No stamina is charged. Actions0–2 preparation and unrepresented
+  its addition. No stamina is charged. Actions0â€“2 preparation and unrepresented
   full-prefix directional scratch writes explicitly reject atomically.
 - Snapshot51p stays383bytes. Legacy o pending71 and partial70 remain readable;
   old o full-prefix/new72 states reject. Roundtrip, replay, early completion,
   missing icons and unchanged error inputs are covered.
 - 1,433 original boundaries match full represented state/ordered requests:640
-  registrations across actions3–6/four slots/ten IDs/four pressed samples,784
+  registrations across actions3â€“6/four slots/ten IDs/four pressed samples,784
   full-prefix polls and nine chained native-save continuations. Evidence:
-  defense-register-second. Host parent returns D568→8B8F and presentation/frame
+  defense-register-second. Host parent returns D568â†’8B8F and presentation/frame
   acknowledgements are disclosed; no live renderer, action execution or AI claim.
 - Full Make check/all pass; all1,024 earlier input cases also match snapshot51.
   Fresh read-only review found no Critical/Important issues. Atomic rejection
@@ -3245,10 +5832,10 @@ Daily website note updated separately; engine/private research remains local.
   and mixed-direction sample coverage is recorded in the plan for follow-up.
   Continuing into conditional defensive special-option loading.
 
-## 2026-10-30 — defensive special availability
+## 2026-10-30 â€” defensive special availability
 
 - Added private content12C rules and a non-mutating availability query. Field
-  action2 checks the raw player type and optional teammate among slots1–10;
+  action2 checks the raw player type and optional teammate among slots1â€“10;
   actions0/1 bypass special options for the represented nonzero area variant.
   No-option choices register normally; an available special remains pending for
   its unimplemented chooser. No stamina is spent. Snapshot51p is unchanged.
@@ -3260,7 +5847,7 @@ Daily website note updated separately; engine/private research remains local.
   the change and corrected a version-C guard in the prompt comparison tool.
   Next: special-choice UI and affordability, then the resulting area action.
 
-## 2026-10-30 — special chooser opening and stamina decision
+## 2026-10-30 â€” special chooser opening and stamina decision
 
 - Added phase73: an available defensive special option opens a prepared menu and
   cursor before its first input. Snapshot52q385bytes stores the option; private
@@ -3277,7 +5864,7 @@ Daily website note updated separately; engine/private research remains local.
 - Next: sample the chooser's A/B and direction input, load the chosen move cost,
   connect affordability and preserve the subsequent defensive action flow.
 
-## 2026-10-31 — special defensive chooser input
+## 2026-10-31 â€” special defensive chooser input
 
 - Added sampled input for the special chooser with phase74 wait and phase75 result.
   Direction precedes A/B, up and A win their respective ties, and the exit sample
@@ -3300,14 +5887,14 @@ Daily website note updated separately; engine/private research remains local.
   Previous chooser opening (240 cases) and availability (1,416 cases) also match
   with content14E. CMake and native Windows execution remain unverified here.
 
-## 2026-10-31 — chosen defensive move and stamina decision
+## 2026-10-31 â€” chosen defensive move and stamina decision
 
 - Connected phase75 choice to original profile move cost/effect and wrapped-sign
   stamina decision; phase76 saves accepted/denied/canceled status and full input.
   Cancellation skips the loader, denial emits script61, and stamina is not debited.
   Snapshot54s393bytes appends the decision; original $0445 remains distinct from
   existing action field $0444.
-- Original D3F4→D403/D40C comparison matched136 controlled cases:88 accepted,
+- Original D3F4â†’D403/D40C comparison matched136 controlled cases:88 accepted,
   32 denied and16 canceled, including complete represented snapshots and warning
   requests. Evidence: special-resolve-final. Original warning scripts ran with
   host frame acknowledgements; redraw, registration and live presentation remain.
@@ -3317,9 +5904,9 @@ Daily website note updated separately; engine/private research remains local.
 - Full Make check/all pass after updating snapshot-size assertions; the previous
   2,304 input and240 opening comparisons also pass with snapshot54s.
 
-## 2026-11-01 — defensive choice registration and redraw
+## 2026-11-01 â€” defensive choice registration and redraw
 
-- Added phase76→77: accepted choices register the subtype and advance the cursor;
+- Added phase76â†’77: accepted choices register the subtype and advance the cursor;
   denied/canceled choices preserve it. Ordered overlay/count/slot-icon/subject
   requests reproduce the original up to D41F, before the saved-input tail.
 - Snapshot55t remains393bytes; private content15F adds an action2 subtype1 icon.
@@ -3332,7 +5919,7 @@ Daily website note updated separately; engine/private research remains local.
   Explicit host frame acknowledgements; actual rendering and action execution are
   still unfinished. Next: resume D41F's saved-button tail into the next menu state.
 
-## 2026-11-01 — defensive special choice input continuation
+## 2026-11-01 â€” defensive special choice input continuation
 
 - Connected phase77 through the saved-button tail to the next defensive menu wait.
   Accepted/denied nonfinal choices open the next prompt; canceled/full-prefix
@@ -3345,9 +5932,9 @@ Daily website note updated separately; engine/private research remains local.
 - Next: use the completed defensive choices in the area action and connect the
   resulting possession, shot and match flow. Overall completion remains unmeasured.
 
-## 2026-11-01 — opponent action-choice research
+## 2026-11-01 â€” opponent action-choice research
 
-- Traced the completed menu return8B8F→897D. Original route2 enters the opponent
+- Traced the completed menu return8B8Fâ†’897D. Original route2 enters the opponent
   choice dispatcher before attack preparation, so the next connection must not
   assume a fixed ordinary shot.
 - Added a bounded original CPU observer and recorded768 controlled random pairs
@@ -3357,7 +5944,7 @@ Daily website note updated separately; engine/private research remains local.
 - Next: original route/category and weighted choice tables, then native opponent
   decision and attack preparation. See NATIVE_AREA_ATTACK_CHOICE.md.
 
-## 2026-11-01 — native opponent action candidate sampling
+## 2026-11-01 â€” native opponent action candidate sampling
 
 - Added a native data-supplied sampler for eight packed action candidates, matching
   original bank28:8B0B nibble order and low-three-bit random indexing. Duplicate
@@ -3367,7 +5954,7 @@ Daily website note updated separately; engine/private research remains local.
   action/subtype adjustments and session integration remain unfinished; this is a
   component checkpoint, not a complete native AI or playable match.
 
-## 2026-11-01 — route2 opponent profile/category selection
+## 2026-11-01 â€” route2 opponent profile/category selection
 
 - Connected direct opponent types and alternate flags to private AI profile rows,
   original folded cell categories and packed action sampling. Generic team types
@@ -3379,7 +5966,7 @@ Daily website note updated separately; engine/private research remains local.
 - Final original action/subtype adjustment and saved-session integration remain
   next; no complete AI or playable match claim. See NATIVE_AREA_ATTACK_CHOICE.md.
 
-## 2026-11-01 — supported final opponent action branches
+## 2026-11-01 â€” supported final opponent action branches
 
 - Added original route2 final adjustments for candidates0/1/3; the roster-based
   candidate2 recipient path rejects explicitly until implemented. No fixed-action
@@ -3394,7 +5981,7 @@ Daily website note updated separately; engine/private research remains local.
   implementation must preserve rotated random state, recipient ID/cell and move
   subtype; this research does not claim native recipient parity.
 
-## 2026-11-01 — native recipient selection and combined opponent choice
+## 2026-11-01 â€” native recipient selection and combined opponent choice
 
 - Implemented preferred/scan/fallback recipient selection, target cell and random
   mutation. Original comparison exposed that a retry does not store its new
@@ -3406,7 +5993,7 @@ Daily website note updated separately; engine/private research remains local.
 - Next: add a saved area-choice phase, preserving optional recipient/cell and
   native random state; then original attack preparation. No playable-match claim.
 
-## 2026-11-01 — saved opponent area choice
+## 2026-11-01 â€” saved opponent area choice
 
 - Connected completed defensive choices to saved phase78 through native AI plan.
   Snapshot56u396bytes adds target context; target cell is validated against roster
@@ -3417,7 +6004,7 @@ Daily website note updated separately; engine/private research remains local.
   claimed. Next: original attack preparation from this saved choice, with generic
   team resolution and empty-prefix entry still pending.
 
-## 2026-11-01 — opponent area attack numeric preparation
+## 2026-11-01 â€” opponent area attack numeric preparation
 
 - Added supported opponent area attack preparation using existing profile/skill
   and power routines. Private I adds12bytes for action6 selectors and two moves;
@@ -3428,7 +6015,7 @@ Daily website note updated separately; engine/private research remains local.
 - Next: connect phase78 to saved prepared attack and preserve its cost, then start
   the original presentation/defender sequence. Overall percentage remains unmeasured.
 
-## 2026-11-01 — saved opponent area attack preparation
+## 2026-11-01 â€” saved opponent area attack preparation
 
 - Connected saved choice phase78 to phase79 before original8980 presentation.
   Commits power, adjusted subtype, effect, flags and cost without stamina debit
@@ -3437,9 +6024,9 @@ Daily website note updated separately; engine/private research remains local.
   Evidence: area-attack-session-original.log. Roundtrip, replay and legacy version
   rejection are covered. Next: action presentation and defender sequence.
 
-## 2026-11-01 — prepared action presentation to defender entry
+## 2026-11-01 â€” prepared action presentation to defender entry
 
-- Added phase79→80 at8998 after prepared script14 and before the defender loop.
+- Added phase79â†’80 at8998 after prepared script14 and before the defender loop.
   Original comparison exposed a variant difference: variant1 requests motion2;
   variant2 leaves0 after EC3E reset. Traced selector8259 and motion request path,
   corrected implementation and added a regression.
@@ -3448,9 +6035,9 @@ Daily website note updated separately; engine/private research remains local.
   398bytes; full Make check/all pass. Explicit host frame acknowledgements; no
   renderer or defensive outcome claim. Continuing into the defender sequence.
 
-## 2026-11-01 — prepared defender announcement prefix
+## 2026-11-01 â€” prepared defender announcement prefix
 
-- Added phase80→81 at89D5, explicit scripts and frame-wait requests for the saved
+- Added phase80â†’81 at89D5, explicit scripts and frame-wait requests for the saved
   defender order. Action6 skips announcement; other supported area choices2/4/5
   announce and update the opposing player. Final motion request16 is saved; final
   facing is captured explicitly, matching earlier prepared-presentation boundaries.
@@ -3458,7 +6045,7 @@ Daily website note updated separately; engine/private research remains local.
   requests. Evidence: area-announcement-first. Snapshot59x remains398bytes;
   full Make check/all pass. Next: defender skill/energy preparation and comparison.
 
-## 2026-11-01 — area defender skill and stamina calculation
+## 2026-11-01 â€” area defender skill and stamina calculation
 
 - Added pure preparation for supported human area defenders/actions2/4. Reuses
   profile skill preparation and original energy arithmetic, preserving type32's
@@ -3467,7 +6054,7 @@ Daily website note updated separately; engine/private research remains local.
   inputs reject. Evidence: area-defender-original.log. Full Make check/all pass.
   Continuing into area-specific comparison before saved defensive execution.
 
-## 2026-11-01 — area defender contact comparison
+## 2026-11-01 â€” area defender contact comparison
 
 - Added separate private area action groups, variation and thresholds; reused the
   numeric roll without substituting ordinary-shot comparison data. J adds36bytes;
@@ -3477,9 +6064,9 @@ Daily website note updated separately; engine/private research remains local.
   reject. Full Make check/all pass. Evidence: area-contact-original.log. Continuing
   directly into saved contact execution and result continuation.
 
-## 2026-11-01 — saved area defender contact
+## 2026-11-01 â€” saved area defender contact
 
-- Added phase81→82, committing first defender stamina, identity, effect/cost,
+- Added phase81â†’82, committing first defender stamina, identity, effect/cost,
   strength/subtype and result. Attack power and clock remain unchanged. Snapshot60y
   adds14bytes; old x announcements load; duplicate contact attempts reject.
 - 1,296 complete original snapshots match, covering all four results; interactive
@@ -3490,7 +6077,7 @@ Daily website note updated separately; engine/private research remains local.
 - Continuing directly into the original post-contact status/recovery/clock stage,
   including added-time and period-end boundaries. No complete-match claim.
 
-## 2026-11-03 — saved area contact recovery and clock
+## 2026-11-03 â€” saved area contact recovery and clock
 
 - Connected phase82 to original post-contact status/recovery/time handling,
   preserving normal83, added-time84 and period-end85 boundaries. Added-time
@@ -3507,7 +6094,7 @@ Daily website note updated separately; engine/private research remains local.
   announcements and480 choice/preparation/presentation chains pass with z snapshots
   (area-announcement-z, area-presentation-z). Overall completion remains unmeasured.
 
-## 2026-11-03 — ordered area defenders and result presentation
+## 2026-11-03 â€” ordered area defenders and result presentation
 
 - Connected post-contact timing to prepared scripts16/17 then18 (phase86),
   preserving terminal facing/motion clearing. Added saved next-defender87,
@@ -3539,7 +6126,7 @@ Daily website note updated separately; engine/private research remains local.
   date navigation are preserved. Direct live-page HTTP is restricted here; this
   is deployment verification through GitHub, not a browser-render claim.
 
-## 2026-11-03 — final area prefix clock preview
+## 2026-11-03 â€” final area prefix clock preview
 
 - Added a pure final prefix clock/recovery calculation. It consumes an explicit
   original-derived elapsed value and does not change the input session or phase.
@@ -3549,7 +6136,7 @@ Daily website note updated separately; engine/private research remains local.
   area-prefix-original.log. Focused native checks cover input immutability and
   invalid phase. Full Make check/all pass; no complete match claim.
 
-## 2026-11-03 — saved final area prefix clock
+## 2026-11-03 â€” saved final area prefix clock
 
 - Connected exhausted area defense phase88 to saved normal90, added-time91 and
   period-end92 boundaries. An explicit elapsed byte remains necessary; action
@@ -3561,7 +6148,7 @@ Daily website note updated separately; engine/private research remains local.
   replay checks plus full Make check/all pass. Evidence: area-prefix-saved-original.log.
   Original frame acknowledgements remain explicit; no native rendering claim.
 
-## 2026-11-03 — automatically selected final prefix timing
+## 2026-11-03 â€” automatically selected final prefix timing
 
 - Added original action-table timing to private development pack K; its J payload
   is unchanged. `advance-profiled-area-prefix-clock` chooses the saved action's
@@ -3572,7 +6159,7 @@ Daily website note updated separately; engine/private research remains local.
   Evidence: area-auto-original.log. Possession dispatch remains next; overall
   port completion is unmeasured.
 
-## 2026-11-03 — area result dispatch movement preview
+## 2026-11-03 â€” area result dispatch movement preview
 
 - Added a pure preview of original C606 movement before area result dispatch.
   Normal results share route0; terminal results2/3 route to recovery or the
@@ -3586,7 +6173,7 @@ Daily website note updated separately; engine/private research remains local.
   movement boundary and original result/possession handling. Overall progress
   remains unmeasured.
 
-## 2026-11-03 — final area sequence timing and possession
+## 2026-11-03 â€” final area sequence timing and possession
 
 - Connected the final movement step to saved area-result dispatch. Results 0/1
   continue the attack; result 3 with defense action 2 awards selector-2
@@ -3618,7 +6205,7 @@ Daily website note updated separately; engine/private research remains local.
   remaining restart/keeper/story and shot/goal integration. Keep presentation
   and live timing as pending. Overall completion remains unmeasured.
 
-## 2026-11-04 — sampled area recovered-owner keeper-area trace
+## 2026-11-04 â€” sampled area recovered-owner keeper-area trace
 
 - Updated the existing `ROADMAP.md` with scoped playable-match checkpoints,
   dependencies and completion checks. Corrected the stale latest dispatch and
@@ -3642,7 +6229,7 @@ Daily website note updated separately; engine/private research remains local.
   story-gate area recovered-owner continuations before implementing the tail.
   No complete match or overall percentage is claimed.
 
-## 2026-11-04 — sampled ordinary and story area recovery tails
+## 2026-11-04 â€” sampled ordinary and story area recovery tails
 
 - Starting from an original result 2/action 2 area recovered-owner state with one
   selected defender, constructed two interior-ball variants for the original
@@ -3661,7 +6248,7 @@ Daily website note updated separately; engine/private research remains local.
   state validation and controlled comparisons before extending coverage. The
   complete playable match remains unfinished; overall completion is unmeasured.
 
-## 2026-11-04 — saved area recovery to keeper interaction
+## 2026-11-04 â€” saved area recovery to keeper interaction
 
 - Connected `continue-recovery` from area recovered-owner phase95 to the existing
   keeper-interaction phase7 when the ball is in the original keeper-area gate.
@@ -3688,7 +6275,7 @@ Daily website note updated separately; engine/private research remains local.
   original comparison and atomic rejection of the unimplemented story route.
   Overall completion remains unmeasured.
 
-## 2026-11-04 — prepared ordinary area recovery continuation
+## 2026-11-04 â€” prepared ordinary area recovery continuation
 
 - Added `continue_session_area_ordinary_recovery` and CLI / interactive
   `continue-area-ordinary-recovery FACING` for area recovered-owner phase95.
@@ -3712,7 +6299,7 @@ Daily website note updated separately; engine/private research remains local.
   selected defenders retained, then compare the represented original state.
   A complete playable match remains unfinished; overall completion is unmeasured.
 
-## 2026-11-04 — prepared area recovery story-gate entry
+## 2026-11-04 â€” prepared area recovery story-gate entry
 
 - Added `continue_session_area_story_recovery` and CLI / interactive
   `continue-area-story-recovery FACING`. From area recovered-owner phase95 it
@@ -3736,7 +6323,7 @@ Daily website note updated separately; engine/private research remains local.
   Next: trace the original next boundary for area attack continuation (phase93).
   The complete playable match remains unfinished; overall completion is unmeasured.
 
-## 2026-11-04 — initial area attack result dispatch trace
+## 2026-11-04 â€” initial area attack result dispatch trace
 
 - Observed original bank26 `$8A6F` through the first result-table destination
   after `$8A72`, starting from a constructed saved area prefix with elapsed0.
@@ -3754,7 +6341,7 @@ Daily website note updated separately; engine/private research remains local.
   original `$8A80` including its `$8BBA` call and subsequent action dispatch,
   before connecting a native continuation. Overall completion is unmeasured.
 
-## 2026-11-04 — area attack action dispatch trace
+## 2026-11-04 â€” area attack action dispatch trace
 
 - In six constructed original traces, action bytes 1, 4 and 6 with result 0 or
   1 pass through `$8A80`, return from `$8BBA` to `$8A83`, and reach the action
@@ -3773,7 +6360,7 @@ Daily website note updated separately; engine/private research remains local.
   gameplay boundary before deciding how to connect the continuation. Overall
   completion remains unmeasured.
 
-## 2026-11-04 — area action 1 entry trace
+## 2026-11-04 â€” area action 1 entry trace
 
 - Traced four constructed action 1 entries from `$8A6F`, varying result 0/1 and
   bit 7 of `$0628`, through `$C612` and bank30 `$DE52` to `$DE5E`. At this
@@ -3789,7 +6376,7 @@ Daily website note updated separately; engine/private research remains local.
   and identify the next durable gameplay boundary before implementing this path.
   Overall completion remains unmeasured.
 
-## 2026-11-04 — area action 1 shared recipient-cell call
+## 2026-11-04 â€” area action 1 shared recipient-cell call
 
 - Traced eight constructed original cases through action 1's `$DE5E` call to
   `$E059` and its return at `$DE61`, with results 0/1 and recipients 12, 13, 21
@@ -3807,7 +6394,7 @@ Daily website note updated separately; engine/private research remains local.
   to identify the next original gameplay boundary. Overall completion remains
   unmeasured.
 
-## 2026-11-04 — area action 1 distance-related call
+## 2026-11-04 â€” area action 1 distance-related call
 
 - Traced eight constructed action 1 cases through `$DF8B` at `$DE61` to its
   return at `$DE64`. For target-cell values 50, 125, 236 and 77, with ball at
@@ -3825,7 +6412,7 @@ Daily website note updated separately; engine/private research remains local.
   Next: trace original `$DE64` through the `$E73E` call to its next durable
   boundary. Overall completion remains unmeasured.
 
-## 2026-11-04 — area action 1 initial flight boundary
+## 2026-11-04 â€” area action 1 initial flight boundary
 
 - Ten constructed original traces continued from `$DE64` through `$E73E`:
   eight reached flight setup `$E773`, and two already-at-target cases reached
@@ -3845,7 +6432,7 @@ Daily website note updated separately; engine/private research remains local.
   early return, before implementing any connection. Overall completion remains
   unmeasured.
 
-## 2026-11-04 — area versus saved shot flight assessment
+## 2026-11-04 â€” area versus saved shot flight assessment
 
 - Inspected the actual saved-flight implementation, session validation and the
   ten existing original area-flight observations. The numeric direction/velocity
@@ -3867,7 +6454,7 @@ Daily website note updated separately; engine/private research remains local.
   early-return requirements before connecting phase93. Broader match behavior,
   live presentation and overall completion remain unmeasured.
 
-## 2026-11-04 — saved area action 1 flight setup
+## 2026-11-04 â€” saved area action 1 flight setup
 
 - Compared reusable native direction/velocity helpers with the original `$E73E`
   setup using flag1: 12 constructed cases matched, covering four target cells

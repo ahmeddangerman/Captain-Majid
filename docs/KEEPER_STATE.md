@@ -81,3 +81,69 @@ These research runs compared the stated contracts with original CPU writes. Nati
 - `--keeper-state-batch`: stored timer, stored penalty, stored penalty duration, timer selector, random byte, invoke timer (0/1), invoke penalty (0/1); returns timer, penalty, duration.
 
 The loopback replica adapter exposes the same calculations as `story` and `keeperstate` queries. These interfaces supply explicit data and do not schedule random generation or apply game transitions.
+
+## Field position provenance
+
+The two original keeper records use the same 12-byte stride as the outfield
+records. Keeper 0 starts at `$0300`. The range `$0300..$0317` spans keeper 0
+and outfield player 1. Keeper 11 starts at `$0384`.
+
+| Byte in a field position | Home keeper 0 | Away keeper 11 | Keeper-state use of the same byte |
+| --- | --- | --- | --- |
+| X fraction, record +5 | `$0305` | `$0389` | Timer |
+| X integer, record +6 | `$0306` | `$038A` | Penalty duration |
+| Y fraction, record +7 | `$0307` | `$038B` | Penalty |
+| Y integer, record +8 | `$0308` | `$038C` | No timer or penalty alias observed |
+
+Original `$E6EC` looks up the ball owner's record via `$CD7C`, copies +6
+to ball X `$0635` and +8 to ball Y `$0637`, then computes `$05FE` from
+those coordinates. The ball's fractional bytes are `$0634/$0636`.
+`$0441` is the owner, `$05FB` the possession side, `$05FC` the chosen
+recipient and `$05FD` the controlled player. The selected defender count
+`$0600`, defender IDs `$0601...`, choices `$060B...`, area menu cursor
+`$061E` and route `$0621` describe the interaction. The keeper's Y coordinate
+comes from the player record, so neither a menu tile nor the pre-outlet ball
+position supplies it.
+
+| Original transition | Keeper coordinate writes observed |
+| --- | --- |
+| Kickoff or restart reset, bank 30 `$CF4F` | `$CF67` clears both +7 bytes and preserves both Y integers. |
+| Kickoff formation, bank 30 `$DC07` | `$DC61` writes both +8 bytes, `$DC66` writes both +6 bytes and `$DC74` clears both +7 bytes. The +5 bytes are preserved. Previously tracked Y cannot carry across kickoff placement. |
+| Outfield control setup, poll and field round, bank 31 `$E0DF/$E14A/$E407` | No writes to these keeper bytes. The field round skips IDs 0 and 11 before movement at `$E417/$E419`. |
+| Field clock and elapsed keeper recovery | Bank 30 `$D292/$D297` writes +7/+6 through the penalty and duration aliases. Both Y integer bytes are preserved. |
+| Area setup and menu, banks 26/30 `$8B4A/$848F/$D36E/$D3AB/$D3D4` | No coordinate writes in the checked setup, polls, confirmation and preparation. Keeper actions 3 and 4 preserve Y through choice preparation. |
+| Opponent normal area shot through arrival, ordinary keeper entry and comparison | The shot prefix can invoke elapsed recovery. Keeper selection and comparison at `$DD1C` and `$852F` preserve the coordinate bytes in the checked cases. |
+| Catch, punch, rebound, bank 26 `$8646/$861C` | `$86D0` writes +5. An eligible punch or rebound penalty writes +7 at `$86ED` and sets +6 to 4 at `$86F3`. +8 is preserved. Catch outlet setup reads +6/+8 as coordinates after possession changes. |
+| Goal-kick placement, bank 26 `$9582..$958F` | Preserves both keeper records while the ball receives the restart side keeper's +6/+8. This path is distinct from kickoff formation. |
+
+`keepers[0].penalty_duration` stores the original raw +6 byte. The outlet
+code reads that same byte as integer X at the original boundary. It is
+therefore sensitive to prior duration writes. `home_keeper_y` stores the
+integer +8 byte supplied by existing observed checkpoints. The provenance
+predicate preserves this value through known phases and never supplies a
+missing value. The save reader retains the legacy observed entry cases and
+validates a placed goal kick with the same ball-to-keeper coordinate relation.
+
+### Controlled CPU checks
+
+`tools/check_keeper_position_original.py` ran 704 bounded traces against the
+verified Japanese ROM. It recorded original write addresses, values and PCs
+for both keepers, including same-value writes.
+
+| Cases | Coverage |
+| --- | --- |
+| 32 reset, 32 kickoff formation, 8 goal-kick placement | Both possession sides, all 16 left/right kickoff formation pairs on each side, two varied keeper Y inputs for goal kicks. |
+| 32 each control setup, poll, clock and field round | Both sides, two carriers per side, two field positions, two clocks and two keeper Y inputs. |
+| 32 area setup, 16 keeper selection, 32 prompt setup, 32 polls, 80 confirms, 80 preparations | Both goal areas, two opponent carriers, two clocks and two keeper Y inputs. The confirm and preparation groups each have 16 cases apiece for keeper actions 3 and 4 and field actions 3, 5 and 6. |
+| 16 normal area shot-to-entry, 16 ordinary keeper entry, 32 keeper comparison | The area-shot prefix varies the attacking player, location, clock and keeper Y. Entry and comparison include both keeper sides. |
+| 32 catches, 32 punches, 64 rebounds, 32 automatic outlet setups | Both keeper sides and explicit handler inputs. Low and high random samples cover the penalty write and preserve branches. |
+| 8 ordinary home-pass dispatch through control or area handoff | Two original carriers with two clocks and two keeper Y values. The passes include a change to a new home outfield owner. |
+
+Only kickoff formation wrote either +8 byte. The first legacy runtime group
+fell from 25 clock/owner alternatives to 10, and from 114 phase alternatives
+to 34. Separate ordinary pass, normal shot and keeper menu clauses now use
+phase, side and action context. The remaining recorded exceptions cover
+paths without general provenance, including the guarded live announcement
+wait. Original checks use supplied snapshots, explicit handler inputs and
+cooperative presentation acknowledgements. Live frame timing, rendering,
+audio and untraced keeper actions are outside this evidence.

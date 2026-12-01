@@ -181,3 +181,11 @@ __pycache__/
 
 # Private smooth ball projection content
 *.cmjball
+
+# Root C++ and Windows scratch products
+/*.obj
+/*.o
+/*.pdb
+/*.exe
+/build-demo/
+/Custom Tools from Ahmed/

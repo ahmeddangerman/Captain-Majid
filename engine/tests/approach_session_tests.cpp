@@ -44,5 +44,10 @@ int main(){try{
   r.state.shot_flight->destination==234 && r.state.current.field.random_first==50,"Keeper-bound shot consumes exactly one random bit");
  s.current.field.selected_defenders=0;s.scheduling->selected_ids.fill(0);s.shot_progress=ShotContactProgress{};
  r=prepare_session_shot_approach(s,c);check(r.state.shot_progress->cursor==0,"Unopposed shot approach");
+ const ShotApproachInput edge{48,130,11,1,0};
+ rejects([&]{calculate_shot_approach(edge,c);});
+ c.inner_distance_next=9;
+ const auto edge_result=calculate_shot_approach(edge,c);
+ check(edge_result.distance_adjustment==81 && edge_result.destination_cell==5 && !edge_result.loose_ball,"Adjacent distance byte is used only when supplied");
  std::cout<<"Session shot approach checks passed\n";
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -23,4 +23,6 @@ struct GoalkeeperResult {
     bool special;
 };
 GoalkeeperResult calculate_goalkeeper(const GoalkeeperInput& input);
+// Direct goal-area challenges use a distinct ratio and quarter state adjustment.
+GoalkeeperResult calculate_direct_keeper_challenge(const GoalkeeperInput& input);
 }

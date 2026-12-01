@@ -3,6 +3,32 @@
 #include "captain/defender_selection.hpp"
 #include <stdexcept>
 namespace captain {
+namespace {
+PhaseSessionState place_kickoff_positions(const PhaseSessionState& input,std::uint8_t side,const KickoffFormationContent& content) {
+ const auto& field=input.current.field;std::array<KickoffPosition,22> positions{};
+ for(unsigned slot=0;slot<22;++slot) {
+  if(slot==0 || slot==11) {const auto& k=field.keepers[slot==0?0:1];
+   positions[slot]={static_cast<std::uint16_t>(k.timer|(unsigned(k.penalty_duration)<<8)),k.penalty};
+  } else {const auto& m=field.motion[field_motion_index(slot)];positions[slot]={m.x,m.y};}
+ }
+ const auto placed=place_kickoff_formation(positions,side,field.teams[0].formation,field.teams[1].formation,content);
+ auto state=input;state.current.field.side=side;state.current.field.ball_owner=static_cast<std::uint8_t>(side+8u);
+ KickoffFormationContext captured{};
+ for(unsigned slot=0;slot<22;++slot) {
+  if(slot==0 || slot==11) {const auto i=slot==0?0u:1u;auto& k=state.current.field.keepers[i];
+   k.timer=placed[slot].x&255;k.penalty_duration=placed[slot].x>>8;k.penalty=placed[slot].y&255;
+   captured.keeper_y[i]=placed[slot].y>>8;
+  } else {auto& m=state.current.field.motion[field_motion_index(slot)];m.x=placed[slot].x;m.y=placed[slot].y;}
+ }
+ state.kickoff_formation=captured;return state;
+}
+void kickoff_special_cleanup(PhaseSessionState& state) {
+ if(state.scheduling && (state.scheduling->special_flags&128u)) {
+  state.scheduling->special_flags=0;state.current.field.teams[1].defense_tactic=0;
+  for(unsigned id=12;id<=21;++id)state.current.field.roster[id].stamina&=0xff00u;
+ }
+}
+}
 PhaseSessionState continue_prepared_session_kickoff(const PhaseSessionState& input) {
  validate_phase_session(input);
  if(input.phase!=FieldSessionPhase::kickoff_ball_placed)
@@ -11,9 +37,9 @@ PhaseSessionState continue_prepared_session_kickoff(const PhaseSessionState& inp
  state.current.field.ball_owner=*state.kickoff_receiver;
  state.control->controlled_player=1;
  // Captured interval kickoff display leaves this travel scratch before control resumes.
- if(state.score && state.score->kickoff==1 && state.score->left_goals==1 && !state.score->right_goals &&
+ if(state.score && state.score->kickoff==1 && state.score->left_goals<=1 && !state.score->right_goals &&
     state.current.clock.remaining==180 && state.current.field.side==11 && *state.kickoff_receiver==18) {
-  state.control->travel_accumulator=0x1bff;state.control->facing=64;
+  state.control->travel_accumulator=state.score->left_goals ? 0x1bff : 0x1aeb;state.control->facing=64;
  }
  // Captured first kickoff: the acknowledged original display sets facing64.
  if(state.score && state.score->kickoff==0 && !state.score->left_goals && !state.score->right_goals &&
@@ -45,20 +71,30 @@ PhaseSessionState prepare_session_kickoff_ball(const PhaseSessionState& input) {
  field.ball_x=static_cast<std::uint8_t>(owner.x>>8);
  field.ball_y=static_cast<std::uint8_t>(owner.y>>8);
  field.ball_cell=field_cell_at(field.ball_x,field.ball_y);
+ if(state.boundary_restart && state.ball_trajectory) {
+  state.ball_trajectory->x=static_cast<std::uint16_t>((unsigned(field.ball_x)<<8)|(state.ball_trajectory->x&255u));
+  state.ball_trajectory->y=static_cast<std::uint16_t>((unsigned(field.ball_y)<<8)|(state.ball_trajectory->y&255u));
+ }
  state.phase=FieldSessionPhase::kickoff_ball_placed;
  validate_phase_session(state);
  return state;
 }
-PhaseSessionState prepare_session_kickoff_receiver(const PhaseSessionState& input,std::uint8_t random,const std::array<std::uint8_t,5>& candidates) {
+PhaseSessionState prepare_session_kickoff_receiver(const PhaseSessionState& input,std::uint8_t random,const std::array<std::uint8_t,5>& candidates,const KickoffFormationContent* pending_formation) {
  validate_phase_session(input);
  if(input.phase!=FieldSessionPhase::kickoff_formation_placed)
   throw std::invalid_argument("Receiver selection requires a placed kickoff formation");
- if(input.current.field.side==0 && input.current.field.elapsed==1 && input.current.field.selected_defenders==1 &&
+ const bool scored=input.boundary_restart && input.boundary_restart->scored_goal;
+ if(!scored && input.current.field.side==0 && input.current.field.elapsed==1 && input.current.field.selected_defenders==1 &&
     input.score && input.score->left_goals==0 && input.score->right_goals==1 &&
     (random!=127 || candidates!=std::array<std::uint8_t,5>{5,6,7,9,10}))
   throw std::invalid_argument("Sampled right-side goal kickoff needs its observed receiver inputs");
  auto state=input;
+ if(scored) {
+  if(!pending_formation)throw std::invalid_argument("Scored kickoff requires actual DAF2 formation content");
+  state=place_kickoff_positions(input,input.current.field.side,*pending_formation);
+ }
  state.kickoff_receiver=select_kickoff_receiver(state.current.field.side,random,candidates);
+ if(scored)state.boundary_restart->recipient5fc=state.kickoff_receiver;
  state.phase=FieldSessionPhase::kickoff_receiver_selected;
  validate_phase_session(state);
  return state;
@@ -72,15 +108,17 @@ PhaseSessionState prepare_session_kickoff_formation(const PhaseSessionState& inp
  const auto& field=input.current.field;
  if(field.side==0 && field.ball_owner==12 && field.elapsed==1 && input.score && input.score->left_goals==0 && input.score->right_goals==1 && selected_side!=0)
   throw std::invalid_argument("Sampled right-side goal requires the observed side0 kickoff");
- std::array<KickoffPosition,22> positions{};
- for(unsigned slot=0;slot<22;++slot){
-  if(slot==0 || slot==11){const auto& k=field.keepers[slot==0?0:1];
-   // Original overwrites keeper Y high and clears its low byte; old Y high is immaterial.
-   positions[slot]={static_cast<std::uint16_t>(k.timer|(unsigned(k.penalty_duration)<<8)),k.penalty};
-  }else{const auto& m=field.motion[field_motion_index(slot)];positions[slot]={m.x,m.y};}
+ if(input.boundary_restart && input.boundary_restart->scored_goal) {
+  // Flag4 DB24/DC03 performs cleanup only. DAE9 owner8 and DAF2/DC07
+  // placement belong to the following receiver operation, before DB08.
+  auto state=input;
+  for(auto& player:state.current.field.motion)player.status=0;
+  for(auto& keeper:state.current.field.keepers){keeper.stun=0;keeper.penalty=0;}
+  kickoff_special_cleanup(state);state.phase=FieldSessionPhase::kickoff_formation_placed;
+  validate_phase_session(state);return state;
  }
- const auto placed=place_kickoff_formation(positions,selected_side,field.teams[0].formation,field.teams[1].formation,content);
- auto state=input;state.current.field.side=selected_side;state.current.field.ball_owner=selected_side+8;
+ auto state=place_kickoff_positions(input,selected_side,content);
+ if(input.phase==FieldSessionPhase::goal_kickoff_pending)kickoff_special_cleanup(state);
  if(sampled_draw)state.keeper_menu_action.reset();
  if(input.phase==FieldSessionPhase::sampled_score24_goal_restart) {
   for(auto& player:state.current.field.motion)player.status=0;
@@ -102,13 +140,6 @@ PhaseSessionState prepare_session_kickoff_formation(const PhaseSessionState& inp
    throw std::invalid_argument("Unobserved 1-0 restart goalkeeper status");
   for(auto& player:state.current.field.motion)player.status=0;
  }
- KickoffFormationContext captured{};
- for(unsigned slot=0;slot<22;++slot){
-  if(slot==0 || slot==11){const auto i=slot==0?0u:1u;auto& k=state.current.field.keepers[i];
-   k.timer=placed[slot].x&255;k.penalty_duration=placed[slot].x>>8;k.penalty=placed[slot].y&255;
-   captured.keeper_y[i]=placed[slot].y>>8;
-  }else{auto& m=state.current.field.motion[field_motion_index(slot)];m.x=placed[slot].x;m.y=placed[slot].y;}
- }
  // The observed 2-1 restart runs the original status reset before formation placement.
  if(!runtime_reset_completed && input.phase==FieldSessionPhase::goal_kickoff_pending && selected_side==11 && input.score &&
     input.score->left_goals==2 && input.score->right_goals==1 && input.score->kickoff==4 &&
@@ -120,7 +151,7 @@ PhaseSessionState prepare_session_kickoff_formation(const PhaseSessionState& inp
   for(auto& player:state.current.field.motion)player.status=0;
   for(auto& keeper:state.current.field.keepers)keeper.stun=0;
  }
- state.kickoff_formation=captured;state.phase=FieldSessionPhase::kickoff_formation_placed;
+ state.phase=FieldSessionPhase::kickoff_formation_placed;
  validate_phase_session(state);return state;
 }
 }

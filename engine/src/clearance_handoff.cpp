@@ -3,7 +3,7 @@
 namespace captain {
 PhaseSessionState continue_session_clearance(const PhaseSessionState& input) {
     validate_phase_session(input);
-    if(input.phase!=FieldSessionPhase::clearance_race_winner && input.phase!=FieldSessionPhase::clearance_race_timeout)
+    if((input.phase!=FieldSessionPhase::clearance_race_winner && input.phase!=FieldSessionPhase::clearance_race_timeout) || !input.shot_progress)
         throw std::invalid_argument("No pending clearance presentation to continue");
     auto state=input;
     if(input.phase==FieldSessionPhase::clearance_race_timeout) {

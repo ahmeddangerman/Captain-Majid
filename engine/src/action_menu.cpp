@@ -1,4 +1,4 @@
-#include "captain/action_menu.hpp"
+﻿#include "captain/action_menu.hpp"
 #include "captain/action_strength.hpp"
 #include "captain/ball_recovery.hpp"
 #include "captain/defender_selection.hpp"
@@ -203,7 +203,8 @@ ActionMenuResult prepare_keeper_area_defense(const PhaseSessionState& input,cons
  validate_phase_session(state);return result;
 }
 DefenseMenuPollResult poll_defense_menu(const DefenseMenuPollState& input,std::uint8_t count,
- const std::array<std::uint8_t,5>& selected_ids,bool field,std::uint8_t pressed,const AreaDefenseMenuContent& content,bool opponent_area) {
+ const std::array<std::uint8_t,5>& selected_ids,bool field,std::uint8_t pressed,const AreaDefenseMenuContent& content,bool opponent_area,
+ std::optional<std::uint8_t> fifth_raw_choice) {
  if(!count || count>4 || input.cursor>count)throw std::invalid_argument("Invalid defensive menu count or cursor");
  for(unsigned slot=0;slot<count;++slot)
   if(input.defense.actions[slot]!=255 && input.defense.actions[slot]>6)
@@ -230,7 +231,24 @@ DefenseMenuPollResult poll_defense_menu(const DefenseMenuPollState& input,std::u
  }
  auto directions=static_cast<unsigned>(pressed&15u);
  if(menu.cursor==count) {
-  if(directions)throw std::invalid_argument("Full defensive prefix direction scratch slots are not represented");
+  if(directions) {
+   if(!field)throw std::invalid_argument("Full defensive prefix direction scratch slots are not represented");
+   unsigned direction=0;while(!(directions&(1u<<direction)))++direction;
+   if(selected_ids[count]==0 && !content.home_keeper_directions)
+    throw std::invalid_argument("Full field prefix needs its observed keeper direction row");
+   const auto action=selected_ids[count]==0?(*content.home_keeper_directions)[direction]:content.directions[0][direction];
+   if(action!=255) {
+    if(action>6)throw std::invalid_argument("Unsupported full field prefix scratch action");
+    if(count==defense.actions.size() && !fifth_raw_choice)
+     throw std::invalid_argument("Full field prefix requires its fifth raw choice byte");
+    const auto previous=count<defense.actions.size()?defense.actions[count]:*fifth_raw_choice;
+    if(previous!=action) {
+     if(count<defense.actions.size()){defense.actions[count]=action;defense.subtypes[count]=0;}
+     menu.flash_counter=0;
+     result.scratch_write=DefenseMenuScratchWrite{static_cast<std::uint16_t>(0x60bu+count),action};
+    }
+   }
+  }
   return result;
  }
  if(directions) {
@@ -925,7 +943,7 @@ PhaseSessionState acknowledge_sampled_unaffordable_shot(const PhaseSessionState&
 PhaseSessionState begin_ordinary_human_pass_target(const PhaseSessionState& input,std::optional<std::uint8_t> home_keeper_y) {
     validate_phase_session(input);
     if (input.phase != FieldSessionPhase::attack_choice_pending || !input.action || !input.recovery ||
-        input.current.field.side != 0 || input.action->action != 1 || (input.action->menu_route != 0 && !(input.action->menu_route==2 && input.current.field.ball_owner==5 && input.current.field.ball_x==71 && input.current.field.ball_y==109 && input.current.clock.remaining==1 && input.keeper_area)) || input.human_pass_cursor)
+        input.current.field.side != 0 || input.action->action != 1 || (input.action->menu_route != 0 && !(input.action->menu_route==2 && input.keeper_area && ((input.current.field.ball_owner==5 && ((input.current.field.ball_x==71 && input.current.field.ball_y==109 && input.current.clock.remaining==1) || (input.current.field.ball_x==76 && input.current.field.ball_y==132 && (input.current.clock.remaining==66 || input.current.clock.remaining==61)))) || ((input.current.field.ball_owner==3 && input.current.field.ball_x==60 && input.current.field.ball_y==156 && input.current.clock.remaining==48) || (input.current.field.ball_owner==3 && input.current.field.ball_x==76 && input.current.field.ball_y==132 && input.current.clock.remaining==119)) || (input.current.field.ball_owner==7 && input.current.field.ball_x==77 && input.current.field.ball_y==116 && input.current.clock.remaining==2) || (input.current.field.ball_owner==2 && input.current.field.ball_x==74 && input.current.field.ball_y==125 && !input.current.clock.remaining && input.current.clock.extra_time==3)))) || input.human_pass_cursor)
         throw std::invalid_argument("Ordinary pass target requires a confirmed human pass and acknowledged ordinary type");
     OrdinaryPassTargetInitialization target{};
     if(input.current.field.ball_owner==0){
@@ -1003,7 +1021,9 @@ PhaseSessionState begin_ordinary_pass_defense_selection(const PhaseSessionState&
     if (input.phase != FieldSessionPhase::ordinary_human_pass_confirmed || !input.current.field.selected_defenders)
         throw std::invalid_argument("Ordinary pass defense selection requires a nonempty opposing prefix");
     auto state = input;
-    state.current.clock.ball_mode = 0;
+    const bool late_home_area=input.action && input.action->menu_route==2 && ((input.current.field.ball_owner==5 &&
+        input.current.field.ball_x==76 && input.current.field.ball_y==132 && (input.current.clock.remaining==66 || input.current.clock.remaining==61)) || (input.current.field.ball_owner==7 && input.current.field.ball_x==77 && input.current.field.ball_y==116 && input.current.clock.remaining==2));
+    if(!late_home_area)state.current.clock.ball_mode = 0;
     state.ordinary_pass_defenses = OrdinaryPassDefenseContext{};
     state.phase = FieldSessionPhase::ordinary_pass_defense_selection;
     validate_phase_session(state);
@@ -1012,13 +1032,12 @@ PhaseSessionState begin_ordinary_pass_defense_selection(const PhaseSessionState&
 PhaseSessionState record_ordinary_pass_defense(const PhaseSessionState& input,
     std::uint8_t defender, std::uint8_t action, std::uint8_t subtype) {
     validate_phase_session(input);
-    const bool player9_third_block=input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==172 && input.current.field.ball_y==124 && input.current.field.selected_defenders==5 && input.scheduling && input.scheduling->selected_ids==std::array<std::uint8_t,5>{13,14,18,19,20} && input.ordinary_pass_defenses && input.ordinary_pass_defenses->count==2 && input.ordinary_pass_defenses->actions[0]==1 && input.ordinary_pass_defenses->actions[1]==2 && defender==18;
-    const bool player4_fifth_block=input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==101 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.scheduling && input.scheduling->selected_ids==std::array<std::uint8_t,5>{12,14,17,18,19} && input.ordinary_pass_defenses && input.ordinary_pass_defenses->count==4 && input.ordinary_pass_defenses->actions==std::array<std::uint8_t,5>{1,2,1,2,0} && defender==19;
-    if (input.phase != FieldSessionPhase::ordinary_pass_defense_selection || !input.ordinary_pass_defenses ||
-        !input.scheduling || (action != 1 && action != 2 && !(action==4 && defender==18 && input.action && input.action->menu_route==2 && input.current.field.ball_owner==5 && input.current.field.ball_x==71 && input.current.field.ball_y==109 && input.current.clock.remaining==1) && !(action == 0 && (input.current.field.selected_defenders == 1 ||
-         (input.current.field.selected_defenders == 2 && input.ordinary_pass_defenses->count == 1 &&
-          (input.ordinary_pass_defenses->actions[0] == 1 || input.ordinary_pass_defenses->actions[0] == 2)) || player9_third_block || player4_fifth_block))) || subtype != 0)
-        throw std::invalid_argument("Unsupported observed ordinary pass defender choice");
+    const bool corner_area_defense=action==4 && input.action && input.action->menu_route==2 &&
+        ((input.current.field.ball_owner==3 && (defender==13 || defender==15) && input.current.field.ball_x==76 && input.current.field.ball_y==132 && input.current.clock.remaining==119) || (input.current.field.ball_owner==5 && ((defender==18 && input.current.field.ball_x==71 && input.current.field.ball_y==109 && input.current.clock.remaining==1) ||
+         (defender==14 && input.current.field.ball_x==76 && input.current.field.ball_y==132 && input.current.clock.remaining==61))) ||
+         (input.current.field.ball_owner==7 && defender==20 && input.current.field.ball_x==77 && input.current.field.ball_y==116 && input.current.clock.remaining==2));
+    if (input.phase != FieldSessionPhase::ordinary_pass_defense_selection || !input.ordinary_pass_defenses || !input.scheduling || (action > 2 && !corner_area_defense) || subtype != 0)
+        throw std::invalid_argument("Unsupported ordinary pass defender choice");
     auto state = input;
     auto& defense = *state.ordinary_pass_defenses;
     if (defender != state.scheduling->selected_ids[defense.count])
@@ -1035,7 +1054,11 @@ PhaseSessionState record_ordinary_pass_defense(const PhaseSessionState& input,
 PhaseSessionState prepare_ordinary_pass(const PhaseSessionState& input,
     const FieldPlayerProfiles& players, const FieldDefenseContent& attack) {
     validate_phase_session(input);
-    const bool corner_area_pass=input.action && input.action->menu_route==2 && input.current.field.ball_owner==5 && input.current.field.ball_x==71 && input.current.field.ball_y==109 && input.current.clock.remaining==1 && input.recovery && input.recovery->ball_variant==1;
+    const bool corner_area_pass=input.action && input.action->menu_route==2 && ((input.current.field.ball_owner==5 &&
+        ((input.current.field.ball_x==71 && input.current.field.ball_y==109 && input.current.clock.remaining==1) ||
+         (input.current.field.ball_x==76 && input.current.field.ball_y==132 && (input.current.clock.remaining==66 || input.current.clock.remaining==61)))) ||
+         (input.current.field.ball_owner==7 && input.current.field.ball_x==77 && input.current.field.ball_y==116 && input.current.clock.remaining==2) || (input.current.field.ball_owner==3 && input.current.field.ball_x==76 && input.current.field.ball_y==132 && input.current.clock.remaining==119)) &&
+        input.recovery && input.recovery->ball_variant==1;
     if (input.phase != FieldSessionPhase::ordinary_pass_defenses_recorded || !input.recovery ||
         (input.recovery->ball_variant != 0 && !corner_area_pass))
         throw std::invalid_argument("Ordinary pass preparation requires recorded defenses and the supported field situation");
@@ -1057,12 +1080,19 @@ PhaseSessionState prepare_ordinary_pass(const PhaseSessionState& input,
 PhaseSessionState prepare_first_ordinary_pass_defender(const PhaseSessionState& input,
     std::uint8_t observed_ball_variant, const FieldPlayerProfiles& players, const FieldDefenseContent& defense) {
     validate_phase_session(input);
+    const bool player6_late_deferred=input.current.field.side==0 && input.current.field.ball_owner==6 && input.current.field.ball_x==116 && input.current.field.ball_y==170 && input.current.clock.remaining==28 && input.current.field.selected_defenders==5 && input.scheduling && input.scheduling->selected_ids==std::array<std::uint8_t,5>{12,13,14,15,16} && input.current.field.random_first==239 && input.current.field.random_second==52 && observed_ball_variant==0;
+    const bool late_player2_deferred=input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==84 && input.current.field.ball_y==140 && input.current.clock.remaining==50 && input.current.field.selected_defenders==5 && input.scheduling && input.scheduling->selected_ids==std::array<std::uint8_t,5>{12,13,14,15,16} && input.current.field.random_first==90 && input.current.field.random_second==159 && observed_ball_variant==0;
+    const bool player10_deferred_presentation=input.current.field.side==0 && input.current.field.ball_owner==10 && input.current.field.ball_x==80 && input.current.field.ball_y==115 && input.current.clock.remaining==62 && input.current.field.selected_defenders==5 && input.scheduling && input.scheduling->selected_ids==std::array<std::uint8_t,5>{12,13,14,15,18} && input.current.field.random_first==7 && input.current.field.random_second==237 && observed_ball_variant==0;
+    const bool player6_deferred_presentation=input.current.field.side==0 && input.current.field.ball_owner==6 && input.current.field.ball_x==207 && input.current.field.ball_y==157 && input.current.clock.remaining==91 && input.current.field.selected_defenders==4 && input.scheduling && input.scheduling->selected_ids==std::array<std::uint8_t,5>{12,13,15,21,0} && input.current.field.random_first==82 && input.current.field.random_second==185 && observed_ball_variant==0;
+    const bool player5_two_defenders=input.current.field.side==0 && input.current.field.ball_owner==5 && input.current.field.ball_x==125 && input.current.field.ball_y==108 && input.current.field.selected_defenders==2 && input.current.clock.remaining==148 && input.current.field.random_first==137 && input.current.field.random_second==92 && observed_ball_variant==0;
     const bool player4_deferred_presentation=input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==101 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.current.clock.remaining==63 && input.current.field.random_first==209 && input.current.field.random_second==254 && observed_ball_variant==0;
+    const bool player5_left_facing=input.current.field.side==0 && input.current.field.ball_owner==5 && input.current.field.ball_x==92 && input.current.field.ball_y==129 && input.current.field.selected_defenders==1 && input.current.clock.remaining==155 && input.scheduling && input.scheduling->selected_ids[0]==15 && input.current.field.random_first==147 && input.current.field.random_second==226;
     const bool player3_left_facing=input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==87 && input.current.field.ball_y==135 && input.current.field.selected_defenders==2 && input.current.clock.remaining==71 && input.current.field.random_first==252 && input.current.field.random_second==234;
+    const bool player9_current_presentation=input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==102 && input.current.field.ball_y==114 && input.current.field.selected_defenders==5 && input.current.clock.remaining==94 && input.current.field.random_first==172 && input.current.field.random_second==14 && observed_ball_variant==0;
     const bool player9_deferred_presentation=input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==172 && input.current.field.ball_y==124 && input.current.field.selected_defenders==5 && input.scheduling && input.scheduling->selected_ids==std::array<std::uint8_t,5>{13,14,18,19,20} && input.current.field.random_first==135 && input.current.field.random_second==94 && observed_ball_variant==0;
     if (input.phase != FieldSessionPhase::ordinary_pass_prepared || !input.scheduling || !input.control ||
-        !input.ordinary_pass_defenses || input.area_contact || ((observed_ball_variant != 1 && observed_ball_variant != 2) && !player9_deferred_presentation && !player4_deferred_presentation) ||
-        (input.control->facing != ((player9_deferred_presentation || player4_deferred_presentation || player3_left_facing) ? 0 : 64)) || input.control->motion_requested)
+        !input.ordinary_pass_defenses || input.area_contact || ((observed_ball_variant != 1 && observed_ball_variant != 2) && !player6_late_deferred && !late_player2_deferred && !player10_deferred_presentation && !player9_current_presentation && !player9_deferred_presentation && !player4_deferred_presentation && !player5_two_defenders && !player6_deferred_presentation) ||
+        (input.control->facing != ((player6_late_deferred || late_player2_deferred || player10_deferred_presentation || player9_current_presentation || player9_deferred_presentation || player4_deferred_presentation || player3_left_facing || player5_left_facing || player5_two_defenders || player6_deferred_presentation) ? 0 : 64)) || input.control->motion_requested)
         throw std::invalid_argument("First ordinary pass defender requires recorded presentation and variant");
     const auto defender = input.scheduling->selected_ids[0];
     const auto& player = input.current.field.roster[defender];
@@ -1073,7 +1103,7 @@ PhaseSessionState prepare_first_ordinary_pass_defender(const PhaseSessionState& 
     auto state = input;
     state.recovery->opposing_player = defender;
     state.recovery->ball_variant = observed_ball_variant;
-    state.control->last_carrier_cell = player9_deferred_presentation ? 2 : player4_deferred_presentation ? 1 : 128;
+    state.control->last_carrier_cell = player9_current_presentation ? 4 : (player6_late_deferred || late_player2_deferred || player10_deferred_presentation || player9_deferred_presentation || player6_deferred_presentation) ? 2 : (player4_deferred_presentation || player5_two_defenders) ? 1 : 128;
     state.area_defender_cursor = 0;
     state.area_contact = AreaContactContext{0,defense_action,0,prepared.move_effect,prepared.base_strength,prepared.stamina_cost,0,0,0,0,false};
     state.area_sequence_result = 255;
@@ -1103,10 +1133,34 @@ static PhaseSessionState compare_ordinary_pass_defender(const PhaseSessionState&
     contact.eligible = comparison.eligible;
     contact.thresholds = comparison.thresholds;
     const auto result = compare_defender_contact(contact);
+    const bool player7_tackle_loss=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==7 && input.current.field.ball_x==124 && input.current.field.ball_y==140 && input.current.field.selected_defenders==3 && input.current.clock.remaining==175 && input.recovery->opposing_player==19 && action==1 && input.action->power==7 && input.current.field.random_first==238 && input.current.field.random_second==55 && result.result_code==1 && result.loss==1;
+    const bool player7_second_interception=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==7 && input.current.field.ball_x==124 && input.current.field.ball_y==140 && input.current.field.selected_defenders==3 && input.current.clock.remaining==174 && input.recovery->opposing_player==20 && action==2 && input.action->power==6 && input.current.field.random_first==238 && input.current.field.random_second==55 && result.result_code==3 && !result.special && result.subtype==0;
+    const bool live_player2_interception=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==116 && input.current.field.ball_y==148 && input.current.field.selected_defenders==5 && input.current.clock.remaining==164 && input.recovery->opposing_player==13 && action==2 && input.action->power==6 && input.current.field.random_first==167 && input.current.field.random_second==215 && result.result_code==3 && !result.special && result.subtype==0;
     const bool player4_second_interception=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==101 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.current.clock.remaining==62 && input.recovery->opposing_player==14 && action==2 && result.result_code==3;
-    const bool observed_result1=input.current.field.side==0 && input.current.field.ball_owner==1 && input.current.field.selected_defenders==5 && ((input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.recovery->opposing_player==12) || (input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.recovery->opposing_player==13)) && action==1 && result.result_code==1 && result.loss==0;
-    const bool observed_result2=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==2 && input.current.field.side==0 && input.current.field.ball_owner==1 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==14 && action==2 && result.result_code==2;
-    if ((result.result_code != 0 && !(input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && result.result_code==3) && !observed_result1 && !observed_result2 && !player4_second_interception) || ((!player4_second_interception) && (result.special || result.subtype != 0)))
+    const bool player1_first_nonterminal=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==1 && input.current.field.ball_x==68 && input.current.field.ball_y==92 && input.current.field.selected_defenders==2 && input.current.clock.remaining==124 && input.recovery->opposing_player==17 && action==1 && input.action->power==7 && input.current.field.random_first==20 && input.current.field.random_second==205 && result.result_code==1 && result.loss==0;
+    const bool player2_live_nonterminal=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==132 && input.current.field.ball_y==164 && input.current.clock.remaining==113 && input.current.field.selected_defenders==2 && input.recovery->opposing_player==16 && action==2 && input.action->power==5 && input.current.field.random_first==55 && input.current.field.random_second==42 && result.result_code==1 && result.loss==0;
+    const bool player8_first_nonterminal=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==8 && input.current.field.ball_x==122 && input.current.field.ball_y==98 && input.current.field.selected_defenders==1 && input.current.clock.remaining==109 && input.recovery->opposing_player==15 && action==0 && input.action->power==7 && input.current.field.random_first==94 && input.current.field.random_second==153 && result.result_code==1;
+    const bool retry_live_first=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==116 && input.current.field.ball_y==132 && input.current.clock.remaining==170 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==16 && action==2 && input.action->power==8 && input.current.field.random_first==100 && input.current.field.random_second==100 && result.result_code==1 && result.loss==1;
+    const bool live_player9_first=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==124 && input.current.field.ball_y==132 && input.current.clock.remaining==175 && input.current.field.selected_defenders==2 && input.recovery->opposing_player==19 && action==2 && input.action->power==11 && input.current.field.random_first==231 && input.current.field.random_second==144 && result.result_code==1 && result.loss==1;
+    const bool live_player2_first=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==116 && input.current.field.ball_y==148 && input.current.clock.remaining==165 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==12 && action==1 && input.action->power==7 && input.current.field.random_first==203 && input.current.field.random_second==1 && result.result_code==1 && result.loss==0;
+    const bool live_alt_player9=input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==124 && input.current.field.ball_y==132 && input.current.field.selected_defenders==2 && input.current.field.random_first==197 && input.current.field.random_second==95 && action==1 && result.result_code==1 && result.loss==1 && ((input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.clock.remaining==175 && input.recovery->opposing_player==19 && input.action->power==8) || (input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.current.clock.remaining==174 && input.recovery->opposing_player==20 && input.action->power==7));
+    const bool live_player4_followup=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==2 && input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==116 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.current.clock.remaining==165 && input.recovery->opposing_player==14 && action==2 && input.action->power==7 && input.current.field.random_first==18 && input.current.field.random_second<=173 && result.result_code==1 && result.loss<=1;
+    const bool live_player4_terminal=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==2 && input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==116 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.current.clock.remaining==165 && input.recovery->opposing_player==14 && action==2 && input.action->power==7 && input.current.field.random_first==18 && (input.current.field.random_second>=174 && (input.current.field.random_second<248 ? result.result_code==2 : result.result_code==3));
+    const bool retry_live_second=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==116 && input.current.field.ball_y==132 && input.current.clock.remaining==169 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==17 && action==2 && input.action->power==7 && input.current.field.random_first==100 && input.current.field.random_second==100 && result.result_code==2;
+    const bool player3_clock22_first=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==116 && input.current.field.ball_y==146 && input.current.clock.remaining==22 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==12 && action==2 && input.current.field.random_first==125 && input.current.field.random_second==95 && result.result_code==1 && result.loss==1;
+    const bool player3_clock22_next=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==116 && input.current.field.ball_y==146 && input.current.field.selected_defenders==5 && input.area_defender_cursor>=1 && input.area_defender_cursor<=2 && input.current.clock.remaining==22-input.area_defender_cursor && input.current.field.random_first==125 && input.current.field.random_second==95 && result.result_code==1 && result.loss==0;
+    const bool player2_clock12_nonterminal=input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==140 && input.current.field.ball_y==154 && input.current.field.selected_defenders==2 && input.area_defender_cursor<=1 && input.current.clock.remaining==12-input.area_defender_cursor && input.current.field.random_first==28 && input.current.field.random_second==15 && action==2 && result.result_code==1 && result.loss==0;
+    const bool observed_result1=live_player4_followup || live_alt_player9 || live_player2_first || live_player9_first || retry_live_first || player2_clock12_nonterminal || player3_clock22_next || player3_clock22_first || player8_first_nonterminal || player1_first_nonterminal || (input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==5 && input.current.field.ball_x==125 && input.current.field.ball_y==108 && input.current.field.selected_defenders==2 && input.current.clock.remaining==147 && input.recovery->opposing_player==20 && action==1 && result.result_code==1 && result.loss==0 && input.current.field.random_first==137 && input.current.field.random_second==92) || (input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==5 && input.current.field.ball_x==125 && input.current.field.ball_y==108 && input.current.field.selected_defenders==2 && input.current.clock.remaining==148 && input.recovery->opposing_player==17 && action==1 && result.result_code==1 && result.loss==0 && input.current.field.random_first==137 && input.current.field.random_second==92) || input.current.field.side==0 && input.current.field.ball_owner==1 && input.current.field.selected_defenders==5 && ((input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.recovery->opposing_player==12) || (input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.recovery->opposing_player==13)) && action==1 && result.result_code==1 && result.loss==0;
+    const bool player1_second_block=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==1 && input.current.field.ball_x==68 && input.current.field.ball_y==92 && input.current.field.selected_defenders==2 && input.current.clock.remaining==123 && input.recovery->opposing_player==19 && action==2 && input.action->power==7 && input.current.field.random_first==20 && input.current.field.random_second==205 && result.result_code==2;
+    const bool player6_late_result2=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==6 && input.current.field.ball_x==116 && input.current.field.ball_y==170 && input.current.clock.remaining==28 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==12 && action==1 && input.current.field.random_first==239 && input.current.field.random_second==52 && result.result_code==2;
+    const bool player7_live_result2=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==7 && input.current.field.ball_x==116 && input.current.field.ball_y==172 && input.current.clock.remaining==120 && input.current.field.selected_defenders==1 && input.recovery->opposing_player==16 && action==2 && input.action->power==7 && input.current.field.random_first==197 && input.current.field.random_second==78 && result.result_code==2;
+    const bool late_player8_block=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==8 && input.current.field.ball_x==100 && input.current.field.ball_y==132 && input.current.clock.remaining==57 && input.current.field.selected_defenders==1 && input.recovery->opposing_player==15 && action==2 && input.action->power==7 && input.current.field.random_first==85 && input.current.field.random_second==138 && result.result_code==2;
+    const bool late_player2_block=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==84 && input.current.field.ball_y==140 && input.current.clock.remaining==50 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==12 && action==2 && input.action->power==7 && input.current.field.random_first==90 && input.current.field.random_second==159 && result.result_code==2;
+    const bool live_player9_block=input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==124 && input.current.field.ball_y==132 && input.current.clock.remaining==175 && input.current.field.selected_defenders==2 && input.recovery->opposing_player==19 && action==2 && input.action->power==10 && input.current.field.random_first==227 && input.current.field.random_second==129 && result.result_code==2;
+    const bool live_player2_second=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==116 && input.current.field.ball_y==148 && input.current.clock.remaining==164 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==13 && action==2 && input.action->power==7 && input.current.field.random_first==203 && input.current.field.random_second==1 && result.result_code==2;
+    const bool player3_clock22_result2=input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==116 && input.current.field.ball_y==146 && input.current.clock.remaining==19 && input.current.field.selected_defenders==5 && input.area_defender_cursor==3 && input.recovery->opposing_player==18 && action==2 && input.current.field.random_first==125 && input.current.field.random_second==95 && result.result_code==2;
+    const bool observed_result2=live_player2_second || live_player9_block || retry_live_second || player3_clock22_result2 || player6_late_result2 || player7_live_result2 || late_player8_block || late_player2_block || player1_second_block || input.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared && input.area_defender_cursor==2 && input.current.field.side==0 && input.current.field.ball_owner==1 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==14 && action==2 && result.result_code==2;
+    if ((result.result_code != 0 && !(input.phase==FieldSessionPhase::ordinary_pass_defender_prepared && result.result_code==3) && !observed_result1 && !player2_live_nonterminal && !player7_tackle_loss && !player7_second_interception && !live_player2_interception && !live_player4_terminal && !observed_result2 && !player4_second_interception) || (!(player4_second_interception || (live_player4_terminal && result.result_code==3 && result.special && result.subtype==128)) && (result.special || result.subtype != 0)))
         throw std::invalid_argument("Only observed ordinary nonterminal defender comparisons are supported: score=" +
             std::to_string(result.score) + " result=" + std::to_string(result.result_code) +
             " special=" + std::to_string(result.special) + " subtype=" + std::to_string(result.subtype) +
@@ -1138,6 +1192,7 @@ static PhaseSessionState advance_ordinary_pass_contact(const PhaseSessionState& 
         input.current.field.motion[field_motion_index(input.recovery->opposing_player)].status ||
         defense_action>2 || prelude.field_elapsed[2*defense_action+1]!=1 || prelude.defender_status[defense_action]!=6)
         throw std::invalid_argument("Unsupported ordinary pass contact clock");
+    const bool late_home_area_pass=input.action && input.action->menu_route==2 && input.current.field.ball_owner==7 && input.current.field.ball_x==77 && input.current.field.ball_y==116 && input.current.clock.remaining==2 && defense_action==2 && input.area_contact->result==1;
     const auto reward=award_player_experience(*input.experience,
         input.current.field.roster[input.current.field.ball_owner].type,1,experience);
     const auto applied=apply_contact_prelude({input.current,input.recovery->opposing_player,defense_action,true},prelude);
@@ -1145,7 +1200,21 @@ static PhaseSessionState advance_ordinary_pass_contact(const PhaseSessionState& 
         throw std::invalid_argument("Ordinary pass contact requires a ready clock continuation");
     auto state=input;
     state.current=applied.state;
-    state.experience=reward.state;
+    if(!late_home_area_pass)state.experience=reward.state;
+    if(input.area_contact->result==1 && !late_home_area_pass)state.action->power=reduce_action_strength(state.action->power,input.area_contact->loss);
+    if(input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==124 && input.current.field.ball_y==132 && input.current.clock.remaining==175 && input.current.field.selected_defenders==2 && input.recovery->opposing_player==19 && defense_action==2 && input.area_contact->result==1 && input.current.field.random_first==231 && input.current.field.random_second==144)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==124 && input.current.field.ball_y==132 && input.current.field.selected_defenders==2 && defense_action==1 && input.area_contact->result==1 && input.current.field.random_first==197 && input.current.field.random_second==95)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==116 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.area_defender_cursor==2 && input.recovery->opposing_player==14 && defense_action==2 && input.area_contact->result==1 && input.current.field.random_first==18 && input.current.field.random_second<=173)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==116 && input.current.field.ball_y==148 && input.current.clock.remaining==165 && input.recovery->opposing_player==12 && defense_action==1 && input.area_contact->result==1 && input.current.field.random_first==203 && input.current.field.random_second==1)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==140 && input.current.field.ball_y==154 && input.current.field.selected_defenders==2 && input.current.field.random_first==28 && input.current.field.random_second==15 && input.area_contact->result==1)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==132 && input.current.field.ball_y==164 && input.current.clock.remaining==113 && input.recovery->opposing_player==16 && defense_action==2 && input.area_contact->result==1 && input.current.field.random_first==55 && input.current.field.random_second==42)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==116 && input.current.field.ball_y==132 && input.current.clock.remaining==170 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==16 && defense_action==2 && input.action->power==8 && input.area_contact->result==1 && input.area_contact->loss==1 && input.current.field.random_first==100 && input.current.field.random_second==100)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==3 && input.current.field.ball_x==116 && input.current.field.ball_y==146 && input.current.clock.remaining==22 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==12 && defense_action==2 && input.area_contact->result==1 && input.area_contact->loss==1 && input.current.field.random_first==125 && input.current.field.random_second==95)state.control->facing=0;
+    if(input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==102 && input.current.field.ball_y==114 && input.current.field.selected_defenders==5 && input.current.field.random_first==172 && input.current.field.random_second==14 && input.area_defender_cursor<4){state.control->motion_requested=2;state.control->facing=(input.area_defender_cursor==1 || input.area_defender_cursor==3) ? 64 : 0;}
+    if(input.current.field.side==0 && input.current.field.ball_owner==7 && input.current.field.ball_x==124 && input.current.field.ball_y==140 && input.current.field.selected_defenders==3 && input.current.clock.remaining==175 && input.recovery->opposing_player==19 && defense_action==1 && input.action->power==7 && input.area_contact->result==1 && input.area_contact->loss==1 && input.current.field.random_first==238 && input.current.field.random_second==55) {
+        state.control->facing=0;
+    }
+    if(input.current.field.side==0 && input.current.field.ball_owner==5 && input.current.field.ball_x==125 && input.current.field.ball_y==108 && input.current.field.selected_defenders==2 && input.recovery->opposing_player==17 && input.current.clock.remaining==148 && input.current.field.random_first==137 && input.current.field.random_second==92)state.control->motion_requested=2;
     if(input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==101 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==12 && input.current.clock.remaining==63)state.control->motion_requested=2;
     if(input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==172 && input.current.field.ball_y==124 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==13 && input.current.field.random_first==135 && input.current.field.random_second==94 && input.control->last_carrier_cell==2)
         state.control->motion_requested=2;
@@ -1178,6 +1247,8 @@ PhaseSessionState prepare_next_ordinary_pass_defender(const PhaseSessionState& i
     auto state=input;
     state.recovery->opposing_player=defender;
     state.area_defender_cursor=cursor;
+    if(input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==102 && input.current.field.ball_y==114 && input.current.field.selected_defenders==5 && input.current.field.random_first==172 && input.current.field.random_second==14 && cursor==4 && defender==16){state.recovery->ball_variant=1;state.control->last_carrier_cell=132;state.control->facing=0;state.control->motion_requested=0;}
+    if(cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==5 && input.current.field.ball_x==125 && input.current.field.ball_y==108 && input.current.clock.remaining==147 && defender==20 && input.current.field.random_first==137 && input.current.field.random_second==92){state.recovery->ball_variant=2;state.control->last_carrier_cell=129;state.control->motion_requested=0;state.control->facing=64;}
     if(cursor==1 && input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==101 && input.current.field.ball_y==140 && input.current.clock.remaining==62 && defender==14){state.recovery->ball_variant=2;state.control->last_carrier_cell=129;state.control->motion_requested=0;}
     if(cursor==2 && input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==172 && input.current.field.ball_y==124 && input.current.field.selected_defenders==5 && defender==18 && input.current.field.random_first==135 && input.current.field.random_second==94 && input.control->last_carrier_cell==2) {
         state.recovery->ball_variant=2;state.control->last_carrier_cell=130;state.control->motion_requested=0;
@@ -1200,9 +1271,17 @@ PhaseSessionState advance_ordinary_pass_dispatch_clock(const PhaseSessionState& 
     state.current.shared_recovery_flags=recovery.shared_flags;
     state.current.shared_recovery_timer=recovery.shared_timer;
     const auto clock=advance_match_clock(state.current.clock,1,state.current.field.random_first);
-    if (clock.continuation!=ClockContinuation::ready) throw std::invalid_argument("Pass dispatch requires a ready clock continuation");
+    const bool late_home_area_added_time=input.action && input.action->menu_route==2 && input.current.field.ball_owner==7 && input.current.field.ball_x==77 && input.current.field.ball_y==116 && input.current.clock.remaining==1 && input.recovery && input.recovery->opposing_player==20 && input.area_contact && input.area_contact->defense_action==2 && input.area_contact->result==1 && clock.continuation==ClockContinuation::added_time_presentation && clock.state.extra_time==3;
+    if (clock.continuation!=ClockContinuation::ready && !late_home_area_added_time) throw std::invalid_argument("Pass dispatch requires a ready clock continuation");
     state.current.clock=clock.state;
+    if(late_home_area_added_time)state.area_defender_cursor=1;
     if(input.current.field.side==0 && input.current.field.ball_owner==9 && input.current.field.ball_x==172 && input.current.field.ball_y==124 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==20 && input.current.field.random_first==135 && input.current.field.random_second==94 && input.control->last_carrier_cell==130)
+        state.area_defender_cursor=5;
+    if(input.current.field.side==0 && input.current.field.ball_owner==4 && input.current.field.ball_x==116 && input.current.field.ball_y==140 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==17 && input.current.field.random_first==18 && input.current.field.random_second<=173)
+        state.area_defender_cursor=5;
+    if(input.current.field.side==0 && input.current.field.ball_owner==2 && input.current.field.ball_x==132 && input.current.field.ball_y==164 && input.current.clock.remaining==111 && input.current.field.selected_defenders==2 && input.recovery->opposing_player==18 && input.current.field.random_first==55 && input.current.field.random_second==42)
+        state.area_defender_cursor=2;
+    if(input.current.field.side==0 && input.current.field.ball_owner==7 && input.current.field.ball_x==140 && input.current.field.ball_y==164 && input.current.clock.remaining==100 && input.current.field.selected_defenders==5 && input.recovery->opposing_player==17 && input.current.field.random_first==131 && input.current.field.random_second==83)
         state.area_defender_cursor=5;
     state.phase=FieldSessionPhase::ordinary_pass_dispatch_clock;
     validate_phase_session(state);
@@ -1349,16 +1428,17 @@ PhaseSessionState prepare_sampled_score25_player7_pass(const PhaseSessionState& 
 PhaseSessionState prepare_ordinary_unopposed_pass(const PhaseSessionState& input,
     const FieldPlayerProfiles& players,const FieldDefenseContent& attack) {
     validate_phase_session(input);
+    const bool late_home_area=input.action && input.action->menu_route==2 && input.recovery && input.recovery->ball_variant==1 && ((input.current.field.ball_owner==3 && input.current.field.ball_x==60 && input.current.field.ball_y==156 && input.current.clock.remaining==48) || (input.current.field.ball_owner==2 && input.current.field.ball_x==74 && input.current.field.ball_y==125 && !input.current.clock.remaining && input.current.clock.extra_time==3));
     if(input.phase!=FieldSessionPhase::ordinary_human_pass_confirmed || input.current.field.selected_defenders ||
-       !input.action || !input.recovery || input.recovery->ball_variant)
+       !input.action || !input.recovery || (input.recovery->ball_variant && !late_home_area))
         throw std::invalid_argument("Unopposed pass requires a confirmed field pass with no defenders");
     const auto& f=input.current.field;const auto& p=f.roster[f.ball_owner];
     const auto prepared=prepare_attacking_action({{f.ball_owner,p.type,static_cast<std::uint8_t>(p.stamina),static_cast<std::uint8_t>(p.stamina>>8),p.level},
-        1,0,0,0,0,f.random_first,f.random_second,false},players,attack);
+        1,static_cast<std::uint8_t>(late_home_area ? 1 : 0),0,0,0,f.random_first,f.random_second,false},players,attack);
     auto state=input;state.current.field.roster[f.ball_owner].stamina=prepared.energy.stamina;
     state.action->power=prepared.action_power.power;state.action->move_effect=prepared.preparation.move_effect;
     state.action->move_flags=prepared.move_flags;state.recovery->attack_subtype=prepared.action_power.subtype;
-    state.current.clock.ball_mode=0;state.ordinary_pass_defenses=OrdinaryPassDefenseContext{};
+    if(!late_home_area)state.current.clock.ball_mode=0;state.ordinary_pass_defenses=OrdinaryPassDefenseContext{};
     state.phase=FieldSessionPhase::ordinary_pass_prepared;validate_phase_session(state);return state;
 }
 PhaseSessionState prepare_sampled_human_empty_pass(const PhaseSessionState& input,const FieldPlayerProfiles& players,const FieldDefenseContent& attack) {

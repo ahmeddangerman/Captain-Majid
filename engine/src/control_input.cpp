@@ -1272,6 +1272,10 @@ ControlPollResult poll_session_control(const PhaseSessionState& input,
     field.ball_x = static_cast<std::uint8_t>(carrier.x >> 8);
     field.ball_y = static_cast<std::uint8_t>(carrier.y >> 8);
     field.ball_cell = field_cell_at(field.ball_x, field.ball_y);
+    if(state.boundary_restart && state.ball_trajectory) {
+        state.ball_trajectory->x=static_cast<std::uint16_t>((unsigned(field.ball_x)<<8)|(state.ball_trajectory->x&255u));
+        state.ball_trajectory->y=static_cast<std::uint16_t>((unsigned(field.ball_y)<<8)|(state.ball_trajectory->y&255u));
+    }
     if (field.ball_owner >= 11 && field.ball_cell != control.last_carrier_cell) {
         control.last_carrier_cell = field.ball_cell;
         state.phase = FieldSessionPhase::ai_cell_decision;

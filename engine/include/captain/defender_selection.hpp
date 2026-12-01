@@ -35,6 +35,9 @@ bool select_goal_area_keeper(const GoalAreaKeeperSelectionInput& input,
 
 // Original CDE2 field cell, or255 for coordinates outside the field.
 std::uint8_t field_cell_at(std::uint8_t x, std::uint8_t y);
+constexpr bool in_field_goal_area(std::uint8_t x,std::uint8_t y) {
+    return y>=96 && y<160 && (x<80 || x>=176);
+}
 
 struct FlightDefenderSelectionInput {
     std::uint8_t possession_side, ball_cell;

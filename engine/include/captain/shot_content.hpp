@@ -1,4 +1,6 @@
 #pragma once
+#include "captain/boundary_restart_content.hpp"
+#include "captain/goal_foul_content.hpp"
 #include "captain/field_comparison_content.hpp"
 #include "captain/prepared_keeper.hpp"
 #include "captain/shot_approach.hpp"
@@ -18,6 +20,10 @@
 
 namespace captain {
 struct RuntimeKickoffContent { KickoffFormationContent formation{}; std::array<std::uint8_t,5> receivers{}; };
+struct DirectKeeperChallengeContent {
+    DirectKeeperMoveContent moves{};
+    std::array<FieldComparisonSelection,2> shot_comparisons{};
+};
 struct ShotContent {
     std::shared_ptr<const AiKeeperContent> ai_keeper_choice{};
     std::optional<AiPassDefenseContent> ai_pass_defense{};
@@ -29,10 +35,13 @@ struct ShotContent {
     std::optional<std::array<std::uint8_t,11>> first_match_lineup{};
     std::shared_ptr<const RuntimeKickoffContent> kickoff{};
     std::optional<RestartFormationContent> restart_formations{};
+    std::optional<std::array<std::uint8_t,22>> goal_kick_formation{};
+    std::optional<std::array<std::uint8_t,9>> goal_area_keeper_cells{};
     std::optional<AiAreaChoiceContent> ai_area_choice{};
     std::optional<AiGoalAreaChoiceContent> ai_goal_area_choice{};
     std::optional<AiFieldChoiceContent> ai_field_choice{};
     std::optional<FieldDefenseContent> area_attack6{};
+    std::optional<FieldDefenseContent> area_attack5{};
     std::optional<AreaComparisonContent> area_comparison{};
     std::optional<std::array<std::uint8_t,7>> area_prefix_elapsed{};
     std::array<std::uint8_t, 32> source_payload_sha256;
@@ -41,6 +50,15 @@ struct ShotContent {
     FieldDefenseContent attack, defense;
     GoalkeeperMoveContent keeper;
     FieldComparisonContent field_comparison;
+    std::optional<FieldEncounterComparisonContent> field_encounter_comparison{};
+    std::optional<FieldEncounterFlowContent> field_encounter_flow{};
+    // Positive raw-type group+6 pointer emptiness; a pass gate cannot prove it.
+    std::optional<std::array<std::uint8_t,118>> field_encounter_one_two_options{};
+    std::optional<BoundaryRestartContent> boundary_restart{};
+    std::optional<BoundaryFoulRegionsContent> boundary_foul_regions{};
+    std::optional<GoalFoulContent> goal_foul{};
+    std::optional<BoundaryFoulWallContent> boundary_foul_wall{};
+    std::optional<GoalFoulMenuContent> goal_foul_menu{};
     std::uint8_t keeper_range, keeper_offset;
     std::array<std::uint8_t, 4> keeper_thresholds;
     std::array<std::uint8_t, 8> punch_intervals;
@@ -48,6 +66,7 @@ struct ShotContent {
     std::optional<FlightContactContent> flight{};
     std::optional<PassFlightComparisonContent> pass_flight_comparison{};
     std::optional<PassFlightComparisonContent> one_two_flight_comparison{};
+    std::optional<DirectKeeperChallengeContent> direct_keeper_challenge{};
     std::shared_ptr<const ClearanceRaceContent> pass_race{};
     std::optional<FieldPhaseContent> movement{};
     std::optional<ContactPreludeContent> contact{};
@@ -58,7 +77,7 @@ struct ShotContent {
     std::optional<AreaDefenseMenuContent> area_defense_menu{};
 };
 
-// Development CMJSHOT1..9/A..Z/a..f content formats. Reject truncated/oversized sections,
+// Development CMJSHOT1..9/A..Z/a..q content formats. Reject truncated/oversized sections,
 // unsupported versions and trailing data; simulation receives ordinary values.
 ShotContent load_shot_content(std::istream& input);
 }

@@ -1,5 +1,6 @@
 #include "captain/keeper_session.hpp"
 #include "captain/phase_session_io.hpp"
+#include "opponent_area_shot_session_tests.hpp"
 #include <sstream>
 #include <iostream>
 #include <cstdlib>
@@ -9,7 +10,9 @@ void check(bool v,const char*m){if(!v){std::cerr<<m<<'\n';std::exit(1);}}
 template<class F>void rejects(F f){bool v=false;try{f();}catch(const std::invalid_argument&){v=true;}check(v,"Invalid keeper operation accepted");}
 std::string bytes(const captain::PhaseSessionState&s){std::ostringstream o;captain::write_phase_session(o,s);return o.str();}
 }
-int main(){try{
+int main(int argc,char** argv){try{
+ if(argc>1)return opponent_area_shot_tests::run(argc,argv);
+ opponent_area_shot_tests::run(1,argv);
  using namespace captain;PhaseSessionState s{};s.phase=FieldSessionPhase::shot_keeper_entry;
  s.experience=ExperienceState{};s.recovery=RecoveryContext{};s.control=ControlContext{};
  s.scheduling=SchedulingContext{};s.action=ActionContext{};

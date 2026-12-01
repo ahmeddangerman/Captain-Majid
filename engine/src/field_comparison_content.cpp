@@ -1,6 +1,27 @@
 #include "captain/field_comparison_content.hpp"
 #include <stdexcept>
 namespace captain {
+FieldComparisonSelection select_field_encounter_comparison(std::uint8_t attack,
+    std::uint8_t defense, const FieldEncounterComparisonContent& content) {
+    if (attack >= 4 || defense >= 3)
+        throw std::invalid_argument("Unsupported ordinary field comparison pair");
+    const auto index = static_cast<std::uint8_t>(4u * attack + defense);
+    const auto& pair = content.variation[index];
+    if (!pair[0]) throw std::invalid_argument("Missing ordinary field comparison range");
+    classify_score(0, content.thresholds[defense]);
+    return {index, pair[0], pair[1], bool(content.eligibility[index] & 128u), content.thresholds[defense]};
+}
+DefenderContactInput configure_field_encounter_comparison(DefenderContactInput input,
+    std::uint8_t attack, std::uint8_t defense, std::uint8_t defender,
+    const FieldEncounterComparisonContent& content) {
+    if (defender == 0 || defender == 11 || defender > 21)
+        throw std::invalid_argument("Ordinary field comparison requires an outfield defender");
+    const auto selected = select_field_encounter_comparison(attack, defense, content);
+    input.range = selected.range; input.offset = selected.offset;
+    input.eligible = selected.eligible; input.thresholds = selected.thresholds;
+    input.defender_slot = defender;
+    return input;
+}
 FieldComparisonSelection select_area_comparison(std::uint8_t attack,
     std::uint8_t defense, const AreaComparisonContent& content,
     const std::vector<std::uint8_t>& eligibility) {

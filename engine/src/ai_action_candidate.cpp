@@ -3,6 +3,9 @@
 #include <algorithm>
 #include "captain/defender_selection.hpp"
 namespace captain {
+std::uint8_t resolve_goal_area_action_subtype(std::uint8_t action,std::uint8_t special,std::uint8_t variant) {
+ return action==0 && special==0 ? variant : special;
+}
 std::optional<std::uint8_t> choose_ordinary_one_two_recipient(std::uint8_t carrier,
  std::uint8_t x,std::uint8_t y,const std::array<std::array<std::uint8_t,2>,10>& teammates) {
  if(carrier<12 || carrier>21)throw std::invalid_argument("One-two requires an opposing field carrier");
@@ -26,7 +29,10 @@ AiKeeperChoice choose_opponent_keeper_action(const FieldPlayerRecord& player,con
  if(row>=content.rows.size())throw std::invalid_argument("Unsupported keeper AI row");
  std::array<std::uint8_t,4> candidates{};for(unsigned i=0;i<4;++i)candidates[i]=content.rows[row][4*category+i];
  const auto action=choose_ai_action_candidate(candidates,random);
- if(action>3)throw std::invalid_argument("Unsupported keeper AI action");
+ // The first-fixture generic keeper uses actions5/6 with subtype0 on route3.
+ // Other new actions and unobserved keeper profiles remain guarded.
+ if(action>3 && !(route==3 && (action==5 || action==6) && player.type==0 && !(player.flags&128u) && content.team_id==3))
+  throw std::invalid_argument("Unsupported keeper AI action");
  std::uint8_t subtype=0;
  if(action==0){if(player.type>=content.special_options.size())throw std::invalid_argument("Missing keeper special options");const auto options=content.special_options[player.type];if(options[0] || options[1])subtype=options[0];}
  return {action,subtype};
@@ -258,6 +264,24 @@ std::uint8_t choose_generic_ai_goal_area_shot_defense(std::uint8_t id,std::uint8
   const auto candidate=choose_ai_action_candidate(choices,random);
   if(candidate==2)return 2;if(candidate==1)return 3;
   throw std::invalid_argument("Unobserved goal-area shot-defense candidate");
+ }
+ throw std::invalid_argument("Missing goal-area defender category");
+}
+std::uint8_t choose_generic_ai_goal_area_pass_defense(std::uint8_t id,std::uint8_t flags,std::uint8_t alternate,
+ std::uint8_t x,std::uint8_t y,std::uint8_t random,const PlayerProfileMappings& profiles,
+ const AiAreaChoiceContent& area,const AiPassDefenseContent& defense) {
+ if(flags || alternate || !(((id==13 || id==14 || id==15 || id==18) && x==76 && y==132) || (id==20 && x==77 && y==116)))throw std::invalid_argument("Unobserved generic goal-area pass defender");
+ const auto slot=profiles.generic_slot_offsets[id-11];if(slot>=profiles.team_types.size())throw std::invalid_argument("Missing generic defender team profile");
+ const auto type=profiles.team_types[slot];if(type<1 || unsigned(type-1)>=defense.profile_rows.size())throw std::invalid_argument("Missing goal-area defender profile");
+ const auto row=defense.profile_rows[type-1];if(row>=defense.rows.size())throw std::invalid_argument("Missing goal-area defender row");
+ const auto fx=static_cast<std::uint8_t>((x&128u) ? x^255u : x),fy=static_cast<std::uint8_t>((y&128u) ? y^255u : y);
+ const auto cell=static_cast<std::uint8_t>(((fx-48u)/8u)*12u+(fy-80u)/8u);
+ for(const auto& entry:area.cells)if(entry[0]==cell) {
+  const unsigned category=entry[1];if(category>44)throw std::invalid_argument("Goal-area defender category outside row");
+  std::array<std::uint8_t,4> choices{};for(unsigned i=0;i<4;++i)choices[i]=defense.rows[row][category+i];
+  const auto candidate=choose_ai_action_candidate(choices,random);
+  if(candidate==2)return 2;if(candidate==1)return 4;
+  throw std::invalid_argument("Unobserved goal-area pass-defense candidate");
  }
  throw std::invalid_argument("Missing goal-area defender category");
 }

@@ -42,18 +42,27 @@ struct DefenseMenuPollState {
     std::uint8_t cursor=0,flash_counter=0;
     KeeperAreaDefenseContext defense{};
 };
+struct DefenseMenuScratchWrite {
+    std::uint16_t address=0;
+    std::uint8_t value=0;
+};
 struct DefenseMenuPollResult {
     DefenseMenuPollState state{};
     DefenseMenuBoundary boundary=DefenseMenuBoundary::polling;
     std::optional<std::uint8_t> opposing_player{};
     std::vector<ControlPresentationRequest> presentation{};
+    // Original full-prefix input writes060B+count. At count4 this is060F,
+    // outside the four UI choices; the caller retains that fifth slot and its
+    // cleared subtype. No write is reported when the action was unchanged.
+    std::optional<DefenseMenuScratchWrite> scratch_write{};
 };
 // Original field encounter presentation selects one defender from the random sample.
 std::uint8_t defense_presentation_slot(std::uint8_t random,std::uint8_t count);
 // Pure D3AB menu polling: callers own the encounter and subsequent preparation.
 DefenseMenuPollResult poll_defense_menu(const DefenseMenuPollState&,std::uint8_t count,
  const std::array<std::uint8_t,5>& selected_ids,bool field,std::uint8_t pressed,
- const AreaDefenseMenuContent&,bool opponent_area=false);
+ const AreaDefenseMenuContent&,bool opponent_area=false,
+ std::optional<std::uint8_t> fifth_raw_choice=std::nullopt);
 ActionMenuResult open_human_action_menu(const PhaseSessionState& input, const ActionMenuContent& content);
 ActionMenuResult open_ordinary_return_action_menu(const PhaseSessionState& input, const ActionMenuContent& content);
 ActionMenuResult poll_ordinary_return_action_menu(const PhaseSessionState& input, std::uint8_t pressed,const ActionMenuContent& content);

@@ -2,6 +2,7 @@
 #include "captain/phase_session.hpp"
 #include "captain/ai_action_candidate.hpp"
 #include "captain/shot_content.hpp"
+#include "captain/defender_outcome.hpp"
 namespace captain {
 struct AreaAction6DestinationContent { std::array<std::array<std::uint8_t,2>,8> positions{}; };
 PhaseSessionState continue_session_area_action6(const PhaseSessionState& input,std::uint8_t facing,std::uint8_t motion,const AreaAction6DestinationContent& content,const ExperienceContent* experience);
@@ -55,6 +56,30 @@ PreparedAreaContact compare_area_defender(const FieldPlayerRecord&,std::uint8_t 
  std::uint8_t attack_subtype,std::uint8_t variant,std::uint8_t defense,
  std::uint8_t defense_subtype,std::uint16_t incoming,std::uint8_t first,
  std::uint8_t second,const ShotContent&);
+// Original opponent-area shot dispatch before any comparison or presentation.
+bool opponent_area_shot_skips_defender(std::uint8_t defender_id,std::uint8_t defense_action);
+// Controlled numeric comparison for a normal opponent area shot against a home
+// field defender using defense action 3; does not advance presentation or RNG.
+PreparedAreaContact compare_opponent_area_shot_defender(const FieldPlayerRecord&,
+ std::uint8_t attack_subtype,std::uint8_t variant,std::uint16_t incoming,
+ std::uint8_t first,std::uint8_t second,std::uint8_t game_mode,const ShotContent&);
+// General bank26 normal-shot loop after its explicit announcement/wait. This
+// does not supply original frames or random inputs, and is not a live runtime hook.
+// Skips consume no stamina/XP/time. Compared results include the unconditional
+// area postcompare check; the separate field path's bit7 gate does not apply.
+ActionMenuResult step_session_opponent_area_shot_defender(const PhaseSessionState&,const ShotContent&);
+// Presentation can change facing/motion differently by result and script. The
+// caller must supply the observed post-presentation values; no script is run here.
+PhaseSessionState acknowledge_session_opponent_area_shot_contact_result(const PhaseSessionState&,
+ std::uint8_t captured_facing,std::uint8_t captured_motion);
+struct OpponentAreaShotDefenderAdvance {
+ ActionMenuResult next;
+ std::optional<DefenderRoute> terminal_route{};
+};
+// After explicit result presentation: retain the pending terminal-handler entry
+// for results2/3/4, or move to the next slot/prefix clock. Result3/action3 is the
+// original deflected-ball continuation, not action2's immediate owner transfer.
+OpponentAreaShotDefenderAdvance advance_session_opponent_area_shot_defender(const PhaseSessionState&);
 // Numeric preview before original area result dispatch; elapsed is supplied by
 // the original-derived action table. This does not advance the saved phase.
 ContactPreludeResult calculate_area_prefix_clock(const PhaseSessionState&,std::uint8_t elapsed);

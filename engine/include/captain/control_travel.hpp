@@ -13,8 +13,13 @@ std::uint16_t advance_control_travel(std::uint16_t travel, std::uint16_t speed,
 PhaseSessionState advance_session_control_travel(const PhaseSessionState& input,
                                                  std::uint16_t speed, std::uint8_t held);
 struct PlayerProfileMappings;
+struct FieldPlayerRecord;
 struct FieldPhaseContent;
 struct ControlMovementContent;
+// Resolve the original carrier-speed table for a field player or keeper slot.
+std::uint16_t load_control_travel_speed(const FieldPlayerRecord& player, std::uint8_t side,
+    const PlayerProfileMappings& profiles, const FieldPhaseContent& movement,
+    const ControlMovementContent& control);
 struct ProfiledControlTravelResult {
     PhaseSessionState state;
     std::optional<std::uint16_t> loaded_speed;

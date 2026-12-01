@@ -38,7 +38,7 @@ def receive_line(connection: socket.socket, timeout: float = 5) -> bytes:
 
 
 class Adapter:
-    def __init__(self, binary: Path, delay: float):
+    def __init__(self, binary: Path, delay: float, arguments=("--replica",)):
         self.delay = delay
         self.errors: queue.Queue[BaseException] = queue.Queue()
         self.lines: queue.Queue[str] = queue.Queue()
@@ -49,7 +49,7 @@ class Adapter:
             self.listener.settimeout(5)
             self.address = self.listener.getsockname()
             self.child = subprocess.Popen(
-                [str(binary.resolve()), "--replica"], stdin=subprocess.PIPE,
+                [str(binary.resolve()), *arguments], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
             )
         except BaseException:

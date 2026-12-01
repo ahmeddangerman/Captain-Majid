@@ -39,6 +39,11 @@ struct ObservedFieldPoll {
     std::uint16_t travel_speed = 0;
 };
 std::array<ObservedFieldPoll, 22> load_observed_field_polls(std::istream& input);
+// Controlled observations only; this cursor does not model the frame scheduler.
+struct ObservedFieldRoundCursor { PhaseSessionState state; unsigned slot = 0; bool complete = false; };
+ObservedFieldRoundCursor begin_observed_field_round(const PhaseSessionState&);
+ObservedFieldRoundCursor advance_observed_field_slot(const ObservedFieldRoundCursor&, const std::optional<ObservedFieldPoll>&, const PlayerProfileMappings&, const FieldPhaseContent&, const ControlMovementContent&, const WorldStepContent&);
+
 struct FieldRoundResult {
     PhaseSessionState state;
     std::vector<ControlPresentationRequest> presentation{};

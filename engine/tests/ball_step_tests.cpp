@@ -21,5 +21,21 @@ int main(){try{
  check(r.additions==0 && r.x==s.x && r.event==BallStepEvent::already_at_destination,"Already at destination is untouched");
  s.destination=5;s.velocity={0,0};rejects([&]{advance_ball_to_next_cell(s);});
  s.velocity.x=256;s.destination=240;rejects([&]{advance_ball_to_next_cell(s);});
+ BallStepInput outlet{1u<<8,124u<<8,{256,0},255,79};
+ rejects([&]{advance_ball_to_next_cell(outlet);});
+ r=advance_ball_to_next_cell(outlet,BallStepOrigin::home_keeper_outlet);
+ check(r.additions==1 && r.forced_destination && r.cell==79,"Outside keeper outlet arrives at the target");
+ outlet.x=47u<<8;
+ r=advance_ball_to_next_cell(outlet,BallStepOrigin::home_keeper_outlet);
+ check(r.additions==1 && !r.forced_destination && r.cell==5,"Keeper outlet crosses into the first field column");
+ BallStepInput goal_release{212u<<8,124u<<8,{65535,0},255,79};
+ rejects([&]{advance_ball_to_next_cell(goal_release);});
+ r=advance_ball_to_next_cell(goal_release,BallStepOrigin::boundary_keeper_release);
+ check(r.additions==1 && r.forced_destination && r.cell==79 && r.x==((100u<<8)|255u) && r.y==(140u<<8),
+  "Away goal-kick release outside the field follows original forced arrival and fractional borrow");
+ goal_release.x=208u<<8;goal_release.velocity.x=static_cast<std::uint16_t>(0u-256u);
+ r=advance_ball_to_next_cell(goal_release,BallStepOrigin::boundary_keeper_release);
+ check(r.additions==1 && !r.forced_destination && r.cell==233 && r.x==(207u<<8),
+  "Away goal-kick release that enters the field must retain its real cell callback");
  std::cout<<"Ball coordinate step checks passed\n";
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

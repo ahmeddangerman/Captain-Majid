@@ -63,7 +63,7 @@ ShotContent load_shot_content(std::istream& input) {
         if (reader.byte() != static_cast<std::uint8_t>(expected))
             throw std::invalid_argument("Unsupported shot content pack format/version");
     const auto version = reader.byte();
-    if ((version < '1' || version > '9') && version!='A' && version!='B' && version!='C' && version!='D' && version!='E' && version!='F' && version!='G' && version!='H' && version!='I' && version!='J' && version!='K' && version!='L' && version!='M' && version!='N' && version!='O' && version!='P' && version!='Q' && version!='R' && version!='S' && version!='T' && version!='U' && version!='V' && version!='W' && version!='X' && version!='Y' && version!='Z' && version!='a' && version!='b' && version!='c' && version!='d' && version!='e' && version!='f' && version!='g')
+    if ((version<'1' || version>'9') && (version<'A' || version>'Z') && (version<'a' || version>'q'))
         throw std::invalid_argument("Unsupported shot content pack format/version");
     ShotContent content{};
     reader.bytes(content.source_payload_sha256);
@@ -355,6 +355,99 @@ ShotContent load_shot_content(std::istream& input) {
         comparison.range=reader.byte();comparison.offset=reader.byte();comparison.eligibility=reader.byte();reader.bytes(comparison.thresholds);
         if(!comparison.range)throw std::invalid_argument("Invalid one-two flight comparison range");
         classify_score(0,comparison.thresholds);content.one_two_flight_comparison=comparison;
+    }
+    if(version>='h') {
+        DirectKeeperChallengeContent direct{};
+        reader.bytes(direct.moves.skill_selectors);
+        for(auto selector:direct.moves.skill_selectors)if(selector<23 || selector>30)throw std::invalid_argument("Invalid direct goalkeeper skill selector");
+        for(auto& move:direct.moves.ordinary_moves)move={reader.byte(),reader.byte(),reader.byte(),reader.byte()};
+        for(unsigned i=0;i<direct.shot_comparisons.size();++i){
+            auto& choice=direct.shot_comparisons[i];choice.table_index=static_cast<std::uint8_t>(i);choice.range=reader.byte();choice.offset=reader.byte();
+            const auto eligible=reader.byte();if(!choice.range || eligible>1)throw std::invalid_argument("Invalid direct goalkeeper comparison");choice.eligible=eligible!=0;
+        }
+        std::array<std::uint8_t,4> thresholds{};reader.bytes(thresholds);classify_score(0,thresholds);
+        for(auto& choice:direct.shot_comparisons)choice.thresholds=thresholds;
+        content.direct_keeper_challenge=direct;
+    }
+    if(version>='i') {
+        content.area_attack5=FieldDefenseContent{};auto& attack=*content.area_attack5;
+        reader.bytes(attack.skill_selectors[0]);attack.moves[0]=reader.moves();
+        if(attack.moves[0].size()!=1)throw std::invalid_argument("Unsupported area attack5 move count");
+        for(auto skill:attack.skill_selectors[0])if(skill!=255 && (skill<1 || skill>30))throw std::invalid_argument("Unsupported area attack5 selector");
+        attack.strength_curve=content.attack.strength_curve;
+    }
+    if(version>='j') {
+        content.goal_kick_formation=std::array<std::uint8_t,22>{};reader.bytes(*content.goal_kick_formation);
+        const auto& cells=*content.goal_kick_formation;
+        if(cells[0]!=255 || cells[11]!=255)throw std::invalid_argument("Invalid goalkeeper restart keeper cells");
+        for(auto cell:cells)if(cell>=240 && cell!=255)throw std::invalid_argument("Invalid goalkeeper restart formation cell");
+    }
+    if(version>='k') content.approach->inner_distance_next=reader.byte();
+    if(version>='l') {
+        content.goal_area_keeper_cells.emplace();
+        reader.bytes(*content.goal_area_keeper_cells);
+        for(auto cell:*content.goal_area_keeper_cells)
+            if(cell>=240)throw std::invalid_argument("Invalid goal-area keeper cell");
+    }
+    if(version>='m') {
+        auto& comparison = content.field_encounter_comparison.emplace();
+        for(auto& pair : comparison.variation) reader.bytes(pair);
+        reader.bytes(comparison.eligibility);
+        for(auto& thresholds : comparison.thresholds) reader.bytes(thresholds);
+        for(std::uint8_t attack = 0; attack < 4; ++attack) {
+            for(std::uint8_t defense = 0; defense < 3; ++defense)
+                select_field_encounter_comparison(attack, defense, comparison);
+            const auto unused = 4u * attack + 3u;
+            if(comparison.variation[unused] != std::array<std::uint8_t,2>{0,0} || comparison.eligibility[unused])
+                throw std::invalid_argument("Unreachable ordinary field defense content");
+        }
+        auto& flow = content.field_encounter_flow.emplace();
+        reader.bytes(flow.attack_scripts); reader.bytes(flow.empty_elapsed);
+        auto& options = content.field_encounter_one_two_options.emplace();
+        reader.bytes(options);
+        for(auto empty : options)
+            if(empty > 1) throw std::invalid_argument("Invalid ordinary one-two option fact");
+    }
+    if(version>='n') {
+        auto& restart=content.boundary_restart.emplace();
+        reader.bytes(restart.throw_in_takers);
+        for(auto& row:restart.taker_navigation)reader.bytes(row);
+        restart.corner_team_flags=reader.byte();
+        restart.corner_action_row=reader.byte();
+        restart.corner_recipient_row=reader.byte();
+        reader.bytes(restart.corner_action_choices);
+        validate_boundary_restart_content(restart);
+        if(!content.ai_area_choice || restart.corner_recipient_row>=content.ai_area_choice->recipient_rows.size())
+            throw std::invalid_argument("Missing owning corner recipient row");
+    }
+    if(version>='o') {
+        std::array<std::uint8_t,5> lengths{};
+        reader.bytes(lengths);
+        auto& regions=content.boundary_foul_regions.emplace();
+        for(unsigned index=0;index<lengths.size();++index) {
+            if(lengths[index]>240)throw std::invalid_argument("Oversized foul region list");
+            auto& cells=regions.cells[index];cells.reserve(lengths[index]);
+            for(unsigned count=0;count<lengths[index];++count)cells.push_back(reader.byte());
+        }
+        validate_boundary_foul_regions_content(regions);
+    }
+    if(version>='p') {
+        auto& foul=content.goal_foul.emplace();
+        for(auto& row:foul.opponent_thresholds)reader.bytes(row);
+        for(auto& row:foul.attack_skill_selectors)reader.bytes(row);
+        for(auto& move:foul.attack_moves)
+            move={reader.byte(),reader.byte(),reader.byte(),reader.byte()};
+        reader.bytes(foul.keeper_skill_selectors);
+        for(auto& move:foul.keeper_moves)
+            move={reader.byte(),reader.byte(),reader.byte(),reader.byte()};
+        reader.bytes(foul.comparison_variation);
+        validate_goal_foul_content(foul);
+    }
+    if(version>='q') {
+        auto& wall=content.boundary_foul_wall.emplace();
+        reader.bytes(wall.comparison_variation);reader.bytes(wall.thresholds);
+        validate_boundary_foul_wall_content(wall);
+        content.goal_foul_menu=GoalFoulMenuContent{reader.byte(),reader.byte()};
     }
     reader.end();
     return content;

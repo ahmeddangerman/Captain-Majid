@@ -12,16 +12,50 @@
 #include "captain/ball_flight_session.hpp"
 #include "captain/recovery_session.hpp"
 #include "captain/phase_session_io.hpp"
+#include "captain/match_runtime.hpp"
 #include <sstream>
 #include <iostream>
 #include <stdexcept>
 #include <cstdlib>
+#include <utility>
 namespace {
 void check(bool b,const char*m){if(!b){std::cerr<<m<<'\n';std::exit(1);}}
-template<class F>void rejects(F f){bool caught=false;try{f();}catch(const std::invalid_argument&){caught=true;}check(caught,"Invalid kickoff input accepted");}
+template<class F>void rejects_at(unsigned line,F f){bool caught=false;try{f();}catch(const std::invalid_argument&){caught=true;}if(!caught)std::cerr<<"Expected rejection at line "<<line<<'\n';check(caught,"Invalid kickoff input accepted");}
+#define rejects(...) rejects_at(__LINE__, __VA_ARGS__)
 std::string bytes(const captain::PhaseSessionState& s){std::ostringstream o;captain::write_phase_session(o,s);return o.str();}
+void check_loose_pass_recovery(const captain::PhaseSessionState& arrival,const captain::FieldPhaseContent& movement) {
+ using namespace captain;
+ MatchRuntimeState match{};
+ match.mode=MatchTimingMode::provisional_demo;
+ match.session=arrival;
+ match.session.area_ai_target->recipient=255;
+ auto& field=match.session.current.field;
+ match.session.recovery->opposing_player=20;
+ for(unsigned id=1;id<=21;++id) {
+  if(id==11)continue;
+  field.roster[id].type=1;
+  auto& player=field.motion[field_motion_index(static_cast<std::uint8_t>(id))];
+  player.status=0;
+  player.x=(id==12 ? field.ball_x : 52u)<<8;
+  player.y=(id==12 ? field.ball_y : 84u)<<8;
+ }
+ MatchContent content{};
+ content.data.emplace();
+ content.data->movement=movement;
+ content.data->pass_race=std::make_shared<ClearanceRaceContent>();
+ const auto original=bytes(match.session);
+ const auto recovered=step_match(match,{MatchInputKind::presentation_complete,1},content);
+ const auto& next=recovered.state.session;const auto& winner=next.current.field.motion[field_motion_index(12)];
+ check(!recovered.unsupported && next.phase==FieldSessionPhase::player_control &&
+       next.current.field.side==11 && next.current.field.ball_owner==12 && recovered.state.last_sequence==1,
+       "Loose-pass recovery returns the computed opponent winner to control");
+ check((winner.x>>8)==next.current.field.ball_x && (winner.y>>8)==next.current.field.ball_y &&
+       next.area_defender_cursor==arrival.area_defender_cursor && next.saved_ball_flight_flag==1,
+       "Loose-pass winner uses the ball position and retains inactive pass residue");
+ check(bytes(match.session)==original,"Loose-pass recovery must keep its input unchanged");
 }
-int main(){try{using namespace captain;
+std::pair<captain::PhaseSessionState,captain::FieldPhaseContent> check_kickoff() {
+ using namespace captain;
  PhaseSessionState s{};s.phase=FieldSessionPhase::goal_kickoff_pending;s.experience=ExperienceState{};
  s.recovery=RecoveryContext{};s.recovery->opposing_player=11;s.control=ControlContext{};
  s.scheduling=SchedulingContext{};s.action=ActionContext{};s.score=MatchScoreContext{3,2,4};
@@ -1410,7 +1444,10 @@ int main(){try{using namespace captain;
  const auto ordinary_ready=prepare_session_control(ordinary_control);
  check(ordinary_ready.state.phase==FieldSessionPhase::control_ready && ordinary_ready.state.area_defender_cursor==2 &&
        ordinary_ready.state.current.field.ball_owner==7,"Ordinary reception uses the existing control setup and preserves the original cursor residue");
- auto forged_ready=ordinary_ready.state;forged_ready.area_defender_cursor=6;
+ auto retained_ready=ordinary_ready.state;retained_ready.area_defender_cursor=65;
+ const auto retained_ready_bytes=bytes(retained_ready);std::istringstream retained_ready_input(retained_ready_bytes);
+ check(bytes(load_phase_session(retained_ready_input))==retained_ready_bytes,"Inactive received cursor survives ordinary control");
+  auto forged_ready=ordinary_ready.state;forged_ready.current.field.side=1;
  rejects([&]{validate_phase_session(forged_ready);});
  auto ordinary_poll_ready=ordinary_ready.state;ordinary_poll_ready.control->decision_timer=0;
  ObservedNmiFieldPoll ordinary_poll_sample{};
@@ -2813,8 +2850,19 @@ int main(){try{using namespace captain;
  auto player23_next_ai_bytes=bytes(player23_next_ai);std::istringstream player23_next_ai_stream(player23_next_ai_bytes);
  check(bytes(load_phase_session(player23_next_ai_stream))==player23_next_ai_bytes,
        "The next opponent AI decision retains its original defender cursor");
- auto player23_outside_trace=player23_next_ai;player23_outside_trace.current.clock.remaining=348;
- rejects([&]{validate_phase_session(player23_outside_trace);});
+ // E14A..E19B preserves inactive pass residue when the next AI cell decision
+ // occurs. The original accepts both clocks;349 was a captured coverage edge.
+ for(const auto remaining:{349u,348u})for(unsigned cursor=0;cursor<=5;++cursor) {
+  auto next_decision=player23_next_ai;next_decision.current.clock.remaining=static_cast<std::uint16_t>(remaining);
+  next_decision.area_defender_cursor=static_cast<std::uint8_t>(cursor);
+  const auto encoded=bytes(next_decision);std::istringstream in(encoded);
+  check(bytes(load_phase_session(in))==encoded,"AI decisions retain bounded pass residue independently of the old clock boundary");
+ }
+ auto player23_retained_residue=player23_next_ai;player23_retained_residue.area_defender_cursor=65;
+ const auto player23_retained_bytes=bytes(player23_retained_residue);std::istringstream player23_retained_stream(player23_retained_bytes);
+ const auto player23_retained_loaded=load_phase_session(player23_retained_stream);
+ check(player23_retained_loaded.area_defender_cursor==65 && bytes(player23_retained_loaded)==player23_retained_bytes,
+       "The next AI decision retains the actual inactive616 byte without treating it as a prefix index");
  player23_next_ai.control->last_carrier_cell=63;
  player23_next_ai.recovery->ball_variant=0;
  auto score35_next_ai=player23_next_ai;score35_next_ai.score=MatchScoreContext{3,5,4};score35_next_ai.current.clock.remaining=294;
@@ -3071,8 +3119,17 @@ int main(){try{using namespace captain;
        "The 3-6 pass returns player7 to control at the observed position");
  auto score36_player7_tick=score36_player7_control;score36_player7_tick.phase=FieldSessionPhase::field_round_pending;score36_player7_tick.current.clock.remaining=278;score36_player7_tick.current.field.elapsed=1;
  check(!bytes(score36_player7_tick).empty(),"The observed 3-6 player7 clock retains its cursor");
- auto invalid_score36_player7_tick=score36_player7_tick;invalid_score36_player7_tick.current.clock.remaining=268;
- rejects([&]{bytes(invalid_score36_player7_tick);});
+ auto later_player7_tick=score36_player7_tick;later_player7_tick.current.clock.remaining=268;
+ const auto later_player7_bytes=bytes(later_player7_tick);std::istringstream later_player7_stream(later_player7_bytes);
+ check(bytes(load_phase_session(later_player7_stream))==later_player7_bytes,
+       "Post-pass field rounds retain inactive cursor residue beyond the captured clock range");
+ auto retained_score36_player7_tick=later_player7_tick;retained_score36_player7_tick.area_defender_cursor=65;
+ const auto retained_score36_player7_bytes=bytes(retained_score36_player7_tick);
+ std::istringstream retained_score36_player7_stream(retained_score36_player7_bytes);
+ const auto retained_score36_player7_loaded=load_phase_session(retained_score36_player7_stream);
+ check(retained_score36_player7_loaded.area_defender_cursor==65 &&
+       bytes(retained_score36_player7_loaded)==retained_score36_player7_bytes,
+       "Post-pass field rounds retain the inactive616 byte until its actual owning initializer");
  auto player25_target=begin_sampled_human_pass_target(player25_pass_input);
  for(auto held:{1,4,4,4,4})player25_target=poll_sampled_human_pass_target(player25_target,held,0);
  check(player25_target.phase==FieldSessionPhase::sampled_score25_pass_target && *player25_target.human_pass_cursor==103 &&
@@ -3395,5 +3452,13 @@ int main(){try{using namespace captain;
   mirrored.kickoff_formation->keeper_y[1]==0xac,"Opposing kickoff mirrors both keeper positions");
  rejects([&]{prepare_session_kickoff_formation(s,1,c);});
  auto malformed=c;malformed.on_ball[0]=240;rejects([&]{prepare_session_kickoff_formation(s,0,malformed);});
- std::cout<<"Saved kickoff formation checks passed\n";
- }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+ return {std::move(ordinary_arrival),std::move(pass_movement_content)};
+}
+}
+int main(){
+ try {
+  auto fixture=check_kickoff();
+  check_loose_pass_recovery(fixture.first,fixture.second);
+  std::cout<<"Saved kickoff formation checks passed\n";
+ }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}
