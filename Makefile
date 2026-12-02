@@ -10,6 +10,12 @@ CORE_SOURCES += engine/src/shot_outcome.cpp engine/src/shot_sequence.cpp engine/
 CORE_SOURCES += engine/src/ball_recovery.cpp engine/src/field_handoff.cpp
 CORE_SOURCES += engine/src/defender_selection.cpp
 CORE_SOURCES += engine/src/field_defender_preparation.cpp engine/src/field_player_profile.cpp engine/src/prepared_defender_sequence.cpp engine/src/prepared_field_shot.cpp engine/src/prepared_attack.cpp engine/src/prepared_keeper.cpp engine/src/complete_prepared_shot.cpp engine/src/field_comparison_content.cpp engine/src/field_interruption.cpp
+CORE_SOURCES += engine/src/special_move_content.cpp engine/src/special_move_selection.cpp engine/src/special_move_session.cpp
+CORE_SOURCES += engine/src/special_move_phase.cpp
+CORE_SOURCES += engine/src/special_shot_story.cpp
+CORE_SOURCES += engine/src/home_area_shot_session.cpp
+CORE_SOURCES += engine/src/opponent_area_shot_session.cpp
+CORE_SOURCES += engine/src/special_flight_session.cpp
 RESEARCH = engine/src/research_protocol.cpp
 CORE_SOURCES += engine/src/shot_content.cpp
 CORE_SOURCES += engine/src/shot_scene.cpp
@@ -291,6 +297,75 @@ build/classic-result-tests: engine/tests/classic_result_tests.cpp $(CORE) $(HEAD
 build/classic-special-moves-tests: engine/tests/classic_special_moves_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/classic_special_moves_tests.cpp $(CORE) -o $@
 
+build/special-move-content-tests: engine/tests/special_move_content_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-selection-tests: engine/tests/special_move_selection_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-execution-tests: engine/tests/special_move_execution_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-session-tests: engine/tests/special_move_session_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-phase-tests: engine/tests/special_move_phase_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-runtime-tests: engine/tests/special_move_runtime_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-runtime_edge-tests: engine/tests/special_move_runtime_edge_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-opponent-runtime-tests: engine/tests/special_opponent_runtime_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-keeper-execution-tests: engine/tests/special_keeper_execution_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-keeper-runtime-tests: engine/tests/special_keeper_runtime_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-field-ai-tests: engine/tests/special_field_ai_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-shot-story-tests: engine/tests/special_shot_story_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/home-area-shot-session-tests: engine/tests/home_area_shot_session_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-flight-session-tests: engine/tests/special_flight_session_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/opponent-area-shot-session-tests: engine/tests/opponent_area_shot_session_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/opponent-area-shot-original-driver: engine/tests/opponent_area_shot_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-flight-original-driver: engine/tests/special_flight_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/home-area-shot-original-driver: engine/tests/home_area_shot_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-keeper-original-driver: engine/tests/special_keeper_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-execution-original-driver: engine/tests/special_move_execution_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-moves-original-driver: engine/tests/special_moves_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-phase-original-driver: engine/tests/special_move_phase_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+build/special-move-session-original-driver: engine/tests/special_move_session_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
 build/classic-roster-setup-tests: engine/tests/classic_roster_setup_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/classic_roster_setup_tests.cpp $(CORE) -o $@
 
@@ -398,7 +473,16 @@ check: build/boundary-restart-session-tests build/boundary-restart-phase-tests b
 check: build/restart-execution-provider-tests
 check: build/boundary-restart-legacy-tests
 check: build/goal-foul-content-tests build/goal-foul-session-tests build/boundary-foul-wall-content-tests build/foul-wall-session-tests
-check: build/general-flight-contact-tests
+check: build/general-flight-contact-tests build/special-move-content-tests build/special-move-selection-tests build/special-move-execution-tests build/special-move-session-tests build/special-move-phase-tests build/special-keeper-execution-tests
+check: build/special-field-ai-tests
+check: build/special-move-runtime-tests
+check: build/special-shot-story-tests
+check: build/home-area-shot-session-tests
+check: build/opponent-area-shot-session-tests
+check: build/special-flight-session-tests
+check: build/special-keeper-runtime-tests
+check: build/special-move-runtime_edge-tests
+check: build/special-opponent-runtime-tests
 
 check: build/runtime-random-tests build/match-runtime-tests build/match-client-tests build/classic-recording-tests build/practice-match-tests build/practice-peer-tests build/captain-match-lab build/control-travel-tests build/observed-world-round-tests build/classic-localization-tests build/chr-tile-tests build/classic-result-tests build/classic-special-moves-tests build/classic-roster-setup-tests build/classic-wait-scheduler-tests
 check: build/pass-distance-cpu-tests build/ball-velocity-cpu-tests build/reference-save-tests build/reference-random-cpu-tests
@@ -410,6 +494,22 @@ check: build/pass-target-tests build/pass-distance-tests build/ai-action-candida
 	./build/chr-tile-tests
 	./build/classic-result-tests
 	./build/classic-special-moves-tests
+	./build/special-move-content-tests
+	./build/special-move-selection-tests
+	./build/special-move-execution-tests
+	./build/special-move-session-tests
+	./build/special-move-phase-tests
+	./build/special-keeper-execution-tests
+	./build/special-field-ai-tests
+	./build/special-move-runtime-tests
+	./build/special-shot-story-tests
+	./build/home-area-shot-session-tests
+	./build/opponent-area-shot-session-tests
+	./build/special-flight-session-tests
+	./build/special-keeper-runtime-tests
+	./build/special-move-runtime_edge-tests
+	./build/special-opponent-runtime-tests
+	python3 engine/tests/special_move_export_tests.py
 	./build/classic-roster-setup-tests
 	./build/classic-wait-scheduler-tests
 	./build/area-shot-pipeline-tests

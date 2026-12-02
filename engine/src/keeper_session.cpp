@@ -1,5 +1,6 @@
 #include "captain/keeper_session.hpp"
 #include "captain/area_shot_continuation.hpp"
+#include "captain/special_move_selection.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -13,13 +14,8 @@ FieldPlayerRecord keeper_record(const PhaseSessionState& input) {
         static_cast<std::uint8_t>(player.stamina >> 8), player.level};
 }
 
-bool ordinary_save_action(std::uint8_t action, std::uint8_t shot_side) {
-    // The away AI can also choose action 3. Only action 1 takes the punch route.
-    return action <= 1 || (shot_side == 0 && action == 3);
-}
-
 PreparedKeeperResult compare_keeper(const PhaseSessionState& input, std::uint8_t action,
-    std::uint8_t distance, const ShotContent& content) {
+    std::uint8_t distance, const ShotContent& content,std::uint8_t subtype=0) {
     const auto& field = input.current.field;
     const auto player = keeper_record(input);
     const auto& status = field.keepers[player.player_id / 11u];
@@ -30,9 +26,18 @@ PreparedKeeperResult compare_keeper(const PhaseSessionState& input, std::uint8_t
         {0, field.random_first, field.random_second, content.keeper_range, content.keeper_offset,
          false, false, context, player.player_id, 0},
         0, status.timer, distance, status.penalty, content.keeper_thresholds};
-    return prepare_goalkeeper({player, field.side, action, 0, input.action->action,
+    return prepare_goalkeeper({player, field.side, action, subtype, input.action->action,
         input.recovery->attack_subtype, false, comparison}, content.goalkeepers, content.keeper);
 }
+}
+
+bool is_supported_session_keeper_choice(std::uint8_t side,std::uint8_t action,std::uint8_t subtype) noexcept {
+    if((side!=0 && side!=11) || (subtype&64u))return false;
+    const auto raw=subtype&63u;
+    if(action==0)return side==0 || !raw;
+    if(action==1)return !raw;
+    if(action==2)return side==11 && !raw;
+    return action==3 && side==0 && !raw;
 }
 
 bool is_general_keeper_session_state(const PhaseSessionState& state) noexcept {
@@ -68,8 +73,7 @@ void validate_general_keeper_session_state(const PhaseSessionState& state) {
         if (compared) {
             const auto direction = decision.defense_action == 1 ? 3u : 0u;
             if (state.action->menu_route != 4 || decision.result_code > 3 ||
-                !ordinary_save_action(decision.defense_action, state.current.field.side) ||
-                (decision.defense_subtype & 127u) ||
+                !is_supported_session_keeper_choice(state.current.field.side,decision.defense_action,decision.defense_subtype) ||
                 (state.action->cursor != prefix && (state.action->cursor & 31u) != direction))
                 throw std::invalid_argument("Invalid ordinary goalkeeper decision");
         } else if (state.action->menu_route || state.action->cursor != prefix || decision.result_code > 1 ||
@@ -161,9 +165,19 @@ PhaseSessionState resolve_session_stunned_keeper(const PhaseSessionState& input,
     auto state = input;
     state.area_defender_cursor = 0; // $8914
     state.keeper_decision = KeeperDecisionContext{0, result};
+    if(state.special_move_context)state.area_sequence_result=result; // Actual $890E stores $0612.
     state.phase = FieldSessionPhase::stunned_keeper_decided;
     validate_phase_session(state);
     return state;
+}
+
+PhaseSessionState resolve_session_stunned_keeper(const PhaseSessionState& input,
+    const ShotContent& content,std::optional<std::array<std::uint8_t,2>> observed) {
+    if(content.stunned_keeper_thresholds && observed && *content.stunned_keeper_thresholds!=*observed)
+        throw std::invalid_argument("Observed stunned keeper thresholds contradict owning content");
+    const auto thresholds=content.stunned_keeper_thresholds?content.stunned_keeper_thresholds:observed;
+    if(!thresholds)throw std::invalid_argument("Stunned keeper requires owning threshold content or an explicit original observation");
+    return resolve_session_stunned_keeper(input,*thresholds);
 }
 
 PhaseSessionState resolve_prepared_session_keeper(const PhaseSessionState& input,
@@ -174,10 +188,25 @@ PhaseSessionState resolve_prepared_session_keeper(const PhaseSessionState& input
     if (input.phase != FieldSessionPhase::keeper_presentation_pending && !returned)
         throw std::invalid_argument("Prepared keeper comparison requires the saved normal keeper entry");
     const auto& field = input.current.field;
-    if (subtype || !ordinary_save_action(action, field.side))
-        throw std::invalid_argument("Unsupported ordinary keeper choice");
+    if (subtype>=64 || !is_supported_session_keeper_choice(field.side,action,subtype))
+        throw std::invalid_argument("Unsupported keeper choice");
+    if(action==2 || subtype) {
+        if(!content.special_moves)throw std::invalid_argument("Special keeper choice requires its original typed provider");
+        const auto raw_type=field.roster[field.side^11u].type;
+        if(field.side==11) {
+            const auto special=home_keeper_special_choice(raw_type,*content.special_moves);
+            if(!special || special->action!=action || special->raw_subtype!=subtype)
+                throw std::invalid_argument("Unavailable human keeper special choice");
+        } else {
+            SpecialMoveSelectionInput query{};query.name_space=SpecialMoveNamespace::keeper;
+            query.action=action;query.raw_type=raw_type;
+            const auto options=select_special_move_options(query,*content.special_moves);
+            if(options.empty() || options.front()!=subtype)
+                throw std::invalid_argument("Unavailable opposing keeper scalar choice");
+        }
+    }
 
-    const auto prepared = compare_keeper(input, action, input.shot_flight->distance, content);
+    const auto prepared = compare_keeper(input, action, input.shot_flight->distance, content,subtype);
     const auto story = apply_keeper_story_override({prepared.comparison.result_code, field.side,
         opponent_team, input.recovery->game_mode, input.recovery->attack_subtype, field.random_first});
     auto state = input;
@@ -186,6 +215,11 @@ PhaseSessionState resolve_prepared_session_keeper(const PhaseSessionState& input
     if (field.side == 11) state.action->menu_route = 4;
     state.keeper_decision = KeeperDecisionContext{0, story.result_code, action,
         prepared.comparison.subtype, prepared.preparation.move_effect};
+    if(state.special_move_context) {
+        auto& aliases=*state.special_move_context;aliases.move_cost43f=prepared.energy.cost;
+        aliases.prepared_strength32=prepared.comparison.base;
+        aliases.defense_effect445=prepared.preparation.move_effect;aliases.defense_subtype43e=prepared.comparison.subtype;
+    }
     state.phase = returned ? FieldSessionPhase::ordinary_return_goal_area_keeper_compared :
                              FieldSessionPhase::keeper_decided;
     validate_phase_session(state);

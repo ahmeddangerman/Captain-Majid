@@ -87,7 +87,8 @@ def main():
     if len(actual)!=len(expected):raise RuntimeError('Native keeper AI returned the wrong number of cases')
     matched=0;skipped=[]
     for case,wanted,got in zip(cases,expected,actual):
-        if wanted[0]>3:
+        direct_generic=case[0]==0 and not (case[1]&128) and case[3]==3 and wanted[0] in (5,6)
+        if wanted[0]>3 and not direct_generic:
             if got!='unsupported':raise RuntimeError(f'Keeper AI {case}: unsupported original action {wanted}, native {got}')
             skipped.append((case,wanted));continue
         if got=='unsupported' and case[0]==117 and case[3] in (0,4):

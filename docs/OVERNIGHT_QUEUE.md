@@ -1,13 +1,15 @@
-# OVERNIGHT_QUEUE.md — Autonomous Classic Engine Roadmap (Tasks 005–015)
+# OVERNIGHT_QUEUE.md — Autonomous Classic Engine Roadmap (Tasks 005–022)
 
 **Operating Protocol for Codex CLI (All-In Continuous Multi-Agent Mode):**
-1. Work continuously through **Task 005 → 006 → 007 → 008 → 009 → 010 → 011 → 012 → 013 → 014 → 015** without stopping to wait for human input between tasks.
-2. **4-Lane Multi-Agent Parallel & Cross-Task Pipelining Protocol (Authorized & Encouraged):**
-   - Run up to **4 specialized subagent lanes in parallel** with strict file ownership so agents never collide:
-     - **Lane A — 6502 ROM Tracer & Oracle (Pipelined 1 Task Ahead):** Read-only on `engine/`; owns private `py65` traces in `../Captain-Majid-analysis` and Python differential verifiers in `tools/`. **Pipeline across tasks**: as soon as the current task's core C++ implementation enters integration/QA, immediately start Lane A on the *next* task's 6502 ROM tracing (e.g., trace Task 009 special moves & Task 010 PK/XP while Task 008 finishes final Release/Debug gates).
-     - **Lane B — Pure C++17 Kernel Author:** Implements new isolated pure headers/sources + unit tests with zero route hardcoding.
-     - **Lane C — Runtime, Save/Codec & Client Wiring Agent:** Integrates pure kernels into `match_runtime.cpp`, `phase_session.cpp`, `match_save.cpp`, `match_client.cpp`, `match_window_win32.cpp`, `classic_window_sdl.cpp`, and deletes legacy whitelists.
-     - **Lane D — Build, QA & Gatekeeper Agent:** Runs clean MSVC `Release` + assertions-enabled `Debug` builds, full CTest, `1,294`/`1,890` window regressions, hardcoding regex counts, privacy/hygiene audits, launcher promotion, and updates `docs/CLI_HANDOFF.md`, `docs/WORK_LOG.md`, and `docs/PORT_STATUS.md`.
+1. Work continuously through **Task 005 → 006 → 007 → 008 → 009 → 010 → 011 → 012 → 013 → 014 → 015 → 016 → 017 → 018 → 019 → 020 → 021 → 022** without stopping to wait for human input between tasks.
+2. **Expanded Multi-Agent Parallel & Cross-Task Pipelining Protocol (Up to 6–8 Concurrent Lanes Authorized):**
+   - Run **6 to 8 specialized subagent lanes in parallel** (up to your configured thread cap) with **strict non-overlapping file ownership** so agents never collide on shared files (`match_runtime.cpp`, `phase_session.cpp`, `CMakeLists.txt`, `Makefile`, or active build dirs):
+     - **Lane A1 — 6502 ROM Tracer (Current / Next Task +1):** Read-only on `engine/`; owns private `py65` traces in `../Captain-Majid-analysis` and Python differential verifiers in `tools/` for the active task and +1 task ahead.
+     - **Lane A2 — Deep-Pipeline 6502 ROM Tracer (Tasks +2 / +3 Ahead):** Runs in parallel on future ROM domains (e.g., Task 010 PK/XP, Task 011 password, Task 012 34-stage tables, Task 014 Bank-12 sound triggers, Task 016 story scripts) in separate private analysis subfolders.
+     - **Lane B1 — Current-Task Pure C++17 Kernel Author:** Implements isolated pure headers/sources + unit tests for the active task with zero route hardcoding.
+     - **Lane B2 — Lookahead Pure C++17 Module Author (Disjoint New Files Only):** Pre-builds isolated pure modules + unit tests for upcoming tasks (e.g., audio mixer, shader preset loader, difficulty profiles, netcode framing, story script runner) in strictly new files without touching `CMakeLists.txt`, `Makefile`, or shared runtime files until the coordinator wires them.
+     - **Lane C — Single-Writer Coordinator (Runtime, Save/Codec, Build Files & Client Wiring):** The **only** lane allowed to edit shared core/client/build files (`match_runtime.cpp`, `phase_session.cpp`, `match_save.cpp`, `match_client.cpp`, `match_window_win32.cpp`, `classic_window_sdl.cpp`, `CMakeLists.txt`, `Makefile`) and delete legacy whitelists.
+     - **Lane D1 & D2 — Parallel QA, Differential Verification & Gatekeeper Lanes:** Run isolated Python 6502 differential suites, hardcoding/privacy audits, launcher checks, and clean MSVC `Release` + `Debug` builds (using distinct `build/` directories per build so Ninja/MSVC never lock each other), updating `docs/CLI_HANDOFF.md`, `docs/WORK_LOG.md`, and `docs/PORT_STATUS.md`.
 3. Before starting each task:
    - Re-read `docs/NEXT_TASK.md` and `docs/AGY_READY_MODULES.md`! If Antigravity posted an **AUDIT FIX** or updated task spec in `docs/NEXT_TASK.md`, execute that first.
    - Wire any **Pending Integration** modules in `docs/AGY_READY_MODULES.md` into `CMakeLists.txt` and `Makefile`, and move them to **Integrated** upon verification.
@@ -108,3 +110,61 @@ Execute the full specification in `docs/NEXT_TASK.md` (Part A: bank-12 sound-RAM
    - Fix the `WinError 10053` socket teardown race in `tools/practice_loopback_host.py` / `engine/tests/check_practice_window.py` without adding new `PracticeMatch` gameplay features.
 2. **Rebirth Mode Convergence Layer on Classic Engine (`classic_rebirth_ruleset`)**:
    - Introduce a clean, optional Rebirth ruleset/mod layer running directly on top of the **Classic simulation engine** (custom team/stat overrides, optional modern QoL toggles, custom sprite/music pack bindings) with strict separation so Classic Mode stays 100% faithful by default.
+
+---
+
+## Phase 3 — Full Product Polish, Modding, Shaders, Online Release & Multi-Platform (Tasks 016–022)
+
+### Task 016 — Classic Cutscene/Story Script Interpreter & Expandable Trilingual Dialogue Engine
+1. **Trace Original 6502 Cutscene & Mid-Match Story Triggers**:
+   - Trace pre-match intros, mid-match scripted triggers (including special-18, keeper/story overrides, and halftime story beats), and post-match event hooks in private `../Captain-Majid-analysis` (keeping all ROM-derived scripts/text tables strictly private).
+2. **Native Data-Driven Story & Expandable Dialogue System (`classic_story_script`)**:
+   - Implement a native cutscene/dialogue runner decoupled from NES text-length limits, supporting fresh **Arabic (RTL with joined letter shaping + mixed Arabic/Latin/digits), English, and Japanese** catalogs with clean skip/fast-forward controls and full save/replay safety (strict `original_backed` vs `provisional_demo` provenance preserved).
+
+---
+
+### Task 017 — Configurable GPU Shader Pipeline & Aspect-Neutral 4:3 / 16:9 Presentation
+1. **Configurable Post-Processing Shader Pipeline (RetroArch/ReShade-Inspired)**:
+   - Implement an optional, zero-gameplay-impact shader pipeline (OpenGL/GLSL in SDL2 and/or D3D11/HLSL on Win32) with built-in presets (crisp integer pixel scaling, CRT scanlines/phosphor mask, subtle NTSC/color grade) plus external user shader preset loading and live toggle/fallback to software rendering for headless CTest.
+2. **True 4:3 & 16:9 Layouts with Byte-Identical Gameplay Proof**:
+   - Support both `4:3` and `16:9` aspect layouts across Classic and Rebirth modes; add automated replay verification proving identical inputs produce byte-identical pass distance, defender reach, timing, and final saves in both `4:3` and `16:9`.
+
+---
+
+### Task 018 — Difficulty Modes (`Original` / `Story` / `Hard`), PC QoL Suite & Full Front-End Shell
+1. **Explicit Difficulty Profiles (`Original`, `Story`, `Hard`)**:
+   - Implement explicit, clearly labeled difficulty modes in both Classic and Rebirth (`Original` = 100% ROM-faithful reference default with unchanged regression baselines; `Story` = approachable stamina/AI curve; `Hard` = elevated rival pressure/AI aggressiveness), persisted in saves/headers so online and replay checks enforce exact ruleset agreement.
+2. **Complete Front-End Menus & PC Quality-of-Life Settings**:
+   - Build the full player-facing menu flow: Title Screen, New Campaign / Continue (save slots + ROM-verified NES hiragana password entry), Exhibition / Quick Match (any of the 34 teams), Replay Theater, and persistent PC QoL Settings (EN/AR/JA language switch, key & XInput/SDL gamepad remapping, audio volume mixer, fast-forward/animation-skip toggles, shader preset, and `4:3`/`16:9` toggle).
+
+---
+
+### Task 019 — Rebirth Producer Editor & Live Modding Workflow on the Classic Engine
+1. **Converge `rebirth_editor.py`, `scene_editor.py` & `lineup_editor.py` onto `classic_rebirth_ruleset`**:
+   - Upgrade the desktop editors to author, validate, and hot-preview **Classic-engine Rebirth mods** (custom rules/stat modifiers, custom objectives & rewards with Arabic RTL descriptions, custom lineups, PNG sprite-pack overrides, and custom audio track bindings) directly in the native Classic client while preserving existing Practice-editor regression tests non-destructively.
+2. **End-to-End Live Draft & Exportable Mod Pack Proof**:
+   - Automate the full owner workflow: adjust a rule/objective and Arabic RTL description, launch an unsaved draft immediately on the Classic engine, verify zero premature awards and exact one-time award on target completion, and export a standalone mod folder that loads/unloads cleanly without modifying executables or ROMs.
+
+---
+
+### Task 020 — Production Invited Online Play, Random Matchmaking & Multi-Participant Sessions (3+ Players)
+1. **Invited 2-Player Full-Match Lobby & Random Matchmaking Relay**:
+   - Expand `classic_net_session` and the relay host into a complete online play flow: invite-code host/join UI, random matchmaking queue with automatic version/difficulty/ruleset/mod handshake, clear connection/disconnect/reconnect recovery UX, and input-delay/desync diagnostics.
+2. **Multi-Participant Architecture (Shared-Team Co-Op & Live Spectators)**:
+   - Implement clean participant-to-team/role assignment decoupled from footballer state so sessions support **2 players (1v1)**, **spectator slots**, and **multi-player shared-team co-op hooks**, verified by automated multi-client loopback full-match sync tests (2-player invited, random queue, 3+ participant sync, and controlled disconnect/reconnect — zero desync).
+
+---
+
+### Task 021 — Cross-Platform Qualification (Linux, macOS & Android Touch/Mobile Client)
+1. **Linux & macOS Build/Test Qualification**:
+   - Audit and harden Linux CMake/Make builds (resolving any GCC warnings or ICE workarounds cleanly, verifying headless + SDL2 Classic + online loopback suites) and validate macOS build/packaging scripts.
+2. **Android Classic SDL2 + Touch Controls + RTL Text**:
+   - Wire the Classic SDL2 engine into `platforms/android` with responsive virtual D-pad + A/B/Menu touch controls, joined RTL Arabic text rendering (`StaticLayout`), persistent mobile saves, and automated build/smoke checks (never claiming on-device qualification without explicit hardware execution).
+
+---
+
+### Task 022 — Release Packaging, Sample Mod/Art/Audio/Shader Kit & Final Release Candidate Gate
+1. **Self-Contained Sample Enhancement Kit (Zero ROM Data)**:
+   - Create an original, permissively licensed sample mod pack + sample replacement sprite set + sample replacement audio pack + sample shader preset under `examples/` that can be installed, enabled, and removed at runtime without modifying the game executable or any private ROM files.
+2. **Windows/Linux Release Packaging & End-to-End RC Gate**:
+   - Build clean portable release packaging scripts for Windows and Linux, update player-facing docs (`docs/PLAYABLE_DEMO.md`, `docs/ROADMAP.md`), and execute a full Release Candidate verification across Classic (`Original`/`Story`/`Hard`), Rebirth mod draft, trilingual EN/AR(RTL)/JA UI, `4:3` & `16:9` replay identity, audio/shaders, online full-match sync, and zero private-data/credential leakage.

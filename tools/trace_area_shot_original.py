@@ -13,7 +13,7 @@ def trace_area_shot(prg,raw,first,second):
         memory[address]=value
     memory[0x23]=memory[0x22]|7;memory.select=memory[0x23];memory.registers[6:8]=[26,27]
     cpu=MPU(memory=memory);cpu.pc,cpu.sp,cpu.p=0x8b8f,0x50,cpu.UNUSED;captured={};counts={};frames=0
-    targets={(26,0x829d),(26,0x82a0),(26,0x83f5),(26,0x83f8),(31,0xe773),(31,0xe7cc),(30,0xdd1c)}
+    targets={(26,0x829d),(26,0x82a0),(26,0x83f5),(26,0x83f8),(26,0x8417),(31,0xe773),(31,0xe7cc),(30,0xdd1c)}
     for _ in range(1000000):
         bank=memory.bank_at(cpu.pc)
         if bank==26 and cpu.pc==0x8298:memory[0xe2],memory[0xe3]=first,second

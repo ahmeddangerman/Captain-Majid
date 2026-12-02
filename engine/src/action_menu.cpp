@@ -956,8 +956,10 @@ PhaseSessionState begin_ordinary_human_pass_target(const PhaseSessionState& inpu
     state.current.field.ball_y = target.ball_y;
     state.current.field.ball_cell = target.cell;
     state.current.clock.ball_mode = target.ball_mode;
-    state.recovery->attack_subtype = target.attack_subtype;
-    state.action->move_flags = 0;
+    if(!state.special_move_context) {
+        state.recovery->attack_subtype = target.attack_subtype;
+        state.action->move_flags = 0;
+    }
     state.human_pass_cursor = target.cursor;
     state.human_pass_steps = 0;
     state.ordinary_pass_candidates = OrdinaryPassCandidateContext{};

@@ -2,8 +2,8 @@
 
 **Purpose:** English working reference for the project owner and ChatGPT. This is the canonical source for roadmap stages, dependencies, decisions, and status. The Arabic fan page presents the same milestones briefly and with more excitement, without changing their meaning or progress status.
 
-**Last reviewed:** 2026-11-05
-**Current project status:** Native staged match flows reach supported shot, defender, keeper and possession boundaries. A complete playable match remains unfinished. See [PORT_STATUS.md](PORT_STATUS.md) and [WORK_LOG.md](WORK_LOG.md).
+**Last reviewed:** 2026-11-24
+**Current project status.** The original Practice fixtures reach full time. The Rebirth editor runs a draft immediately and can assign the same objective to three fixtures. Classic window routes cover kickoff and later play, with full time still open. See [PORT_STATUS.md](PORT_STATUS.md) and [WORK_LOG.md](WORK_LOG.md).
 **Schedule:** No dates or delivery estimates are set. ROM analysis and a native feasibility milestone must inform estimates first.
 
 ## Project goal
@@ -12,9 +12,15 @@ Create a faithful native PC port of *Captain Tsubasa Vol. II: Super Striker* in 
 
 ## What kind of port this is
 
-The intended product is a PC port: players should be able to play the same game on Windows and Linux. The current engineering method is an independent native reconstruction/reimplementation of the gameplay in C++, guided by bounded observations of the Japanese game. We are not recompiling original source code; that source is not available in the project. Disassembly and decompilation-style analysis help locate and understand behavior, but their output is a research map, not a ready-made PC engine. This path fits the project's goals for new translations, expandable text, replaceable graphics/audio, shaders, quality-of-life settings, and future online play.
+The intended product is a native port for desktop and mobile. The team implements gameplay in C++ and checks its behavior against controlled observations of the Japanese game. The original source code is unavailable. The native approach supports new translations, expandable text, replaceable graphics and audio, shaders, quality-of-life settings and future online play.
 
-Initial desktop targets are Windows and Linux. A faithful reconstruction of the NES game's behavior is the reference; an emulator may be used during development to check behavior. The project should not be described as a completed decompilation or port until its corresponding work and checks are done.
+Windows, Linux, macOS and Android are release targets. iOS is a possible fifth platform. Windows and Linux have development builds. Record a launch, pass, save and resume on each target, including touch input on Android, before claiming it is playable there.
+
+### Classic and Rebirth
+
+Classic at Original difficulty is the intended reference setting. The first milestone is a continuous match from kickoff to the result with normal controls, followed by a second fixture. Keep Original, Story and Hard explicit in both modes. Story and Hard are deliberate gameplay variations. Offer 4:3 and 16:9 in both modes. Replaying the same Classic inputs in both layouts must preserve pass distance, defender reach, timing and the result.
+
+Rebirth reuses passes, shots, possession and saves wherever the modes agree. Define each intentional rule change and keep an unchanged-rule regression for the same situation. The producer editor should let someone adjust a supported rule, play an unsaved draft immediately, then choose whether to keep it. The first preview uses the existing Practice fixture. Change the target from three passes to five, set the reward, and edit the Arabic description. Verify zero points through four passes, the configured award exactly once on the fifth, and right-to-left display. Add animation preview when there is a specific shot to redesign. Objectives, cinematics, points and unlocks should consume events from completed match actions.
 
 ## Roadmap at a glance
 
@@ -36,9 +42,10 @@ These scoped checkpoints describe evidence for supported paths, not overall game
 | Shot, flight and keeper outcomes | Partial | Join supported actions through flight, keeper outcome, score or possession in one saved flow, checked against original. | Control, defender and presentation boundaries |
 | Restarts, periods and story gates | Partial | Resolve required restart, period and story transitions and resume the match against original observations. | Possession and clock boundaries |
 | Live match scheduling and presentation | Partial | Input, frame timing, randomness, graphics and audio drive the connected rules in an interactive match. | Connected match phases and original timing evidence |
-| Complete playable match | Not started | Start, play to full time, show the result and restart a match with supported controls. | All required match routes and live runtime |
+| Complete playable Classic match | In progress | Start, play to full time, show the result and restart a match with supported controls. | All required match routes and live runtime |
+| Rebirth editor preview | Done | Change an Arabic objective and its reward, play the draft and confirm the one-time award in more than one fixture. | Original Practice runtime |
 
-Stages 0 and 1 are **In progress**; later stages are **Planned**. The diagram shows order and dependencies, not an estimate or promise of dates. Online support, text expansion, right-to-left Arabic, quality-of-life options, mod hooks, and graphics hooks must shape the foundation early; their complete player-facing features arrive as the core game becomes playable.
+Native development and a first Rebirth editor are underway. The diagram shows dependencies. Online support, expandable text, right-to-left Arabic and quality-of-life options shape the foundation and gain player-facing coverage as the engine matures.
 
 ```mermaid
 flowchart LR
@@ -47,7 +54,7 @@ flowchart LR
     C --> D["3 · Reconstruct the game in Arabic, English, and Japanese"]
     D --> E["4 · Add PC quality-of-life improvements"]
     E --> F["5 · Add gameplay mods, replacement art, and shaders"]
-    F --> G["6 · Release Windows and Linux versions"]
+    F --> G["6 · Release Windows, Linux, macOS and Android versions"]
     G --> H["7 · Release invited full-match online play"]
     H --> I["8 · Expand matchmaking and participants"]
 ```
@@ -76,7 +83,7 @@ flowchart LR
 
 **Content lookup progress:** Standard field-defender preparation now matches 16,064 executions of the original loader, including skill selection, move strength/effect, and stamina cost. The core accepts replaceable content; ordinary/generic/alternate field profile resolution now feeds preparation and matches 91,392 constructed ROM fixtures. Runtime content import and full match integration remain in progress. See [FIELD_PLAYER_PROFILES.md](FIELD_PLAYER_PROFILES.md). See [FIELD_DEFENDER_PREPARATION.md](FIELD_DEFENDER_PREPARATION.md).
 
-### 2. Build an online-ready native foundation — Planned
+### 2. Build an online-ready native foundation — In progress
 
 **Goal:** Create the PC game structure so faithful reconstruction, Arabic content, modding, visual replacement, and online play can share one game simulation.
 
@@ -92,7 +99,7 @@ flowchart LR
 
 **Exit check:** The selected reference version can be played from start to finish, with representative behavior checked against the reference game. Arabic, English, and Japanese text and screens are readable. The new Arabic translation follows right-to-left layout and keeps the familiar characters and tone without being restricted to the old text length.
 
-### 4. Add PC quality-of-life improvements — Planned
+### 4. Add PC quality-of-life improvements — In progress
 
 **Goal:** Make the familiar game easier to play on a computer while preserving its original football rules and recognizable pace.
 
@@ -110,11 +117,11 @@ These improvements are planned after the core play loop is stable, before releas
 
 **Exit check:** A sample gameplay mod, replacement graphic set, and shader preset can each be installed, enabled, and removed without modifying the game executable or original ROM files.
 
-### 6. Prepare Windows and Linux releases — Planned
+### 6. Prepare Windows, Linux, macOS and Android releases — In progress
 
 **Goal:** Package a dependable PC release of the faithful game and visual/gameplay enhancements.
 
-**Work:** Package and document both desktop builds; exercise game launch, saves, controllers, all three language versions, mods, replacement graphics, and shaders on both platforms; provide clear setup and troubleshooting instructions.
+**Work:** Package each target and exercise game launch, saves, controllers or touch, all three languages, mods, replacement graphics and shaders. Check Arabic layout, joining, numbers and mixed-script names on the target display.
 
 **Exit check:** A new user can install and launch each build, play through the game, and use the supported language, mod, and graphics features using the published instructions.
 
@@ -138,7 +145,7 @@ These improvements are planned after the core play loop is stable, before releas
 
 - **Port direction:** Native reconstruction informed by the NES ROM and an emulator reference.
 - **Language and text expansion:** Create fresh Arabic, English, and Japanese text content that can be extended independently of original ROM limits. Arabic is the primary player experience and must render right-to-left, including letter shaping and mixed-direction text.
-- **Initial platforms:** Windows and Linux.
+- **Platforms and order of proof.** Use Windows and Linux for the first desktop playtests. Qualify macOS and Android on their own hardware. Revisit iOS after the mobile controls and save workflow are proven.
 - **Online priority:** Online play is a core project requirement. Begin synchronization experiments during the engine foundation. An invited full match is the first release target; random matchmaking and support for more than two participants must be accommodated in the architecture. Exact control rules and player limits remain open.
 - **Engine direction:** Record the agreed foundation and next proof checkpoints in [ENGINE_DIRECTION.md](ENGINE_DIRECTION.md). Use the external disassembly as a verified research reference and write our implementation independently.
 - **Mod and graphics goals:** Gameplay mods, replacement pixel art, and configurable shaders are required project goals.

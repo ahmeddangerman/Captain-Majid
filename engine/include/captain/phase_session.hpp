@@ -3,6 +3,7 @@
 #include "captain/terminal_flight_phase.hpp"
 #include "captain/experience.hpp"
 #include "captain/pass_target.hpp"
+#include "captain/special_move_session.hpp"
 #include <vector>
 
 namespace captain {
@@ -181,10 +182,13 @@ enum class FieldSessionPhase : std::uint16_t {
     restart_wall_capture_added_time = 588,
     restart_shot_loose_pending = 589,
     restart_free_timeout_pending = 590, restart_free_recovery_entry = 591,
-    keeper_outlet_pending = 592
+    keeper_outlet_pending = 592,
+    keeper_outlet_entry = 593,
+    flight_contact_pending = 594, flight_contact_result = 595,
+    flight_contact_added_time = 596
 };
 // The actual owning caller determines delivery counters and the return operation.
-enum class BoundaryRestartCaller : std::uint8_t { throw_in, corner, goal_kick, field_foul, goal_foul, keeper_outlet };
+enum class BoundaryRestartCaller : std::uint8_t { throw_in, corner, goal_kick, field_foul, goal_foul, keeper_outlet, scored_goal };
 struct BoundaryRestartTargetCandidates {
     // Physical0430 and0431..0434. Actual0625 remains area_special_cursor.
     std::uint8_t count=0;
@@ -272,6 +276,13 @@ struct HumanDefenseChoices {
     std::array<std::uint8_t,5> actions{},subtypes{};
 };
 struct AreaPassContactContext { std::uint8_t saved_ball_variant=0; std::uint16_t captured_cost=0; };
+struct SpecialMoveSessionContext {
+    // Presence comes from an owning original write or an explicit observation.
+    // Old saves do not establish these bytes, including meaningful zero values.
+    std::optional<std::uint8_t> story_stage2b{},flags448{},cursor622{},defense_effect445{},defense_subtype43e{};
+    std::optional<std::uint16_t> move_cost43f{},prepared_strength32{};
+    std::optional<SpecialMoveMenuState> menu{};
+};
 struct PhaseSessionState {
     ContactPreludeState current;
     FieldSessionPhase phase = FieldSessionPhase::field;
@@ -286,6 +297,7 @@ struct PhaseSessionState {
     std::optional<ClearanceRaceContext> clearance_race{};
     std::optional<RestartOptionsContext> restart_options{};
     std::optional<BoundaryRestartContext> boundary_restart{};
+    std::optional<SpecialMoveSessionContext> special_move_context{};
     std::optional<ShotFlightContext> shot_flight{};
     std::optional<SampledFieldPassContext> sampled_field_pass{};
     std::optional<HumanDefenseChoices> human_defense_choices{};

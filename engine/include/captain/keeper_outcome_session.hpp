@@ -8,6 +8,12 @@ namespace captain {
 // Bank 26 after the caller has acknowledged the keeper result display.
 KeeperSaveResult resolve_session_keeper_outcome(const PhaseSessionState& input,
     MatchScoreContext baseline, const ShotContent& content);
+// Script9 invokes822C once before the numeric outcome. Script12 has no F3
+// call. The actual invocation byte is distinct from final E2/E3; this combined
+// acknowledgement leaves the pending phase before a save can repeat the hit.
+KeeperSaveResult acknowledge_session_keeper_outcome(const PhaseSessionState& input,
+    MatchScoreContext baseline,const ShotContent& content,
+    std::optional<std::uint8_t> effect_random_first={});
 
 struct KeeperGoalAcknowledgement {
     std::uint8_t facing, motion_requested, script_flags;

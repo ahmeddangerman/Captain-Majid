@@ -1,6 +1,9 @@
 ﻿#include "captain/recovery_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/clearance_race.hpp"
+#include "captain/home_area_shot_session.hpp"
+#include "captain/opponent_area_shot_session.hpp"
+#include "captain/special_flight_session.hpp"
 #include <stdexcept>
 #include <utility>
 
@@ -186,8 +189,11 @@ PhaseSessionState prepare_session_keeper_area(const PhaseSessionState& input) {
  validate_phase_session(input);
  const auto& f=input.current.field;
  const bool restart=input.boundary_restart && input.phase==FieldSessionPhase::restart_area_entry;
- if((input.phase!=FieldSessionPhase::keeper_interaction && !restart) || !input.action || !input.scheduling ||
-    (!restart && input.action->action && !coherent_goal_area_pass_recovery(input)) || !in_field_goal_area(f.ball_x,f.ball_y))
+ const bool home=input.phase==FieldSessionPhase::restart_area_entry && is_home_area_shot_continuation_state(input);
+ const bool flight=input.phase==FieldSessionPhase::restart_area_entry && is_special_flight_terminal_state(input);
+ const bool opponent=input.phase==FieldSessionPhase::restart_area_entry && is_opponent_area_shot_session_continuation(input);
+ if((input.phase!=FieldSessionPhase::keeper_interaction && !restart && !home && !flight && !opponent) || !input.action || !input.scheduling ||
+    (!restart && !home && !flight && !opponent && input.action->action && !coherent_goal_area_pass_recovery(input)) || !in_field_goal_area(f.ball_x,f.ball_y))
   throw std::invalid_argument("Keeper-area setup requires an ordinary recovered ball or consumed pass receipt in the goal area");
  auto state=input;auto& field=state.current.field;
  if(!state.recovery->ball_variant)state.recovery->ball_variant=(field.random_first&1u)+1;

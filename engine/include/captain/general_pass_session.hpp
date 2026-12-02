@@ -9,6 +9,8 @@ struct GeneralPassPresentation {
  // Original0469 is presentation scratch aliased with XPslot10's high byte.
  // Only an explicit observation may replace it at a display boundary.
  std::optional<std::uint8_t> display_flags{};
+ // One actual8677 invocation in the owning script11.
+ std::optional<std::uint8_t> effect_random_first{};
 };
 struct GeneralPassObservation {
  std::optional<std::array<std::uint8_t,2>> random_values{};
@@ -45,6 +47,11 @@ GeneralPassComparison compare_general_flight_defender(const PhaseSessionState&,
  std::uint8_t defender,std::uint8_t flight_flag,const ShotContent&);
 GeneralPassContactAdvance finish_general_flight_contact(const PhaseSessionState&,
  const GeneralPassComparison&,std::uint8_t flight_flag,const ShotContent&);
+// Actual script11 invokes8677 once before the numeric XP/loss/clock tail.
+// The caller supplies that invocation's E2 independently of final E2/E3.
+GeneralPassContactAdvance acknowledge_general_flight_contact(const PhaseSessionState&,
+ const GeneralPassComparison&,std::uint8_t flight_flag,const ShotContent&,
+ std::optional<std::uint8_t> effect_random_first={});
 GeneralPassContactAdvance resume_general_flight_contact_after_clock(const PhaseSessionState&,
  std::uint8_t flight_flag,const ShotContent&);
 struct GeneralPassReception {

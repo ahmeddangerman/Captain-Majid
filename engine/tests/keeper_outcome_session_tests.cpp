@@ -142,13 +142,18 @@ void rejected_decisions() {
     auto unsupported = decision(0, 3, 2);
     rejects_unchanged(unsupported, [&] { resolve_session_keeper_outcome(unsupported, *unsupported.score, content); });
     unsupported.keeper_decision->defense_action = 0;
-    unsupported.keeper_decision->defense_subtype = 1;
+    unsupported.keeper_decision->defense_subtype = 64;
     rejects_unchanged(unsupported, [&] { resolve_session_keeper_outcome(unsupported, *unsupported.score, content); });
     unsupported.keeper_decision->defense_subtype = 0;
     rejects_unchanged(unsupported, [&] { resolve_session_keeper_outcome(unsupported, {0, 0, 2}, content); });
     unsupported.keeper_decision->result_code = 1;
     unsupported.recovery->attack_subtype = 131;
-    rejects_unchanged(unsupported, [&] { resolve_session_keeper_outcome(unsupported, *unsupported.score, content); });
+    const auto turnover=resolve_session_keeper_outcome(unsupported,*unsupported.score,content);
+    require(turnover.event==ShotEvent::special_turnover && turnover.state.phase==FieldSessionPhase::keeper_outlet_entry &&
+        turnover.state.current.field.side==11 && turnover.state.current.field.ball_owner==unsupported.current.field.ball_owner &&
+        turnover.state.current.field.keepers[1].timer==250 && turnover.state.experience->totals==unsupported.experience->totals,
+        "Special shot result1 lost the distinct direct-outlet continuation");
+    roundtrip(turnover.state);
 }
 
 void recovery_and_boundary() {

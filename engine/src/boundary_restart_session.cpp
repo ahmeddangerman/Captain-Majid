@@ -204,11 +204,43 @@ void prepare_restart_contact(BoundaryRestartAdvance& out,const ShotContent& cont
  const auto prepared=prepare_profiled_field_defender({id,player.type,static_cast<std::uint8_t>(player.stamina),
   static_cast<std::uint8_t>(player.stamina>>8),player.level},content.field_players,defense,0,0,content.defense);
  if(prepared.move_effect)throw std::invalid_argument("Restart flight ordinary defender has an unmodeled move effect");
- s.recovery->opposing_player=id;s.action->move_effect=prepared.move_effect;
+ s.recovery->opposing_player=id;
+ if(s.special_move_context) {
+  auto& aliases=*s.special_move_context;
+  aliases.defense_effect445=prepared.move_effect;aliases.defense_subtype43e=std::uint8_t{0};
+  aliases.move_cost43f=prepared.stamina_cost;aliases.prepared_strength32=prepared.base_strength;
+ } else s.action->move_effect=prepared.move_effect;
  s.area_contact=AreaContactContext{s.area_defender_cursor,defense,0,prepared.move_effect,prepared.base_strength,
   prepared.stamina_cost,0,0,0,255,false};
  s.phase=FieldSessionPhase::restart_contact_prepared;
- out.presentation.push_back({ControlPresentationKind::script,7});
+ // Old snapshots retain their historical split adapter. Typed sessions use
+ // C54B selector7 as a numeric operation, with no presentation script7.
+ if(!s.special_move_context)out.presentation.push_back({ControlPresentationKind::script,7});
+}
+void compare_restart_contact(PhaseSessionState& s,const ShotContent& content) {
+ PassFlightComparisonContent rule{};
+ if(s.saved_ball_flight_flag)rule=general_pass_comparison_content(s.action->action,s.saved_ball_flight_flag,content);
+ else {
+  if(!content.flight || content.flight->defense_actions[0]!=0)
+   throw std::invalid_argument("Restart shot comparison requires its actual flag0 content");
+  rule={content.flight->variation[0][0],content.flight->variation[0][1],content.flight->eligibility[0],content.flight->thresholds[0]};
+ }
+ auto& c=*s.area_contact;const auto& f=s.current.field;
+ const auto compared=compare_defender_contact({s.action->power,c.defender_power,f.random_first,f.random_second,
+  rule.range,rule.offset,false,bool(rule.eligibility&128u),0,s.recovery->opposing_player,0,rule.thresholds});
+ c.defender_power=compared.defender_power;c.strength=compared.strength;c.loss=compared.loss;
+ c.score=compared.score;c.result=compared.result_code;c.defense_subtype=compared.subtype;
+ s.area_sequence_result=compared.result_code;
+ if(s.special_move_context) {
+  s.special_move_context->prepared_strength32=compared.defender_power;
+  s.special_move_context->defense_subtype43e=compared.subtype;
+ }
+ s.phase=FieldSessionPhase::restart_contact_compared;
+}
+void request_restart_contact_result(BoundaryRestartAdvance& out) {
+ auto& s=out.state;
+ s.recovery->ball_variant=*s.boundary_restart->saved_variant44e;s.boundary_restart->saved_variant44e.reset();
+ s.phase=FieldSessionPhase::restart_contact_result;out.presentation.push_back({ControlPresentationKind::script,11});
 }
 GeneralPassComparison retained_restart_comparison(const PhaseSessionState& s) {
  const auto& c=*s.area_contact;GeneralPassComparison compared{};
@@ -417,7 +449,13 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   const auto computed=calculate_keeper_outlet_distance(f.ball_x,f.ball_y,receiver.cell,*distance);
   s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,receiver.cell,0};
   s.shot_flight=ShotFlightContext{computed,receiver.cell,26,false};
-  caller.retained_distance62b=computed;s.saved_ball_flight_flag=1;s.ball_trajectory->flags=1;
+  caller.retained_distance62b=computed;s.saved_ball_flight_flag=1;
+  if(s.ball_trajectory)s.ball_trajectory->flags=1;
+  if(s.special_move_context && s.keeper_area && s.human_defense_choices) {
+   // This outlet has consumed the initial-area setup. The retained HDC bytes
+   // still belong to RAM; a trajectory starts only at actualE73E.
+   s.keeper_area.reset();s.area_defense.reset();s.area_contact.reset();
+  }
   s.phase=FieldSessionPhase::restart_flight_setup;
  } else if(input.phase==FieldSessionPhase::restart_options_pending) {
   if(!observation.presentation)throw std::invalid_argument("Restart options require actual opening-script postconditions");
@@ -869,6 +907,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   if(f.selected_defenders) {
    if(!flight_contact)throw std::invalid_argument("True throw counter0 cannot produce an arrival prefix");
    s.area_defender_cursor=0;s.phase=FieldSessionPhase::restart_contact_wait;
+   if(s.special_move_context)out.presentation.push_back({ControlPresentationKind::wait_frames,1});
    validate_phase_session(s);return out;
   } else if(shot_contact) {
    // DD11 restores the approach carry before consulting the CURRENT opposing
@@ -897,33 +936,26 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   s.phase=FieldSessionPhase::restart_control_entry;
  } else if(flight_contact &&
    (input.phase==FieldSessionPhase::restart_contact_wait || input.phase==FieldSessionPhase::restart_contact_next)) {
-  if(input.phase==FieldSessionPhase::restart_contact_next)s.phase=FieldSessionPhase::restart_contact_wait;
-  else prepare_restart_contact(out,content);
+  if(input.phase==FieldSessionPhase::restart_contact_next) {
+   s.phase=FieldSessionPhase::restart_contact_wait;
+   if(s.special_move_context)out.presentation.push_back({ControlPresentationKind::wait_frames,1});
+  } else if(s.special_move_context) {
+   if(!observation.random_values)throw std::invalid_argument("Restart numeric selector7 requires actual current E2/E3 after wait1");
+   prepare_restart_contact(out,content);compare_restart_contact(s,content);request_restart_contact_result(out);
+  } else prepare_restart_contact(out,content);
  } else if(flight_contact && input.phase==FieldSessionPhase::restart_contact_prepared) {
   if(!observation.presentation)throw std::invalid_argument("Restart defender script7 requires actual postconditions");
   s.phase=FieldSessionPhase::restart_contact_comparison_ready;
  } else if(flight_contact && input.phase==FieldSessionPhase::restart_contact_comparison_ready) {
   if(!observation.random_values)throw std::invalid_argument("Restart comparison requires actual current E2/E3");
-  PassFlightComparisonContent rule{};
-  if(pass_contact)rule=general_pass_comparison_content(s.action->action,s.saved_ball_flight_flag,content);
-  else {
-   if(!content.flight || content.flight->defense_actions[0]!=0)
-    throw std::invalid_argument("Restart shot comparison requires its actual flag0 content");
-   rule={content.flight->variation[0][0],content.flight->variation[0][1],content.flight->eligibility[0],content.flight->thresholds[0]};
-  }
-  auto& c=*s.area_contact;
-  const auto compared=compare_defender_contact({s.action->power,c.defender_power,f.random_first,f.random_second,
-   rule.range,rule.offset,false,bool(rule.eligibility&128u),0,s.recovery->opposing_player,0,rule.thresholds});
-  c.defender_power=compared.defender_power;c.strength=compared.strength;c.loss=compared.loss;
-  c.score=compared.score;c.result=compared.result_code;c.defense_subtype=compared.subtype;
-  s.area_sequence_result=compared.result_code;s.phase=FieldSessionPhase::restart_contact_compared;
+  compare_restart_contact(s,content);
  } else if(flight_contact && input.phase==FieldSessionPhase::restart_contact_compared) {
-  s.recovery->ball_variant=*caller.saved_variant44e;caller.saved_variant44e.reset();
-  s.phase=FieldSessionPhase::restart_contact_result;out.presentation.push_back({ControlPresentationKind::script,11});
+  request_restart_contact_result(out);
  } else if(flight_contact && input.phase==FieldSessionPhase::restart_contact_result) {
   if(!observation.presentation || !observation.random_values)
    throw std::invalid_argument("Restart contact result requires actual script11 and clock observations");
-  apply_restart_contact_route(out,finish_general_flight_contact(s,retained_restart_comparison(s),s.saved_ball_flight_flag,content));
+  apply_restart_contact_route(out,acknowledge_general_flight_contact(s,retained_restart_comparison(s),
+   s.saved_ball_flight_flag,content,observation.presentation->effect_random_first));
  } else if(flight_contact && input.phase==FieldSessionPhase::restart_contact_added_time) {
   if(!observation.presentation || (s.current.clock.script_flags&128u))
    throw std::invalid_argument("Restart contact added-time needs an observed supported acknowledgement");

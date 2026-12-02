@@ -50,6 +50,33 @@ def original_preparation(prg, raw, through_clock=False, through_return=False, th
     raise RuntimeError('Original field preparation instruction limit')
 
 
+def observe_pass_flight(prg, raw, through_control=False):
+    """Replay a confirmed field-defense menu through the next pass handoff."""
+    memory=ObservedCartridge(prg,raw,None,set());memory.ram[:0x1a]=bytes(0x1a)
+    for address,value in ((0,5),(1,255),(2,0x90),(3,26),(4,27),(5,1),(6,0x50),(7,26),(8,27),(0x191,0x85),(0x192,0xeb),(0x24,26),(0x25,27)):memory[address]=value
+    memory[0x23]=memory[0x22]|7;memory.select=memory[0x23];memory.registers[6:8]=[26,27]
+    memory[0x151:0x155]=[0x67,0xd5,0x46,0x80];memory[0x1c]=memory[0x1e]=128
+    cpu=MPU(memory=memory);cpu.pc,cpu.sp,cpu.p=0xd3ab,0x50,cpu.UNUSED
+    cells=[];arrival=None;handoff=None;control=None;frames=0
+    for steps in range(2_000_000):
+        bank=memory.bank_at(cpu.pc)
+        if bank==31 and cpu.pc==0xe7b4:cells.append([bytes(memory.ram[:2048])])
+        if bank==31 and cpu.pc==0xe7b7 and cells:cells[-1].append(bytes(memory.ram[:2048]))
+        if bank==31 and cpu.pc==0xe7cc and arrival is None:arrival=bytes(memory.ram[:2048])
+        if bank==31 and cpu.pc==0xe0df:
+            handoff=bytes(memory.ram[:2048])
+            if not through_control:return {'cells':cells,'arrival':arrival,'handoff':handoff,'frames':frames,'instructions':steps}
+        if through_control and bank==31 and cpu.pc==0xe14a and handoff is not None:
+            control=bytes(memory.ram[:2048]);return {'cells':cells,'arrival':arrival,'handoff':handoff,'control':control,'frames':frames,'instructions':steps}
+        if cpu.pc<0x8000:raise RuntimeError(f'Opponent pass left original PRG at {cpu.pc:04x}')
+        if cpu.pc==0xcaae:
+            memory.instruction=None;memory[0x1b]|=128;memory[0x515]=0;memory[0x1c]=memory[0x1e]=128
+            if memory[0x498]:memory[0x498]-=1
+            frames+=1
+        memory.instruction=(bank,cpu.pc);cpu.step()
+    raise RuntimeError(f'Opponent pass flight instruction limit at {cpu.pc:04x}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('rom', 'pack', 'session-dir', 'exe', 'private-temp'):

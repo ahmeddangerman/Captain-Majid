@@ -14,6 +14,8 @@
 #include "captain/ai_action_candidate.hpp"
 #include "captain/clearance_race.hpp"
 #include "captain/kickoff_formation.hpp"
+#include "captain/special_move_content.hpp"
+#include "captain/capture_clearance.hpp"
 #include <istream>
 #include <memory>
 #include <optional>
@@ -25,8 +27,11 @@ struct DirectKeeperChallengeContent {
     std::array<FieldComparisonSelection,2> shot_comparisons{};
 };
 struct ShotContent {
+    std::shared_ptr<const SpecialMoveContent> special_moves{};
     std::shared_ptr<const AiKeeperContent> ai_keeper_choice{};
     std::optional<AiPassDefenseContent> ai_pass_defense{};
+    // Independent context2 (+9) profile rows; pass-defense context0 uses+7.
+    std::optional<std::array<std::uint8_t,120>> home_area_defense_profile_rows{};
     std::optional<FieldComparisonSelection> ordinary_pass_defender_comparison{};
     std::optional<FieldComparisonSelection> ordinary_pass_block_comparison{};
     std::optional<FieldComparisonSelection> ordinary_pass_intercept_comparison{};
@@ -64,6 +69,7 @@ struct ShotContent {
     std::array<std::uint8_t, 8> punch_intervals;
     std::optional<ShotApproachContent> approach{};
     std::optional<FlightContactContent> flight{};
+    std::optional<CaptureClearanceContent> capture_clearance{};
     std::optional<PassFlightComparisonContent> pass_flight_comparison{};
     std::optional<PassFlightComparisonContent> one_two_flight_comparison{};
     std::optional<DirectKeeperChallengeContent> direct_keeper_challenge{};
@@ -75,9 +81,10 @@ struct ShotContent {
     std::optional<WorldStepContent> world_step{};
     std::optional<ActionMenuContent> action_menu{};
     std::optional<AreaDefenseMenuContent> area_defense_menu{};
+    std::optional<std::array<std::uint8_t,2>> stunned_keeper_thresholds{};
 };
 
-// Development CMJSHOT1..9/A..Z/a..q content formats. Reject truncated/oversized sections,
+// Development CMJSHOT1..9/A..Z/a..u content formats. Reject truncated/oversized sections,
 // unsupported versions and trailing data; simulation receives ordinary values.
 ShotContent load_shot_content(std::istream& input);
 }

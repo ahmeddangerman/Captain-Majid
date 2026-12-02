@@ -14,13 +14,98 @@ std::uint8_t byte(std::istream& input) {
     return static_cast<std::uint8_t>(value);
 }
 void byte(std::ostream& output, std::uint8_t value) { output.put(static_cast<char>(value)); }
+std::uint16_t special_word(std::istream& input) {
+    const auto low=byte(input);return static_cast<std::uint16_t>(unsigned(low)|(unsigned(byte(input))<<8u));
+}
+void special_word(std::ostream& output,std::uint16_t value) {
+    byte(output,static_cast<std::uint8_t>(value));byte(output,static_cast<std::uint8_t>(value>>8u));
+}
+SpecialMoveSessionContext read_special_context(std::istream& input) {
+    SpecialMoveSessionContext context{};const auto flags=byte(input);
+    if(!flags)throw std::invalid_argument("Invalid special context presence flags");
+    if(flags&1u)context.story_stage2b=byte(input);
+    if(flags&2u)context.flags448=byte(input);
+    if(flags&4u)context.cursor622=byte(input);
+    if(flags&8u)context.defense_effect445=byte(input);
+    if(flags&16u)context.move_cost43f=special_word(input);
+    if(flags&32u)context.prepared_strength32=special_word(input);
+    if(flags&128u)context.defense_subtype43e=byte(input);
+    if(flags&64u) {
+        SpecialMoveMenuState menu{};
+        menu.actor_slot=byte(input);menu.name_space=static_cast<SpecialMoveNamespace>(byte(input));
+        menu.action=byte(input);menu.stage=static_cast<SpecialMoveMenuStage>(byte(input));
+        menu.chooser.cursor=byte(input);const auto count=byte(input);menu.chooser.special_options.reserve(count);
+        for(unsigned i=0;i<count;++i)menu.chooser.special_options.push_back(byte(input));
+        const auto present=byte(input);
+        if(present&224u)throw std::invalid_argument("Invalid special menu presence flags");
+        menu.uses_chooser=(present&16u)==0;
+        if(present&1u)menu.chooser.result=byte(input);
+        if(present&2u)menu.selected_raw_subtype=byte(input);
+        if(present&4u) {
+            SpecialMoveMenuInspection inspection{};inspection.raw_cost=special_word(input);
+            inspection.effect=byte(input);inspection.flags=byte(input);const auto affordable=byte(input);
+            if(affordable>1)throw std::invalid_argument("Invalid special menu affordability flag");
+            inspection.affordable=affordable!=0;menu.inspection=inspection;
+        }
+        if(present&8u)menu.normalized_subtype=byte(input);
+        validate_special_move_menu_state(menu);context.menu=std::move(menu);
+    }
+    return context;
+}
+void write_special_context(std::ostream& output,const SpecialMoveSessionContext& context) {
+    const unsigned flags=(context.story_stage2b?1u:0u)|(context.flags448?2u:0u)|(context.cursor622?4u:0u)|
+        (context.defense_effect445?8u:0u)|(context.move_cost43f?16u:0u)|(context.prepared_strength32?32u:0u)|
+        (context.menu?64u:0u)|(context.defense_subtype43e?128u:0u);
+    byte(output,static_cast<std::uint8_t>(flags));
+    if(context.story_stage2b)byte(output,*context.story_stage2b);
+    if(context.flags448)byte(output,*context.flags448);
+    if(context.cursor622)byte(output,*context.cursor622);
+    if(context.defense_effect445)byte(output,*context.defense_effect445);
+    if(context.move_cost43f)special_word(output,*context.move_cost43f);
+    if(context.prepared_strength32)special_word(output,*context.prepared_strength32);
+    if(context.defense_subtype43e)byte(output,*context.defense_subtype43e);
+    if(context.menu) {
+        const auto& menu=*context.menu;
+        byte(output,menu.actor_slot);byte(output,static_cast<std::uint8_t>(menu.name_space));byte(output,menu.action);
+        byte(output,static_cast<std::uint8_t>(menu.stage));byte(output,menu.chooser.cursor);
+        byte(output,static_cast<std::uint8_t>(menu.chooser.special_options.size()));
+        for(const auto subtype:menu.chooser.special_options)byte(output,subtype);
+        const unsigned present=(menu.chooser.result?1u:0u)|(menu.selected_raw_subtype?2u:0u)|
+            (menu.inspection?4u:0u)|(menu.normalized_subtype?8u:0u)|(menu.uses_chooser?0u:16u);
+        byte(output,static_cast<std::uint8_t>(present));
+        if(menu.chooser.result)byte(output,*menu.chooser.result);
+        if(menu.selected_raw_subtype)byte(output,*menu.selected_raw_subtype);
+        if(menu.inspection) {
+            const auto& inspection=*menu.inspection;special_word(output,inspection.raw_cost);
+            byte(output,inspection.effect);byte(output,inspection.flags);byte(output,inspection.affordable?1:0);
+        }
+        if(menu.normalized_subtype)byte(output,*menu.normalized_subtype);
+    }
+}
 }
 
-static PhaseSessionState load_phase_session_encoded(std::istream& input,bool deferred=false,bool envelope_choices=false) {
+static PhaseSessionState load_phase_session_encoded(std::istream& input,bool deferred=false,bool envelope_choices=false,bool special_envelope=false,bool explicit_choices=false) {
     for (std::size_t i = 0; i < sizeof(magic) - 1; ++i)
         if (byte(input) != static_cast<std::uint8_t>(magic[i]))
             throw std::invalid_argument("Unsupported phase session format/version");
     const auto version = byte(input);
+    if(version==155 || version==156) {
+        if(deferred || special_envelope)throw std::invalid_argument("Nested special session envelopes are not supported");
+        const auto choices=version==156?byte(input):std::uint8_t{0};
+        if(choices>1)throw std::invalid_argument("Invalid special envelope choice flag");
+        std::uint32_t length=0;for(unsigned i=0;i<4;++i)length|=std::uint32_t(byte(input))<<(8u*i);
+        if(!length || length>1024u*1024u)throw std::invalid_argument("Invalid special session envelope length");
+        std::string encoded(length,'\0');input.read(encoded.data(),encoded.size());
+        if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))throw std::invalid_argument("Truncated special session envelope");
+        std::istringstream base(encoded,std::ios::binary);
+        auto state=load_phase_session_encoded(base,false,choices!=0,true,version==156);
+        if(version==156 && bool(state.human_defense_choices)!=(choices!=0))
+            throw std::invalid_argument("Special envelope choices disagree with its payload");
+        state.special_move_context=read_special_context(input);
+        if(input.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("Trailing special session data");
+        if(input.bad())throw std::invalid_argument("Unable to read special session");
+        validate_phase_session(state);return state;
+    }
     if(version==152 || version==153 || version==154) {
         if(deferred)throw std::invalid_argument("Nested restart session envelopes are not supported");
         const auto choices=byte(input);if(choices>1)throw std::invalid_argument("Invalid restart envelope choice flag");
@@ -28,11 +113,11 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         if(!length || length>1024u*1024u)throw std::invalid_argument("Invalid restart envelope length");
         std::string encoded(length,'\0');input.read(encoded.data(),encoded.size());
         if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))throw std::invalid_argument("Truncated restart envelope");
-        std::istringstream base(encoded,std::ios::binary);auto state=load_phase_session_encoded(base,true,choices!=0);
+        std::istringstream base(encoded,std::ios::binary);auto state=load_phase_session_encoded(base,true,choices!=0,special_envelope,explicit_choices);
         if(bool(state.human_defense_choices)!=(choices!=0))throw std::invalid_argument("Restart envelope choices disagree with its payload");
         const auto caller=byte(input);unsigned flags=byte(input);
         if(version>=153)flags|=unsigned(byte(input))<<8u;
-        if(caller>static_cast<unsigned>(BoundaryRestartCaller::keeper_outlet) ||
+        if(caller>static_cast<unsigned>(BoundaryRestartCaller::scored_goal) ||
            (flags&~(version==154?1023u:version==153?511u:127u)) || ((flags&32u) && !(flags&8u)))
             throw std::invalid_argument("Invalid restart caller or physical-byte presence flags");
         if(version==154 && !(flags&512u))throw std::invalid_argument("Scored restart envelope requires its actual goal caller");
@@ -49,7 +134,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         state.boundary_restart=context;
         if(input.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("Trailing restart session data");
         if(input.bad())throw std::invalid_argument("Unable to read restart session");
-        validate_phase_session(state);return state;
+        if(!special_envelope)validate_phase_session(state);return state;
     }
     if ((version < '1' || version > '9') && (version < 'A' || version > 'Z') && (version<'a' || version>'z') && version!=128 && version!=129 && version!=130 && version!=131 && version!=132 && version!=133 && version!=134 && version!=135 && version!=136 && version!=137 && version!=138 && version!=139 && version!=140 && version!=141 && version!=142 && version!=143 && version!=144 && version!=145 && version!=146 && version!=147 && version!=148 && version!=149 && version!=150 && version!=151)
         throw std::invalid_argument("Unsupported phase session format/version");
@@ -98,7 +183,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
     if(version==142 && state.phase!=FieldSessionPhase::attack_choice_pending && state.phase!=FieldSessionPhase::attack_prepared &&
        state.phase!=FieldSessionPhase::field_contact_pending && state.phase!=FieldSessionPhase::goal_celebration_pending &&
        !(state.phase>=FieldSessionPhase::shot_approach_ready && state.phase<=FieldSessionPhase::keeper_decided) &&
-       !(deferred && envelope_choices))
+       !(deferred && envelope_choices) && !special_envelope)
         throw std::invalid_argument("Five human defender choices require their supported phases");
     if(version<137 && static_cast<unsigned>(state.phase)==186)
         throw std::invalid_argument("Prepared area restart pass requires session version71");
@@ -442,7 +527,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         for (auto& subtype : defense.subtypes) subtype = byte(input);
         state.ordinary_pass_defenses = defense;
     }
-    if(version==142 || envelope_choices || (version==143 && is_field_encounter_session_phase(state.phase))) {
+    if(version==142 || envelope_choices || (version==143 && !explicit_choices && is_field_encounter_session_phase(state.phase))) {
         HumanDefenseChoices choices{};
         for(auto& action:choices.actions)action=byte(input);
         for(auto& subtype:choices.subtypes)subtype=byte(input);
@@ -485,13 +570,13 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
     if (input.peek() != std::char_traits<char>::eof())
         throw std::invalid_argument("Trailing phase session data");
     if (input.bad()) throw std::invalid_argument("Unable to read phase session");
-    if(!deferred)validate_phase_session(state);
+    if(!deferred && !special_envelope)validate_phase_session(state);
     if(version<131 && state.phase==FieldSessionPhase::keeper_area_attack_continuation && state.area_defense)
         throw std::invalid_argument("Retained area choices require session version65");
     if(version<'t' && state.area_defense && std::any_of(state.area_defense->subtypes.begin(),state.area_defense->subtypes.end(),[](auto v){return v!=0;}))
         throw std::invalid_argument("Defensive subtype requires session version55");
     if(version<'p' && state.phase==FieldSessionPhase::keeper_area_defense_poll &&
-       state.action->cursor==state.current.field.selected_defenders)
+       (!state.action || state.action->cursor==state.current.field.selected_defenders))
         throw std::invalid_argument("Full defensive poll requires session version51");
     return state;
 }
@@ -639,8 +724,7 @@ static void write_phase_session_encoded(std::ostream& output, const PhaseSession
     if (!output) throw std::invalid_argument("Unable to write phase session");
 }
 PhaseSessionState load_phase_session(std::istream& input) {return load_phase_session_encoded(input);}
-void write_phase_session(std::ostream& output,const PhaseSessionState& state) {
-    validate_phase_session(state);
+static void write_phase_session_legacy(std::ostream& output,const PhaseSessionState& state) {
     if(!state.boundary_restart){write_phase_session_encoded(output,state);return;}
     std::ostringstream base(std::ios::binary);write_phase_session_encoded(base,state);const auto encoded=base.str();
     if(encoded.empty() || encoded.size()>1024u*1024u)throw std::invalid_argument("Invalid restart envelope size");
@@ -664,6 +748,24 @@ void write_phase_session(std::ostream& output,const PhaseSessionState& state) {
     if(context.foul_formation)byte(output,*context.foul_formation);
     if(context.retained_distance62b)byte(output,*context.retained_distance62b);
     if(!output)throw std::invalid_argument("Unable to write restart session");
+}
+
+void write_phase_session(std::ostream& output,const PhaseSessionState& state) {
+    validate_phase_session(state);
+    if(!state.special_move_context){write_phase_session_legacy(output,state);return;}
+    std::ostringstream base(std::ios::binary);write_phase_session_legacy(base,state);const auto encoded=base.str();
+    if(encoded.empty() || encoded.size()>1024u*1024u)throw std::invalid_argument("Invalid special session envelope size");
+    const auto base_version=static_cast<std::uint8_t>(encoded[sizeof(magic)-1]);
+    const bool implicit_choices=base_version==142 ||
+        (base_version==143 && is_field_encounter_session_phase(state.phase)) ||
+        (base_version>=152 && base_version<=154);
+    const bool explicit_choices=(state.human_defense_choices && !implicit_choices) ||
+        (!state.human_defense_choices && base_version==143 && is_field_encounter_session_phase(state.phase));
+    output.write(magic,sizeof(magic)-1);byte(output,explicit_choices?156:155);
+    if(explicit_choices)byte(output,state.human_defense_choices?1:0);
+    for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(encoded.size()>>(8u*i)));
+    output.write(encoded.data(),encoded.size());write_special_context(output,*state.special_move_context);
+    if(!output)throw std::invalid_argument("Unable to write special session");
 }
 
 }

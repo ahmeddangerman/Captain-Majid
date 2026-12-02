@@ -1,8 +1,12 @@
 #include "captain/match_save.hpp"
+#include "captain/home_area_shot_session.hpp"
+#include "captain/opponent_area_shot_session.hpp"
+#include "captain/special_flight_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/phase_session_io.hpp"
 #include "captain/field_encounter_session.hpp"
 #include "captain/keeper_outcome_session.hpp"
+#include "captain/keeper_session.hpp"
 #include <algorithm>
 #include <sstream>
 #include <stdexcept>
@@ -62,7 +66,8 @@ bool retained_catch_after_outlet(const MatchRuntimeState& state) {
 void validate_runtime(const MatchRuntimeState& s) {
  validate_phase_session(s.session);
  if(s.session.boundary_restart) {
-  if(s.session.keeper_decision && s.retained_defense_action!=s.session.keeper_decision->defense_action)
+  if(s.session.keeper_decision && !is_retained_defense_action_inactive(s.session) &&
+     s.retained_defense_action!=s.session.keeper_decision->defense_action)
    throw std::invalid_argument("Restart keeper decision disagrees with its actual current defensive action");
   if(s.session.keeper_menu_action && s.retained_defense_action!=s.session.keeper_menu_action)
    throw std::invalid_argument("Goal-foul choice disagrees with its actual current defensive action");
@@ -266,11 +271,20 @@ void validate_runtime(const MatchRuntimeState& s) {
     (!f.selected_defenders && (phase==FieldSessionPhase::keeper_area_prefix_clock_done || phase==FieldSessionPhase::keeper_area_attack_continuation)));
   const bool known_field_action=field_encounter && *s.retained_defense_action<=6 &&
    (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
+  const bool known_flight_action=(is_special_flight_session_state(s.session) || is_special_flight_terminal_state(s.session)) &&
+   s.session.area_contact && *s.retained_defense_action==s.session.area_contact->defense_action;
+  const bool known_home_area_action=(is_home_area_shot_session_state(s.session) || is_home_area_shot_continuation_state(s.session) ||
+   is_opponent_area_shot_session_state(s.session) || is_opponent_area_shot_session_continuation(s.session)) &&
+   *s.retained_defense_action<=6 &&
+   (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
   const bool known_field_shot_action=is_field_shot_session_state(s.session) && *s.retained_defense_action<=6 &&
    (phase==FieldSessionPhase::keeper_decided?*s.retained_defense_action==s.session.keeper_decision->defense_action:
-    !(phase==FieldSessionPhase::keeper_presentation_pending && s.session.action->menu_route==4 && *s.retained_defense_action>1));
+    !(phase==FieldSessionPhase::keeper_presentation_pending && s.session.action->menu_route==4 &&
+      !is_supported_session_keeper_choice(f.side,*s.retained_defense_action,0)));
   const bool known_keeper_outcome_action=is_session_keeper_outcome_handoff(s.session) &&
-   (*s.retained_defense_action<=1 || *s.retained_defense_action==3) &&
+   is_supported_session_keeper_choice(static_cast<std::uint8_t>(
+    phase==FieldSessionPhase::keeper_possession || phase==FieldSessionPhase::keeper_outlet_entry?f.side^11u:f.side),
+    *s.retained_defense_action,0) &&
    (phase!=FieldSessionPhase::goal_celebration_pending ||
     (s.session.keeper_decision && *s.retained_defense_action==s.session.keeper_decision->defense_action));
   const bool known_field_residue=*s.retained_defense_action<=6 && s.session.action && s.session.action->action<=3 &&
@@ -292,7 +306,7 @@ void validate_runtime(const MatchRuntimeState& s) {
   const bool known_restart_action=s.session.boundary_restart &&
    (retained<=9 || (!s.session.area_contact && (retained==18 || retained==19)));
   const bool inactive_raw_action=is_retained_defense_action_inactive(s.session);
-  const bool known_pass_action=inactive_raw_action || known_restart_action || known_field_action || known_field_shot_action || known_keeper_outcome_action || known_field_residue || known_area_pass_residue || ((*s.retained_defense_action==2 || preserved_pass_action) && s.session.action &&
+  const bool known_pass_action=inactive_raw_action || known_restart_action || known_field_action || known_flight_action || known_home_area_action || known_field_shot_action || known_keeper_outcome_action || known_field_residue || known_area_pass_residue || ((*s.retained_defense_action==2 || preserved_pass_action) && s.session.action &&
    (s.session.action->action==1 || s.session.action->action==3) &&
    s.session.area_defender_cursor<=5 && (numeric_pass || external_pass || intercepted_pass || pass_handoff));
   const bool retained_after_pass=(numeric_pass && !pending_pass) || (s.session.area_defender_cursor && s.session.area_defender_cursor<=5 &&
@@ -366,7 +380,7 @@ void validate_runtime(const MatchRuntimeState& s) {
    for(unsigned i=0;i<4;++i) {
     if(m.poll.defense.actions[i]!=s.session.human_defense_choices->actions[i] ||
        m.poll.defense.subtypes[i]!=s.session.human_defense_choices->subtypes[i] ||
-       (i<m.poll.cursor && (m.poll.defense.actions[i]==255 || m.poll.defense.subtypes[i])))
+       (i<m.poll.cursor && (m.poll.defense.actions[i]==255 || m.poll.defense.subtypes[i]>=64)))
      throw std::invalid_argument("General field human menu disagrees with its canonical choices");
    }
    return;

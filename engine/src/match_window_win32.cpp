@@ -225,6 +225,11 @@ bool paint_covers_banner(HDC screen,HRGN update,const POINT (&bounds)[2]) {
 ClassicBannerKind classic_phase_banner(const MatchRuntimeState& s) {
  const auto phase=s.session.phase;
  using Banner=ClassicBannerKind;
+ if(s.session.special_move_context && s.session.special_move_context->menu) {
+  const auto stage=s.session.special_move_context->menu->stage;
+  return stage==SpecialMoveMenuStage::denied?Banner::insufficient_stamina:
+   stage==SpecialMoveMenuStage::choosing?Banner::choose_move:Banner::play_in_progress;
+ }
  if(phase==FieldSessionPhase::human_action_menu || phase==FieldSessionPhase::restart_action_poll ||
     phase==FieldSessionPhase::restart_foul_style_poll)return Banner::choose_action;
  if(phase==FieldSessionPhase::restart_goal_foul_choice)
@@ -373,8 +378,12 @@ void render(HDC dc,const App& app) {
                         std::wstring(classic_banner_text(phase_banner,language));
  label(dc,panel_title,panel_x,152,285,52,23,ink,true,wrapped,true);
  auto instructions=app.classic_playback ? chrome.replay_controls : controlled ? chrome.open_play_controls : chrome.menu_controls;
+ if(!app.classic_playback && state.session.special_move_context && state.session.special_move_context->menu)
+  instructions=state.session.special_move_context->menu->stage==SpecialMoveMenuStage::choosing?
+   classic_special_move_help(language):std::wstring_view{};
  if(!app.classic_playback && editor_active)instructions=classic_restart_editor_help(phase_banner,language);
  if(!app.classic_playback && keeper_outlet_pending)instructions=L"";
+ if(!app.classic_playback && state.session.phase==FieldSessionPhase::goal_celebration_pending)instructions=L"";
  if(!app.classic_playback && restart_options)instructions=classic_restart_editor_help(Banner::restart_editor_options,language);
  if(!app.classic_playback && restart_tactics)instructions=L"";
  if(!app.classic_playback && state.session.phase==FieldSessionPhase::restart_target_poll)
@@ -413,7 +422,18 @@ void render(HDC dc,const App& app) {
  };
  if(restart_tactics)
   label(dc,classic_restart_tactics_notice(language),panel_x,355,280,120,19,ink,false,wrapped);
- if(restart_options && state.session.restart_options) {
+ if(state.session.special_move_context && state.session.special_move_context->menu) {
+  const auto& menu=*state.session.special_move_context->menu;
+  if(menu.stage==SpecialMoveMenuStage::choosing) {
+   const unsigned first=menu.chooser.cursor>4?menu.chooser.cursor-4u:0u;
+   const auto end=std::min<unsigned>(static_cast<unsigned>(menu.chooser.special_options.size()+1u),first+6u);
+   for(unsigned i=first;i<end;++i) {
+    const bool selected=i==menu.chooser.cursor;
+    label(dc,std::wstring(selected?L">  ":L"   ")+classic_special_move_label(i,language),panel_x,
+          355+static_cast<int>(i-first)*29,280,27,18,selected?RGB(147,72,20):ink,selected,aligned);
+   }
+  }
+ } else if(restart_options && state.session.restart_options) {
   const auto selected=(state.session.restart_options->cursor&64u)?1u:0u;
   for(unsigned i=0;i<2;++i)
    label(dc,std::wstring(i==selected?L">  ":L"   ")+std::wstring(classic_restart_option_text(i==1,language)),

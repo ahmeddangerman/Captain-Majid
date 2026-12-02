@@ -63,7 +63,7 @@ ShotContent load_shot_content(std::istream& input) {
         if (reader.byte() != static_cast<std::uint8_t>(expected))
             throw std::invalid_argument("Unsupported shot content pack format/version");
     const auto version = reader.byte();
-    if ((version<'1' || version>'9') && (version<'A' || version>'Z') && (version<'a' || version>'q'))
+    if ((version<'1' || version>'9') && (version<'A' || version>'Z') && (version<'a' || version>'u'))
         throw std::invalid_argument("Unsupported shot content pack format/version");
     ShotContent content{};
     reader.bytes(content.source_payload_sha256);
@@ -448,6 +448,50 @@ ShotContent load_shot_content(std::istream& input) {
         reader.bytes(wall.comparison_variation);reader.bytes(wall.thresholds);
         validate_boundary_foul_wall_content(wall);
         content.goal_foul_menu=GoalFoulMenuContent{reader.byte(),reader.byte()};
+    }
+    if(version>='r') {
+        auto special=read_special_move_content(input);
+        const auto binds=[](std::uint8_t subtype,const std::vector<FieldDefenseMove>& moves) {
+            if(subtype>=moves.size())
+                throw std::invalid_argument("Special move subtype has no owning move record");
+        };
+        for(const auto& type:special.types) {
+            if(type.first_slot_kind==SpecialMoveFirstSlotKind::keeper_scalar)
+                binds(type.keeper_subtype,content.keeper.moves[special.dispatch.scalar_keeper_action]);
+            for(unsigned action=0;action<special.dispatch.attack_slots.size();++action)
+                for(const auto& rule:type.slots[special.dispatch.attack_slots[action]])
+                    binds(rule.subtype,content.attack.moves[action]);
+            for(unsigned action=0;action<special.dispatch.field_defense_slots.size();++action)
+                for(const auto& rule:type.slots[special.dispatch.field_defense_slots[action]])
+                    binds(rule.subtype,content.defense.moves[action]);
+        }
+        for(const auto eligible:special.home_keeper.eligible)
+            if(eligible)binds(special.home_keeper.raw_subtype,content.keeper.moves[special.home_keeper.action]);
+        content.special_moves=std::make_shared<const SpecialMoveContent>(std::move(special));
+    }
+    if(version>='s') {
+        if(!content.ai_pass_defense)throw std::invalid_argument("Home area profile rows require their shared candidate rows");
+        content.home_area_defense_profile_rows=std::array<std::uint8_t,120>{};
+        reader.bytes(*content.home_area_defense_profile_rows);
+        for(const auto row:*content.home_area_defense_profile_rows)
+            if(row>=content.ai_pass_defense->rows.size())
+                throw std::invalid_argument("Home area profile references a missing candidate row");
+    }
+    if(version>='t') {
+        content.capture_clearance=CaptureClearanceContent{};
+        for(auto& destination:content.capture_clearance->destinations)reader.bytes(destination);
+        content.capture_clearance->distance_adjustment=reader.byte();
+        for(unsigned row=0;row<8;++row)for(const unsigned x_sign:{0u,128u})for(const unsigned y_sign:{0u,128u}) {
+            FieldPhaseState field{};field.random_first=static_cast<std::uint8_t>(row);
+            field.ball_x=static_cast<std::uint8_t>(x_sign);field.ball_y=static_cast<std::uint8_t>(y_sign);
+            apply_capture_clearance_placement(field,*content.capture_clearance);
+        }
+    }
+    if(version>='u') {
+        content.stunned_keeper_thresholds=std::array<std::uint8_t,2>{};
+        reader.bytes(*content.stunned_keeper_thresholds);
+        if((*content.stunned_keeper_thresholds)[1])
+            throw std::invalid_argument("Stunned keeper thresholds must terminate at zero");
     }
     reader.end();
     return content;

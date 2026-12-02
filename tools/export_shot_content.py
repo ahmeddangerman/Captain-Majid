@@ -13,6 +13,141 @@ def word(memory, address):
     return memory[address] | memory[address + 1] << 8
 
 
+def read_special_move_content(stats, menu):
+    """Export typed ordered rules and owning predicate operands, without pointers."""
+    def require(condition, message):
+        if not condition:
+            raise ValueError(message)
+
+    def immediate(memory, address, opcode):
+        require(memory[address] == opcode, 'Changed special move owning instruction')
+        return memory[address + 1]
+
+    def instruction(memory, address, expected):
+        require(bytes(memory[address:address + len(expected)]) == expected,
+                'Changed special move owning predicate semantics')
+
+    mode = immediate(stats, 0x8CCF, 0xC9)
+    pair = immediate(stats, 0x8D10, 0xC9)
+    route = immediate(stats, 0x8D2D, 0xC9)
+    story = immediate(stats, 0x8D34, 0xC9)
+    wildcard = immediate(stats, 0x8CD9, 0xC9)
+    require(wildcard == 255 and wildcard == immediate(stats, 0x8CFF, 0xC9),
+            'Inconsistent special wildcard wire representation')
+    # BIT/BPL tests the sign bit; LDA/BNE tests the entire nonzero byte.
+    instruction(stats, 0x8D21, bytes((0x2C, 0x49, 0x04, 0x10)))
+    instruction(stats, 0x8D38, bytes((0xAD, 0x48, 0x04, 0xD0)))
+    instruction(stats, 0x8D41, bytes((0xAD, 0x4E, 0x04, 0xD0)))
+    attack_count = immediate(stats, 0x8C06, 0xE0)
+    defense_count = immediate(stats, 0x8D65, 0xE0)
+    defense_base = immediate(stats, 0x8D79, 0x69)
+    aerial_defense = immediate(stats, 0x8D6E, 0xE0)
+    require(attack_count == 4 and defense_count == 3 and defense_base == attack_count,
+            'Unsupported special move slot dimensions')
+    require(immediate(stats, 0x8C0F, 0xE0) == 2 and aerial_defense < defense_count,
+            'Changed special move aerial dispatch')
+    scalar_action = immediate(stats, 0x8DA6, 0xE0)
+    require(scalar_action < 4, 'Invalid special move operand')
+    action = immediate(menu, 0xD2DC, 0xC9)
+    require(action == immediate(menu, 0xD2EB, 0xA9) and action < 4,
+            'Inconsistent human keeper special action')
+    human_type = immediate(menu, 0xD2E7, 0xC9)
+    human_raw = immediate(menu, 0xD2AC, 0xA9)
+    require(human_type < 118 and human_raw < 64, 'Invalid human keeper special operand')
+    data = bytearray((mode, pair, 1 << 7, route, story, (1 << 8) - 1))
+    data.extend(range(attack_count))
+    data.extend(range(defense_base, defense_base + defense_count))
+    data.extend(((1 << 0) | (1 << (defense_base + aerial_defense)), scalar_action, action, human_raw))
+    data.extend(int(raw_type == human_type) for raw_type in range(118))
+    predicates = {0x8CC7: 0, 0x8CCC: 1, 0x8CD4: 2, 0x8CFA: 3, 0x8D21: 4, 0x8D2A: 5}
+
+    def mapped(pointer, size=1):
+        require(0x8000 <= pointer and pointer + size <= 0xA000,
+                'Special move list leaves owning stats banks')
+
+    def rule(subtype, variant, predicate, home):
+        require(1 <= subtype < 64, 'Invalid special move subtype')
+        return bytes((subtype, 255 if variant is None else variant, predicate,
+                      255 if home is None or home == wildcard else home))
+
+    for raw_type in range(118):
+        group = word(stats, 0x8E1B + 2 * raw_type)
+        mapped(group, 14)
+        pointers = [word(stats, group + 2 * slot) for slot in range(7)]
+        scalar = pointers[0] if 0 < pointers[0] < 0x8000 else 0
+        require(scalar < 64, 'Invalid scalar keeper special group')
+        data.extend((2 if scalar else int(bool(pointers[0])), scalar))
+        for slot, pointer in enumerate(pointers):
+            rules = []
+            if pointer and not (slot == 0 and scalar):
+                mapped(pointer)
+                if slot == 0:
+                    for _ in range(65):
+                        mapped(pointer)
+                        encoded = stats[pointer]; pointer += 1
+                        if encoded & 3 == 3:
+                            break
+                        require(len(rules) < 64, 'Oversized special shot list')
+                        subtype = encoded >> 2
+                        require(3 <= subtype <= 34, 'Unknown special shot dispatch')
+                        handler = word(stats, 0x8C87 + 2 * (subtype - 3))
+                        require(handler in predicates, 'Unknown special shot predicate')
+                        predicate = predicates[handler]
+                        home = None
+                        if predicate in (2, 3, 4):
+                            mapped(pointer); home = stats[pointer]; pointer += 1
+                        rules.append(rule(subtype, encoded & 3, predicate, home))
+                    else:
+                        raise ValueError('Unterminated special shot list')
+                else:
+                    first = stats[pointer]
+                    conditional = slot >= 3
+                    predicate = 2 if conditional and not first & 128 else 0
+                    home = None
+                    if predicate:
+                        mapped(pointer, 2); home = stats[pointer + 1]
+                    rules.append(rule(first & 127 if conditional and first & 128 else first,
+                                      0 if slot == 1 else None, predicate, home))
+            data.append(len(rules))
+            for entry in rules:
+                data.extend(entry)
+    return bytes(data)
+
+
+def read_home_area_defense_profile_rows(stats, row_count):
+    """Read owning bank28 profile+9 rows, separate from pass-defense +7."""
+    if not 1 <= row_count <= 64 or 0xB8AE + 48 * row_count > 0xC000:
+        raise ValueError('Unsupported shared home-area defense AI row bounds')
+    # 8A62 resolves the effective type before this profile lookup. 8ADE adds
+    # context2 to the base offset7; no ROM profile values are embedded here.
+    rows = bytes(stats[0x9662 + 12 * ((kind - 35) & 255) + 9]
+                 for kind in range(1, 121))
+    if any(row >= row_count for row in rows):
+        raise ValueError('Home-area defense profile row leaves the shared candidate table')
+    return rows
+
+
+def read_stunned_keeper_thresholds(gameplay):
+    """Read the terminating table used by the owning 8905 CMP abs,Y."""
+    if bytes(gameplay[0x8905:0x8908]) != bytes((0xD9,0x28,0x89)):
+        raise ValueError('Unsupported owning stunned keeper threshold lookup')
+    thresholds=bytes(gameplay[0x8928:0x892A])
+    if len(thresholds)!=2 or thresholds[1]:
+        raise ValueError('Stunned keeper thresholds must terminate at zero')
+    return thresholds
+
+
+def read_capture_clearance_content(fixed):
+    """Read the fixed-bank E688 destinations and retained distance adjustment."""
+    pairs = bytes(fixed[0xE6CF:0xE6DF])
+    if len(pairs) != 16:
+        raise ValueError('Truncated owning capture-clearance destinations')
+    for x, y in zip(pairs[::2], pairs[1::2]):
+        if not (48 <= x < 208 and 80 <= y < 176):
+            raise ValueError('Capture-clearance destination leaves the field')
+    return pairs + bytes((fixed[0xE6C8],))
+
+
 def no_variant_zero_shot_option(memory, pointer):
     """Conservatively gate ordinary shots when variant-zero special entries exist."""
     if not pointer:
@@ -120,10 +255,14 @@ def selected_team_bytes(stats, team_id, minimum_size=0):
     return bytes(stats[pointer:pointer + size])
 
 
-def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False, include_direct_keeper=False, include_area_attack5=False, include_goal_kick=False, include_approach_next=False, include_keeper_cells=False, include_field_encounter=False, include_boundary_restart=False, include_boundary_foul_regions=False, include_goal_foul=False, include_boundary_foul_wall=False):
+def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False, include_direct_keeper=False, include_area_attack5=False, include_goal_kick=False, include_approach_next=False, include_keeper_cells=False, include_field_encounter=False, include_boundary_restart=False, include_boundary_foul_regions=False, include_goal_foul=False, include_boundary_foul_wall=False, include_special_moves=False, include_home_area_defense=False, include_capture_clearance=False, include_stunned_keeper=False):
     if len(rom) != 393232 or rom[:4] != b'NES\x1a' or hashlib.sha256(rom[16:]).hexdigest() != PAYLOAD_SHA256:
         raise ValueError('ROM does not match verified Japanese reference')
     prg = rom[16:262160]
+    include_capture_clearance = include_capture_clearance or include_stunned_keeper
+    include_home_area_defense = include_home_area_defense or include_capture_clearance
+    include_special_moves = include_special_moves or include_home_area_defense
+    include_boundary_foul_wall = include_boundary_foul_wall or include_special_moves
     include_goal_foul = include_goal_foul or include_boundary_foul_wall
     include_boundary_foul_regions = include_boundary_foul_regions or include_goal_foul
     include_boundary_restart = include_boundary_restart or include_boundary_foul_regions
@@ -366,6 +505,7 @@ def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass
         vector(profiles)
         rows=max(profiles)+1
         if rows>64 or 0xB8AE+48*rows>0xC000:raise ValueError('Unsupported pass-defense AI row bounds')
+        pass_defense_row_count=rows
         data.extend(struct.pack('<H',rows));data.extend(stats[0xB8AE:0xB8AE+48*rows])
         data.extend(struct.pack('<H',count))
         for kind in range(count):
@@ -520,6 +660,18 @@ def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass
         data[7] = ord('q')
         data.extend(read_boundary_foul_wall_content(gameplay))
         data.extend(read_goal_foul_menu_content(menu))
+    if include_special_moves:
+        data[7] = ord('r')
+        data.extend(read_special_move_content(stats, menu))
+    if include_home_area_defense:
+        data[7] = ord('s')
+        data.extend(read_home_area_defense_profile_rows(stats, pass_defense_row_count))
+    if include_capture_clearance:
+        data[7] = ord('t')
+        data.extend(read_capture_clearance_content(menu))
+    if include_stunned_keeper:
+        data[7] = ord('u')
+        data.extend(read_stunned_keeper_thresholds(gameplay))
     return bytes(data)
 
 
@@ -557,16 +709,28 @@ def main():
     parser.add_argument('--include-boundary-foul-regions', action='store_true', help='Include ordered field-foul region lists after restart tables (CMJSHOTo)')
     parser.add_argument('--include-goal-foul', action='store_true', help='Include dedicated goal-foul action7..9 content after region tables (CMJSHOTp)')
     parser.add_argument('--include-boundary-foul-wall', action='store_true', help='Include dedicated A10 foul-wall comparison content (CMJSHOTq)')
+    parser.add_argument('--include-special-moves', action='store_true', help='Include typed ordered special-move rules and owning predicate operands (CMJSHOTr)')
+    parser.add_argument('--include-home-area-defense', action='store_true', help='Include owning context2 field-defender AI profile rows after special rules (CMJSHOTs)')
+    parser.add_argument('--include-capture-clearance', action='store_true', help='Include owning E688 capture-clearance destinations and distance adjustment (CMJSHOTt)')
+    parser.add_argument('--include-stunned-keeper', action='store_true', help='Include owning 8900 stunned keeper thresholds after capture-clearance content (CMJSHOTu)')
     args = parser.parse_args()
     if args.output.suffix != '.cmjpack':
         parser.error('Output must use the .cmjpack extension (ignored by Git)')
     try:
-        if args.include_field_encounter or args.include_boundary_restart or args.include_boundary_foul_regions or args.include_goal_foul or args.include_boundary_foul_wall:
+        if args.include_field_encounter or args.include_boundary_restart or args.include_boundary_foul_regions or args.include_goal_foul or args.include_boundary_foul_wall or args.include_special_moves or args.include_home_area_defense or args.include_capture_clearance or args.include_stunned_keeper:
             private = (Path(__file__).resolve().parents[2] / 'Captain-Majid-analysis').resolve()
             if not args.output.resolve().is_relative_to(private):
                 raise ValueError('Field encounter packs must remain in private Captain-Majid-analysis')
         data = export_data(args.rom.read_bytes(), args.team_id, args.include_field_ai, args.include_field_ai_pass, args.include_pass_flight, args.include_pass_race, args.include_keeper_ai, args.include_kickoff, args.include_cell_ai, args.include_cell_shots, args.include_keeper_menu, args.include_pass_defense, args.include_first_match, args.include_generic_pass_defense, args.include_pass_action2, args.include_goal_area_ai, args.include_area_shot_keeper, args.include_area_shot_field, args.include_corner_formations, args.include_keeper_defense_menu, args.include_one_two_flight, args.include_direct_keeper, args.include_area_attack5, args.include_goal_kick, args.include_approach_next, args.include_keeper_cells, args.include_field_encounter)
-        if args.include_boundary_foul_wall:
+        if args.include_stunned_keeper:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_stunned_keeper=True)
+        elif args.include_capture_clearance:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_capture_clearance=True)
+        elif args.include_home_area_defense:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_home_area_defense=True)
+        elif args.include_special_moves:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_special_moves=True)
+        elif args.include_boundary_foul_wall:
             data = export_data(args.rom.read_bytes(), args.team_id, include_boundary_foul_wall=True)
         elif args.include_goal_foul:
             data = export_data(args.rom.read_bytes(), args.team_id, include_goal_foul=True)

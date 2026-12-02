@@ -162,6 +162,10 @@ std::wstring_view classic_banner_text(ClassicBannerKind kind, ClassicLanguage la
         return pick(language,L"Restart options",L"خيارات استئناف اللعب",L"再開メニュー");
     case ClassicBannerKind::restart_tactics:
         return pick(language,L"Team tactics",L"خطط الفريق",L"チーム戦術");
+    case ClassicBannerKind::choose_move:
+        return pick(language,L"Choose a move",L"اختر الحركة",L"技を選択");
+    case ClassicBannerKind::insufficient_stamina:
+        return pick(language,L"Not enough stamina",L"الطاقة غير كافية",L"ガッツが足りない");
     }
     return pick(language, L"Play in progress", L"اللعب جارٍ", L"試合進行中");
 }
@@ -178,6 +182,16 @@ std::wstring_view classic_direction_label(ClassicDirectionSlot slot, ClassicLang
         return pick(language, L"Up", L"أعلى", L"上");
     }
     return pick(language, L"Right", L"يمين", L"右");
+}
+
+std::wstring classic_special_move_label(unsigned ordinal,ClassicLanguage language) {
+    if(!ordinal)return std::wstring(pick(language,L"Normal move",L"حركة عادية",L"通常の技"));
+    return std::wstring(pick(language,L"Special move ",L"حركة خاصة ",L"必殺技 "))+
+        ltr_number(ordinal,is_classic_rtl(language));
+}
+std::wstring_view classic_special_move_help(ClassicLanguage language) {
+    return pick(language,L"Up / Down  Choose a move\nZ  Confirm\nX  Back",
+        L"أعلى / أسفل  اختر الحركة\nZ  تأكيد\nX  رجوع",L"上 / 下  技を選択\nZ  決定\nX  戻る");
 }
 
 std::wstring classic_action_label(ClassicActionMenuKind menu, std::uint8_t action_code, ClassicLanguage language) {

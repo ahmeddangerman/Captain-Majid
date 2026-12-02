@@ -199,7 +199,17 @@ Panel panel_for(const Match& match) {
     const auto phase=session.phase;
     const auto& field=session.current.field;
     Panel panel;
-    if(phase==FieldSessionPhase::human_action_menu && session.action && content.action_menu) {
+    if(session.special_move_context && session.special_move_context->menu) {
+        const auto& selected=*session.special_move_context->menu;
+        panel.title=selected.stage==SpecialMoveMenuStage::denied?"Not enough stamina":"Choose a move";
+        if(selected.stage==SpecialMoveMenuStage::choosing) {
+            const unsigned first=selected.chooser.cursor>4?selected.chooser.cursor-4u:0u;
+            const auto end=std::min<unsigned>(static_cast<unsigned>(selected.chooser.special_options.size()+1u),first+6u);
+            for(unsigned i=first;i<end;++i)
+                panel.lines.push_back(std::string(i==selected.chooser.cursor?"> ":"  ")+
+                    (i?"Special move "+std::to_string(i):"Normal move"));
+        }
+    } else if(phase==FieldSessionPhase::human_action_menu && session.action && content.action_menu) {
         panel.title="Choose an action";
         const auto route=session.action->menu_route;
         if(route<content.action_menu->directions.size())
@@ -217,7 +227,7 @@ Panel panel_for(const Match& match) {
               session.action->menu_route==4 && content.action_menu && content.action_menu->keeper_directions) {
         panel.title="Goalkeeper action";
         menu(panel,*content.action_menu->keeper_directions,selected_direction(session.action->cursor),
-             [](unsigned value){return value==0?"Catch":value==1?"Punch":value==255?"Unavailable":"Other action";});
+             [](unsigned value){return value==0?"Catch":value==1?"Punch":value==2?"Special save":value==255?"Unavailable":"Other action";});
     } else if((phase==FieldSessionPhase::keeper_area_defense_ready || phase==FieldSessionPhase::keeper_area_defense_poll) &&
               session.action && session.area_defense && session.scheduling && content.area_defense_menu) {
         panel.title="Choose a defense";
@@ -366,9 +376,13 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
         return;
     }
-    text(renderer,"Arrows move or choose",side,499,2,ink);
-    text(renderer,"X menu or back",side,527,2,ink);
-    text(renderer,"Z confirm",side,555,2,ink);
+    const bool pending_special=session.special_move_context && session.special_move_context->menu &&
+        session.special_move_context->menu->stage!=SpecialMoveMenuStage::choosing;
+    if(!pending_special && session.phase!=FieldSessionPhase::goal_celebration_pending) {
+        text(renderer,"Arrows move or choose",side,499,2,ink);
+        text(renderer,"X menu or back",side,527,2,ink);
+        text(renderer,"Z confirm",side,555,2,ink);
+    }
     text(renderer,"Space pause   Esc quit",side,583,2,ink);
     if(recording)text(renderer,"F5 save checkpoint",side,611,2,ink);
     if(paused || !message.empty()) {

@@ -9,6 +9,8 @@ struct BoundaryRestartPresentation {
  std::optional<std::uint8_t> display_flags{};
  // Physical0443 may be written by the original presentation script itself.
  std::optional<std::uint8_t> move_flags{};
+ // Actual single F3 invocation in the acknowledged11 or9 script.
+ std::optional<std::uint8_t> effect_random_first{};
 };
 struct BoundaryRestartObservation {
  std::optional<std::array<std::uint8_t,2>> random_values{};

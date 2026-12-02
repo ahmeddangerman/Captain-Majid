@@ -18,7 +18,7 @@ bool area_shot_pipeline_consumes_random(const PhaseSessionState& s) noexcept {
  // Contact/prefix/attack clocks read E2 when regulation reaches zero. Strict
  // calls require a frozen sample before any of these clock calculations.
  case P::keeper_area_defender_compared:case P::keeper_area_prefix_done:case P::keeper_area_attack_continuation:
- case P::keeper_possession:case P::ball_recovery:case P::keeper_punch_recovery:
+ case P::keeper_possession:case P::keeper_outlet_entry:case P::ball_recovery:case P::keeper_punch_recovery:
  case P::keeper_area_recovery_ready:case P::clearance_recovery_ready:case P::capture_clearance_flight:
  case P::selected_defense_animation:case P::keeper_decided:case P::stunned_keeper_decided:return true;
  default:return false;
@@ -89,13 +89,14 @@ AreaShotPipelineResult step_area_shot_pipeline(const PhaseSessionState& original
   result.state=resolve_prepared_session_keeper(source,need(input.keeper_action,"Missing explicit keeper catch/punch choice"),0,
    need(input.opponent_team,"Missing original opponent team"),c);break;
  case P::stunned_keeper_pending:
-  result.state=resolve_session_stunned_keeper(source,need(input.stunned_thresholds,"Missing original stunned-keeper thresholds"));break;
+  result.state=resolve_session_stunned_keeper(source,c,input.stunned_thresholds);break;
  case P::keeper_decided:case P::stunned_keeper_decided:
-  result.state=resolve_session_keeper_outcome(source,source.score?*source.score:
-   need(input.baseline_score,"Missing original score baseline"),c).state;break;
+  result.state=acknowledge_session_keeper_outcome(source,source.score?*source.score:
+   need(input.baseline_score,"Missing original score baseline"),c,
+   input.presentation?input.presentation->effect_random_first:std::nullopt).state;break;
  case P::goal_celebration_pending:
   result.state=acknowledge_session_keeper_goal(source,need(input.goal_presentation,"Missing original post-goal presentation/menu state"));break;
- case P::keeper_possession: {
+ case P::keeper_possession:case P::keeper_outlet_entry: {
   const auto outlet=prepare_session_keeper_outlet(source,input.current_keeper_y);
   result.state=outlet.state;result.outlet_recipient=outlet.recipient;break;
  }

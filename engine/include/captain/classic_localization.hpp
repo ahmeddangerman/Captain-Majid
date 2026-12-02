@@ -54,7 +54,9 @@ enum class ClassicBannerKind : std::uint8_t {
     restart_editor_player,
     restart_editor_move,
     restart_options,
-    restart_tactics
+    restart_tactics,
+    choose_move,
+    insufficient_stamina
 };
 
 struct ClassicChromeText {
@@ -86,6 +88,8 @@ ClassicChromeText classic_chrome_text(ClassicLanguage language);
 std::wstring_view classic_banner_text(ClassicBannerKind kind, ClassicLanguage language);
 std::wstring_view classic_direction_label(ClassicDirectionSlot slot, ClassicLanguage language);
 std::wstring classic_action_label(ClassicActionMenuKind menu, std::uint8_t action_code, ClassicLanguage language);
+std::wstring classic_special_move_label(unsigned ordinal,ClassicLanguage language);
+std::wstring_view classic_special_move_help(ClassicLanguage language);
 
 // Formatted dynamic HUD labels with bidirectional-safe numeric embedding for Arabic RTL.
 std::wstring classic_clock_text(std::uint16_t remaining, ClassicLanguage language);

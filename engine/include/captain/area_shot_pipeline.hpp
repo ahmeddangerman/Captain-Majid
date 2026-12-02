@@ -6,7 +6,10 @@ namespace captain {
 // One original saved checkpoint per call. Observations belong to the caller,
 // never a coordinate/clock profile or invented presentation/sound state.
 enum class AreaShotPipelineInputKind { advance, acknowledge };
-struct AreaShotPresentationObservation { std::uint8_t facing=0, motion=0; };
+struct AreaShotPresentationObservation {
+ std::uint8_t facing=0, motion=0;
+ std::optional<std::uint8_t> effect_random_first{};
+};
 struct AreaShotPipelineInput {
  AreaShotPipelineInputKind kind=AreaShotPipelineInputKind::advance;
  std::optional<AreaShotPresentationObservation> presentation{};

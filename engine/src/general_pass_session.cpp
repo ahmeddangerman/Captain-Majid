@@ -1,11 +1,14 @@
 #include "captain/general_pass_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/action_strength.hpp"
+#include "captain/home_area_shot_session.hpp"
 #include <stdexcept>
 namespace captain {
 static GeneralPassContactAdvance finish_general_flight_numeric(const PhaseSessionState&,
  const GeneralPassComparison&,const ShotContent&,std::uint8_t defense_action);
 static GeneralPassContactAdvance resume_general_flight_numeric(const PhaseSessionState&,const ShotContent&);
+static void validate_general_flight_numeric_input(const PhaseSessionState&,
+ const GeneralPassComparison&,const ShotContent&,std::uint8_t);
 static std::uint8_t coupled_flight_defense_action(std::uint8_t action,std::uint8_t flag,const ShotContent& content) {
  if(flag==1 && (action==1 || action==3))return 2;
  if(flag!=0 || action!=0 || !content.flight || content.flight->defense_actions[0]!=0)
@@ -35,6 +38,29 @@ GeneralPassContactAdvance finish_general_flight_contact(const PhaseSessionState&
  return finish_general_flight_numeric(state,compared,content,
   coupled_flight_defense_action(state.action->action,flag,content));
 }
+GeneralPassContactAdvance acknowledge_general_flight_contact(const PhaseSessionState& input,
+ const GeneralPassComparison& compared,std::uint8_t flag,const ShotContent& content,
+ std::optional<std::uint8_t> sample) {
+ if(!input.action)throw std::invalid_argument("Flight acknowledgement requires its actual attacking action");
+ const auto defense=coupled_flight_defense_action(input.action->action,flag,content);
+ validate_general_flight_numeric_input(input,compared,content,defense);
+ const auto effect=input.action->move_effect;
+ if((effect&252u)>=132u && !sample)
+  throw std::invalid_argument("Flight script11 requires its actual single F3 invocation sample");
+ auto state=input;state.recovery->opposing_player=compared.defender;
+ if(state.special_move_context) {
+  auto& aliases=*state.special_move_context;
+  aliases.defense_effect445=compared.preparation.move_effect;
+  aliases.defense_subtype43e=compared.contact.subtype;
+  aliases.move_cost43f=compared.preparation.stamina_cost;
+  aliases.prepared_strength32=compared.contact.defender_power;
+ }
+ if(sample) {
+  auto& stamina=state.current.field.roster[compared.defender].stamina;
+  stamina=apply_home_area_shot_presentation_effect(stamina,effect,*sample).stamina;
+ }
+ return finish_general_flight_numeric(state,compared,content,defense);
+}
 GeneralPassContactAdvance resume_general_flight_contact_after_clock(const PhaseSessionState& state,
  std::uint8_t flag,const ShotContent& content) {
  if(!state.action)throw std::invalid_argument("General flight resume requires its attacking action");
@@ -63,13 +89,20 @@ GeneralPassComparison compare_general_pass_defender(const PhaseSessionState& sta
   f.random_second,rules.range,rules.offset,false,bool(rules.eligibility&128u),0,id,0,rules.thresholds});
  return {id,2,prepared,compared};
 }
-static GeneralPassContactAdvance finish_general_flight_numeric(const PhaseSessionState& input,
+static void validate_general_flight_numeric_input(const PhaseSessionState& input,
  const GeneralPassComparison& compared,const ShotContent& content,std::uint8_t defense_action) {
  const auto count=input.current.field.selected_defenders,cursor=input.area_defender_cursor,id=compared.defender;
+ const auto side=input.current.field.side,opposing=static_cast<std::uint8_t>(side^11u);
  if(!input.experience || !input.recovery || !input.action || !input.scheduling || !content.experience || !content.contact ||
+    (side!=0 && side!=11) || input.current.field.ball_owner>21 || id<=opposing || id>opposing+10u ||
     !count || count>(input.current.field.side==0?5:4) || cursor>=count || input.scheduling->selected_ids[cursor]!=id ||
     compared.defense_action!=defense_action || compared.contact.result_code>3 || compared.preparation.move_effect)
   throw std::invalid_argument("General pass result requires its active original prefix/comparison and clock/XP content");
+}
+static GeneralPassContactAdvance finish_general_flight_numeric(const PhaseSessionState& input,
+ const GeneralPassComparison& compared,const ShotContent& content,std::uint8_t defense_action) {
+ validate_general_flight_numeric_input(input,compared,content,defense_action);
+ const auto id=compared.defender;
  GeneralPassContactAdvance result{input};auto& state=result.state;auto& f=state.current.field;
  const auto code=compared.contact.result_code;state.area_sequence_result=code;state.recovery->opposing_player=id;
  if(code==1)state.action->power=reduce_action_strength(state.action->power,compared.contact.loss);

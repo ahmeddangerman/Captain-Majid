@@ -1,4 +1,7 @@
 #include "captain/match_client.hpp"
+#include "captain/home_area_shot_session.hpp"
+#include "captain/opponent_area_shot_session.hpp"
+#include "captain/special_flight_session.hpp"
 #include "captain/field_encounter_session.hpp"
 #include "captain/boundary_restart_session.hpp"
 #include <limits>
@@ -67,6 +70,48 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
  if(state.last_sequence==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("Input sequence exhausted");
  MatchInput input{MatchInputKind::tick,state.last_sequence+1,held,pressed};
  const auto phase=state.session.phase;
+ if(is_opponent_area_shot_session_state(state.session) ||
+    (is_opponent_area_shot_session_continuation(state.session) &&
+     phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::keeper_area_prepared &&
+     phase!=FieldSessionPhase::period_end && phase!=FieldSessionPhase::boundary_restart)) {
+  input.held=input.pressed=0;
+  if(opponent_area_shot_needs_acknowledgement(state.session))input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_special_flight_session_state(state.session) || (is_special_flight_terminal_state(state.session) &&
+    (phase==FieldSessionPhase::ball_recovery || phase==FieldSessionPhase::player_control ||
+     phase==FieldSessionPhase::restart_area_entry || phase==FieldSessionPhase::restart_possession_pending ||
+     phase==FieldSessionPhase::restart_control_entry))) {
+  input.held=input.pressed=0;
+   if(phase==FieldSessionPhase::flight_contact_result || phase==FieldSessionPhase::flight_contact_added_time ||
+      phase==FieldSessionPhase::restart_possession_pending)
+   input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_home_area_shot_continuation_state(state.session) &&
+    (home_area_shot_needs_acknowledgement(state.session) || phase==FieldSessionPhase::ball_recovery ||
+     phase==FieldSessionPhase::player_control || phase==FieldSessionPhase::capture_clearance_flight ||
+     phase==FieldSessionPhase::clearance_recovery_ready || phase==FieldSessionPhase::restart_area_entry ||
+     phase==FieldSessionPhase::restart_control_entry)) {
+  input.held=input.pressed=0;
+  if(home_area_shot_needs_acknowledgement(state.session))input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_home_area_shot_session_state(state.session)) {
+  input.held=input.pressed=0;
+  if(home_area_shot_needs_acknowledgement(state.session))input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(state.session.special_move_context && state.session.special_move_context->menu) {
+  const auto& menu=*state.session.special_move_context->menu;
+  if(menu.stage!=SpecialMoveMenuStage::choosing) {
+   input.held=input.pressed=0;
+   if(menu.stage==SpecialMoveMenuStage::denied || menu.stage==SpecialMoveMenuStage::story_pending ||
+      (menu.stage==SpecialMoveMenuStage::inspected && menu.name_space==SpecialMoveNamespace::field_attack &&
+       (menu.action==1 || menu.action==3)))input.kind=MatchInputKind::presentation_complete;
+  }
+  return input;
+ }
  if(state.session.boundary_restart &&
     (phase==FieldSessionPhase::ball_recovery || phase==FieldSessionPhase::keeper_punch_recovery))return input;
  if(state.session.boundary_restart && phase==FieldSessionPhase::keeper_presentation_pending &&
@@ -92,7 +137,7 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
  if(phase==FieldSessionPhase::attack_choice_pending && (state.session.current.field.ball_owner==8 || state.session.current.field.ball_owner==6 || state.session.current.field.ball_owner==4 || state.session.current.field.ball_owner==3) && state.session.action && state.session.action->menu_route==1 && state.session.action->action==0){input.kind=MatchInputKind::action;input.action=MatchAction::shot;input.held=input.pressed=0;return input;}
  bool acknowledge=phase==FieldSessionPhase::direct_keeper_outlet_received || phase==FieldSessionPhase::direct_keeper_compared || phase==FieldSessionPhase::observed_period_display || phase==FieldSessionPhase::observed_period_dispatch || phase==FieldSessionPhase::observed_interval_stamina || phase==FieldSessionPhase::observed_interval_restart || phase==FieldSessionPhase::attack_prepared || phase==FieldSessionPhase::selected_attack_presentation ||
   phase==FieldSessionPhase::ball_arrival_callback || phase==FieldSessionPhase::ball_already_arrived || phase==FieldSessionPhase::keeper_presentation_pending ||
-  phase==FieldSessionPhase::keeper_decided || phase==FieldSessionPhase::goal_celebration_pending ||
+  phase==FieldSessionPhase::keeper_decided || (state.session.special_move_context && phase==FieldSessionPhase::stunned_keeper_decided) || phase==FieldSessionPhase::goal_celebration_pending ||
   phase==FieldSessionPhase::ball_recovery || phase==FieldSessionPhase::keeper_punch_recovery ||
   phase==FieldSessionPhase::recovered_owner || phase==FieldSessionPhase::kickoff_ball_placed;
  if(state.mode==MatchTimingMode::provisional_demo &&

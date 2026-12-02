@@ -1,5 +1,8 @@
 #include "captain/control_session.hpp"
 #include "captain/defender_selection.hpp"
+#include "captain/home_area_shot_session.hpp"
+#include "captain/opponent_area_shot_session.hpp"
+#include "captain/special_flight_session.hpp"
 #include <stdexcept>
 
 namespace captain {
@@ -132,8 +135,12 @@ ControlSetupResult prepare_session_control(const PhaseSessionState& input) {
     const bool restart=input.boundary_restart &&
         (input.phase==FieldSessionPhase::restart_control_entry || input.phase==FieldSessionPhase::restart_intercepted_control ||
          input.phase==FieldSessionPhase::kickoff_control_pending);
+    const bool home=input.phase==FieldSessionPhase::restart_control_entry && is_home_area_shot_continuation_state(input);
+    const bool retained_flight=is_special_flight_terminal_state(input);
+    const bool recovered_flight=retained_flight && input.phase==FieldSessionPhase::restart_control_entry;
+    const bool opponent=input.phase==FieldSessionPhase::restart_control_entry && is_opponent_area_shot_session_continuation(input);
     if ((input.phase != FieldSessionPhase::player_control && input.phase != FieldSessionPhase::ordinary_pass_control_entry && input.phase != FieldSessionPhase::kickoff_control_pending &&
-         input.phase != FieldSessionPhase::sampled_field_contact_presentation && !restart) || !input.control ||
+         input.phase != FieldSessionPhase::sampled_field_contact_presentation && !restart && !home && !recovered_flight && !opponent) || !input.control ||
         !input.recovery || !input.experience)
         throw std::invalid_argument("Control setup requires a player-control handoff and captured contexts");
     const auto owner_index = field_motion_index(input.current.field.ball_owner);
@@ -167,7 +174,7 @@ ControlSetupResult prepare_session_control(const PhaseSessionState& input) {
     control.decision_timer = 10;
     field.movement_region = 255;
     field.ball_x = x; field.ball_y = y; field.ball_cell = cell;
-    if(restart && state.ball_trajectory) {
+    if((restart || retained_flight) && state.ball_trajectory) {
         state.ball_trajectory->x=static_cast<std::uint16_t>((unsigned(x)<<8)|(state.ball_trajectory->x&255u));
         state.ball_trajectory->y=static_cast<std::uint16_t>((unsigned(y)<<8)|(state.ball_trajectory->y&255u));
     }
