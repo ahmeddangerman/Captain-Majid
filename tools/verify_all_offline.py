@@ -554,6 +554,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("9. Trilingual AR/EN/JA Audit", gate_trilingual_audit)
 
+    # 10. Cross-Platform POSIX/Win32 Guard, Repo Hygiene & Build Sync Audit
+    def gate_cross_platform() -> str:
+        proc = run_step(
+            [
+                sys.executable,
+                repo_root / "tools" / "audit_cross_platform_safety.py",
+                "--repo-root",
+                repo_root,
+            ],
+            cwd=repo_root,
+            timeout=60,
+        )
+        last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+        print(f"  [hygiene] {last}")
+        return last
+
+    record("10. Cross-Platform & Hygiene", gate_cross_platform)
+
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
     print(f"{'Gate':<36} {'Status':<8} {'Time':>7}  Detail")
