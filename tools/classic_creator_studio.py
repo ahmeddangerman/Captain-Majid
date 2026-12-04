@@ -1,0 +1,2647 @@
+"""Classic Creator Studio: optional PySide6 UI over a display-free authoring core.
+
+Python 3.10+. No third-party dependency is needed for the model, validation, or
+export. Install PySide6 to launch the desktop editor. Examples::
+
+    python tools/classic_creator_studio.py
+    python tools/classic_creator_studio.py project.json
+    python tools/classic_creator_studio.py --validate-project project.json
+    python tools/classic_creator_studio.py --export-kit project.json output-kit
+
+The four native AGY headers define the scene, character, script, and manifest
+wire formats. The studio project is a separate, versioned authoring envelope.
+Exported scenes/0000.json, characters.json, scripts.json and mod_manifest.json
+use those native formats without adding unsupported manifest layer kinds.
+Declared layers are copied as supplied, never inferred from a different schema.
+
+Scene preview is deterministic authoring preview, not original-game rendering.
+Scripts are parsed/type-checked, never executed by Python. Asset checks reject
+unsafe paths, links, forbidden extensions and recognizable ROM/patch/binary
+headers; they cannot establish provenance or identify every disguised payload.
+Export is staged and published only to a new directory. Limits: 64 MiB per
+asset and 256 MiB aggregate copied assets. No ROM or private pack is needed.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from typing import Any, Callable
+
+
+LANGUAGES = ("en", "ar", "ja")
+LAYER_KINDS = ("background", "speed_lines", "character_sprite", "portrait", "overlay_fx")
+FIELD_ANIMATIONS = ("idle", "run", "dribble", "shoot", "pass", "tackle", "block",
+                    "intercept", "stunned", "celebrate")
+PORTRAIT_EXPRESSIONS = ("neutral", "determined", "shocked", "shouting", "smiling", "exhausted")
+SCRIPT_HOOKS = ("on_kickoff", "on_stamina_tick", "on_shot_compare", "on_keeper_duel",
+                "on_special_check", "on_halftime", "on_goal", "on_custom_qol")
+MANIFEST_LAYERS = ("rules", "roster", "events", "dialogue", "sprites", "audio", "shader")
+SCRIPT_TYPES = ("integer", "basis_points", "boolean")
+UINT32_MAX = 2**32 - 1
+INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
+IMAGE_EXTENSIONS = {"png", "bmp", "webp", "jpg", "jpeg", "gif"}
+AUDIO_EXTENSIONS = {"ogg", "wav", "flac", "mp3", "opus", "mid"}
+FORBIDDEN_EXTENSIONS = set("""
+nes fds unf unif sfc smc gb gbc gba n64 z64 v64 nds 3ds cia wad nsp xci
+iso bin cue chd img rom mdf mds ccd sub pbp cso gcm ips bps ups xdelta vcdiff
+ppf patch sav srm sra sram fcs st0 sta ram dump dmp dat chr prg nsf nsfe mem
+pack pak cmjpack zip 7z rar tar gz bz2 xz zst exe dll com bat cmd ps1 psm1 sh
+bash vbs vbe js jse wsf wsh hta so dylib o obj lib a pdb msi msp scr cpl sys
+drv ocx jar class wasm pyc pyo lnk url
+""".split())
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,63}\Z", re.ASCII)
+_SAFE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
+_RESERVED = {"if", "else", "while", "true", "false", "min", "max", "clamp", "scale"}
+
+
+class ValidationError(ValueError):
+    """A user-facing schema, syntax, or zero-ROM safety failure."""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValidationError(message)
+
+
+def _integer(value: Any, minimum: int, maximum: int, label: str) -> int:
+    _require(type(value) is int and minimum <= value <= maximum,
+             f"{label}: expected integer in {minimum}..{maximum}")
+    return value
+
+
+def _boolean(value: Any, label: str) -> bool:
+    _require(type(value) is bool, f"{label}: expected boolean")
+    return value
+
+
+def _string(value: Any, label: str, maximum: int = 65536, multiline: bool = True) -> str:
+    _require(isinstance(value, str), f"{label}: expected text")
+    try:
+        encoded = value.encode("utf-8", "strict")
+    except UnicodeError as error:
+        raise ValidationError(f"{label}: invalid UTF-8") from error
+    _require(len(encoded) <= maximum, f"{label}: text exceeds {maximum} bytes")
+    _require(all(ord(c) >= 32 and ord(c) != 127 or multiline and c in "\n\r\t" for c in value),
+             f"{label}: forbidden control character")
+    return value
+
+
+def _keys(value: Any, required=(), optional=(), label: str = "object") -> dict:
+    _require(type(value) is dict, f"{label}: expected object")
+    _require(all(type(k) is str for k in value), f"{label}: expected text keys")
+    missing = set(required) - value.keys()
+    unknown = value.keys() - set(required) - set(optional)
+    _require(not missing and not unknown,
+             f"{label}: missing keys {sorted(missing)}; unknown keys {sorted(unknown)}")
+    return value
+
+
+def _array(value: Any, label: str, maximum: int = 10000) -> list:
+    _require(type(value) is list and len(value) <= maximum, f"{label}: expected array, <= {maximum} entries")
+    return value
+
+
+def _enum(value: Any, choices, label: str) -> str:
+    _require(type(value) is str and value in choices, f"{label}: expected one of {', '.join(choices)}")
+    return value
+
+
+def _text(value: Any, required: bool = False, partial: bool = False, maximum: int = 65536,
+          multiline: bool = True) -> dict:
+    _keys(value, () if partial else LANGUAGES, LANGUAGES if partial else (), "localized text")
+    result = {lang: _string(value.get(lang, ""), lang, maximum, multiline) for lang in LANGUAGES}
+    if required:
+        _require(all(v.strip(" \r\n\t") for v in result.values()), "EN/AR/JA text must all be nonblank")
+    return result
+
+
+def _id(value: Any, label: str = "ID") -> str:
+    _string(value, label, 128)
+    _require(bool(value) and not any(c in " \r\n\t" for c in value), f"{label}: blank or whitespace in ID")
+    return value
+
+
+def _unique(records: list, key: str, label: str) -> None:
+    seen = set()
+    for record in records:
+        identity = record[key]
+        _require(identity not in seen, f"{label}: duplicate {key} {identity!r}")
+        seen.add(identity)
+
+
+def _json_tree(value: Any, max_nodes: int = 262144) -> None:
+    pending = [(value, 0)]
+    nodes = 0
+    while pending:
+        item, depth = pending.pop()
+        nodes += 1
+        _require(depth <= 32 and nodes <= max_nodes, "JSON nesting/node resource limit exceeded")
+        if type(item) is dict:
+            _require(all(type(k) is str for k in item), "JSON object keys must be strings")
+            for key in item:
+                try:
+                    key.encode("utf-8")
+                except UnicodeError as error:
+                    raise ValidationError("Invalid UTF-8 JSON key") from error
+            pending.extend((v, depth + 1) for v in item.values())
+        elif type(item) is list:
+            pending.extend((v, depth + 1) for v in item)
+        elif type(item) is str:
+            try:
+                item.encode("utf-8")
+            except UnicodeError as error:
+                raise ValidationError("Invalid UTF-8 JSON string") from error
+        else:
+            _require(type(item) in (int, bool, type(None)), "JSON requires exact integer numbers")
+
+
+def strict_json_loads(source: str | bytes, max_bytes: int = 8 * 1024 * 1024,
+                      max_nodes: int = 262144) -> Any:
+    """Reject duplicate fields, noninteger numbers, invalid Unicode and excess depth."""
+    def reject_number(value):
+        raise ValidationError(f"Noninteger JSON number: {value}")
+
+    def pairs(entries):
+        result = {}
+        for key, value in entries:
+            _require(key not in result, f"Duplicate JSON member: {key}")
+            result[key] = value
+        return result
+
+    try:
+        _require(isinstance(source, (str, bytes)), "JSON source must be UTF-8 text or bytes")
+        if isinstance(source, bytes):
+            _require(len(source) <= max_bytes, "JSON byte resource limit exceeded")
+            source = source.decode("utf-8", "strict")
+        _require(len(source.encode("utf-8")) <= max_bytes, "JSON byte resource limit exceeded")
+        value = json.loads(source, object_pairs_hook=pairs, parse_float=reject_number,
+                           parse_constant=reject_number)
+        _json_tree(value, max_nodes)
+        return value
+    except (UnicodeError, RecursionError, ValueError) as error:
+        if isinstance(error, ValidationError):
+            raise
+        raise ValidationError(f"Invalid JSON: {error}") from error
+
+
+def _dump(value: Any, max_bytes: int = 8 * 1024 * 1024, max_nodes: int = 262144) -> str:
+    _json_tree(value, max_nodes)
+    output = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    _require(len(output.encode("utf-8")) <= max_bytes, "Serialized JSON byte resource limit exceeded")
+    return output
+
+
+def is_rtl_language(code: str) -> bool:
+    return code.lower().split("-", 1)[0].split("_", 1)[0] == "ar"
+
+
+def validate_asset_path(path: str, *, ascii_only: bool = True, max_bytes: int = 512) -> None:
+    """Portable lexical validation; all components are checked for payload suffixes."""
+    _string(path, "asset path", max_bytes, False)
+    _require(bool(path) and not path.startswith(("/", "\\")), "Asset path must be relative")
+    _require(not any(c in '\\:%?*"<>|' for c in path), "Unsafe or encoded asset path")
+    if ascii_only:
+        _require(re.fullmatch(r"[A-Za-z0-9_./-]+", path, re.ASCII) is not None,
+                 "Asset path must use portable ASCII characters")
+    for part in path.split("/"):
+        _require(bool(part) and part not in (".", "..") and not part.endswith((".", " ")),
+                 "Unsafe asset path component")
+        _require(len(part.encode("utf-8")) <= 255, "Asset component exceeds 255 bytes")
+        stem = part.split(".", 1)[0].rstrip(" ").lower()
+        _require(stem not in {"con", "prn", "aux", "nul", "conin$", "conout$"}
+                 and re.fullmatch(r"(?:com|lpt)[0-9¹²³]", stem) is None, "Windows device path")
+        for extension in part.lower().split(".")[1:]:
+            _require(extension not in FORBIDDEN_EXTENSIONS
+                     and re.fullmatch(r"state[0-9]*", extension) is None
+                     and re.fullmatch(r"cmj[a-z0-9_]*pack", extension) is None,
+                     f"Zero-ROM safety: forbidden extension {extension!r}")
+
+
+def _scene_asset(path: Any, audio: bool = False) -> None:
+    validate_asset_path(path, max_bytes=1024)
+    _require(path.startswith("assets/") and all(not p.startswith(".") for p in path.split("/")),
+             "Scene assets must use normalized assets/... paths")
+    _require(path.rsplit(".", 1)[-1].lower() in (AUDIO_EXTENSIONS if audio else IMAGE_EXTENSIONS),
+             "Scene asset has unsupported audio/image extension")
+
+
+class _Document:
+    max_bytes = 8 * 1024 * 1024
+    max_nodes = 262144
+
+    def __init__(self, data: dict):
+        data = copy.deepcopy(data)
+        _json_tree(data, self.max_nodes)
+        self._data = self._normalize(data)
+        _dump(self._data, self.max_bytes, self.max_nodes)
+
+    def _normalize(self, data: dict) -> dict:
+        raise NotImplementedError
+
+    @classmethod
+    def from_dict(cls, data: dict):
+        return cls(data)
+
+    @classmethod
+    def from_json(cls, source: str | bytes):
+        return cls(strict_json_loads(source, cls.max_bytes, cls.max_nodes))
+
+    def to_dict(self) -> dict:
+        return copy.deepcopy(self._data)
+
+    def to_json(self) -> str:
+        return _dump(self._data, self.max_bytes, self.max_nodes)
+
+
+def new_layer_key(tick: int = 0) -> dict:
+    return dict(tick=tick, x=0, y=0, scale_bp=10000, opacity_bp=10000, flip_x=False,
+                flip_y=False, frame_index=0, easing="step")
+
+
+def new_camera_key(tick: int = 0) -> dict:
+    return dict(tick=tick, pan_x=0, pan_y=0, zoom_bp=10000, shake_amplitude=0,
+                flash_alpha=0, easing="step")
+
+
+class SceneDocument(_Document):
+    max_nodes = 200000
+
+    @classmethod
+    def new(cls, scene_id: str = "scene", duration_ticks: int = 180, fps: int = 60):
+        return cls(dict(format_version=1, id=scene_id, duration_ticks=duration_ticks, fps=fps,
+                        layers=[], camera_track=[], audio_cues=[], dialogue_cues=[], markers=[]))
+
+    def _normalize(self, data):
+        _keys(data, ("format_version", "id", "duration_ticks", "fps", "layers", "camera_track",
+                     "audio_cues", "dialogue_cues", "markers"), label="scene")
+        _integer(data["format_version"], 1, 1, "format_version")
+        _id(data["id"], "scene ID")
+        duration = _integer(data["duration_ticks"], 1, 1000000000, "duration_ticks")
+        _integer(data["fps"], 1, 240, "fps")
+        records = 0
+        for name in ("layers", "camera_track", "audio_cues", "dialogue_cues", "markers"):
+            records += len(_array(data[name], name))
+
+        def tick(value):
+            return _integer(value, 0, duration - 1, "tick")
+
+        def keys(sequence, camera=False):
+            nonlocal records
+            _array(sequence, "keyframes")
+            last = -1
+            for key in sequence:
+                template = new_camera_key() if camera else new_layer_key()
+                _keys(key, template, label="keyframe")
+                now = tick(key["tick"])
+                _require(now > last, "Keyframe ticks must be strictly increasing")
+                last = now
+                _enum(key["easing"], ("step", "linear"), "easing")
+                bounds = {"pan_x": (-1000000, 1000000), "pan_y": (-1000000, 1000000),
+                          "zoom_bp": (1, 100000), "shake_amplitude": (0, 100000),
+                          "flash_alpha": (0, 10000)} if camera else {
+                              "x": (-1000000, 1000000), "y": (-1000000, 1000000),
+                              "scale_bp": (1, 100000), "opacity_bp": (0, 10000),
+                              "frame_index": (0, 1000000)}
+                for field_name, (lo, hi) in bounds.items():
+                    _integer(key[field_name], lo, hi, field_name)
+                if not camera:
+                    _boolean(key["flip_x"], "flip_x")
+                    _boolean(key["flip_y"], "flip_y")
+
+        for layer in data["layers"]:
+            _keys(layer, ("id", "kind", "asset_path", "keyframes"), label="layer")
+            _id(layer["id"], "layer ID")
+            _enum(layer["kind"], LAYER_KINDS, "layer kind")
+            _scene_asset(layer["asset_path"])
+            keys(layer["keyframes"])
+            records += len(layer["keyframes"])
+        _unique(data["layers"], "id", "layers")
+        keys(data["camera_track"], True)
+        for marker in data["markers"]:
+            _keys(marker, ("id", "tick"), label="marker")
+            _id(marker["id"], "marker ID")
+            tick(marker["tick"])
+        _unique(data["markers"], "id", "markers")
+        targets = {m["id"] for m in data["markers"]}
+        last = -1
+        for cue in data["audio_cues"]:
+            _keys(cue, ("id", "tick", "bgm_cue", "sfx_cue"), label="audio cue")
+            _id(cue["id"], "audio ID")
+            now = tick(cue["tick"])
+            _require(now >= last, "Audio cue ticks must be nondecreasing")
+            last = now
+            for name in ("bgm_cue", "sfx_cue"):
+                _string(cue[name], name, 1024, False)
+                if cue[name]:
+                    _scene_asset(cue[name], True)
+            _require(bool(cue["bgm_cue"] or cue["sfx_cue"]), "Audio cue needs BGM or SFX")
+        _unique(data["audio_cues"], "id", "audio cues")
+        last = -1
+        for cue in data["dialogue_cues"]:
+            _keys(cue, ("id", "start_tick", "end_tick", "speaker", "text", "choices"), label="dialogue cue")
+            _id(cue["id"], "dialogue ID")
+            now = tick(cue["start_tick"])
+            _require(now >= last, "Dialogue start ticks must be nondecreasing")
+            last = now
+            _integer(cue["end_tick"], now + 1, duration, "end_tick")
+            _text(cue["speaker"])
+            _text(cue["text"], required=True)
+            records += len(_array(cue["choices"], "choices"))
+            for choice in cue["choices"]:
+                _keys(choice, ("id", "label", "target_id"), label="choice")
+                _id(choice["id"], "choice ID")
+                _text(choice["label"], required=True)
+                _id(choice["target_id"], "choice target")
+                _require(choice["target_id"] in targets, "Choice target must name a scene marker")
+            _unique(cue["choices"], "id", "choices")
+        _unique(data["dialogue_cues"], "id", "dialogue cues")
+        _require(records <= 10000, "Scene exceeds 10000 records")
+        return data
+
+
+def new_character(character_id: int = 256) -> dict:
+    return {"id": character_id, "names": dict.fromkeys(LANGUAGES, ""), "kit_palette": {},
+            "field_clips": {}, "portraits": {}, "cinema_layers": {}, "special_moves": {}}
+
+
+class CharacterCatalog(_Document):
+    @classmethod
+    def new(cls):
+        return cls({"version": 1, "characters": []})
+
+    def _normalize(self, data):
+        _keys(data, ("version", "characters"), label="character catalog")
+        _integer(data["version"], 1, 1, "version")
+        _array(data["characters"], "characters", 4096)
+        profiles = []
+        for raw in data["characters"]:
+            _keys(raw, ("id",), tuple(k for k in new_character() if k != "id"), "character")
+            profile = new_character(_integer(raw["id"], 0, UINT32_MAX, "character ID"))
+            profile.update(raw)
+            profile["names"] = _text(profile["names"], partial=True, maximum=1024, multiline=False)
+            for name in ("kit_palette", "field_clips", "portraits", "cinema_layers", "special_moves"):
+                mapping = profile[name]
+                _require(type(mapping) is dict and len(mapping) <= 4096, f"{name}: expected map <=4096 entries")
+                for key, value in mapping.items():
+                    _require(type(key) is str, f"{name}: expected text key")
+                    if name == "kit_palette":
+                        _require(_SAFE_KEY.fullmatch(key) is not None, "Invalid kit palette key")
+                        _integer(value, 0, UINT32_MAX, "RRGGBBAA palette color")
+                    elif name == "field_clips":
+                        _enum(key, FIELD_ANIMATIONS, "field animation")
+                        _keys(value, ("frames", "frame_ticks", "loop"), label="animation clip")
+                        frames = _array(value["frames"], "frames", 4096)
+                        _require(bool(frames), "Animation clip must have frames")
+                        for path in frames:
+                            validate_asset_path(path)
+                        _integer(value["frame_ticks"], 1, UINT32_MAX, "frame_ticks")
+                        _boolean(value["loop"], "loop")
+                    elif name in ("portraits", "cinema_layers"):
+                        if name == "portraits":
+                            _enum(key, PORTRAIT_EXPRESSIONS, "portrait expression")
+                        else:
+                            _require(_SAFE_KEY.fullmatch(key) is not None, "Invalid cinema layer key")
+                        validate_asset_path(value)
+                    else:
+                        _require(re.fullmatch(r"0|[1-9][0-9]{0,9}", key, re.ASCII) is not None,
+                                 "Special move key must be a canonical decimal uint32")
+                        _integer(int(key), 0, UINT32_MAX, "special move ID")
+                        _keys(value, (), ("visual", "sfx", "bgm"), "special move")
+                        for path in value.values():
+                            validate_asset_path(path)
+                profile[name] = dict(sorted(mapping.items(), key=lambda x: int(x[0]) if name == "special_moves" else x[0]))
+            profiles.append(profile)
+        _unique(profiles, "id", "characters")
+        return {"version": 1, "characters": sorted(profiles, key=lambda p: p["id"])}
+
+
+@dataclass(frozen=True)
+class ScriptDiagnostic:
+    message: str
+    offset: int = 0
+    line: int = 1
+    column: int = 1
+
+
+class _ScriptFault(Exception):
+    def __init__(self, message: str, position: int):
+        self.message, self.position = message, position
+
+
+def _validate_variables(variables: list) -> None:
+    _array(variables, "variables", 64)
+    for variable in variables:
+        _keys(variable, ("name", "type", "min", "max", "initial", "writable"), label="script variable")
+        name = variable["name"]
+        _require(type(name) is str and _IDENTIFIER.fullmatch(name) is not None and name not in _RESERVED,
+                 "Invalid or reserved variable name")
+        kind = _enum(variable["type"], SCRIPT_TYPES, "variable type")
+        low = _integer(variable["min"], INT64_MIN, INT64_MAX, "min")
+        high = _integer(variable["max"], low, INT64_MAX, "max")
+        _integer(variable["initial"], low, high, "initial")
+        _boolean(variable["writable"], "writable")
+        if kind == "boolean":
+            _require(0 <= low <= high <= 1, "Boolean variable bounds must be within 0..1")
+    _unique(variables, "name", "variables")
+
+
+class _ScriptValidator:
+    """Typed recursive-descent/Pratt parser for the native VM's small grammar.
+
+    Counts emitted instructions and checks native parsing depth. It performs no
+    runtime arithmetic and does not promise that a script will fit its runtime
+    budget or avoid context-dependent overflow/division/bounds errors.
+    """
+    _token = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|[ \n\r\t]+|[A-Za-z_][A-Za-z_0-9]*|"
+                        r"[0-9]+(?:\.[0-9]*)?(?:bp)?|==|!=|<=|>=|&&|\|\||[{}();,=+*/%<>!\-]", re.ASCII)
+    _precedence = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4,
+                   ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
+
+    def __init__(self, source: str, variables: list):
+        self.variables = {v["name"]: v for v in variables}
+        self.tokens = []
+        cursor = 0
+        while cursor < len(source):
+            match = self._token.match(source, cursor)
+            if not match:
+                raise _ScriptFault("Unexpected character in expression", cursor)
+            token = match.group()
+            if token.startswith("/*") or token.startswith("//") or token[0] in " \r\n\t":
+                cursor = match.end()
+                continue
+            self.tokens.append((token, cursor))
+            cursor = match.end()
+        self.tokens.append(("", len(source)))
+        self.index, self.depth, self.instructions = 0, 0, 1  # final halt
+
+    @property
+    def token(self):
+        return self.tokens[self.index][0]
+
+    def fail(self, message):
+        raise _ScriptFault(message, self.tokens[self.index][1])
+
+    def emit(self, count=1):
+        self.instructions += count
+        if self.instructions > 4096:
+            self.fail("Script instruction limit exceeded")
+
+    def enter(self):
+        self.depth += 1
+        if self.depth > 64:
+            self.fail("Script nesting limit exceeded")
+
+    def take(self, value):
+        if self.token != value:
+            return False
+        self.index += 1
+        return True
+
+    def expect(self, value):
+        if not self.take(value):
+            self.fail(f"Expected {value!r}")
+
+    def boolean(self, kind):
+        if kind != "boolean":
+            self.fail("Condition requires boolean")
+
+    def statement(self):
+        self.enter()
+        try:
+            if self.take(";"):
+                return
+            if self.take("{"):
+                while self.token != "}":
+                    if not self.token:
+                        self.fail("Unterminated block")
+                    self.statement()
+                self.expect("}")
+                return
+            if self.token in ("if", "while"):
+                kind = self.token
+                self.index += 1
+                self.expect("(")
+                self.boolean(self.expression())
+                self.expect(")")
+                self.emit()
+                self.statement()
+                if kind == "while":
+                    self.emit()
+                elif self.take("else"):
+                    self.emit()
+                    self.statement()
+                return
+            variable = self.variables.get(self.token)
+            if variable is None:
+                self.fail("Unknown assignment variable")
+            if not variable["writable"]:
+                self.fail("Assignment to read-only variable")
+            self.index += 1
+            self.expect("=")
+            if self.expression() != variable["type"]:
+                self.fail("Assignment type mismatch")
+            self.expect(";")
+            self.emit()
+        finally:
+            self.depth -= 1
+
+    def binary(self, op, left, right):
+        numeric = left != "boolean" and right != "boolean"
+        if op in ("&&", "||"):
+            self.boolean(left)
+            self.boolean(right)
+            return "boolean"
+        if op in ("==", "!=") and left == right:
+            return "boolean"
+        if op in ("<", "<=", ">", ">=") and left == right and numeric:
+            return "boolean"
+        if op in ("+", "-", "min", "max", "clamp") and left == right and numeric:
+            return left
+        if op == "*" and numeric:
+            return "basis_points" if "basis_points" in (left, right) else "integer"
+        if op == "/" and numeric and (left == right or right == "integer"):
+            return left
+        if op == "%" and left == right == "integer":
+            return "integer"
+        if op == "scale" and left == "integer" and right == "basis_points":
+            return "integer"
+        self.fail("Incompatible expression types")
+
+    def expression(self, minimum=1):
+        self.enter()
+        try:
+            left = self.unary()
+            while self._precedence.get(self.token, 0) >= minimum:
+                op = self.token
+                self.index += 1
+                right = self.expression(self._precedence[op] + 1)
+                left = self.binary(op, left, right)
+                self.emit(3 if op in ("&&", "||") else 1)
+            return left
+        finally:
+            self.depth -= 1
+
+    def number(self, negative=False):
+        raw = self.token.endswith("bp")
+        value = self.token[:-2] if raw else self.token
+        fixed = "." in value
+        def magnitude(digits):
+            digits = digits.lstrip("0") or "0"
+            if len(digits) > 19:
+                self.fail("Integer literal overflow")
+            return int(digits)
+        if fixed:
+            parts = value.split(".")
+            if raw or not 1 <= len(parts[1]) <= 4:
+                self.fail("Fixed literal requires one to four decimal digits")
+            number = magnitude(parts[0]) * 10000 + magnitude(parts[1].ljust(4, "0"))
+        else:
+            number = magnitude(value)
+        number = -number if negative else number
+        if not INT64_MIN <= number <= INT64_MAX:
+            self.fail("Integer literal overflow")
+        self.index += 1
+        self.emit()
+        return "basis_points" if raw or fixed else "integer"
+
+    def unary(self):
+        self.enter()
+        try:
+            if self.token in ("-", "+", "!"):
+                op = self.token
+                self.index += 1
+                if op == "-" and self.token and self.token[0].isascii() and self.token[0].isdigit():
+                    return self.number(True)
+                kind = self.unary()
+                if op == "!":
+                    self.boolean(kind)
+                elif kind == "boolean":
+                    self.fail("Numeric expression required")
+                if op != "+":
+                    self.emit()
+                return kind
+            if self.take("("):
+                result = self.expression()
+                self.expect(")")
+                return result
+            if self.token in ("true", "false"):
+                self.index += 1
+                self.emit()
+                return "boolean"
+            if self.token and self.token[0] in "0123456789":
+                return self.number()
+            name = self.token
+            if name in ("min", "max", "clamp", "scale"):
+                self.index += 1
+                self.expect("(")
+                left = self.expression()
+                self.expect(",")
+                right = self.expression()
+                result = self.binary(name, left, right)
+                if name == "clamp":
+                    self.expect(",")
+                    if self.expression() != left:
+                        self.fail("Clamp type mismatch")
+                self.expect(")")
+                self.emit()
+                return result
+            if name not in self.variables:
+                self.fail("Expected expression or known variable")
+            self.index += 1
+            self.emit()
+            return self.variables[name]["type"]
+        finally:
+            self.depth -= 1
+
+    def validate(self):
+        while self.token:
+            self.statement()
+
+
+def validate_script(source: str, variables: list) -> list[ScriptDiagnostic]:
+    """Return diagnostics instead of importing Qt or invoking a Python evaluator."""
+    try:
+        # Script comments may contain Unicode; VM source has its own byte limit.
+        _string(source, "script source", 65536)
+        _validate_variables(variables)
+        _ScriptValidator(source, variables).validate()
+        return []
+    except _ScriptFault as error:
+        prefix = source[:error.position]
+        return [ScriptDiagnostic(error.message, len(prefix.encode("utf-8")),
+                                 prefix.count("\n") + 1, len(prefix.rsplit("\n", 1)[-1]) + 1)]
+    except (ValidationError, ValueError, RecursionError) as error:
+        return [ScriptDiagnostic(str(error))]
+
+
+class ScriptPack(_Document):
+    max_bytes = 1024 * 1024
+
+    @classmethod
+    def new(cls):
+        return cls({"version": 1, "variables": [], "scripts": []})
+
+    def _normalize(self, data):
+        _keys(data, ("version", "variables", "scripts"), label="script pack")
+        _integer(data["version"], 1, 1, "version")
+        _validate_variables(data["variables"])
+        _array(data["scripts"], "scripts", 64)
+        total = 0
+        for script in data["scripts"]:
+            _keys(script, ("id", "hook", "enabled", "source"), label="script entry")
+            _require(type(script["id"]) is str and _IDENTIFIER.fullmatch(script["id"]) is not None,
+                     "Invalid script ID")
+            _enum(script["hook"], SCRIPT_HOOKS, "gameplay hook")
+            _boolean(script["enabled"], "enabled")
+            _string(script["source"], "script source", 65536)
+            total += len(script["source"].encode("utf-8"))
+            issues = validate_script(script["source"], data["variables"])
+            if issues:
+                issue = issues[0]
+                raise ValidationError(f"Script {script['id']}, line {issue.line}, column {issue.column}: {issue.message}")
+        _require(total <= 256 * 1024, "Aggregate script source exceeds 256 KiB")
+        _unique(data["scripts"], "id", "scripts")
+        return {"version": 1, "variables": sorted(data["variables"], key=lambda v: v["name"]),
+                "scripts": sorted(data["scripts"], key=lambda s: s["id"])}
+
+
+def _semver(value: Any) -> tuple[int, int, int]:
+    _string(value, "semantic version", 32, False)
+    _require(re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", value, re.ASCII)
+             is not None, "Expected strict major.minor.patch version")
+    return tuple(_integer(int(v), 0, UINT32_MAX, "version component") for v in value.split("."))
+
+
+class ModManifest(_Document):
+    max_bytes = 4 * 1024 * 1024
+
+    @classmethod
+    def new(cls, pack_id: str = "creator.pack"):
+        return cls(dict(schema_version=1, pack_id=pack_id, version="1.0.0",
+                        title={"en": "Creator Pack", "ar": "حزمة إبداعية", "ja": "クリエイターパック"},
+                        description=dict.fromkeys(LANGUAGES, ""), author="Creator", license="All rights reserved",
+                        target_engine_api="1.0.0", layers={}))
+
+    def _normalize(self, data):
+        _keys(data, ("schema_version", "pack_id", "version", "title", "author", "license",
+                     "target_engine_api", "layers"), ("description",), "mod manifest")
+        _integer(data["schema_version"], 1, 1, "schema_version")
+        identifier = _string(data["pack_id"], "pack_id", 64, False)
+        _require(re.fullmatch(r"[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?", identifier, re.ASCII) is not None
+                 and ".." not in identifier, "Invalid pack ID")
+        _semver(data["version"])
+        api = _semver(data["target_engine_api"])
+        _require(api[0] == 1 and api <= (1, 0, 0), "Incompatible target engine API")
+        data["title"] = _text(data["title"], partial=True)
+        _require(any(v.strip(" \r\n\t") for v in data["title"].values()), "Title must contain nonblank text")
+        data["description"] = _text(data.get("description", {}), partial=True)
+        for name in ("author", "license"):
+            _require(bool(_string(data[name], name).strip(" \r\n\t")), f"{name} must be nonblank")
+        _keys(data["layers"], (), MANIFEST_LAYERS, "manifest layers")
+        for path in data["layers"].values():
+            validate_asset_path(path, ascii_only=False, max_bytes=260)
+        return {key: data[key] for key in ("schema_version", "pack_id", "version", "title", "description",
+                                         "author", "license", "target_engine_api", "layers")}
+
+
+@dataclass
+class StudioProject:
+    """Authoring envelope; each contained document retains its own native schema."""
+    manifest: ModManifest = field(default_factory=ModManifest.new)
+    scenes: list[SceneDocument] = field(default_factory=list)
+    characters: CharacterCatalog = field(default_factory=CharacterCatalog.new)
+    scripts: ScriptPack = field(default_factory=ScriptPack.new)
+    # Authoring-only locator, relative to the project file. Export rebases it to
+    # '.', so an exported kit never leaks the creator's machine-specific root.
+    asset_root: str = "."
+
+    @classmethod
+    def new(cls):
+        return cls()
+
+    def validate(self):
+        _string(self.asset_root, "project asset root", 4096, False)
+        _require(bool(self.asset_root), "Project asset root cannot be empty")
+        _require(isinstance(self.manifest, ModManifest) and isinstance(self.characters, CharacterCatalog)
+                 and isinstance(self.scripts, ScriptPack), "Invalid project document types")
+        _array(self.scenes, "scenes", 1000)
+        identifiers = []
+        for scene in self.scenes:
+            _require(isinstance(scene, SceneDocument), "Expected SceneDocument")
+            identifiers.append({"id": scene.to_dict()["id"]})
+        _unique(identifiers, "id", "project scenes")
+
+    def to_dict(self):
+        self.validate()
+        return {"studio_version": 1, "manifest": self.manifest.to_dict(),
+                "scenes": [s.to_dict() for s in self.scenes], "characters": self.characters.to_dict(),
+                "scripts": self.scripts.to_dict(), "asset_root": self.asset_root}
+
+    def to_json(self):
+        return _dump(self.to_dict(), 32 * 1024 * 1024, 1000000)
+
+    @classmethod
+    def from_dict(cls, data):
+        _keys(data, ("studio_version", "manifest", "scenes", "characters", "scripts"),
+              ("asset_root",), label="studio project")
+        _integer(data["studio_version"], 1, 1, "studio_version")
+        project = cls(ModManifest.from_dict(data["manifest"]),
+                      [SceneDocument.from_dict(s) for s in _array(data["scenes"], "scenes", 1000)],
+                      CharacterCatalog.from_dict(data["characters"]), ScriptPack.from_dict(data["scripts"]),
+                      data.get("asset_root", "."))
+        project.validate()
+        return project
+
+    @classmethod
+    def from_json(cls, source):
+        return cls.from_dict(strict_json_loads(source, 32 * 1024 * 1024, 1000000))
+
+
+class StudioController:
+    """Copy/validate/commit transactions. Failed edits never change the revision."""
+    def __init__(self, project: StudioProject | None = None):
+        self._project = copy.deepcopy(project or StudioProject.new())
+        self._project.validate()
+        self.revision = 0
+
+    @property
+    def project(self):
+        return copy.deepcopy(self._project)
+
+    def _commit(self, operation: Callable[[StudioProject], None]):
+        candidate = copy.deepcopy(self._project)
+        operation(candidate)
+        candidate.validate()
+        self._project = candidate
+        self.revision += 1
+
+    @staticmethod
+    def _index(records, identity, key="id"):
+        for index, record in enumerate(records):
+            if record[key] == identity:
+                return index
+        raise ValidationError(f"Unknown {key}: {identity}")
+
+    def add_scene(self, scene: SceneDocument):
+        self._commit(lambda p: p.scenes.append(copy.deepcopy(scene)))
+
+    def replace_scene(self, identity: str, scene: SceneDocument):
+        def change(p):
+            index = self._index([s.to_dict() for s in p.scenes], identity)
+            p.scenes[index] = copy.deepcopy(scene)
+        self._commit(change)
+
+    def delete_scene(self, identity: str):
+        def change(p):
+            index = self._index([s.to_dict() for s in p.scenes], identity)
+            p.scenes.pop(index)
+        self._commit(change)
+
+    def _edit_record(self, scene_id, collection, record, identity, track_id, action):
+        _require(collection in ("layers", "keyframes", "camera_track", "audio_cues", "dialogue_cues", "markers"),
+                 "Unknown scene collection")
+        def change(p):
+            scene_index = self._index([s.to_dict() for s in p.scenes], scene_id)
+            data = p.scenes[scene_index].to_dict()
+            if collection == "keyframes":
+                layer = data["layers"][self._index(data["layers"], track_id)]
+                sequence = layer["keyframes"]
+            else:
+                sequence = data[collection]
+            key = "tick" if collection in ("keyframes", "camera_track") else "id"
+            if action == "add":
+                sequence.append(copy.deepcopy(record))
+            elif action == "replace":
+                sequence[self._index(sequence, identity, key)] = copy.deepcopy(record)
+            else:
+                sequence.pop(self._index(sequence, identity, key))
+            order = "start_tick" if collection == "dialogue_cues" else "tick"
+            if collection in ("keyframes", "camera_track", "audio_cues", "dialogue_cues"):
+                # Explicit authoring operations insert in timeline order; imports stay strict.
+                _require(all(type(r) is dict and type(r.get(order)) is int for r in sequence), "Invalid timeline record")
+                sequence.sort(key=lambda r: r[order])
+            p.scenes[scene_index] = SceneDocument.from_dict(data)
+        self._commit(change)
+
+    def add_record(self, scene_id, collection, record, *, track_id=None):
+        self._edit_record(scene_id, collection, record, None, track_id, "add")
+
+    def replace_record(self, scene_id, collection, identity, record, *, track_id=None):
+        self._edit_record(scene_id, collection, record, identity, track_id, "replace")
+
+    def delete_record(self, scene_id, collection, identity, *, track_id=None):
+        self._edit_record(scene_id, collection, None, identity, track_id, "delete")
+
+    def _edit_document_list(self, attribute, collection, identity, record, action, key="id"):
+        def change(p):
+            document = getattr(p, attribute)
+            data = document.to_dict()
+            sequence = data[collection]
+            if action == "add":
+                sequence.append(copy.deepcopy(record))
+            elif action == "replace":
+                sequence[self._index(sequence, identity, key)] = copy.deepcopy(record)
+            else:
+                sequence.pop(self._index(sequence, identity, key))
+            setattr(p, attribute, type(document).from_dict(data))
+        self._commit(change)
+
+    def add_character(self, profile):
+        self._edit_document_list("characters", "characters", None, profile, "add")
+
+    def replace_character(self, identity, profile):
+        self._edit_document_list("characters", "characters", identity, profile, "replace")
+
+    def delete_character(self, identity):
+        self._edit_document_list("characters", "characters", identity, None, "delete")
+
+    def add_script(self, script):
+        self._edit_document_list("scripts", "scripts", None, script, "add")
+
+    def replace_script(self, identity, script):
+        self._edit_document_list("scripts", "scripts", identity, script, "replace")
+
+    def delete_script(self, identity):
+        self._edit_document_list("scripts", "scripts", identity, None, "delete")
+
+    def set_variables(self, variables):
+        def change(p):
+            data = p.scripts.to_dict()
+            data["variables"] = copy.deepcopy(variables)
+            p.scripts = ScriptPack.from_dict(data)
+        self._commit(change)
+
+    def set_manifest(self, manifest: ModManifest):
+        self._commit(lambda p: setattr(p, "manifest", copy.deepcopy(manifest)))
+
+    def set_script_pack(self, pack: ScriptPack):
+        self._commit(lambda p: setattr(p, "scripts", copy.deepcopy(pack)))
+
+    def replace_project(self, project: StudioProject):
+        candidate = copy.deepcopy(project)
+        candidate.validate()
+        self._project = candidate
+        self.revision += 1
+
+
+def _trunc_div(numerator, denominator):
+    result = abs(numerator) // abs(denominator)
+    return -result if (numerator < 0) != (denominator < 0) else result
+
+
+def _sample_keys(keys: list, tick: int, default: dict, numeric_fields: tuple) -> tuple[dict, bool]:
+    earlier = [k for k in keys if k["tick"] <= tick]
+    value = copy.deepcopy(earlier[-1] if earlier else default)
+    if earlier:
+        previous = earlier[-1]
+        following = next((k for k in keys if k["tick"] > tick), None)
+        if previous["easing"] == "linear" and following:
+            for name in numeric_fields:
+                value[name] = previous[name] + _trunc_div((following[name] - previous[name]) * (tick - previous["tick"]),
+                                                        following["tick"] - previous["tick"])
+    value["tick"] = tick
+    return value, bool(earlier)
+
+
+def evaluate_scene(scene: SceneDocument, tick: int) -> dict:
+    data = scene.to_dict()
+    _integer(tick, 0, data["duration_ticks"] - 1, "preview tick")
+    layers = []
+    for layer in data["layers"]:
+        value, present = _sample_keys(layer["keyframes"], tick, new_layer_key(),
+                                      ("x", "y", "scale_bp", "opacity_bp"))
+        layers.append({"id": layer["id"], "kind": layer["kind"], "asset_path": layer["asset_path"],
+                       "visible": present and value["opacity_bp"] != 0, "value": value})
+    value, _ = _sample_keys(data["camera_track"], tick, new_camera_key(),
+                            ("pan_x", "pan_y", "zoom_bp", "shake_amplitude", "flash_alpha"))
+    amplitude = value["shake_amplitude"]
+    shake_x, shake_y = ((amplitude, 0), (0, -amplitude), (-amplitude, 0), (0, amplitude))[tick % 4]
+    bgm = ""
+    for cue in data["audio_cues"]:
+        if cue["tick"] <= tick and cue["bgm_cue"]:
+            bgm = cue["bgm_cue"]
+    return {"scene_id": data["id"], "tick": tick, "layers": layers,
+            "camera": {"value": value, "shake_x": shake_x, "shake_y": shake_y,
+                       "resolved_pan_x": value["pan_x"] + shake_x, "resolved_pan_y": value["pan_y"] + shake_y},
+            "active_bgm": bgm, "audio_cues": [c for c in data["audio_cues"] if c["tick"] == tick],
+            "dialogue": [{"cue": cue, "en_rtl": False, "ar_rtl": True, "ja_rtl": False}
+                         for cue in data["dialogue_cues"] if cue["start_tick"] <= tick < cue["end_tick"]]}
+
+
+class ScenePreviewController:
+    def __init__(self, scene: SceneDocument):
+        self.scene = copy.deepcopy(scene)
+        self.tick, self.playing, self._entry_pending = 0, False, True
+
+    def snapshot(self, events=False):
+        result = evaluate_scene(self.scene, self.tick)
+        if not events:
+            result["audio_cues"] = []
+        return result
+
+    def seek(self, tick):
+        _integer(tick, 0, self.scene.to_dict()["duration_ticks"] - 1, "preview tick")
+        self.tick, self.playing, self._entry_pending = tick, False, True
+        return self.snapshot()
+
+    def play(self):
+        events = self._entry_pending
+        self._entry_pending, self.playing = False, True
+        return self.snapshot(events)
+
+    def pause(self):
+        self.playing = False
+
+    def advance(self):
+        if not self.playing:
+            return self.snapshot()
+        if self.tick + 1 >= self.scene.to_dict()["duration_ticks"]:
+            self.playing = False
+            return self.snapshot()
+        self.tick += 1
+        return self.snapshot(True)
+
+
+def load_project(path: str | Path) -> StudioProject:
+    path = Path(path)
+    if path.is_dir():
+        path = path / "creator_project.json"
+    _require(path.stat().st_size <= 32 * 1024 * 1024, "Project exceeds 32 MiB")
+    return StudioProject.from_json(path.read_bytes())
+
+
+def resolve_project_asset_root(project: StudioProject, project_path: str | Path) -> Path:
+    path = Path(project_path).absolute()
+    parent = path if path.is_dir() else path.parent
+    locator = Path(project.asset_root)
+    unresolved = locator if locator.is_absolute() else parent / locator
+    _reject_links(unresolved.absolute())
+    return unresolved.resolve()
+
+
+def save_project(project: StudioProject, path: str | Path) -> None:
+    payload = project.to_json().encode("utf-8")
+    path = Path(path).absolute()
+    _require(not path.is_symlink(), "Cannot save over a symbolic link")
+    _reject_links(path.parent)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".creator-save-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(payload)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
+@dataclass(frozen=True)
+class SafetyViolation:
+    path: str
+    reason: str
+
+
+@dataclass
+class SafetyReport:
+    violations: list[SafetyViolation] = field(default_factory=list)
+
+    @property
+    def passed(self):
+        return not self.violations
+
+
+def _reject_links(path: Path) -> None:
+    for part in (path, *path.parents):
+        if part.exists() or part.is_symlink():
+            info = part.lstat()
+            _require(not stat.S_ISLNK(info.st_mode)
+                     and not (getattr(info, "st_file_attributes", 0) & 0x400),
+                     f"Symlink/junction/reparse path rejected: {part}")
+
+
+def safe_asset_file(root: str | Path, relative: str) -> Path:
+    validate_asset_path(relative, ascii_only=False, max_bytes=260)
+    root = Path(root).absolute()
+    candidate = root.joinpath(*relative.split("/"))
+    _reject_links(candidate)
+    _require(root.is_dir(), f"Asset root does not exist: {root}")
+    _require(candidate.resolve().is_relative_to(root.resolve()), f"Asset escapes root: {relative}")
+    _require(candidate.is_file(), f"Missing asset file: {relative}")
+    info = candidate.stat()
+    _require(stat.S_ISREG(info.st_mode) and info.st_size <= 64 * 1024 * 1024,
+             f"Asset must be a regular file <=64 MiB: {relative}")
+    return candidate
+
+
+def _check_signature(payload: bytes, relative: str) -> None:
+    forbidden = (b"NES\x1a", b"UNIF", b"FDS\x1a", b"PATCH", b"BPS1", b"UPS1", b"\xd6\xc3\xc4",
+                 b"MZ", b"\x7fELF", b"PK\x03\x04", b"PK\x05\x06", b"7z\xbc\xaf\x27\x1c",
+                 b"Rar!", b"\x1f\x8b", b"CMJ", b"FCSX", b"FCEU", b"\xca\xfe\xba\xbe")
+    _require(not any(payload.startswith(header) for header in forbidden),
+             f"Zero-ROM safety: forbidden ROM/patch/private/binary signature in {relative}")
+
+
+def _asset_bytes(root: Path, relative: str) -> bytes:
+    path = safe_asset_file(root, relative)
+    before = path.stat()
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as stream:
+        current = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(current.st_mode) and (before.st_dev, before.st_ino) == (current.st_dev, current.st_ino),
+                 f"Asset changed during safety check: {relative}")
+        payload = stream.read(64 * 1024 * 1024 + 1)
+    _require(len(payload) <= 64 * 1024 * 1024, f"Asset exceeds 64 MiB: {relative}")
+    _reject_links(path)
+    _check_signature(payload, relative)
+    return payload
+
+
+def project_asset_paths(project: StudioProject) -> list[str]:
+    project.validate()
+    paths = set(project.manifest.to_dict()["layers"].values())
+    for scene in project.scenes:
+        data = scene.to_dict()
+        paths.update(layer["asset_path"] for layer in data["layers"])
+        for cue in data["audio_cues"]:
+            paths.update(p for p in (cue["bgm_cue"], cue["sfx_cue"]) if p)
+    for profile in project.characters.to_dict()["characters"]:
+        for clip in profile["field_clips"].values():
+            paths.update(clip["frames"])
+        paths.update(profile["portraits"].values())
+        paths.update(profile["cinema_layers"].values())
+        for move in profile["special_moves"].values():
+            paths.update(move.values())
+    return sorted(paths)
+
+
+def validate_project_files(project: StudioProject, asset_root: str | Path) -> SafetyReport:
+    report = SafetyReport()
+    total = 0
+    for relative in project_asset_paths(project):
+        try:
+            total += len(_asset_bytes(Path(asset_root), relative))
+            _require(total <= 256 * 1024 * 1024, "Kit assets exceed 256 MiB")
+        except (ValidationError, OSError) as error:
+            report.violations.append(SafetyViolation(relative, str(error)))
+    return report
+
+
+def scan_pack_tree(root: str | Path) -> SafetyReport:
+    """Scan every output file, including files absent from the manifest."""
+    root = Path(root).absolute()
+    report = SafetyReport()
+    try:
+        _reject_links(root)
+        _require(root.is_dir(), "Pack folder does not exist")
+        seen = set()
+        def walk_error(error):
+            report.violations.append(SafetyViolation(str(error.filename), str(error)))
+        for directory, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+            for name in dirs + files:
+                path = Path(directory) / name
+                relative = path.relative_to(root).as_posix()
+                try:
+                    validate_asset_path(relative, ascii_only=False, max_bytes=260)
+                    _reject_links(path)
+                    folded = relative.casefold()
+                    _require(folded not in seen, "Case-insensitive pack path collision")
+                    seen.add(folded)
+                    if name in files:
+                        _asset_bytes(root, relative)
+                except (ValidationError, OSError) as error:
+                    report.violations.append(SafetyViolation(relative, str(error)))
+    except (ValidationError, OSError) as error:
+        report.violations.append(SafetyViolation(".", str(error)))
+    return report
+
+
+def export_kit(project: StudioProject, destination: str | Path, asset_root: str | Path = ".") -> Path:
+    """Write native documents and referenced resources, with no partial final kit."""
+    project.validate()
+    asset_root = Path(asset_root).absolute()
+    _reject_links(asset_root)
+    _require(asset_root.is_dir(), "Asset root must be an existing directory")
+    destination = Path(destination).absolute()
+    _reject_links(destination)
+    _require(not destination.exists(), "Export destination already exists; choose a new folder")
+    _require(destination.parent.is_dir(), "Export parent folder must already exist")
+    portable_project = copy.deepcopy(project)
+    portable_project.asset_root = "."
+    generated = {"mod_manifest.json": project.manifest.to_json().encode("utf-8"),
+                 "characters.json": project.characters.to_json().encode("utf-8"),
+                 "scripts.json": project.scripts.to_json().encode("utf-8"),
+                 "creator_project.json": portable_project.to_json().encode("utf-8")}
+    generated.update({f"scenes/{index:04d}.json": scene.to_json().encode("utf-8")
+                      for index, scene in enumerate(project.scenes)})
+    copied, total = {}, 0
+    for relative in project_asset_paths(project):
+        folded = relative.casefold()
+        for existing in (*generated, *copied):
+            other = existing.casefold()
+            _require(folded != other and not folded.startswith(other + "/") and not other.startswith(folded + "/"),
+                     f"Export path collision: {relative} and {existing}")
+        payload = _asset_bytes(Path(asset_root), relative)
+        total += len(payload)
+        _require(total <= 256 * 1024 * 1024, "Kit assets exceed 256 MiB")
+        copied[relative] = payload
+    with tempfile.TemporaryDirectory(prefix=".creator-export-", dir=destination.parent) as temporary:
+        stage = Path(temporary) / "kit"
+        stage.mkdir()
+        for relative, payload in {**generated, **copied}.items():
+            path = stage.joinpath(*relative.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+        report = scan_pack_tree(stage)
+        _require(report.passed, "Export safety checks failed: " + "; ".join(v.reason for v in report.violations))
+        _reject_links(destination)
+        _require(not destination.exists(), "Export destination appeared during export")
+        stage.rename(destination)
+    return destination
+
+
+def export_classic_mod_pack(project: StudioProject, destination: str | Path, asset_root: str | Path = ".") -> Path:
+    """Export a host-ready `--mod-pack` folder (manifest.json, story_pack.json, optional roster_override.json)."""
+    dest = export_kit(project, destination, asset_root)
+    manifest_data = project.manifest.to_dict()
+
+    scenes_out = []
+    for scene in project.scenes:
+        sd = scene.to_dict()
+        lines_out = []
+        for cue in sd.get("dialogue_cues", []):
+            lines_out.append({
+                "speaker": cue.get("speaker", {"en": "Narrator", "ar": "الراوي", "ja": "ナレーター"}),
+                "body": cue.get("text", {"en": "...", "ar": "...", "ja": "..."}),
+            })
+        if not lines_out:
+            lines_out.append({
+                "speaker": manifest_data.get("title", {"en": "Studio", "ar": "الاستوديو", "ja": "スタジオ"}),
+                "body": manifest_data.get("description", {"en": "Preview ready.", "ar": "المعاينة جاهزة.", "ja": "プレビュー準備完了。"}),
+            })
+        scenes_out.append({
+            "scene_id": str(sd.get("id", "preview_scene")) or "preview_scene",
+            "background_key": "pitch_kickoff",
+            "provenance": "custom_script",
+            "skippable": True,
+            "lines": lines_out,
+        })
+    if not scenes_out:
+        scenes_out.append({
+            "scene_id": "preview_scene",
+            "background_key": "pitch_kickoff",
+            "provenance": "custom_script",
+            "skippable": True,
+            "lines": [{
+                "speaker": manifest_data.get("title", {"en": "Studio", "ar": "الاستوديو", "ja": "スタジオ"}),
+                "body": manifest_data.get("description", {"en": "Preview ready.", "ar": "المعاينة جاهزة.", "ja": "プレビュー準備完了。"}),
+            }],
+        })
+
+    story_pack = {
+        "format_version": 1,
+        "script_id": str(manifest_data.get("pack_id", "creator_preview")),
+        "entry_scene_id": scenes_out[0]["scene_id"],
+        "scenes": scenes_out,
+    }
+    (dest / "story_pack.json").write_text(json.dumps(story_pack, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    layers = dict(manifest_data.get("layers", {}))
+    layers["dialogue"] = "story_pack.json"
+
+    players_out = []
+    for ch in project.characters.to_dict().get("characters", []):
+        cid = ch.get("id")
+        if isinstance(cid, int) and 1 <= cid <= 255:
+            players_out.append({
+                "actor_id": cid,
+                "display_name": ch.get("names", {"en": f"Player {cid}", "ar": f"لاعب {cid}", "ja": f"選手{cid}"}),
+                "base_guts": 100,
+            })
+    if players_out:
+        roster_pack = {
+            "schema_version": 1,
+            "mod_id": "creator_classic_roster",
+            "version": str(manifest_data.get("version", "1.0.0")),
+            "title": manifest_data.get("title", {"en": "Studio Roster", "ar": "تشكيلة", "ja": "名簿"}),
+            "author": str(manifest_data.get("author", "Creator Studio")),
+            "target_mode": "classic_override",
+            "players": players_out,
+        }
+        (dest / "roster_override.json").write_text(json.dumps(roster_pack, ensure_ascii=False, indent=2), encoding="utf-8")
+        layers["roster"] = "roster_override.json"
+
+    classic_manifest = dict(manifest_data)
+    classic_manifest["layers"] = layers
+    (dest / "manifest.json").write_text(json.dumps(classic_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    report = scan_pack_tree(dest)
+    _require(report.passed, "Classic mod pack safety checks failed: " + "; ".join(v.reason for v in report.violations))
+    return dest
+
+
+def preview_in_classic_engine(project: StudioProject,
+                              asset_root: str | Path = ".",
+                              *,
+                              language: str = "ar",
+                              render_check_path: str | Path | None = None,
+                              repo_root: str | Path | None = None) -> Path | None:
+    """Export the draft project as a Classic `--mod-pack` and launch `captain-match-window.exe`."""
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    exe = root / "build" / "task013-msvc-final" / "captain-match-window.exe"
+    analysis = root.parent / "Captain-Majid-analysis"
+    pack = analysis / "field-ai-pipe-20261204.cmjpack"
+    dist = analysis / "pass-distance-20261109.cmjpdist"
+    vel = analysis / "shot-velocity-20261111.cmjball"
+    for req in (exe, pack, dist, vel):
+        _require(req.is_file(), f"Missing Classic runtime dependency for preview: {req}")
+
+    with tempfile.TemporaryDirectory(prefix="cmj-studio-preview-") as tmp:
+        mod_dir = export_classic_mod_pack(project, Path(tmp) / "mod_bundle", asset_root)
+        cmd = [
+            str(exe), str(pack), "--first-match",
+            "--distance", str(dist),
+            "--velocity", str(vel),
+            "--language", language,
+            "--mod-pack", str(mod_dir),
+            "--story-preview",
+            "--no-audio",
+        ]
+        if render_check_path is not None:
+            cmd.extend(["--render-check", str(render_check_path)])
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            _require(proc.returncode == 0, f"Classic preview failed: {proc.stderr or proc.stdout}")
+            return Path(render_check_path)
+        subprocess.run(cmd, check=True)
+    return None
+
+
+# Qt is intentionally imported below this boundary, on demand only.
+_QT_TYPES = None
+
+
+def create_window(controller: StudioController | None = None, asset_root: str | Path = "."):
+    types = _qt_types()
+    types["ensure_fonts"]()
+    return types["CreatorStudioWindow"](controller or StudioController(), Path(asset_root))
+
+
+def _qt_types():
+    global _QT_TYPES
+    if _QT_TYPES is not None:
+        return _QT_TYPES
+    try:
+        from PySide6.QtCore import Qt, QTimer, QRectF, Signal
+        from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QImageReader, QPainter, QPen, QPixmap, QTransform
+        from PySide6.QtWidgets import (
+            QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+            QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGroupBox,
+            QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow,
+            QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
+            QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+        )
+    except ImportError as error:
+        raise ValidationError("PySide6 is required for the desktop UI; CLI validation/export work without it") from error
+
+    # UI classes are defined here so importing the module never imports Qt.
+    # Their controller methods share exactly the same validation as the CLI.
+
+    def ensure_fonts():
+        # Windows' offscreen plugin can expose an empty font database. Load
+        # existing system fonts only in that case; no assets or installation.
+        if not QFontDatabase.families():
+            if os.name == "nt":
+                root = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+                for filename in ("segoeui.ttf", "seguisb.ttf", "arial.ttf", "consola.ttf", "YuGothR.ttc"):
+                    path = root / filename
+                    if path.is_file():
+                        QFontDatabase.addApplicationFont(str(path))
+            if "Segoe UI" in QFontDatabase.families():
+                QApplication.setFont(QFont("Segoe UI", 10))
+
+    class FormDialog(QDialog):
+        """Typed small-record editor. Nested JSON is reserved for advanced fields."""
+        def __init__(self, title, data, specs, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle(title)
+            self.resize(540, 420)
+            self.original, self.fields = copy.deepcopy(data), {}
+            self.specs = specs
+            outer = QVBoxLayout(self)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            body = QWidget()
+            form = QFormLayout(body)
+            for name, spec in specs.items():
+                value = data.get(name, "")
+                if isinstance(spec, tuple):
+                    widget = QComboBox()
+                    widget.addItems(spec)
+                    widget.setCurrentText(str(value))
+                elif spec == "bool":
+                    widget = QCheckBox()
+                    widget.setChecked(bool(value))
+                elif spec in ("multiline", "json", "paths"):
+                    widget = QPlainTextEdit()
+                    widget.setMaximumHeight(120)
+                    content = json.dumps(value, ensure_ascii=False, indent=2) if spec == "json" else (
+                        "\n".join(value) if spec == "paths" else str(value))
+                    widget.setPlainText(content)
+                else:
+                    widget = QLineEdit(str(value))
+                if name.endswith("ar"):
+                    widget.setLayoutDirection(Qt.RightToLeft)
+                    if isinstance(widget, QLineEdit):
+                        widget.setAlignment(Qt.AlignRight)
+                self.fields[name] = widget
+                form.addRow(name.replace("_", " "), widget)
+            scroll.setWidget(body)
+            outer.addWidget(scroll)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(self.accept)
+            buttons.rejected.connect(self.reject)
+            outer.addWidget(buttons)
+
+        def values(self):
+            result = copy.deepcopy(self.original)
+            for name, widget in self.fields.items():
+                spec = self.specs[name]
+                if isinstance(widget, QComboBox):
+                    value = widget.currentText()
+                elif isinstance(widget, QCheckBox):
+                    value = widget.isChecked()
+                else:
+                    value = widget.toPlainText() if isinstance(widget, QPlainTextEdit) else widget.text()
+                    if spec == "int":
+                        _require(re.fullmatch(r"-?[0-9]+", value, re.ASCII) is not None, f"{name}: expected integer")
+                        value = int(value)
+                    elif spec == "json":
+                        value = strict_json_loads(value)
+                    elif spec == "paths":
+                        value = value.splitlines()
+                result[name] = value
+            return result
+
+    class JsonDialog(QDialog):
+        def __init__(self, title, data, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle(title)
+            self.resize(720, 580)
+            layout = QVBoxLayout(self)
+            self.editor = QPlainTextEdit()
+            self.editor.setFont(QFont("Consolas", 10))
+            self.editor.setPlainText(json.dumps(data, ensure_ascii=False, indent=2))
+            layout.addWidget(self.editor)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(self.accept)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
+        def values(self):
+            return strict_json_loads(self.editor.toPlainText())
+
+    class Page(QWidget):
+        def __init__(self, window):
+            super().__init__()
+            self.window = window
+            self.controller = window.controller
+
+        def run(self, action, refresh=True):
+            try:
+                result = action()
+                if refresh:
+                    self.refresh()
+                    self.window.update_title()
+                return result
+            except (ValidationError, OSError, ValueError) as error:
+                QMessageBox.warning(self, "Check your changes", str(error))
+                return None
+
+        def button(self, text, action, layout):
+            button = QPushButton(text)
+            button.clicked.connect(lambda checked=False: action())
+            layout.addWidget(button)
+            return button
+
+        def form_edit(self, title, data, specs, commit):
+            dialog = FormDialog(title, data, specs, self)
+            while dialog.exec() == QDialog.Accepted:
+                try:
+                    commit(dialog.values())
+                    self.refresh()
+                    self.window.update_title()
+                    return
+                except (ValidationError, ValueError, OSError) as error:
+                    QMessageBox.warning(dialog, "Check your changes", str(error))
+
+        def json_edit(self, title, data, commit):
+            dialog = JsonDialog(title, data, self)
+            while dialog.exec() == QDialog.Accepted:
+                try:
+                    commit(dialog.values())
+                    self.refresh()
+                    self.window.update_title()
+                    return
+                except (ValidationError, ValueError, OSError) as error:
+                    QMessageBox.warning(dialog, "Check your changes", str(error))
+
+    class SceneCanvas(QGraphicsView):
+        def __init__(self):
+            super().__init__()
+            self.setScene(QGraphicsScene(self))
+            self.setSceneRect(0, 0, 320, 240)
+            self.setMinimumSize(360, 270)
+            self.setBackgroundBrush(QColor("#101b28"))
+            self.setRenderHint(QPainter.Antialiasing)
+            self.snapshot_data = None
+            self.root = Path(".")
+
+        def render_snapshot(self, snapshot, root):
+            self.snapshot_data, self.root = snapshot, root
+            scene = self.scene()
+            scene.clear()
+            group = QGraphicsItemGroup()
+            scene.addItem(group)
+            for layer in snapshot["layers"]:
+                if not layer["visible"]:
+                    continue
+                value = layer["value"]
+                pixmap = QPixmap()
+                try:
+                    path = safe_asset_file(root, layer["asset_path"])
+                    _check_signature(_asset_bytes(root, layer["asset_path"])[:32], layer["asset_path"])
+                    reader = QImageReader(str(path))
+                    size = reader.size()
+                    if size.isValid() and size.width() * size.height() <= 16000000:
+                        index = value["frame_index"] if reader.supportsAnimation() else 0
+                        _require(index < 4096, "Animated preview frame exceeds decode limit")
+                        if index and reader.jumpToImage(index):
+                            image = reader.read()
+                        else:
+                            pixels = 0
+                            for _ in range(index + 1):
+                                image = reader.read()
+                                if image.isNull():
+                                    break
+                                pixels += image.width() * image.height()
+                                _require(pixels <= 64000000, "Animated preview pixel budget exceeded")
+                        pixmap = QPixmap.fromImage(image)
+                except (ValidationError, OSError):
+                    pass
+                if pixmap.isNull():
+                    item = scene.addRect(0, 0, 84, 64, QPen(QColor("#64c9c0")), QColor("#234656"))
+                    caption = scene.addSimpleText(layer["id"])
+                    caption.setBrush(QColor("white"))
+                    caption.setParentItem(item)
+                    caption.setPos(4, 4)
+                    item.setToolTip("Asset unavailable for preview: " + layer["asset_path"])
+                else:
+                    item = scene.addPixmap(pixmap)
+                    item.setToolTip(layer["asset_path"] + f" · frame {value['frame_index']}")
+                group.addToGroup(item)
+                item.setPos(value["x"], value["y"])
+                scale = value["scale_bp"] / 10000
+                item.setTransform(QTransform().scale(-scale if value["flip_x"] else scale,
+                                                     -scale if value["flip_y"] else scale))
+                item.setOpacity(value["opacity_bp"] / 10000)
+            camera = snapshot["camera"]
+            group.setScale(camera["value"]["zoom_bp"] / 10000)
+            group.setPos(-camera["resolved_pan_x"], -camera["resolved_pan_y"])
+            if camera["value"]["flash_alpha"]:
+                flash = scene.addRect(0, 0, 320, 240, QPen(Qt.NoPen), QColor("white"))
+                flash.setOpacity(camera["value"]["flash_alpha"] / 10000)
+                flash.setZValue(100000)
+            self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
+
+    class Timeline(QWidget):
+        scrub = Signal(int)
+
+        def __init__(self):
+            super().__init__()
+            self.data, self.tick = None, 0
+            self.setMinimumHeight(120)
+            self.setToolTip("Click a track to scrub its frame")
+
+        def paintEvent(self, event):
+            painter = QPainter(self)
+            painter.fillRect(self.rect(), QColor("#132434"))
+            if not self.data:
+                return
+            rows = [(layer["id"], [k["tick"] for k in layer["keyframes"]]) for layer in self.data["layers"]]
+            rows += [("Camera", [k["tick"] for k in self.data["camera_track"]]),
+                     ("Dialogue", [c["start_tick"] for c in self.data["dialogue_cues"]]),
+                     ("Audio", [c["tick"] for c in self.data["audio_cues"]])]
+            width = max(1, self.width() - 130)
+            duration = max(1, self.data["duration_ticks"] - 1)
+            row_height = 23
+            self.setMinimumHeight(26 + row_height * len(rows))
+            for i in range(5):
+                x = 120 + width * i / 4
+                painter.setPen(QColor("#355267"))
+                painter.drawLine(int(x), 20, int(x), self.height())
+                painter.setPen(QColor("#a9c2d5"))
+                painter.drawText(int(x), 15, str(round(duration * i / 4)))
+            for index, (label, keys) in enumerate(rows):
+                y = 38 + index * row_height
+                painter.setPen(QColor("#dce9f0"))
+                painter.drawText(6, y + 4, label[:17])
+                for tick in keys:
+                    x = 120 + width * tick / duration
+                    painter.fillRect(QRectF(x - 3, y - 4, 7, 9), QColor("#51d1b3"))
+            x = 120 + width * self.tick / duration
+            painter.setPen(QPen(QColor("#ffbe6f"), 2))
+            painter.drawLine(int(x), 22, int(x), self.height())
+
+        def mousePressEvent(self, event):
+            if self.data:
+                position = (event.position().x() - 120) / max(1, self.width() - 130)
+                self.scrub.emit(max(0, min(self.data["duration_ticks"] - 1,
+                                           round(position * (self.data["duration_ticks"] - 1)))))
+
+    class SceneBuilderTab(Page):
+        def __init__(self, window):
+            super().__init__(window)
+            self.preview = None
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.advance)
+            layout = QVBoxLayout(self)
+            toolbar = QHBoxLayout()
+            self.scenes = QComboBox()
+            self.scenes.setMinimumWidth(160)
+            self.scenes.currentIndexChanged.connect(self.select_scene)
+            toolbar.addWidget(self.scenes)
+            self.button("New scene", self.new_scene, toolbar)
+            self.button("Scene settings", self.scene_settings, toolbar)
+            self.button("Delete scene", self.delete_scene, toolbar)
+            toolbar.addStretch()
+            layout.addLayout(toolbar)
+            splitter = QSplitter()
+            left = QWidget()
+            left_layout = QVBoxLayout(left)
+            self.tree = QTreeWidget()
+            self.tree.setHeaderLabels(["Track / cue", "Frame", "Details"])
+            self.tree.setColumnWidth(0, 145)
+            self.tree.itemDoubleClicked.connect(lambda item, col: self.edit_selected())
+            left_layout.addWidget(self.tree)
+            actions = QHBoxLayout()
+            self.add_kind = QComboBox()
+            self.add_kind.addItems(["Layer", "Layer keyframe", "Camera keyframe", "Dialogue cue", "Audio cue", "Marker"])
+            actions.addWidget(self.add_kind)
+            self.button("Add", self.add_selected, actions)
+            self.button("Edit", self.edit_selected, actions)
+            self.button("Delete", self.delete_selected, actions)
+            left_layout.addLayout(actions)
+            splitter.addWidget(left)
+            right = QWidget()
+            right_layout = QVBoxLayout(right)
+            right_layout.addWidget(QLabel("Live authoring preview · 320 × 240"))
+            self.canvas = SceneCanvas()
+            right_layout.addWidget(self.canvas, 1)
+            self.dialogue_labels = {}
+            for lang in LANGUAGES:
+                line = QLabel()
+                line.setTextFormat(Qt.PlainText)
+                line.setWordWrap(True)
+                line.setMinimumHeight(28)
+                line.setLayoutDirection(Qt.RightToLeft if lang == "ar" else Qt.LeftToRight)
+                line.setAlignment(Qt.AlignRight if lang == "ar" else Qt.AlignLeft)
+                self.dialogue_labels[lang] = line
+                right_layout.addWidget(line)
+            self.frame_info = QLabel()
+            self.frame_info.setTextFormat(Qt.PlainText)
+            right_layout.addWidget(self.frame_info)
+            splitter.addWidget(right)
+            splitter.setSizes([510, 500])
+            layout.addWidget(splitter, 1)
+            timeline_scroll = QScrollArea()
+            timeline_scroll.setWidgetResizable(True)
+            timeline_scroll.setMaximumHeight(200)
+            self.timeline = Timeline()
+            timeline_scroll.setWidget(self.timeline)
+            self.timeline.scrub.connect(lambda tick: self.scrubber.setValue(tick))
+            layout.addWidget(timeline_scroll)
+            playback = QHBoxLayout()
+            self.play_button = self.button("Play / pause", self.toggle_play, playback)
+            self.button("◀", lambda: self.scrubber.setValue(self.scrubber.value() - 1), playback)
+            self.scrubber = QSlider(Qt.Horizontal)
+            self.scrubber.valueChanged.connect(self.scrub)
+            playback.addWidget(self.scrubber, 1)
+            self.button("▶", lambda: self.scrubber.setValue(self.scrubber.value() + 1), playback)
+            layout.addLayout(playback)
+
+        def selected_document(self):
+            identity = self.scenes.currentText()
+            return next((s for s in self.controller.project.scenes if s.to_dict()["id"] == identity), None)
+
+        def refresh(self):
+            identity, tick = self.scenes.currentText(), self.scrubber.value()
+            self.timer.stop()
+            self.scenes.blockSignals(True)
+            self.scenes.clear()
+            self.scenes.addItems([s.to_dict()["id"] for s in self.controller.project.scenes])
+            if identity:
+                self.scenes.setCurrentIndex(max(0, self.scenes.findText(identity)))
+            self.scenes.blockSignals(False)
+            self.select_scene()
+            self.scrubber.setValue(min(tick, self.scrubber.maximum()))
+
+        def select_scene(self, *args):
+            self.timer.stop()
+            self.tree.clear()
+            document = self.selected_document()
+            self.preview = ScenePreviewController(document) if document else None
+            self.scrubber.setEnabled(document is not None)
+            self.play_button.setEnabled(document is not None)
+            self.timeline.data = document.to_dict() if document else None
+            if not document:
+                self.canvas.scene().clear()
+                self.frame_info.setText("Create a scene to begin.")
+                for label in self.dialogue_labels.values():
+                    label.clear()
+                self.timeline.update()
+                return
+            data = document.to_dict()
+            self.scrubber.blockSignals(True)
+            self.scrubber.setRange(0, data["duration_ticks"] - 1)
+            self.scrubber.setValue(0)
+            self.scrubber.blockSignals(False)
+            self.timer.setInterval(max(1, round(1000 / data["fps"])))
+
+            def row(parent, label, frame, details, collection, record, track=None):
+                item = QTreeWidgetItem(parent, [label, str(frame), details])
+                item.setData(0, Qt.UserRole, (collection, record, track))
+                return item
+
+            for layer in data["layers"]:
+                item = row(self.tree, layer["id"], "", layer["kind"], "layers", layer)
+                for key in layer["keyframes"]:
+                    row(item, "Keyframe", key["tick"], f"x {key['x']}, y {key['y']} · {key['easing']}",
+                        "keyframes", key, layer["id"])
+                item.setExpanded(True)
+            for key in data["camera_track"]:
+                row(self.tree, "Camera", key["tick"], f"pan {key['pan_x']},{key['pan_y']} · zoom {key['zoom_bp']}",
+                    "camera_track", key)
+            for cue in data["dialogue_cues"]:
+                row(self.tree, cue["id"], f"{cue['start_tick']}–{cue['end_tick']}", cue["text"]["en"][:45],
+                    "dialogue_cues", cue)
+            for cue in data["audio_cues"]:
+                row(self.tree, cue["id"], cue["tick"], cue["bgm_cue"] or cue["sfx_cue"], "audio_cues", cue)
+            for marker in data["markers"]:
+                row(self.tree, marker["id"], marker["tick"], "Marker", "markers", marker)
+            self.scrub(0)
+
+        def show_snapshot(self, snapshot):
+            self.canvas.render_snapshot(snapshot, self.window.asset_root)
+            for lang, label in self.dialogue_labels.items():
+                lines = []
+                for item in snapshot["dialogue"]:
+                    cue = item["cue"]
+                    speaker = cue["speaker"][lang]
+                    lines.append((speaker + ": " if speaker else "") + cue["text"][lang])
+                label.setText("\n".join(lines))
+            duration = self.preview.scene.to_dict()["duration_ticks"]
+            camera = snapshot["camera"]["value"]
+            self.frame_info.setText(f"Frame {snapshot['tick']} / {duration - 1}  ·  "
+                                   f"Zoom {camera['zoom_bp'] / 100:g}%  ·  BGM {snapshot['active_bgm'] or '—'}")
+            self.timeline.tick = snapshot["tick"]
+            self.timeline.update()
+
+        def scrub(self, tick):
+            if self.preview:
+                self.timer.stop()
+                self.show_snapshot(self.preview.seek(tick))
+
+        def toggle_play(self):
+            if not self.preview:
+                return
+            if self.preview.playing:
+                self.timer.stop()
+                self.preview.pause()
+            else:
+                self.show_snapshot(self.preview.play())
+                self.timer.start()
+
+        def advance(self):
+            if self.preview:
+                snapshot = self.preview.advance()
+                self.scrubber.blockSignals(True)
+                self.scrubber.setValue(snapshot["tick"])
+                self.scrubber.blockSignals(False)
+                self.show_snapshot(snapshot)
+                if not self.preview.playing:
+                    self.timer.stop()
+
+        def new_scene(self):
+            identity, ok = QInputDialog.getText(self, "New scene", "Scene ID")
+            if ok:
+                self.run(lambda: self.controller.add_scene(SceneDocument.new(identity)))
+                self.scenes.setCurrentText(identity)
+
+        def scene_settings(self):
+            document = self.selected_document()
+            if document:
+                data = document.to_dict()
+                self.form_edit("Scene settings", data, {"id": "text", "duration_ticks": "int", "fps": "int"},
+                               lambda edited: self.controller.replace_scene(data["id"], SceneDocument.from_dict(edited)))
+
+        def delete_scene(self):
+            document = self.selected_document()
+            if document and self.window.confirm_delete("Delete this scene and its tracks?"):
+                self.run(lambda: self.controller.delete_scene(document.to_dict()["id"]))
+
+        def edit_record(self, collection, record, track=None, identity=None):
+            scene_id = self.scenes.currentText()
+            if collection == "dialogue_cues":
+                editable = {k: v for k, v in record.items() if k not in ("text", "speaker")}
+                editable.update({f"{group}_{lang}": record[group][lang]
+                                 for group in ("speaker", "text") for lang in LANGUAGES})
+                specs = {"id": "text", "start_tick": "int", "end_tick": "int"}
+                specs.update({f"speaker_{lang}": "text" for lang in LANGUAGES})
+                specs.update({f"text_{lang}": "multiline" for lang in LANGUAGES})
+                specs["choices"] = "json"
+            else:
+                editable = record
+                specs = {name: ("bool" if type(value) is bool else "int" if type(value) is int else "text")
+                         for name, value in record.items() if name != "keyframes"}
+                if "kind" in specs:
+                    specs["kind"] = LAYER_KINDS
+                if "easing" in specs:
+                    specs["easing"] = ("step", "linear")
+
+            def commit(edited):
+                if collection == "dialogue_cues":
+                    for group in ("text", "speaker"):
+                        edited[group] = {lang: edited.pop(f"{group}_{lang}") for lang in LANGUAGES}
+                if identity is None:
+                    self.controller.add_record(scene_id, collection, edited, track_id=track)
+                else:
+                    self.controller.replace_record(scene_id, collection, identity, edited, track_id=track)
+            self.form_edit(collection.replace("_", " ").title(), editable, specs, commit)
+
+        def selected_record(self):
+            item = self.tree.currentItem()
+            return item.data(0, Qt.UserRole) if item else None
+
+        def add_selected(self):
+            if not self.preview:
+                return
+            tick = self.scrubber.value()
+            kind = self.add_kind.currentIndex()
+            if kind == 0:
+                self.edit_record("layers", {"id": "new_layer", "kind": "character_sprite",
+                                           "asset_path": "assets/character.png", "keyframes": [new_layer_key(0)]})
+            elif kind == 1:
+                selected = self.selected_record()
+                if not selected or selected[0] not in ("layers", "keyframes"):
+                    QMessageBox.information(self, "Select a layer", "Select a layer or one of its keyframes first.")
+                    return
+                track = selected[1]["id"] if selected[0] == "layers" else selected[2]
+                self.edit_record("keyframes", new_layer_key(tick), track)
+            elif kind == 2:
+                self.edit_record("camera_track", new_camera_key(tick))
+            elif kind == 3:
+                self.edit_record("dialogue_cues", {"id": "new_line", "start_tick": tick,
+                    "end_tick": min(tick + 60, self.preview.scene.to_dict()["duration_ticks"]),
+                    "speaker": dict.fromkeys(LANGUAGES, ""),
+                    "text": {"en": "Your line", "ar": "اكتب الحوار", "ja": "セリフ"}, "choices": []})
+            elif kind == 4:
+                self.edit_record("audio_cues", {"id": "new_audio", "tick": tick, "bgm_cue": "", "sfx_cue": "assets/cue.wav"})
+            else:
+                self.edit_record("markers", {"id": "new_marker", "tick": tick})
+
+        def edit_selected(self):
+            selected = self.selected_record()
+            if selected:
+                collection, record, track = selected
+                identity = record["tick"] if collection in ("keyframes", "camera_track") else record["id"]
+                self.edit_record(collection, record, track, identity)
+
+        def delete_selected(self):
+            selected = self.selected_record()
+            if selected and self.window.confirm_delete("Delete the selected track or cue?"):
+                collection, record, track = selected
+                identity = record["tick"] if collection in ("keyframes", "camera_track") else record["id"]
+                self.run(lambda: self.controller.delete_record(self.scenes.currentText(), collection, identity, track_id=track))
+
+    class CharacterManagerTab(Page):
+        def __init__(self, window):
+            super().__init__(window)
+            self.identity = None
+            self._drafts = {}
+            layout = QHBoxLayout(self)
+            sidebar = QVBoxLayout()
+            sidebar.addWidget(QLabel("Classic IDs 0–255 · new characters 256+"))
+            self.characters = QListWidget()
+            self.characters.currentRowChanged.connect(self.select_character)
+            sidebar.addWidget(self.characters, 1)
+            buttons = QHBoxLayout()
+            self.button("New", self.new_profile, buttons)
+            self.button("Delete", self.delete_profile, buttons)
+            sidebar.addLayout(buttons)
+            layout.addLayout(sidebar, 1)
+            right = QVBoxLayout()
+            form = QFormLayout()
+            self.id_field = QLineEdit()
+            form.addRow("Character ID", self.id_field)
+            self.name_fields = {}
+            for lang in LANGUAGES:
+                widget = QLineEdit()
+                if lang == "ar":
+                    widget.setLayoutDirection(Qt.RightToLeft)
+                    widget.setAlignment(Qt.AlignRight)
+                self.name_fields[lang] = widget
+                form.addRow("Name " + lang.upper(), widget)
+            right.addLayout(form)
+            buttons = QHBoxLayout()
+            self.button("Apply ID / names", self.apply_names, buttons)
+            self.button("Palette / special moves / profile JSON", self.advanced, buttons)
+            right.addLayout(buttons)
+            self.assets = QTreeWidget()
+            self.assets.setHeaderLabels(["Asset slot", "Frames / path", "Timing"])
+            self.assets.setColumnWidth(0, 180)
+            self.assets.itemDoubleClicked.connect(lambda item, col: self.edit_asset())
+            right.addWidget(self.assets, 1)
+            buttons = QHBoxLayout()
+            self.asset_kind = QComboBox()
+            self.asset_kind.addItems(["Field animation clip", "Portrait expression", "Cinema cut-in layer"])
+            buttons.addWidget(self.asset_kind)
+            self.button("Add asset", self.add_asset, buttons)
+            self.button("Edit", self.edit_asset, buttons)
+            self.button("Delete asset", self.delete_asset, buttons)
+            right.addLayout(buttons)
+            self.safety = QLabel("Relative paths only · no ROM, patches, private packs, or executable assets")
+            self.safety.setWordWrap(True)
+            right.addWidget(self.safety)
+            layout.addLayout(right, 3)
+
+        def profile(self):
+            return next((p for p in self.controller.project.characters.to_dict()["characters"]
+                         if p["id"] == self.identity), None)
+
+        def refresh(self):
+            self.capture_draft()
+            previous = self.identity
+            profiles = self.controller.project.characters.to_dict()["characters"]
+            self._drafts = {key: value for key, value in self._drafts.items()
+                            if any(p["id"] == key for p in profiles)}
+            self.characters.blockSignals(True)
+            self.characters.clear()
+            for profile in profiles:
+                self.characters.addItem(f"{profile['id']} · {profile['names']['en'] or profile['names']['ar'] or 'Unnamed'}")
+                self.characters.item(self.characters.count() - 1).setData(Qt.UserRole, profile["id"])
+            index = next((i for i, p in enumerate(profiles) if p["id"] == previous), 0)
+            self.characters.setCurrentRow(index if profiles else -1)
+            self.characters.blockSignals(False)
+            self.select_character()
+
+        def select_character(self, *args):
+            self.capture_draft()
+            item = self.characters.currentItem()
+            self.identity = item.data(Qt.UserRole) if item else None
+            profile = self.profile()
+            self.assets.clear()
+            self.show_profile_fields(profile, self._drafts.get(self.identity))
+            if not profile:
+                return
+            for collection in ("field_clips", "portraits", "cinema_layers"):
+                for key, value in profile[collection].items():
+                    path = ", ".join(value["frames"]) if collection == "field_clips" else value
+                    timing = f"{value['frame_ticks']} ticks · {'loop' if value['loop'] else 'hold'}" if collection == "field_clips" else ""
+                    row = QTreeWidgetItem(self.assets, [f"{collection}: {key}", path, timing])
+                    row.setData(0, Qt.UserRole, (collection, key))
+
+        def show_profile_fields(self, profile, draft=None):
+            self.id_field.setText(draft["id"] if draft else str(profile["id"]) if profile else "")
+            for lang, widget in self.name_fields.items():
+                widget.setText(draft["names"][lang] if draft else profile["names"][lang] if profile else "")
+
+        def capture_draft(self):
+            profile = self.profile()
+            if profile:
+                draft = {"id": self.id_field.text(), "names": {lang: widget.text() for lang, widget in self.name_fields.items()}}
+                if draft == {"id": str(profile["id"]), "names": profile["names"]}:
+                    self._drafts.pop(self.identity, None)
+                else:
+                    self._drafts[self.identity] = draft
+
+        def pending_profiles(self):
+            self.capture_draft()
+            profiles = {p["id"]: p for p in self.controller.project.characters.to_dict()["characters"]}
+            result = []
+            for identity, draft in self._drafts.items():
+                _require(re.fullmatch(r"[0-9]+", draft["id"], re.ASCII) is not None, "Character ID must be a uint32")
+                profile = copy.deepcopy(profiles[identity])
+                profile.update(id=int(draft["id"]), names=copy.deepcopy(draft["names"]))
+                result.append((identity, profile))
+            return result
+
+        def new_profile(self):
+            used = {p["id"] for p in self.controller.project.characters.to_dict()["characters"]}
+            default = next((i for i in range(256, 4353) if i not in used), 0)
+            value, ok = QInputDialog.getText(self, "New character", "Character ID", text=str(default))
+            if ok:
+                def add():
+                    _require(re.fullmatch(r"[0-9]+", value, re.ASCII) is not None, "Character ID must be a uint32")
+                    identity = int(value)
+                    self.capture_draft()
+                    self.controller.add_character(new_character(identity))
+                    self.identity = identity
+                    self.show_profile_fields(self.profile())
+                self.run(add)
+
+        def delete_profile(self):
+            if self.identity is not None and self.window.confirm_delete("Delete this character profile?"):
+                self.run(lambda: self.controller.delete_character(self.identity))
+
+        def apply_names(self):
+            profile = self.profile()
+            if profile:
+                def apply():
+                    value = self.id_field.text()
+                    _require(re.fullmatch(r"[0-9]+", value, re.ASCII) is not None, "Character ID must be a uint32")
+                    profile["id"] = int(value)
+                    profile["names"] = {lang: widget.text() for lang, widget in self.name_fields.items()}
+                    self.controller.replace_character(self.identity, profile)
+                    self._drafts.pop(self.identity, None)
+                    self.identity = profile["id"]
+                self.run(apply)
+
+        def advanced(self):
+            profile = self.profile()
+            if profile:
+                identity = self.identity
+                self.capture_draft()
+                draft = self._drafts.get(identity)
+                if draft:
+                    profile["id"] = int(draft["id"]) if re.fullmatch(r"[0-9]+", draft["id"], re.ASCII) else draft["id"]
+                    profile["names"] = copy.deepcopy(draft["names"])
+                def commit(data):
+                    self.controller.replace_character(identity, data)
+                    self._drafts.pop(identity, None)
+                    self.identity = data["id"]
+                    self.show_profile_fields(self.profile())
+                self.json_edit("Character profile", profile, commit)
+
+        def asset_dialog(self, collection, key=None):
+            profile = self.profile()
+            if not profile:
+                return
+            if collection == "field_clips":
+                clip = profile[collection].get(key, {"frames": ["assets/character.png"], "frame_ticks": 1, "loop": True})
+                data = {"action": key or "idle", **clip}
+                specs = {"action": FIELD_ANIMATIONS, "frames": "paths", "frame_ticks": "int", "loop": "bool"}
+                slot = "action"
+            else:
+                slot = "expression" if collection == "portraits" else "layer"
+                data = {slot: key or ("neutral" if slot == "expression" else "face"),
+                        "asset_path": profile[collection].get(key, "assets/portrait.png")}
+                specs = {slot: PORTRAIT_EXPRESSIONS if slot == "expression" else "text", "asset_path": "text"}
+
+            def commit(edited):
+                updated = copy.deepcopy(profile)
+                name = edited.pop(slot)
+                _require(name == key or name not in updated[collection], "Asset slot already exists")
+                if key is not None:
+                    del updated[collection][key]
+                updated[collection][name] = edited if collection == "field_clips" else edited["asset_path"]
+                self.controller.replace_character(profile["id"], updated)
+            self.form_edit(collection.replace("_", " ").title(), data, specs, commit)
+
+        def add_asset(self):
+            self.asset_dialog(("field_clips", "portraits", "cinema_layers")[self.asset_kind.currentIndex()])
+
+        def edit_asset(self):
+            item = self.assets.currentItem()
+            if item:
+                self.asset_dialog(*item.data(0, Qt.UserRole))
+
+        def delete_asset(self):
+            item, profile = self.assets.currentItem(), self.profile()
+            if item and profile and self.window.confirm_delete("Delete this asset override?"):
+                collection, key = item.data(0, Qt.UserRole)
+                del profile[collection][key]
+                self.run(lambda: self.controller.replace_character(self.identity, profile))
+
+    class ScriptEditorTab(Page):
+        def __init__(self, window):
+            super().__init__(window)
+            self.identity = None
+            self._drafts = {}
+            layout = QVBoxLayout(self)
+            splitter = QSplitter()
+            sidebar = QWidget()
+            side = QVBoxLayout(sidebar)
+            side.addWidget(QLabel("Gameplay hooks"))
+            self.entries = QListWidget()
+            self.entries.currentRowChanged.connect(self.select_script)
+            side.addWidget(self.entries, 1)
+            buttons = QHBoxLayout()
+            self.button("New script", self.new_script, buttons)
+            self.button("Delete", self.delete_script, buttons)
+            side.addLayout(buttons)
+            side.addWidget(QLabel("Context variables · explicit types and bounds"))
+            self.variables = QTreeWidget()
+            self.variables.setHeaderLabels(["Name", "Type", "Bounds / initial"])
+            self.variables.itemDoubleClicked.connect(lambda item, col: self.edit_variable())
+            side.addWidget(self.variables, 1)
+            buttons = QHBoxLayout()
+            self.button("Add", lambda: self.variable_dialog(), buttons)
+            self.button("Edit", self.edit_variable, buttons)
+            self.button("Delete", self.delete_variable, buttons)
+            side.addLayout(buttons)
+            splitter.addWidget(sidebar)
+            editor = QWidget()
+            right = QVBoxLayout(editor)
+            form = QFormLayout()
+            self.id_field, self.hook, self.enabled = QLineEdit(), QComboBox(), QCheckBox("Enabled")
+            self.hook.addItems(SCRIPT_HOOKS)
+            form.addRow("Script ID", self.id_field)
+            form.addRow("Hook", self.hook)
+            form.addRow("State", self.enabled)
+            right.addLayout(form)
+            self.source = QPlainTextEdit()
+            self.source.setFont(QFont("Consolas", 11))
+            self.source.setPlaceholderText("if (ready) { stamina = clamp(stamina + 5, 0, 999); }")
+            self.source.textChanged.connect(self.schedule_validation)
+            right.addWidget(self.source, 1)
+            self.diagnostics = QLabel()
+            self.diagnostics.setTextFormat(Qt.PlainText)
+            self.diagnostics.setWordWrap(True)
+            right.addWidget(self.diagnostics)
+            buttons = QHBoxLayout()
+            self.button("Validate syntax", self.validate_source, buttons)
+            self.button("Apply script", self.apply_script, buttons)
+            self.button("Whole pack JSON", self.advanced, buttons)
+            right.addLayout(buttons)
+            hint = QLabel("Typed integers, basis points and booleans · if / while / min / max / clamp / scale\n"
+                          "Syntax checks do not execute scripts. Save and export include your pending edits.")
+            hint.setWordWrap(True)
+            right.addWidget(hint)
+            splitter.addWidget(editor)
+            splitter.setSizes([380, 650])
+            layout.addWidget(splitter)
+            self.validation_timer = QTimer(self)
+            self.validation_timer.setSingleShot(True)
+            self.validation_timer.setInterval(250)
+            self.validation_timer.timeout.connect(self.validate_source)
+
+        def refresh(self):
+            self.capture_draft()
+            previous = self.identity
+            pack = self.controller.project.scripts.to_dict()
+            self._drafts = {key: value for key, value in self._drafts.items()
+                            if any(s["id"] == key for s in pack["scripts"])}
+            self.entries.blockSignals(True)
+            self.entries.clear()
+            for script in pack["scripts"]:
+                self.entries.addItem(f"{script['id']} · {script['hook']}")
+                self.entries.item(self.entries.count() - 1).setData(Qt.UserRole, script["id"])
+            index = next((i for i, s in enumerate(pack["scripts"]) if s["id"] == previous), 0)
+            self.entries.setCurrentRow(index if pack["scripts"] else -1)
+            self.entries.blockSignals(False)
+            self.variables.clear()
+            for variable in pack["variables"]:
+                item = QTreeWidgetItem(self.variables, [variable["name"], variable["type"],
+                    f"{variable['min']}..{variable['max']} / {variable['initial']}" + (" · read only" if not variable["writable"] else "")])
+                item.setData(0, Qt.UserRole, variable["name"])
+            self.select_script()
+
+        def select_script(self, *args):
+            self.capture_draft()
+            item = self.entries.currentItem()
+            self.identity = item.data(Qt.UserRole) if item else None
+            script = next((s for s in self.controller.project.scripts.to_dict()["scripts"] if s["id"] == self.identity), None)
+            script = self._drafts.get(self.identity, script)
+            self.show_entry_fields(script)
+            self.validate_source()
+
+        def show_entry_fields(self, script):
+            self.id_field.setText(script["id"] if script else "")
+            self.hook.setCurrentText(script["hook"] if script else "on_custom_qol")
+            self.enabled.setChecked(script["enabled"] if script else True)
+            self.source.setPlainText(script["source"] if script else "")
+
+        def draft_entry(self):
+            return {"id": self.id_field.text(), "hook": self.hook.currentText(),
+                    "enabled": self.enabled.isChecked(), "source": self.source.toPlainText()}
+
+        def capture_draft(self):
+            if self.identity is None:
+                return
+            current = next((s for s in self.controller.project.scripts.to_dict()["scripts"]
+                            if s["id"] == self.identity), None)
+            if current:
+                draft = self.draft_entry()
+                if draft == current:
+                    self._drafts.pop(self.identity, None)
+                else:
+                    self._drafts[self.identity] = draft
+
+        def pending_scripts(self):
+            self.capture_draft()
+            return list(self._drafts.items())
+
+        def schedule_validation(self):
+            self.validation_timer.start()
+
+        def validate_source(self):
+            issues = validate_script(self.source.toPlainText(), self.controller.project.scripts.to_dict()["variables"])
+            self.diagnostics.setText("\n".join(f"Line {d.line}, column {d.column} (byte {d.offset}): {d.message}" for d in issues)
+                                     if issues else "Syntax and types valid. Runtime values and budgets are checked by the engine.")
+            self.diagnostics.setStyleSheet("color: #e4a972" if issues else "color: #64cfb2")
+            return not issues
+
+        def apply_script(self):
+            if self.identity is not None:
+                entry = self.draft_entry()
+                def apply():
+                    self.controller.replace_script(self.identity, entry)
+                    self._drafts.pop(self.identity, None)
+                    self.identity = entry["id"]
+                self.run(apply)
+
+        def new_script(self):
+            identity, ok = QInputDialog.getText(self, "New script", "Script ID")
+            if ok:
+                def add():
+                    self.capture_draft()
+                    entry = {"id": identity, "hook": "on_custom_qol", "enabled": True, "source": ""}
+                    self.controller.add_script(entry)
+                    self.identity = identity
+                    self.show_entry_fields(entry)
+                self.run(add)
+
+        def delete_script(self):
+            if self.identity is not None and self.window.confirm_delete("Delete this script?"):
+                self.run(lambda: self.controller.delete_script(self.identity))
+
+        def variable_dialog(self, name=None):
+            variables = self.controller.project.scripts.to_dict()["variables"]
+            variable = next((v for v in variables if v["name"] == name),
+                            {"name": "new_value", "type": "integer", "min": 0, "max": 999, "initial": 0, "writable": True})
+            def commit(edited):
+                values = copy.deepcopy(variables)
+                if name is None:
+                    values.append(edited)
+                else:
+                    values[next(i for i, v in enumerate(values) if v["name"] == name)] = edited
+                self.controller.set_variables(values)
+            self.form_edit("Context variable", variable, {"name": "text", "type": SCRIPT_TYPES,
+                "min": "int", "max": "int", "initial": "int", "writable": "bool"}, commit)
+
+        def edit_variable(self):
+            item = self.variables.currentItem()
+            if item:
+                self.variable_dialog(item.data(0, Qt.UserRole))
+
+        def delete_variable(self):
+            item = self.variables.currentItem()
+            if item and self.window.confirm_delete("Delete this variable? Scripts that still use it will prevent deletion."):
+                name = item.data(0, Qt.UserRole)
+                variables = [v for v in self.controller.project.scripts.to_dict()["variables"] if v["name"] != name]
+                self.run(lambda: self.controller.set_variables(variables))
+
+        def advanced(self):
+            self.capture_draft()
+            data = self.controller.project.scripts.to_dict()
+            data["scripts"] = [copy.deepcopy(self._drafts.get(entry["id"], entry)) for entry in data["scripts"]]
+            def commit(data):
+                pack = ScriptPack.from_dict(data)
+                self.controller.set_script_pack(pack)
+                self._drafts.clear()
+                entries = pack.to_dict()["scripts"]
+                entry = next((s for s in entries if s["id"] == self.identity), entries[0] if entries else None)
+                self.identity = entry["id"] if entry else None
+                self.show_entry_fields(entry)
+            self.json_edit("Script pack", data, commit)
+
+    class ModExporterTab(Page):
+        def __init__(self, window):
+            super().__init__(window)
+            layout = QVBoxLayout(self)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            body = QWidget()
+            form = QFormLayout(body)
+            self.fields = {}
+            for name in ("pack_id", "version", "author", "license", "target_engine_api"):
+                widget = QLineEdit()
+                form.addRow(name.replace("_", " ").title(), widget)
+                self.fields[name] = widget
+            for group in ("title", "description"):
+                for lang in LANGUAGES:
+                    widget = QLineEdit() if group == "title" else QPlainTextEdit()
+                    if isinstance(widget, QPlainTextEdit):
+                        widget.setMaximumHeight(65)
+                    if lang == "ar":
+                        widget.setLayoutDirection(Qt.RightToLeft)
+                        if isinstance(widget, QLineEdit):
+                            widget.setAlignment(Qt.AlignRight)
+                    self.fields[f"{group}_{lang}"] = widget
+                    form.addRow(f"{group.title()} {lang.upper()}", widget)
+            self.layer_fields = {}
+            for name in MANIFEST_LAYERS:
+                widget = QLineEdit()
+                widget.setPlaceholderText("Optional relative path")
+                self.layer_fields[name] = widget
+                form.addRow(name.title() + " layer", widget)
+            scroll.setWidget(body)
+            layout.addWidget(scroll, 1)
+            buttons = QHBoxLayout()
+            self.button("Apply manifest", self.apply_manifest, buttons)
+            layout.addLayout(buttons)
+            form = QFormLayout()
+            self.asset_root_field, self.output_field = QLineEdit(), QLineEdit()
+            for label, widget, browse in (("Asset root", self.asset_root_field, self.choose_root),
+                                          ("New output folder", self.output_field, self.choose_output)):
+                row = QHBoxLayout()
+                row.addWidget(widget)
+                self.button("Browse…", browse, row)
+                form.addRow(label, row)
+            layout.addLayout(form)
+            buttons = QHBoxLayout()
+            self.button("Check project safety", self.check_safety, buttons)
+            self.button("Export kit", self.export, buttons)
+            self.button("Preview in Classic", self.preview_classic, buttons)
+            layout.addLayout(buttons)
+            self.report = QPlainTextEdit()
+            self.report.setReadOnly(True)
+            self.report.setMaximumHeight(130)
+            self.report.setPlainText("Export includes native scene, character, script and manifest documents plus referenced assets.\n"
+                                     "Checks cover paths, links and recognizable binary signatures; asset provenance requires your review.")
+            layout.addWidget(self.report)
+
+        def refresh(self):
+            manifest = self.controller.project.manifest.to_dict()
+            for name, widget in self.fields.items():
+                if name.startswith(("title_", "description_")):
+                    group, lang = name.rsplit("_", 1)
+                    value = manifest[group][lang]
+                else:
+                    value = manifest[name]
+                if isinstance(widget, QPlainTextEdit):
+                    widget.setPlainText(value)
+                else:
+                    widget.setText(value)
+            for name, widget in self.layer_fields.items():
+                widget.setText(manifest["layers"].get(name, ""))
+            self.asset_root_field.setText(str(self.window.asset_root))
+
+        def manifest_from_form(self):
+            data = self.controller.project.manifest.to_dict()
+            for name, widget in self.fields.items():
+                value = widget.toPlainText() if isinstance(widget, QPlainTextEdit) else widget.text()
+                if name.startswith(("title_", "description_")):
+                    group, lang = name.rsplit("_", 1)
+                    data[group][lang] = value
+                else:
+                    data[name] = value
+            data["layers"] = {name: widget.text() for name, widget in self.layer_fields.items() if widget.text()}
+            return ModManifest.from_dict(data)
+
+        def apply_manifest(self):
+            def apply():
+                self.controller.set_manifest(self.manifest_from_form())
+                self.window.asset_root = Path(self.asset_root_field.text()).absolute()
+                self.window.scene_tab.scrub(self.window.scene_tab.scrubber.value())
+            self.run(apply)
+
+        def choose_root(self):
+            folder = QFileDialog.getExistingDirectory(self, "Asset root", self.asset_root_field.text())
+            if folder:
+                self.asset_root_field.setText(folder)
+                self.window.asset_root = Path(folder)
+                self.window.scene_tab.scrub(self.window.scene_tab.scrubber.value())
+
+        def choose_output(self):
+            folder = QFileDialog.getExistingDirectory(self, "Choose a parent for the new kit folder")
+            if folder:
+                data = self.controller.project.manifest.to_dict()
+                self.output_field.setText(str(Path(folder) / f"{data['pack_id']}-{data['version']}"))
+
+        def prepared_project(self):
+            return self.window.project_with_pending_edits()
+
+        def check_safety(self):
+            def check():
+                report = validate_project_files(self.prepared_project(), self.asset_root_field.text())
+                self.report.setPlainText("PASS · schema, reference paths and asset signatures checked."
+                                         if report.passed else "\n".join(f"{v.path}: {v.reason}" for v in report.violations))
+            self.run(check, refresh=False)
+
+        def export(self):
+            def action():
+                _require(bool(self.output_field.text()), "Choose a new output folder")
+                root = self.window.pending_asset_root()
+                project = self.prepared_project()
+                result = export_kit(project, self.output_field.text(), root)
+                self.window.apply_prepared_edits(project, root)
+                self.report.setPlainText(f"PASS · exported kit to {result}\nAll output files passed the zero-ROM safety checks.")
+                self.window.update_title()
+            self.run(action, refresh=False)
+
+        def preview_classic(self):
+            def action():
+                root = self.window.pending_asset_root()
+                project = self.prepared_project()
+                preview_in_classic_engine(project, root, language="ar")
+                self.report.setPlainText("PASS · launched Classic Engine preview with current draft mod bundle.")
+            self.run(action, refresh=False)
+
+    class CreatorStudioWindow(QMainWindow):
+        def __init__(self, controller, asset_root):
+            super().__init__()
+            self.controller, self.asset_root = controller, asset_root.absolute()
+            self.saved_asset_root = self.asset_root.resolve()
+            self.project_path = None
+            self.saved_revision = controller.revision
+            self.resize(1200, 870)
+            self.setMinimumSize(880, 650)
+            self.tabs = QTabWidget()
+            self.scene_tab = SceneBuilderTab(self)
+            self.character_tab = CharacterManagerTab(self)
+            self.script_tab = ScriptEditorTab(self)
+            self.exporter_tab = ModExporterTab(self)
+            for page, title in ((self.scene_tab, "Scene Builder"), (self.character_tab, "Character Asset Manager"),
+                                (self.script_tab, "Script & Logic Editor"), (self.exporter_tab, "Mod Pack Exporter")):
+                self.tabs.addTab(page, title)
+            self.setCentralWidget(self.tabs)
+            menu = self.menuBar().addMenu("Project")
+            for title, shortcut, action in (("New", "Ctrl+N", self.new_project), ("Open…", "Ctrl+O", self.open_project),
+                                            ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
+                item = QAction(title, self)
+                item.setShortcut(shortcut)
+                item.triggered.connect(lambda checked=False, callback=action: callback())
+                menu.addAction(item)
+            self.statusBar().showMessage("Classic Creator Studio · save includes pending form edits · authoring preview")
+            self.setStyleSheet("""
+                QMainWindow, QWidget { background: #172735; color: #e5edf3; }
+                QLineEdit, QPlainTextEdit, QListWidget, QTreeWidget { background: #0e1c29; border: 1px solid #385366;
+                    border-radius: 4px; padding: 5px; selection-background-color: #286c70; }
+                QPushButton { background: #294758; border: 1px solid #486777; border-radius: 4px; padding: 6px 10px; }
+                QPushButton:hover { background: #376371; } QPushButton:disabled { color: #75858d; }
+                QTabBar::tab { padding: 11px 16px; background: #203747; }
+                QTabBar::tab:selected { background: #305762; border-bottom: 3px solid #65d3b6; }
+                QHeaderView::section { background: #294352; padding: 5px; border: none; }
+                QComboBox { background: #203747; padding: 5px; }
+                QToolTip { color: #172735; background: #e4edf2; }
+            """)
+            self.refresh()
+
+        def update_title(self):
+            dirty = " *" if self.saved_revision != self.controller.revision or self.has_pending_edits() else ""
+            self.setWindowTitle(f"Classic Creator Studio — {self.project_path.name if self.project_path else 'Untitled'}{dirty}")
+
+        def refresh(self):
+            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab):
+                page.refresh()
+            self.update_title()
+
+        def confirm_delete(self, message):
+            return QMessageBox.question(self, "Delete", message, QMessageBox.Yes | QMessageBox.No,
+                                        QMessageBox.No) == QMessageBox.Yes
+
+        def maybe_save(self):
+            if self.saved_revision == self.controller.revision and not self.has_pending_edits():
+                return True
+            answer = QMessageBox.question(self, "Unsaved project", "Save your project changes?",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+            if answer == QMessageBox.Save:
+                return self.save()
+            return answer == QMessageBox.Discard
+
+        def has_pending_edits(self):
+            self.character_tab.capture_draft()
+            self.script_tab.capture_draft()
+            if self.character_tab._drafts or self.script_tab._drafts:
+                return True
+            root = self.exporter_tab.asset_root_field.text()
+            if not root or Path(root).absolute().resolve() != self.saved_asset_root:
+                return True
+            try:
+                return self.exporter_tab.manifest_from_form().to_dict() != self.controller.project.manifest.to_dict()
+            except ValidationError:
+                return True
+
+        def project_with_pending_edits(self):
+            # Validate every draft against a detached controller. A failure in
+            # one tab cannot partly commit a different tab's form changes.
+            self.pending_asset_root()
+            staged = StudioController(self.controller.project)
+            for identity, profile in self.character_tab.pending_profiles():
+                staged.replace_character(identity, profile)
+            for identity, entry in self.script_tab.pending_scripts():
+                staged.replace_script(identity, entry)
+            staged.set_manifest(self.exporter_tab.manifest_from_form())
+            return staged.project
+
+        def pending_asset_root(self):
+            root_text = _string(self.exporter_tab.asset_root_field.text(), "asset root", 4096, False)
+            _require(bool(root_text), "Asset root cannot be empty")
+            root = Path(root_text).absolute()
+            _reject_links(root)
+            _require(root.is_dir(), "Asset root must be an existing directory")
+            return root
+
+        def commit_pending_edits(self):
+            root = self.pending_asset_root()
+            project = self.project_with_pending_edits()
+            self.apply_prepared_edits(project, root)
+
+        def apply_prepared_edits(self, project, root):
+            changed = project.to_dict() != self.controller.project.to_dict()
+            character = self.character_tab._drafts.get(self.character_tab.identity)
+            script = self.script_tab._drafts.get(self.script_tab.identity)
+            if changed:
+                self.controller.replace_project(project)
+            if character:
+                self.character_tab.identity = int(character["id"])
+            if script:
+                self.script_tab.identity = script["id"]
+            self.character_tab._drafts.clear()
+            self.script_tab._drafts.clear()
+            self.asset_root = root
+            self.refresh()
+
+        def replace_project(self, project, path=None):
+            self.controller = StudioController(project)
+            self.project_path, self.saved_revision = path, self.controller.revision
+            if path:
+                self.asset_root = resolve_project_asset_root(project, path)
+            self.saved_asset_root = self.asset_root.resolve()
+            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab):
+                page.controller = self.controller
+            self.character_tab._drafts.clear()
+            self.script_tab._drafts.clear()
+            self.character_tab.identity = self.script_tab.identity = None
+            self.refresh()
+
+        def new_project(self):
+            if self.maybe_save():
+                self.replace_project(StudioProject.new())
+
+        def open_project(self):
+            if not self.maybe_save():
+                return
+            path, _ = QFileDialog.getOpenFileName(self, "Open studio project", "", "Studio JSON (*.json)")
+            if path:
+                try:
+                    self.replace_project(load_project(path), Path(path).absolute())
+                except (ValidationError, OSError) as error:
+                    QMessageBox.warning(self, "Cannot open project", str(error))
+
+        def save(self):
+            if self.project_path is None:
+                return self.save_as()
+            try:
+                self.commit_pending_edits()
+                project = self.controller.project
+                root = Path(self.exporter_tab.asset_root_field.text()).absolute()
+                try:
+                    project.asset_root = Path(os.path.relpath(root, self.project_path.parent)).as_posix()
+                except ValueError:  # Different Windows drives have no relative path.
+                    project.asset_root = root.as_posix()
+                save_project(project, self.project_path)
+                if project.asset_root != self.controller.project.asset_root:
+                    self.controller.replace_project(project)
+                self.asset_root = root
+                self.saved_asset_root = root.resolve()
+                self.saved_revision = self.controller.revision
+                self.update_title()
+                self.statusBar().showMessage("Project saved: " + str(self.project_path))
+                return True
+            except (ValidationError, OSError) as error:
+                QMessageBox.warning(self, "Cannot save project", str(error))
+                return False
+
+        def save_as(self):
+            path, _ = QFileDialog.getSaveFileName(self, "Save studio project", "creator_project.json", "Studio JSON (*.json)")
+            if not path:
+                return False
+            previous = self.project_path
+            self.project_path = Path(path).absolute()
+            if self.save():
+                return True
+            self.project_path = previous
+            return False
+
+        def closeEvent(self, event):
+            if self.maybe_save():
+                self.scene_tab.timer.stop()
+                self.script_tab.validation_timer.stop()
+                event.accept()
+            else:
+                event.ignore()
+
+    _QT_TYPES = {"CreatorStudioWindow": CreatorStudioWindow, "FormDialog": FormDialog,
+                 "JsonDialog": JsonDialog, "SceneCanvas": SceneCanvas, "ensure_fonts": ensure_fonts}
+    return _QT_TYPES
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--validate-project", metavar="PROJECT", help="validate project and all referenced assets without Qt")
+    modes.add_argument("--export-kit", nargs=2, metavar=("PROJECT", "OUTPUT"), help="export a zero-ROM kit into a new folder without Qt")
+    modes.add_argument("--export-classic-mod", nargs=2, metavar=("PROJECT", "OUTPUT"), help="export a Classic --mod-pack bundle into a new folder without Qt")
+    modes.add_argument("--preview-classic-render", nargs=2, metavar=("PROJECT", "BMP"), help="preview draft Classic --mod-pack render to BMP without Qt")
+    parser.add_argument("--asset-root", type=Path, help="asset root (default: project file's parent)")
+    parser.add_argument("project", nargs="?", type=Path, help="project to open in the desktop editor")
+    args = parser.parse_args(argv)
+    if args.project and (args.validate_project or args.export_kit or args.export_classic_mod or args.preview_classic_render):
+        parser.error("positional project is for desktop mode; supply the project with the CLI mode")
+    try:
+        if args.validate_project or args.export_kit or args.export_classic_mod or args.preview_classic_render:
+            raw_source = (args.validate_project
+                          or (args.export_kit and args.export_kit[0])
+                          or (args.export_classic_mod and args.export_classic_mod[0])
+                          or args.preview_classic_render[0])
+            source = Path(raw_source).absolute()
+            project = load_project(source)
+            root = args.asset_root or resolve_project_asset_root(project, source)
+            if args.validate_project:
+                report = validate_project_files(project, root)
+                if not report.passed:
+                    raise ValidationError("; ".join(f"{v.path}: {v.reason}" for v in report.violations))
+                print(json.dumps({"valid": True, "project": str(source), "assets_checked": len(project_asset_paths(project))}))
+            elif args.export_kit:
+                destination = export_kit(project, args.export_kit[1], root)
+                print(json.dumps({"exported": str(destination), "valid": True}))
+            elif args.export_classic_mod:
+                destination = export_classic_mod_pack(project, args.export_classic_mod[1], root)
+                print(json.dumps({"exported_classic_mod": str(destination), "valid": True}))
+            else:
+                out_bmp = preview_in_classic_engine(project, root, language="ar", render_check_path=args.preview_classic_render[1])
+                print(json.dumps({"rendered_classic_preview": str(out_bmp), "valid": True}))
+            return 0
+        _qt_types()
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([sys.argv[0]])
+        project = load_project(args.project) if args.project else StudioProject.new()
+        root = args.asset_root or (resolve_project_asset_root(project, args.project) if args.project else Path.cwd())
+        window = create_window(StudioController(project), root)
+        if args.project:
+            window.project_path = args.project.absolute()
+            window.update_title()
+        window.show()
+        return app.exec()
+    except (ValidationError, OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+

@@ -91,9 +91,23 @@ public:
         }
         if (!manifest.layers.shader_path.empty()) {
             const auto shader_json = read_utf8_file(resolve_file(manifest.layers.shader_path));
-            auto parsed = parse_classic_shader_preset_json(shader_json);
-            validate_classic_shader_preset(parsed);
-            next_shader = std::move(parsed);
+            if (shader_json.find("\"presets\"") != std::string::npos) {
+                const auto shader_manifest = parse_classic_shader_manifest_json(shader_json);
+                validate_classic_shader_manifest(shader_manifest);
+                for (const auto& candidate : shader_manifest.presets) {
+                    if (candidate.name == shader_manifest.active_preset) {
+                        next_shader = candidate;
+                        break;
+                    }
+                }
+                if (!next_shader && !shader_manifest.presets.empty()) {
+                    next_shader = shader_manifest.presets.front();
+                }
+            } else {
+                auto parsed = parse_classic_shader_preset_json(shader_json);
+                validate_classic_shader_preset(parsed);
+                next_shader = std::move(parsed);
+            }
         }
         if (!manifest.layers.roster_path.empty()) {
             const auto roster_json = read_utf8_file(resolve_file(manifest.layers.roster_path));

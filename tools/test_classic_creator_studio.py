@@ -1,0 +1,918 @@
+"""Zero-ROM tests: python tools/test_classic_creator_studio.py.
+
+Only temporary, synthetic assets are used. Qt tests use the offscreen backend
+when PySide6 is installed; every model/CLI test also runs without Qt.
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+sys.dont_write_bytecode = True
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+if importlib.util.find_spec("classic_creator_studio"):
+    import classic_creator_studio as studio
+else:
+    studio = None
+
+
+def text(en="Go!", ar="هيا يا ماجد!", ja="行こう！"):
+    return {"en": en, "ar": ar, "ja": ja}
+
+
+def layer_key(tick=0, **changes):
+    result = dict(tick=tick, x=0, y=0, scale_bp=10000, opacity_bp=10000,
+                  flip_x=False, flip_y=False, frame_index=0, easing="step")
+    result.update(changes)
+    return result
+
+
+def camera_key(tick=0, **changes):
+    result = dict(tick=tick, pan_x=0, pan_y=0, zoom_bp=10000,
+                  shake_amplitude=0, flash_alpha=0, easing="step")
+    result.update(changes)
+    return result
+
+
+def scene_data():
+    return {"format_version": 1, "id": "opening", "duration_ticks": 20, "fps": 60,
+            "layers": [{"id": "hero", "kind": "character_sprite",
+                        "asset_path": "assets/hero.png",
+                        "keyframes": [layer_key(easing="linear"),
+                                      layer_key(10, x=-9, y=20, frame_index=3, flip_x=True)]}],
+            "camera_track": [camera_key(shake_amplitude=4, easing="linear"),
+                             camera_key(10, pan_x=10, zoom_bp=20000, flash_alpha=5000,
+                                        shake_amplitude=4)],
+            "audio_cues": [{"id": "music", "tick": 0, "bgm_cue": "assets/theme.ogg", "sfx_cue": ""},
+                           {"id": "hit", "tick": 5, "bgm_cue": "", "sfx_cue": "assets/hit.wav"}],
+            "dialogue_cues": [{"id": "line1", "start_tick": 2, "end_tick": 8,
+                               "speaker": text("Majid", "ماجد", "翼"), "text": text(),
+                               "choices": [{"id": "again", "label": text(), "target_id": "start"}]}],
+            "markers": [{"id": "start", "tick": 0}]}
+
+
+def character_data(cid=256):
+    return {"id": cid, "names": text("Majid", "ماجد", "翼"),
+            "kit_palette": {"jersey": 0, "socks": 4294967295},
+            "field_clips": {"run": {"frames": ["assets/hero.png", "assets/run.png"],
+                                    "frame_ticks": 2, "loop": True}},
+            "portraits": {"determined": "assets/hero.png"},
+            "cinema_layers": {"face": "assets/hero.png"},
+            "special_moves": {"7": {"visual": "assets/hero.png", "sfx": "assets/hit.wav"}}}
+
+
+def variables():
+    return [{"name": "stamina", "type": "integer", "min": 0, "max": 999,
+             "initial": 100, "writable": True},
+            {"name": "boost", "type": "basis_points", "min": 0, "max": 30000,
+             "initial": 10000, "writable": True},
+            {"name": "ready", "type": "boolean", "min": 0, "max": 1,
+             "initial": 1, "writable": False}]
+
+
+def script_data():
+    return {"version": 1, "variables": variables(), "scripts": [
+        {"id": "kickoff", "hook": "on_kickoff", "enabled": True,
+         "source": "if (ready) { stamina = clamp(scale(stamina, 1.25), 0, 999); }"}]}
+
+
+def make_project(with_assets=False):
+    project = studio.StudioProject.new()
+    if with_assets:
+        project.scenes = [studio.SceneDocument.from_dict(scene_data())]
+        project.characters = studio.CharacterCatalog.from_dict(
+            {"version": 1, "characters": [character_data()]})
+    project.scripts = studio.ScriptPack.from_dict(script_data())
+    return project
+
+
+def write_assets(root):
+    # A synthetic one-pixel PNG also lets the real Qt decoder preview the fixture.
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(b"\x00\x30\xc0\xa0\xff")) + chunk(b"IEND", b"")
+    assets = {"hero.png": png, "run.png": png,
+              "theme.ogg": b"OggSsynthetic music", "hit.wav": b"RIFFsyntheticWAVE"}
+    (root / "assets").mkdir()
+    for name, data in assets.items():
+        (root / "assets" / name).write_bytes(data)
+
+
+class AvailabilityTests(unittest.TestCase):
+    def test_studio_module_is_created(self):
+        self.assertIsNotNone(studio, "Create classic_creator_studio.py")
+
+
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class SchemaTests(unittest.TestCase):
+    def test_scene_round_trip_preserves_all_cpp_fields(self):
+        document = studio.SceneDocument.from_json(json.dumps(scene_data(), ensure_ascii=False))
+        self.assertEqual(document.to_dict(), scene_data())
+        self.assertEqual(studio.SceneDocument.from_json(document.to_json()).to_dict(), scene_data())
+        self.assertIn("هيا يا ماجد!", document.to_json())
+
+    def test_character_round_trip_and_transparent_palette(self):
+        data = {"version": 1, "characters": [character_data()]}
+        catalog = studio.CharacterCatalog.from_dict(data)
+        self.assertEqual(studio.CharacterCatalog.from_json(catalog.to_json()).to_dict(), data)
+        self.assertEqual(catalog.to_dict()["characters"][0]["kit_palette"]["jersey"], 0)
+
+    def test_optional_character_members_expand_to_cpp_defaults(self):
+        catalog = studio.CharacterCatalog.from_json('{"version":1,"characters":[{"id":0}]}')
+        self.assertEqual(catalog.to_dict(), {"version": 1, "characters": [
+            {"id": 0, "names": {"en": "", "ar": "", "ja": ""}, "kit_palette": {},
+             "field_clips": {}, "portraits": {}, "cinema_layers": {}, "special_moves": {}}]})
+
+    def test_script_round_trip_uses_min_max_and_sorted_collections(self):
+        pack = studio.ScriptPack.from_dict(script_data())
+        result = studio.ScriptPack.from_json(pack.to_json()).to_dict()
+        self.assertEqual([v["name"] for v in result["variables"]], ["boost", "ready", "stamina"])
+        self.assertEqual(next(v for v in result["variables"] if v["name"] == "stamina"), variables()[0])
+        self.assertEqual(result["scripts"], script_data()["scripts"])
+
+    def test_manifest_round_trip_exact_seven_layer_names(self):
+        manifest = studio.ModManifest.new("test.pack")
+        data = manifest.to_dict()
+        data["layers"] = dict(zip(("rules", "roster", "events", "dialogue", "sprites", "audio", "shader"),
+                                  ("rules.json", "roster.json", "events.json", "dialogue.json",
+                                   "sprites.json", "audio.json", "shader.json")))
+        result = studio.ModManifest.from_json(json.dumps(data)).to_dict()
+        self.assertEqual(result, data)
+        self.assertEqual(result["schema_version"], 1)
+        self.assertEqual(result["version"], "1.0.0")
+
+    def test_manifest_optional_description_and_partial_localization(self):
+        data = studio.ModManifest.new().to_dict()
+        del data["description"]
+        data["title"] = {"ar": "حزمة ماجد"}
+        result = studio.ModManifest.from_dict(data).to_dict()
+        self.assertEqual(result["description"], {"en": "", "ar": "", "ja": ""})
+        self.assertEqual(result["title"]["ar"], "حزمة ماجد")
+
+    def test_schema_rejects_unknown_missing_and_duplicate_members(self):
+        bad = scene_data()
+        bad["duration"] = 20
+        with self.assertRaises(studio.ValidationError):
+            studio.SceneDocument.from_dict(bad)
+        del bad["duration"]
+        del bad["markers"]
+        with self.assertRaises(studio.ValidationError):
+            studio.SceneDocument.from_dict(bad)
+        for payload in ('{"version":1,"version":1,"characters":[]}',
+                        '{"version":1,"characters":[]} trailing'):
+            with self.subTest(payload=payload), self.assertRaises(studio.ValidationError):
+                studio.CharacterCatalog.from_json(payload)
+
+    def test_integer_schema_rejects_float_exponent_boolean_and_nonfinite(self):
+        for value in ("1.0", "1e0", "true", "NaN", "Infinity", "-Infinity"):
+            with self.subTest(value=value), self.assertRaises(studio.ValidationError):
+                studio.CharacterCatalog.from_json('{"version":' + value + ',"characters":[]}')
+
+    def test_invalid_utf8_surrogates_and_controls_are_rejected(self):
+        for value in (b'\xff', '{"version":1,"characters":[{"id":0,"names":{"ar":"\\ud800"}}]}'):
+            with self.subTest(value=value), self.assertRaises(studio.ValidationError):
+                studio.CharacterCatalog.from_json(value)
+        data = scene_data()
+        data["dialogue_cues"][0]["text"]["ar"] += "\x00"
+        with self.assertRaises(studio.ValidationError):
+            studio.SceneDocument.from_dict(data)
+
+    def test_import_does_not_repair_keyframe_order_or_duplicate_ids(self):
+        for mutation in ("reverse", "same_tick", "same_layer"):
+            data = scene_data()
+            if mutation == "reverse":
+                data["layers"][0]["keyframes"].reverse()
+            elif mutation == "same_tick":
+                data["layers"][0]["keyframes"][1]["tick"] = 0
+            else:
+                data["layers"].append(copy.deepcopy(data["layers"][0]))
+            with self.subTest(mutation=mutation), self.assertRaises(studio.ValidationError):
+                studio.SceneDocument.from_dict(data)
+
+    def test_scene_bounds_text_and_choice_targets(self):
+        changes = [("duration_ticks", 0), ("duration_ticks", 1000000001), ("fps", 241)]
+        for key, value in changes:
+            data = scene_data()
+            data[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(studio.ValidationError):
+                studio.SceneDocument.from_dict(data)
+        for change in ("blank_ar", "bad_choice", "bad_scale", "negative_tick", "end_after_scene"):
+            data = scene_data()
+            if change == "blank_ar": data["dialogue_cues"][0]["text"]["ar"] = " \t"
+            if change == "bad_choice": data["dialogue_cues"][0]["choices"][0]["target_id"] = "missing"
+            if change == "bad_scale": data["layers"][0]["keyframes"][0]["scale_bp"] = 0
+            if change == "negative_tick": data["camera_track"][0]["tick"] = -1
+            if change == "end_after_scene": data["dialogue_cues"][0]["end_tick"] = 21
+            with self.subTest(change=change), self.assertRaises(studio.ValidationError):
+                studio.SceneDocument.from_dict(data)
+
+    def test_character_ids_enums_clips_and_keys(self):
+        for change in ("duplicate", "overflow", "action", "empty_frames", "ticks", "move_key", "palette"):
+            data = {"version": 1, "characters": [character_data()]}
+            profile = data["characters"][0]
+            if change == "duplicate": data["characters"].append(copy.deepcopy(profile))
+            if change == "overflow": profile["id"] = 4294967296
+            if change == "action": profile["field_clips"]["fly"] = profile["field_clips"].pop("run")
+            if change == "empty_frames": profile["field_clips"]["run"]["frames"] = []
+            if change == "ticks": profile["field_clips"]["run"]["frame_ticks"] = 0
+            if change == "move_key": profile["special_moves"]["007"] = {}
+            if change == "palette": profile["kit_palette"]["bad key"] = 1
+            with self.subTest(change=change), self.assertRaises(studio.ValidationError):
+                studio.CharacterCatalog.from_dict(data)
+
+    def test_versions_and_layer_paths_are_strict(self):
+        for key, value in (("pack_id", "Bad ID"), ("version", "01.0.0"),
+                           ("version", "4294967296.0.0"), ("target_engine_api", "1.0.1"),
+                           ("target_engine_api", "2.0.0"), ("title", {"en": " "})):
+            data = studio.ModManifest.new().to_dict()
+            data[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(studio.ValidationError):
+                studio.ModManifest.from_dict(data)
+        data = studio.ModManifest.new().to_dict()
+        data["layers"] = {"scripts": "scripts.json"}
+        with self.assertRaises(studio.ValidationError):
+            studio.ModManifest.from_dict(data)
+
+    def test_json_resource_limits_and_independent_snapshots(self):
+        with self.assertRaises(studio.ValidationError):
+            studio.strict_json_loads("[" * 40 + "0" + "]" * 40)
+        with self.assertRaises(studio.ValidationError):
+            studio.ScriptPack.from_json(" " * (1024 * 1024 + 1))
+        document = studio.SceneDocument.from_dict(scene_data())
+        result = document.to_dict()
+        result["layers"].clear()
+        self.assertEqual(len(document.to_dict()["layers"]), 1)
+
+
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class ControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.controller = studio.StudioController()
+
+    def test_scene_crud_and_failed_edits_are_atomic(self):
+        self.controller.add_scene(studio.SceneDocument.from_dict(scene_data()))
+        changed = scene_data()
+        changed["id"] = "renamed"
+        self.controller.replace_scene("opening", studio.SceneDocument.from_dict(changed))
+        before = self.controller.project.to_json()
+        with self.assertRaises(studio.ValidationError):
+            self.controller.add_scene(studio.SceneDocument.from_dict(changed))
+        self.assertEqual(self.controller.project.to_json(), before)
+        self.controller.delete_scene("renamed")
+        self.assertEqual(self.controller.project.scenes, [])
+
+    def test_track_keyframe_camera_dialogue_crud(self):
+        self.controller.add_scene(studio.SceneDocument.new("scene", duration_ticks=30))
+        self.controller.add_record("scene", "layers", {"id": "bg", "kind": "background",
+            "asset_path": "assets/hero.png", "keyframes": []})
+        self.controller.add_record("scene", "keyframes", layer_key(10), track_id="bg")
+        self.controller.add_record("scene", "keyframes", layer_key(0), track_id="bg")
+        self.controller.replace_record("scene", "keyframes", 10, layer_key(12, x=25), track_id="bg")
+        self.controller.add_record("scene", "camera_track", camera_key(5, flash_alpha=1000))
+        cue = scene_data()["dialogue_cues"][0]
+        cue["choices"] = []
+        self.controller.add_record("scene", "dialogue_cues", cue)
+        data = self.controller.project.scenes[0].to_dict()
+        self.assertEqual([key["tick"] for key in data["layers"][0]["keyframes"]], [0, 12])
+        self.assertEqual(data["dialogue_cues"][0]["text"]["ar"], "هيا يا ماجد!")
+        for collection, identity, track in (("keyframes", 12, "bg"), ("camera_track", 5, None),
+                                            ("dialogue_cues", "line1", None), ("layers", "bg", None)):
+            self.controller.delete_record("scene", collection, identity, track_id=track)
+        self.assertEqual(self.controller.project.scenes[0].to_dict()["layers"], [])
+
+    def test_missing_record_and_invalid_keyframe_leave_revision_unchanged(self):
+        self.controller.add_scene(studio.SceneDocument.from_dict(scene_data()))
+        before = self.controller.project.to_json()
+        revision = self.controller.revision
+        for action in (lambda: self.controller.delete_scene("missing"),
+                       lambda: self.controller.add_record("opening", "camera_track", camera_key(20)),
+                       lambda: self.controller.delete_record("opening", "markers", "start")):
+            with self.assertRaises(studio.ValidationError):
+                action()
+            self.assertEqual(self.controller.project.to_json(), before)
+            self.assertEqual(self.controller.revision, revision)
+
+    def test_character_crud_does_not_overwrite_duplicate_ids(self):
+        self.controller.add_character(character_data())
+        with self.assertRaises(studio.ValidationError):
+            self.controller.add_character(character_data())
+        changed = character_data(0)
+        changed["names"]["ar"] = "بسام"
+        self.controller.replace_character(256, changed)
+        self.assertEqual(self.controller.project.characters.to_dict()["characters"][0]["names"]["ar"], "بسام")
+        self.controller.delete_character(0)
+        self.assertEqual(self.controller.project.characters.to_dict()["characters"], [])
+
+    def test_script_and_variable_crud_with_dependency_validation(self):
+        self.controller.set_variables(variables())
+        entry = script_data()["scripts"][0]
+        self.controller.add_script(entry)
+        changed = dict(entry, hook="on_goal", source="stamina = stamina + 1;")
+        self.controller.replace_script("kickoff", changed)
+        before = self.controller.project.to_json()
+        with self.assertRaises(studio.ValidationError):
+            self.controller.set_variables([])
+        self.assertEqual(self.controller.project.to_json(), before)
+        self.controller.delete_script("kickoff")
+        self.controller.set_variables([])
+        self.assertEqual(self.controller.project.scripts.to_dict()["variables"], [])
+
+    def test_project_round_trip_file_save_and_load(self):
+        project = make_project(True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "project.json"
+            studio.save_project(project, path)
+            loaded = studio.load_project(path)
+            self.assertEqual(loaded.to_dict(), project.to_dict())
+            self.assertIn("هيا يا ماجد!", path.read_text(encoding="utf-8"))
+
+    def test_project_asset_root_locator_round_trips_and_resolves_from_project_file(self):
+        project = make_project()
+        project.asset_root = "../artwork"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "projects").mkdir()
+            path = root / "projects/project.json"
+            studio.save_project(project, path)
+            loaded = studio.load_project(path)
+            self.assertEqual(loaded.asset_root, "../artwork")
+            self.assertEqual(studio.resolve_project_asset_root(loaded, path), (root / "artwork").resolve())
+
+    def test_snapshot_mutation_does_not_modify_controller(self):
+        snapshot = self.controller.project
+        snapshot.scenes.append(studio.SceneDocument.new("detached"))
+        self.assertEqual(self.controller.project.scenes, [])
+
+
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.scene = studio.SceneDocument.from_dict(scene_data())
+
+    def test_integer_interpolation_truncates_toward_zero_and_discrete_fields_step(self):
+        result = studio.evaluate_scene(self.scene, 5)
+        self.assertEqual(result["layers"][0]["value"]["x"], -4)
+        self.assertEqual(result["layers"][0]["value"]["y"], 10)
+        self.assertFalse(result["layers"][0]["value"]["flip_x"])
+        self.assertEqual(result["layers"][0]["value"]["frame_index"], 0)
+        self.assertEqual(result["camera"]["value"]["zoom_bp"], 15000)
+        self.assertEqual(result["camera"]["value"]["flash_alpha"], 2500)
+        self.assertEqual(result["camera"]["resolved_pan_x"], 5)
+        self.assertEqual(result["camera"]["resolved_pan_y"], -4)
+
+    def test_stateless_shake_pattern_and_half_open_dialogue(self):
+        self.assertEqual([(studio.evaluate_scene(self.scene, t)["camera"]["shake_x"],
+                           studio.evaluate_scene(self.scene, t)["camera"]["shake_y"]) for t in range(4)],
+                         [(4, 0), (0, -4), (-4, 0), (0, 4)])
+        self.assertEqual(len(studio.evaluate_scene(self.scene, 2)["dialogue"]), 1)
+        self.assertEqual(studio.evaluate_scene(self.scene, 8)["dialogue"], [])
+        cue = studio.evaluate_scene(self.scene, 5)["dialogue"][0]
+        self.assertEqual(cue["cue"]["text"]["ar"], "هيا يا ماجد!")
+        self.assertTrue(cue["ar_rtl"])
+
+    def test_layers_hidden_before_first_key_and_hold_last(self):
+        data = scene_data()
+        data["layers"][0]["keyframes"].pop(0)
+        scene = studio.SceneDocument.from_dict(data)
+        self.assertFalse(studio.evaluate_scene(scene, 9)["layers"][0]["visible"])
+        self.assertEqual(studio.evaluate_scene(scene, 19)["layers"][0]["value"]["x"], -9)
+
+    def test_seek_is_silent_restores_bgm_and_rejects_invalid_tick_atomically(self):
+        preview = studio.ScenePreviewController(self.scene)
+        snapshot = preview.seek(5)
+        self.assertEqual(snapshot["active_bgm"], "assets/theme.ogg")
+        self.assertEqual(snapshot["audio_cues"], [])
+        with self.assertRaises(studio.ValidationError):
+            preview.seek(20)
+        self.assertEqual(preview.tick, 5)
+        self.assertEqual(preview.play()["audio_cues"][0]["id"], "hit")
+        preview.pause()
+        self.assertEqual(preview.play()["audio_cues"], [])
+        preview.seek(19)
+        preview.play()
+        self.assertEqual(preview.advance()["tick"], 19)
+        self.assertFalse(preview.playing)
+
+    def test_arabic_locale_direction_without_text_reversal(self):
+        for code in ("ar", "AR-sa", "ar_EG"):
+            self.assertTrue(studio.is_rtl_language(code))
+        for code in ("en", "ja", "arabic"):
+            self.assertFalse(studio.is_rtl_language(code))
+
+
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class ScriptTests(unittest.TestCase):
+    def test_every_cpp_hook_is_accepted(self):
+        for hook in ("on_kickoff", "on_stamina_tick", "on_shot_compare", "on_keeper_duel",
+                     "on_special_check", "on_halftime", "on_goal", "on_custom_qol"):
+            data = script_data()
+            data["scripts"][0]["hook"] = hook
+            with self.subTest(hook=hook):
+                self.assertEqual(studio.ScriptPack.from_dict(data).to_dict()["scripts"][0]["hook"], hook)
+
+    def test_typed_grammar_and_comments(self):
+        valid = ["", "; {}", "/* مرحبا */ stamina = -5 + +6 * 2; // 日本語\n",
+                 "if (ready && stamina < 100 || !ready) stamina = 5; else stamina = 6;",
+                 "while (stamina > 0) { stamina = stamina - 1; }",
+                 "boost = min(1.2500, max(500bp, boost));",
+                 "boost = 2 * boost / 2; stamina = scale(stamina, boost);",
+                 "boost = boost * 0.5; stamina = -9223372036854775808;"]
+        for source in valid:
+            with self.subTest(source=source):
+                self.assertEqual(studio.validate_script(source, variables()), [])
+
+    def test_invalid_syntax_types_and_readonly_assignments(self):
+        invalid = ["stamina = 1", "unknown = 1;", "ready = true;", "if (1) stamina = 2;",
+                   "stamina = 1.5;", "boost = 1;", "stamina = true + false;",
+                   "stamina = clamp(1, 2, 3.0);", "boost = 1.23456;", "boost = 1.0bp;",
+                   "stamina = 9223372036854775808;", "/* unclosed", "import os;",
+                   "stamina = min(1);", "stamina = 1e3;", "boost = 1 / boost;"]
+        for source in invalid:
+            with self.subTest(source=source):
+                self.assertTrue(studio.validate_script(source, variables()))
+
+    def test_diagnostic_reports_utf8_byte_offset_and_line(self):
+        source = "// ماجد\nstamina = ;"
+        diagnostic = studio.validate_script(source, variables())[0]
+        self.assertEqual(diagnostic.line, 2)
+        self.assertEqual(diagnostic.offset, len(source[:source.index(";")].encode("utf-8")))
+        self.assertIn("expression", diagnostic.message.lower())
+
+    def test_disabled_bad_scripts_and_unknown_hooks_reject(self):
+        for change in ("syntax", "hook", "duplicate", "variable"):
+            data = script_data()
+            data["scripts"][0]["enabled"] = False
+            if change == "syntax": data["scripts"][0]["source"] = "stamina = ;"
+            if change == "hook": data["scripts"][0]["hook"] = "on_win"
+            if change == "duplicate": data["scripts"].append(copy.deepcopy(data["scripts"][0]))
+            if change == "variable": data["variables"][0]["initial"] = 1000
+            with self.subTest(change=change), self.assertRaises(studio.ValidationError):
+                studio.ScriptPack.from_dict(data)
+
+    def test_source_nesting_instruction_and_schema_limits(self):
+        for source in (";" * 65537, "{" * 70 + "}" * 70, "stamina=1;" * 2100):
+            with self.subTest(length=len(source)):
+                self.assertTrue(studio.validate_script(source, variables()))
+        data = script_data()
+        data["variables"] = [dict(variables()[0], name="if")]
+        with self.assertRaises(studio.ValidationError):
+            studio.ScriptPack.from_dict(data)
+
+    def test_short_circuit_instruction_limit_matches_native_compiler(self):
+        schema = [{"name": "flag", "type": "boolean", "min": 0, "max": 1,
+                   "initial": 0, "writable": True}]
+        # Each statement emits six native instructions; halt adds one.
+        self.assertEqual(studio.validate_script("flag = true && false;" * 682, schema), [])
+        self.assertEqual(studio.validate_script("flag = true || false;" * 682, schema), [])
+        self.assertTrue(studio.validate_script("flag = true && false;" * 683, schema))
+
+    def test_native_literals_with_many_leading_zeros_remain_valid(self):
+        schema = variables()
+        self.assertEqual(studio.validate_script("stamina = " + "0" * 5000 + "1;", schema), [])
+        self.assertEqual(studio.validate_script("boost = " + "0" * 5000 + "1.25;", schema), [])
+        self.assertTrue(studio.validate_script("stamina = " + "9" * 5000 + ";", schema))
+
+
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class SafetyExportTests(unittest.TestCase):
+    def test_portable_zero_rom_paths_reject_disguises_and_windows_aliases(self):
+        bad_paths = ["../hero.png", "/hero.png", "C:/hero.png", "assets\\hero.png",
+                     "assets//hero.png", "assets/./hero.png", "assets/%2e%2e/hero.png",
+                     "assets/con.png", "assets/COM1.png", "assets/rom.NES.png", "assets/game.cmjpack",
+                     "assets/rom.nes/hero.png", "assets/hero.png:stream", "assets/test.state108.png",
+                     "assets/aux./hero.png", "assets/hero.png.", "assets/hero.png ",
+                     "assets/dump.ram", "assets/patch.ips", "assets/tool.dll", "assets/pack.zip",
+                     "assets/\x00hero.png"]
+        for path in bad_paths:
+            with self.subTest(path=path), self.assertRaises(studio.ValidationError):
+                studio.validate_asset_path(path)
+        self.assertIsNone(studio.validate_asset_path("assets/hero-01.PNG"))
+
+    def test_character_and_scene_paths_reject_rom_references(self):
+        data = scene_data()
+        data["layers"][0]["asset_path"] = "assets/rom.nes.png"
+        with self.assertRaises(studio.ValidationError):
+            studio.SceneDocument.from_dict(data)
+        profile = character_data()
+        profile["portraits"]["neutral"] = "assets/private.cmjpack"
+        with self.assertRaises(studio.ValidationError):
+            studio.CharacterCatalog.from_dict({"version": 1, "characters": [profile]})
+
+    def test_export_writes_cpp_documents_and_copies_only_referenced_assets(self):
+        project = make_project(True)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            (source / "unrelated.txt").write_text("not exported", encoding="utf-8")
+            destination = root / "kit"
+            result = studio.export_kit(project, destination, source)
+            self.assertEqual(result, destination)
+            self.assertEqual(studio.ModManifest.from_json((destination / "mod_manifest.json").read_bytes()).to_dict(),
+                             project.manifest.to_dict())
+            self.assertEqual(studio.SceneDocument.from_json((destination / "scenes/0000.json").read_bytes()).to_dict(),
+                             scene_data())
+            self.assertEqual(studio.CharacterCatalog.from_json((destination / "characters.json").read_bytes()).to_dict(),
+                             project.characters.to_dict())
+            self.assertEqual(studio.ScriptPack.from_json((destination / "scripts.json").read_bytes()).to_dict(),
+                             project.scripts.to_dict())
+            self.assertEqual((destination / "assets/hero.png").read_bytes(), (source / "assets/hero.png").read_bytes())
+            self.assertFalse((destination / "unrelated.txt").exists())
+            self.assertTrue(studio.scan_pack_tree(destination).passed)
+            self.assertEqual(studio.load_project(destination).to_dict(), project.to_dict())
+
+    def test_renamed_rom_patch_executable_archive_signatures_are_rejected(self):
+        for payload in (b"NES\x1a" + b"\0" * 20, b"FDS\x1a", b"PATCHpayload", b"BPS1data",
+                        b"UPS1data", b"MZbinary", b"\x7fELFdata", b"PK\x03\x04zip"):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "source"
+                source.mkdir()
+                write_assets(source)
+                (source / "assets/hero.png").write_bytes(payload)
+                destination = root / "kit"
+                with self.assertRaises(studio.ValidationError):
+                    studio.export_kit(make_project(True), destination, source)
+                self.assertFalse(destination.exists())
+
+    def test_missing_files_collisions_and_existing_destination_are_atomic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / "kit"
+            with self.assertRaises(studio.ValidationError):
+                studio.export_kit(make_project(True), destination, root)
+            self.assertFalse(destination.exists())
+            destination.mkdir()
+            sentinel = destination / "sentinel.txt"
+            sentinel.write_text("keep", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.export_kit(make_project(), destination, root)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
+            project = make_project()
+            data = project.manifest.to_dict()
+            data["layers"] = {"rules": "scripts.json"}
+            project.manifest = studio.ModManifest.from_dict(data)
+            (root / "scripts.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.export_kit(project, root / "collision", root)
+            self.assertFalse((root / "collision").exists())
+
+    def test_declared_layer_files_are_included_and_checked(self):
+        project = make_project()
+        data = project.manifest.to_dict()
+        data["layers"] = {"rules": "rules.json"}
+        project.manifest = studio.ModManifest.from_dict(data)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rules.json").write_text("{}", encoding="utf-8")
+            studio.export_kit(project, root / "kit", root)
+            self.assertEqual((root / "kit/rules.json").read_text(encoding="utf-8"), "{}")
+
+    def test_export_rebases_authoring_asset_root_for_a_portable_kit(self):
+        project = make_project(True)
+        project.asset_root = "../private-authoring-location"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            studio.export_kit(project, root / "kit", root)
+            exported = studio.load_project(root / "kit")
+            self.assertEqual(exported.asset_root, ".")
+            self.assertTrue(studio.validate_project_files(exported, root / "kit").passed)
+            self.assertEqual(project.asset_root, "../private-authoring-location")
+
+    def test_scanner_reports_unreferenced_private_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "hidden.state108").write_bytes(b"private")
+            (root / "image.png").write_bytes(b"NES\x1a" + bytes(16))
+            report = studio.scan_pack_tree(root)
+            self.assertFalse(report.passed)
+            self.assertEqual({item.path for item in report.violations}, {"hidden.state108", "image.png"})
+
+    def test_symlink_asset_escape_is_rejected_when_platform_permits_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            external = root / "outside"
+            external.mkdir()
+            write_assets(external)
+            source = root / "source"
+            source.mkdir()
+            try:
+                (source / "assets").symlink_to(external / "assets", target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"Platform does not allow symlink creation: {error}")
+            with self.assertRaises(studio.ValidationError):
+                studio.export_kit(make_project(True), root / "kit", source)
+
+    def test_project_root_resolution_does_not_erase_a_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            actual = root / "actual"
+            actual.mkdir()
+            try:
+                (root / "linked").symlink_to(actual, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"Platform does not allow symlink creation: {error}")
+            project = make_project()
+            project.asset_root = "linked"
+            with self.assertRaises(studio.ValidationError):
+                studio.resolve_project_asset_root(project, root / "project.json")
+
+
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class CLITests(unittest.TestCase):
+    def run_cli(self, *arguments):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+        return subprocess.run([sys.executable, "-B", str(Path(studio.__file__)), *map(str, arguments)],
+                              capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
+
+    def test_cli_validate_and_export_without_qt_imports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "project.json"
+            studio.save_project(make_project(), path)
+            checked = self.run_cli("--validate-project", path)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertTrue(json.loads(checked.stdout)["valid"])
+            exported = self.run_cli("--export-kit", path, root / "kit")
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            self.assertTrue((root / "kit/mod_manifest.json").is_file())
+            code = "import sys; import classic_creator_studio; assert 'PySide6' not in sys.modules"
+            checked = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(studio.__file__).parent,
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_cli_rejects_invalid_project_and_missing_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "project.json"
+            path.write_text('{"studio_version":999}', encoding="utf-8")
+            checked = self.run_cli("--validate-project", path)
+            self.assertNotEqual(checked.returncode, 0)
+            self.assertIn("error", checked.stderr.lower())
+            studio.save_project(make_project(True), path)
+            checked = self.run_cli("--validate-project", path)
+            self.assertNotEqual(checked.returncode, 0)
+            self.assertFalse((root / "kit").exists())
+
+    def test_cli_resolves_saved_asset_root_locator(self):
+        project = make_project(True)
+        project.asset_root = "../artwork"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "artwork").mkdir()
+            write_assets(root / "artwork")
+            (root / "projects").mkdir()
+            path = root / "projects/project.json"
+            studio.save_project(project, path)
+            result = self.run_cli("--validate-project", path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["assets_checked"], 4)
+
+
+QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
+
+
+@unittest.skipUnless(QT_AVAILABLE, "PySide6 is optional and is not installed")
+class QtSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.window = studio.create_window(studio.StudioController(make_project(True)))
+        self.window.show()
+        self.app.processEvents()
+
+    def tearDown(self):
+        # Discard remaining form drafts through the normal project replacement.
+        self.window.replace_project(self.window.controller.project)
+        self.window.saved_revision = self.window.controller.revision
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def test_four_tabs_render_and_live_scrubber_preserves_rtl(self):
+        from PySide6.QtCore import Qt
+        self.assertEqual([self.window.tabs.tabText(i) for i in range(4)],
+                         ["Scene Builder", "Character Asset Manager", "Script & Logic Editor", "Mod Pack Exporter"])
+        self.window.scene_tab.scrubber.setValue(5)
+        self.app.processEvents()
+        self.assertEqual(self.window.scene_tab.preview.tick, 5)
+        self.assertIn("هيا يا ماجد!", self.window.scene_tab.dialogue_labels["ar"].text())
+        self.assertEqual(self.window.scene_tab.dialogue_labels["ar"].layoutDirection(), Qt.RightToLeft)
+        self.assertGreater(self.window.grab().width(), 0)
+        for index in range(4):
+            self.window.tabs.setCurrentIndex(index)
+            self.app.processEvents()
+            self.assertGreater(self.window.tabs.currentWidget().width(), 0)
+
+    def test_ui_loads_a_usable_font_on_the_offscreen_backend(self):
+        from PySide6.QtGui import QFontMetrics
+        self.assertTrue(QFontMetrics(self.app.font()).inFont("A"))
+
+    def test_character_names_and_script_diagnostics_use_real_controller(self):
+        tab = self.window.character_tab
+        tab.name_fields["ar"].setText("بسام")
+        tab.apply_names()
+        self.assertEqual(self.window.controller.project.characters.to_dict()["characters"][0]["names"]["ar"], "بسام")
+        scripts = self.window.script_tab
+        scripts.source.setPlainText("stamina = ;")
+        self.assertFalse(scripts.validate_source())
+        self.assertIn("line", scripts.diagnostics.text().lower())
+        scripts.source.setPlainText("stamina = stamina + 1;")
+        self.assertTrue(scripts.validate_source())
+        scripts.apply_script()
+        self.assertEqual(self.window.controller.project.scripts.to_dict()["scripts"][0]["source"],
+                         "stamina = stamina + 1;")
+
+    def test_applying_another_tab_preserves_unapplied_script_draft(self):
+        self.window.script_tab.source.setPlainText("stamina = stamina + 7;")
+        self.window.character_tab.name_fields["ar"].setText("بسام")
+        self.window.character_tab.apply_names()
+        self.assertEqual(self.window.script_tab.source.toPlainText(), "stamina = stamina + 7;")
+        self.window.script_tab.source.setPlainText(script_data()["scripts"][0]["source"])
+
+    def test_refreshing_variables_preserves_source_draft(self):
+        tab = self.window.script_tab
+        tab.source.setPlainText("stamina = stamina + 7;")
+        schema = variables() + [{"name": "bonus", "type": "integer", "min": 0, "max": 10,
+                                 "initial": 0, "writable": True}]
+        self.window.controller.set_variables(schema)
+        tab.refresh()
+        self.assertEqual(tab.source.toPlainText(), "stamina = stamina + 7;")
+        tab.source.setPlainText(script_data()["scripts"][0]["source"])
+
+    def test_save_commits_visible_form_edits_from_all_tabs(self):
+        self.window.character_tab.name_fields["ar"].setText("بسام")
+        self.window.script_tab.source.setPlainText("stamina = stamina + 7;")
+        self.window.exporter_tab.fields["title_ar"].setText("حزمة جديدة")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "project.json"
+            self.window.project_path = path
+            self.assertTrue(self.window.save())
+            saved = studio.load_project(path)
+            self.assertEqual(saved.characters.to_dict()["characters"][0]["names"]["ar"], "بسام")
+            self.assertEqual(saved.scripts.to_dict()["scripts"][0]["source"], "stamina = stamina + 7;")
+            self.assertEqual(saved.manifest.to_dict()["title"]["ar"], "حزمة جديدة")
+
+    def test_invalid_pending_edits_do_not_partly_apply_other_tabs(self):
+        before = self.window.controller.project.to_json()
+        self.window.character_tab.name_fields["ar"].setText("بسام")
+        self.window.script_tab.source.setPlainText("stamina = ;")
+        with self.assertRaises(studio.ValidationError):
+            self.window.commit_pending_edits()
+        self.assertEqual(self.window.controller.project.to_json(), before)
+        self.window.character_tab.refresh()
+        self.window.script_tab.source.setPlainText(script_data()["scripts"][0]["source"])
+
+    def test_save_as_preserves_asset_root_after_reopening(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets = root / "artwork"
+            assets.mkdir()
+            write_assets(assets)
+            projects = root / "projects"
+            projects.mkdir()
+            path = projects / "project.json"
+            self.window.asset_root = assets
+            self.window.exporter_tab.asset_root_field.setText(str(assets))
+            self.window.project_path = path
+            self.assertTrue(self.window.save())
+            loaded = studio.load_project(path)
+            self.window.replace_project(loaded, path)
+            self.assertEqual(self.window.asset_root, assets.resolve())
+            self.assertTrue(studio.validate_project_files(loaded, self.window.asset_root).passed)
+
+    def test_save_includes_asset_root_typed_without_apply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artwork = root / "artwork"
+            artwork.mkdir()
+            write_assets(artwork)
+            self.window.project_path = root / "project.json"
+            self.window.exporter_tab.asset_root_field.setText(str(artwork))
+            self.assertTrue(self.window.save())
+            project = studio.load_project(self.window.project_path)
+            self.assertEqual(studio.resolve_project_asset_root(project, self.window.project_path), artwork.resolve())
+
+    def test_switching_scripts_and_characters_retains_drafts(self):
+        self.window.controller.add_character(character_data(257))
+        self.window.controller.add_script({"id": "other", "hook": "on_goal", "enabled": True, "source": ""})
+        self.window.refresh()
+        self.window.character_tab.name_fields["ar"].setText("بسام")
+        self.window.character_tab.characters.setCurrentRow(1)
+        self.window.character_tab.characters.setCurrentRow(0)
+        self.assertEqual(self.window.character_tab.name_fields["ar"].text(), "بسام")
+        self.window.script_tab.source.setPlainText("stamina = 8;")
+        self.window.script_tab.entries.setCurrentRow(1)
+        self.window.script_tab.entries.setCurrentRow(0)
+        self.assertEqual(self.window.script_tab.source.toPlainText(), "stamina = 8;")
+        self.assertTrue(self.window.has_pending_edits())
+
+    def test_new_character_and_script_select_clean_forms_and_preserve_old_drafts(self):
+        self.window.character_tab.name_fields["ar"].setText("بسام")
+        self.window.script_tab.source.setPlainText("stamina = 8;")
+        with patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("257", True)):
+            self.window.character_tab.new_profile()
+        self.assertEqual(self.window.character_tab.id_field.text(), "257")
+        self.assertEqual(self.window.character_tab.name_fields["ar"].text(), "")
+        with patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("second", True)):
+            self.window.script_tab.new_script()
+        self.assertEqual(self.window.script_tab.id_field.text(), "second")
+        self.assertEqual(self.window.script_tab.source.toPlainText(), "")
+        project = self.window.project_with_pending_edits()
+        self.assertEqual(project.characters.to_dict()["characters"][0]["names"]["ar"], "بسام")
+        self.assertEqual(project.scripts.to_dict()["scripts"][0]["source"], "stamina = 8;")
+
+    def test_advanced_json_changes_replace_visible_fields_without_stale_drafts(self):
+        def edit_character(title, data, commit):
+            edited = copy.deepcopy(data)
+            edited["names"]["en"] = "New name"
+            commit(edited)
+            self.window.character_tab.refresh()
+        with patch.object(self.window.character_tab, "json_edit", side_effect=edit_character):
+            self.window.character_tab.advanced()
+        self.assertEqual(self.window.character_tab.name_fields["en"].text(), "New name")
+        def edit_scripts(title, data, commit):
+            edited = copy.deepcopy(data)
+            edited["scripts"][0]["source"] = "if (true) ;"
+            commit(edited)
+            self.window.script_tab.refresh()
+        with patch.object(self.window.script_tab, "json_edit", side_effect=edit_scripts):
+            self.window.script_tab.advanced()
+        self.assertEqual(self.window.script_tab.source.toPlainText(), "if (true) ;")
+        self.assertEqual(self.window.project_with_pending_edits().scripts.to_dict()["scripts"][0]["source"], "if (true) ;")
+
+    def test_export_rejects_empty_root_before_creating_destination(self):
+        self.window.replace_project(studio.StudioProject.new())
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "kit"
+            self.window.exporter_tab.output_field.setText(str(destination))
+            self.window.exporter_tab.asset_root_field.clear()
+            with patch("PySide6.QtWidgets.QMessageBox.warning", return_value=None):
+                self.window.exporter_tab.export()
+            self.assertFalse(destination.exists())
+
+    def test_frame_index_changes_animated_image_preview(self):
+        from PySide6.QtWidgets import QGraphicsPixmapItem
+        # Two one-pixel GIF frames, red then green, encoded with clear/pixel/end LZW codes.
+        header = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\xff\x00"
+        frame = b"\x21\xf9\x04\x00\x01\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02"
+        gif = header + frame + b"\x44\x01\x00" + frame + b"\x4c\x01\x00\x3b"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").mkdir()
+            (root / "assets/animation.gif").write_bytes(gif)
+            data = scene_data()
+            data["layers"][0]["asset_path"] = "assets/animation.gif"
+            data["layers"][0]["keyframes"] = [layer_key(), layer_key(1, frame_index=1)]
+            data["camera_track"] = []
+            self.window.controller.replace_scene("opening", studio.SceneDocument.from_dict(data))
+            self.window.asset_root = root
+            self.window.scene_tab.refresh()
+            def color():
+                item = next(i for i in self.window.scene_tab.canvas.scene().items() if isinstance(i, QGraphicsPixmapItem))
+                return item.pixmap().toImage().pixelColor(0, 0).name()
+            self.assertEqual(color(), "#ff0000")
+            self.window.scene_tab.scrubber.setValue(1)
+            self.assertEqual(color(), "#00ff00")
+
+    def test_export_classic_mod_pack_builds_valid_manifest_and_story(self):
+        project = make_project(True)
+        cdata = character_data()
+        cdata["id"] = 32
+        project.characters = studio.CharacterCatalog.from_dict({"version": 1, "characters": [cdata]})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            dest = root / "classic_mod"
+            studio.export_classic_mod_pack(project, dest, source)
+            manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["layers"]["dialogue"], "story_pack.json")
+            self.assertEqual(manifest["layers"]["roster"], "roster_override.json")
+            story = json.loads((dest / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertEqual(story["entry_scene_id"], "opening")
+            roster = json.loads((dest / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster["players"][0]["actor_id"], 32)
+            self.assertTrue(studio.scan_pack_tree(dest).passed)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
