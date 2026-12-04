@@ -101,6 +101,24 @@ void validate_lifecycle_context(const PhaseSessionState& state) {
      *c.period27!=static_cast<std::uint8_t>(*resolution.next_period)))
   throw std::invalid_argument("Lifecycle interval contradicts its consumed period decision");
 }
+// Shared boundary predicate for the legacy route1 clock-113 presentation phases.
+bool is_route1_pending_presentation_boundary(const PhaseSessionState& state) noexcept {
+ const auto& f=state.current.field;
+ return f.side==11 && f.ball_owner==12 && f.ball_x==53 && f.ball_y==132 &&
+  state.current.clock.remaining==113 && state.action && state.action->action==0 &&
+  state.action->menu_route==1 && state.action->power==7 && state.recovery &&
+  state.recovery->attack_subtype==1 && state.recovery->ball_variant==1 &&
+  state.area_defense && state.area_defense->actions[0]==4 &&
+  state.area_defense->actions[1]==3 && state.scheduling &&
+  f.selected_defenders==2 && state.scheduling->selected_ids[0]==0 &&
+  state.scheduling->selected_ids[1]==2;
+}
+// Shared predicate for the legacy non-lifecycle captured interval kickoff fixture.
+bool is_captured_interval_kickoff_base(const PhaseSessionState& state) noexcept {
+ return state.score && state.score->kickoff==1 && state.score->left_goals<=1 &&
+  !state.score->right_goals && state.current.clock.remaining==180 &&
+  state.current.field.side==11;
+}
 void validate_restart_context_structure(const BoundaryRestartContext& c) {
  if(static_cast<unsigned>(c.caller)>static_cast<unsigned>(BoundaryRestartCaller::scored_goal) ||
     (c.target_candidates && (c.target_candidates->known_mask&~15u)) ||
@@ -1708,16 +1726,15 @@ void validate_phase_session(const PhaseSessionState& state) {
         auto entry=state;entry.phase=FieldSessionPhase::keeper_area_defense_entry;
         if(!entry.control)throw std::invalid_argument("Missing route1 defender control");
         entry.control->motion_requested=2;validate_phase_session(entry);
-        const auto& f=state.current.field;
-        if(f.side!=11 || f.ball_owner!=12 || f.ball_x!=53 || f.ball_y!=132 || state.current.clock.remaining!=113 || !state.action || state.action->action!=0 || state.action->menu_route!=1 || state.action->power!=7 || !state.recovery || state.recovery->attack_subtype!=1 || state.recovery->ball_variant!=1 || state.recovery->opposing_player!=0 || !state.area_defense || state.area_defense->actions[0]!=4 || state.area_defense->actions[1]!=3 || !state.scheduling || f.selected_defenders!=2 || state.scheduling->selected_ids[0]!=0 || state.scheduling->selected_ids[1]!=2 || state.area_defender_cursor!=0 || state.control->motion_requested!=(state.phase==FieldSessionPhase::route1_defender_presentation_pending ? 2 : 0))
+        if(!is_route1_pending_presentation_boundary(state) || state.recovery->opposing_player!=0 || state.area_defender_cursor!=0 ||
+           state.control->motion_requested!=(state.phase==FieldSessionPhase::route1_defender_presentation_pending ? 2 : 0))
             throw std::invalid_argument("Unsupported route1 defender presentation boundary");
         return;
     }
     if(state.phase==FieldSessionPhase::route1_shot_presentation_pending) {
         auto prepared=state;prepared.phase=FieldSessionPhase::keeper_area_attack_prepared;
         validate_phase_session(prepared);
-        const auto& f=state.current.field;
-        if(f.side!=11 || f.ball_owner!=12 || f.ball_x!=53 || f.ball_y!=132 || state.current.clock.remaining!=113 || !state.action || state.action->action!=0 || state.action->menu_route!=1 || state.action->power!=7 || !state.recovery || state.recovery->attack_subtype!=1 || state.recovery->ball_variant!=1 || !state.area_defense || state.area_defense->actions[0]!=4 || state.area_defense->actions[1]!=3 || !state.scheduling || f.selected_defenders!=2 || state.scheduling->selected_ids[0]!=0 || state.scheduling->selected_ids[1]!=2)
+        if(!is_route1_pending_presentation_boundary(state))
             throw std::invalid_argument("Unsupported pending route1 shot presentation");
         return;
     }
@@ -2840,7 +2857,7 @@ void validate_phase_session(const PhaseSessionState& state) {
            field.ball_cell!=field_cell_at(field.ball_x,field.ball_y))
             throw std::invalid_argument("Kickoff ball must be at the initial carrier");
     }
-    if(kickoff_placed && (!state.score || (state.score->kickoff!=0 && state.score->kickoff!=4 && !(state.score->kickoff==1 && state.score->left_goals<=1 && !state.score->right_goals && state.current.clock.remaining==180 && state.current.field.side==11)) || !state.scheduling ||
+    if(kickoff_placed && (!state.score || (state.score->kickoff!=0 && state.score->kickoff!=4 && !is_captured_interval_kickoff_base(state)) || !state.scheduling ||
        (phase==64 ? state.current.field.ball_owner!=*state.kickoff_receiver :
                     state.current.field.ball_owner!=state.current.field.side+8) || state.current.field.elapsed>(state.score->kickoff==4 ? 1u : 0u) ||
        state.current.field.selected_defenders>1 || (state.current.field.selected_defenders && state.scheduling->selected_ids[0]!=state.current.field.side)))
@@ -2878,7 +2895,7 @@ void validate_phase_session(const PhaseSessionState& state) {
        !state.current.field.selected_defenders && !state.current.field.elapsed && state.scheduling && state.recovery && state.experience &&
        std::all_of(state.current.field.motion.begin(),state.current.field.motion.end(),[](const auto& player){return player.status==0;}) &&
        std::all_of(state.current.field.keepers.begin(),state.current.field.keepers.end(),[](const auto& keeper){return keeper.penalty==0 && keeper.stun==0;});
-    const bool captured_interval_kickoff=(phase>=60 && phase<=64) && state.score && state.score->kickoff==1 && state.score->left_goals<=1 && !state.score->right_goals && state.current.clock.remaining==180 && state.current.field.side==11 && state.action && state.action->action==1;
+    const bool captured_interval_kickoff=(phase>=60 && phase<=64) && is_captured_interval_kickoff_base(state) && state.action && state.action->action==1;
     if(goal_restart && !captured_initial_kickoff && !captured_interval_kickoff && (!state.score || state.score->kickoff!=4 || state.current.clock.ball_mode!=0 ||
        (state.current.field.side==11 ? (state.current.field.ball_owner<1 || state.current.field.ball_owner>10) : (state.current.field.side!=0 || state.current.field.ball_owner<12 || state.current.field.ball_owner>21)) ||
        state.current.field.elapsed>(state.score->kickoff==4 ? 1u : 0u) || state.current.field.selected_defenders>1 || !state.scheduling || !state.recovery ||

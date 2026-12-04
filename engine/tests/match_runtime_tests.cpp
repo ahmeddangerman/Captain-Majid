@@ -7884,6 +7884,35 @@ static void test_flight_contact_active_added_time_e233(const captain::MatchConte
   }
  }
 }
+static void test_lifecycle_bypasses_legacy_recording_guards(const captain::MatchRuntimeState& input,const captain::MatchContent& original) {
+ using namespace captain;
+ auto content=std::make_unique<MatchContent>(original);
+ content->data->movement->profiles.speeds.resize(1);
+ content->data->control_movement->carrier_speeds[0]=257;
+ auto setup_clock122=[&](bool with_lifecycle) {
+  auto state=std::make_unique<MatchRuntimeState>(input);
+  state->mode=MatchTimingMode::provisional_demo;
+  state->session.current.field.side=0;
+  state->session.current.field.ball_owner=3;
+  state->session.current.field.ball_x=52;
+  state->session.current.field.ball_y=116;
+  state->session.current.field.ball_cell=field_cell_at(52,116);
+  state->session.current.clock.remaining=122;
+  state->session.control->controlled_player=3;
+  state->session.control->decision_timer=1;
+  state->ball_fraction=MatchBallFraction{206,241};
+  if(with_lifecycle)
+   state->session.lifecycle=ClassicMatchLifecycleContext{
+    ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  return state;
+ };
+ auto legacy=setup_clock122(false);
+ const auto legacy_step=step_match(*legacy,client_input(*legacy,1,0),*content);
+ assert(legacy_step.unsupported==UnsupportedCapability::opponent_execution);
+ auto live=setup_clock122(true);
+ const auto live_step=step_match(*live,client_input(*live,1,0),*content);
+ assert(!live_step.unsupported && live_step.state.session.current.field.ball_x==53);
+}
 
 int main(int argc,char** argv) try {
 #ifdef _WIN32
@@ -8136,6 +8165,7 @@ int main(int argc,char** argv) try {
  test_flight_contact_save_provenance(deferred_human_shot_test->identity);
  test_pre_restart_oob_save_provenance(deferred_human_shot_test->identity);
  test_flight_contact_active_added_time_e233(deferred_human_shot_test->identity);
+ test_lifecycle_bypasses_legacy_recording_guards(deferred_retained_control_test->state,deferred_retained_control_test->content);
  return result;
 } catch(const std::exception& e) {
  std::cerr<<"Match runtime test exception: "<<e.what()<<'\n';return 1;
