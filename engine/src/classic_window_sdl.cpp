@@ -211,6 +211,7 @@ struct Match {
     std::uint8_t sprite_anim_tick=0;
     ClassicInputMap input_map{};
     bool socd=false;
+    bool debug_overlay=false;
 
     const MatchRuntimeState& view_state() const { return playback ? playback->state() : state; }
 };
@@ -628,12 +629,11 @@ void add_panel_line(Panel& panel,std::wstring wide,std::string ascii={}) {
 template<class Name>
 void add_menu_lines(Panel& panel,const std::array<std::uint8_t,4>& values,std::optional<unsigned> selected,ClassicLanguage lang,Name name) {
     for(unsigned idx=0;idx<directions.size();++idx) {
-        const std::wstring wmarker=(selected==idx ? L"> " : L"  ");
         const std::string amarker=(selected==idx ? "> " : "  ");
         auto wname=name(values[idx]);
         std::wstring dir_wide(classic_direction_label(static_cast<ClassicDirectionSlot>(idx),lang));
         std::string ascii_line=amarker+directions[idx]+" "+ascii_text(wname);
-        add_panel_line(panel,wmarker+dir_wide+L" "+wname,std::move(ascii_line));
+        add_panel_line(panel,classic_menu_item_text(dir_wide+L"  "+wname,selected==idx,lang),std::move(ascii_line));
     }
 }
 
@@ -770,9 +770,11 @@ Panel tactics_panel_for(const Match& match) {
         }
         const auto& cur=field.roster[ui.cursor_slot];
         add_panel_line(panel,
-            L"> #"+ltr_embed(ui.cursor_slot,rtl)+L" T"+ltr_embed(cur.type,rtl)+L" Lv"+ltr_embed(cur.level,rtl),
+            classic_menu_item_text(
+                classic_roster_entry_text(ui.cursor_slot,classic_player_type_name(cur.type,lang),lang)+
+                L" Lv"+ltr_embed(cur.level,rtl)+L" ("+ltr_embed(cur.stamina,rtl)+L")",true,lang),
             "> #"+std::to_string(ui.cursor_slot)+" T"+std::to_string(cur.type)+" Lv"+std::to_string(cur.level));
-        add_panel_line(panel,L"Z:Select/Swap Tab:Next","Z:Select/Swap Tab:Next");
+        add_panel_line(panel,L"Z:Select/Swap Tab:Next X:Back","Z:Select/Swap Tab:Next X:Back");
     } else {
         add_panel_line(panel,
             pick_wide(lang,L"[3/3] Substitutions",L"[3/3] \u0627\u0644\u062a\u0628\u062f\u064a\u0644\u0627\u062a",L"[3/3] \u9078\u624b\u4ea4\u4ee3"),
@@ -782,16 +784,41 @@ Panel tactics_panel_for(const Match& match) {
             "Camp "+std::to_string(bench.campaign)+" Subs "+std::to_string(bench.substitutions_used)+"/"+std::to_string(bench.max_substitutions));
         const auto& b=bench.slots[ui.bench_cursor];
         add_panel_line(panel,
-            std::wstring(ui.selecting_bench?L">B":L" B")+ltr_embed(ui.bench_cursor,rtl)+L" T"+ltr_embed(b.type,rtl)+L" St"+ltr_embed(b.stamina,rtl),
+            classic_menu_item_text(
+                classic_roster_entry_text(static_cast<std::uint8_t>(ui.bench_cursor+1u),classic_player_type_name(b.type,lang),lang)+
+                L" St"+ltr_embed(b.stamina,rtl),ui.selecting_bench,lang),
             std::string(ui.selecting_bench?">B":" B")+std::to_string(ui.bench_cursor)+" T"+std::to_string(b.type)+" St"+std::to_string(b.stamina));
         const std::uint8_t active_slot=ui.selecting_bench
             ? (ui.bench_cursor>=kClassicOutfieldBenchCount ? std::uint8_t{0} : ui.cursor_slot)
             : ui.cursor_slot;
         const auto& a=field.roster[active_slot];
         add_panel_line(panel,
-            std::wstring(ui.selecting_bench?L" -> #":L">-> #")+ltr_embed(active_slot,rtl)+L" T"+ltr_embed(a.type,rtl),
+            classic_menu_item_text(
+                classic_roster_entry_text(active_slot,classic_player_type_name(a.type,lang),lang),
+                !ui.selecting_bench,lang),
             std::string(ui.selecting_bench?" -> #":">-> #")+std::to_string(active_slot)+" T"+std::to_string(a.type));
-        add_panel_line(panel,L"Z:Sub X:Back Tab:Next","Z:Sub X:Back Tab:Next");
+        add_panel_line(panel,L"Z:Sub X/Bksp:Back Tab:Next","Z:Sub X:Back Tab:Next");
+    }
+    {
+        const bool show_b=(ui.tab==ClassicTacticsTab::substitution && ui.selecting_bench);
+        const std::uint8_t inspect_slot=ui.tab==ClassicTacticsTab::formation_defense
+            ? (field.ball_owner<=10u ? field.ball_owner : std::uint8_t{10}) : ui.cursor_slot;
+        const auto& sp=field.roster[std::min<std::size_t>(inspect_slot,10u)];
+        const auto& sb=bench.slots[std::min(ui.bench_cursor,kClassicBenchSlotCount-1u)];
+        const auto s_type=show_b && sb.type ? sb.type : sp.type;
+        const auto s_lv=show_b && sb.type ? sb.level : sp.level;
+        const auto s_st=show_b && sb.type ? sb.stamina : sp.stamina;
+        add_panel_line(panel,
+            pick_wide(lang,L"--- Player Specs ---",L"--- \u0645\u0648\u0627\u0635\u0641\u0627\u062a \u0627\u0644\u0644\u0627\u0639\u0628 ---",L"--- \u9078\u624b\u30b9\u30da\u30c3\u30af ---"),
+            "--- Player Specs ---");
+        add_panel_line(panel,
+            classic_roster_entry_text(show_b ? static_cast<std::uint8_t>(ui.bench_cursor+1u) : inspect_slot,
+                                      classic_player_type_name(s_type,lang),lang),
+            "Spec");
+        add_panel_line(panel,
+            pick_wide(lang,L"Lv ",L"\u0627\u0644\u0645\u0633\u062a\u0648\u0649 ",L"Lv ")+ltr_embed(s_lv,rtl)+
+            L" · "+pick_wide(lang,L"Stam ",L"\u0627\u0644\u0644\u064a\u0627\u0642\u0629 ",L"\u30ac\u30c3\u30c4 ")+ltr_embed(s_st,rtl),
+            "Lv "+std::to_string(s_lv)+" Stam "+std::to_string(s_st));
     }
     if(!ui.status_error.empty()) {
         const auto short_err=ui.status_error.substr(0,22);
@@ -913,10 +940,10 @@ Panel panel_for(const Match& match) {
             const unsigned first=selected.chooser.cursor>4?selected.chooser.cursor-4u:0u;
             const auto end=std::min<unsigned>(static_cast<unsigned>(selected.chooser.special_options.size()+1u),first+6u);
             for(unsigned idx=first;idx<end;++idx) {
-                const auto prefix=std::string(idx==selected.chooser.cursor?"> ":"  ");
-                const auto wprefix=std::wstring(idx==selected.chooser.cursor?L"> ":L"  ");
+                const bool sel=idx==selected.chooser.cursor;
+                const auto prefix=std::string(sel?"> ":"  ");
                 add_panel_line(panel,
-                    wprefix+classic_special_move_label(idx,lang),
+                    classic_menu_item_text(classic_special_move_label(idx,lang),sel,lang),
                     prefix+(idx ? "Special move "+std::to_string(idx) : "Normal move"));
             }
         }
@@ -938,9 +965,12 @@ Panel panel_for(const Match& match) {
             const auto& candidates=session.ordinary_pass_candidates->candidates;
             for(unsigned idx=0;idx<candidates.allied_count && idx<candidates.ids.size();++idx) {
                 const bool sel=idx==state.target_chooser->index;
+                const auto pid=candidates.ids[idx];
+                const auto ptype=field.roster[std::min<std::size_t>(pid,21u)].type;
+                const auto entry=classic_roster_entry_text(pid,classic_player_type_name(ptype,lang),lang);
                 add_panel_line(panel,
-                    std::wstring(sel?L"> ":L"  ")+classic_player_slot_text(candidates.ids[idx],lang),
-                    std::string(sel?"> Player ":"  Player ")+std::to_string(candidates.ids[idx]));
+                    classic_menu_item_text(entry,sel,lang),
+                    std::string(sel?"> Player ":"  Player ")+std::to_string(pid));
             }
         } else {
             add_panel_line(panel,std::wstring(chrome.pass_target_help),"Aim the gold cursor.");
@@ -1042,7 +1072,7 @@ std::wstring classic_hud_clock_wide(const PhaseSessionState& session,ClassicLang
     const std::wstring wmin(formatted.begin(),formatted.end());
     switch(language) {
     case ClassicLanguage::english:return L"Clock "+ltr_embed(session.current.clock.remaining,false)+L" ("+wmin+L")";
-    case ClassicLanguage::arabic:return L"\u0627\u0644\u0648\u0642\u062a "+ltr_embed(session.current.clock.remaining,true)+L" (\u200e"+wmin+L"\u200e)";
+    case ClassicLanguage::arabic:return L"\u0627\u0644\u0648\u0642\u062a "+ltr_embed(session.current.clock.remaining,true)+L" \u00b7 \u200e"+wmin+L"\u200e";
     case ClassicLanguage::japanese:return L"\u6642\u9593 "+ltr_embed(session.current.clock.remaining,false)+L" ("+wmin+L")";
     }
     return L"";
@@ -1383,6 +1413,20 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,L"F5 save checkpoint","F5 save checkpoint",
                          side,612,sidebar_width,24,15,ink,false,rtl,false,false);
     }
+    if(match.debug_overlay) {
+        const auto ball=match_ball_view(state);
+        const auto stg=session.experience ? session.experience->opponent_stage : std::uint8_t{0};
+        const std::string dbg="DBG | Ph="+std::to_string(static_cast<unsigned>(session.phase))+
+            " Seq="+std::to_string(state.last_sequence)+
+            " Clk="+std::to_string(session.current.clock.remaining)+
+            " Ball=("+std::to_string(ball.x)+","+std::to_string(ball.y)+")"+
+            " Own="+std::to_string(field.ball_owner)+
+            " Side="+std::to_string(field.side)+
+            " Stg="+std::to_string(stg);
+        const std::wstring wdbg(dbg.begin(),dbg.end());
+        fill(renderer,pitch.x,pitch.y-24,pitch.w,20,ink);
+        cache.draw_label(renderer,wdbg,dbg,pitch.x+6,pitch.y-22,pitch.w-12,16,13,gold,false,false,false,false);
+    }
     if(paused || !message.empty()) {
         fill(renderer,0,664,width,56,ink);
         const std::wstring wmsg=message.empty()
@@ -1542,10 +1586,18 @@ int play(const Options& options,Match& match) {
                 const auto scancode=event.key.keysym.scancode;
                 if(scancode==SDL_SCANCODE_F2) {
                     match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
-                } else if(scancode==SDL_SCANCODE_T && match.flow.stage==ClassicMatchFlowStage::interval &&
+                } else if(scancode==SDL_SCANCODE_F3) {
+                    match.debug_overlay=!match.debug_overlay;
+                } else if((scancode==SDL_SCANCODE_T || scancode==SDL_SCANCODE_BACKSPACE) &&
+                          match.flow.stage==ClassicMatchFlowStage::interval &&
                           match.password_ui.mode==ClassicPasswordOverlayMode::hidden) {
-                    match.tactics_overlay=!match.tactics_overlay;
-                    if(match.tactics_overlay)sync_tactics_ui_from_session(match);
+                    if(scancode==SDL_SCANCODE_T || !match.tactics_overlay) {
+                        match.tactics_overlay=!match.tactics_overlay;
+                        if(match.tactics_overlay)sync_tactics_ui_from_session(match);
+                    } else {
+                        const auto mask=sdl_pad_mask_for_event(event.key.keysym);
+                        if(mask)handle_classic_tactics_input(match,mask);
+                    }
                 } else if(scancode==SDL_SCANCODE_P && match.password_content) {
                     if(match.password_ui.mode==ClassicPasswordOverlayMode::hidden) {
                         if(!open_classic_password_display(match,std::array<std::uint8_t,2>{0u,0u}))

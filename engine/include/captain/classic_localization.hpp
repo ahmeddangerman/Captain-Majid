@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace captain {
@@ -111,6 +112,41 @@ std::wstring classic_restart_duel_text(std::uint8_t attack,std::uint8_t keeper,
                                       std::optional<std::uint8_t> result,ClassicLanguage language);
 std::wstring classic_defender_order_text(unsigned index_one_based, unsigned total, ClassicLanguage language);
 std::wstring classic_replay_step_text(std::uint64_t current_step, std::uint64_t total_steps, ClassicLanguage language);
+
+// General RTL layout policy helpers so menus, rosters, dialogue prompts, and panels
+// mirror element ordering (cursors on right, dialogue advance indicator on left, jersey numbers on right).
+enum class ClassicUiSide : std::uint8_t {
+    left = 0,
+    right = 1
+};
+
+struct ClassicRtlLayout {
+    bool right_to_left = false;
+    ClassicUiSide menu_cursor_side = ClassicUiSide::left;
+    ClassicUiSide advance_indicator_side = ClassicUiSide::right;
+    ClassicUiSide jersey_number_side = ClassicUiSide::left;
+};
+
+constexpr ClassicRtlLayout classic_rtl_layout(ClassicLanguage language) noexcept {
+    if (is_classic_rtl(language)) {
+        return {true, ClassicUiSide::right, ClassicUiSide::left, ClassicUiSide::right};
+    }
+    return {false, ClassicUiSide::left, ClassicUiSide::right, ClassicUiSide::left};
+}
+
+// Formats a selectable menu row with cursor indicator placed according to language direction.
+std::wstring classic_menu_item_text(std::wstring_view label, bool selected, ClassicLanguage language);
+// Formats a roster entry with jersey number placed on the leading side (left in LTR, right in Arabic RTL).
+std::wstring classic_roster_entry_text(std::uint8_t jersey_number, std::wstring_view name, ClassicLanguage language);
+// Formats dialogue text with an advance indicator at the end of reading order (right in LTR, left in Arabic RTL).
+std::wstring classic_dialogue_prompt_text(std::wstring_view text, bool show_advance_indicator, ClassicLanguage language);
+
+// Swappable player name bank: defaults to original Japanese names in Arabic until an explicit
+// ClassicNameBankOverride table (or classic dub table) is supplied.
+using ClassicNameBankOverride = std::unordered_map<std::uint8_t, std::wstring>;
+std::wstring classic_player_type_name(std::uint8_t player_type,
+                                      ClassicLanguage language,
+                                      const ClassicNameBankOverride* custom_names = nullptr);
 struct ClassicLifecycleText {
     std::wstring title,help;
     std::vector<std::wstring> rows;

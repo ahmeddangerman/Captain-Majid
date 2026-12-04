@@ -58,7 +58,25 @@ int main() {
         require(classic_clock_text(113, ClassicLanguage::english) == L"Clock  113", "clock EN");
         require(classic_replay_step_text(1294, 1890, ClassicLanguage::english) == L"Step 1294 / 1890", "replay step EN");
 
-        // 6. Banner coverage across all enum values
+        // 6. General RTL layout mirroring, menu cursor, roster formatting & swappable name bank
+        const auto ar_layout = classic_rtl_layout(ClassicLanguage::arabic);
+        const auto en_layout = classic_rtl_layout(ClassicLanguage::english);
+        require(ar_layout.right_to_left && ar_layout.menu_cursor_side == ClassicUiSide::right &&
+                ar_layout.advance_indicator_side == ClassicUiSide::left &&
+                ar_layout.jersey_number_side == ClassicUiSide::right, "Arabic RTL layout policy");
+        require(!en_layout.right_to_left && en_layout.menu_cursor_side == ClassicUiSide::left &&
+                en_layout.advance_indicator_side == ClassicUiSide::right &&
+                en_layout.jersey_number_side == ClassicUiSide::left, "English LTR layout policy");
+        require(classic_menu_item_text(L"تسديدة", true, ClassicLanguage::arabic) == L"\u25c4  تسديدة", "AR right cursor");
+        require(classic_menu_item_text(L"Shot", true, ClassicLanguage::english) == L">  Shot", "EN left cursor");
+        require(classic_roster_entry_text(10, L"تسوباسا", ClassicLanguage::arabic) == L"\u200e10\u200e  تسوباسا", "AR roster entry");
+        require(classic_roster_entry_text(10, L"Tsubasa", ClassicLanguage::english) == L"#10 Tsubasa", "EN roster entry");
+        require(classic_dialogue_prompt_text(L"تقدم", true, ClassicLanguage::arabic) == L"تقدم  \u25cf", "AR advance indicator");
+        require(classic_player_type_name(32, ClassicLanguage::arabic) == L"ميسوغي", "AR default uses Japanese name");
+        const ClassicNameBankOverride dub_override{{32u, L"مازن"}};
+        require(classic_player_type_name(32, ClassicLanguage::arabic, &dub_override) == L"مازن", "AR swappable override");
+
+        // 7. Banner coverage across all enum values
         for (unsigned i = 0; i <= static_cast<unsigned>(ClassicBannerKind::replay_ended); ++i) {
             const auto kind = static_cast<ClassicBannerKind>(i);
             require(!classic_banner_text(kind, ClassicLanguage::english).empty(), "empty EN banner");

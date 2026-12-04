@@ -366,6 +366,52 @@ std::wstring classic_replay_step_text(std::uint64_t current_step, std::uint64_t 
     return L"Step " + cur + L" / " + tot;
 }
 
+std::wstring classic_menu_item_text(std::wstring_view label, bool selected, ClassicLanguage language) {
+    const auto layout = classic_rtl_layout(language);
+    if (layout.menu_cursor_side == ClassicUiSide::right) {
+        // Under DT_RTLREADING | DT_RIGHT, leading characters appear on the right edge.
+        return std::wstring(selected ? L"\u25c4  " : L"   ") + std::wstring(label);
+    }
+    return std::wstring(selected ? L">  " : L"   ") + std::wstring(label);
+}
+
+std::wstring classic_roster_entry_text(std::uint8_t jersey_number, std::wstring_view name, ClassicLanguage language) {
+    const auto layout = classic_rtl_layout(language);
+    const auto digits = ltr_number(jersey_number, layout.right_to_left);
+    if (layout.jersey_number_side == ClassicUiSide::right) {
+        return digits + L"  " + std::wstring(name);
+    }
+    return L"#" + digits + L" " + std::wstring(name);
+}
+
+std::wstring classic_dialogue_prompt_text(std::wstring_view text, bool show_advance_indicator, ClassicLanguage language) {
+    if (!show_advance_indicator) {
+        return std::wstring(text);
+    }
+    const auto layout = classic_rtl_layout(language);
+    // Append in logical reading order so Arabic RTL places the ball/triangle indicator on the left end.
+    return std::wstring(text) + (layout.advance_indicator_side == ClassicUiSide::left ? L"  \u25cf" : L"  \u25bc");
+}
+
+std::wstring classic_player_type_name(std::uint8_t player_type,
+                                      ClassicLanguage language,
+                                      const ClassicNameBankOverride* custom_names) {
+    if (custom_names != nullptr) {
+        if (const auto it = custom_names->find(player_type); it != custom_names->end()) {
+            return it->second;
+        }
+    }
+    // Verified named constant in public engine headers; Arabic defaults to original Japanese
+    // transliteration until a dedicated classic Arabic dub naming table is loaded.
+    if (player_type == 32u) {
+        return std::wstring(pick(language, L"Misugi", L"ميسوغي", L"三杉淳"));
+    }
+    const auto num = ltr_number(player_type, is_classic_rtl(language));
+    if (language == ClassicLanguage::arabic) return L"اللاعب (نوع " + num + L")";
+    if (language == ClassicLanguage::japanese) return L"選手 (タイプ " + num + L")";
+    return L"Type " + num;
+}
+
 std::optional<ClassicLifecycleText> classic_lifecycle_text(const PhaseSessionState& s,ClassicLanguage language) {
     const auto text=[&](std::wstring_view en,std::wstring_view ar,std::wstring_view ja) {
         return std::wstring(pick(language,en,ar,ja));
