@@ -1000,28 +1000,168 @@ void test_replay_theater_and_keybind_help_overlays() {
     const auto rows_ar = help.build_rows(&imap, captain::ClassicLanguage::arabic);
     const auto rows_ja = help.build_rows(&imap, captain::ClassicLanguage::japanese);
     CHECK(rows_en.size() == 9u && rows_ar.size() == 9u && rows_ja.size() == 9u);
-    CHECK(rows_en[1].key_label.find(L"K") != std::wstring::npos);
+    CHECK(rows_en[0].key_label.find(L"K") != std::wstring::npos);
     CHECK(help.title_text(captain::ClassicLanguage::arabic).find(L"F1") != std::wstring::npos);
     CHECK(!help.controls_hint_text(captain::ClassicLanguage::japanese).empty());
     help.close();
     CHECK(!help.active());
 }
 
+void test_keybind_rebinding_and_frontend_stage_selector() {
+    ++g_groups;
+
+    const auto temp_dir = std::filesystem::temp_directory_path() / "cmj_block22_keybinds_test";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+
+    captain::ClassicHostOfflineExtras extras;
+    extras.configure_save_directory(temp_dir);
+    auto input_map = captain::default_classic_keyboard_map();
+    extras.custom_keybinds().apply_to_input_map(input_map);
+
+    auto& help = extras.mutable_keybind_help();
+    help.open();
+    CHECK(help.active() && help.cursor() == 0u && !help.listening());
+
+    // 1. Rebind Confirm (cursor 0) -> 'K' and verify atomic persistence to keybinds.json.
+    help.begin_listening(captain::ClassicLanguage::english);
+    CHECK(help.listening());
+    CHECK(help.handle_listen_key('K', extras, input_map, captain::ClassicLanguage::english));
+    CHECK(!help.listening());
+    CHECK(extras.custom_keybinds().confirm_vk == 'K');
+    CHECK(captain::sample_classic_pad(captain::ClassicPadSampler{}, input_map, std::vector<std::uint16_t>{'K'}).buttons.held == 0x80u);
+    CHECK(std::filesystem::exists(temp_dir / "keybinds.json"));
+
+    // 2. Reject duplicate conflict & reserved keys without clobbering existing bindings.
+    help.move_cursor(1); // Cancel/Menu
+    CHECK(help.cursor() == 1u);
+    help.begin_listening(captain::ClassicLanguage::arabic);
+    CHECK(!help.handle_listen_key('K', extras, input_map, captain::ClassicLanguage::arabic));
+    CHECK(!help.listening());
+    CHECK(extras.custom_keybinds().cancel_vk == 'X');
+    CHECK(!help.status_message().empty());
+
+    help.begin_listening(captain::ClassicLanguage::japanese);
+    CHECK(!help.handle_listen_key(0x70u, extras, input_map, captain::ClassicLanguage::japanese)); // F1 reserved
+    CHECK(extras.custom_keybinds().cancel_vk == 'X');
+
+    // 3. Reloading a fresh ClassicHostOfflineExtras restores custom keybinds from keybinds.json.
+    {
+        captain::ClassicHostOfflineExtras reloaded;
+        reloaded.configure_save_directory(temp_dir);
+        CHECK(reloaded.custom_keybinds().confirm_vk == 'K');
+        auto reloaded_map = captain::default_classic_keyboard_map();
+        reloaded.custom_keybinds().apply_to_input_map(reloaded_map);
+        CHECK(captain::sample_classic_pad(captain::ClassicPadSampler{}, reloaded_map, std::vector<std::uint16_t>{'K'}).buttons.held == 0x80u);
+    }
+
+    // 4. Binding Confirm to RShift (0xA1) cleanly replaces Select without transient duplicate exception.
+    {
+        captain::ClassicHostCustomKeybinds swap_rshift{};
+        swap_rshift.confirm_vk = 0xA1u;
+        swap_rshift.speed_tab_vk = 'K';
+        auto m2 = captain::default_classic_keyboard_map();
+        swap_rshift.apply_to_input_map(m2);
+        CHECK(captain::sample_classic_pad(captain::ClassicPadSampler{}, m2, std::vector<std::uint16_t>{0xA1u}).buttons.held == 0x80u);
+        CHECK(captain::sample_classic_pad(captain::ClassicPadSampler{}, m2, std::vector<std::uint16_t>{'K'}).buttons.held == 0x20u);
+    }
+
+    // 5. Reset to defaults restores Z/X/Space/Tab/T/P and persists.
+    help.reset_to_defaults(extras, input_map, captain::ClassicLanguage::english);
+    CHECK(extras.custom_keybinds().confirm_vk == 'Z');
+    CHECK(extras.custom_keybinds().cancel_vk == 'X');
+    CHECK(extras.custom_keybinds().pause_vk == 0x20u);
+    CHECK(extras.custom_keybinds().speed_tab_vk == 0x09u);
+    CHECK(extras.custom_keybinds().tactics_vk == 'T');
+    CHECK(extras.custom_keybinds().password_vk == 'P');
+    CHECK(captain::sample_classic_pad(captain::ClassicPadSampler{}, input_map, std::vector<std::uint16_t>{'Z'}).buttons.held == 0x80u);
+
+    const auto rows_ar = help.build_rows(&input_map, &extras.custom_keybinds(), captain::ClassicLanguage::arabic);
+    CHECK(rows_ar.size() == 9u && rows_ar[1].selected);
+    std::filesystem::remove_all(temp_dir, ec);
+
+    // 6. Frontend 34-stage selector + difficulty cycling + stage kickoff session setup.
+    CHECK(extras.selected_campaign_stage() == 0u);
+    extras.cycle_selected_campaign_stage(-1);
+    CHECK(extras.selected_campaign_stage() == 33u);
+    extras.cycle_selected_campaign_stage(2);
+    CHECK(extras.selected_campaign_stage() == 1u);
+    extras.set_selected_campaign_stage(16u);
+    CHECK(extras.selected_campaign_stage() == 16u);
+
+    const auto diff_before = extras.difficulty().id;
+    extras.cycle_difficulty(1);
+    CHECK(extras.difficulty().id != diff_before);
+
+    CHECK(extras.frontend_stage_selector_line(captain::ClassicLanguage::english).find(L"17/34") != std::wstring::npos);
+    CHECK(!extras.frontend_stage_selector_line(captain::ClassicLanguage::arabic).empty());
+    CHECK(!extras.frontend_stage_selector_line(captain::ClassicLanguage::japanese).empty());
+    CHECK(!extras.frontend_controls_line(captain::ClassicLanguage::arabic).empty());
+
+    // Build synthetic MatchContent with fixture catalog + world_step to verify stage 1..34 jump.
+    captain::ShotContent shot{};
+    captain::WorldStepContent ws{};
+    ws.chase_speeds.fill(10u);
+    ws.stamina_curve.fill(400u);
+    shot.world_step = ws;
+    shot.field_players.ordinary.fill(0u);
+    shot.field_players.generic_slot_offsets.fill(0u);
+    shot.field_players.team_types.assign(38u, 0u);
+    shot.field_players.skills.assign(1u, std::array<std::uint8_t, 31>{});
+    shot.goalkeepers.ordinary.fill(0u);
+    shot.goalkeepers.generic_slot_offsets.fill(0u);
+    shot.goalkeepers.team_types.assign(38u, 0u);
+    shot.goalkeepers.skills.assign(1u, std::array<std::uint8_t, 8>{});
+    auto fixtures = std::make_shared<captain::ClassicFixtureCatalog>();
+    for (std::size_t i = 0u; i < 11u; ++i) {
+        fixtures->home_seeds[i] = static_cast<std::uint8_t>(i + 1u);
+        fixtures->home_seeds[12u + i] = static_cast<std::uint8_t>(i + 12u);
+        fixtures->home_seeds[24u + i] = static_cast<std::uint8_t>(i + 20u);
+    }
+    for (std::size_t i = 0u; i < 10u; ++i) {
+        fixtures->home_seeds[35u + i] = static_cast<std::uint8_t>(i + 15u);
+    }
+    fixtures->home_seeds[11] = 0u;
+    fixtures->home_seeds[23] = 2u;
+    fixtures->home_seeds[45] = 1u;
+    fixtures->team_records[16] = std::vector<std::uint8_t>{0x12u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 15u};
+    fixtures->team_records[33] = std::vector<std::uint8_t>{0x21u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 15u};
+    shot.classic_fixtures = fixtures;
+
+    captain::MatchContent content{};
+    content.data = shot;
+    captain::MatchRuntimeState jumped{};
+    CHECK(captain::apply_classic_frontend_stage_selection(16u, content, jumped));
+    CHECK(jumped.session.phase == captain::FieldSessionPhase::goal_kickoff_pending);
+    CHECK(jumped.session.experience && jumped.session.experience->opponent_stage == 16u);
+    CHECK(jumped.session.experience->campaign == 2u);
+
+    CHECK(captain::apply_classic_frontend_stage_selection(33u, content, jumped));
+    CHECK(jumped.session.experience && jumped.session.experience->opponent_stage == 33u);
+    CHECK(jumped.session.experience->campaign == 2u);
+}
+
 } // namespace
 
 int main() {
-    test_aspect_mode_and_viewport();
-    test_builtin_presets();
-    test_parameter_validation_and_bounds();
-    test_external_shader_path_security();
-    test_json_serialization_and_parsing();
-    test_malformed_json_and_manifest_rejection();
-    test_shader_source_emitters();
-    test_software_postprocess_and_present_frame();
-    test_host_offline_extras();
-    test_save_browser_8_slots_and_validation();
-    test_post_match_campaign_summary_and_localized_slot_errors();
-    test_replay_theater_and_keybind_help_overlays();
+    try {
+        test_aspect_mode_and_viewport();
+        test_builtin_presets();
+        test_parameter_validation_and_bounds();
+        test_external_shader_path_security();
+        test_json_serialization_and_parsing();
+        test_malformed_json_and_manifest_rejection();
+        test_shader_source_emitters();
+        test_software_postprocess_and_present_frame();
+        test_host_offline_extras();
+        test_save_browser_8_slots_and_validation();
+        test_post_match_campaign_summary_and_localized_slot_errors();
+        test_replay_theater_and_keybind_help_overlays();
+        test_keybind_rebinding_and_frontend_stage_selector();
+    } catch (const std::exception& err) {
+        std::cerr << "EXCEPTION: " << err.what() << "\n";
+        return 1;
+    }
 
     std::cout << "classic_agy_shader_presets_tests: PASS ("
               << g_groups << " test groups, "

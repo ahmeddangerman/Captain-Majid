@@ -517,6 +517,64 @@ void check_trilingual_rtl_postmatch_and_mod_banner(SDL_Renderer* renderer,SDL_Su
     require(any_pixel_color(surface,380,160,930,570,gold),"Keybind help card did not draw in SDL");
     match->extras.mutable_keybind_help().close();
 }
+
+void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    const auto temp_dir=fs::temp_directory_path()/"cmj_block22_sdl_rebind_test";
+    std::error_code ec;
+    fs::remove_all(temp_dir,ec);
+
+    Options opts=options;
+    opts.save_dir=temp_dir;
+    auto match=std::make_unique<Match>();
+    load(*match,opts);
+    match->language=ClassicLanguage::arabic;
+
+    // 1. Live rebind in SDL F1 Keybind Help updates Match::input_map, Match::kb_buttons, and keybinds.json.
+    auto& help=match->extras.mutable_keybind_help();
+    help.open();
+    help.begin_listening(match->language);
+    require(help.handle_listen_key('K',match->extras,match->input_map,match->language),
+            "SDL keybind rebind failed to assign K to Confirm");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,160,930,570,gold),"Keybind rebind overlay did not draw in SDL");
+    help.close();
+
+    PracticeSdlInput dummy_input;
+    classic_sdl_key_update(*match,'K',true);
+    match->state.session.phase=FieldSessionPhase::ordinary_human_pass_target;
+    const auto live=take_live_input(*match,dummy_input);
+    require(live && (live->keys.pressed & 0x80u)!=0u,"Rebound key K did not drive SDL Confirm input");
+    classic_sdl_key_update(*match,'K',false);
+
+    // Reloading from --save-dir picks up persisted keybinds.json into Match::input_map.
+    {
+        auto reloaded=std::make_unique<Match>();
+        load(*reloaded,opts);
+        require(reloaded->extras.custom_keybinds().confirm_vk=='K',
+                "Reloaded SDL Match did not restore keybinds.json");
+        require(sample_classic_pad(ClassicPadSampler{},reloaded->input_map,std::vector<std::uint16_t>{'K'}).buttons.held==0x80u,
+                "Reloaded SDL Match input_map missing rebound Confirm key");
+    }
+    fs::remove_all(temp_dir,ec);
+
+    // 2. Frontend 34-stage selector & stage jump in SDL.
+    auto pwd_and_shot=make_bridge_pack_data(*match->content.data);
+    auto fixtures_copy=std::make_shared<ClassicFixtureCatalog>(*pwd_and_shot.second.classic_fixtures);
+    fixtures_copy->team_records[16]=std::vector<std::uint8_t>{0x12u,0u,0u,0u,0u,0u,0u,0u,0u,15u};
+    pwd_and_shot.second.classic_fixtures=fixtures_copy;
+    match->content.data=pwd_and_shot.second;
+    match->extras.enable_frontend_shell(ClassicLanguage::arabic);
+    match->extras.set_selected_campaign_stage(16u);
+    match->extras.cycle_difficulty(1);
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,220,160,760,570,gold),"Frontend 34-stage selector did not draw gold border in SDL");
+
+    require(apply_classic_frontend_stage_selection(match->extras.selected_campaign_stage(),match->content,match->state),
+            "Frontend stage 17 selection failed in SDL");
+    sync_telemetry_on_load(*match);
+    require(match->state.session.experience && match->state.session.experience->opponent_stage==16u,
+            "Frontend launch did not initialize stage 17 session");
+}
 }
 
 int main(int argc,char** argv) {
@@ -588,6 +646,7 @@ int main(int argc,char** argv) {
         check_interactive_tactics(renderer.get(),surface.get(),options);
         check_original_password_display_and_resume(renderer.get(),surface.get(),options);
         check_trilingual_rtl_postmatch_and_mod_banner(renderer.get(),surface.get(),options);
+        check_keybind_rebind_and_frontend_stage_jump(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
