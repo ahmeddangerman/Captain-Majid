@@ -397,6 +397,317 @@ void host_mod_manager_integration() {
     const auto custom_ar = captain::classic_player_type_name(32u, captain::ClassicLanguage::arabic, ar_names);
     CHECK(custom_ar == L"\u0645\u0627\u0632\u0646 \u0627\u0644\u0645\u062E\u0635\u0635");
     CHECK(host_mods.active_mod_title(captain::ClassicLanguage::arabic) == L"\u062D\u0632\u0645\u0629 \u062A\u062C\u0631\u0628\u0629");
+    CHECK(!host_mods.has_scripts());
+    CHECK(host_mods.script_fingerprint() == 0u);
+
+    fs::remove_all(dir);
+}
+
+void host_mod_manager_scripts_and_hooks() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "cmj_host_mod_scripts_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    {
+        std::ofstream f(dir / "manifest.json", std::ios::binary);
+        f << R"({
+  "schema_version": 1,
+  "pack_id": "test.scripts.kit",
+  "version": "1.0.0",
+  "title": {"en": "Script Kit", "ar": "حزمة سكربت", "ja": "スクリプトキット"},
+  "author": "Antigravity",
+  "license": "MIT",
+  "target_engine_api": "1.0.0",
+  "layers": {}
+})";
+    }
+    {
+        std::ofstream f(dir / "scripts.json", std::ios::binary);
+        f << R"({
+  "version": 1,
+  "variables": [
+    {"name": "away_score", "type": "integer", "min": 0, "max": 99, "initial": 0, "writable": false},
+    {"name": "banner_code", "type": "integer", "min": 0, "max": 9999, "initial": 0, "writable": true},
+    {"name": "banner_triggered", "type": "boolean", "min": 0, "max": 1, "initial": 0, "writable": true},
+    {"name": "difficulty_id", "type": "integer", "min": 0, "max": 3, "initial": 0, "writable": false},
+    {"name": "goals_observed", "type": "integer", "min": 0, "max": 99, "initial": 0, "writable": true},
+    {"name": "halftime_recovery_bonus_bps", "type": "basis_points", "min": -2500, "max": 5000, "initial": 0, "writable": true},
+    {"name": "home_score", "type": "integer", "min": 0, "max": 99, "initial": 0, "writable": false},
+    {"name": "match_period", "type": "integer", "min": 0, "max": 5, "initial": 1, "writable": false},
+    {"name": "stamina_ticks", "type": "integer", "min": 0, "max": 10000, "initial": 0, "writable": true}
+  ],
+  "scripts": [
+    {"id": "a_kickoff", "hook": "on_kickoff", "enabled": true, "source": "if (match_period == 1) { banner_code = 1; banner_triggered = true; }"},
+    {"id": "b_stamina", "hook": "on_stamina_tick", "enabled": true, "source": "stamina_ticks = stamina_ticks + 1;"},
+    {"id": "c_halftime", "hook": "on_halftime", "enabled": true, "source": "if (difficulty_id != 0) { if (home_score < away_score) { halftime_recovery_bonus_bps = 1200bp; } else { halftime_recovery_bonus_bps = 400bp; } banner_code = 2; banner_triggered = true; }"},
+    {"id": "d_goal", "hook": "on_goal", "enabled": true, "source": "goals_observed = min(goals_observed + 1, 99); banner_code = 3; banner_triggered = true;"}
+  ]
+})";
+    }
+
+    auto load_mgr = [&](captain::ClassicHostModManager& mgr) {
+        captain::ClassicHostStoryController story{};
+        captain::ClassicAudioMixer audio{};
+        captain::ClassicHostOfflineExtras extras{};
+        std::optional<captain::ClassicSpritePackRenderer> sprites{};
+        mgr.load_mod_pack(dir, story, audio, extras, sprites);
+    };
+
+    captain::ClassicHostModManager a{};
+    captain::ClassicHostModManager b{};
+    load_mgr(a);
+    load_mgr(b);
+
+    CHECK(a.has_mod() && a.has_scripts());
+    CHECK(a.script_fingerprint() != 0u);
+    CHECK(a.script_fingerprint() == b.script_fingerprint());
+
+    // Safe read/write register checks.
+    std::string reg_err;
+    CHECK(!a.write_script_register("difficulty_id", 1, &reg_err) && !reg_err.empty());
+    CHECK(!a.write_script_register("banner_code", 10000, &reg_err) && !reg_err.empty());
+    CHECK(!a.write_script_register("banner_triggered", 2, &reg_err) && !reg_err.empty());
+    CHECK(!a.write_script_register("missing_var", 1, &reg_err) && !reg_err.empty());
+    CHECK(a.write_script_register("stamina_ticks", 5, &reg_err) && reg_err.empty());
+    CHECK(a.read_script_register("stamina_ticks") == 5);
+    a.reset_script_registers();
+    CHECK(a.read_script_register("stamina_ticks") == 0);
+
+    // Deterministic execution across all 4 core match hooks on two independent managers.
+    captain::ClassicModHookInput kickoff_in{};
+    kickoff_in.difficulty = captain::ClassicDifficulty::story;
+    kickoff_in.period = 1u;
+    const auto ka = a.run_match_hook(ScriptHook::on_kickoff, kickoff_in);
+    const auto kb = b.run_match_hook(ScriptHook::on_kickoff, kickoff_in);
+    CHECK(ka.ok && ka.executed && ka.instructions_used > 0u);
+    CHECK(ka.effective_budget == captain::ClassicHostModManager::kMaxScriptInstructionBudget);
+    CHECK(ka.banner_triggered && ka.banner_code == 1 && ka.has_notification);
+    CHECK(ka.banner_message == kb.banner_message && ka.telemetry_summary == kb.telemetry_summary);
+    CHECK(ka.instructions_used == kb.instructions_used);
+    CHECK(!ka.banner_message.empty() && !ka.banner_message_wide.empty());
+    CHECK(ka.telemetry_summary.find("on_kickoff") != std::string::npos);
+    CHECK(!a.format_hook_banner(ka, captain::ClassicLanguage::arabic).empty());
+    CHECK(!a.format_hook_banner(ka, captain::ClassicLanguage::japanese).empty());
+
+    // on_stamina_tick increments counter without triggering a false banner from previous hook.
+    const auto sa = a.run_match_hook(ScriptHook::on_stamina_tick, kickoff_in);
+    const auto sb = b.run_match_hook(ScriptHook::on_stamina_tick, kickoff_in);
+    CHECK(sa.ok && sa.executed && !sa.banner_triggered && !sa.has_notification);
+    CHECK(a.read_script_register("stamina_ticks") == 1);
+    CHECK(b.read_script_register("stamina_ticks") == 1);
+    CHECK(sa.telemetry_summary == sb.telemetry_summary);
+
+    // on_halftime sets modifier + banner in non-original mode.
+    captain::ClassicModHookInput ht_in{};
+    ht_in.difficulty = captain::ClassicDifficulty::story;
+    ht_in.period = 1u;
+    ht_in.home_score = 0u;
+    ht_in.away_score = 2u;
+    const auto ha = a.run_match_hook(ScriptHook::on_halftime, ht_in);
+    const auto hb = b.run_match_hook(ScriptHook::on_halftime, ht_in);
+    CHECK(ha.ok && ha.executed && ha.has_notification && ha.banner_triggered && ha.banner_code == 2);
+    CHECK(ha.halftime_recovery_bonus_bps == 1200);
+    CHECK(ha.banner_message == hb.banner_message);
+    CHECK(ha.banner_message.find("+1200 bps") != std::string::npos);
+
+    // on_goal tracks goals deterministically.
+    const auto ga = a.run_match_hook(ScriptHook::on_goal, ht_in);
+    const auto gb = b.run_match_hook(ScriptHook::on_goal, ht_in);
+    CHECK(ga.ok && ga.executed && ga.banner_triggered && ga.banner_code == 3);
+    CHECK(a.read_script_register("goals_observed") == 1);
+    CHECK(b.read_script_register("goals_observed") == 1);
+    CHECK(ga.telemetry_summary == gb.telemetry_summary);
+
+    // Original mode locks effective gameplay modifiers to identity even if script ran.
+    captain::ClassicModHookInput orig_in = ht_in;
+    orig_in.difficulty = captain::ClassicDifficulty::original;
+    const auto orig_ht = a.run_match_hook(ScriptHook::on_halftime, orig_in);
+    CHECK(orig_ht.ok);
+    CHECK(orig_ht.halftime_recovery_bonus_bps == 0);
+    CHECK(orig_ht.stamina_drain_scale_bps == kDifficultyScaleIdentityBps);
+
+    fs::remove_all(dir);
+}
+
+void host_mod_manager_invalid_and_runaway_scripts() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "cmj_host_mod_runaway_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    {
+        std::ofstream f(dir / "manifest.json", std::ios::binary);
+        f << R"({
+  "schema_version": 1,
+  "pack_id": "test.runaway.kit",
+  "version": "1.0.0",
+  "title": {"en": "Runaway Kit"},
+  "author": "Antigravity",
+  "license": "MIT",
+  "target_engine_api": "1.0.0",
+  "layers": {}
+})";
+    }
+    {
+        std::ofstream f(dir / "scripts.json", std::ios::binary);
+        f << R"({
+  "version": 1,
+  "variables": [
+    {"name": "counter", "type": "integer", "min": 0, "max": 1000, "initial": 42, "writable": true}
+  ],
+  "scripts": [
+    {"id": "runaway_loop", "hook": "on_kickoff", "enabled": true, "source": "counter = 99; while (true) { counter = (counter + 1) % 1000; }"}
+  ]
+})";
+    }
+
+    captain::ClassicHostStoryController story{};
+    captain::ClassicAudioMixer audio{};
+    captain::ClassicHostOfflineExtras extras{};
+    std::optional<captain::ClassicSpritePackRenderer> sprites{};
+    captain::ClassicHostModManager mgr{};
+    mgr.load_mod_pack(dir, story, audio, extras, sprites);
+    CHECK(mgr.has_scripts());
+    const auto fp_before = mgr.script_fingerprint();
+
+    // Requesting > 10000 budget must clamp strictly to 10000 and roll back registers atomically.
+    captain::ClassicModHookInput input{};
+    input.difficulty = captain::ClassicDifficulty::story;
+    const auto runaway = mgr.run_match_hook(ScriptHook::on_kickoff, input, 50000u);
+    CHECK(!runaway.ok);
+    CHECK(runaway.effective_budget == 10000u);
+    CHECK(runaway.instructions_used == 10000u);
+    CHECK(runaway.error_code == ScriptErrorCode::budget_exceeded);
+    CHECK(!runaway.error_message.empty());
+    CHECK(!runaway.telemetry_summary.empty());
+    CHECK(mgr.read_script_register("counter") == 42);
+
+    // Zero budget on non-empty hook fails cleanly; on empty hook succeeds with 0 instructions.
+    const auto zero_fail = mgr.run_match_hook(ScriptHook::on_kickoff, input, 0u);
+    CHECK(!zero_fail.ok && zero_fail.error_code == ScriptErrorCode::budget_exceeded);
+    const auto zero_empty = mgr.run_match_hook(ScriptHook::on_goal, input, 0u);
+    CHECK(zero_empty.ok && !zero_empty.executed && zero_empty.instructions_used == 0u);
+
+    // Invalid scripts.json via load_scripts_json / load_mod_pack is rejected atomically.
+    std::string script_err;
+    CHECK(!mgr.load_scripts_json(R"({"version":1,"variables":[],"scripts":[{"id":"bad","hook":"on_kickoff","enabled":true,"source":"x = 1;"}]})", &script_err));
+    CHECK(!script_err.empty());
+    CHECK(mgr.has_scripts() && mgr.script_fingerprint() == fp_before);
+    CHECK(mgr.read_script_register("counter") == 42);
+
+    // Replace scripts.json on disk with invalid syntax; load_mod_pack must fail atomically.
+    {
+        std::ofstream f(dir / "scripts.json", std::ios::binary);
+        f << R"({"version":1,"variables":[],"scripts":[{"id":"broken","hook":"on_kickoff","enabled":true,"source":"="}]})";
+    }
+    bool threw = false;
+    try {
+        mgr.load_mod_pack(dir, story, audio, extras, sprites);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(mgr.has_scripts() && mgr.script_fingerprint() == fp_before);
+    CHECK(mgr.read_script_register("counter") == 42);
+
+    // Explicit load_scripts_file works and removing scripts.json clears scripts on next mod load.
+    const auto explicit_path = dir / "explicit_scripts.json";
+    {
+        std::ofstream f(explicit_path, std::ios::binary);
+        f << R"({"version":1,"variables":[{"name":"x","type":"integer","min":0,"max":10,"initial":3,"writable":true}],"scripts":[{"id":"ok","hook":"on_goal","enabled":true,"source":"x = x + 2;"}]})";
+    }
+    mgr.load_scripts_file(explicit_path);
+    CHECK(mgr.has_scripts() && mgr.read_script_register("x") == 3);
+    CHECK(mgr.run_match_hook(ScriptHook::on_goal, input).ok);
+    CHECK(mgr.read_script_register("x") == 5);
+
+    fs::remove(dir / "scripts.json");
+    mgr.load_mod_pack(dir, story, audio, extras, sprites);
+    CHECK(!mgr.has_scripts() && mgr.script_fingerprint() == 0u);
+
+    fs::remove_all(dir);
+}
+
+void host_mod_manager_halftime_difficulty_curves() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "cmj_host_mod_halftime_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    {
+        std::ofstream f(dir / "manifest.json", std::ios::binary);
+        f << R"({
+  "schema_version": 1,
+  "pack_id": "test.halftime.kit",
+  "version": "1.0.0",
+  "title": {"en": "Halftime Curve Kit"},
+  "author": "Antigravity",
+  "license": "MIT",
+  "target_engine_api": "1.0.0",
+  "layers": {"rules": "rules.json"}
+})";
+    }
+    {
+        std::ofstream f(dir / "rules.json", std::ios::binary);
+        f << R"({"schema_version": 1, "preset": "custom", "halftime_recovery_percent": 150})";
+    }
+    {
+        std::ofstream f(dir / "scripts.json", std::ios::binary);
+        f << R"({
+  "version": 1,
+  "variables": [
+    {"name": "halftime_recovery_bonus_bps", "type": "basis_points", "min": -2500, "max": 5000, "initial": 500, "writable": true}
+  ],
+  "scripts": [
+    {"id": "ht_boost", "hook": "on_halftime", "enabled": true, "source": "halftime_recovery_bonus_bps = 500bp;"}
+  ]
+})";
+    }
+
+    // 1. Baseline manager with NO mod loaded.
+    captain::ClassicHostModManager plain{};
+    // Original formula: max 800 -> normal p1 +100 (800>>3), fragile p1 +50 (800>>4), normal p2 +200 (800>>2), p3 +0.
+    CHECK(plain.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, false, 1u) == 400u);
+    CHECK(plain.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, true, 1u) == 350u);
+    CHECK(plain.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, false, 2u) == 500u);
+    CHECK(plain.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, true, 2u) == 400u);
+    CHECK(plain.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, false, 3u) == 300u);
+    CHECK(plain.compute_halftime_stamina_recovery(780u, 800u, captain::ClassicDifficulty::original, false, 1u) == 800u);
+
+    // Non-original without mod: Story adds +1000 bps (+80 -> 480), Hard subtracts -500 bps (-40 -> 360).
+    CHECK(plain.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::story, false, 1u) == 480u);
+    CHECK(plain.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::hard, false, 1u) == 360u);
+    CHECK(plain.compute_halftime_stamina_recovery(750u, 800u, captain::ClassicDifficulty::story, false, 1u) == 800u);
+    CHECK(plain.compute_halftime_stamina_recovery(10u, 800u, captain::ClassicDifficulty::hard, true, 1u) == 20u);
+
+    // 2. Loaded mod pack with rules.json (150%) + scripts.json (+500 bps).
+    captain::ClassicHostStoryController story{};
+    captain::ClassicAudioMixer audio{};
+    captain::ClassicHostOfflineExtras extras{};
+    std::optional<captain::ClassicSpritePackRenderer> sprites{};
+    captain::ClassicHostModManager modded{};
+    modded.load_mod_pack(dir, story, audio, extras, sprites);
+
+    captain::ClassicModHookInput ht_in{};
+    ht_in.difficulty = captain::ClassicDifficulty::story;
+    ht_in.period = 1u;
+    CHECK(modded.run_match_hook(ScriptHook::on_halftime, ht_in).ok);
+
+    // CRITICAL: ClassicDifficulty::original MUST remain 100% byte-for-byte identical even with mods!
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, false, 1u) == 400u);
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, true, 1u) == 350u);
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, false, 2u) == 500u);
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::original, false, 3u) == 300u);
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, builtin_difficulty_profile(DifficultyProfileId::original), false, 1u) == 400u);
+
+    // Non-original applies ruleset 150% (100 -> 150) + difficulty bonus (+1000 story / -500 hard) + script (+500):
+    // Story: 300 + 150 + (800 * 1500 / 10000 = 120) = 570
+    // Hard:  300 + 150 + (800 * 0 / 10000 = 0) = 450
+    // Custom (0 base bonus): 300 + 150 + (800 * 500 / 10000 = 40) = 490
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::story, false, 1u) == 570u);
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, captain::ClassicDifficulty::hard, false, 1u) == 450u);
+    CHECK(modded.compute_halftime_stamina_recovery(300u, 800u, builtin_difficulty_profile(DifficultyProfileId::custom), false, 1u) == 490u);
 
     fs::remove_all(dir);
 }
@@ -407,6 +718,9 @@ int main(int argc, char** argv) {
     RUN(manifest_validation); RUN(json_roundtrip_and_rejection); RUN(overlays_and_restoration);
     RUN(overlay_atomic_errors); RUN(fingerprint_contract); RUN(json_boundaries);
     RUN(host_mod_manager_integration);
+    RUN(host_mod_manager_scripts_and_hooks);
+    RUN(host_mod_manager_invalid_and_runaway_scripts);
+    RUN(host_mod_manager_halftime_difficulty_curves);
     if (argc == 2) { kit_manifest(argv[1]); ++groups; }
     else CHECK(argc == 1);
     std::cout << "PASS: " << groups << " groups, " << checks << " checks\n";

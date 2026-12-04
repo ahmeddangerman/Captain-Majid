@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "variables": [
+    {
+      "name": "away_score",
+      "type": "integer",
+      "min": 0,
+      "max": 99,
+      "initial": 0,
+      "writable": false
+    },
+    {
+      "name": "banner_code",
+      "type": "integer",
+      "min": 0,
+      "max": 9999,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "banner_triggered",
+      "type": "boolean",
+      "min": 0,
+      "max": 1,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "difficulty_id",
+      "type": "integer",
+      "min": 0,
+      "max": 3,
+      "initial": 0,
+      "writable": false
+    },
+    {
+      "name": "goals_observed",
+      "type": "integer",
+      "min": 0,
+      "max": 99,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "halftime_recovery_bonus_bps",
+      "type": "basis_points",
+      "min": -2500,
+      "max": 5000,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "home_score",
+      "type": "integer",
+      "min": 0,
+      "max": 99,
+      "initial": 0,
+      "writable": false
+    },
+    {
+      "name": "match_period",
+      "type": "integer",
+      "min": 0,
+      "max": 5,
+      "initial": 1,
+      "writable": false
+    }
+  ],
+  "scripts": [
+    {
+      "id": "starter_goal_counter",
+      "hook": "on_goal",
+      "enabled": true,
+      "source": "goals_observed = min(goals_observed + 1, 99); banner_code = 3; banner_triggered = true;"
+    },
+    {
+      "id": "starter_halftime_curve",
+      "hook": "on_halftime",
+      "enabled": true,
+      "source": "if (difficulty_id != 0) { if (home_score < away_score) { halftime_recovery_bonus_bps = 1000bp; } else { halftime_recovery_bonus_bps = 500bp; } banner_code = 2; banner_triggered = true; }"
+    },
+    {
+      "id": "starter_kickoff_banner",
+      "hook": "on_kickoff",
+      "enabled": true,
+      "source": "if (match_period == 1) { banner_code = 1; banner_triggered = true; }"
+    }
+  ]
+}
