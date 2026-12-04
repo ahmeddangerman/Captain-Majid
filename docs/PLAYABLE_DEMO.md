@@ -521,3 +521,18 @@ $analysis = 'F:\Captain-Majid-analysis'
 ```
 
 To try the two-defender menu from the November 23 recording, use the same command with `--resume "$analysis\native-pass-qa-20261123\real-timer-clock103-recording\defense-menu.cmjmatch"`. Press Space, then Down and Z for each defender. Press Z again when the window says the defenders are set. Skip is the supported choice in this menu.
+
+## Classic Mode Hosts, Hotkeys, Starter Mod Kit & Creator Studio (Windows)
+
+- **1-click Launchers (root folder):**
+  - [Play Classic Match.cmd](../Play%20Classic%20Match.cmd) — launches `captain-match-window.exe` in Classic mode with input recording.
+  - [Review Classic Recording.cmd](../Review%20Classic%20Recording.cmd) — reviews saved recordings.
+  - [Open Creator Studio.cmd](../Open%20Creator%20Studio.cmd) — opens the trilingual scene/character/script/mod pack studio with **Preview in Classic**.
+- **In-Match Classic Controls (Win32 & SDL2):**
+  - `Arrows` move / select · `Z` confirm · `X` / `Backspace` menu / back out of Tactics · `Space` pause/resume · `M` mute/unmute
+  - `F2` cycle UI language (`English` / `Arabic RTL` / `Japanese`) · `F3` toggle Debug Inspector bar
+  - `F4` toggle Story Auto-Next · `Tab` cycle dialogue speed (`1x` / `2x` / `MAX`) · `F7` toggle story cutscene preview
+  - `F5` / `F9` quick-save & quick-load slot (when `--save-dir PATH` is passed) · `F6` cycle CRT/NTSC/LCD shader preset · `F8` toggle 90-frame instant highlight rewind
+- **Starter Mod Kit (`--mod-pack`):** Pass `--mod-pack examples\classic_mod_kit` (or export your own bundle from Creator Studio) to test custom trilingual Arabic RTL story scenes, triggers, player-name overrides, retro scanlines, and custom WAV audio cues without modifying ROMs or executables.
+- **Portable Release Packaging:** Run `python tools/package_windows_release.py --build-dir build/task013-msvc-final --output-dir <NEW_DIR>` to assemble a self-contained portable Windows folder with SHA-256 verification and strict exclusion of private files.
+
