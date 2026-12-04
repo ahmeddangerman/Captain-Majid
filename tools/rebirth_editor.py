@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from PySide6.QtCore import QProcess, QStandardPaths, QTimer, Qt
-from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QFont, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
     QFrame, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
@@ -21,9 +21,17 @@ from rebirth_scenario import (
     Scenario, read_scenario, write_scenario,
 )
 try:
+    import classic_asset_pack_builder as asset_builder
+except ImportError:
+    from tools import classic_asset_pack_builder as asset_builder
+try:
     import classic_creator_studio as studio
 except ImportError:
     from tools import classic_creator_studio as studio
+try:
+    import classic_scene_renderer as scene_renderer
+except ImportError:
+    from tools import classic_scene_renderer as scene_renderer
 
 
 FROZEN = getattr(sys, "frozen", False)
@@ -252,15 +260,87 @@ class Editor(QMainWindow):
         mod_actions = QHBoxLayout()
         self.validate_script_button = QPushButton("Validate script")
         self.validate_script_button.clicked.connect(self.validate_classic_script)
+        self.dry_run_difficulty = QComboBox()
+        for diff_name in ("story", "original", "hard"):
+            self.dry_run_difficulty.addItem(diff_name, diff_name)
+        self.dry_run_script_button = QPushButton("Dry-run script")
+        self.dry_run_script_button.clicked.connect(self.dry_run_classic_script)
         self.export_mod_button = QPushButton("Export Classic Mod Pack…")
         self.export_mod_button.clicked.connect(self.export_classic_mod)
         self.preview_classic_button = QPushButton("Preview in Classic")
         self.preview_classic_button.clicked.connect(self.preview_classic)
         mod_actions.addWidget(self.validate_script_button)
+        mod_actions.addWidget(self.dry_run_difficulty)
+        mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.preview_classic_button)
         form_layout.addLayout(mod_actions)
+
+        self.section(form_layout, "Character Portrait Palette & Special Move")
+        char_row = QHBoxLayout()
+        self.character_thumbnail = QLabel()
+        self.character_thumbnail.setFixedSize(64, 64)
+        self.character_thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.character_thumbnail.setAccessibleName("Character portrait preview")
+        char_row.addWidget(self.character_thumbnail)
+
+        char_form = QFormLayout()
+        char_form.setHorizontalSpacing(14)
+        char_form.setVerticalSpacing(6)
+        self.character_override_enabled = QCheckBox("Include character override in Classic Mod Pack")
+        self.character_override_enabled.setChecked(False)
+        self.character_override_enabled.toggled.connect(self.edited)
+        char_form.addRow(self.character_override_enabled)
+
+        id_pal_row = QHBoxLayout()
+        self.character_id = QSpinBox()
+        self.character_id.setRange(1, 255)
+        self.character_id.setValue(32)
+        self.character_id.valueChanged.connect(self.on_character_changed)
+        self.character_palette_preset = QComboBox()
+        for pname in asset_builder.CLASSIC_PORTRAIT_PALETTE_PRESETS:
+            self.character_palette_preset.addItem(pname, pname)
+        self.character_palette_preset.currentIndexChanged.connect(self.on_character_changed)
+        self.character_expression = QComboBox()
+        for expr in studio.PORTRAIT_EXPRESSIONS:
+            self.character_expression.addItem(expr, expr)
+        self.character_expression.currentIndexChanged.connect(self.on_character_changed)
+        id_pal_row.addWidget(QLabel("ID"))
+        id_pal_row.addWidget(self.character_id)
+        id_pal_row.addWidget(QLabel("Palette"))
+        id_pal_row.addWidget(self.character_palette_preset)
+        id_pal_row.addWidget(QLabel("Expr"))
+        id_pal_row.addWidget(self.character_expression)
+        char_form.addRow("Hero / Palette", id_pal_row)
+
+        char_names_row = QHBoxLayout()
+        self.character_names = {}
+        for code in ("en", "ar", "ja"):
+            fld = QLineEdit()
+            fld.setPlaceholderText(code.upper())
+            if code == "ar":
+                fld.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+                fld.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute)
+            fld.textChanged.connect(self.edited)
+            self.character_names[code] = fld
+            char_names_row.addWidget(fld)
+        char_form.addRow("Names (EN/AR/JA)", char_names_row)
+
+        move_row = QHBoxLayout()
+        self.character_special_id = QSpinBox()
+        self.character_special_id.setRange(0, 999999)
+        self.character_special_id.setValue(101)
+        self.character_special_id.valueChanged.connect(self.edited)
+        self.character_special_visual = QLineEdit()
+        self.character_special_visual.setPlaceholderText("Optional special move visual (e.g. assets/drive_shot.png)")
+        self.character_special_visual.textChanged.connect(self.edited)
+        move_row.addWidget(self.character_special_id)
+        move_row.addWidget(self.character_special_visual, 1)
+        char_form.addRow("Special move", move_row)
+
+        char_row.addLayout(char_form, 1)
+        form_layout.addLayout(char_row)
 
         form_layout.addStretch()
         self.section(layout, "Playtest")
@@ -381,6 +461,7 @@ class Editor(QMainWindow):
         for code, entry in self.prompts.items():
             entry.setText(getattr(scenario, f"text_{code}"))
         self.validate_classic_script()
+        self.update_character_preview()
         self.loading = False
         self.identify_file()
 
@@ -440,6 +521,96 @@ class Editor(QMainWindow):
         self.script_diagnostics.setStyleSheet("color: #16523c")
         return True
 
+    def on_character_changed(self):
+        self.update_character_preview()
+        self.edited()
+
+    def build_character_profile(self):
+        preset_key = self.character_palette_preset.currentData() or "nankatsu_blue"
+        palette = dict(asset_builder.CLASSIC_PORTRAIT_PALETTE_PRESETS.get(preset_key, {}))
+        cid = int(self.character_id.value())
+        names = {
+            code: self.character_names[code].text().strip()
+            for code in ("en", "ar", "ja")
+        }
+        special_moves = {}
+        visual = self.character_special_visual.text().strip()
+        if visual:
+            special_moves[str(int(self.character_special_id.value()))] = {"visual": visual}
+        return {
+            "id": cid,
+            "names": names,
+            "kit_palette": palette,
+            "field_clips": {},
+            "portraits": {},
+            "cinema_layers": {},
+            "special_moves": special_moves,
+        }
+
+    def render_character_preview_png(self):
+        expr = self.character_expression.currentData() or "neutral"
+        return scene_renderer.render_character_thumbnail_png(
+            self.build_character_profile(),
+            ROOT,
+            expression=expr,
+            size=64,
+            show_swatches=True,
+            allow_pillow=False,
+        )
+
+    def update_character_preview(self):
+        png = self.render_character_preview_png()
+        self.character_thumbnail.setPixmap(QPixmap.fromImage(QImage.fromData(png, "PNG")))
+
+    def dry_run_classic_script(self):
+        source = self.script_source.toPlainText()
+        if not source.strip():
+            self.validate_classic_script()
+            return None
+        if not self.validate_classic_script():
+            return None
+        hook_name = self.script_hook.currentData() or "on_kickoff"
+        difficulty = self.dry_run_difficulty.currentData() or "story"
+        preset_map = {
+            "on_kickoff": "kickoff",
+            "on_halftime": "halftime_original" if difficulty == "original" else "halftime_trailing",
+            "on_goal": "goal_scored",
+            "on_stamina_tick": "stamina_tick",
+        }
+        preset = studio.sample_hook_scenario(preset_map.get(hook_name, "kickoff"))
+        pack = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": list(studio.CLASSIC_HOST_SCRIPT_VARIABLES),
+            "scripts": [{
+                "id": "rebirth_mod_hook",
+                "hook": hook_name,
+                "enabled": self.script_enabled.isChecked(),
+                "source": source,
+            }],
+        })
+        lang = self.language.currentData() or "en"
+        res = studio.simulate_script_hook(
+            pack, hook_name,
+            difficulty=difficulty,
+            period=preset["period"],
+            clock_remaining=preset["clock_remaining"],
+            home_score=preset["home_score"],
+            away_score=preset["away_score"],
+            active_stamina=preset["active_stamina"],
+            is_fragile_actor=preset["is_fragile_actor"],
+            language=lang,
+            mod_title=self.mod_pack_id.text().strip() or "Rebirth Mod",
+        )
+        if not res["ok"]:
+            self.script_diagnostics.setText(res["telemetry_summary"])
+            self.script_diagnostics.setStyleSheet("color: #9e2a2b")
+            return res
+        banner = f"\nBanner ({lang}): {res['banner_text']}" if res["has_notification"] else ""
+        self.script_diagnostics.setText(f"{res['telemetry_summary']}{banner}")
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(f"Dry-run {hook_name} ({difficulty}): {res['instructions_used']} instr.")
+        return res
+
     def build_classic_mod_project(self):
         scenario = self.draft()
         scenario.validate()
@@ -493,10 +664,16 @@ class Editor(QMainWindow):
             })
         else:
             scripts = studio.ScriptPack.new()
+        characters = studio.CharacterCatalog.new()
+        if self.character_override_enabled.isChecked():
+            characters = studio.CharacterCatalog.from_dict({
+                "version": 1,
+                "characters": [self.build_character_profile()],
+            })
         return studio.StudioProject(
             manifest=manifest,
             scenes=[scene],
-            characters=studio.CharacterCatalog.new(),
+            characters=characters,
             scripts=scripts,
             asset_root=".",
         )

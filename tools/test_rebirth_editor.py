@@ -716,6 +716,67 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_character_palette_preview_special_move_and_dry_run(self):
+        import json
+        import rebirth_editor
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertFalse(window.isWindowModified())
+
+            png_blue = window.render_character_preview_png()
+            self.assertTrue(png_blue.startswith(b"\x89PNG"))
+            window.character_palette_preset.setCurrentIndex(
+                window.character_palette_preset.findData("musashi_crimson")
+            )
+            png_red = window.render_character_preview_png()
+            self.assertNotEqual(png_blue, png_red)
+            window.character_expression.setCurrentIndex(
+                window.character_expression.findData("shouting")
+            )
+            self.assertNotEqual(png_red, window.render_character_preview_png())
+
+            # Dry-run script simulator compares story vs original lock cleanly.
+            window.script_hook.setCurrentIndex(window.script_hook.findData("on_halftime"))
+            window.script_source.setPlainText(
+                "if (difficulty_id != 0) { halftime_recovery_bonus_bps = 1000bp; banner_code = 4; banner_triggered = true; }"
+            )
+            window.dry_run_difficulty.setCurrentIndex(window.dry_run_difficulty.findData("story"))
+            story_res = window.dry_run_classic_script()
+            self.assertTrue(story_res["ok"] and story_res["has_notification"])
+            self.assertEqual(story_res["halftime_recovery_bonus_bps"], 1000)
+            self.assertIn("Banner (ar):", window.script_diagnostics.text())
+
+            window.dry_run_difficulty.setCurrentIndex(window.dry_run_difficulty.findData("original"))
+            orig_res = window.dry_run_classic_script()
+            self.assertTrue(orig_res["ok"] and not orig_res["has_notification"])
+            self.assertEqual(orig_res["halftime_recovery_bonus_bps"], 0)
+
+            # Character override + scripts export cleanly and pass classic_mod_validator.
+            window.character_override_enabled.setChecked(True)
+            window.character_id.setValue(32)
+            window.character_names["en"].setText("Jun Misugi Custom")
+            window.character_names["ar"].setText("مازن المخصص")
+            window.character_names["ja"].setText("三杉淳")
+            exported = root / "rebirth_full_mod"
+            window.export_classic_mod_to(exported)
+            self.assertTrue((exported / "manifest.json").is_file())
+            self.assertTrue((exported / "story_pack.json").is_file())
+            self.assertTrue((exported / "roster_override.json").is_file())
+            self.assertTrue((exported / "characters.json").is_file())
+            self.assertTrue((exported / "scripts.json").is_file())
+            roster = json.loads((exported / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster["players"][0]["actor_id"], 32)
+            chars = json.loads((exported / "characters.json").read_text(encoding="utf-8"))
+            self.assertIn("jersey", chars["characters"][0]["kit_palette"])
+            report = validator.validate_pack(exported)
+            self.assertTrue(report["valid"], report["errors"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

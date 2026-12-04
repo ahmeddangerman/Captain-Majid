@@ -917,6 +917,518 @@ def validate_script_pack_json(source: str | bytes) -> dict[str, Any]:
     return validate_script_pack_diagnostics(pack)
 
 
+class _ScriptRuntimeFault(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _vm_trunc_div(a: int, b: int) -> int:
+    if b == 0:
+        raise _ScriptRuntimeFault("division_by_zero", "Division by zero")
+    q = abs(a) // abs(b)
+    return -q if (a < 0) != (b < 0) else q
+
+
+def _vm_trunc_mod(a: int, b: int) -> int:
+    if b == 0:
+        raise _ScriptRuntimeFault("division_by_zero", "Modulo by zero")
+    return a - _vm_trunc_div(a, b) * b
+
+
+def _check_i64(value: int) -> int:
+    if value < INT64_MIN or value > INT64_MAX:
+        raise _ScriptRuntimeFault("overflow", "64-bit integer overflow")
+    return value
+
+
+class _ScriptInterpreter:
+    """Bounded deterministic interpreter matching classic_agy_script_vm.hpp semantics."""
+
+    def __init__(self, source: str, schema_by_name: dict[str, dict[str, Any]],
+                 values: dict[str, int], budget: int):
+        parser = _ScriptValidator(source, list(schema_by_name.values()))
+        self.tokens = parser.tokens
+        self.schema = schema_by_name
+        self.values = values
+        self.budget = budget
+        self.instructions = 0
+        self.index = 0
+        self.depth = 0
+
+    @property
+    def token(self) -> str:
+        return self.tokens[self.index][0]
+
+    def step(self, count: int = 1) -> None:
+        self.instructions += count
+        if self.instructions > self.budget:
+            self.instructions = self.budget
+            raise _ScriptRuntimeFault("budget_exceeded", f"Instruction budget ({self.budget}) exceeded")
+
+    def take(self, value: str) -> bool:
+        if self.token != value:
+            return False
+        self.index += 1
+        return True
+
+    def expect(self, value: str) -> None:
+        if not self.take(value):
+            raise _ScriptRuntimeFault("syntax", f"Expected {value!r}")
+
+    def _skip_statement(self) -> None:
+        if self.take(";"):
+            return
+        if self.take("{"):
+            while self.token != "}":
+                self._skip_statement()
+            self.expect("}")
+            return
+        if self.token in ("if", "while"):
+            kind = self.token
+            self.index += 1
+            self.expect("(")
+            depth = 1
+            while depth > 0:
+                tok = self.token
+                self.index += 1
+                if tok == "(":
+                    depth += 1
+                elif tok == ")":
+                    depth -= 1
+            self._skip_statement()
+            if kind == "if" and self.take("else"):
+                self._skip_statement()
+            return
+        while self.token and self.token != ";":
+            self.index += 1
+        self.expect(";")
+
+    def run(self) -> None:
+        while self.token:
+            self._exec_statement()
+        self.step(1)  # halt
+
+    def _exec_statement(self) -> None:
+        self.depth += 1
+        if self.depth > 64:
+            raise _ScriptRuntimeFault("limit", "Statement nesting limit exceeded")
+        try:
+            if self.take(";"):
+                return
+            if self.take("{"):
+                while self.token != "}":
+                    self._exec_statement()
+                self.expect("}")
+                return
+            if self.token == "if":
+                self.index += 1
+                self.expect("(")
+                cond, _ = self._eval_expr(1)
+                self.expect(")")
+                self.step(1)  # jump_if_false
+                if cond:
+                    self._exec_statement()
+                    if self.take("else"):
+                        self.step(1)  # jump over else
+                        self._skip_statement()
+                else:
+                    self._skip_statement()
+                    if self.take("else"):
+                        self._exec_statement()
+                return
+            if self.token == "while":
+                self.index += 1
+                cond_start = self.index
+                while True:
+                    self.index = cond_start
+                    self.expect("(")
+                    cond, _ = self._eval_expr(1)
+                    self.expect(")")
+                    self.step(1)  # jump_if_false
+                    if not cond:
+                        self._skip_statement()
+                        break
+                    self._exec_statement()
+                    self.step(1)  # loop jump back
+                return
+            name = self.token
+            var = self.schema[name]
+            if not var["writable"]:
+                raise _ScriptRuntimeFault("context", f"Read-only variable: {name}")
+            self.index += 1
+            self.expect("=")
+            val, _ = self._eval_expr(1)
+            self.expect(";")
+            self.step(1)  # store
+            if val < var["min"] or val > var["max"]:
+                raise _ScriptRuntimeFault("bounds", f"Value {val} out of bounds for {name} ({var['min']}..{var['max']})")
+            self.values[name] = val
+        finally:
+            self.depth -= 1
+
+    def _skip_expr(self, min_prec: int) -> None:
+        depth = 0
+        while self.token:
+            tok = self.token
+            if tok == "(":
+                depth += 1
+                self.index += 1
+            elif tok == ")":
+                if depth == 0:
+                    return
+                depth -= 1
+                self.index += 1
+            elif depth == 0 and (tok in (";", ",", "}") or _ScriptValidator._precedence.get(tok, 0) < min_prec
+                                 and tok not in ("-", "+", "!", "true", "false", "min", "max", "clamp", "scale")
+                                 and not tok[0].isdigit() and tok not in self.schema):
+                return
+            elif depth == 0 and tok in _ScriptValidator._precedence and _ScriptValidator._precedence[tok] < min_prec:
+                return
+            else:
+                self.index += 1
+
+    def _eval_expr(self, min_prec: int) -> tuple[int, str]:
+        self.depth += 1
+        if self.depth > 64:
+            raise _ScriptRuntimeFault("limit", "Expression nesting limit exceeded")
+        try:
+            left_val, left_type = self._eval_unary()
+            while _ScriptValidator._precedence.get(self.token, 0) >= min_prec:
+                op = self.token
+                prec = _ScriptValidator._precedence[op]
+                self.index += 1
+                if op == "&&":
+                    self.step(2)  # jump_if_false / short-circuit
+                    if not left_val:
+                        self._skip_expr(prec + 1)
+                        left_val, left_type = 0, "boolean"
+                    else:
+                        right_val, _ = self._eval_expr(prec + 1)
+                        self.step(1)
+                        left_val, left_type = (1 if right_val else 0), "boolean"
+                    continue
+                if op == "||":
+                    self.step(2)
+                    if left_val:
+                        self._skip_expr(prec + 1)
+                        left_val, left_type = 1, "boolean"
+                    else:
+                        right_val, _ = self._eval_expr(prec + 1)
+                        self.step(1)
+                        left_val, left_type = (1 if right_val else 0), "boolean"
+                    continue
+                right_val, right_type = self._eval_expr(prec + 1)
+                self.step(1)
+                if op == "+":
+                    left_val = _check_i64(left_val + right_val)
+                elif op == "-":
+                    left_val = _check_i64(left_val - right_val)
+                elif op == "*":
+                    if left_type == "basis_points" and right_type == "basis_points":
+                        left_val = _check_i64(_vm_trunc_div(left_val * right_val, 10000))
+                        left_type = "basis_points"
+                    else:
+                        left_val = _check_i64(left_val * right_val)
+                        left_type = "basis_points" if "basis_points" in (left_type, right_type) else "integer"
+                elif op == "/":
+                    if left_type == "basis_points" and right_type == "basis_points":
+                        if right_val == 0:
+                            raise _ScriptRuntimeFault("division_by_zero", "Division by zero")
+                        left_val = _check_i64(_vm_trunc_div(left_val * 10000, right_val))
+                    else:
+                        left_val = _check_i64(_vm_trunc_div(left_val, right_val))
+                elif op == "%":
+                    left_val = _check_i64(_vm_trunc_mod(left_val, right_val))
+                elif op == "==":
+                    left_val, left_type = (1 if left_val == right_val else 0), "boolean"
+                elif op == "!=":
+                    left_val, left_type = (1 if left_val != right_val else 0), "boolean"
+                elif op == "<":
+                    left_val, left_type = (1 if left_val < right_val else 0), "boolean"
+                elif op == "<=":
+                    left_val, left_type = (1 if left_val <= right_val else 0), "boolean"
+                elif op == ">":
+                    left_val, left_type = (1 if left_val > right_val else 0), "boolean"
+                elif op == ">=":
+                    left_val, left_type = (1 if left_val >= right_val else 0), "boolean"
+            return left_val, left_type
+        finally:
+            self.depth -= 1
+
+    def _eval_number(self, negative: bool = False) -> tuple[int, str]:
+        tok = self.token
+        raw = tok.endswith("bp")
+        body = tok[:-2] if raw else tok
+        if "." in body:
+            whole, frac = body.split(".")
+            val = int(whole) * 10000 + int(frac.ljust(4, "0"))
+            kind = "basis_points"
+        else:
+            val = int(body)
+            kind = "basis_points" if raw else "integer"
+        val = _check_i64(-val if negative else val)
+        self.index += 1
+        self.step(1)  # push
+        return val, kind
+
+    def _eval_unary(self) -> tuple[int, str]:
+        if self.token in ("-", "+", "!"):
+            op = self.token
+            self.index += 1
+            if op == "-" and self.token and self.token[0].isascii() and self.token[0].isdigit():
+                return self._eval_number(True)
+            val, kind = self._eval_unary()
+            if op == "!":
+                self.step(1)
+                return (0 if val else 1), "boolean"
+            if op == "-":
+                self.step(1)
+                return _check_i64(-val), kind
+            return val, kind
+        if self.take("("):
+            val, kind = self._eval_expr(1)
+            self.expect(")")
+            return val, kind
+        if self.token == "true":
+            self.index += 1
+            self.step(1)
+            return 1, "boolean"
+        if self.token == "false":
+            self.index += 1
+            self.step(1)
+            return 0, "boolean"
+        if self.token and self.token[0].isdigit():
+            return self._eval_number()
+        name = self.token
+        if name in ("min", "max", "clamp", "scale"):
+            self.index += 1
+            self.expect("(")
+            a, a_kind = self._eval_expr(1)
+            self.expect(",")
+            b, _ = self._eval_expr(1)
+            if name == "clamp":
+                self.expect(",")
+                hi, _ = self._eval_expr(1)
+                self.expect(")")
+                self.step(1)
+                if b > hi:
+                    raise _ScriptRuntimeFault("bounds", "clamp(value, lo, hi) requires lo <= hi")
+                return min(max(a, b), hi), a_kind
+            self.expect(")")
+            self.step(1)
+            if name == "min":
+                return min(a, b), a_kind
+            if name == "max":
+                return max(a, b), a_kind
+            return _check_i64(_vm_trunc_div(a * b, 10000)), "integer"
+        self.index += 1
+        self.step(1)  # load
+        return self.values[name], self.schema[name]["type"]
+
+
+def sample_hook_scenario(preset: str = "halftime_trailing") -> dict[str, Any]:
+    """Return deterministic sample match-state inputs for offline ScriptHook dry-run simulation."""
+    presets = {
+        "kickoff": {
+            "hook": "on_kickoff", "difficulty": "story", "period": 1, "clock_remaining": 180,
+            "home_score": 0, "away_score": 0, "active_stamina": 700, "is_fragile_actor": False,
+        },
+        "halftime_trailing": {
+            "hook": "on_halftime", "difficulty": "story", "period": 1, "clock_remaining": 0,
+            "home_score": 0, "away_score": 2, "active_stamina": 280, "is_fragile_actor": False,
+        },
+        "halftime_original": {
+            "hook": "on_halftime", "difficulty": "original", "period": 1, "clock_remaining": 0,
+            "home_score": 0, "away_score": 2, "active_stamina": 280, "is_fragile_actor": True,
+        },
+        "goal_scored": {
+            "hook": "on_goal", "difficulty": "story", "period": 2, "clock_remaining": 95,
+            "home_score": 2, "away_score": 1, "active_stamina": 510, "is_fragile_actor": False,
+        },
+        "stamina_tick": {
+            "hook": "on_stamina_tick", "difficulty": "hard", "period": 1, "clock_remaining": 120,
+            "home_score": 1, "away_score": 1, "active_stamina": 420, "is_fragile_actor": True,
+        },
+    }
+    _require(preset in presets, f"Unknown simulation preset: {preset}")
+    return dict(presets[preset])
+
+
+def _format_simulated_banners(hook: str, banner_code: int, halftime_bonus_bps: int,
+                              mod_title: str) -> dict[str, str]:
+    labels = {
+        "en": {"on_kickoff": "Kickoff hook", "on_halftime": "Halftime hook",
+               "on_goal": "Goal hook", "on_stamina_tick": "Stamina hook"},
+        "ar": {"on_kickoff": "ركلة البداية", "on_halftime": "استراحة الشوط",
+               "on_goal": "هدف", "on_stamina_tick": "معدل اللياقة"},
+        "ja": {"on_kickoff": "キックオフ", "on_halftime": "ハーフタイム",
+               "on_goal": "ゴール", "on_stamina_tick": "スタミナ"},
+    }
+    suffix = f" #{banner_code}" if banner_code > 0 else ""
+    if halftime_bonus_bps != 0:
+        sign = "+" if halftime_bonus_bps > 0 else ""
+        suffix += f" ({sign}{halftime_bonus_bps} bps)"
+    return {
+        lang: f"[{mod_title}] {labels[lang].get(hook, hook)}{suffix}"
+        for lang in LANGUAGES
+    }
+
+
+def simulate_script_hook(
+    pack: ScriptPack | dict[str, Any],
+    hook: str,
+    *,
+    difficulty: str = "story",
+    period: int = 1,
+    clock_remaining: int = 180,
+    home_score: int = 0,
+    away_score: int = 0,
+    active_stamina: int = 400,
+    is_fragile_actor: bool = False,
+    register_overrides: dict[str, int | bool] | None = None,
+    budget: int = SCRIPT_HOST_HOOK_BUDGET,
+    language: str = "en",
+    mod_title: str = "Creator Studio Mod",
+) -> dict[str, Any]:
+    """Dry-run a ScriptPack hook deterministically with ClassicHostModManager budget/Original rules."""
+    _enum(hook, SCRIPT_HOOKS, "gameplay hook")
+    diff_map = {"original": 0, "story": 1, "hard": 2, "custom": 3}
+    _require(difficulty in diff_map, f"Unsupported simulation difficulty: {difficulty}")
+    _enum(language, LANGUAGES, "language")
+    normalized = pack.to_dict() if isinstance(pack, ScriptPack) else ScriptPack.from_dict(pack).to_dict()
+    diag = validate_script_pack_diagnostics(normalized)
+    if not diag["valid"]:
+        first = diag["errors"][0]
+        raise ValidationError(f"Script pack invalid: {first['message']}")
+
+    effective_budget = max(0, min(int(budget), SCRIPT_HOST_HOOK_BUDGET))
+    schema_by_name = {v["name"]: v for v in normalized["variables"]}
+    registers = {v["name"]: int(v["initial"]) for v in normalized["variables"]}
+
+    for name, raw_val in (register_overrides or {}).items():
+        _require(name in schema_by_name, f"Unknown script register: {name}")
+        var = schema_by_name[name]
+        _require(var["writable"], f"Script register is read-only: {name}")
+        val = int(raw_val) if type(raw_val) is bool else raw_val
+        _require(type(val) is int, f"Register {name} expects integer/boolean")
+        if var["type"] == "boolean":
+            _require(val in (0, 1), f"Boolean register {name} requires 0 or 1")
+        _require(var["min"] <= val <= var["max"], f"Register {name} out of bounds")
+        registers[name] = val
+
+    host_inputs = {
+        "difficulty_id": diff_map[difficulty],
+        "match_period": int(period),
+        "clock_remaining": int(clock_remaining),
+        "home_score": int(home_score),
+        "away_score": int(away_score),
+        "active_stamina": int(active_stamina),
+        "is_fragile_actor": 1 if is_fragile_actor else 0,
+    }
+    for name, raw_val in host_inputs.items():
+        if name in schema_by_name:
+            var = schema_by_name[name]
+            clamped = max(var["min"], min(var["max"], raw_val))
+            if var["type"] == "boolean":
+                clamped = max(var["min"], min(var["max"], 1 if clamped else 0))
+            registers[name] = clamped
+
+    if "banner_triggered" in schema_by_name and schema_by_name["banner_triggered"]["writable"]:
+        var = schema_by_name["banner_triggered"]
+        registers["banner_triggered"] = max(var["min"], min(var["max"], 0))
+
+    pre_values = dict(registers)
+    working = dict(registers)
+    instructions_used = 0
+    for entry in normalized["scripts"]:
+        if not entry["enabled"] or entry["hook"] != hook:
+            continue
+        remaining = effective_budget - instructions_used
+        interp = _ScriptInterpreter(entry["source"], schema_by_name, working, remaining)
+        try:
+            interp.run()
+            instructions_used += interp.instructions
+        except _ScriptRuntimeFault as fault:
+            instructions_used = min(effective_budget, instructions_used + interp.instructions)
+            return {
+                "ok": False,
+                "executed": False,
+                "hook": hook,
+                "difficulty": difficulty,
+                "instructions_used": instructions_used,
+                "effective_budget": effective_budget,
+                "error_code": fault.code,
+                "error_message": fault.message,
+                "registers": pre_values,
+                "changes": {},
+                "banner_triggered": False,
+                "banner_code": pre_values.get("banner_code", 0),
+                "halftime_recovery_bonus_bps": 0,
+                "stamina_drain_scale_bps": 10000,
+                "has_notification": False,
+                "banner_text": "",
+                "banners": {"en": "", "ar": "", "ja": ""},
+                "telemetry_summary": (
+                    f"[sim] hook={hook} error={fault.message} "
+                    f"instructions={instructions_used}/{effective_budget}"
+                ),
+            }
+
+    executed = instructions_used > 0
+    changes = {
+        name: {"before": pre_values[name], "after": working[name]}
+        for name in sorted(working) if working[name] != pre_values[name]
+    }
+    banner_triggered = bool(working.get("banner_triggered", 0))
+    banner_code = int(working.get("banner_code", 0))
+    raw_ht = max(-2500, min(5000, int(working.get("halftime_recovery_bonus_bps", 0))))
+    raw_drain = max(2500, min(25000, int(working.get("stamina_drain_scale_bps", 10000))))
+    is_original = difficulty == "original"
+    ht_bonus = 0 if is_original else raw_ht
+    drain_scale = 10000 if is_original else raw_drain
+
+    modifier_triggered = (not is_original) and (
+        ("halftime_recovery_bonus_bps" in changes and ht_bonus != 0)
+        or ("stamina_drain_scale_bps" in changes and drain_scale != 10000)
+    )
+    has_notification = (
+        banner_triggered
+        or ("banner_code" in changes and banner_code > 0)
+        or modifier_triggered
+    )
+    banners = (_format_simulated_banners(hook, banner_code, ht_bonus, mod_title)
+               if has_notification else {"en": "", "ar": "", "ja": ""})
+    delta_str = ",".join(f"{k}:{v['before']}->{v['after']}" for k, v in changes.items())
+    telemetry = f"[sim] hook={hook} instructions={instructions_used}/{effective_budget}"
+    if delta_str:
+        telemetry += f" changes=[{delta_str}]"
+    if is_original and (raw_ht != 0 or raw_drain != 10000):
+        telemetry += " (modifiers locked in Original)"
+
+    return {
+        "ok": True,
+        "executed": executed,
+        "hook": hook,
+        "difficulty": difficulty,
+        "instructions_used": instructions_used,
+        "effective_budget": effective_budget,
+        "error_code": "none",
+        "error_message": "",
+        "registers": working,
+        "changes": changes,
+        "banner_triggered": banner_triggered,
+        "banner_code": banner_code,
+        "halftime_recovery_bonus_bps": ht_bonus,
+        "stamina_drain_scale_bps": drain_scale,
+        "has_notification": has_notification,
+        "banner_text": banners[language],
+        "banners": banners,
+        "telemetry_summary": telemetry,
+    }
+
+
 def _semver(value: Any) -> tuple[int, int, int]:
     _string(value, "semantic version", 32, False)
     _require(re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", value, re.ASCII)
@@ -1555,7 +2067,7 @@ def _qt_types():
         return _QT_TYPES
     try:
         from PySide6.QtCore import Qt, QTimer, QRectF, Signal
-        from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QImageReader, QPainter, QPen, QPixmap, QTransform
+        from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QImage, QImageReader, QPainter, QPen, QPixmap, QTransform
         from PySide6.QtWidgets import (
             QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
             QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGroupBox,
@@ -2123,6 +2635,32 @@ def _qt_types():
             self.button("Apply ID / names", self.apply_names, buttons)
             self.button("Palette / special moves / profile JSON", self.advanced, buttons)
             right.addLayout(buttons)
+
+            preview_row = QHBoxLayout()
+            self.thumbnail_label = QLabel("Portrait preview")
+            self.thumbnail_label.setFixedSize(72, 72)
+            self.thumbnail_label.setAlignment(Qt.AlignCenter)
+            self.thumbnail_label.setStyleSheet("border: 1px solid #385366; background: #0e1c29;")
+            preview_row.addWidget(self.thumbnail_label)
+            palette_col = QVBoxLayout()
+            palette_controls = QHBoxLayout()
+            self.preview_expression = QComboBox()
+            self.preview_expression.addItems(PORTRAIT_EXPRESSIONS)
+            self.preview_expression.currentIndexChanged.connect(lambda *_: self.update_thumbnail_preview())
+            palette_controls.addWidget(QLabel("Expr"))
+            palette_controls.addWidget(self.preview_expression)
+            self.palette_preset = QComboBox()
+            self.palette_preset.addItems(["nankatsu_blue", "toho_navy", "furano_green", "musashi_crimson", "azumaichi_gold"])
+            palette_controls.addWidget(QLabel("Palette"))
+            palette_controls.addWidget(self.palette_preset)
+            self.button("Apply palette", self.apply_palette_preset, palette_controls)
+            palette_col.addLayout(palette_controls)
+            self.palette_summary = QLabel("Kit palette: default")
+            self.palette_summary.setWordWrap(True)
+            palette_col.addWidget(self.palette_summary)
+            preview_row.addLayout(palette_col, 1)
+            right.addLayout(preview_row)
+
             self.assets = QTreeWidget()
             self.assets.setHeaderLabels(["Asset slot", "Frames / path", "Timing"])
             self.assets.setColumnWidth(0, 180)
@@ -2136,6 +2674,19 @@ def _qt_types():
             self.button("Edit", self.edit_asset, buttons)
             self.button("Delete asset", self.delete_asset, buttons)
             right.addLayout(buttons)
+
+            self.special_moves_tree = QTreeWidget()
+            self.special_moves_tree.setHeaderLabels(["Special move ID", "Visual / SFX / BGM"])
+            self.special_moves_tree.setColumnWidth(0, 140)
+            self.special_moves_tree.setMaximumHeight(110)
+            self.special_moves_tree.itemDoubleClicked.connect(lambda item, col: self.edit_special_move())
+            right.addWidget(self.special_moves_tree)
+            move_buttons = QHBoxLayout()
+            self.button("Add special move", self.add_special_move, move_buttons)
+            self.button("Edit move", self.edit_special_move, move_buttons)
+            self.button("Delete move", self.delete_special_move, move_buttons)
+            right.addLayout(move_buttons)
+
             self.safety = QLabel("Relative paths only · no ROM, patches, private packs, or executable assets")
             self.safety.setWordWrap(True)
             right.addWidget(self.safety)
@@ -2167,15 +2718,26 @@ def _qt_types():
             self.identity = item.data(Qt.UserRole) if item else None
             profile = self.profile()
             self.assets.clear()
+            self.special_moves_tree.clear()
             self.show_profile_fields(profile, self._drafts.get(self.identity))
+            self.update_thumbnail_preview(profile)
             if not profile:
+                self.palette_summary.setText("Kit palette: none selected")
                 return
+            pal = profile.get("kit_palette", {})
+            self.palette_summary.setText(
+                "Kit palette: " + (", ".join(f"{k}=#{v:08X}" for k, v in sorted(pal.items())) if pal else "default")
+            )
             for collection in ("field_clips", "portraits", "cinema_layers"):
                 for key, value in profile[collection].items():
                     path = ", ".join(value["frames"]) if collection == "field_clips" else value
                     timing = f"{value['frame_ticks']} ticks · {'loop' if value['loop'] else 'hold'}" if collection == "field_clips" else ""
                     row = QTreeWidgetItem(self.assets, [f"{collection}: {key}", path, timing])
                     row.setData(0, Qt.UserRole, (collection, key))
+            for move_id, spec in sorted(profile.get("special_moves", {}).items(), key=lambda kv: int(kv[0])):
+                summary = ", ".join(f"{k}={v}" for k, v in sorted(spec.items())) or "(empty)"
+                row = QTreeWidgetItem(self.special_moves_tree, [f"Move {move_id}", summary])
+                row.setData(0, Qt.UserRole, move_id)
 
         def show_profile_fields(self, profile, draft=None):
             self.id_field.setText(draft["id"] if draft else str(profile["id"]) if profile else "")
@@ -2289,6 +2851,84 @@ def _qt_types():
                 del profile[collection][key]
                 self.run(lambda: self.controller.replace_character(self.identity, profile))
 
+        def render_current_thumbnail_bytes(self, profile=None):
+            target = profile if profile is not None else self.profile()
+            if not target:
+                return b""
+            try:
+                from tools import classic_scene_renderer as renderer
+            except ImportError:
+                import classic_scene_renderer as renderer
+            expr = self.preview_expression.currentText() or "neutral"
+            return renderer.render_character_thumbnail_png(
+                target, self.window.asset_root, expression=expr, size=64, show_swatches=True, allow_pillow=True
+            )
+
+        def update_thumbnail_preview(self, profile=None):
+            png = self.render_current_thumbnail_bytes(profile)
+            if not png:
+                self.thumbnail_label.clear()
+                self.thumbnail_label.setText("No hero")
+                return
+            image = QImage.fromData(png, "PNG")
+            self.thumbnail_label.setPixmap(QPixmap.fromImage(image))
+
+        def apply_palette_preset(self):
+            profile = self.profile()
+            if not profile:
+                return
+            try:
+                from tools import classic_asset_pack_builder as builder
+            except ImportError:
+                import classic_asset_pack_builder as builder
+            preset_name = self.palette_preset.currentText()
+            colors = builder.CLASSIC_PORTRAIT_PALETTE_PRESETS.get(preset_name, {})
+            updated = builder.merge_character_palette(profile, colors)
+            self.run(lambda: self.controller.replace_character(profile["id"], updated))
+
+        def special_move_dialog(self, move_id=None):
+            profile = self.profile()
+            if not profile:
+                return
+            existing = profile.get("special_moves", {}).get(move_id, {})
+            data = {
+                "move_id": move_id or "101",
+                "visual": existing.get("visual", "assets/drive_shot.png"),
+                "sfx": existing.get("sfx", ""),
+                "bgm": existing.get("bgm", ""),
+            }
+            specs = {"move_id": "text", "visual": "text", "sfx": "text", "bgm": "text"}
+
+            def commit(edited):
+                updated = copy.deepcopy(profile)
+                new_id = edited["move_id"].strip()
+                _require(re.fullmatch(r"0|[1-9][0-9]{0,9}", new_id, re.ASCII) is not None,
+                         "Special move ID must be a decimal uint32")
+                _require(new_id == move_id or new_id not in updated["special_moves"],
+                         "Special move ID already exists")
+                spec = {k: edited[k].strip() for k in ("visual", "sfx", "bgm") if edited[k].strip()}
+                if move_id is not None:
+                    del updated["special_moves"][move_id]
+                updated["special_moves"][new_id] = spec
+                self.controller.replace_character(profile["id"], updated)
+
+            self.form_edit("Special Move", data, specs, commit)
+
+        def add_special_move(self):
+            self.special_move_dialog(None)
+
+        def edit_special_move(self):
+            item = self.special_moves_tree.currentItem()
+            if item:
+                self.special_move_dialog(item.data(0, Qt.UserRole))
+
+        def delete_special_move(self):
+            item, profile = self.special_moves_tree.currentItem(), self.profile()
+            if item and profile and self.window.confirm_delete("Delete this special move?"):
+                move_id = item.data(0, Qt.UserRole)
+                del profile["special_moves"][move_id]
+                self.run(lambda: self.controller.replace_character(self.identity, profile))
+
     class ScriptEditorTab(Page):
         def __init__(self, window):
             super().__init__(window)
@@ -2338,8 +2978,27 @@ def _qt_types():
             buttons = QHBoxLayout()
             self.button("Validate syntax", self.validate_source, buttons)
             self.button("Apply script", self.apply_script, buttons)
+            self.button("Add Classic registers", self.add_classic_registers, buttons)
             self.button("Whole pack JSON", self.advanced, buttons)
             right.addLayout(buttons)
+
+            sim_row = QHBoxLayout()
+            self.sim_preset = QComboBox()
+            self.sim_preset.addItems(["kickoff", "halftime_trailing", "halftime_original", "goal_scored", "stamina_tick"])
+            self.sim_difficulty = QComboBox()
+            self.sim_difficulty.addItems(["story", "original", "hard"])
+            sim_row.addWidget(QLabel("Scenario"))
+            sim_row.addWidget(self.sim_preset)
+            sim_row.addWidget(QLabel("Difficulty"))
+            sim_row.addWidget(self.sim_difficulty)
+            self.button("Dry-run hook", self.dry_run_hook, sim_row)
+            right.addLayout(sim_row)
+
+            self.simulation_output = QLabel("Dry-run simulator ready (budget <= 10000).")
+            self.simulation_output.setTextFormat(Qt.PlainText)
+            self.simulation_output.setWordWrap(True)
+            right.addWidget(self.simulation_output)
+
             hint = QLabel("Typed integers, basis points and booleans · if / while / min / max / clamp / scale\n"
                           "Syntax checks do not execute scripts. Save and export include your pending edits.")
             hint.setWordWrap(True)
@@ -2433,6 +3092,43 @@ def _qt_types():
                     self._drafts.pop(self.identity, None)
                     self.identity = entry["id"]
                 self.run(apply)
+
+        def add_classic_registers(self):
+            existing = {v["name"]: v for v in self.controller.project.scripts.to_dict()["variables"]}
+            for reg in CLASSIC_HOST_SCRIPT_VARIABLES:
+                existing.setdefault(reg["name"], copy.deepcopy(reg))
+            self.run(lambda: self.controller.set_variables(list(existing.values())))
+
+        def dry_run_hook(self):
+            self.capture_draft()
+            data = self.controller.project.scripts.to_dict()
+            data["scripts"] = [copy.deepcopy(self._drafts.get(entry["id"], entry)) for entry in data["scripts"]]
+            hook_name = self.hook.currentText() or "on_kickoff"
+            preset = sample_hook_scenario(self.sim_preset.currentText() or "kickoff")
+            difficulty = self.sim_difficulty.currentText() or "story"
+            try:
+                res = simulate_script_hook(
+                    data, hook_name,
+                    difficulty=difficulty,
+                    period=preset["period"],
+                    clock_remaining=preset["clock_remaining"],
+                    home_score=preset["home_score"],
+                    away_score=preset["away_score"],
+                    active_stamina=preset["active_stamina"],
+                    is_fragile_actor=preset["is_fragile_actor"],
+                )
+            except (ValidationError, ValueError) as error:
+                self.simulation_output.setText(f"Dry-run rejected: {error}")
+                self.simulation_output.setStyleSheet("color: #e4a972")
+                return None
+            if not res["ok"]:
+                self.simulation_output.setText(res["telemetry_summary"])
+                self.simulation_output.setStyleSheet("color: #e4a972")
+                return res
+            banner = f" · Banner: {res['banner_text']}" if res["has_notification"] else ""
+            self.simulation_output.setText(f"{res['telemetry_summary']}{banner}")
+            self.simulation_output.setStyleSheet("color: #64cfb2")
+            return res
 
         def new_script(self):
             identity, ok = QInputDialog.getText(self, "New script", "Script ID")

@@ -484,6 +484,98 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(studio.validate_script("boost = " + "0" * 5000 + "1.25;", schema), [])
         self.assertTrue(studio.validate_script("stamina = " + "9" * 5000 + ";", schema))
 
+    def test_script_pack_diagnostics_and_fnv1a_fingerprint_parity(self):
+        # Matches C++ classic_agy_script_vm_tests.cpp golden FNV-1a oracle.
+        oracle = 14695981039346656037
+        for byte in b'captain.agy.script-vm.v1\n{"version":1,"variables":[],"scripts":[]}':
+            oracle = ((oracle ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        self.assertEqual(oracle, 5398008327094386704)
+        self.assertEqual(studio.script_pack_fingerprint(studio.ScriptPack.new()), oracle)
+        pack_with_loop = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": [{"name": "x", "type": "integer", "min": 0, "max": 100, "initial": 0, "writable": True}],
+            "scripts": [
+                {"id": "loop_rule", "hook": "on_halftime", "enabled": True, "source": "while (x < 5) { x = x + 1; }"},
+                {"id": "disabled_rule", "hook": "on_goal", "enabled": False, "source": "x = 99;"},
+            ],
+        })
+        diag = studio.validate_script_pack_diagnostics(pack_with_loop)
+        self.assertTrue(diag["valid"])
+        self.assertEqual(diag["enabled_count"], 1)
+        self.assertEqual(diag["script_count"], 2)
+        self.assertTrue(diag["warnings"])
+        # Disabled scripts do not affect active fingerprint.
+        pack_only_enabled = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": [{"name": "x", "type": "integer", "min": 0, "max": 100, "initial": 0, "writable": True}],
+            "scripts": [{"id": "loop_rule", "hook": "on_halftime", "enabled": True, "source": "while (x < 5) { x = x + 1; }"}],
+        })
+        self.assertEqual(studio.script_pack_fingerprint(pack_with_loop),
+                         studio.script_pack_fingerprint(pack_only_enabled))
+        bad_diag = studio.validate_script_pack_json('{"version":1,"variables":[],"scripts":[{"id":"a","hook":"on_goal","enabled":true,"source":"x=1;"}]}')
+        self.assertFalse(bad_diag["valid"])
+        self.assertTrue(bad_diag["errors"])
+
+    def test_simulate_script_hook_semantics_budget_and_original_lock(self):
+        kit_scripts = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit" / "scripts.json"
+        pack = studio.ScriptPack.from_json(kit_scripts.read_bytes())
+
+        # Kickoff in Story triggers banner #1 cleanly.
+        kick = studio.simulate_script_hook(pack, "on_kickoff", **{
+            k: v for k, v in studio.sample_hook_scenario("kickoff").items() if k != "hook"
+        }, language="ar")
+        self.assertTrue(kick["ok"] and kick["executed"] and kick["banner_triggered"])
+        self.assertEqual(kick["banner_code"], 1)
+        self.assertIn("ركلة البداية", kick["banners"]["ar"])
+
+        # Halftime trailing in Story gives +1000 bps and notification.
+        ht_story = studio.simulate_script_hook(pack, "on_halftime", **{
+            k: v for k, v in studio.sample_hook_scenario("halftime_trailing").items() if k != "hook"
+        })
+        self.assertTrue(ht_story["ok"] and ht_story["has_notification"])
+        self.assertEqual(ht_story["halftime_recovery_bonus_bps"], 1000)
+
+        # Halftime in Original locks gameplay modifiers to identity (0 / 10000).
+        ht_orig = studio.simulate_script_hook(pack, "on_halftime", **{
+            k: v for k, v in studio.sample_hook_scenario("halftime_original").items() if k != "hook"
+        })
+        self.assertTrue(ht_orig["ok"])
+        self.assertEqual(ht_orig["halftime_recovery_bonus_bps"], 0)
+        self.assertEqual(ht_orig["stamina_drain_scale_bps"], 10000)
+
+        # Arithmetic truncation toward zero, scale, and atomic rollback on runaway/error.
+        math_pack = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": [
+                {"name": "x", "type": "integer", "min": -1000, "max": 1000, "initial": 10, "writable": True},
+                {"name": "r", "type": "basis_points", "min": -20000, "max": 20000, "initial": 5000, "writable": True},
+            ],
+            "scripts": [
+                {"id": "a_math", "hook": "on_goal", "enabled": True,
+                 "source": "x = -7 / 3 + scale(-7, 5000bp); r = -1.2345 * 0.5000;"},
+                {"id": "b_runaway", "hook": "on_stamina_tick", "enabled": True,
+                 "source": "x = 99; while (true) { x = (x + 1) % 1000; }"},
+                {"id": "c_divzero", "hook": "on_kickoff", "enabled": True,
+                 "source": "x = 42; x = 1 / 0;"},
+            ],
+        })
+        math_res = studio.simulate_script_hook(math_pack, "on_goal")
+        self.assertTrue(math_res["ok"])
+        self.assertEqual(math_res["registers"]["x"], -5)  # -2 + -3
+        self.assertEqual(math_res["registers"]["r"], -6172)
+
+        runaway = studio.simulate_script_hook(math_pack, "on_stamina_tick", budget=50000)
+        self.assertFalse(runaway["ok"])
+        self.assertEqual(runaway["error_code"], "budget_exceeded")
+        self.assertEqual(runaway["effective_budget"], 10000)
+        self.assertEqual(runaway["instructions_used"], 10000)
+        self.assertEqual(runaway["registers"]["x"], 10)  # atomic rollback
+
+        div0 = studio.simulate_script_hook(math_pack, "on_kickoff")
+        self.assertFalse(div0["ok"])
+        self.assertEqual(div0["error_code"], "division_by_zero")
+        self.assertEqual(div0["registers"]["x"], 10)  # atomic rollback
+
 
 @unittest.skipIf(studio is None, "Studio module not created yet")
 class SafetyExportTests(unittest.TestCase):
@@ -923,37 +1015,37 @@ class QtSmokeTests(unittest.TestCase):
             studio.export_classic_mod_pack(project_no_scripts, dest_no_scripts, source)
             self.assertFalse((dest_no_scripts / "scripts.json").exists())
 
-    def test_script_pack_diagnostics_and_fnv1a_fingerprint_parity(self):
-        # Matches C++ classic_agy_script_vm_tests.cpp golden FNV-1a oracle.
-        oracle = 14695981039346656037
-        for byte in b'captain.agy.script-vm.v1\n{"version":1,"variables":[],"scripts":[]}':
-            oracle = ((oracle ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
-        self.assertEqual(oracle, 5398008327094386704)
-        self.assertEqual(studio.script_pack_fingerprint(studio.ScriptPack.new()), oracle)
-        pack_with_loop = studio.ScriptPack.from_dict({
-            "version": 1,
-            "variables": [{"name": "x", "type": "integer", "min": 0, "max": 100, "initial": 0, "writable": True}],
-            "scripts": [
-                {"id": "loop_rule", "hook": "on_halftime", "enabled": True, "source": "while (x < 5) { x = x + 1; }"},
-                {"id": "disabled_rule", "hook": "on_goal", "enabled": False, "source": "x = 99;"},
-            ],
-        })
-        diag = studio.validate_script_pack_diagnostics(pack_with_loop)
-        self.assertTrue(diag["valid"])
-        self.assertEqual(diag["enabled_count"], 1)
-        self.assertEqual(diag["script_count"], 2)
-        self.assertTrue(diag["warnings"])
-        # Disabled scripts do not affect active fingerprint.
-        pack_only_enabled = studio.ScriptPack.from_dict({
-            "version": 1,
-            "variables": [{"name": "x", "type": "integer", "min": 0, "max": 100, "initial": 0, "writable": True}],
-            "scripts": [{"id": "loop_rule", "hook": "on_halftime", "enabled": True, "source": "while (x < 5) { x = x + 1; }"}],
-        })
-        self.assertEqual(studio.script_pack_fingerprint(pack_with_loop),
-                         studio.script_pack_fingerprint(pack_only_enabled))
-        bad_diag = studio.validate_script_pack_json('{"version":1,"variables":[],"scripts":[{"id":"a","hook":"on_goal","enabled":true,"source":"x=1;"}]}')
-        self.assertFalse(bad_diag["valid"])
-        self.assertTrue(bad_diag["errors"])
+    def test_qt_character_palette_special_move_thumbnail_and_script_dry_run(self):
+        window = self.window
+        window.character_tab.apply_palette_preset()
+        profile = window.character_tab.profile()
+        self.assertIn("jersey", profile["kit_palette"])
+        png_before = window.character_tab.render_current_thumbnail_bytes()
+        self.assertTrue(png_before.startswith(b"\x89PNG"))
+        self.assertIsNotNone(window.character_tab.thumbnail_label.pixmap())
+
+        window.character_tab.palette_preset.setCurrentText("musashi_crimson")
+        window.character_tab.apply_palette_preset()
+        png_after = window.character_tab.render_current_thumbnail_bytes()
+        self.assertNotEqual(png_before, png_after)
+
+        def edit_move(_title, data, _specs, commit):
+            edited = dict(data, move_id="250", visual="assets/hero.png", sfx="")
+            commit(edited)
+
+        with patch.object(window.character_tab, "form_edit", side_effect=edit_move):
+            window.character_tab.add_special_move()
+        self.assertIn("250", window.character_tab.profile()["special_moves"])
+
+        window.script_tab.add_classic_registers()
+        window.script_tab.hook.setCurrentText("on_halftime")
+        window.script_tab.source.setPlainText("if (difficulty_id != 0) { halftime_recovery_bonus_bps = 1000bp; banner_code = 7; banner_triggered = true; }")
+        window.script_tab.sim_preset.setCurrentText("halftime_trailing")
+        window.script_tab.sim_difficulty.setCurrentText("story")
+        sim = window.script_tab.dry_run_hook()
+        self.assertTrue(sim["ok"] and sim["has_notification"])
+        self.assertEqual(sim["halftime_recovery_bonus_bps"], 1000)
+        self.assertIn("Banner:", window.script_tab.simulation_output.text())
 
 
 if __name__ == "__main__":
