@@ -466,6 +466,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         summary_rows.append(("6. Halftime/XP/Penalty 6502 Parity", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
         print(f"ERROR in 6. Halftime/XP/Penalty 6502 Parity: {exc}", file=sys.stderr)
 
+    # 7. Creator Studio -> Validator -> Classic Engine E2E roundtrip
+    def gate_creator_e2e() -> str:
+        proc = run_step(
+            [
+                sys.executable,
+                repo_root / "tools" / "test_creator_to_engine_roundtrip.py",
+                "--build-dir",
+                build_dir,
+            ],
+            cwd=repo_root,
+            timeout=120,
+        )
+        last = proc.stdout.strip().splitlines()[-1]
+        print(last)
+        return last
+
+    record("7. Creator Studio -> Engine E2E", gate_creator_e2e)
+
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
     print(f"{'Gate':<36} {'Status':<8} {'Time':>7}  Detail")
