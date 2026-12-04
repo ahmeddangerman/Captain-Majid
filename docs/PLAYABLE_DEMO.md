@@ -527,12 +527,19 @@ To try the two-defender menu from the November 23 recording, use the same comman
 - **1-click Launchers (root folder):**
   - [Play Classic Match.cmd](../Play%20Classic%20Match.cmd) — launches `captain-match-window.exe` in Classic mode with input recording.
   - [Review Classic Recording.cmd](../Review%20Classic%20Recording.cmd) — reviews saved recordings.
-  - [Open Creator Studio.cmd](../Open%20Creator%20Studio.cmd) — opens the trilingual scene/character/script/mod pack studio with **Preview in Classic**.
+  - [Open Creator Studio.cmd](../Open%20Creator%20Studio.cmd) — opens the trilingual scene/character/lineup/stage/script/mod pack studio with starter templates, mod-pack import, shader/audio preview, RTL linter, self-audit, and **Preview in Classic**.
+  - [Open Scene Editor.cmd](../Open%20Scene%20Editor.cmd) — opens the Rebirth/Cedar Cup scene & timeline editor.
 - **In-Match Classic Controls (Win32 & SDL2):**
-  - `Arrows` move / select · `Z` confirm · `X` / `Backspace` menu / back out of Tactics · `Space` pause/resume · `M` mute/unmute
+  - `Arrows` move / select · `Z` / `Enter` confirm · `X` / `Backspace` menu / back out of Tactics · `Space` pause/resume · `M` mute/unmute
+  - `F1` toggle Keybind & Quick Help Card (or launch with `--help-card`)
   - `F2` cycle UI language (`English` / `Arabic RTL` / `Japanese`) · `F3` toggle Debug Inspector bar
-  - `F4` toggle Story Auto-Next · `Tab` cycle dialogue speed (`1x` / `2x` / `MAX`) · `F7` toggle story cutscene preview
-  - `F5` / `F9` quick-save & quick-load slot (when `--save-dir PATH` is passed) · `F6` cycle CRT/NTSC/LCD shader preset · `F8` toggle 90-frame instant highlight rewind
-- **Starter Mod Kit (`--mod-pack`):** Pass `--mod-pack examples\classic_mod_kit` (or export your own bundle from Creator Studio) to test custom trilingual Arabic RTL story scenes, triggers, player-name overrides, retro scanlines, and custom WAV audio cues without modifying ROMs or executables.
-- **Portable Release Packaging:** Run `python tools/package_windows_release.py --build-dir build/task013-msvc-final --output-dir <NEW_DIR>` to assemble a self-contained portable Windows folder with SHA-256 verification and strict exclusion of private files.
+  - `F4` toggle Story Auto-Next · `Tab` cycle dialogue speed (`1x` / `2x` / `MAX`) · `F7` toggle story cutscene preview (`--story-preview`)
+  - `F5` / `F9` quick-save & quick-load slot · `F10` 8-Slot Persistent Save Browser (all three require `--save-dir PATH`)
+  - `F6` cycle CRT/NTSC/LCD shader preset · `F8` toggle 90-frame instant highlight rewind
+  - `F11` toggle interactive Replay Theater & highlight `.cmjmatch` export (or launch with `--replay-theater`)
+  - `T` tactics & substitution drawer (Interval / Control) · `P` Classic continue password dialog
+- **Starter Mod Kit & Script VM (`--mod-pack`):** Pass `--mod-pack examples\classic_mod_kit` (or export your own bundle from Creator Studio) to test custom trilingual Arabic RTL story scenes with branching choices, triggers, 34-stage/roster overrides, retro shaders, custom WAV audio cues, and sandboxed `scripts.json` hooks (`on_kickoff`, `on_halftime`, `on_goal`, `on_stamina_tick`) without modifying ROMs or executables. Original difficulty locks out script gameplay modifiers to preserve NES fidelity.
+- **Portable Release Packaging & Offline QA:**
+  - `python tools/package_windows_release.py --build-dir build/task013-msvc-final --output-dir <NEW_DIR>` assembles a self-contained portable Windows folder with SHA-256 verification and strict exclusion of private files.
+  - `python tools/verify_all_offline.py --build-dir build/task013-msvc-final --quick` runs the 12-Gate offline QA, Creator-to-Engine E2E, trilingual/cross-platform audit, and optional 6502 differential suite (`--quick` skips the full CTest & Qt editor suites).
 
