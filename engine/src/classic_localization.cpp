@@ -448,7 +448,7 @@ std::optional<ClassicLifecycleText> classic_lifecycle_text(const PhaseSessionSta
                 std::vector<unsigned> available;for(unsigned id=1;id<=10;++id)if(!selected[id])available.push_back(id);
                 const auto cursor=unsigned(*p.cursor624);const auto first=cursor>1?cursor-1u:0u;
                 for(auto i=first;i<available.size() && i<first+3;++i)
-                    out.rows.push_back(std::wstring(i==cursor?L"> ":L"  ")+classic_player_slot_text(static_cast<std::uint8_t>(available[i]),language));
+                    out.rows.push_back(classic_menu_item_text(classic_player_slot_text(static_cast<std::uint8_t>(available[i]),language),i==cursor,language));
                 out.rows.push_back(text(L"Up/Down: choose",L"أعلى/أسفل: اختيار",L"上下: 選択"));
                 out.rows.push_back(text(L"Z: confirm  X: undo",L"Z: تأكيد  X: تراجع",L"Z: 決定  X: 戻る"));
             }
@@ -456,8 +456,8 @@ std::optional<ClassicLifecycleText> classic_lifecycle_text(const PhaseSessionSta
             out.title=s.current.field.side?text(L"Save the penalty",L"صد ركلة الترجيح",L"PKを止めよう"):
                 text(L"Take the penalty",L"نفذ ركلة الترجيح",L"PKを蹴ろう");
             out.rows.push_back(text(L"Arrows: choose direction",L"الأسهم: اختيار الاتجاه",L"矢印: 方向を選択"));
-            if(s.action && (s.action->cursor&128u))out.rows.push_back(L"> "+
-                std::wstring(classic_direction_label(static_cast<ClassicDirectionSlot>(s.action->cursor&3u),language)));
+            if(s.action && (s.action->cursor&128u))out.rows.push_back(
+                classic_menu_item_text(classic_direction_label(static_cast<ClassicDirectionSlot>(s.action->cursor&3u),language),true,language));
             out.rows.push_back(text(L"Z: confirm",L"Z: تأكيد",L"Z: 決定"));
         } else if(p.stage==Stage::result_presentation || p.stage==Stage::credit_result || p.stage==Stage::decide_round) {
             out.rows.push_back(s.area_sequence_result==0?text(L"Goal",L"هدف",L"ゴール"):

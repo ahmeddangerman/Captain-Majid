@@ -396,6 +396,8 @@ struct App {
  mutable ClassicHostStoryController story{};
  ClassicHostOfflineExtras extras{};
  ClassicHostModManager mod_manager{};
+ std::optional<ClassicModHookResult> mod_hook_banner{};
+ unsigned mod_banner_ticks=0u;
  ClassicAudioMixer audio_mixer{};
  ClassicAudioEventRouter audio_router{};
  Win32WaveOutPlayer wave_out{};
@@ -1286,10 +1288,143 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
         panel_x+10,649,265,18,12,RGB(71,94,82),false,aligned);
  }
 }
+constexpr ClassicDifficulty to_classic_difficulty(agy::DifficultyProfileId id) noexcept {
+ switch(id) {
+ case agy::DifficultyProfileId::story: return ClassicDifficulty::story;
+ case agy::DifficultyProfileId::hard: return ClassicDifficulty::hard;
+ case agy::DifficultyProfileId::custom: return ClassicDifficulty::story;
+ case agy::DifficultyProfileId::original:
+ default: return ClassicDifficulty::original;
+ }
+}
+std::uint8_t classic_period_number(const MatchRuntimeState& state,const ClassicMatchFlowState& flow) noexcept {
+ if(state.session.lifecycle && state.session.lifecycle->period27 && *state.session.lifecycle->period27<=3u) {
+  return static_cast<std::uint8_t>(*state.session.lifecycle->period27+1u);
+ }
+ switch(flow.period) {
+ case ClassicMatchPeriod::second_half: return 2u;
+ case ClassicMatchPeriod::extra_first_half: return 3u;
+ case ClassicMatchPeriod::extra_second_half: return 4u;
+ case ClassicMatchPeriod::first_half:
+ default: return 1u;
+ }
+}
+ClassicModHookInput make_classic_mod_hook_input(
+ const MatchRuntimeState& state,const ClassicHostOfflineExtras& extras,std::uint8_t period) noexcept {
+ ClassicModHookInput input{};
+ input.difficulty=to_classic_difficulty(extras.difficulty().id);
+ input.period=period;
+ input.clock_remaining=state.session.current.clock.remaining;
+ input.home_score=state.session.score ? state.session.score->left_goals : std::uint8_t{0};
+ input.away_score=state.session.score ? state.session.score->right_goals : std::uint8_t{0};
+ const auto& field=state.session.current.field;
+ if(field.ball_owner<22u) {
+  input.active_stamina=field.roster[field.ball_owner].stamina;
+  input.is_fragile_actor=field.roster[field.ball_owner].type==32u;
+ }
+ return input;
+}
+std::optional<ClassicModHookResult> fire_classic_mod_hook(
+ ClassicHostModManager& mods,
+ const ClassicHostOfflineExtras& extras,
+ const MatchRuntimeState& state,
+ std::uint8_t period,
+ agy::ScriptHook hook,
+ std::optional<ClassicModHookResult>& out_banner,
+ unsigned& out_ticks) {
+ if(!mods.has_scripts())return std::nullopt;
+ auto res=mods.run_match_hook(hook,make_classic_mod_hook_input(state,extras,period));
+ if(res.executed && res.has_notification) {
+  out_banner=res;
+  out_ticks=240u;
+ }
+ return res;
+}
+void apply_non_original_halftime_recovery(
+ const ClassicHostModManager& mods,
+ const ClassicHostOfflineExtras& extras,
+ const MatchContent& content,
+ const MatchRuntimeState& previous,
+ MatchRuntimeState& next,
+ std::uint8_t period) {
+ if(extras.difficulty().id==agy::DifficultyProfileId::original || !content.data || !content.data->world_step)return;
+ if(period!=1u && period!=2u)return;
+ auto probe=next.session.current.field;
+ for(std::size_t i=0;i<11u;++i)probe.roster[i].stamina=30000u;
+ const auto max_field=restore_period_stamina(
+  probe,period,content.data->field_players,content.data->goalkeepers,*content.data->world_step);
+ for(std::size_t i=0;i<11u;++i) {
+  const bool fragile=next.session.current.field.roster[i].type==32u;
+  next.session.current.field.roster[i].stamina=mods.compute_halftime_stamina_recovery(
+   previous.session.current.field.roster[i].stamina,
+   max_field.roster[i].stamina,
+   extras.difficulty(),
+   fragile,
+   period);
+ }
+}
+void apply_non_original_stamina_drain_scale(
+ const ClassicHostOfflineExtras& extras,
+ const ClassicModHookResult& res,
+ const MatchRuntimeState& previous,
+ MatchRuntimeState& next) {
+ if(extras.difficulty().id==agy::DifficultyProfileId::original)return;
+ if(!res.executed || res.stamina_drain_scale_bps==agy::kDifficultyScaleIdentityBps)return;
+ const auto actor=next.session.current.field.ball_owner;
+ if(actor>=22u)return;
+ const auto prev_s=previous.session.current.field.roster[actor].stamina;
+ const auto next_s=next.session.current.field.roster[actor].stamina;
+ if(next_s>=prev_s)return;
+ const std::uint32_t drain=static_cast<std::uint32_t>(prev_s-next_s);
+ const std::uint32_t scaled=(drain*res.stamina_drain_scale_bps+5000u)/10000u;
+ next.session.current.field.roster[actor].stamina=static_cast<std::uint16_t>(
+  scaled>=prev_s ? 0u : (prev_s-scaled));
+}
+void step_classic_mod_hooks_and_curves(
+ ClassicHostModManager& mods,
+ const ClassicHostOfflineExtras& extras,
+ const ClassicMatchFlowState& flow,
+ const MatchContent& content,
+ const MatchRuntimeState& previous,
+ MatchRuntimeState& next,
+ std::optional<ClassicModHookResult>& out_banner,
+ unsigned& out_ticks) {
+ const std::uint8_t prev_period=classic_period_number(previous,flow);
+ const std::uint8_t next_period=classic_period_number(next,flow);
+ const bool entered_interval_stamina=
+  previous.session.phase!=FieldSessionPhase::observed_interval_stamina &&
+  next.session.phase==FieldSessionPhase::observed_interval_stamina;
+ if(entered_interval_stamina) {
+  (void)fire_classic_mod_hook(mods,extras,next,prev_period,agy::ScriptHook::on_halftime,out_banner,out_ticks);
+  apply_non_original_halftime_recovery(mods,extras,content,previous,next,prev_period);
+ }
+ const std::uint8_t prev_home=previous.session.score ? previous.session.score->left_goals : std::uint8_t{0};
+ const std::uint8_t prev_away=previous.session.score ? previous.session.score->right_goals : std::uint8_t{0};
+ const std::uint8_t next_home=next.session.score ? next.session.score->left_goals : std::uint8_t{0};
+ const std::uint8_t next_away=next.session.score ? next.session.score->right_goals : std::uint8_t{0};
+ if(next_home>prev_home || next_away>prev_away) {
+  (void)fire_classic_mod_hook(mods,extras,next,next_period,agy::ScriptHook::on_goal,out_banner,out_ticks);
+ }
+ const bool kickoff_transition=
+  previous.session.phase!=next.session.phase &&
+  (next.session.phase==FieldSessionPhase::kickoff_control_pending ||
+   ((previous.session.phase==FieldSessionPhase::goal_kickoff_pending ||
+     previous.session.phase==FieldSessionPhase::observed_interval_restart) &&
+    next.session.phase==FieldSessionPhase::player_control));
+ if(kickoff_transition) {
+  (void)fire_classic_mod_hook(mods,extras,next,next_period,agy::ScriptHook::on_kickoff,out_banner,out_ticks);
+ }
+ const auto actor=next.session.current.field.ball_owner;
+ if(actor<22u && next.session.current.field.roster[actor].stamina<previous.session.current.field.roster[actor].stamina) {
+  if(const auto res=fire_classic_mod_hook(mods,extras,next,next_period,agy::ScriptHook::on_stamina_tick,out_banner,out_ticks)) {
+   apply_non_original_stamina_drain_scale(extras,*res,previous,next);
+  }
+ }
+}
 void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
  const int shift=rtl ? rtl_pitch_shift : 0;
- const int box_x=pitch_x+shift+35,box_y=pitch_y+22,box_w=pitch_w-70,box_h=pitch_h-44;
+ const int box_x=pitch_x+shift+35,box_y=pitch_y+14,box_w=pitch_w-70,box_h=pitch_h-28;
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT centered=DT_TOP|DT_CENTER|reading;
@@ -1305,7 +1440,7 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  const auto header=ending
   ? classic_pick(language,L"CAMPAIGN COMPLETE",L"اكتملت البطولة",L"大会クリア！")
   : classic_pick(language,L"FULL-TIME RESULT SUMMARY",L"ملخص نتيجة المباراة",L"試合結果サマリー");
- label(dc,header,box_x+20,box_y+14,box_w-40,34,24,gold,true,centered);
+ label(dc,header,box_x+20,box_y+10,box_w-40,32,22,gold,true,centered);
 
  std::wstring outcome_line=classic_score_text(home_goals,away_goals,language);
  if(flow.summary) {
@@ -1319,20 +1454,20 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   else
    outcome_line+=std::wstring(classic_pick(language,L"  -  Draw",L"  -  تعادل",L"  -  引き分け"));
  }
- label(dc,outcome_line,box_x+20,box_y+52,box_w-40,32,20,paper,true,centered);
+ label(dc,outcome_line,box_x+20,box_y+44,box_w-40,28,18,paper,true,centered);
 
  const int col_label_x=rtl ? box_x+box_w-260 : box_x+40;
  const int col_home_x=rtl ? box_x+250 : box_x+350;
  const int col_away_x=rtl ? box_x+80 : box_x+520;
- label(dc,classic_pick(language,L"HOME",L"فريقك",L"味方"),col_home_x,box_y+96,120,24,16,home,true,centered);
- label(dc,classic_pick(language,L"AWAY",L"الخصم",L"相手"),col_away_x,box_y+96,120,24,16,away,true,centered);
- fill(dc,box_x+32,box_y+122,box_w-64,1,RGB(80,104,116));
+ label(dc,classic_pick(language,L"HOME",L"فريقك",L"味方"),col_home_x,box_y+78,120,22,15,home,true,centered);
+ label(dc,classic_pick(language,L"AWAY",L"الخصم",L"相手"),col_away_x,box_y+78,120,22,15,away,true,centered);
+ fill(dc,box_x+32,box_y+102,box_w-64,1,RGB(80,104,116));
 
  const auto stat_row=[&](int row_idx,std::wstring_view name,std::wstring h_val,std::wstring a_val) {
-  const int y=box_y+130+row_idx*32;
-  label(dc,name,col_label_x,y,220,26,16,paper,false,aligned);
-  label(dc,h_val,col_home_x,y,120,26,17,paper,true,centered);
-  label(dc,a_val,col_away_x,y,120,26,17,paper,true,centered);
+  const int y=box_y+108+row_idx*25;
+  label(dc,name,col_label_x,y,220,22,15,paper,false,aligned);
+  label(dc,h_val,col_home_x,y,120,22,16,paper,true,centered);
+  label(dc,a_val,col_away_x,y,120,22,16,paper,true,centered);
  };
  const auto& th=stats.teams[0];
  const auto& ta=stats.teams[1];
@@ -1354,20 +1489,34 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   classic_ltr(std::to_wstring(h_duels)+L" ("+std::to_wstring(th.interceptions)+L"/"+std::to_wstring(th.special_moves)+L")",rtl),
   classic_ltr(std::to_wstring(a_duels)+L" ("+std::to_wstring(ta.interceptions)+L"/"+std::to_wstring(ta.special_moves)+L")",rtl));
 
+ const auto camp=build_classic_post_match_campaign_summary(state,flow,language,app.mod_manager.name_overrides(language));
+ const int camp_y=box_y+262;
+ fill(dc,box_x+24,camp_y,box_w-48,112,RGB(20,44,58));
+ outline(dc,box_x+24,camp_y,box_w-48,112,gold,1);
+ label(dc,camp.header_line,box_x+36,camp_y+6,box_w-72,22,15,gold,true,aligned);
+ const int half_w=(box_w-84)/2;
+ const int left_col_x=rtl ? (box_x+box_w-36-half_w) : (box_x+36);
+ const int right_col_x=rtl ? (box_x+36) : (box_x+box_w-36-half_w);
+ label(dc,camp.stage_line,left_col_x,camp_y+32,half_w,22,15,paper,true,aligned);
+ label(dc,camp.rival_line,right_col_x,camp_y+32,half_w,22,15,RGB(187,212,198),false,aligned);
+ label(dc,camp.xp_line,left_col_x,camp_y+58,half_w,22,15,RGB(168,232,184),true,aligned);
+ label(dc,camp.level_ups_line,right_col_x,camp_y+58,half_w,22,14,gold,false,aligned);
+ label(dc,camp.next_stage_line,box_x+36,camp_y+84,box_w-72,22,15,paper,true,aligned);
+
  if(const auto pwd_str=build_current_original_password_string(app,state)) {
   const std::wstring line=std::wstring(classic_pick(language,L"Password: ",L"كلمة المرور: ",L"パスワード: "))+
    classic_ltr(widen(*pwd_str),rtl);
-  label(dc,line,box_x+32,box_y+332,box_w-64,28,17,gold,true,centered);
+  label(dc,line,box_x+32,box_y+382,box_w-64,24,16,gold,true,centered);
  } else {
   label(dc,classic_pick(language,
    L"P: Enter or verify original NES password",
    L"P: إدخال أو فحص كلمة المرور الأصلية",
-   L"P: パスワード入力・確認"),box_x+32,box_y+332,box_w-64,28,16,RGB(187,212,198),false,centered);
+   L"P: パスワード入力・確認"),box_x+32,box_y+382,box_w-64,24,15,RGB(187,212,198),false,centered);
  }
  const auto footer=ending
   ? classic_pick(language,L"P: Original Password  |  Esc: Exit",L"P: كلمة المرور  |  Esc: خروج",L"P: パスワード  |  Esc: 終了")
   : classic_pick(language,L"Z: Continue  |  P: Original Password",L"Z: متابعة  |  P: كلمة المرور",L"Z: 次へ  |  P: パスワード");
- label(dc,footer,box_x+32,box_y+372,box_w-64,28,16,paper,false,centered);
+ label(dc,footer,box_x+32,box_y+412,box_w-64,24,15,paper,false,centered);
 }
 void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
@@ -1914,6 +2063,16 @@ void render(HDC dc,const App& app) {
  if(app.story.active())render_classic_story_box(dc,app,language,pitch_left);
  if(app.extras.frontend_active())render_classic_frontend_overlay(dc,app,language,pitch_left);
  if(app.extras.save_browser().active())render_classic_save_browser_overlay(dc,app,language,pitch_left);
+ if(app.mod_hook_banner && app.mod_hook_banner->has_notification && app.mod_banner_ticks>0u) {
+  const auto banner_msg=app.mod_manager.format_hook_banner(*app.mod_hook_banner,language);
+  if(!banner_msg.empty()) {
+   const int toast_w=std::min(580,pitch_w-28),toast_h=30;
+   const int toast_x=pitch_left+(pitch_w-toast_w)/2,toast_y=pitch_y+10;
+   fill(dc,toast_x,toast_y,toast_w,toast_h,ink);
+   outline(dc,toast_x,toast_y,toast_w,toast_h,gold,2);
+   label(dc,banner_msg,toast_x+12,toast_y+5,toast_w-24,22,15,gold,true,centered);
+  }
+ }
  if(app.extras.is_rewinding()) {
   const auto rbadge=classic_pick(language,L"INSTANT REPLAY",L"\u0625\u0639\u0627\u062F\u0629 \u0641\u0648\u0631\u064A\u0629",L"\u30EA\u30D7\u30EC\u30A4");
   fill(dc,pitch_left+pitch_w-188,pitch_y+10,176,26,ink);
@@ -2130,6 +2289,8 @@ void advance_classic(App& app) {
     observe_classic_match_stats_step(*previous,app.state,app.classic_stats);
     sync_classic_match_flow(app.state,app.classic_flow);
    } catch(const std::exception&) {}
+   step_classic_mod_hooks_and_curves(
+    app.mod_manager,app.extras,app.classic_flow,app.content,*previous,app.state,app.mod_hook_banner,app.mod_banner_ticks);
    if(app.state.session.phase==FieldSessionPhase::goal_kickoff_pending &&
       previous->session.phase==FieldSessionPhase::match_result_pending) {
     sync_bench_slots_from_state(app,true);
@@ -2754,6 +2915,11 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   }
   return 0;
  case WM_TIMER:
+  if(app->mod_banner_ticks>0u) {
+   --app->mod_banner_ticks;
+   if(app->mod_banner_ticks==0u)app->mod_hook_banner.reset();
+   InvalidateRect(window,nullptr,FALSE);
+  }
   if(app->last_pass && std::chrono::steady_clock::now()>=app->pass_visible_until) {
    app->last_pass.reset();
    InvalidateRect(window,nullptr,FALSE);
@@ -3328,6 +3494,11 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(record_directory)app->recording.emplace(*record_directory,app->state,identity);
   if(launch_save_browser)app->extras.mutable_save_browser().open(app->extras,app->identity,app->classic_language);
+  if(!watch && app->mod_manager.has_scripts()) {
+   (void)fire_classic_mod_hook(
+    app->mod_manager,app->extras,app->state,classic_period_number(app->state,app->classic_flow),
+    agy::ScriptHook::on_kickoff,app->mod_hook_banner,app->mod_banner_ticks);
+  }
   }
   if(render_output){app->paused=false;render_check(*app,*render_output);LocalFree(argv);return 0;}
   WNDCLASSW type{};type.lpfnWndProc=window_proc;type.hInstance=instance;type.hCursor=LoadCursor(nullptr,IDC_ARROW);type.lpszClassName=L"CaptainMajidMatchWindow";

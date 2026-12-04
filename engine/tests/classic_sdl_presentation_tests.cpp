@@ -419,6 +419,92 @@ void check_original_password_display_and_resume(SDL_Renderer* renderer,SDL_Surfa
             match->bench.slots[kClassicMisugiBenchIndex].type==0u,
             "Stage < 16 resume did not clear reserves");
 }
+
+void check_trilingual_rtl_postmatch_and_mod_banner(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    auto match=std::make_unique<Match>();
+    load(*match,options);
+    match->language=ClassicLanguage::arabic;
+
+    // 1. Arabic tactics & password panels carry localized lines (no raw English-only prompt lines).
+    match->tactics_overlay=true;
+    for(const auto tab : {ClassicTacticsTab::formation_defense,ClassicTacticsTab::outfield_swap,ClassicTacticsTab::substitution}) {
+        match->tactics_ui.tab=tab;
+        const auto p=tactics_panel_for(*match);
+        require(p.right_to_left && !p.lines.empty(),"Arabic tactics panel missing lines");
+        require(p.lines.back().find(L"Tab:Next")==std::wstring::npos &&
+                p.lines.back().find(L"Z:Sub X/Bksp")==std::wstring::npos,
+                "Arabic tactics panel leaked English-only footer");
+    }
+    match->tactics_overlay=false;
+    match->password_ui.mode=ClassicPasswordOverlayMode::entry;
+    {
+        const auto pw=password_panel_for(*match);
+        require(pw.right_to_left && !pw.lines.empty() &&
+                pw.lines.back().find(L"Z:Type")==std::wstring::npos,
+                "Arabic password panel leaked English-only prompt");
+    }
+    match->password_ui.mode=ClassicPasswordOverlayMode::hidden;
+
+    // 2. Lifecycle panel rows carry explicit ASCII fallbacks in Arabic RTL (no '?').
+    match->state.session.phase=FieldSessionPhase::match_result_pending;
+    match->state.session.score=MatchScoreContext{2u,1u,1u};
+    match->state.session.experience=ExperienceState{};
+    match->state.session.experience->opponent_stage=4u;
+    match->state.session.experience->campaign=0u;
+    match->state.session.campaign=ClassicCampaignSessionContext{};
+    match->state.session.campaign->last_result=ClassicCompletedMatchRecord{};
+    match->state.session.campaign->last_result->finished_stage26=4u;
+    match->state.session.campaign->last_result->goals={2u,1u};
+    match->state.session.campaign->last_result->awarded_base=std::uint16_t{180u};
+    match->state.session.campaign->last_result->changed_types={10u};
+    match->state.session.campaign->last_result->resumed_stage26=std::uint8_t{5u};
+    sync_classic_match_flow(match->state,match->flow);
+    {
+        const auto res_panel=panel_for(*match);
+        require(res_panel.ascii_lines.size()==res_panel.lines.size(),"Lifecycle panel ASCII/wide count mismatch");
+        for(const auto& a : res_panel.ascii_lines) {
+            require(a.find("???")==std::string::npos,"Lifecycle ASCII fallback collapsed to '?'");
+        }
+    }
+
+    // 3. Mod hook notification toast & post-match campaign summary render cleanly without stopping gameplay.
+    ClassicModHookResult banner_res{};
+    banner_res.executed=true;
+    banner_res.hook=agy::ScriptHook::on_kickoff;
+    banner_res.banner_triggered=true;
+    banner_res.banner_code=7;
+    banner_res.has_notification=true;
+    banner_res.banner_message="[Test] Kickoff #7";
+    match->mod_hook_banner=banner_res;
+    match->mod_banner_ticks=120u;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,40,140,620,600,gold),"Post-match / mod banner did not render gold accent");
+
+    // 4. Halftime stamina recovery curve strictly leaves ClassicOriginal untouched.
+    if(match->content.data && match->content.data->world_step) {
+        auto prev_state=match->state;
+        prev_state.session.lifecycle=ClassicMatchLifecycleContext{};
+        prev_state.session.lifecycle->period27=0u;
+        prev_state.session.current.field.roster[1].stamina=200u;
+        prev_state.session.current.field.roster[1].type=10u;
+        require(classic_period_number(prev_state,match->flow)==1u,"0-based period27=0 must map to 1-based match_period=1");
+
+        auto orig_next=prev_state;
+        orig_next.session.current.field.roster[1].stamina=333u;
+        match->extras.set_difficulty_by_name("original");
+        apply_non_original_halftime_recovery(*match,prev_state,orig_next,1u);
+        require(orig_next.session.current.field.roster[1].stamina==333u,
+                "Original difficulty modified halftime stamina recovery");
+
+        auto story_next=prev_state;
+        story_next.session.current.field.roster[1].stamina=333u;
+        match->extras.set_difficulty_by_name("story");
+        apply_non_original_halftime_recovery(*match,prev_state,story_next,1u);
+        require(story_next.session.current.field.roster[1].stamina>=200u &&
+                story_next.session.current.field.roster[1].stamina!=333u,
+                "Story difficulty did not apply compute_halftime_stamina_recovery curve");
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -489,6 +575,7 @@ int main(int argc,char** argv) {
         check_match_flow_stats_and_localization(renderer.get(),surface.get(),options);
         check_interactive_tactics(renderer.get(),surface.get(),options);
         check_original_password_display_and_resume(renderer.get(),surface.get(),options);
+        check_trilingual_rtl_postmatch_and_mod_banner(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

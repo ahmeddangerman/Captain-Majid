@@ -248,6 +248,8 @@ struct Match {
     mutable ClassicHostStoryController story{};
     ClassicHostOfflineExtras extras{};
     ClassicHostModManager mod_manager{};
+    std::optional<ClassicModHookResult> mod_hook_banner{};
+    unsigned mod_banner_ticks=0u;
     ClassicAudioMixer audio_mixer{};
     ClassicAudioEventRouter audio_router{};
     bool no_audio=false;
@@ -308,6 +310,123 @@ void sync_bench_from_continue_state(Match& match) {
         }
     }
     match.tactics_ui.formation=cc.home_formation;
+}
+
+constexpr ClassicDifficulty to_classic_difficulty(agy::DifficultyProfileId id) noexcept {
+    switch(id) {
+    case agy::DifficultyProfileId::story: return ClassicDifficulty::story;
+    case agy::DifficultyProfileId::hard: return ClassicDifficulty::hard;
+    case agy::DifficultyProfileId::custom: return ClassicDifficulty::story;
+    case agy::DifficultyProfileId::original:
+    default: return ClassicDifficulty::original;
+    }
+}
+
+std::uint8_t classic_period_number(const MatchRuntimeState& state,const ClassicMatchFlowState& flow) noexcept {
+    if(state.session.lifecycle && state.session.lifecycle->period27 && *state.session.lifecycle->period27<=3u) {
+        return static_cast<std::uint8_t>(*state.session.lifecycle->period27+1u);
+    }
+    switch(flow.period) {
+    case ClassicMatchPeriod::second_half: return 2u;
+    case ClassicMatchPeriod::extra_first_half: return 3u;
+    case ClassicMatchPeriod::extra_second_half: return 4u;
+    case ClassicMatchPeriod::first_half:
+    default: return 1u;
+    }
+}
+
+ClassicModHookInput make_classic_mod_hook_input(
+    const MatchRuntimeState& state,const ClassicHostOfflineExtras& extras,std::uint8_t period) noexcept {
+    ClassicModHookInput input{};
+    input.difficulty=to_classic_difficulty(extras.difficulty().id);
+    input.period=period;
+    input.clock_remaining=state.session.current.clock.remaining;
+    input.home_score=state.session.score ? state.session.score->left_goals : std::uint8_t{0};
+    input.away_score=state.session.score ? state.session.score->right_goals : std::uint8_t{0};
+    const auto& field=state.session.current.field;
+    if(field.ball_owner<22u) {
+        input.active_stamina=field.roster[field.ball_owner].stamina;
+        input.is_fragile_actor=field.roster[field.ball_owner].type==32u;
+    }
+    return input;
+}
+
+std::optional<ClassicModHookResult> fire_classic_mod_hook(Match& match,agy::ScriptHook hook,std::uint8_t period) {
+    if(!match.mod_manager.has_scripts())return std::nullopt;
+    auto res=match.mod_manager.run_match_hook(hook,make_classic_mod_hook_input(match.state,match.extras,period));
+    if(res.executed && res.has_notification) {
+        match.mod_hook_banner=res;
+        match.mod_banner_ticks=240u;
+    }
+    return res;
+}
+
+void apply_non_original_halftime_recovery(
+    Match& match,const MatchRuntimeState& previous,MatchRuntimeState& next,std::uint8_t period) {
+    if(match.extras.difficulty().id==agy::DifficultyProfileId::original || !match.content.data || !match.content.data->world_step)return;
+    if(period!=1u && period!=2u)return;
+    auto probe=next.session.current.field;
+    for(std::size_t i=0;i<11u;++i)probe.roster[i].stamina=30000u;
+    const auto max_field=restore_period_stamina(
+        probe,period,match.content.data->field_players,match.content.data->goalkeepers,*match.content.data->world_step);
+    for(std::size_t i=0;i<11u;++i) {
+        const bool fragile=next.session.current.field.roster[i].type==32u;
+        next.session.current.field.roster[i].stamina=match.mod_manager.compute_halftime_stamina_recovery(
+            previous.session.current.field.roster[i].stamina,
+            max_field.roster[i].stamina,
+            match.extras.difficulty(),
+            fragile,
+            period);
+    }
+}
+
+void apply_non_original_stamina_drain_scale(
+    const ClassicHostOfflineExtras& extras,const ClassicModHookResult& res,const MatchRuntimeState& previous,MatchRuntimeState& next) {
+    if(extras.difficulty().id==agy::DifficultyProfileId::original)return;
+    if(!res.executed || res.stamina_drain_scale_bps==agy::kDifficultyScaleIdentityBps)return;
+    const auto actor=next.session.current.field.ball_owner;
+    if(actor>=22u)return;
+    const auto prev_s=previous.session.current.field.roster[actor].stamina;
+    const auto next_s=next.session.current.field.roster[actor].stamina;
+    if(next_s>=prev_s)return;
+    const std::uint32_t drain=static_cast<std::uint32_t>(prev_s-next_s);
+    const std::uint32_t scaled=(drain*res.stamina_drain_scale_bps+5000u)/10000u;
+    next.session.current.field.roster[actor].stamina=static_cast<std::uint16_t>(
+        scaled>=prev_s ? 0u : (prev_s-scaled));
+}
+
+void step_classic_mod_hooks_and_curves(Match& match,const MatchRuntimeState& previous) {
+    const std::uint8_t prev_period=classic_period_number(previous,match.flow);
+    const std::uint8_t next_period=classic_period_number(match.state,match.flow);
+    const bool entered_interval_stamina=
+        previous.session.phase!=FieldSessionPhase::observed_interval_stamina &&
+        match.state.session.phase==FieldSessionPhase::observed_interval_stamina;
+    if(entered_interval_stamina) {
+        (void)fire_classic_mod_hook(match,agy::ScriptHook::on_halftime,prev_period);
+        apply_non_original_halftime_recovery(match,previous,match.state,prev_period);
+    }
+    const std::uint8_t prev_home=previous.session.score ? previous.session.score->left_goals : std::uint8_t{0};
+    const std::uint8_t prev_away=previous.session.score ? previous.session.score->right_goals : std::uint8_t{0};
+    const std::uint8_t next_home=match.state.session.score ? match.state.session.score->left_goals : std::uint8_t{0};
+    const std::uint8_t next_away=match.state.session.score ? match.state.session.score->right_goals : std::uint8_t{0};
+    if(next_home>prev_home || next_away>prev_away) {
+        (void)fire_classic_mod_hook(match,agy::ScriptHook::on_goal,next_period);
+    }
+    const bool kickoff_transition=
+        previous.session.phase!=match.state.session.phase &&
+        (match.state.session.phase==FieldSessionPhase::kickoff_control_pending ||
+         ((previous.session.phase==FieldSessionPhase::goal_kickoff_pending ||
+           previous.session.phase==FieldSessionPhase::observed_interval_restart) &&
+          match.state.session.phase==FieldSessionPhase::player_control));
+    if(kickoff_transition) {
+        (void)fire_classic_mod_hook(match,agy::ScriptHook::on_kickoff,next_period);
+    }
+    const auto actor=match.state.session.current.field.ball_owner;
+    if(actor<22u && match.state.session.current.field.roster[actor].stamina<previous.session.current.field.roster[actor].stamina) {
+        if(const auto res=fire_classic_mod_hook(match,agy::ScriptHook::on_stamina_tick,next_period)) {
+            apply_non_original_stamina_drain_scale(match.extras,*res,previous,match.state);
+        }
+    }
 }
 
 void sync_telemetry_on_load(Match& match) {
@@ -422,6 +541,9 @@ void load(Match& match,const Options& options) {
     if(options.save_browser) {
         match.extras.mutable_save_browser().open(match.extras,match.identity,match.language);
     }
+    if(!options.watch && match.mod_manager.has_scripts()) {
+        (void)fire_classic_mod_hook(match,agy::ScriptHook::on_kickoff,classic_period_number(match.state,match.flow));
+    }
 }
 
 MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
@@ -429,9 +551,11 @@ MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
     if(!result.unsupported) {
         const bool was_interval=match.flow.stage==ClassicMatchFlowStage::interval;
         const auto prev_stage=match.flow.original.stage;
+        const auto previous=match.state;
         observe_classic_match_stats_step(match.state,result.state,match.stats);
         match.state=std::move(result.state);
         sync_classic_match_flow(match.state,match.flow);
+        step_classic_mod_hooks_and_curves(match,previous);
         if(was_interval && match.flow.stage==ClassicMatchFlowStage::playing &&
            prev_stage>match.seen_story_cutscene &&
            classic_halftime_story_cutscene_id(prev_stage,match.seen_story_cutscene).has_value()) {
@@ -773,7 +897,7 @@ Panel password_panel_for(const Match& match) {
         add_panel_line(panel,
             L"M "+ltr_embed(cc.mode446,rtl)+L" L&1 "+ltr_embed(cc.flags448,rtl)+L" S32 "+ltr_embed(cc.misugi44d,rtl),
             "M "+std::to_string(cc.mode446)+" L&1 "+std::to_string(cc.flags448)+" S32 "+std::to_string(cc.misugi44d));
-        add_panel_line(panel,L"P: Close", "P: Close");
+        add_panel_line(panel,pick_wide(lang,L"P: Close",L"P: \u0625\u063a\u0644\u0627\u0642",L"P: \u9589\u3058\u308b"),"P: Close");
         return panel;
     }
 
@@ -799,7 +923,7 @@ Panel password_panel_for(const Match& match) {
                 pw.status_text.empty() ? "Invalid checksum" : pw.status_text.substr(0,22));
         }
     } else {
-        add_panel_line(panel,L"Z:Type Enter:Check","Z:Type Enter:Check");
+        add_panel_line(panel,pick_wide(lang,L"Z:Type Enter:Check",L"Z:\u0625\u062f\u062e\u0627\u0644 Enter:\u0641\u062d\u0635",L"Z:\u5165\u529b Enter:\u78ba\u8a8d"),"Z:Type Enter:Check");
     }
     return panel;
 }
@@ -820,8 +944,8 @@ Panel tactics_panel_for(const Match& match) {
         add_panel_line(panel,
             L"Form "+ltr_embed(ui.formation,rtl)+L"  Def "+ltr_embed(ui.defense_tactic,rtl),
             "Form "+std::to_string(ui.formation)+"  Def "+std::to_string(ui.defense_tactic));
-        add_panel_line(panel,L"Up/Dn:Form L/R:Def","Up/Dn:Form L/R:Def");
-        add_panel_line(panel,L"Tab:Next Enter:Done","Tab:Next Enter:Done");
+        add_panel_line(panel,pick_wide(lang,L"Up/Dn:Form L/R:Def",L"\u0623\u0639\u0644\u0649/\u0623\u0633\u0641\u0644:\u062e\u0637\u0629 \u064a\u0645\u064a\u0646/\u064a\u0633\u0627\u0631:\u062f\u0641\u0627\u0639",L"\u4e0a\u4e0b:\u30d5\u30a9\u30fc\u30e1 \u5de6\u53f3:\u5b88\u5099"),"Up/Dn:Form L/R:Def");
+        add_panel_line(panel,pick_wide(lang,L"Tab:Next Enter:Done",L"Tab:\u0627\u0644\u062a\u0627\u0644\u064a Enter:\u062a\u0645",L"Tab:\u6b21\u3078 Enter:\u5b8c\u4e86"),"Tab:Next Enter:Done");
     } else if(ui.tab==ClassicTacticsTab::outfield_swap) {
         add_panel_line(panel,
             pick_wide(lang,L"[2/3] Position Swap",L"[2/3] \u062a\u0628\u062f\u064a\u0644 \u0627\u0644\u0645\u0631\u0627\u0643\u0632",L"[2/3] \u30dd\u30b8\u30b7\u30e7\u30f3\u5909\u66f4"),
@@ -832,7 +956,7 @@ Panel tactics_panel_for(const Match& match) {
                 L"A: #"+ltr_embed(*ui.swap_first_slot,rtl)+L" T"+ltr_embed(first.type,rtl),
                 "A: #"+std::to_string(*ui.swap_first_slot)+" T"+std::to_string(first.type));
         } else {
-            add_panel_line(panel,L"A: (Pick slot 1..10)","A: (Pick slot 1..10)");
+            add_panel_line(panel,pick_wide(lang,L"A: (Pick slot 1..10)",L"A: \u0627\u062e\u062a\u0631 \u0644\u0627\u0639\u0628\u0627\u064b (1..10)",L"A: \u9078\u624b\u9078\u629e (1..10)"),"A: (Pick slot 1..10)");
         }
         const auto& cur=field.roster[ui.cursor_slot];
         add_panel_line(panel,
@@ -840,7 +964,7 @@ Panel tactics_panel_for(const Match& match) {
                 classic_roster_entry_text(ui.cursor_slot,classic_player_type_name(cur.type,lang,match.mod_manager.name_overrides(lang)),lang)+
                 L" Lv"+ltr_embed(cur.level,rtl)+L" ("+ltr_embed(cur.stamina,rtl)+L")",true,lang),
             "> #"+std::to_string(ui.cursor_slot)+" T"+std::to_string(cur.type)+" Lv"+std::to_string(cur.level));
-        add_panel_line(panel,L"Z:Select/Swap Tab:Next X:Back","Z:Select/Swap Tab:Next X:Back");
+        add_panel_line(panel,pick_wide(lang,L"Z:Select/Swap Tab:Next X:Back",L"Z:\u0627\u062e\u062a\u064a\u0627\u0631/\u062a\u0628\u062f\u064a\u0644 Tab:\u0627\u0644\u062a\u0627\u0644\u064a X:\u0639\u0648\u062f\u0629",L"Z:\u9078\u629e/\u5165\u66ff Tab:\u6b21\u3078 X:\u623b\u308b"),"Z:Select/Swap Tab:Next X:Back");
     } else {
         add_panel_line(panel,
             pick_wide(lang,L"[3/3] Substitutions",L"[3/3] \u0627\u0644\u062a\u0628\u062f\u064a\u0644\u0627\u062a",L"[3/3] \u9078\u624b\u4ea4\u4ee3"),
@@ -863,7 +987,7 @@ Panel tactics_panel_for(const Match& match) {
                 classic_roster_entry_text(active_slot,classic_player_type_name(a.type,lang,match.mod_manager.name_overrides(lang)),lang),
                 !ui.selecting_bench,lang),
             std::string(ui.selecting_bench?" -> #":">-> #")+std::to_string(active_slot)+" T"+std::to_string(a.type));
-        add_panel_line(panel,L"Z:Sub X/Bksp:Back Tab:Next","Z:Sub X:Back Tab:Next");
+        add_panel_line(panel,pick_wide(lang,L"Z:Sub X/Bksp:Back Tab:Next",L"Z:\u062a\u0628\u062f\u064a\u0644 X:\u0639\u0648\u062f\u0629 Tab:\u0627\u0644\u062a\u0627\u0644\u064a",L"Z:\u4ea4\u4ee3 X:\u623b\u308b Tab:\u6b21\u3078"),"Z:Sub X:Back Tab:Next");
     }
     {
         const bool show_b=(ui.tab==ClassicTacticsTab::substitution && ui.selecting_bench);
@@ -940,7 +1064,10 @@ Panel panel_for(const Match& match) {
                 lang==ClassicLanguage::english ? ascii_text(lifecycle->help) :
                 ("Score "+std::to_string(match.flow.home_goals)+" : "+std::to_string(match.flow.away_goals)));
         }
-        for(const auto& row:lifecycle->rows)add_panel_line(panel,row);
+        for(std::size_t idx=0;idx<lifecycle->rows.size();++idx) {
+            add_panel_line(panel,lifecycle->rows[idx],
+                lang==ClassicLanguage::english ? ascii_text(lifecycle->rows[idx]) : ("Item "+std::to_string(idx+1u)));
+        }
         if(is_interval && !is_finished) {
             const auto stage=match.flow.original.stage<34u ? match.flow.original.stage : std::uint8_t{0};
             const auto comm_id=classic_halftime_commentary_id(stage);
@@ -1376,14 +1503,17 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                      match.playback ? "Replay" : "Development match",
                      rtl ? (width-380) : 28,62,354,28,18,paper,false,rtl,false,false);
     if(match.playback && match.playback->legacy_recorded_rules()) {
-        cache.draw_label(renderer,L"Older recording","Older recording",
+        cache.draw_label(renderer,
+                         pick_wide(match.language,L"Older recording",L"\u062A\u0633\u062C\u064A\u0644 \u0642\u062F\u064A\u0645",L"\u65E7\u30D0\u30FC\u30B8\u30E7\u30F3\u306E\u8A18\u9332"),
+                         "Older recording",
                          rtl ? (width-380) : 28,88,354,20,14,paper,false,rtl,false,false);
     }
-    const auto score=session.score
-        ? (ltr_embed(session.score->left_goals,rtl)+L" : "+ltr_embed(session.score->right_goals,rtl))
-        : std::wstring(L"? : ?");
+    const auto score=classic_score_text(
+        session.score ? std::optional{session.score->left_goals} : std::nullopt,
+        session.score ? std::optional{session.score->right_goals} : std::nullopt,
+        match.language);
     const auto ascii_score=session.score ? std::to_string(session.score->left_goals)+" : "+std::to_string(session.score->right_goals) : "? : ?";
-    cache.draw_label(renderer,score,ascii_score,width/2-80,30,160,46,32,paper,true,false,true,false);
+    cache.draw_label(renderer,score,ascii_score,width/2-80,30,160,46,32,paper,true,rtl,true,false);
     const auto wclock=classic_hud_clock_wide(session,match.language);
     cache.draw_label(renderer,wclock,"Clock "+std::to_string(session.current.clock.remaining),
                      rtl ? 26 : (width-266),36,240,34,20,paper,true,rtl,false,false);
@@ -1467,13 +1597,13 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         fill(renderer,banner_x,345,banner_w,70,ink);
         const std::wstring wtitle=lifecycle ? lifecycle->title
             : session.phase==FieldSessionPhase::route1_defender_presentation_pending
-                ? L"Defender announcement placeholder"
+                ? std::wstring(classic_banner_text(ClassicBannerKind::defender_placeholder,match.language))
             : session.phase==FieldSessionPhase::goal_celebration_pending ? std::wstring(classic_banner_text(ClassicBannerKind::goal,match.language))
             : session.phase==FieldSessionPhase::keeper_outlet_pending ? std::wstring(classic_action_label(ClassicActionMenuKind::attack,1,match.language))
             : (session.phase>=FieldSessionPhase::goal_kickoff_pending &&
                session.phase<=FieldSessionPhase::kickoff_control_pending)
                 ? std::wstring(classic_banner_text(ClassicBannerKind::kickoff,match.language))
-            : L"Shot presentation placeholder";
+            : std::wstring(classic_banner_text(ClassicBannerKind::shot_placeholder,match.language));
         const std::string ascii_title=lifecycle ? (match.language==ClassicLanguage::english ? ascii_text(lifecycle->title) : "Classic event") : "Classic event";
         cache.draw_label(renderer,wtitle,ascii_title,banner_x+12,354,banner_w-24,32,20,paper,true,rtl,!rtl,false);
         cache.draw_label(renderer,chrome.placeholder_Subline,"Original animation and timing pending",
@@ -1492,14 +1622,17 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         outline(renderer,{side,cy,sidebar_width,56},ink);
         const auto pname=classic_roster_entry_text(pid,classic_player_type_name(p.type,match.language,match.mod_manager.name_overrides(match.language)),match.language);
         cache.draw_label(renderer,pname,"Active Player",side+8,cy+5,sidebar_width-16,20,14,ink,true,rtl,false,false);
-        const int bar_x=side+8,bar_y=cy+30,bar_w=std::max(80,sidebar_width-96),bar_h=10;
+        const int bar_w=std::max(80,sidebar_width-96),bar_h=10;
+        const int bar_x=rtl ? (side+sidebar_width-8-bar_w) : (side+8);
+        const int stam_x=rtl ? (side+8) : (bar_x+bar_w+6);
+        const int bar_y=cy+30;
         fill(renderer,bar_x,bar_y,bar_w,bar_h,SDL_Color{214,220,210,255});
         const int fill_w=std::min<int>(bar_w,std::max<int>(0,static_cast<int>(p.stamina)*bar_w/999));
         const SDL_Color bar_col=p.stamina>=500u ? SDL_Color{42,157,92,255} : (p.stamina>=200u ? gold : away);
         if(fill_w>0)fill(renderer,rtl ? (bar_x+bar_w-fill_w) : bar_x,bar_y,fill_w,bar_h,bar_col);
         outline(renderer,{bar_x,bar_y,bar_w,bar_h},ink);
         const auto stam=pick_wide(match.language,L"Stam ",L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 ",L"\u30AC\u30C3\u30C4 ")+ltr_embed(p.stamina,rtl);
-        cache.draw_label(renderer,stam,"Stam "+std::to_string(p.stamina),bar_x+bar_w+6,cy+25,74,20,13,ink,true,!rtl,false,false);
+        cache.draw_label(renderer,stam,"Stam "+std::to_string(p.stamina),stam_x,cy+25,74,20,13,ink,true,rtl,false,false);
     }
     if(match.playback) {
         const auto& replay=*match.playback;
@@ -1526,12 +1659,48 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,help,"Arrows move/choose | X menu | Z confirm | Space pause | F2 lang",
                          side,496,sidebar_width,110,15,ink,false,rtl,false,true);
     } else if(match.flow.stage==ClassicMatchFlowStage::interval && !tactics_active(match)) {
-        cache.draw_label(renderer,L"T tactics   P password   F2 language","T tactics   P password",
+        cache.draw_label(renderer,
+                         pick_wide(match.language,
+                                   L"T tactics   P password   F2 language",
+                                   L"T \u0627\u0644\u062E\u0637\u0637   P \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631   F2 \u0627\u0644\u0644\u063A\u0629",
+                                   L"T \u4F5C\u6226   P \u30D1\u30B9\u30EF\u30FC\u30C9   F2 \u8A00\u8A9E"),
+                         "T tactics   P password",
                          side,548,sidebar_width,32,15,ink,false,rtl,false,true);
     }
     if(recording) {
-        cache.draw_label(renderer,L"F5 save checkpoint","F5 save checkpoint",
+        cache.draw_label(renderer,chrome.checkpoint_hint,"F5 save checkpoint",
                          side,612,sidebar_width,24,15,ink,false,rtl,false,false);
+    }
+    if((match.flow.stage==ClassicMatchFlowStage::finished || session.phase==FieldSessionPhase::match_result_pending) &&
+       match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
+       !match.story.active() && !match.extras.frontend_active() && !match.extras.save_browser().active()) {
+        const int bx=pitch.x+18,by=pitch.y+12,bw=pitch.w-36,bh=pitch.h-24;
+        fill(renderer,bx,by,bw,bh,ink);
+        outline(renderer,{bx,by,bw,bh},gold);
+        outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
+        const auto camp=build_classic_post_match_campaign_summary(
+            state,match.flow,match.language,match.mod_manager.name_overrides(match.language));
+        const auto title=camp.campaign_complete
+            ? pick_wide(match.language,L"CAMPAIGN COMPLETE",L"\u0627\u0643\u062A\u0645\u0644\u062A \u0627\u0644\u0628\u0637\u0648\u0644\u0629",L"\u5927\u4F1A\u30AF\u30EA\u30A2\uFF01")
+            : pick_wide(match.language,L"FULL-TIME RESULT SUMMARY",L"\u0645\u0644\u062E\u0635 \u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",L"\u8A66\u5408\u7D50\u679C\u30B5\u30DE\u30EA\u30FC");
+        cache.draw_label(renderer,title,"Match Result",bx+16,by+12,bw-32,26,20,gold,true,rtl,true,false);
+        const auto score_line=classic_score_text(camp.home_goals,camp.away_goals,match.language);
+        cache.draw_label(renderer,score_line,
+                         "Score "+std::to_string(camp.home_goals)+" : "+std::to_string(camp.away_goals),
+                         bx+16,by+42,bw-32,24,18,paper,true,rtl,true,false);
+        const int card_y=by+78,card_h=142;
+        fill(renderer,bx+16,card_y,bw-32,card_h,SDL_Color{20,44,58,255});
+        outline(renderer,{bx+16,card_y,bw-32,card_h},gold);
+        cache.draw_label(renderer,camp.header_line,"Campaign Summary",bx+24,card_y+8,bw-48,22,15,gold,true,rtl,false,false);
+        cache.draw_label(renderer,camp.stage_line,"Stage",bx+24,card_y+34,bw-48,20,14,paper,true,rtl,false,false);
+        cache.draw_label(renderer,camp.rival_line,"Rival",bx+24,card_y+56,bw-48,20,14,paper,false,rtl,false,false);
+        cache.draw_label(renderer,camp.xp_line,"XP",bx+24,card_y+78,bw-48,20,14,SDL_Color{168,232,184,255},true,rtl,false,false);
+        cache.draw_label(renderer,camp.level_ups_line,"Level-Ups",bx+24,card_y+100,bw-48,20,13,gold,false,rtl,false,false);
+        cache.draw_label(renderer,camp.next_stage_line,"Next Stage",bx+24,card_y+120,bw-48,20,14,paper,true,rtl,false,false);
+        const auto footer=camp.campaign_complete
+            ? pick_wide(match.language,L"P: Password   |   Esc: Exit",L"P: \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631   |   Esc: \u062E\u0631\u0648\u062C",L"P: \u30D1\u30B9\u30EF\u30FC\u30C9   |   Esc: \u7D42\u4E86")
+            : pick_wide(match.language,L"Z: Continue   |   P: Password",L"Z: \u0645\u062A\u0627\u0628\u0639\u0629   |   P: \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",L"Z: \u6B21\u3078   |   P: \u30D1\u30B9\u30EF\u30FC\u30C9");
+        cache.draw_label(renderer,footer,"Z Continue | P Password",bx+16,by+bh-32,bw-32,20,14,paper,false,rtl,true,false);
     }
     if(match.debug_overlay) {
         const auto ball=match_ball_view(state);
@@ -1656,6 +1825,17 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             : std::wstring(message.begin(),message.end());
         const std::string amsg=message.empty() ? "Paused. Press Space to continue." : message;
         cache.draw_label(renderer,wmsg,amsg,26,678,width-52,32,18,paper,false,rtl,false,true);
+    }
+    if(match.mod_hook_banner && match.mod_hook_banner->has_notification && match.mod_banner_ticks>0u) {
+        const auto banner_msg=match.mod_manager.format_hook_banner(*match.mod_hook_banner,match.language);
+        if(!banner_msg.empty()) {
+            const int toast_w=std::min(500,pitch.w-24),toast_h=28;
+            const int toast_x=pitch.x+(pitch.w-toast_w)/2,toast_y=pitch.y+8;
+            fill(renderer,toast_x,toast_y,toast_w,toast_h,ink);
+            outline(renderer,{toast_x,toast_y,toast_w,toast_h},gold);
+            cache.draw_label(renderer,banner_msg,match.mod_hook_banner->banner_message,
+                             toast_x+10,toast_y+4,toast_w-20,20,14,gold,true,rtl,true,false);
+        }
     }
     if(story_fx.flash_active()) {
         SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND);
@@ -2005,6 +2185,12 @@ int play(const Options& options,Match& match) {
         }
         if(!input.running)break;
         const auto paced=nmi_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+        if(match.mod_banner_ticks>0u && (paced.logic_steps>0u || paced.nmi_frames>0u)) {
+            const unsigned dec=std::max(1u,paced.nmi_frames);
+            match.mod_banner_ticks=dec>=match.mod_banner_ticks ? 0u : (match.mod_banner_ticks-dec);
+            if(match.mod_banner_ticks==0u)match.mod_hook_banner.reset();
+            redraw=true;
+        }
         const auto fx_before=match.story.current_screen_fx();
         const bool had_fx=fx_before.flash_active() || fx_before.shake_active();
         if(replay && replay->playing() && paced.logic_steps>0u) {

@@ -1,4 +1,5 @@
 #include "captain/classic_localization.hpp"
+#include "captain/phase_session.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -82,6 +83,30 @@ int main() {
             require(!classic_banner_text(kind, ClassicLanguage::english).empty(), "empty EN banner");
             require(!classic_banner_text(kind, ClassicLanguage::arabic).empty(), "empty AR banner");
             require(!classic_banner_text(kind, ClassicLanguage::japanese).empty(), "empty JA banner");
+        }
+
+        // 8. Lifecycle penalty cursor uses directional classic_menu_item_text in Arabic RTL
+        {
+            PhaseSessionState ps{};
+            ps.phase = FieldSessionPhase::penalty_shootout_pending;
+            ps.original_penalty.emplace();
+            ps.original_penalty->stage = ClassicOriginalPenaltyStage::order_menu;
+            ps.original_penalty->count430 = 0u;
+            ps.original_penalty->cursor624 = 0u;
+            const auto ar_pick = classic_lifecycle_text(ps, ClassicLanguage::arabic);
+            require(ar_pick && !ar_pick->rows.empty(), "lifecycle AR order_menu missing");
+            require(ar_pick->rows[1].find(L"\u25c4") != std::wstring::npos &&
+                    ar_pick->rows[1].find(L"> ") == std::wstring::npos,
+                    "lifecycle AR order_menu did not mirror cursor");
+
+            ps.original_penalty->stage = ClassicOriginalPenaltyStage::action_menu;
+            ps.action.emplace();
+            ps.action->cursor = 128u;
+            const auto ar_act = classic_lifecycle_text(ps, ClassicLanguage::arabic);
+            require(ar_act && ar_act->rows.size() >= 2u, "lifecycle AR action_menu missing");
+            require(ar_act->rows[1].find(L"\u25c4") != std::wstring::npos &&
+                    ar_act->rows[1].find(L"> ") == std::wstring::npos,
+                    "lifecycle AR action_menu did not mirror cursor");
         }
 
         std::cout << "PASS classic_localization_tests\n";

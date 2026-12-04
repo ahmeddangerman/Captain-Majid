@@ -834,6 +834,89 @@ void test_save_browser_8_slots_and_validation() {
     CHECK(live.last_sequence == 108u);
 }
 
+void test_post_match_campaign_summary_and_localized_slot_errors() {
+    ++g_groups;
+
+    // 1. Trilingual Post-Match Campaign 34-Stage Summary & Level-Ups (win, retry, stage 34 ending).
+    captain::MatchRuntimeState state{};
+    state.session.score = captain::MatchScoreContext{3u, 1u, 1u};
+    state.session.experience = captain::ExperienceState{};
+    state.session.experience->opponent_stage = 0u;
+    state.session.experience->campaign = 0u;
+    state.session.current.field.roster[9].type = 10u;
+    state.session.current.field.roster[9].level = 4u;
+    state.session.campaign = captain::ClassicCampaignSessionContext{};
+    state.session.campaign->last_result = captain::ClassicCompletedMatchRecord{};
+    state.session.campaign->last_result->finished_stage26 = 0u;
+    state.session.campaign->last_result->route = captain::ClassicResultRoute::home_win_scene;
+    state.session.campaign->last_result->goals = {3u, 1u};
+    state.session.campaign->last_result->awarded_base = std::uint16_t{250u};
+    state.session.campaign->last_result->changed_types = {10u};
+    state.session.campaign->last_result->resumed_stage26 = std::uint8_t{1u};
+
+    captain::ClassicMatchFlowState flow{};
+    flow.home_goals = 3u;
+    flow.away_goals = 1u;
+
+    const auto sum_en = captain::build_classic_post_match_campaign_summary(
+        state, flow, captain::ClassicLanguage::english);
+    CHECK(sum_en.has_last_result);
+    CHECK(sum_en.stage_advanced);
+    CHECK(!sum_en.campaign_complete);
+    CHECK(sum_en.stage_zero_based == 0u);
+    CHECK(sum_en.next_stage_zero_based == 1u);
+    CHECK(sum_en.xp_earned == 250u && sum_en.xp_is_awarded_delta);
+    CHECK(sum_en.level_ups.size() == 1u && sum_en.level_ups[0].second == 4u);
+    CHECK(sum_en.stage_line.find(L"1/34") != std::wstring::npos);
+    CHECK(sum_en.next_stage_line.find(L"2/34") != std::wstring::npos);
+    CHECK(sum_en.level_ups_line.find(L"Lv4") != std::wstring::npos);
+
+    const auto sum_ar = captain::build_classic_post_match_campaign_summary(
+        state, flow, captain::ClassicLanguage::arabic);
+    CHECK(sum_ar.stage_line.find(L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629") != std::wstring::npos);
+    CHECK(sum_ar.xp_line.find(L"\u0627\u0644\u062E\u0628\u0631\u0629") != std::wstring::npos);
+    CHECK(sum_ar.next_stage_line.find(L"\u0627\u0644\u062A\u0627\u0644\u064A") != std::wstring::npos);
+
+    const auto sum_ja = captain::build_classic_post_match_campaign_summary(
+        state, flow, captain::ClassicLanguage::japanese);
+    CHECK(sum_ja.stage_line.find(L"\u30B9\u30C6\u30FC\u30B8") != std::wstring::npos);
+    CHECK(sum_ja.xp_line.find(L"XP") != std::wstring::npos);
+    CHECK(sum_ja.next_stage_line.find(L"\u6B21\u6226") != std::wstring::npos);
+
+    // Loss route shows retry on current stage (Stage 16/34).
+    state.session.campaign->last_result->finished_stage26 = 15u;
+    state.session.campaign->last_result->route = captain::ClassicResultRoute::loss_scene;
+    state.session.campaign->last_result->resumed_stage26 = std::uint8_t{15u};
+    state.session.campaign->last_result->changed_types.clear();
+    const auto loss_en = captain::build_classic_post_match_campaign_summary(
+        state, flow, captain::ClassicLanguage::english);
+    CHECK(!loss_en.stage_advanced && !loss_en.campaign_complete);
+    CHECK(loss_en.next_stage_line.find(L"Retry Stage 16/34") != std::wstring::npos);
+
+    // Stage 34 win / ending clears campaign.
+    state.session.campaign->last_result->finished_stage26 = 33u;
+    state.session.campaign->last_result->stage = captain::ClassicCompletedMatchStage::ending;
+    state.session.campaign->last_result->route = captain::ClassicResultRoute::home_win_scene;
+    const auto end_ar = captain::build_classic_post_match_campaign_summary(
+        state, flow, captain::ClassicLanguage::arabic);
+    CHECK(end_ar.campaign_complete);
+    CHECK(end_ar.next_stage_line.find(L"34/34") != std::wstring::npos);
+
+    // 2. Localized save-slot failure messages under unreadable/missing slot paths.
+    captain::ClassicHostOfflineExtras extras;
+    const auto temp_dir = std::filesystem::temp_directory_path() / "cmj_block17_localized_err_test";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+    extras.configure_save_directory(temp_dir);
+    std::wstring msg;
+    CHECK(!extras.load_slot_with_status(99u, state, captain::MatchContentIdentity{}, captain::ClassicLanguage::arabic, msg));
+    CHECK(msg != L"Invalid slot" && !msg.empty());
+    CHECK(!extras.load_slot_with_status(99u, state, captain::MatchContentIdentity{}, captain::ClassicLanguage::japanese, msg));
+    CHECK(msg != L"Invalid slot" && !msg.empty());
+    std::filesystem::remove_all(temp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -847,6 +930,7 @@ int main() {
     test_software_postprocess_and_present_frame();
     test_host_offline_extras();
     test_save_browser_8_slots_and_validation();
+    test_post_match_campaign_summary_and_localized_slot_errors();
 
     std::cout << "classic_agy_shader_presets_tests: PASS ("
               << g_groups << " test groups, "

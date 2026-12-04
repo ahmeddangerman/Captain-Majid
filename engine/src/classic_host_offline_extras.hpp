@@ -2,6 +2,7 @@
 
 #include "captain/classic_agy_difficulty_profiles.hpp"
 #include "captain/classic_agy_frontend_shell.hpp"
+#include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_replay_theater.hpp"
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
@@ -428,7 +429,11 @@ public:
             {
                 std::ofstream out(tmp_file, std::ios::binary | std::ios::trunc);
                 if (!out) {
-                    out_message = L"Failed opening match save file";
+                    out_message = std::wstring(extras_pick(
+                        lang,
+                        L"Failed opening match save file",
+                        L"\u0641\u0634\u0644 \u0641\u062A\u062D \u0645\u0644\u0641 \u062D\u0641\u0638 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",
+                        L"\u8A66\u5408\u30BB\u30FC\u30D6\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u3051\u307E\u305B\u3093\u3067\u3057\u305F"));
                     return false;
                 }
                 out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -436,7 +441,11 @@ public:
                 if (!out) {
                     std::error_code ec;
                     std::filesystem::remove(tmp_file, ec);
-                    out_message = L"Failed writing match save file";
+                    out_message = std::wstring(extras_pick(
+                        lang,
+                        L"Failed writing match save file",
+                        L"\u0641\u0634\u0644 \u0643\u062A\u0627\u0628\u0629 \u0645\u0644\u0641 \u062D\u0641\u0638 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",
+                        L"\u8A66\u5408\u30BB\u30FC\u30D6\u30D5\u30A1\u30A4\u30EB\u306E\u66F8\u8FBC\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
                     return false;
                 }
             }
@@ -448,7 +457,11 @@ public:
                 std::filesystem::rename(tmp_file, match_file, ec);
                 if (ec) {
                     std::filesystem::remove(tmp_file, ec);
-                    out_message = L"Failed committing match save file";
+                    out_message = std::wstring(extras_pick(
+                        lang,
+                        L"Failed committing match save file",
+                        L"\u0641\u0634\u0644 \u062A\u062B\u0628\u064A\u062A \u0645\u0644\u0641 \u062D\u0641\u0638 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",
+                        L"\u8A66\u5408\u30BB\u30FC\u30D6\u30D5\u30A1\u30A4\u30EB\u306E\u78BA\u5B9A\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
                     return false;
                 }
             }
@@ -459,7 +472,11 @@ public:
 
         if (save_slots_.write_slot(slot_index, rec) != agy::SaveSlotsError::ok ||
             save_slots_.save_file(*save_dir_ / "classic_save_slots.bin") != agy::SaveSlotsError::ok) {
-            out_message = L"Failed writing save slot";
+            out_message = std::wstring(extras_pick(
+                lang,
+                L"Failed writing save slot",
+                L"\u0641\u0634\u0644 \u062D\u0641\u0638 \u0627\u0644\u062E\u0627\u0646\u0629",
+                L"\u30BB\u30FC\u30D6\u30B9\u30ED\u30C3\u30C8\u306E\u66F8\u8FBC\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
             return false;
         }
 
@@ -526,7 +543,11 @@ public:
         }
         std::ifstream in(match_file, std::ios::binary);
         if (!in) {
-            out_message = L"Cannot open slot match save";
+            out_message = std::wstring(extras_pick(
+                lang,
+                L"Cannot open slot match save",
+                L"\u062A\u0639\u0630\u0631 \u0641\u062A\u062D \u0645\u0644\u0641 \u062D\u0641\u0638 \u0627\u0644\u062E\u0627\u0646\u0629",
+                L"\u30B9\u30ED\u30C3\u30C8\u306E\u30BB\u30FC\u30D6\u3092\u958B\u3051\u307E\u305B\u3093"));
             return false;
         }
         try {
@@ -944,6 +965,228 @@ inline std::wstring ClassicSaveBrowserOverlay::slot_row_text(std::size_t index, 
         return {};
     }
     return classic_menu_item_text(slots_[index].display_line, index == cursor_, lang);
+}
+
+struct ClassicPostMatchCampaignSummary {
+    bool has_last_result = false;
+    bool campaign_complete = false;
+    bool stage_advanced = false;
+    std::uint8_t stage_zero_based = 0;
+    std::uint8_t next_stage_zero_based = 0;
+    std::uint8_t campaign_act = 0;
+    std::uint8_t opponent_team_id = 3;
+    std::uint8_t home_goals = 0;
+    std::uint8_t away_goals = 0;
+    std::uint16_t xp_earned = 0;
+    bool xp_is_awarded_delta = false;
+    std::vector<std::pair<std::wstring, std::uint8_t>> level_ups{};
+    std::wstring header_line{};
+    std::wstring stage_line{};
+    std::wstring rival_line{};
+    std::wstring xp_line{};
+    std::wstring level_ups_line{};
+    std::wstring next_stage_line{};
+};
+
+inline std::wstring_view classic_campaign_act_label(std::uint8_t act, ClassicLanguage lang) noexcept {
+    switch (act) {
+    case 0:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"Rio Cup", L"\u0643\u0623\u0633 \u0631\u064A\u0648", L"\u30EA\u30AA\u30AB\u30C3\u30D7");
+    case 1:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"High School", L"\u0628\u0637\u0648\u0644\u0629 \u0627\u0644\u0645\u062F\u0627\u0631\u0633", L"\u5168\u56FD\u5927\u4F1A");
+    case 2:
+    default:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"World Youth", L"\u0628\u0637\u0648\u0644\u0629 \u0627\u0644\u0639\u0627\u0644\u0645", L"\u30EF\u30FC\u30EB\u30C9\u30E6\u30FC\u30B9");
+    }
+}
+
+inline std::wstring classic_campaign_rtl_num(unsigned value, bool rtl) {
+    const auto num = std::to_wstring(value);
+    return rtl ? (std::wstring(L"\u202A") + num + L"\u202C") : num;
+}
+
+inline std::optional<std::uint8_t> find_player_level_for_type(const PhaseSessionState& session,
+                                                              std::uint8_t player_type) noexcept {
+    for (std::size_t i = 0; i < 11u; ++i) {
+        if (session.current.field.roster[i].type == player_type) {
+            return session.current.field.roster[i].level;
+        }
+    }
+    if (session.campaign && session.campaign->reserves) {
+        for (const auto& res : *session.campaign->reserves) {
+            if (res.type == player_type) {
+                return res.level;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+inline ClassicPostMatchCampaignSummary build_classic_post_match_campaign_summary(
+    const MatchRuntimeState& state,
+    const ClassicMatchFlowState& flow,
+    ClassicLanguage lang,
+    const ClassicNameBankOverride* custom_names = nullptr) {
+    ClassicPostMatchCampaignSummary out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto& session = state.session;
+    const auto* last_result = (session.campaign && session.campaign->last_result)
+                                  ? &*session.campaign->last_result
+                                  : nullptr;
+
+    std::uint8_t stage0 = flow.original.stage;
+    if (last_result) {
+        out.has_last_result = true;
+        stage0 = last_result->finished_stage26;
+    } else if (session.experience) {
+        stage0 = session.experience->opponent_stage;
+    }
+    if (stage0 >= 34u) {
+        stage0 = 33u;
+    }
+    out.stage_zero_based = stage0;
+
+    out.campaign_act = session.experience && session.experience->campaign < 3u
+                           ? session.experience->campaign
+                           : default_classic_campaign_for_stage(stage0);
+    out.opponent_team_id = (session.lifecycle && session.lifecycle->opponent2b && *session.lifecycle->opponent2b > 0u)
+                               ? *session.lifecycle->opponent2b
+                               : static_cast<std::uint8_t>(stage0 + 3u);
+
+    out.home_goals = session.score ? session.score->left_goals : flow.home_goals;
+    out.away_goals = session.score ? session.score->right_goals : flow.away_goals;
+    if (last_result) {
+        out.home_goals = last_result->goals[0];
+        out.away_goals = last_result->goals[1];
+    }
+
+    const bool lifecycle_ending = session.lifecycle && session.lifecycle->stage == ClassicMatchLifecycleStage::ending;
+    const bool record_ending = last_result && last_result->stage == ClassicCompletedMatchStage::ending;
+    out.campaign_complete = lifecycle_ending || record_ending;
+
+    const auto route = last_result ? std::optional<ClassicResultRoute>{last_result->route} : flow.result_route;
+    const bool won_or_adv = route && (*route == ClassicResultRoute::home_win_scene ||
+                                      *route == ClassicResultRoute::advance_after_draw);
+    if (won_or_adv && stage0 >= 33u) {
+        out.campaign_complete = true;
+        out.stage_advanced = false;
+        out.next_stage_zero_based = 33u;
+    } else if (won_or_adv) {
+        out.stage_advanced = !out.campaign_complete;
+        out.next_stage_zero_based = (last_result && last_result->resumed_stage26)
+                                        ? std::min<std::uint8_t>(*last_result->resumed_stage26, 33u)
+                                        : static_cast<std::uint8_t>(stage0 + 1u);
+    } else {
+        out.stage_advanced = false;
+        out.next_stage_zero_based = stage0;
+    }
+
+    if (last_result && last_result->awarded_base) {
+        out.xp_earned = *last_result->awarded_base;
+        out.xp_is_awarded_delta = true;
+    } else if (session.experience) {
+        std::uint32_t sum = 0u;
+        for (std::size_t i = 0; i < 11u; ++i) {
+            sum += session.experience->totals[i];
+        }
+        out.xp_earned = static_cast<std::uint16_t>(std::min<std::uint32_t>(sum, 65535u));
+        out.xp_is_awarded_delta = false;
+    }
+
+    if (last_result) {
+        for (const auto ptype : last_result->changed_types) {
+            const auto name = classic_player_type_name(ptype, lang, custom_names);
+            const auto lvl = find_player_level_for_type(session, ptype).value_or(1u);
+            out.level_ups.emplace_back(name, lvl);
+        }
+    }
+
+    out.header_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        out.campaign_complete ? L"CAMPAIGN SUMMARY (34/34)" : L"CAMPAIGN STAGE SUMMARY",
+        out.campaign_complete ? L"\u0645\u0644\u062E\u0635 \u0627\u0644\u0628\u0637\u0648\u0644\u0629 (\u202A34/34\u202C)" : L"\u0645\u0644\u062E\u0635 \u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u0628\u0637\u0648\u0644\u0629",
+        out.campaign_complete ? L"\u5927\u4F1A\u30AF\u30EA\u30A2 (34/34)" : L"\u30B9\u30C8\u30FC\u30EA\u30FC\u9032\u884C\u30B5\u30DE\u30EA\u30FC"));
+
+    const auto act_name = classic_campaign_act_label(out.campaign_act, lang);
+    const std::wstring stg_ratio = classic_campaign_rtl_num(static_cast<unsigned>(out.stage_zero_based) + 1u, rtl) + L"/" + classic_campaign_rtl_num(34u, rtl);
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        out.stage_line = L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + stg_ratio + L" (" + std::wstring(act_name) + L")";
+        out.rival_line = L"\u0627\u0644\u062E\u0635\u0645 #" + classic_campaign_rtl_num(out.opponent_team_id, rtl) +
+                         L"  \u00B7  " + classic_score_text(out.home_goals, out.away_goals, lang);
+        out.xp_line = (out.xp_is_awarded_delta ? L"\u0627\u0644\u062E\u0628\u0631\u0629 \u0627\u0644\u0645\u0643\u062A\u0633\u0628\u0629: +"
+                                               : L"\u0645\u062C\u0645\u0648\u0639 \u0627\u0644\u062E\u0628\u0631\u0629: ") +
+                      classic_campaign_rtl_num(out.xp_earned, rtl);
+        break;
+    case ClassicLanguage::japanese:
+        out.stage_line = L"\u30B9\u30C6\u30FC\u30B8 " + stg_ratio + L" (" + std::wstring(act_name) + L")";
+        out.rival_line = L"\u5BFE\u6226 #" + std::to_wstring(out.opponent_team_id) +
+                         L"  \u00B7  " + classic_score_text(out.home_goals, out.away_goals, lang);
+        out.xp_line = (out.xp_is_awarded_delta ? L"\u7372\u5F97XP: +" : L"\u7D2F\u8A08XP: ") + std::to_wstring(out.xp_earned);
+        break;
+    case ClassicLanguage::english:
+    default:
+        out.stage_line = L"Stage " + stg_ratio + L" (" + std::wstring(act_name) + L")";
+        out.rival_line = L"Rival #" + std::to_wstring(out.opponent_team_id) +
+                         L"  \u00B7  " + classic_score_text(out.home_goals, out.away_goals, lang);
+        out.xp_line = (out.xp_is_awarded_delta ? L"XP Earned: +" : L"Squad XP: ") + std::to_wstring(out.xp_earned);
+        break;
+    }
+
+    if (out.level_ups.empty()) {
+        out.level_ups_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Level-Ups: None",
+            L"\u0627\u0644\u062A\u0631\u0642\u064A\u0627\u062A: \u0644\u0627 \u064A\u0648\u062C\u062F",
+            L"\u30EC\u30D9\u30EB\u30A2\u30C3\u30D7: \u306A\u3057"));
+    } else {
+        std::wstring names;
+        const std::size_t shown = std::min<std::size_t>(out.level_ups.size(), 3u);
+        for (std::size_t i = 0; i < shown; ++i) {
+            if (i > 0u) {
+                names += L", ";
+            }
+            names += out.level_ups[i].first + L" Lv" + classic_campaign_rtl_num(out.level_ups[i].second, rtl);
+        }
+        if (out.level_ups.size() > shown) {
+            names += L" +" + classic_campaign_rtl_num(static_cast<unsigned>(out.level_ups.size() - shown), rtl);
+        }
+        out.level_ups_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                                 lang,
+                                 L"Level-Ups: ",
+                                 L"\u0627\u0644\u062A\u0631\u0642\u064A\u0627\u062A: ",
+                                 L"\u30EC\u30D9\u30EB\u30A2\u30C3\u30D7: ")) +
+                             names;
+    }
+
+    if (out.campaign_complete) {
+        out.next_stage_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"All 34 Stages Cleared!",
+            L"\u062A\u0645 \u0625\u0646\u0647\u0627\u0621 \u062C\u0645\u064A\u0639 \u0627\u0644\u0645\u0631\u0627\u062D\u0644 (\u202A34/34\u202C)!",
+            L"\u516834\u30B9\u30C6\u30FC\u30B8\u30AF\u30EA\u30A2\uFF01"));
+    } else {
+        const std::wstring next_ratio = classic_campaign_rtl_num(static_cast<unsigned>(out.next_stage_zero_based) + 1u, rtl) + L"/" + classic_campaign_rtl_num(34u, rtl);
+        if (out.stage_advanced) {
+            out.next_stage_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                                      lang,
+                                      L"Next: Stage ",
+                                      L"\u0627\u0644\u062A\u0627\u0644\u064A: \u0627\u0644\u0645\u0631\u062D\u0644\u0629 ",
+                                      L"\u6B21\u6226: \u30B9\u30C6\u30FC\u30B8 ")) +
+                                  next_ratio;
+        } else {
+            out.next_stage_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                                      lang,
+                                      L"Next: Retry Stage ",
+                                      L"\u0627\u0644\u062A\u0627\u0644\u064A: \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u0631\u062D\u0644\u0629 ",
+                                      L"\u6B21\u6226: \u518D\u6311\u6226 \u30B9\u30C6\u30FC\u30B8 ")) +
+                                  next_ratio;
+        }
+    }
+    return out;
 }
 
 } // namespace captain
