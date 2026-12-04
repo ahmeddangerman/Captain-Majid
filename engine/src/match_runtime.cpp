@@ -5543,9 +5543,10 @@ MatchStepResult step_legacy_corner(const MatchRuntimeState& input,const MatchInp
   observed.random_values=std::array<std::uint8_t,2>{temporary.current.field.random_first,temporary.current.field.random_second};
   const auto selected=[&]() {
    const auto choice=choose_boundary_corner(temporary.action->cursor,temporary.current.field.random_first,*data.boundary_restart);
-   if(choice.taker!=temporary.current.field.ball_owner || (choice.candidate==2?1:0)!=temporary.action->action)
+   const bool pass_candidate=(choice.candidate>=2 && choice.candidate<=8);
+   if(choice.taker!=temporary.current.field.ball_owner || (pass_candidate?1:0)!=temporary.action->action)
     throw std::invalid_argument("Legacy corner selection disagrees with the current owning provider");
-   if(choice.candidate!=2 || !data.ai_area_choice || choice.recipient_row>=data.ai_area_choice->recipient_rows.size())
+   if(!pass_candidate || !data.ai_area_choice || choice.recipient_row>=data.ai_area_choice->recipient_rows.size())
     throw std::invalid_argument("Legacy shot confirmation requires its unrepresented original recipient observation");
    return select_boundary_corner_recipient(data.ai_area_choice->recipient_rows[choice.recipient_row],choice.taker,
     temporary.current.field.random_first,temporary.current.field.random_second);

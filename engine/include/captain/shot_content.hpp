@@ -37,7 +37,7 @@ struct ShotContent {
     std::shared_ptr<const AiKeeperContent> ai_keeper_choice{};
     std::optional<AiPassDefenseContent> ai_pass_defense{};
     // Independent context2 (+9) profile rows; pass-defense context0 uses+7.
-    std::optional<std::array<std::uint8_t,120>> home_area_defense_profile_rows{};
+    std::optional<std::vector<std::uint8_t>> home_area_defense_profile_rows{};
     std::optional<FieldComparisonSelection> ordinary_pass_defender_comparison{};
     std::optional<FieldComparisonSelection> ordinary_pass_block_comparison{};
     std::optional<FieldComparisonSelection> ordinary_pass_intercept_comparison{};

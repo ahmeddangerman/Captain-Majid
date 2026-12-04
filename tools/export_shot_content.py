@@ -251,8 +251,8 @@ def read_boundary_foul_regions(gameplay):
 
 def selected_team_bytes(stats, team_id, minimum_size=0):
     """Read a caller-selected, original team record; selection remains external."""
-    if team_id not in (3, 4, 5, 6):
-        raise ValueError('Only traced team IDs 3..6 are supported')
+    if team_id is None or not 3 <= team_id <= 36:
+        raise ValueError('Only campaign team IDs 3..36 are supported')
     pointer = word(stats, 0xBAB2 + 2 * (team_id - 3))
     size = max(max(stats[0x818E:0x8199]) + 1, minimum_size)
     if not (0x8000 <= pointer and pointer + size <= 0xC000):
@@ -260,10 +260,11 @@ def selected_team_bytes(stats, team_id, minimum_size=0):
     return bytes(stats[pointer:pointer + size])
 
 
-def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False, include_direct_keeper=False, include_area_attack5=False, include_goal_kick=False, include_approach_next=False, include_keeper_cells=False, include_field_encounter=False, include_boundary_restart=False, include_boundary_foul_regions=False, include_goal_foul=False, include_boundary_foul_wall=False, include_special_moves=False, include_home_area_defense=False, include_capture_clearance=False, include_stunned_keeper=False, include_classic_progression=False, include_fixture_catalog=False, fixture_stages=(0, 1), include_initial_area_actions=False, include_direct_keeper_flow=False, include_direct_keeper_menu_results=False, include_direct_keeper_shot_script=False):
+def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False, include_direct_keeper=False, include_area_attack5=False, include_goal_kick=False, include_approach_next=False, include_keeper_cells=False, include_field_encounter=False, include_boundary_restart=False, include_boundary_foul_regions=False, include_goal_foul=False, include_boundary_foul_wall=False, include_special_moves=False, include_home_area_defense=False, include_capture_clearance=False, include_stunned_keeper=False, include_classic_progression=False, include_fixture_catalog=False, fixture_stages=(0, 1), include_initial_area_actions=False, include_direct_keeper_flow=False, include_direct_keeper_menu_results=False, include_direct_keeper_shot_script=False, include_all_stage_generic_ai=False):
     if len(rom) != 393232 or rom[:4] != b'NES\x1a' or hashlib.sha256(rom[16:]).hexdigest() != PAYLOAD_SHA256:
         raise ValueError('ROM does not match verified Japanese reference')
     prg = rom[16:262160]
+    include_direct_keeper_shot_script = include_direct_keeper_shot_script or include_all_stage_generic_ai
     include_direct_keeper_menu_results = include_direct_keeper_menu_results or include_direct_keeper_shot_script
     include_direct_keeper_flow = include_direct_keeper_flow or include_direct_keeper_menu_results
     include_initial_area_actions = include_initial_area_actions or include_direct_keeper_flow
@@ -303,8 +304,8 @@ def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass
     include_cell_ai = include_cell_ai or include_cell_shots
     include_kickoff = include_kickoff or include_cell_ai
     include_keeper_ai = include_keeper_ai or include_kickoff
-    if include_keeper_ai and team_id not in (3, 4, 5, 6):
-        raise ValueError('Keeper AI requires an explicit traced team ID 3..6')
+    if include_keeper_ai and (team_id is None or not 3 <= team_id <= 36):
+        raise ValueError('Keeper AI requires an explicit campaign team ID 3..36')
     include_pass_race = include_pass_race or include_keeper_ai
     include_pass_flight = include_pass_flight or include_pass_race
     include_field_ai_pass = include_field_ai_pass or include_pass_flight
@@ -713,6 +714,39 @@ def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass
             raise ValueError('Direct-keeper shot script rows must terminate in zero')
         data[7] = ord('{')
         data.extend(shot_script)
+    if include_all_stage_generic_ai:
+        # Valid bank28 player profile table $9662..$9E4E covers types 35..203.
+        # Extend pass-defense (+7), goal-area (+5), and home-area defense (+9)
+        # from 120 to 203 so all generic types (118..199) across all 34 stages resolve.
+        extra_pass_def = bytes(stats[0x9662 + 12 * ((kind - 35) & 255) + 7] for kind in range(121, 204))
+        extra_goal_area = bytes(stats[0x9662 + 12 * ((kind - 35) & 255) + 5] for kind in range(121, 204))
+        extra_home_area = bytes(stats[0x9662 + 12 * ((kind - 35) & 255) + 9] for kind in range(121, 204))
+        if any(r >= pass_defense_row_count for r in extra_pass_def):
+            raise ValueError('Extended pass-defense generic AI row exceeds exported table')
+        if any(r >= rows for r in extra_goal_area):
+            raise ValueError('Extended goal-area generic AI row exceeds exported table')
+        if any(r >= pass_defense_row_count for r in extra_home_area):
+            raise ValueError('Extended home-area defense generic AI row exceeds exported table')
+        # Also export extended corner formations 8..9 (26:$9FF0 + 2*8..9, 26:$A100..$A101)
+        # used by 28:$852E..$8538 whenever TEAM+6 bit 0 is set (stages 4, 6, 18, 24, 29, 32, 33).
+        ext_corner_cells = bytearray()
+        for selection in (8, 9):
+            pointer = word(gameplay, 0x9FF0 + 2 * selection)
+            if pointer < 0x8000 or pointer + 22 > 0xC000:
+                raise ValueError('Invalid extended corner formation pointer')
+            cells = bytes(gameplay[pointer:pointer + 22])
+            if cells[0] != 255 or cells[11] != 255 or any(v >= 240 and v != 255 for v in cells):
+                raise ValueError('Invalid extended corner formation cells')
+            ext_corner_cells.extend(cells)
+        ext_corner_takers = bytes(gameplay[0xA100:0xA102])
+        if any(v >= 240 for v in ext_corner_takers):
+            raise ValueError('Invalid extended corner taker cells')
+        data[7] = ord('|')
+        data.extend(extra_pass_def)
+        data.extend(extra_goal_area)
+        data.extend(extra_home_area)
+        data.extend(ext_corner_cells)
+        data.extend(ext_corner_takers)
     return bytes(data)
 
 
@@ -720,7 +754,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('rom', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--team-id', type=int, help='Explicit observed opposing team ID (3..6)')
+    parser.add_argument('--team-id', type=int, help='Explicit observed opposing team ID (3..36)')
     parser.add_argument('--include-field-ai', action='store_true', help='Include provisional-runtime field AI selector tables (CMJSHOTL)')
     parser.add_argument('--include-field-ai-pass', action='store_true', help='Include field AI and zero-pass-option gates (CMJSHOTM)')
     parser.add_argument('--include-pass-flight', action='store_true', help='Include opponent ordinary pass flight comparison (CMJSHOTN)')
@@ -760,17 +794,21 @@ def main():
     parser.add_argument('--include-direct-keeper-flow', action='store_true', help='Include direct human-keeper menu headers and dribble comparison rows after X (CMJSHOTy)')
     parser.add_argument('--include-direct-keeper-menu-results', action='store_true', help='Include direct human-keeper directions and dribble result thresholds after Y (CMJSHOTz)')
     parser.add_argument('--include-direct-keeper-shot-script', action='store_true', help='Include direct-keeper script12 7x5 callback table after Z (CMJSHOT{)')
+    parser.add_argument('--include-all-stage-generic-ai', action='store_true', help='Include extended generic AI profile rows 121..203 for all 34 stages after { (CMJSHOT|)')
     parser.add_argument('--fixture-stages', default='0,1', help='Distinct ascending catalog stages, e.g. 0,1 or all')
     args = parser.parse_args()
     if args.output.suffix != '.cmjpack':
         parser.error('Output must use the .cmjpack extension (ignored by Git)')
     try:
-        if args.include_field_encounter or args.include_boundary_restart or args.include_boundary_foul_regions or args.include_goal_foul or args.include_boundary_foul_wall or args.include_special_moves or args.include_home_area_defense or args.include_capture_clearance or args.include_stunned_keeper or args.include_classic_progression or args.include_fixture_catalog or args.include_initial_area_actions or args.include_direct_keeper_flow or args.include_direct_keeper_menu_results or args.include_direct_keeper_shot_script:
+        if args.include_field_encounter or args.include_boundary_restart or args.include_boundary_foul_regions or args.include_goal_foul or args.include_boundary_foul_wall or args.include_special_moves or args.include_home_area_defense or args.include_capture_clearance or args.include_stunned_keeper or args.include_classic_progression or args.include_fixture_catalog or args.include_initial_area_actions or args.include_direct_keeper_flow or args.include_direct_keeper_menu_results or args.include_direct_keeper_shot_script or args.include_all_stage_generic_ai:
             private = (Path(__file__).resolve().parents[2] / 'Captain-Majid-analysis').resolve()
             if not args.output.resolve().is_relative_to(private):
                 raise ValueError('Field encounter packs must remain in private Captain-Majid-analysis')
         data = export_data(args.rom.read_bytes(), args.team_id, args.include_field_ai, args.include_field_ai_pass, args.include_pass_flight, args.include_pass_race, args.include_keeper_ai, args.include_kickoff, args.include_cell_ai, args.include_cell_shots, args.include_keeper_menu, args.include_pass_defense, args.include_first_match, args.include_generic_pass_defense, args.include_pass_action2, args.include_goal_area_ai, args.include_area_shot_keeper, args.include_area_shot_field, args.include_corner_formations, args.include_keeper_defense_menu, args.include_one_two_flight, args.include_direct_keeper, args.include_area_attack5, args.include_goal_kick, args.include_approach_next, args.include_keeper_cells, args.include_field_encounter)
-        if args.include_direct_keeper_shot_script:
+        if args.include_all_stage_generic_ai:
+            stages = tuple(range(34)) if args.fixture_stages == 'all' else tuple(int(value) for value in args.fixture_stages.split(','))
+            data = export_data(args.rom.read_bytes(), args.team_id, include_all_stage_generic_ai=True, fixture_stages=stages)
+        elif args.include_direct_keeper_shot_script:
             stages = tuple(range(34)) if args.fixture_stages == 'all' else tuple(int(value) for value in args.fixture_stages.split(','))
             data = export_data(args.rom.read_bytes(), args.team_id, include_direct_keeper_shot_script=True, fixture_stages=stages)
         elif args.include_direct_keeper_menu_results:

@@ -66,7 +66,7 @@ ShotContent load_shot_content(std::istream& input) {
         if (reader.byte() != static_cast<std::uint8_t>(expected))
             throw std::invalid_argument("Unsupported shot content pack format/version");
     const auto version = reader.byte();
-    if ((version<'1' || version>'9') && (version<'A' || version>'Z') && (version<'a' || version>'z') && version!='{')
+    if ((version<'1' || version>'9') && (version<'A' || version>'Z') && (version<'a' || version>'z') && version!='{' && version!='|')
         throw std::invalid_argument("Unsupported shot content pack format/version");
     ShotContent content{};
     reader.bytes(content.source_payload_sha256);
@@ -250,7 +250,7 @@ ShotContent load_shot_content(std::istream& input) {
     }
     if(version>='P') {
         auto keeper=std::make_shared<AiKeeperContent>();keeper->team_id=reader.byte();
-        if(keeper->team_id<3 || keeper->team_id>6 || content.goalkeepers.team_types.empty())throw std::invalid_argument("Keeper AI needs an explicit supported team");
+        if(keeper->team_id<3 || keeper->team_id>36 || content.goalkeepers.team_types.empty())throw std::invalid_argument("Keeper AI needs an explicit supported team");
         for(auto& row:keeper->profile_rows)reader.bytes(row);
         for(auto& row:keeper->rows)reader.bytes(row);
         for(auto& row:keeper->special_options)reader.bytes(row);
@@ -327,7 +327,8 @@ ShotContent load_shot_content(std::istream& input) {
     }
     if(version>='b') {
         content.ai_goal_area_choice=AiGoalAreaChoiceContent{};auto& ai=*content.ai_goal_area_choice;
-        reader.bytes(ai.profile_rows);ai.rows.resize(reader.count(1,64));for(auto& row:ai.rows)reader.bytes(row);
+        ai.profile_rows.resize(121);for(auto& value:ai.profile_rows)value=reader.byte();
+        ai.rows.resize(reader.count(1,64));for(auto& row:ai.rows)reader.bytes(row);
         for(auto row:ai.profile_rows)if(row>=ai.rows.size())throw std::invalid_argument("Invalid goal-area AI profile row");
     }
     if(version>='c') {
@@ -474,8 +475,8 @@ ShotContent load_shot_content(std::istream& input) {
     }
     if(version>='s') {
         if(!content.ai_pass_defense)throw std::invalid_argument("Home area profile rows require their shared candidate rows");
-        content.home_area_defense_profile_rows=std::array<std::uint8_t,120>{};
-        reader.bytes(*content.home_area_defense_profile_rows);
+        content.home_area_defense_profile_rows=std::vector<std::uint8_t>(120,0);
+        for(auto& value:*content.home_area_defense_profile_rows)value=reader.byte();
         for(const auto row:*content.home_area_defense_profile_rows)
             if(row>=content.ai_pass_defense->rows.size())
                 throw std::invalid_argument("Home area profile references a missing candidate row");
@@ -536,6 +537,47 @@ ShotContent load_shot_content(std::istream& input) {
             if(row[4]!=0)
                 throw std::invalid_argument("Direct script12 table row must terminate with threshold 0");
         }
+    }
+    if(version>='|') {
+        if(!content.ai_pass_defense || !content.ai_goal_area_choice || !content.home_area_defense_profile_rows ||
+           !content.restart_formations)
+            throw std::invalid_argument("All-stage generic AI extension requires base pass/goal/home-area/restart tables");
+        constexpr std::size_t kExtraTypes=83; // Valid bank28 player table types 121..203 ($9662..$9E4E).
+        for(std::size_t i=0;i<kExtraTypes;++i) {
+            const auto row=reader.byte();
+            if(row>=content.ai_pass_defense->rows.size())
+                throw std::invalid_argument("Extended pass-defense AI profile row out of bounds");
+            content.ai_pass_defense->profile_rows.push_back(row);
+        }
+        for(std::size_t i=0;i<kExtraTypes;++i) {
+            const auto row=reader.byte();
+            if(row>=content.ai_goal_area_choice->rows.size())
+                throw std::invalid_argument("Extended goal-area AI profile row out of bounds");
+            content.ai_goal_area_choice->profile_rows.push_back(row);
+        }
+        for(std::size_t i=0;i<kExtraTypes;++i) {
+            const auto row=reader.byte();
+            if(row>=content.ai_pass_defense->rows.size())
+                throw std::invalid_argument("Extended home-area defense AI profile row out of bounds");
+            content.home_area_defense_profile_rows->push_back(row);
+        }
+        // Extended corner formations 8..9 (26:$9FF0 + 2*8..9, 26:$A100..$A101) for teams with TEAM+6 bit 0 set.
+        std::array<std::array<std::uint8_t,22>,2> ext_cells{};
+        for(auto& row:ext_cells) {
+            reader.bytes(row);
+            if(row[0]!=255 || row[11]!=255)
+                throw std::invalid_argument("Extended corner formation must preserve keeper slots");
+            for(auto cell:row)
+                if(cell>=240 && cell!=255)
+                    throw std::invalid_argument("Invalid extended corner formation cell");
+        }
+        std::array<std::uint8_t,2> ext_takers{};
+        reader.bytes(ext_takers);
+        for(auto cell:ext_takers)
+            if(cell>=240)
+                throw std::invalid_argument("Invalid extended corner taker cell");
+        content.restart_formations->extended_corner_cells=ext_cells;
+        content.restart_formations->extended_corner_taker_cells=ext_takers;
     }
     reader.end();
     return content;

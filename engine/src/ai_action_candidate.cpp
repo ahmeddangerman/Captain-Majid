@@ -18,7 +18,7 @@ std::optional<std::uint8_t> choose_ordinary_one_two_recipient(std::uint8_t carri
 }
 AiKeeperChoice choose_opponent_keeper_action(const FieldPlayerRecord& player,const PlayerProfileMappings& profiles,
  std::uint8_t route,std::uint8_t random,const AiKeeperContent& content) {
- if(player.player_id!=11 || content.team_id<3 || content.team_id>6 || route>4 || route==2)
+ if(player.player_id!=11 || content.team_id<3 || content.team_id>36 || route>4 || route==2)
   throw std::invalid_argument("Unsupported opponent keeper AI context");
  auto type=player.type;
  if(!type){const auto offset=profiles.generic_slot_offsets[0];if(offset>=profiles.team_types.size())throw std::invalid_argument("Missing keeper team profile");type=profiles.team_types[offset];}
@@ -159,18 +159,18 @@ AiAreaAction choose_ai_area_action(std::uint8_t type,std::uint8_t flags,std::uin
  default:throw std::invalid_argument("AI recipient selection or unknown action branch is not supported");
  }
 }
-static std::uint8_t generic_goal_area_type(std::uint8_t carrier,std::uint8_t flags,std::uint8_t alternate,const PlayerProfileMappings& profiles) {
+static std::uint8_t generic_goal_area_type(std::uint8_t carrier,std::uint8_t flags,std::uint8_t alternate,const PlayerProfileMappings& profiles,std::size_t profile_count) {
  if(carrier<12 || carrier>21)throw std::invalid_argument("Generic goal-area AI requires an opposing field player");
  const auto offset=profiles.generic_slot_offsets[carrier-11];
  if(offset>=profiles.team_types.size())throw std::invalid_argument("Missing generic goal-area team profile");
  auto type=profiles.team_types[offset];if(flags&128u)type=alternate;
- if(type<1 || type>120)throw std::invalid_argument("Unsupported goal-area AI type");
+ if(type<1 || type>=profile_count)throw std::invalid_argument("Unsupported goal-area AI type");
  return type;
 }
 AiAreaChoice choose_generic_goal_area_candidate(std::uint8_t carrier,std::uint8_t flags,std::uint8_t alternate,
  std::uint8_t x,std::uint8_t y,std::uint8_t random,const PlayerProfileMappings& profiles,
  const AiGoalAreaChoiceContent& goal,const AiAreaChoiceContent& area) {
- const auto type=generic_goal_area_type(carrier,flags,alternate,profiles);const auto row=goal.profile_rows[type];
+ const auto type=generic_goal_area_type(carrier,flags,alternate,profiles,goal.profile_rows.size());const auto row=goal.profile_rows[type];
  if(row>=goal.rows.size())throw std::invalid_argument("Missing goal-area AI row");
  const unsigned fx=(x&128u)?(x^255u):x,fy=(y&128u)?(y^255u):y;
  if(fx<48 || fx>=208 || fy<80 || fy>=176)throw std::invalid_argument("Goal-area AI position outside cell map");
@@ -189,7 +189,7 @@ AiAreaPlan plan_generic_goal_area_pass(std::uint8_t carrier,std::uint8_t flags,s
  if(variant!=1 && variant!=2)throw std::invalid_argument("Unsupported goal-area ball variant");
  const auto candidate=choose_generic_goal_area_candidate(carrier,flags,alternate,x,y,first,profiles,goal,area);
  if(candidate.candidate!=2)throw std::invalid_argument("Only the observed goal-area pass candidate is supported");
- const auto type=generic_goal_area_type(carrier,flags,alternate,profiles);
+ const auto type=generic_goal_area_type(carrier,flags,alternate,profiles,goal.profile_rows.size());
  const auto target=choose_profiled_ai_area_recipient(type,0,0,carrier,x,first,second,teammates,area);
  return {target.action,0,target.random_first,target.recipient,target.cell};
 }

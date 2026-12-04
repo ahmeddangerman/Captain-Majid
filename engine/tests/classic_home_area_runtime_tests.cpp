@@ -51,7 +51,7 @@ MatchContent content(){
     d.field_players.ordinary.fill(0);d.field_players.skills.resize(1);d.field_players.skills[0].fill(7);
     d.attack.skill_selectors[1]={2,3,4};d.attack.moves[1]={{11,0,20,0}};d.attack.strength_curve.fill(35);
     d.ai_area_choice=AiAreaChoiceContent{};d.ai_area_choice->cells[0]={17,0};
-    d.home_area_defense_profile_rows=std::array<std::uint8_t,120>{};
+    d.home_area_defense_profile_rows=std::vector<std::uint8_t>(120,0);
     d.ai_pass_defense=AiPassDefenseContent{};d.ai_pass_defense->rows.resize(1);d.ai_pass_defense->rows[0].fill(0);
     auto rules=std::make_shared<SpecialMoveContent>();rules->predicates={29,41,4,4,201,8};
     rules->dispatch={{0,1,2,3},{4,5,6},65,0};rules->home_keeper.action=2;d.special_moves=rules;

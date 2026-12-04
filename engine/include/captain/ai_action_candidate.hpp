@@ -76,7 +76,7 @@ AiAreaAction choose_ai_area_action(std::uint8_t type,std::uint8_t flags,
  std::uint8_t alternate,std::uint8_t x,std::uint8_t y,std::uint8_t random,
  const AiAreaChoiceContent& content);
 struct AiGoalAreaChoiceContent {
- std::array<std::uint8_t,121> profile_rows{};
+ std::vector<std::uint8_t> profile_rows = std::vector<std::uint8_t>(121, 0);
  std::vector<std::array<std::uint8_t,48>> rows;
 };
 AiAreaChoice choose_generic_goal_area_candidate(std::uint8_t carrier,std::uint8_t flags,std::uint8_t alternate,

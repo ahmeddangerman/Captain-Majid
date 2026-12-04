@@ -41,10 +41,11 @@ void validate_boundary_restart_content(const BoundaryRestartContent& c) {
     for(const auto& row:c.taker_navigation)for(auto id:row)
         if(id<1 || id>10)throw std::invalid_argument("Invalid restart taker navigation content");
     const auto taker=unsigned(c.corner_team_flags>>4)+10u;
-    if(taker<12 || taker>21 || (c.corner_team_flags&1u) || c.corner_action_row>=32 || c.corner_recipient_row>=48)
+    if(taker<12 || taker>21 || (c.corner_team_flags&0x0Eu) || c.corner_action_row>=32 || c.corner_recipient_row>=48)
         throw std::invalid_argument("Unsupported corner team or formation content");
+    // Original 28:$8571 jump table: action 1 -> $87E9 (shot), actions 2..8 -> $8583 (recipient pass).
     for(auto pair:c.corner_action_choices)
-        if((pair&15u)<1 || (pair&15u)>2 || (pair>>4)<1 || (pair>>4)>2)
+        if((pair&15u)<1 || (pair&15u)>8 || (pair>>4)<1 || (pair>>4)>8)
             throw std::invalid_argument("Unsupported corner action content");
 }
 std::uint8_t select_boundary_throw_in_taker(std::uint8_t side,std::uint8_t x,std::uint8_t y,const BoundaryRestartContent& c) {
@@ -68,7 +69,9 @@ BoundaryCornerChoice choose_boundary_corner(std::uint8_t formation,std::uint8_t 
     const auto slot=random&7u;
     const auto pair=c.corner_action_choices[slot/2u];
     const auto candidate=static_cast<std::uint8_t>((slot&1u)?pair&15u:pair>>4);
-    return {formation,static_cast<std::uint8_t>((c.corner_team_flags>>4)+10u),candidate,c.corner_recipient_row};
+    // Original 28:$852E..$8538: formation += 2 * (TEAM+6 & 1) (6->8, 7->9).
+    const auto out_formation=static_cast<std::uint8_t>(formation+2u*(c.corner_team_flags&1u));
+    return {out_formation,static_cast<std::uint8_t>((c.corner_team_flags>>4)+10u),candidate,c.corner_recipient_row};
 }
 BoundaryThrowTarget move_boundary_throw_target(std::uint8_t origin,std::uint8_t raw_offset,
     std::uint8_t depth,bool bottom,std::uint8_t held) {

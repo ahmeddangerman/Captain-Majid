@@ -340,6 +340,16 @@ std::string build_synthetic_pack(std::uint8_t version_char, bool include_script_
             }
         }
     }
+    if (version_char >= '|') {
+        p.zeros(83 + 83 + 83); // extended generic AI rows 121..203 (pass_def, goal_area, home_area_def)
+        for (unsigned row = 0; row < 2; ++row) {
+            for (unsigned id = 0; id < 22; ++id) {
+                p.byte(id == 0 || id == 11 ? 255 : 0);
+            }
+        }
+        p.byte(228);
+        p.byte(239);
+    }
     bytes += p.bytes;
     return bytes;
 }
@@ -377,6 +387,20 @@ void version_progression_and_backward_compat() {
             "Version { did not load direct_keeper_shot_script");
     require(*pack_curly.direct_keeper_shot_script == sample_shot_script_table(),
             "Version { failed to preserve 7x5 table or nonmonotone interior 255 sentinel");
+    require(pack_curly.ai_pass_defense->profile_rows.size() == 120 &&
+            pack_curly.ai_goal_area_choice->profile_rows.size() == 121 &&
+            pack_curly.home_area_defense_profile_rows->size() == 120,
+            "Version { altered legacy generic AI profile table sizes");
+
+    const auto pack_pipe = load_from_bytes(build_synthetic_pack('|', true));
+    require(pack_pipe.direct_keeper_shot_script == pack_curly.direct_keeper_shot_script,
+            "Version | altered direct_keeper_shot_script");
+    require(pack_pipe.ai_pass_defense->profile_rows.size() == 203 &&
+            pack_pipe.ai_goal_area_choice->profile_rows.size() == 204 &&
+            pack_pipe.home_area_defense_profile_rows->size() == 203 &&
+            pack_pipe.restart_formations->extended_corner_cells.has_value() &&
+            pack_pipe.restart_formations->extended_corner_taker_cells == std::array<std::uint8_t, 2>{228, 239},
+            "Version | did not extend generic AI profile tables and extended corner formations 8..9");
 }
 
 void version_and_malformed_suffix_rejections() {
@@ -385,10 +409,23 @@ void version_and_malformed_suffix_rejections() {
     const auto valid_curly = build_synthetic_pack('{', true);
 
     // Unsupported version tags
-    for (const char bad_ver : {'|', '0', '[', '`'}) {
+    for (const char bad_ver : {'}', '0', '[', '`'}) {
         auto mutated = valid_curly;
         mutated[7] = bad_ver;
         rejects([&] { (void)load_from_bytes(mutated); }, "Unsupported pack version was accepted");
+    }
+
+    // Version '|' truncated or out-of-bounds generic AI suffix
+    {
+        auto truncated_pipe = valid_curly;
+        truncated_pipe[7] = '|';
+        rejects([&] { (void)load_from_bytes(truncated_pipe); }, "Truncated version | was accepted");
+        auto oob_pipe = build_synthetic_pack('|', true);
+        oob_pipe[oob_pipe.size() - 47] = 99; // out-of-bounds home-area generic AI row
+        rejects([&] { (void)load_from_bytes(oob_pipe); }, "Out-of-bounds version | generic AI row was accepted");
+        auto bad_taker_pipe = build_synthetic_pack('|', true);
+        bad_taker_pipe.back() = static_cast<char>(240); // out-of-bounds extended corner taker cell
+        rejects([&] { (void)load_from_bytes(bad_taker_pipe); }, "Invalid version | extended corner taker was accepted");
     }
 
     // Version 'y' with version 'z' trailing flow bytes

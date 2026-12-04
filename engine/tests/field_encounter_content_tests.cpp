@@ -135,7 +135,7 @@ void parser_restart_extension() {
     rejects([&] { load(next + std::string(1, '\0')); });
     for (const auto offset : {0u, 4u, 44u, 46u, 47u}) rejects([&] {
         auto bad = next;
-        bad[previous.size() + offset] = static_cast<char>(offset == 44 ? 0x21 : offset == 46 ? 1 : offset == 47 ? 0x33 : 0);
+        bad[previous.size() + offset] = static_cast<char>(offset == 44 ? 0x22 : offset == 46 ? 1 : offset == 47 ? 0x99 : 0);
         load(bad);
     });
 }

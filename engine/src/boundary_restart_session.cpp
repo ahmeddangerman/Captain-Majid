@@ -88,9 +88,11 @@ void place_restart_formation_and_confirm(BoundaryRestartAdvance& out,const ShotC
  auto& s=out.state;auto& f=s.current.field;
  const auto selection=s.boundary_restart->caller==BoundaryRestartCaller::corner?s.action->cursor:
   s.boundary_restart->foul_formation.value_or(255);
- if(!content.restart_formations || selection>=8)
+ const bool extended=(selection==8 || selection==9);
+ if(!content.restart_formations ||
+    (selection>=8 && !(extended && content.restart_formations->extended_corner_cells && content.restart_formations->extended_corner_taker_cells)))
   throw std::invalid_argument("Corner formation requires its actual supported original row");
- const auto& row=content.restart_formations->cells[selection];
+ const auto& row=extended ? (*content.restart_formations->extended_corner_cells)[selection-8] : content.restart_formations->cells[selection];
  if(row[0]!=255 || row[11]!=255)
   throw std::invalid_argument("Corner formation requires actual preserved keeper coordinates");
  std::array<KickoffPosition,22> positions{};

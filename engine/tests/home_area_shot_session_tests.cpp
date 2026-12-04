@@ -44,7 +44,7 @@ ShotContent content() {
 }
 ShotContent choice_content(unsigned candidate) {
     auto c=content();c.ai_area_choice=AiAreaChoiceContent{};c.ai_area_choice->cells[0]={17,0};
-    c.home_area_defense_profile_rows=std::array<std::uint8_t,120>{};
+    c.home_area_defense_profile_rows=std::vector<std::uint8_t>(120,0);
     c.ai_pass_defense=AiPassDefenseContent{};c.ai_pass_defense->profile_rows.resize(118);c.ai_pass_defense->rows.resize(1);
     c.ai_pass_defense->rows[0].fill(static_cast<std::uint8_t>(candidate*17u));c.field_players.team_types={2};
     auto rules=std::make_shared<SpecialMoveContent>();rules->predicates={29,41,4,4,201,8};

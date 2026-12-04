@@ -107,8 +107,17 @@ int main() try {
         rejects([&] {captain::validate_boundary_restart_content(invalid);});
         invalid=valid;invalid.corner_action_choices[0]=0x02;
         rejects([&] {captain::validate_boundary_restart_content(invalid);});
-        invalid=valid;invalid.corner_team_flags|=1;
+        invalid=valid;invalid.corner_action_choices[0]=0x92;
         rejects([&] {captain::validate_boundary_restart_content(invalid);});
+        invalid=valid;invalid.corner_team_flags|=2;
+        rejects([&] {captain::validate_boundary_restart_content(invalid);});
+        // Original 28:$852E..$8538: bit 0 shifts corner formation 6->8 and 7->9; 28:$8571 accepts actions 1..8.
+        auto extended=valid;extended.corner_team_flags|=1;extended.corner_action_choices[0]=0x43;
+        captain::validate_boundary_restart_content(extended);
+        const auto ext6=captain::choose_boundary_corner(6,0,extended);
+        const auto ext7=captain::choose_boundary_corner(7,1,extended);
+        require(ext6.formation==8 && ext6.candidate==4 && ext7.formation==9 && ext7.candidate==3,
+            "Bit 0 corner flag must shift formations 6/7 to 8/9 and preserve 28:$8571 action nibbles 1..8");
     });
     test("foul ordered region selection and actual side normalization",[&] {
         captain::BoundaryFoulRegionsContent regions{};
