@@ -654,6 +654,24 @@ void test_host_offline_extras() {
     CHECK(!extras.frontend_active());
 }
 
+captain::MatchRuntimeState make_valid_state(
+    std::uint64_t seq, std::uint8_t stage, std::uint8_t hg, std::uint8_t ag, std::uint16_t clk) {
+    captain::MatchRuntimeState st{};
+    st.mode = captain::MatchTimingMode::provisional_demo;
+    st.demo_rng = 1u;
+    st.last_sequence = seq;
+    auto& field = st.session.current.field;
+    field.ball_owner = 2u;
+    field.ball_x = 96u;
+    field.ball_y = 128u;
+    field.ball_cell = captain::field_cell_at(field.ball_x, field.ball_y);
+    st.session.current.clock.remaining = clk;
+    st.session.score = captain::MatchScoreContext{hg, ag, 0u};
+    st.session.experience.emplace();
+    st.session.experience->opponent_stage = stage;
+    return st;
+}
+
 void test_save_browser_8_slots_and_validation() {
     ++g_groups;
 
@@ -664,23 +682,6 @@ void test_save_browser_8_slots_and_validation() {
     captain::MatchContentIdentity id_b{};
     id_b[0] = 0xB2u;
     id_b[31] = 0x99u;
-
-    auto make_valid_state = [](std::uint64_t seq, std::uint8_t stage, std::uint8_t hg, std::uint8_t ag, std::uint16_t clk) {
-        captain::MatchRuntimeState st{};
-        st.mode = captain::MatchTimingMode::provisional_demo;
-        st.demo_rng = 1u;
-        st.last_sequence = seq;
-        auto& field = st.session.current.field;
-        field.ball_owner = 2u;
-        field.ball_x = 96u;
-        field.ball_y = 128u;
-        field.ball_cell = captain::field_cell_at(field.ball_x, field.ball_y);
-        st.session.current.clock.remaining = clk;
-        st.session.score = captain::MatchScoreContext{hg, ag, 0u};
-        st.session.experience.emplace();
-        st.session.experience->opponent_stage = stage;
-        return st;
-    };
 
     // Without --save-dir, browser opens cleanly with 8 empty slots and refuses save/load.
     auto& browser = extras.mutable_save_browser();
@@ -917,6 +918,95 @@ void test_post_match_campaign_summary_and_localized_slot_errors() {
     std::filesystem::remove_all(temp_dir, ec);
 }
 
+void test_replay_theater_and_keybind_help_overlays() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    auto frame0 = make_valid_state(10u, 0u, 0u, 0u, 180u);
+    auto frame1 = make_valid_state(25u, 0u, 1u, 0u, 165u); // triggers auto Goal bookmark
+    auto frame2 = make_valid_state(40u, 0u, 1u, 0u, 150u);
+    extras.push_highlight_frame(frame0);
+    extras.push_highlight_frame(frame1);
+    extras.push_highlight_frame(frame2);
+    auto live = frame2;
+
+    // 1. Open Replay Theater (F11) captures 3 frames + Start/Goal bookmarks.
+    CHECK(extras.open_replay_theater(live, captain::ClassicLanguage::english));
+    auto& rt = extras.mutable_replay_theater();
+    CHECK(rt.active());
+    CHECK(rt.total_frames() == 3u);
+    CHECK(rt.current_frame() == 0u);
+    CHECK(rt.bookmarks().size() == 2u);
+    CHECK(rt.displayed_state() && rt.displayed_state()->last_sequence == 10u);
+
+    // 2. Step frames, jump bookmarks, cycle speed, play/tick.
+    rt.step_frame(1);
+    CHECK(rt.current_frame() == 1u);
+    CHECK(rt.displayed_state()->last_sequence == 25u);
+    rt.step_frame(-1);
+    CHECK(rt.current_frame() == 0u);
+    rt.jump_bookmark_or_page(1);
+    CHECK(rt.current_frame() == 1u); // Goal bookmark at index 1
+
+    CHECK(rt.speed() == captain::agy::ReplayPlaybackSpeed::normal_1x);
+    rt.cycle_speed();
+    CHECK(rt.speed() == captain::agy::ReplayPlaybackSpeed::double_2x);
+    rt.toggle_play();
+    CHECK(rt.is_playing());
+    rt.advance_tick(); // at 2x, advances 2 frames -> clamped/paused at frame 2
+    CHECK(rt.current_frame() == 2u);
+
+    // 3. Trilingual status & scrubber strings (EN / AR RTL / JA).
+    CHECK(rt.title_text(captain::ClassicLanguage::arabic).find(L"F11") != std::wstring::npos);
+    CHECK(rt.scrubber_line_text(captain::ClassicLanguage::arabic).find(L"\u202A") != std::wstring::npos);
+    CHECK(!rt.controls_hint_text(captain::ClassicLanguage::japanese).empty());
+
+    // 4. Export requires --save-dir, then exports clip + replay_library.json cleanly.
+    captain::MatchContentIdentity id{};
+    id[0] = 0xC1u;
+    CHECK(!rt.export_clip(extras, id, captain::ClassicLanguage::arabic));
+    CHECK(!rt.status_message().empty());
+
+    const auto temp_dir = std::filesystem::temp_directory_path() / "cmj_block20_replay_theater_test";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    extras.configure_save_directory(temp_dir);
+    CHECK(rt.export_clip(extras, id, captain::ClassicLanguage::english));
+    CHECK(std::filesystem::exists(temp_dir / "highlights" / "clip_10_40.cmjmatch"));
+    CHECK(std::filesystem::exists(temp_dir / "highlights" / "replay_library.json"));
+    {
+        std::ifstream lib_in(temp_dir / "highlights" / "replay_library.json");
+        std::string raw((std::istreambuf_iterator<char>(lib_in)), std::istreambuf_iterator<char>());
+        captain::agy::ReplayLibrary parsed{};
+        CHECK(captain::agy::ReplayLibrary::parse_json(raw, parsed) == captain::agy::ReplayTheaterError::ok);
+        CHECK(parsed.size() == 1u && parsed.entries()[0].recording_id == "clip-10-40");
+    }
+    std::filesystem::remove_all(temp_dir, ec);
+
+    // 5. Closing restores original live state cleanly.
+    live.last_sequence = 99u;
+    extras.open_replay_theater(live, captain::ClassicLanguage::english);
+    auto restored = extras.close_replay_theater();
+    CHECK(!extras.replay_theater().active());
+    CHECK(restored && restored->last_sequence == 99u);
+
+    // 6. Keybind & Quick Help Card (F1) reads active ClassicInputMap across EN/AR/JA.
+    auto& help = extras.mutable_keybind_help();
+    CHECK(!help.active());
+    help.toggle();
+    CHECK(help.active());
+    auto imap = captain::rebind_classic_input(captain::default_classic_keyboard_map(), captain::ClassicPadButton::a, 'K');
+    const auto rows_en = help.build_rows(&imap, captain::ClassicLanguage::english);
+    const auto rows_ar = help.build_rows(&imap, captain::ClassicLanguage::arabic);
+    const auto rows_ja = help.build_rows(&imap, captain::ClassicLanguage::japanese);
+    CHECK(rows_en.size() == 9u && rows_ar.size() == 9u && rows_ja.size() == 9u);
+    CHECK(rows_en[1].key_label.find(L"K") != std::wstring::npos);
+    CHECK(help.title_text(captain::ClassicLanguage::arabic).find(L"F1") != std::wstring::npos);
+    CHECK(!help.controls_hint_text(captain::ClassicLanguage::japanese).empty());
+    help.close();
+    CHECK(!help.active());
+}
+
 } // namespace
 
 int main() {
@@ -931,6 +1021,7 @@ int main() {
     test_host_offline_extras();
     test_save_browser_8_slots_and_validation();
     test_post_match_campaign_summary_and_localized_slot_errors();
+    test_replay_theater_and_keybind_help_overlays();
 
     std::cout << "classic_agy_shader_presets_tests: PASS ("
               << g_groups << " test groups, "

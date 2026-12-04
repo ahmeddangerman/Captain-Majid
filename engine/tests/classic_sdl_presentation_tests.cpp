@@ -504,6 +504,18 @@ void check_trilingual_rtl_postmatch_and_mod_banner(SDL_Renderer* renderer,SDL_Su
                 story_next.session.current.field.roster[1].stamina!=333u,
                 "Story difficulty did not apply compute_halftime_stamina_recovery curve");
     }
+
+    // 5. F11 Replay Theater & F1 Keybind Help Card render cleanly in Arabic RTL.
+    match->extras.push_highlight_frame(match->state);
+    require(match->extras.open_replay_theater(match->state,ClassicLanguage::arabic),"Failed opening SDL replay theater");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,420,930,570,gold),"Replay theater dock did not draw in SDL");
+    (void)match->extras.close_replay_theater();
+
+    match->extras.mutable_keybind_help().open();
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,160,930,570,gold),"Keybind help card did not draw in SDL");
+    match->extras.mutable_keybind_help().close();
 }
 }
 
