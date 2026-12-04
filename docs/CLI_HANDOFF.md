@@ -1,5 +1,20 @@
 # Codex CLI handoff
 
+## 2026-12-04 - Overnight Swarm Milestone (Blocks 11-21, Wave C Core Purity, 11-Gate Offline QA) verified (Release 211/211, Debug 211/211)
+
+Merged and verified the overnight `/swarm` milestones on branch `work`:
+- **Classic Hosts & UX (Blocks 11, 12, 13, 17, 20)**:
+  - Live Stamina/Guts card + expanded audio cue router (`5461f84`); interactive `F10` 8-slot `CMJMATCH` Save Browser & Story Portrait/Flash/Shake FX (`f0d4af2`); Mod Script VM hook banners, non-Original halftime recovery, 34-stage Post-Match XP & Level-Up HUD, and SDL Arabic RTL layout fixes (`ffbde19`); interactive `F11` Replay Theater dock (play/pause/scrub/bookmarks/speed/highlight clip export) + `F1` trilingual Keybind & Quick Help Card (`a8cbfe5`).
+- **Script VM & Creator Studio (Blocks 14, 16, 18, 19, 21)**:
+  - Budgeted `scripts.json` VM hooks (`<=10000` ops, Original locked) in `engine/src/classic_host_mods.hpp` (`3cd6224`); Studio `scripts.json` export & `manifest.json/schema_version` validator fix (`945ffe7`); Pixel-art Character Portrait/Palette + Special Move editor & bounded Script Hook Simulator (`5607cb1`); WAV Chiptune Synth + Arabic RTL Linter + Software Shader Preview + branching story choices export (`cf1da3b`); Team Lineup/Tactics editor + Scene Timeline Scrubber + One-Click Mod Pack Inspector (`aafc5d4`).
+- **Core Purity (Waves B-C)**:
+  - Isolated non-lifecycle recording guards behind `!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo`, generalized inline lookup tables (`match_runtime.cpp` `1,220 -> 295`, `phase_session.cpp` `16 -> 2`), and fixed `test_lifecycle_bypasses_legacy_recording_guards` across Debug & Release (`aa03e0c`, `30dff95`).
+- **Unified Offline + 6502 Verification Suite**:
+  - `build\task013-msvc-final` Release **211/211 CTests** (`92.58s`) & `build\task013-debug-final` Debug **211/211 CTests** (`128.43s`).
+  - `tools/verify_all_offline.py --quick`: **11/11 gates PASS** (`28.86s`), covering 15-seed determinism & Replay Theater BMP parity (`tools/soak_classic_matches.py`), campaign/CLI/Studio soak (`tools/test_classic_campaign_soak.py`), portable Release ZIP smoke, Studio -> Validator -> Engine E2E (`tools/test_creator_to_engine_roundtrip.py`), `607`-file Cross-Platform Hygiene Audit (`0` violations), Trilingual AR/EN/JA Audit (`0` hard errors), and optional 6502 differential suites (`check_all34_stages_original.py`, `check_halftime_and_penalty_original.py`, `check_passwords_and_specials_original.py`, `check_ball_physics_and_pass_original.py`).
+
+Overall progress is unmeasured. Next: continue Block 22 (`F1` rebinding & 34-stage selector), Core Wave D (`<120`), Block 23 Creator progression & diagnostics, and Gate 12 field duel 6502 parity. Suggested model: Gemini 4 Hydrogen (High).
+
 ## 2026-12-04 - Blocks 6-10 Modding, Creator Preview, Starter Kit & Packager verified (Release 211/211, Debug 211/211, Python/Qt 272/272)
 
 Completed Phase 2 (Blocks 6–10) of the 12-hour offline shift on branch `work`, updating `captain-match-window.exe` (`SHA256: 93F3B4D205B881D24C556FCEDE13922B786B3AB692A13867BE3EDA529AC41DBE`) and `captain-classic-sdl.exe` (`SHA256: D1E4E59628D92A4DBD7C1DCC4883A41B089F5B8A16E659AA2CE1EC7B55812A90`).
