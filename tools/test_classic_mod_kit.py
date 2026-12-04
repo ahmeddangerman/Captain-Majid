@@ -28,6 +28,18 @@ class ClassicModKitTests(unittest.TestCase):
             validator.audit_file(path, rel, errors)
         self.assertEqual(errors, [], f"Validator file audit errors: {errors}")
 
+        pack_report = validator.validate_pack(KIT)
+        self.assertTrue(pack_report["valid"], f"validate_pack errors: {pack_report['errors']}")
+        self.assertEqual(pack_report["errors"], [])
+
+        scripts_path = KIT / "scripts.json"
+        self.assertTrue(scripts_path.is_file())
+        diag = studio.validate_script_pack_json(scripts_path.read_bytes())
+        self.assertTrue(diag["valid"], f"scripts.json diagnostics failed: {diag['errors']}")
+        self.assertEqual(diag["enabled_count"], 3)
+        self.assertEqual(diag["variable_count"], 8)
+        self.assertNotEqual(diag["fingerprint"], 0)
+
     def test_starter_kit_loads_in_classic_hosts_when_present(self):
         build_dir = REPO / "build" / "task013-msvc-final"
         analysis = REPO.parent / "Captain-Majid-analysis"

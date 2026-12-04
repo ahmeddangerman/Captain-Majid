@@ -1,0 +1,721 @@
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QProcess, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from rebirth_editor import Editor
+from rebirth_scenario import Scenario, read_scenario, write_scenario
+
+
+class ScenarioTests(unittest.TestCase):
+    def test_goalkeeper_rule_round_trips_and_old_scenarios_keep_their_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "match.rebirth"
+            write_scenario(path, Scenario())
+            old = path.read_bytes()
+            self.assertFalse(read_scenario(path).goalkeepers)
+            self.assertNotIn(b"goalkeepers=", old)
+            write_scenario(path, Scenario(goalkeepers=True))
+            self.assertIn(b"goalkeepers=on\n", path.read_bytes())
+            self.assertTrue(read_scenario(path).goalkeepers)
+            full = Scenario(goalkeepers=True, dribble_speed=4, difficulty="hard", fixture="quarry-vale",
+                            deadline="full-time")
+            write_scenario(path, full)
+            self.assertEqual(read_scenario(path), full)
+            path.write_bytes(old + b"goalkeepers=off\n")
+            self.assertFalse(read_scenario(path).goalkeepers)
+            for invalid in (b"goalkeepers=maybe\n", b"goalkeepers=on\ngoalkeepers=off\n"):
+                path.write_bytes(old + invalid)
+                with self.assertRaises(ValueError):
+                    read_scenario(path)
+
+    def test_deadline_omission_preserves_old_files_and_full_time_applies_to_every_objective(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "deadline.rebirth"
+            write_scenario(path, Scenario())
+            old = path.read_bytes()
+            self.assertNotIn(b"deadline=", old)
+            self.assertEqual(read_scenario(path).deadline, "half-time")
+            path.write_bytes(old + b"deadline=half-time\n")
+            write_scenario(path, read_scenario(path))
+            self.assertEqual(path.read_bytes(), old)
+            for trigger in ("passes", "recoveries", "goals"):
+                scenario = Scenario(trigger=trigger, deadline="full-time", fixture="quarry-vale",
+                                    text_ar="حتى نهاية المباراة")
+                write_scenario(path, scenario)
+                self.assertIn(b"deadline=full-time", path.read_bytes().splitlines())
+                self.assertEqual(read_scenario(path), scenario)
+            for suffix in (b"deadline=extra-time\n", b"deadline=half-time\ndeadline=full-time\n"):
+                path.write_bytes(old + suffix)
+                with self.assertRaises(ValueError):
+                    read_scenario(path)
+
+    def test_home_goal_objectives_and_earlier_triggers_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "objective.rebirth"
+            for trigger in ("passes", "recoveries", "goals"):
+                with self.subTest(trigger=trigger):
+                    scenario = Scenario(trigger=trigger, target=2)
+                    write_scenario(path, scenario)
+                    self.assertIn(f"trigger={trigger}", path.read_text(encoding="utf-8").splitlines())
+                    self.assertEqual(read_scenario(path), scenario)
+            with self.assertRaises(ValueError):
+                write_scenario(path, Scenario(trigger="away_goals"))
+
+    def test_legacy_and_selected_fixtures_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.rebirth"
+            write_scenario(path, Scenario())
+            legacy = path.read_bytes()
+            self.assertNotIn(b"fixture=", legacy)
+            self.assertEqual(read_scenario(path).fixture, "harbor-summit")
+            path.write_bytes(legacy + b"fixture=harbor-summit\n")
+            write_scenario(path, read_scenario(path))
+            self.assertEqual(path.read_bytes(), legacy)
+            for fixture in ("slate-river", "quarry-vale"):
+                with self.subTest(fixture=fixture):
+                    scenario = Scenario(fixture=fixture)
+                    write_scenario(path, scenario)
+                    self.assertEqual(read_scenario(path), scenario)
+            for extra in (b"fixture=other\n", b"fixture=slate-river\nfixture=quarry-vale\n"):
+                path.write_bytes(legacy + extra)
+                with self.assertRaises(ValueError):
+                    read_scenario(path)
+
+    def test_old_scenario_uses_standard_movement_and_a_rule_edit_round_trips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "opening.rebirth"
+            write_scenario(path, Scenario())
+            self.assertNotIn(b"dribble_speed", path.read_bytes())
+            self.assertNotIn(b"difficulty", path.read_bytes())
+            self.assertEqual(read_scenario(path).dribble_speed, 2)
+            self.assertEqual(read_scenario(path).difficulty, "original")
+            write_scenario(path, Scenario(dribble_speed=4, difficulty="hard"))
+            self.assertIn(b"dribble_speed=4", path.read_bytes())
+            self.assertEqual((read_scenario(path).dribble_speed, read_scenario(path).difficulty), (4, "hard"))
+            with self.assertRaises(ValueError):
+                write_scenario(path, Scenario(dribble_speed=0))
+            with self.assertRaises(ValueError):
+                write_scenario(path, Scenario(difficulty="unknown"))
+
+    def test_round_trip_unicode_crlf_and_bom(self):
+        scenario = Scenario(target=5, reward=240, text_ar="تمريرة = ٥", text_ja="目標達成⚽")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "مباراة.rebirth"
+            write_scenario(path, scenario)
+            path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
+            self.assertEqual(read_scenario(path), scenario)
+
+    def test_invalid_draft_preserves_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "match.rebirth"
+            write_scenario(path, Scenario())
+            original = path.read_bytes()
+            for invalid in (Scenario(target=0), Scenario(text_ar="\u200d"), Scenario(text_en="a\u202eb")):
+                with self.assertRaises(ValueError):
+                    write_scenario(path, invalid)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_reader_honors_runtime_line_byte_limit_and_terminal_cr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "match.rebirth"
+            write_scenario(path, Scenario())
+            valid = path.read_bytes().rstrip(b"\n")
+            path.write_bytes(valid + b"\r")
+            self.assertEqual(read_scenario(path), Scenario())
+            for width, accepted in ((513, True), (514, False)):
+                key = b"target="
+                value = key + b"0" * (width - len(key) - 1) + b"3"
+                path.write_bytes(valid.replace(b"target=3", value))
+                if accepted:
+                    self.assertEqual(read_scenario(path), Scenario())
+                else:
+                    with self.assertRaises(ValueError):
+                        read_scenario(path)
+
+    def test_rejects_missing_keys_duplicates_and_future_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "match.rebirth"
+            write_scenario(path, Scenario())
+            valid = path.read_text(encoding="utf-8")
+            for invalid in ("rebirth 1\n", valid.replace("rebirth 1", "rebirth 2"), valid + "target=2\n"):
+                path.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    read_scenario(path)
+
+
+class EditorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_command_line_can_choose_an_isolated_recording_folder(self):
+        import contextlib
+        import io
+        import rebirth_editor
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            game = folder / "game.exe"
+            with patch.object(sys, "argv", ["rebirth_editor", "--game", str(game), "--recording-dir", str(folder)]), \
+                 patch.object(rebirth_editor, "QApplication") as application, \
+                 patch.object(rebirth_editor, "QStyleFactory") as styles, \
+                 patch.object(rebirth_editor, "Editor") as editor, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                styles.keys.return_value = []
+                application.return_value.exec.return_value = 0
+                try:
+                    result = rebirth_editor.main()
+                except SystemExit as error:
+                    result = error.code
+                self.assertEqual(result, 0)
+                editor.assert_called_once_with(game, recording_dir=folder)
+
+    def test_invalid_preview_draft_cleans_temporary_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            game = folder / "game.exe"
+            game.touch()
+            editor = Editor(game, recording_dir=folder)
+            with self.assertRaises(ValueError):
+                editor.launch_preview(Scenario(target=0), "en")
+            self.assertEqual(list(folder.glob("rebirth-play-*")), [])
+            self.assertIsNone(editor.preview_dir)
+            editor.close()
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows file sharing semantics")
+    def test_locked_previous_playtest_preserves_new_recording_for_resume(self):
+        import ctypes
+        from ctypes import wintypes
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            game = folder / "captain-match-window.exe"
+            game.touch()
+            editor = Editor(game, recording_dir=folder)
+            previous = editor.last_playtest
+            previous.write_bytes(b"previous recording")
+            with patch.object(editor.process, "start"):
+                editor.play_button.click()
+            capture = Path(editor.preview_dir.name) / "playtest.cmjpractice"
+            capture.write_bytes(b"new recording")
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+            kernel.CreateFileW.restype = wintypes.HANDLE
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.CreateFileW(str(previous), 0x80000000, 1, None, 3, 0x80, None)
+            self.assertNotEqual(handle, wintypes.HANDLE(-1).value, ctypes.get_last_error())
+            try:
+                editor.preview_finished(0, QProcess.ExitStatus.NormalExit)
+                self.assertEqual(previous.read_bytes(), b"previous recording")
+                self.assertNotEqual(editor.last_playtest, previous)
+                recovered = editor.last_playtest
+                self.assertEqual(recovered.read_bytes(), b"new recording")
+                self.assertTrue(editor.resume_button.isEnabled())
+                self.assertTrue(editor.review_button.isEnabled())
+                self.assertIn(str(recovered), editor.status.text())
+                editor.close()
+                self.assertEqual(recovered.read_bytes(), b"new recording")
+                reopened = Editor(game, recording_dir=folder)
+                self.assertEqual(reopened.last_playtest, recovered)
+                self.assertTrue(reopened.resume_button.isEnabled())
+                with patch.object(reopened.process, "start"):
+                    reopened.play_button.click()
+                second = Path(reopened.preview_dir.name) / "playtest.cmjpractice"
+                second.write_bytes(b"newer recording")
+                second_lock = kernel.CreateFileW(str(recovered), 0x80000000, 1, None, 3, 0x80, None)
+                self.assertNotEqual(second_lock, wintypes.HANDLE(-1).value, ctypes.get_last_error())
+                try:
+                    reopened.preview_finished(0, QProcess.ExitStatus.NormalExit)
+                    latest = reopened.last_playtest
+                    self.assertNotEqual(latest, recovered)
+                    self.assertEqual(latest.read_bytes(), b"newer recording")
+                    self.assertEqual(recovered.read_bytes(), b"new recording")
+                    reopened.close()
+                    final = Editor(game, recording_dir=folder)
+                    self.assertEqual(final.last_playtest, latest)
+                    final.close()
+                finally:
+                    kernel.CloseHandle(second_lock)
+            finally:
+                kernel.CloseHandle(handle)
+
+    def test_invalid_recovery_marker_keeps_previous_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "recordings"
+            folder.mkdir()
+            previous = folder / "last-playtest.cmjpractice"
+            previous.write_bytes(b"previous")
+            outside = root / "playtest.cmjpractice"
+            outside.write_bytes(b"outside")
+            marker = folder / "recovered-playtest.txt"
+            for data in (b"\xff", b"../playtest.cmjpractice", b"missing/playtest.cmjpractice", b"x" * 4097):
+                with self.subTest(data=data[:25]):
+                    marker.write_bytes(data)
+                    editor = Editor(root / "game.exe", recording_dir=folder)
+                    self.assertEqual(editor.last_playtest, previous.resolve())
+                    self.assertTrue(editor.resume_button.isEnabled())
+                    editor.close()
+                    self.assertEqual(previous.read_bytes(), b"previous")
+
+    def test_new_default_playtest_clears_stale_recovery_preference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            game = folder / "game.exe"
+            game.touch()
+            marker = folder / "recovered-playtest.txt"
+            marker.write_text("missing/playtest.cmjpractice", encoding="utf-8")
+            editor = Editor(game, recording_dir=folder)
+            with patch.object(editor.process, "start"):
+                editor.play_button.click()
+            capture = Path(editor.preview_dir.name) / "playtest.cmjpractice"
+            capture.write_bytes(b"new default recording")
+            editor.preview_finished(0, QProcess.ExitStatus.NormalExit)
+            self.assertEqual(editor.last_playtest.read_bytes(), b"new default recording")
+            self.assertFalse(marker.exists())
+            editor.close()
+            reopened = Editor(game, recording_dir=folder)
+            self.assertEqual(reopened.last_playtest.read_bytes(), b"new default recording")
+            reopened.close()
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows file sharing semantics")
+    def test_locked_recovery_marker_still_keeps_new_recording(self):
+        import ctypes
+        from ctypes import wintypes
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            game = folder / "captain-match-window.exe"
+            game.touch()
+            editor = Editor(game, recording_dir=folder)
+            previous = editor.last_playtest
+            previous.write_bytes(b"previous recording")
+            marker = editor.recording_dir / "recovered-playtest.txt"
+            marker.write_text("missing/playtest.cmjpractice", encoding="utf-8")
+            with patch.object(editor.process, "start"):
+                editor.play_button.click()
+            capture = Path(editor.preview_dir.name) / "playtest.cmjpractice"
+            capture.write_bytes(b"new recording")
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+            kernel.CreateFileW.restype = wintypes.HANDLE
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handles = [kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80, None)
+                       for path in (previous, marker)]
+            try:
+                self.assertNotIn(wintypes.HANDLE(-1).value, handles)
+                editor.preview_finished(0, QProcess.ExitStatus.NormalExit)
+                self.assertEqual(previous.read_bytes(), b"previous recording")
+                self.assertEqual(editor.last_playtest.read_bytes(), b"new recording")
+                self.assertIn("Keep this path", editor.status.text())
+                self.assertIn(str(editor.last_playtest), editor.status.text())
+                recovered = editor.last_playtest
+                editor.close()
+                self.assertEqual(recovered.read_bytes(), b"new recording")
+            finally:
+                for handle in handles:
+                    if handle != wintypes.HANDLE(-1).value:
+                        kernel.CloseHandle(handle)
+
+    @staticmethod
+    def launch_helper(window, action, code):
+        interpreter = Path(sys.executable)
+        if sys.platform == "win32":
+            interpreter = interpreter.with_name("pythonw.exe")
+        start = window.process.start
+
+        def run_helper(_game, arguments):
+            return start(str(interpreter), ["-c", code, *arguments])
+
+        with patch.object(window.process, "start", side_effect=run_helper):
+            action.click()
+
+    def test_goalkeeper_choice_reaches_the_playable_draft_and_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "keepers.rebirth"
+            editor = Editor(Path(directory) / "game", recording_dir=directory)
+            editor.load(Scenario(), None)
+            editor.goalkeepers.setChecked(True)
+            with patch.object(editor, "launch_preview") as launch:
+                editor.play_button.click()
+                scenario, _ = launch.call_args.args
+                self.assertTrue(scenario.goalkeepers)
+            self.assertTrue(editor.save_to(path))
+            self.assertTrue(read_scenario(path).goalkeepers)
+            editor.close()
+
+    def test_select_home_goals_for_preview_and_save_a_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "recoveries.rebirth"
+            saved = folder / "goals.rebirth"
+            write_scenario(source, Scenario(trigger="recoveries", fixture="slate-river"))
+            original = source.read_bytes()
+            window = Editor(folder / "game", recording_dir=folder)
+            window.load(read_scenario(source), source)
+            self.assertEqual(window.trigger.currentData(), "recoveries")
+            choice = window.trigger.findData("goals")
+            self.assertGreaterEqual(choice, 0)
+            window.trigger.setCurrentIndex(choice)
+            window.target.setValue(1)
+            self.assertEqual(window.deadline.currentData(), "half-time")
+            window.deadline.setCurrentIndex(window.deadline.findData("full-time"))
+            with patch.object(window, "launch_preview") as launch:
+                window.play_button.click()
+                draft, _ = launch.call_args.args
+                self.assertEqual((draft.trigger, draft.target, draft.fixture), ("goals", 1, "slate-river"))
+                self.assertEqual(draft.deadline, "full-time")
+            self.assertTrue(window.save_to(saved))
+            window.load(read_scenario(saved), saved)
+            self.assertEqual(window.trigger.currentData(), "goals")
+            self.assertEqual(window.deadline.currentData(), "full-time")
+            self.assertEqual(source.read_bytes(), original)
+            window.close()
+
+    def test_play_and_stop_remain_visible_on_small_displays(self):
+        window = Editor(Path("unused"))
+        window.resize(740, 405)
+        window.show()
+        self.app.processEvents()
+        self.assertLessEqual(window.height(), 405)
+        self.assertGreater(window.form_scroll.verticalScrollBar().maximum(), 0)
+        for widget in (window.play_button, window.stop_button, window.resume_button, window.review_button):
+            self.assertTrue(window.rect().contains(widget.mapTo(window, widget.rect().bottomRight())))
+        window.close()
+
+    def test_export_playtest_replaces_destination_only_after_a_complete_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            editor = Editor(root / "unused", recording_dir=root)
+            self.assertFalse(editor.export_action.isEnabled())
+            self.assertTrue(editor.review_file_action.isEnabled())
+            editor.last_playtest.write_bytes(b"latest successful recording")
+            editor.update_recording_buttons()
+            editor.target.setValue(8)
+            destination = root / "تجربة.cmjpractice"
+            destination.write_bytes(b"previous version")
+            names = set(root.iterdir())
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(destination), "")):
+                with patch("rebirth_editor.shutil.copyfileobj", side_effect=OSError("Disk full")), \
+                     patch.object(QMessageBox, "warning") as warning:
+                    editor.export_action.trigger()
+                    self.assertIn("Disk full", warning.call_args.args[-1])
+                self.assertEqual(destination.read_bytes(), b"previous version")
+                self.assertEqual(set(root.iterdir()), names)
+                editor.export_action.trigger()
+            self.assertEqual(destination.read_bytes(), b"latest successful recording")
+            self.assertEqual(editor.last_playtest.read_bytes(), destination.read_bytes())
+            self.assertTrue(editor.isWindowModified())
+            self.assertEqual(editor.target.value(), 8)
+            editor.setWindowModified(False)
+            editor.close()
+
+    def test_review_chosen_file_uses_snapshot_and_can_run_without_a_last_playtest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = root / "game"
+            game.touch()
+            recording = root / "استعراض.cmjpractice"
+            recording.write_bytes(b"named playtest")
+            editor = Editor(game, recording_dir=root)
+            editor.reward.setValue(625)
+            start = editor.process.start
+            code = """from pathlib import Path
+import sys
+args = sys.argv[1:]
+assert args[0] == '--watch' and '--input-log' not in args
+snapshot = Path(args[1])
+assert snapshot.parent == Path.cwd() and snapshot.read_bytes() == b'named playtest'
+assert not snapshot.stat().st_mode & 0o200
+"""
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(recording), "")), \
+                 patch.object(editor.process, "start", side_effect=lambda _, args: start(sys.executable, ["-c", code, *args])):
+                editor.review_file_action.trigger()
+                self.assertFalse(editor.review_file_action.isEnabled())
+                self.assertTrue(editor.process.waitForFinished(5000))
+                self.assertEqual(editor.process.exitCode(), 0, editor.status.text())
+            self.assertFalse(editor.last_playtest.exists())
+            self.assertFalse(editor.resume_button.isEnabled())
+            editor.last_playtest.write_bytes(b"keep this slot")
+            editor.update_recording_buttons()
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(recording), "")), \
+                 patch.object(editor.process, "start", side_effect=lambda _, args: start(sys.executable, [
+                     "-c", "import sys; print('Invalid match recording', file=sys.stderr); sys.exit(1)", *args])):
+                editor.review_file_action.trigger()
+                self.assertTrue(editor.process.waitForFinished(5000))
+                self.assertIn("Invalid match recording", editor.status.text())
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(root / "missing.cmjpractice"), "")), \
+                 patch.object(QMessageBox, "warning") as warning:
+                editor.review_file_action.trigger()
+                warning.assert_called_once()
+            self.assertEqual(editor.last_playtest.read_bytes(), b"keep this slot")
+            self.assertEqual(recording.read_bytes(), b"named playtest")
+            self.assertTrue(editor.isWindowModified())
+            self.assertTrue(editor.resume_button.isEnabled())
+            self.assertEqual(editor.reward.value(), 625)
+            editor.setWindowModified(False)
+            editor.close()
+
+    def test_review_uses_read_only_snapshot_and_keeps_slot_and_draft(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            slot = folder / "last-playtest.cmjpractice"
+            slot.write_bytes(b"saved match\n")
+            game = folder / "captain-match-window.exe"
+            game.touch()
+            window = Editor(game, recording_dir=folder)
+            window.target.setValue(7)
+            window.language.setCurrentIndex(window.language.findData("ja"))
+            window.aspect.setCurrentIndex(window.aspect.findData("16:9"))
+            helper = """
+from pathlib import Path
+import sys
+import stat
+mode, snapshot, lang, language, view, aspect = sys.argv[2:]
+assert sys.argv[1] == '--practice' and mode == '--watch' and lang == '--language' and language == 'ja'
+assert view == '--aspect' and aspect == '16:9'
+recording = Path(snapshot)
+assert recording.parent == Path.cwd() and recording.read_bytes() == b'saved match\\n'
+assert not recording.stat().st_mode & stat.S_IWUSR
+Path('playtest.cmjpractice').write_bytes(b'never publish review output')
+"""
+            self.launch_helper(window, window.review_button, helper)
+            working = Path(window.preview_dir.name)
+            self.assertFalse(window.resume_button.isEnabled())
+            self.assertTrue(window.process.waitForFinished(5000))
+            self.assertEqual(window.process.exitCode(), 0, window.status.text())
+            self.assertEqual(slot.read_bytes(), b"saved match\n")
+            self.assertFalse(working.exists())
+            self.assertTrue(window.review_button.isEnabled())
+            self.assertTrue(window.resume_button.isEnabled())
+            self.assertEqual(window.target.value(), 7)
+            self.assertTrue(window.isWindowModified())
+
+            self.launch_helper(window, window.review_button, "import time; time.sleep(10)")
+            self.assertTrue(window.process.waitForStarted(5000))
+            window.stop_button.click()
+            window.process.kill()
+            window.process.waitForFinished(5000)
+            self.assertTrue(window.review_button.isEnabled())
+            self.assertEqual(slot.read_bytes(), b"saved match\n")
+            window.setWindowModified(False)
+            window.close()
+
+    def test_resume_uses_recording_after_restart_and_keeps_changed_draft(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            game = folder / "captain-match-window.exe"
+            game.touch()
+            saved = folder / "starter.rebirth"
+            write_scenario(saved, Scenario())
+            source = saved.read_bytes()
+            records = folder / "playtests"
+            window = Editor(game, recording_dir=records)
+            self.assertFalse(window.resume_button.isEnabled())
+            window.load(read_scenario(saved), saved)
+            helper = """
+from pathlib import Path
+import sys
+mode, source, log, output, lang, language = sys.argv[2:]
+assert sys.argv[1] == '--practice' and log == '--input-log' and lang == '--language'
+assert Path(source) != Path(output) and not Path(output).exists()
+if mode == '--rebirth':
+    assert language == 'ar' and b'target=3' in Path(source).read_bytes().splitlines()
+    capture = b'recorded opening\\n'
+else:
+    assert mode == '--resume' and language == 'ja' and Path(source).read_bytes() == b'recorded opening\\n'
+    capture = b'continued playtest\\n'
+Path(output).write_bytes(capture)
+"""
+            self.launch_helper(window, window.play_button, helper)
+            self.assertTrue(window.process.waitForFinished(5000))
+            self.assertEqual(window.process.exitCode(), 0, window.status.text())
+            self.assertTrue(window.resume_button.isEnabled())
+            window.close()
+
+            window = Editor(game, recording_dir=records)
+            self.assertTrue(window.resume_button.isEnabled())
+            window.load(read_scenario(saved), saved)
+            window.target.setValue(5)
+            window.language.setCurrentIndex(window.language.findData("ja"))
+            self.launch_helper(window, window.resume_button, helper)
+            self.assertTrue(window.process.waitForFinished(5000))
+            self.assertEqual(window.process.exitCode(), 0, window.status.text())
+            self.assertEqual(window.last_playtest.read_bytes(), b"continued playtest\n")
+            self.assertEqual(window.target.value(), 5)
+            self.assertTrue(window.isWindowModified())
+            self.assertEqual(saved.read_bytes(), source)
+            window.setWindowModified(False)
+            window.close()
+
+    def test_failed_or_killed_preview_keeps_previous_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            game = folder / "game"
+            game.touch()
+            window = Editor(game, recording_dir=folder)
+            window.last_playtest.write_bytes(b"previous recording\n")
+            window.play_button.click()  # The empty game file cannot start.
+            self.assertFalse(window.process.waitForStarted(5000))
+            self.assertEqual(window.last_playtest.read_bytes(), b"previous recording\n")
+            self.assertTrue(window.resume_button.isEnabled())
+            helper = """
+from pathlib import Path
+import sys
+import time
+Path(sys.argv[sys.argv.index('--input-log') + 1]).write_bytes(b'partial')
+time.sleep(10)
+"""
+            self.launch_helper(window, window.resume_button, helper)
+            partial = Path(window.preview_dir.name) / "playtest.cmjpractice"
+            deadline = time.monotonic() + 5
+            while not partial.is_file() and time.monotonic() < deadline:
+                QTest.qWait(10)
+            self.assertTrue(partial.is_file())
+            window.stop_button.click()
+            window.process.kill()
+            window.process.waitForFinished(5000)
+            self.assertEqual(window.last_playtest.read_bytes(), b"previous recording\n")
+            self.assertTrue(window.resume_button.isEnabled())
+            self.assertFalse(partial.exists())
+            window.close()
+
+    def test_localized_fixture_orders_home_team_first_and_keeps_selection(self):
+        window = Editor(Path("unused"))
+        window.fixture.setCurrentIndex(window.fixture.findData("slate-river"))
+        self.assertEqual(window.fixture.currentText(), "\u2067Slate ضد River\u2069")
+        for code, label in (("en", "Slate vs River"), ("ja", "Slate 対 River")):
+            window.language.setCurrentIndex(window.language.findData(code))
+            self.assertEqual(window.fixture.currentText(), label)
+            self.assertEqual(window.fixture.currentData(), "slate-river")
+        window.setWindowModified(False)
+        window.close()
+
+    def test_edit_save_open_then_play_the_unsaved_draft(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "تمريرة.rebirth"
+            game = Path(directory) / "captain-match-window.exe"
+            game.touch()
+            window = Editor(game)
+            window.show()
+            self.app.processEvents()
+            self.assertEqual(window.prompts["ar"].layoutDirection(), Qt.LayoutDirection.RightToLeft)
+            self.assertTrue(window.prompts["ar"].alignment() & Qt.AlignmentFlag.AlignAbsolute)
+            window.target.setValue(5)
+            self.assertEqual(window.fixture.currentData(), "harbor-summit")
+            window.fixture.setCurrentIndex(window.fixture.findData("slate-river"))
+            window.reward.setValue(270)
+            window.prompts["ar"].setText("أكمل التحدي")
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+                window.save_button.click()
+            self.assertEqual(read_scenario(path).target, 5)
+            self.assertEqual(read_scenario(path).fixture, "slate-river")
+            window.new_button.click()
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+                window.open_button.click()
+            self.assertEqual(window.reward.value(), 270)
+            self.assertEqual(window.fixture.currentData(), "slate-river")
+            window.fixture.setCurrentIndex(window.fixture.findData("quarry-vale"))
+            window.trigger.setCurrentIndex(window.trigger.findData("recoveries"))
+            window.target.setValue(1)
+            window.dribble_speed.setCurrentIndex(window.dribble_speed.findData(3))
+            with patch.object(window, "launch_preview") as launch:
+                window.play_button.click()
+                scenario, language = launch.call_args.args
+                self.assertEqual((scenario.trigger, scenario.target, language), ("recoveries", 1, "ar"))
+                self.assertEqual(scenario.dribble_speed, 3)
+                self.assertEqual(scenario.fixture, "quarry-vale")
+            self.assertEqual(read_scenario(path).trigger, "passes")
+            self.assertEqual(read_scenario(path).fixture, "slate-river")
+            window.prompts["ar"].clear()
+            with patch.object(QMessageBox, "warning"), patch.object(window, "launch_preview") as launch:
+                window.play_button.click()
+                launch.assert_not_called()
+            window.setWindowModified(False)
+            window.close()
+
+    def test_reopening_current_document_after_saving_loads_the_saved_edits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "opening.rebirth"
+            write_scenario(path, Scenario())
+            window = Editor(Path(directory) / "game")
+            window.load(read_scenario(path), path)
+            window.target.setValue(7)
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")), \
+                 patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Save):
+                window.open_button.click()
+            self.assertEqual(read_scenario(path).target, 7)
+            self.assertEqual(window.target.value(), 7)
+            window.close()
+
+    def test_classic_mod_script_authoring_diagnostics_export_and_preview(self):
+        import rebirth_editor
+        import classic_mod_validator as validator
+        studio = rebirth_editor.studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertFalse(window.isWindowModified())
+
+            # Invalid syntax updates live inline diagnostics cleanly.
+            window.script_hook.setCurrentIndex(window.script_hook.findData("on_halftime"))
+            window.script_source.setPlainText("banner_code = ;")
+            self.assertFalse(window.validate_classic_script())
+            self.assertIn("Line 1", window.script_diagnostics.text())
+            self.assertTrue(window.isWindowModified())
+
+            # Valid Classic hook script passes inline diagnostics and exports with scripts.json.
+            window.mod_pack_id.setText("rebirth.test.scripts")
+            window.script_source.setPlainText(
+                "if (difficulty_id != 0) { halftime_recovery_bonus_bps = 1000bp; banner_code = 2; banner_triggered = true; }"
+            )
+            self.assertTrue(window.validate_classic_script())
+            self.assertIn("Syntax and types valid", window.script_diagnostics.text())
+            self.assertIn("FNV-1a", window.script_diagnostics.text())
+
+            exported_dir = root / "exported_mod"
+            window.export_classic_mod_to(exported_dir)
+            self.assertTrue((exported_dir / "manifest.json").is_file())
+            self.assertTrue((exported_dir / "story_pack.json").is_file())
+            self.assertTrue((exported_dir / "scripts.json").is_file())
+
+            pack = studio.ScriptPack.from_json((exported_dir / "scripts.json").read_bytes()).to_dict()
+            self.assertEqual(len(pack["scripts"]), 1)
+            self.assertEqual(pack["scripts"][0]["hook"], "on_halftime")
+            report = validator.validate_pack(exported_dir)
+            self.assertTrue(report["valid"], report["errors"])
+
+            # Preview in Classic delegates project containing the authored ScriptPack.
+            with patch.object(studio, "preview_in_classic_engine") as preview_fn:
+                window.preview_classic_button.click()
+                preview_fn.assert_called_once()
+                preview_project = preview_fn.call_args.args[0]
+                self.assertEqual(preview_project.manifest.to_dict()["pack_id"], "rebirth.test.scripts")
+                self.assertEqual(preview_project.scripts.to_dict()["scripts"][0]["hook"], "on_halftime")
+
+            # Clearing script source omits scripts.json cleanly and still validates.
+            window.script_source.clear()
+            self.assertTrue(window.validate_classic_script())
+            exported_plain = root / "exported_plain"
+            window.export_classic_mod_to(exported_plain)
+            self.assertFalse((exported_plain / "scripts.json").exists())
+            self.assertTrue(validator.validate_pack(exported_plain)["valid"])
+
+            window.setWindowModified(False)
+            window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

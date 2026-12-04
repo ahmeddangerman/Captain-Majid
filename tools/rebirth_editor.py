@@ -1,0 +1,785 @@
+"""Desktop editor for editable Rebirth match objectives."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+
+from PySide6.QtCore import QProcess, QStandardPaths, QTimer, Qt
+from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
+    QFrame, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QSizePolicy, QSpinBox, QStyleFactory, QVBoxLayout, QWidget,
+)
+
+from rebirth_scenario import (
+    DEADLINES, DIFFICULTIES, DRIBBLE_SPEEDS, FIXTURES, LANGUAGES, LIMITS, OBJECTIVES,
+    Scenario, read_scenario, write_scenario,
+)
+try:
+    import classic_creator_studio as studio
+except ImportError:
+    from tools import classic_creator_studio as studio
+
+
+FROZEN = getattr(sys, "frozen", False)
+ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples" / "rebirth"
+FILTER = "Rebirth scenarios (*.rebirth)"
+RECORDING_FILTER = "Match recordings (*.cmjpractice)"
+
+
+def default_game():
+    executable = "captain-match-window.exe" if sys.platform == "win32" else "captain-practice-sdl"
+    return ROOT / executable if FROZEN else ROOT / "build" / "rebirth-20261124" / executable
+
+
+class PlaytestDirectory:
+    """A temporary playtest directory that can be retained if saving fails."""
+
+    def __init__(self, parent):
+        self.name = tempfile.mkdtemp(prefix="rebirth-play-", dir=parent)
+
+    def cleanup(self):
+        def remove_readonly(function, path, _error):
+            os.chmod(path, stat.S_IRWXU)
+            function(path)
+        try:
+            shutil.rmtree(self.name, onerror=remove_readonly)
+        except FileNotFoundError:
+            pass
+
+
+def restored_playtest(directory):
+    default = directory / "last-playtest.cmjpractice"
+    try:
+        marker = directory / "recovered-playtest.txt"
+        with marker.open("rb") as file:
+            raw = file.read(4097)
+        if len(raw) > 4096:
+            return default
+        candidate = (directory / raw.decode("utf-8")).resolve()
+        if candidate.is_relative_to(directory.resolve()) and candidate.name == "playtest.cmjpractice" and candidate.is_file():
+            return candidate
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return default
+
+
+def remember_recovered_playtest(directory, recording):
+    staging = None
+    try:
+        relative = recording.resolve().relative_to(directory.resolve())
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
+            staging = Path(file.name)
+            file.write(str(relative))
+        os.replace(staging, directory / "recovered-playtest.txt")
+        return True
+    except (OSError, ValueError):
+        return False
+    finally:
+        if staging:
+            try:
+                staging.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+class Editor(QMainWindow):
+    def __init__(self, game, recording_dir=None):
+        super().__init__()
+        self.game = Path(game).resolve()
+        if recording_dir is None:
+            app_data = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
+            recording_dir = Path(app_data) / "Captain Majid" / "Rebirth Editor"
+        self.recording_dir = Path(recording_dir).resolve()
+        self.last_playtest = restored_playtest(self.recording_dir)
+        self.path = None
+        self.preview_dir = None
+        self.reviewing = False
+        self.stopping = False
+        self.loading = False
+        self.process = QProcess(self)
+        self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.process.finished.connect(self.preview_finished)
+        self.process.errorOccurred.connect(self.preview_error)
+        self.stop_timer = QTimer(self)
+        self.stop_timer.setSingleShot(True)
+        self.stop_timer.timeout.connect(self.process.kill)
+
+        recordings = self.menuBar().addMenu("Recordings")
+        self.export_action = recordings.addAction("Export last playtest…", self.export_recording)
+        self.review_file_action = recordings.addAction("Review recording from file…", self.review_file)
+
+        panel = QWidget()
+        self.setCentralWidget(panel)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(28, 22, 28, 20)
+        layout.setSpacing(12)
+        top = QHBoxLayout()
+        heading = QLabel("Rebirth match editor")
+        heading.setObjectName("title")
+        top.addWidget(heading)
+        top.addStretch()
+        self.new_button = QPushButton("New")
+        self.open_button = QPushButton("Open…")
+        self.save_button = QPushButton("Save")
+        save_as = QPushButton("Save as…")
+        for button, action in ((self.new_button, self.new_file), (self.open_button, self.open_file),
+                               (self.save_button, self.save), (save_as, self.save_as)):
+            button.clicked.connect(action)
+            top.addWidget(button)
+        layout.addLayout(top)
+        self.file_label = QLabel()
+        self.file_label.setObjectName("file")
+        self.file_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.file_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.file_label)
+
+        self.form_scroll = QScrollArea()
+        self.form_scroll.setWidgetResizable(True)
+        self.form_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        form_panel = QWidget()
+        form_layout = QVBoxLayout(form_panel)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        form_layout.setSpacing(12)
+        self.form_scroll.setWidget(form_panel)
+        layout.addWidget(self.form_scroll, 1)
+        self.section(form_layout, "Match rules")
+        self.fixture = QComboBox()
+        self.fixture.setAccessibleName("Fixture")
+        for identifier in FIXTURES:
+            self.fixture.addItem("", identifier)
+        self.deadline = QComboBox()
+        for identifier, name in DEADLINES.items():
+            self.deadline.addItem(name, identifier)
+        match_options = QHBoxLayout()
+        for label, widget in (("Fixture", self.fixture), ("Objective deadline", self.deadline)):
+            field_label = QLabel(label)
+            field_label.setBuddy(widget)
+            match_options.addWidget(field_label)
+            match_options.addWidget(widget, 1)
+        form_layout.addLayout(match_options)
+        rules = QGridLayout()
+        rules.setHorizontalSpacing(20)
+        rules.setVerticalSpacing(5)
+        self.trigger = QComboBox()
+        for trigger, label in OBJECTIVES.items():
+            self.trigger.addItem(label, trigger)
+        self.target = self.spin("target")
+        self.reward = self.spin("reward")
+        self.half_seconds = self.spin("half_seconds")
+        self.dribble_speed = QComboBox()
+        for speed, name in DRIBBLE_SPEEDS.items():
+            self.dribble_speed.addItem(name, speed)
+        self.dribble_speed.setToolTip("Movement speed when your player has the ball.")
+        self.difficulty = QComboBox()
+        for value, level in DIFFICULTIES.items():
+            self.difficulty.addItem(level, value)
+        self.difficulty.setToolTip("How often opponents close down your player in open play.")
+        for index, (label, widget) in enumerate((("Objective", self.trigger), ("Target", self.target),
+                     ("Points on completion", self.reward), ("Seconds per half", self.half_seconds),
+                     ("Dribbling speed", self.dribble_speed), ("Difficulty", self.difficulty))):
+            row, col = divmod(index, 3)
+            field_label = QLabel(label)
+            field_label.setBuddy(widget)
+            rules.addWidget(field_label, row * 2, col)
+            rules.addWidget(widget, row * 2 + 1, col)
+        form_layout.addLayout(rules)
+        self.goalkeepers = QCheckBox("Enable goalkeepers")
+        self.goalkeepers.setToolTip("Use the shared goalkeeper and save rules for this match.")
+        form_layout.addWidget(self.goalkeepers)
+
+        self.section(form_layout, "In-game objective text")
+        texts = QFormLayout()
+        texts.setHorizontalSpacing(20)
+        texts.setVerticalSpacing(10)
+        self.prompts = {}
+        for code, language in LANGUAGES.items():
+            entry = QLineEdit()
+            if code == "ar":
+                entry.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+                entry.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute)
+            entry.setAccessibleName(f"{language} objective text")
+            self.prompts[code] = entry
+            texts.addRow(language, entry)
+            entry.textChanged.connect(self.edited)
+        form_layout.addLayout(texts)
+
+        self.section(form_layout, "Classic Mod Pack & Script Hook")
+        mod_form = QFormLayout()
+        mod_form.setHorizontalSpacing(20)
+        mod_form.setVerticalSpacing(8)
+        self.mod_pack_id = QLineEdit("rebirth.classic.mod")
+        self.mod_pack_id.setAccessibleName("Classic mod pack ID")
+        self.mod_pack_id.textChanged.connect(self.edited)
+        mod_form.addRow("Mod pack ID", self.mod_pack_id)
+
+        hook_row = QHBoxLayout()
+        self.script_hook = QComboBox()
+        for hook_name in ("on_kickoff", "on_halftime", "on_goal", "on_stamina_tick"):
+            self.script_hook.addItem(hook_name, hook_name)
+        self.script_hook.setAccessibleName("Classic script hook")
+        self.script_hook.currentIndexChanged.connect(self.on_script_changed)
+        self.script_enabled = QCheckBox("Enabled in scripts.json")
+        self.script_enabled.setChecked(True)
+        self.script_enabled.toggled.connect(self.on_script_changed)
+        hook_row.addWidget(self.script_hook, 1)
+        hook_row.addWidget(self.script_enabled)
+        mod_form.addRow("Script hook", hook_row)
+
+        self.script_source = QPlainTextEdit()
+        self.script_source.setFont(QFont("Consolas", 10))
+        self.script_source.setMaximumHeight(92)
+        self.script_source.setAccessibleName("Classic mod script source")
+        self.script_source.setPlaceholderText(
+            "Optional Classic VM hook script, e.g.:\n"
+            "if (difficulty_id != 0) { halftime_recovery_bonus_bps = 1000bp; banner_code = 2; banner_triggered = true; }"
+        )
+        self.script_source.textChanged.connect(self.on_script_changed)
+        mod_form.addRow("Script source", self.script_source)
+        form_layout.addLayout(mod_form)
+
+        self.script_diagnostics = QLabel()
+        self.script_diagnostics.setTextFormat(Qt.TextFormat.PlainText)
+        self.script_diagnostics.setWordWrap(True)
+        form_layout.addWidget(self.script_diagnostics)
+
+        mod_actions = QHBoxLayout()
+        self.validate_script_button = QPushButton("Validate script")
+        self.validate_script_button.clicked.connect(self.validate_classic_script)
+        self.export_mod_button = QPushButton("Export Classic Mod Pack…")
+        self.export_mod_button.clicked.connect(self.export_classic_mod)
+        self.preview_classic_button = QPushButton("Preview in Classic")
+        self.preview_classic_button.clicked.connect(self.preview_classic)
+        mod_actions.addWidget(self.validate_script_button)
+        mod_actions.addStretch()
+        mod_actions.addWidget(self.export_mod_button)
+        mod_actions.addWidget(self.preview_classic_button)
+        form_layout.addLayout(mod_actions)
+
+        form_layout.addStretch()
+        self.section(layout, "Playtest")
+        playback = QHBoxLayout()
+        self.language = QComboBox()
+        for code, language in LANGUAGES.items():
+            self.language.addItem(language, code)
+        self.language.currentIndexChanged.connect(self.update_fixture_names)
+        self.update_fixture_names()
+        language_label = QLabel("Game language")
+        language_label.setBuddy(self.language)
+        playback.addWidget(language_label)
+        playback.addWidget(self.language)
+        self.aspect = QComboBox()
+        for label, value in (("Game default", ""), ("4:3", "4:3"), ("16:9", "16:9")):
+            self.aspect.addItem(label, value)
+        aspect_label = QLabel("View")
+        aspect_label.setBuddy(self.aspect)
+        playback.addWidget(aspect_label)
+        playback.addWidget(self.aspect)
+        playback.addStretch()
+        layout.addLayout(playback)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        self.resume_button = QPushButton("Resume playtest")
+        self.resume_button.setToolTip("Reopen the last recorded playtest. Press Space to continue.")
+        self.resume_button.clicked.connect(lambda: self.open_recording(review=False))
+        self.review_button = QPushButton("Review playtest")
+        self.review_button.setToolTip("Watch the last recorded playtest. Space plays or pauses the replay.")
+        self.review_button.clicked.connect(lambda: self.open_recording(review=True))
+        self.update_recording_buttons()
+        self.stop_button = QPushButton("Stop preview")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self.stop_preview)
+        self.play_button = QPushButton("Play this match")
+        self.play_button.setObjectName("play")
+        self.play_button.clicked.connect(self.play)
+        actions.addWidget(self.review_button)
+        actions.addWidget(self.resume_button)
+        actions.addWidget(self.stop_button)
+        actions.addWidget(self.play_button)
+        layout.addLayout(actions)
+        restored = self.last_playtest != self.recording_dir / "last-playtest.cmjpractice"
+        self.status = QLabel("A recovered playtest is ready to resume." if restored else "Play uses your current edits.")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+
+        for widget in (self.target, self.reward, self.half_seconds):
+            widget.valueChanged.connect(self.edited)
+        self.trigger.currentIndexChanged.connect(self.edited)
+        self.fixture.currentIndexChanged.connect(self.edited)
+        self.deadline.currentIndexChanged.connect(self.edited)
+        self.dribble_speed.currentIndexChanged.connect(self.edited)
+        self.difficulty.currentIndexChanged.connect(self.edited)
+        self.goalkeepers.toggled.connect(self.edited)
+        for key, action in ((QKeySequence.StandardKey.New, self.new_file),
+                            (QKeySequence.StandardKey.Open, self.open_file),
+                            (QKeySequence.StandardKey.Save, self.save),
+                            (QKeySequence.StandardKey.SaveAs, self.save_as)):
+            QShortcut(QKeySequence(key), self, activated=action)
+        self.setStyleSheet("""
+            QMainWindow, QScrollArea, QScrollArea > QWidget > QWidget { background: #f4f5ef; color: #1a2922; }
+            QLabel { color: #26372d; }
+            QLabel#title { color: #193f31; font-size: 25px; font-weight: 700; }
+            QLabel#section { margin-top: 6px; font-size: 17px; font-weight: 600; }
+            QLabel#file { color: #506158; }
+            QLineEdit, QSpinBox, QComboBox { padding: 5px 7px; min-height: 22px; }
+            QPushButton { padding: 6px 12px; }
+            QPushButton#play { background: #16523c; color: white; border-radius: 4px; padding: 9px 18px; }
+            QPushButton#play:focus { border: 2px solid #d99a22; }
+            QPushButton#play:disabled { background: #63766b; }
+        """)
+        available = self.screen().availableGeometry()
+        self.resize(min(740, available.width() - 32), min(580, available.height() - 64))
+        self.load(Scenario(), None)
+
+    @staticmethod
+    def section(layout, title):
+        label = QLabel(title)
+        label.setObjectName("section")
+        layout.addWidget(label)
+
+    @staticmethod
+    def spin(key):
+        widget = QSpinBox()
+        widget.setRange(*LIMITS[key][:2])
+        widget.setKeyboardTracking(False)
+        return widget
+
+    def edited(self):
+        if not self.loading:
+            self.setWindowModified(True)
+
+    def update_fixture_names(self):
+        language = self.language.currentData()
+        separator = {"ar": " ضد ", "en": " vs ", "ja": " 対 "}[language]
+        self.fixture.setLayoutDirection(Qt.LayoutDirection.RightToLeft if language == "ar"
+                                       else Qt.LayoutDirection.LeftToRight)
+        for index in range(self.fixture.count()):
+            teams = FIXTURES[self.fixture.itemData(index)]
+            name = separator.join(teams)
+            # Isolate the RTL phrase so the first Latin team name appears on the right.
+            self.fixture.setItemText(index, f"\u2067{name}\u2069" if language == "ar" else name)
+
+    def load(self, scenario, path):
+        self.loading = True
+        self.path = path
+        for key in ("target", "reward", "half_seconds"):
+            getattr(self, key).setValue(getattr(scenario, key))
+        self.trigger.setCurrentIndex(self.trigger.findData(scenario.trigger))
+        self.fixture.setCurrentIndex(self.fixture.findData(scenario.fixture))
+        self.deadline.setCurrentIndex(self.deadline.findData(scenario.deadline))
+        self.dribble_speed.setCurrentIndex(self.dribble_speed.findData(scenario.dribble_speed))
+        self.difficulty.setCurrentIndex(self.difficulty.findData(scenario.difficulty))
+        self.goalkeepers.setChecked(scenario.goalkeepers)
+        for code, entry in self.prompts.items():
+            entry.setText(getattr(scenario, f"text_{code}"))
+        self.validate_classic_script()
+        self.loading = False
+        self.identify_file()
+
+    def identify_file(self):
+        name = self.path.name if self.path else "Untitled scenario"
+        self.file_label.setText(name)
+        self.file_label.setToolTip(str(self.path) if self.path else "")
+        self.setWindowTitle(f"{name}[*] — Rebirth match editor")
+        self.setWindowModified(False)
+
+    def draft(self):
+        return Scenario(half_seconds=self.half_seconds.value(), trigger=self.trigger.currentData(),
+                        target=self.target.value(), reward=self.reward.value(), dribble_speed=self.dribble_speed.currentData(),
+                        difficulty=self.difficulty.currentData(), fixture=self.fixture.currentData(),
+                        deadline=self.deadline.currentData(), goalkeepers=self.goalkeepers.isChecked(),
+                        **{f"text_{code}": entry.text().strip(" ") for code, entry in self.prompts.items()})
+
+    def on_script_changed(self):
+        self.validate_classic_script()
+        self.edited()
+
+    def validate_classic_script(self):
+        source = self.script_source.toPlainText()
+        if not source.strip():
+            self.script_diagnostics.setText(
+                "No script entered (optional). Registers: difficulty_id, match_period, clock_remaining, "
+                "home_score, away_score, active_stamina, is_fragile_actor, banner_code, banner_triggered, "
+                "halftime_recovery_bonus_bps, stamina_drain_scale_bps, goals_observed, stamina_ticks."
+            )
+            self.script_diagnostics.setStyleSheet("color: #506158")
+            return True
+        variables = list(studio.CLASSIC_HOST_SCRIPT_VARIABLES)
+        issues, est_instructions, has_loop = studio.analyze_script_source(source, variables)
+        if issues:
+            self.script_diagnostics.setText(
+                "\n".join(f"Line {d.line}, column {d.column} (byte {d.offset}): {d.message}" for d in issues)
+            )
+            self.script_diagnostics.setStyleSheet("color: #9e2a2b")
+            return False
+        hook_name = self.script_hook.currentData() or "on_kickoff"
+        pack = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": variables,
+            "scripts": [{
+                "id": "rebirth_mod_hook",
+                "hook": hook_name,
+                "enabled": self.script_enabled.isChecked(),
+                "source": source,
+            }],
+        })
+        diag = studio.validate_script_pack_diagnostics(pack)
+        loop_note = f" · while-loop clamped at {studio.SCRIPT_HOST_HOOK_BUDGET} instr/hook" if has_loop else ""
+        self.script_diagnostics.setText(
+            f"Syntax and types valid (~{est_instructions}/{studio.SCRIPT_HOST_HOOK_BUDGET} host instr{loop_note}; "
+            f"FNV-1a {diag['fingerprint_hex']})."
+        )
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        return True
+
+    def build_classic_mod_project(self):
+        scenario = self.draft()
+        scenario.validate()
+        pack_id = self.mod_pack_id.text().strip() or "rebirth.classic.mod"
+        title_text = {
+            "en": scenario.text_en or "Rebirth Classic Mod",
+            "ar": scenario.text_ar or "تعديل كلاسيكي",
+            "ja": scenario.text_ja or "クラシックモッド",
+        }
+        manifest = studio.ModManifest.from_dict({
+            "schema_version": 1,
+            "pack_id": pack_id,
+            "version": "1.0.0",
+            "title": title_text,
+            "description": title_text,
+            "author": "Rebirth Editor",
+            "license": "MIT",
+            "target_engine_api": "1.0.0",
+            "layers": {},
+        })
+        scene = studio.SceneDocument.from_dict({
+            "format_version": 1,
+            "id": "rebirth_mod_intro",
+            "duration_ticks": 60,
+            "fps": 30,
+            "layers": [],
+            "camera_track": [],
+            "audio_cues": [],
+            "dialogue_cues": [{
+                "id": "rebirth_objective",
+                "start_tick": 0,
+                "end_tick": 60,
+                "speaker": title_text,
+                "text": title_text,
+                "choices": [],
+            }],
+            "markers": [],
+        })
+        source = self.script_source.toPlainText()
+        if source.strip():
+            hook_name = self.script_hook.currentData() or "on_kickoff"
+            scripts = studio.ScriptPack.from_dict({
+                "version": 1,
+                "variables": list(studio.CLASSIC_HOST_SCRIPT_VARIABLES),
+                "scripts": [{
+                    "id": "rebirth_mod_hook",
+                    "hook": hook_name,
+                    "enabled": self.script_enabled.isChecked(),
+                    "source": source,
+                }],
+            })
+        else:
+            scripts = studio.ScriptPack.new()
+        return studio.StudioProject(
+            manifest=manifest,
+            scenes=[scene],
+            characters=studio.CharacterCatalog.new(),
+            scripts=scripts,
+            asset_root=".",
+        )
+
+    def export_classic_mod_to(self, destination):
+        project = self.build_classic_mod_project()
+        exported = studio.export_classic_mod_pack(project, destination, ROOT)
+        has_scripts = (exported / "scripts.json").is_file()
+        self.status.setText(
+            f"Exported Classic Mod Pack to {exported.name}"
+            + (" (with scripts.json)." if has_scripts else ".")
+        )
+        return exported
+
+    def export_classic_mod(self):
+        parent = QFileDialog.getExistingDirectory(self, "Choose parent folder for Classic Mod Pack")
+        if not parent:
+            return None
+        pack_id = self.mod_pack_id.text().strip() or "rebirth.classic.mod"
+        destination = Path(parent) / f"{pack_id}-1.0.0"
+        try:
+            return self.export_classic_mod_to(destination)
+        except (OSError, ValueError, studio.ValidationError) as error:
+            QMessageBox.warning(self, "Could not export Classic Mod Pack", str(error))
+            return None
+
+    def preview_classic(self):
+        try:
+            project = self.build_classic_mod_project()
+            studio.preview_in_classic_engine(
+                project, ROOT, language=self.language.currentData(), repo_root=ROOT
+            )
+            self.status.setText("Launched Classic Engine preview with current Classic Mod Pack.")
+        except (OSError, ValueError, studio.ValidationError) as error:
+            QMessageBox.warning(self, "Could not preview in Classic Engine", str(error))
+
+    def keep_changes(self):
+        if not self.isWindowModified():
+            return True
+        choice = QMessageBox.question(self, "Unsaved changes", "Save your changes first?",
+                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
+                                      QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Save)
+        return choice == QMessageBox.StandardButton.Discard or (choice == QMessageBox.StandardButton.Save and self.save())
+
+    def new_file(self):
+        if self.keep_changes():
+            self.load(Scenario(), None)
+
+    def open_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open scenario", str(self.path.parent if self.path else EXAMPLES), FILTER)
+        if not path or not self.keep_changes():
+            return
+        try:
+            scenario = read_scenario(path)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could not open scenario", str(error))
+            return
+        self.load(scenario, Path(path))
+
+    def save_as(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save scenario", str(self.path or Path.home() / "match.rebirth"), FILTER)
+        if not path:
+            return False
+        path = Path(path)
+        if path.suffix.lower() != ".rebirth":
+            QMessageBox.warning(self, "Choose a scenario filename", "Use a filename ending in .rebirth.")
+            return False
+        return self.save_to(path)
+
+    def save(self):
+        return self.save_to(self.path) if self.path else self.save_as()
+
+    def save_to(self, path):
+        try:
+            write_scenario(path, self.draft())
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could not save scenario", str(error))
+            return False
+        self.path = path
+        self.identify_file()
+        self.status.setText(f"Saved {path.name}.")
+        return True
+
+    def play(self):
+        if self.preview_dir:
+            return
+        try:
+            scenario = self.draft()
+            scenario.validate()
+            self.launch_preview(scenario, self.language.currentData())
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could not start match", str(error))
+
+    def update_recording_buttons(self):
+        available = self.preview_dir is None and self.last_playtest.is_file()
+        self.resume_button.setEnabled(available)
+        self.review_button.setEnabled(available)
+        self.export_action.setEnabled(available)
+        self.review_file_action.setEnabled(self.preview_dir is None)
+
+    def export_recording(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export last playtest",
+                                              str(Path.home() / "Playtest.cmjpractice"), RECORDING_FILTER)
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".cmjpractice":
+            QMessageBox.warning(self, "Choose a recording filename", "Use a filename ending in .cmjpractice.")
+            return
+        try:
+            if target.exists() and target.samefile(self.last_playtest):
+                self.status.setText("The last playtest is already saved there.")
+                return
+            with tempfile.TemporaryDirectory(dir=target.parent, prefix=".rebirth-export-") as folder:
+                staging = Path(folder) / "playtest.cmjpractice"
+                with self.last_playtest.open("rb") as source, staging.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+                    if not output.tell():
+                        raise OSError("The last playtest is empty.")
+                staging.replace(target)
+        except OSError as error:
+            self.update_recording_buttons()
+            QMessageBox.warning(self, "Could not export playtest", str(error))
+            return
+        self.status.setText(f"Exported {target.name}.")
+
+    def review_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Review a recording", str(Path.home()), RECORDING_FILTER)
+        if path:
+            self.open_recording(review=True, source=Path(path))
+
+    def open_recording(self, *, review, source=None):
+        if self.preview_dir:
+            return
+        try:
+            self.launch_preview(None, self.language.currentData(), review=review, source=source)
+        except OSError as error:
+            self.update_recording_buttons()
+            QMessageBox.warning(self, "Could not open playtest", str(error))
+
+    def launch_preview(self, scenario, language, *, review=False, source=None):
+        if not self.game.is_file():
+            raise FileNotFoundError(f"The Rebirth match window is missing. Expected {self.game}")
+        self.last_playtest.parent.mkdir(parents=True, exist_ok=True)
+        preview = PlaytestDirectory(self.last_playtest.parent)
+        try:
+            directory = Path(preview.name)
+            if scenario is None:
+                path = directory / "recording.cmjpractice"
+                shutil.copyfile(source if source is not None else self.last_playtest, path)
+                if path.stat().st_size == 0:
+                    raise OSError("The selected recording is empty.")
+                if review:
+                    path.chmod(0o400)
+                arguments = ["--watch" if review else "--resume", str(path)]
+            else:
+                path = directory / "preview.rebirth"
+                write_scenario(path, scenario)
+                arguments = ["--rebirth", str(path)]
+        except (OSError, ValueError):
+            preview.cleanup()
+            raise
+        if not review:
+            arguments.extend(("--input-log", str(directory / "playtest.cmjpractice")))
+        arguments.extend(("--language", language))
+        if self.aspect.currentData():
+            arguments.extend(("--aspect", self.aspect.currentData()))
+        if self.game.stem.lower() == "captain-match-window":
+            arguments.insert(0, "--practice")
+        self.preview_dir = preview
+        self.reviewing = review
+        self.play_button.setEnabled(False)
+        self.update_recording_buttons()
+        self.stop_button.setEnabled(True)
+        if review:
+            self.status.setText("Review running. Space plays or pauses the replay.")
+        elif scenario is None:
+            self.status.setText("Playtest reopened. Press Space in the match to continue.")
+        else:
+            self.status.setText("Preview running. Close the match or choose Stop preview to keep your place.")
+        self.process.setWorkingDirectory(preview.name)
+        self.process.start(str(self.game), arguments)
+
+    def stop_preview(self):
+        if self.preview_dir:
+            self.stopping = True
+            self.stop_button.setEnabled(False)
+            self.process.terminate()
+            self.stop_timer.start(2500)
+
+    def preview_finished(self, exit_code, exit_status):
+        output = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
+        successful = exit_code == 0 and exit_status == QProcess.ExitStatus.NormalExit
+        preserve_playtest = False
+        if self.reviewing:
+            if successful or self.stopping:
+                message = "Review closed."
+            else:
+                detail = output.splitlines()[0][:400] if output else "Check that this is a valid match recording."
+                message = f"Could not review this recording. {detail}"
+        elif successful and self.preview_dir:
+            capture = Path(self.preview_dir.name) / "playtest.cmjpractice"
+            try:
+                if not capture.stat().st_size:
+                    raise OSError("The match recording is empty.")
+                capture.replace(self.last_playtest)
+                if self.last_playtest == self.recording_dir / "last-playtest.cmjpractice":
+                    try:
+                        (self.recording_dir / "recovered-playtest.txt").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                message = "Playtest saved. Resume playtest reopens it paused."
+            except OSError as error:
+                try:
+                    has_capture = capture.stat().st_size > 0
+                except FileNotFoundError:
+                    has_capture = False
+                except OSError:
+                    has_capture = True
+                if has_capture:
+                    self.last_playtest = capture
+                    preserve_playtest = True
+                    remembered = remember_recovered_playtest(self.recording_dir, capture)
+                    message = (f"Could not update the previous playtest. The new recording is kept at {capture}. "
+                               "You can resume, review or export it. " +
+                               ("It will be available after reopening the editor." if remembered
+                                else "Keep this path to find it after reopening the editor."))
+                else:
+                    message = f"Could not keep this playtest. {error}"
+        elif self.stopping:
+            message = "The preview stopped before it could save."
+        else:
+            message = output[-500:] or f"The match closed with exit code {exit_code}."
+        self.reset_preview(message, preserve_playtest=preserve_playtest)
+
+    def preview_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.reset_preview(f"Could not open the match. {self.process.errorString()}")
+
+    def reset_preview(self, message, *, preserve_playtest=False):
+        self.stop_timer.stop()
+        self.stopping = False
+        self.reviewing = False
+        if self.preview_dir:
+            if not preserve_playtest:
+                self.preview_dir.cleanup()
+            self.preview_dir = None
+        self.play_button.setEnabled(True)
+        self.update_recording_buttons()
+        self.stop_button.setEnabled(False)
+        self.status.setText(message)
+
+    def closeEvent(self, event):
+        if not self.keep_changes():
+            event.ignore()
+            return
+        if self.preview_dir:
+            self.stop_preview()
+            if not self.process.waitForFinished(2500):
+                self.process.kill()
+                self.process.waitForFinished(2500)
+        event.accept()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", nargs="?", type=Path)
+    parser.add_argument("--game", type=Path, default=default_game())
+    parser.add_argument("--recording-dir", type=Path, help="Use a separate folder for playtest recordings.")
+    args = parser.parse_args()
+    app = QApplication(sys.argv[:1])
+    if "Fusion" in QStyleFactory.keys():
+        app.setStyle("Fusion")
+    app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    window = Editor(args.game, recording_dir=args.recording_dir)
+    if args.scenario:
+        try:
+            window.load(read_scenario(args.scenario), args.scenario.resolve())
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(window, "Could not open scenario", str(error))
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

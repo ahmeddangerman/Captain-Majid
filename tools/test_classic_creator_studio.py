@@ -911,7 +911,49 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(story["entry_scene_id"], "opening")
             roster = json.loads((dest / "roster_override.json").read_text(encoding="utf-8"))
             self.assertEqual(roster["players"][0]["actor_id"], 32)
+            self.assertTrue((dest / "scripts.json").is_file())
+            exported_scripts = studio.ScriptPack.from_json((dest / "scripts.json").read_bytes()).to_dict()
+            self.assertEqual(len(exported_scripts["scripts"]), 1)
             self.assertTrue(studio.scan_pack_tree(dest).passed)
+
+            # Empty ScriptPack omits scripts.json cleanly.
+            project_no_scripts = copy.deepcopy(project)
+            project_no_scripts.scripts = studio.ScriptPack.new()
+            dest_no_scripts = root / "classic_mod_no_scripts"
+            studio.export_classic_mod_pack(project_no_scripts, dest_no_scripts, source)
+            self.assertFalse((dest_no_scripts / "scripts.json").exists())
+
+    def test_script_pack_diagnostics_and_fnv1a_fingerprint_parity(self):
+        # Matches C++ classic_agy_script_vm_tests.cpp golden FNV-1a oracle.
+        oracle = 14695981039346656037
+        for byte in b'captain.agy.script-vm.v1\n{"version":1,"variables":[],"scripts":[]}':
+            oracle = ((oracle ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        self.assertEqual(oracle, 5398008327094386704)
+        self.assertEqual(studio.script_pack_fingerprint(studio.ScriptPack.new()), oracle)
+        pack_with_loop = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": [{"name": "x", "type": "integer", "min": 0, "max": 100, "initial": 0, "writable": True}],
+            "scripts": [
+                {"id": "loop_rule", "hook": "on_halftime", "enabled": True, "source": "while (x < 5) { x = x + 1; }"},
+                {"id": "disabled_rule", "hook": "on_goal", "enabled": False, "source": "x = 99;"},
+            ],
+        })
+        diag = studio.validate_script_pack_diagnostics(pack_with_loop)
+        self.assertTrue(diag["valid"])
+        self.assertEqual(diag["enabled_count"], 1)
+        self.assertEqual(diag["script_count"], 2)
+        self.assertTrue(diag["warnings"])
+        # Disabled scripts do not affect active fingerprint.
+        pack_only_enabled = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": [{"name": "x", "type": "integer", "min": 0, "max": 100, "initial": 0, "writable": True}],
+            "scripts": [{"id": "loop_rule", "hook": "on_halftime", "enabled": True, "source": "while (x < 5) { x = x + 1; }"}],
+        })
+        self.assertEqual(studio.script_pack_fingerprint(pack_with_loop),
+                         studio.script_pack_fingerprint(pack_only_enabled))
+        bad_diag = studio.validate_script_pack_json('{"version":1,"variables":[],"scripts":[{"id":"a","hook":"on_goal","enabled":true,"source":"x=1;"}]}')
+        self.assertFalse(bad_diag["valid"])
+        self.assertTrue(bad_diag["errors"])
 
 
 if __name__ == "__main__":

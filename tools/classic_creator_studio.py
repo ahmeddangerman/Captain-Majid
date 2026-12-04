@@ -714,6 +714,209 @@ class ScriptPack(_Document):
                 "scripts": sorted(data["scripts"], key=lambda s: s["id"])}
 
 
+SCRIPT_MAX_VARIABLES = 64
+SCRIPT_MAX_SCRIPTS = 64
+SCRIPT_MAX_INSTRUCTIONS = 4096
+SCRIPT_MAX_SOURCE_BYTES = 65536
+SCRIPT_MAX_AGGREGATE_SOURCE_BYTES = 256 * 1024
+SCRIPT_MAX_JSON_BYTES = 1024 * 1024
+SCRIPT_HOST_HOOK_BUDGET = 10000
+
+CLASSIC_HOST_SCRIPT_VARIABLES = (
+    {"name": "active_stamina", "type": "integer", "min": 0, "max": 2000, "initial": 0, "writable": False},
+    {"name": "away_score", "type": "integer", "min": 0, "max": 99, "initial": 0, "writable": False},
+    {"name": "banner_code", "type": "integer", "min": 0, "max": 9999, "initial": 0, "writable": True},
+    {"name": "banner_triggered", "type": "boolean", "min": 0, "max": 1, "initial": 0, "writable": True},
+    {"name": "clock_remaining", "type": "integer", "min": 0, "max": 999, "initial": 0, "writable": False},
+    {"name": "difficulty_id", "type": "integer", "min": 0, "max": 3, "initial": 0, "writable": False},
+    {"name": "goals_observed", "type": "integer", "min": 0, "max": 99, "initial": 0, "writable": True},
+    {"name": "halftime_recovery_bonus_bps", "type": "basis_points", "min": -2500, "max": 5000, "initial": 0, "writable": True},
+    {"name": "home_score", "type": "integer", "min": 0, "max": 99, "initial": 0, "writable": False},
+    {"name": "is_fragile_actor", "type": "boolean", "min": 0, "max": 1, "initial": 0, "writable": False},
+    {"name": "match_period", "type": "integer", "min": 0, "max": 5, "initial": 1, "writable": False},
+    {"name": "stamina_drain_scale_bps", "type": "basis_points", "min": 2500, "max": 25000, "initial": 10000, "writable": True},
+    {"name": "stamina_ticks", "type": "integer", "min": 0, "max": 100000, "initial": 0, "writable": True},
+)
+
+
+def _vm_quote(text: str) -> str:
+    """Match C++ classic_agy_script_vm.cpp canonical string quoting for FNV-1a parity."""
+    pieces = ['"']
+    for ch in text:
+        code = ord(ch)
+        if ch == '"':
+            pieces.append('\\"')
+        elif ch == '\\':
+            pieces.append('\\\\')
+        elif code < 0x20:
+            pieces.append(f"\\u00{code:02x}")
+        else:
+            pieces.append(ch)
+    pieces.append('"')
+    return "".join(pieces)
+
+
+def _encode_script_pack_wire(data: dict[str, Any], *, active_only: bool) -> str:
+    parts = ['{"version":1,"variables":[']
+    for idx, var in enumerate(data["variables"]):
+        if idx:
+            parts.append(',')
+        parts.append(
+            f'{{"name":{_vm_quote(var["name"])},"type":{_vm_quote(var["type"])},'
+            f'"min":{var["min"]},"max":{var["max"]},"initial":{var["initial"]},'
+            f'"writable":{"true" if var["writable"] else "false"}}}'
+        )
+    parts.append('],"scripts":[')
+    first = True
+    for entry in data["scripts"]:
+        if active_only and not entry["enabled"]:
+            continue
+        if not first:
+            parts.append(',')
+        first = False
+        parts.append(
+            f'{{"id":{_vm_quote(entry["id"])},"hook":{_vm_quote(entry["hook"])},'
+            f'"enabled":{"true" if entry["enabled"] else "false"},'
+            f'"source":{_vm_quote(entry["source"])}}}'
+        )
+    parts.append(']}')
+    return "".join(parts)
+
+
+def script_pack_fingerprint(pack: ScriptPack | dict[str, Any]) -> int:
+    """Compute the exact 64-bit FNV-1a agreement token matching active_script_fingerprint()."""
+    normalized = pack.to_dict() if isinstance(pack, ScriptPack) else ScriptPack.from_dict(pack).to_dict()
+    payload = ("captain.agy.script-vm.v1\n" + _encode_script_pack_wire(normalized, active_only=True)).encode("utf-8")
+    h = 14695981039346656037
+    for byte in payload:
+        h = ((h ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def analyze_script_source(source: str, variables: list) -> tuple[list[ScriptDiagnostic], int, bool]:
+    """Return (diagnostics, estimated_instructions, has_loop) matching classic_agy_script_vm.hpp."""
+    try:
+        _string(source, "script source", SCRIPT_MAX_SOURCE_BYTES)
+        _validate_variables(variables)
+        validator = _ScriptValidator(source, variables)
+        validator.validate()
+        has_loop = any(tok == "while" for tok, _ in validator.tokens)
+        return [], validator.instructions, has_loop
+    except _ScriptFault as error:
+        prefix = source[:error.position]
+        return [ScriptDiagnostic(error.message, len(prefix.encode("utf-8")),
+                                 prefix.count("\n") + 1, len(prefix.rsplit("\n", 1)[-1]) + 1)], 0, False
+    except (ValidationError, ValueError, RecursionError) as error:
+        return [ScriptDiagnostic(str(error))], 0, False
+
+
+def validate_script_pack_diagnostics(pack: ScriptPack | dict[str, Any]) -> dict[str, Any]:
+    """Dry-run validate a ScriptPack against classic_agy_script_vm.hpp limits and return diagnostics."""
+    errors: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    try:
+        normalized = pack.to_dict() if isinstance(pack, ScriptPack) else ScriptPack.from_dict(pack).to_dict()
+    except (ValidationError, ValueError, TypeError) as error:
+        return {
+            "valid": False,
+            "errors": [{"script_id": "", "message": str(error), "line": 1, "column": 1, "offset": 0}],
+            "warnings": [],
+            "variable_count": 0,
+            "script_count": 0,
+            "enabled_count": 0,
+            "total_source_bytes": 0,
+            "hook_counts": {},
+            "hook_instruction_estimates": {},
+            "per_script": [],
+            "fingerprint": 0,
+            "fingerprint_hex": "0000000000000000",
+        }
+
+    variables = normalized["variables"]
+    scripts = normalized["scripts"]
+    hook_counts: dict[str, int] = {}
+    hook_instructions: dict[str, int] = {}
+    per_script: list[dict[str, Any]] = []
+    total_source_bytes = 0
+    enabled_count = 0
+
+    for entry in scripts:
+        src = entry["source"]
+        src_bytes = len(src.encode("utf-8"))
+        total_source_bytes += src_bytes
+        issues, est_instructions, has_loop = analyze_script_source(src, variables)
+        if issues:
+            for issue in issues:
+                errors.append({
+                    "script_id": entry["id"],
+                    "message": issue.message,
+                    "line": issue.line,
+                    "column": issue.column,
+                    "offset": issue.offset,
+                })
+        hook = entry["hook"]
+        hook_counts[hook] = hook_counts.get(hook, 0) + (1 if entry["enabled"] else 0)
+        if entry["enabled"]:
+            enabled_count += 1
+            hook_instructions[hook] = hook_instructions.get(hook, 0) + est_instructions
+            if has_loop:
+                warnings.append(
+                    f"Script '{entry['id']}' ({hook}) uses a while loop; host execution clamps at {SCRIPT_HOST_HOOK_BUDGET} instructions."
+                )
+        per_script.append({
+            "id": entry["id"],
+            "hook": hook,
+            "enabled": entry["enabled"],
+            "source_bytes": src_bytes,
+            "estimated_instructions": est_instructions,
+            "has_loop": has_loop,
+        })
+
+    for hook, total_inst in sorted(hook_instructions.items()):
+        if total_inst > SCRIPT_HOST_HOOK_BUDGET:
+            warnings.append(
+                f"Hook '{hook}' static instruction estimate ({total_inst}) exceeds {SCRIPT_HOST_HOOK_BUDGET} host hook budget."
+            )
+
+    fp = script_pack_fingerprint(normalized) if not errors else 0
+    return {
+        "valid": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "variable_count": len(variables),
+        "script_count": len(scripts),
+        "enabled_count": enabled_count,
+        "total_source_bytes": total_source_bytes,
+        "hook_counts": hook_counts,
+        "hook_instruction_estimates": hook_instructions,
+        "per_script": per_script,
+        "fingerprint": fp,
+        "fingerprint_hex": f"{fp:016x}",
+    }
+
+
+def validate_script_pack_json(source: str | bytes) -> dict[str, Any]:
+    """Parse strict ScriptPack JSON and return dry-run validation diagnostics."""
+    try:
+        pack = ScriptPack.from_json(source)
+    except (ValidationError, ValueError, TypeError) as error:
+        return {
+            "valid": False,
+            "errors": [{"script_id": "", "message": str(error), "line": 1, "column": 1, "offset": 0}],
+            "warnings": [],
+            "variable_count": 0,
+            "script_count": 0,
+            "enabled_count": 0,
+            "total_source_bytes": 0,
+            "hook_counts": {},
+            "hook_instruction_estimates": {},
+            "per_script": [],
+            "fingerprint": 0,
+            "fingerprint_hex": "0000000000000000",
+        }
+    return validate_script_pack_diagnostics(pack)
+
+
 def _semver(value: Any) -> tuple[int, int, int]:
     _string(value, "semantic version", 32, False)
     _require(re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", value, re.ASCII)
@@ -1209,9 +1412,21 @@ def export_kit(project: StudioProject, destination: str | Path, asset_root: str 
 
 
 def export_classic_mod_pack(project: StudioProject, destination: str | Path, asset_root: str | Path = ".") -> Path:
-    """Export a host-ready `--mod-pack` folder (manifest.json, story_pack.json, optional roster_override.json)."""
+    """Export a host-ready `--mod-pack` folder (manifest.json, story_pack.json, optional roster_override.json & scripts.json)."""
+    script_diag = validate_script_pack_diagnostics(project.scripts)
+    if not script_diag["valid"]:
+        first = script_diag["errors"][0]
+        raise ValidationError(
+            f"Script pack validation failed ({first.get('script_id') or 'pack'}): {first['message']}"
+        )
     dest = export_kit(project, destination, asset_root)
     manifest_data = project.manifest.to_dict()
+    scripts_data = project.scripts.to_dict()
+    scripts_path = dest / "scripts.json"
+    if scripts_data.get("scripts") or scripts_data.get("variables"):
+        scripts_path.write_text(project.scripts.to_json(), encoding="utf-8")
+    elif scripts_path.exists():
+        scripts_path.unlink()
 
     scenes_out = []
     for scene in project.scenes:
@@ -2197,11 +2412,18 @@ def _qt_types():
             self.validation_timer.start()
 
         def validate_source(self):
-            issues = validate_script(self.source.toPlainText(), self.controller.project.scripts.to_dict()["variables"])
-            self.diagnostics.setText("\n".join(f"Line {d.line}, column {d.column} (byte {d.offset}): {d.message}" for d in issues)
-                                     if issues else "Syntax and types valid. Runtime values and budgets are checked by the engine.")
-            self.diagnostics.setStyleSheet("color: #e4a972" if issues else "color: #64cfb2")
-            return not issues
+            variables = self.controller.project.scripts.to_dict()["variables"]
+            issues, est_instructions, has_loop = analyze_script_source(self.source.toPlainText(), variables)
+            if issues:
+                self.diagnostics.setText("\n".join(f"Line {d.line}, column {d.column} (byte {d.offset}): {d.message}" for d in issues))
+                self.diagnostics.setStyleSheet("color: #e4a972")
+                return False
+            loop_note = f" · while-loop clamped at {SCRIPT_HOST_HOOK_BUDGET} instr/hook" if has_loop else ""
+            self.diagnostics.setText(
+                f"Syntax and types valid (~{est_instructions}/{SCRIPT_HOST_HOOK_BUDGET} host instr{loop_note})."
+            )
+            self.diagnostics.setStyleSheet("color: #64cfb2")
+            return True
 
         def apply_script(self):
             if self.identity is not None:
@@ -2314,6 +2536,7 @@ def _qt_types():
             buttons = QHBoxLayout()
             self.button("Check project safety", self.check_safety, buttons)
             self.button("Export kit", self.export, buttons)
+            self.button("Export Classic mod", self.export_classic_mod, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
             layout.addLayout(buttons)
             self.report = QPlainTextEdit()
@@ -2389,6 +2612,24 @@ def _qt_types():
                 result = export_kit(project, self.output_field.text(), root)
                 self.window.apply_prepared_edits(project, root)
                 self.report.setPlainText(f"PASS · exported kit to {result}\nAll output files passed the zero-ROM safety checks.")
+                self.window.update_title()
+            self.run(action, refresh=False)
+
+        def export_classic_mod(self):
+            def action():
+                _require(bool(self.output_field.text()), "Choose a new output folder")
+                root = self.window.pending_asset_root()
+                project = self.prepared_project()
+                result = export_classic_mod_pack(project, self.output_field.text(), root)
+                self.window.apply_prepared_edits(project, root)
+                diag = validate_script_pack_diagnostics(project.scripts)
+                script_note = (f"\nscripts.json: {diag['enabled_count']} active scripts "
+                               f"(FNV-1a {diag['fingerprint_hex']})"
+                               if (result / "scripts.json").is_file() else "\nscripts.json: omitted (no scripts defined)")
+                self.report.setPlainText(
+                    f"PASS · exported Classic --mod-pack to {result}{script_note}\n"
+                    "All output files passed zero-ROM safety checks."
+                )
                 self.window.update_title()
             self.run(action, refresh=False)
 
