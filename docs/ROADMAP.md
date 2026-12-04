@@ -153,6 +153,20 @@ These improvements are planned after the core play loop is stable, before releas
 - **Quality of life:** Plan computer-friendly options after a stable match loop, with settings/input/save boundaries considered during the port. The exact feature list awaits the owner's priorities.
 - **Public roadmap:** Rebuild and freshly translate the game in Arabic, English, and Japanese; add quality-of-life and mod/graphics improvements; release Windows and Linux versions; then release invited full-match online play and expand to random matchmaking/additional participants.
 - **Visual references:** Online images from the Arabic game may be used on the future page when they improve it; source and attribution should be recorded.
+- **Animation & pixel-feel reference (2026-12-03):** Reference `https://www.youtube.com/watch?v=ZU1CfEfCZdQ` (fast, snappy, satisfying Super Mario NES-style pixel animation): preserve 100% authentic pixel-art aesthetic while supporting fast, punchy 60fps animation, impact, and keyframe timing in Scene Director / Rebirth enhancement packs (keeping Classic Original timing faithful by default).
+- **Owner's Feature, Bug-Fix & QoL Wishlist (2026-12-03):**
+  1. **Player Level Side Window**: When viewing player level, display a dedicated info window on the right side.
+  2. **Arabic Text Alignment Fix**: Fix right-to-left text alignment, shaping, and mixed Arabic/number layout across UI screens.
+  3. **Game Pause**: Clean in-match pause menu (resume, settings, quit/restart).
+  4. **Show Stats**: Accessible in-match and post-match player/team statistics view.
+  5. **Auto-Next for Text**: Optional QoL toggle to auto-advance dialogue lines after reveal.
+  6. **Editor/Settings Navigation Bug Fix**: *"في صفحة التعديلات لما اختار متابعة ما قدر ارجع"* — Fix missing/stuck Back navigation after selecting Continue on the modifications/edits page.
+  7. **New Character Designs**: Support custom & expanded character sprites, portraits, and cinema cut-ins (`classic_agy_character_assets`).
+  8. **New Scenes & Asian Cup Expansion**: Add new scenes, new story subplots, and **new matches** for the Asian Cup (`examples/asia-cup-story-pack/` + `classic_agy_scene_director`).
+  9. **Full Campaign Mode**: Complete multi-stage campaign progression & save slots.
+  10. **Tutorial Mode (Strictly Optional)**: Non-mandatory interactive tutorial for newcomers.
+  11. **Instant Replay After a Game**: Post-match instant replay / highlight playback option.
+  12. **Achievements**: Optional player achievements/milestones tracker.
 - **No dates yet:** Estimates wait until the ROM comparison and feasibility work provide evidence.
 
 ## Status update rule

@@ -17,10 +17,34 @@ void synchronize_restart_ball_position(PhaseSessionState& s) {
  t.x=static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|(t.x&255u));
  t.y=static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|(t.y&255u));
 }
+void apply_active_added_time_control(PhaseSessionState& s,std::vector<ControlPresentationRequest>& presentation,
+ const char* legacy_error) {
+ if(!(s.current.clock.script_flags&128u))return;
+ if(!s.lifecycle)throw std::invalid_argument(legacy_error);
+ if(!s.control || !s.experience)throw std::invalid_argument("Added-time active-control requires control and XP owners");
+ presentation.push_back({ControlPresentationKind::script,30});
+ presentation.push_back({ControlPresentationKind::field_map,0});
+ if(s.current.field.side==0)presentation.push_back({ControlPresentationKind::display,48});
+ else {
+  presentation.push_back({ControlPresentationKind::display,49});
+  presentation.push_back({ControlPresentationKind::display,50});
+ }
+ s.current.clock.script_flags=128;s.current.clock.ball_mode=128;
+ s.control->travel_accumulator=0;s.control->display_parameter=2;s.control->motion_requested=0;
+ s.experience->totals[10]=static_cast<std::uint16_t>((s.experience->totals[10]&255u)|256u);
+}
 std::uint8_t actual_restart_recipient(const PhaseSessionState& s) {
  if(s.boundary_restart->recipient5fc)return *s.boundary_restart->recipient5fc;
  if(s.area_ai_target)return s.area_ai_target->recipient;
  throw std::invalid_argument("Restart confirmation requires the actual retained05FC byte");
+}
+// ROM $9C0F saves WRAM $05FC->$0626 before formation confirmation/editor and $DD02 shots keep it idle.
+// Live matches entering a boundary restart after an open-play shot leave both optional adapters unset,
+// matching physical RAM $05FC == 0 until a pass target or editor selection overwrites it.
+std::uint8_t retained_restart_recipient(const PhaseSessionState& s) {
+ if(s.boundary_restart->recipient5fc)return *s.boundary_restart->recipient5fc;
+ if(s.area_ai_target)return s.area_ai_target->recipient;
+ return 0;
 }
 void require_ordinary_restart_shot(const PhaseSessionState& s,const ShotContent& content) {
  const auto type=s.current.field.roster[s.current.field.ball_owner].type;
@@ -96,7 +120,7 @@ void place_restart_formation_and_confirm(BoundaryRestartAdvance& out,const ShotC
   }
   return;
  }
- const auto recipient=actual_restart_recipient(s);s.boundary_restart->recipient5fc=recipient;
+ const auto recipient=retained_restart_recipient(s);s.boundary_restart->recipient5fc=recipient;
  s.boundary_restart->raw626=recipient;s.boundary_restart->cursor624=0;
  s.phase=FieldSessionPhase::restart_formation_confirm;
  out.presentation.push_back({ControlPresentationKind::display,40});
@@ -398,8 +422,11 @@ PhaseSessionState begin_boundary_restart_flight(const PhaseSessionState& input,
   state.area_ai_target=PhaseSessionState::AreaAiTarget{*state.boundary_restart->recipient5fc,*state.boundary_restart->cursor624,0};
   state.recovery->attack_subtype=0;
  }
- if(!prepared)state.shot_flight=ShotFlightContext{*observation.retained_flight_distance,state.area_ai_target->cell,
-  static_cast<std::uint8_t>(throwing?0:26),false};
+ if(!prepared) {
+  retire_session_area_counter_history(state);
+  state.shot_flight=ShotFlightContext{*observation.retained_flight_distance,state.area_ai_target->cell,
+   static_cast<std::uint8_t>(throwing?0:26),false};
+ }
  const auto flag=static_cast<std::uint8_t>(prepared?state.action->action:1);
  BallTrajectoryContext trajectory{static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|position.x_fraction),
   static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|position.y_fraction),position.prior_vx,position.prior_vy,
@@ -448,12 +475,12 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   const auto receiver=current_pass_receiver_position(f,recipient);
   const auto computed=calculate_keeper_outlet_distance(f.ball_x,f.ball_y,receiver.cell,*distance);
   s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,receiver.cell,0};
-  s.shot_flight=ShotFlightContext{computed,receiver.cell,26,false};
+  retire_session_area_counter_history(s);s.shot_flight=ShotFlightContext{computed,receiver.cell,26,false};
   caller.retained_distance62b=computed;s.saved_ball_flight_flag=1;
   if(s.ball_trajectory)s.ball_trajectory->flags=1;
-  if(s.special_move_context && s.keeper_area && s.human_defense_choices) {
-   // This outlet has consumed the initial-area setup. The retained HDC bytes
-   // still belong to RAM; a trajectory starts only at actualE73E.
+  if(s.special_move_context && (!s.keeper_area || s.human_defense_choices)) {
+   // This outlet has consumed the initial-area or direct-keeper setup.
+   // Retained HDC / 062B bytes still belong to RAM; a trajectory starts only at actualE73E.
    s.keeper_area.reset();s.area_defense.reset();s.area_contact.reset();
   }
   s.phase=FieldSessionPhase::restart_flight_setup;
@@ -599,17 +626,20 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    if(recipient==255 && !s.area_ai_target)throw std::invalid_argument("Free foul pass requires its actual selected0638");
    const auto cell=recipient==255?s.area_ai_target->cell:current_pass_receiver_position(f,recipient).cell;
    s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,cell,0};s.action->auxiliary=0;
+   retire_session_area_counter_history(s);
    s.shot_flight=ShotFlightContext{calculate_pass_distance(f.ball_x,f.ball_y,cell,*distance),cell,255,false};
    s.saved_ball_flight_flag=1;if(s.ball_trajectory)s.ball_trajectory->flags=1;
    s.phase=FieldSessionPhase::restart_flight_setup;
   }
  } else if(caller.caller==BoundaryRestartCaller::field_foul && input.phase==FieldSessionPhase::restart_wall_result_pending) {
   if(!observation.presentation)throw std::invalid_argument("Wall result requires actual script20 postconditions");
-  if(s.shot_flight)s.shot_flight->counter=0;
+  if(s.shot_flight){retire_session_area_counter_history(s);s.shot_flight->counter=0;}
   f.elapsed=2;s.phase=FieldSessionPhase::restart_wall_result_ready;
  } else if(caller.caller==BoundaryRestartCaller::field_foul && input.phase==FieldSessionPhase::restart_wall_capture_added_time) {
-  if(!observation.presentation || !observation.random_values || (s.current.clock.script_flags&128u))
+  if(!observation.presentation || !observation.random_values)
    throw std::invalid_argument("Wall capture added-time requires actual supported script67 and current RNG postconditions");
+  apply_active_added_time_control(s,out.presentation,
+   "Wall capture added-time requires actual supported script67 and current RNG postconditions");
   finish_wall_capture(out,content);
  } else if(caller.caller==BoundaryRestartCaller::field_foul && input.phase==FieldSessionPhase::restart_wall_result_ready) {
   if(!observation.random_values)throw std::invalid_argument("Wall dispatch requires actual current E2/E3");
@@ -628,7 +658,8 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   } else {
    if(!content.approach)throw std::invalid_argument("Wall DD02 requires actual approach content");
    const auto approach=calculate_shot_approach({f.ball_x,f.ball_y,f.side,s.recovery->attack_subtype,f.random_first},*content.approach);
-   f.random_first=approach.random_first;s.area_ai_target=PhaseSessionState::AreaAiTarget{actual_restart_recipient(s),approach.destination_cell,0};
+   f.random_first=approach.random_first;s.area_ai_target=PhaseSessionState::AreaAiTarget{retained_restart_recipient(s),approach.destination_cell,0};
+   retire_session_area_counter_history(s);
    s.shot_flight=ShotFlightContext{approach.distance_adjustment,approach.destination_cell,0,approach.loose_ball};
    s.saved_ball_flight_flag=0;if(s.ball_trajectory)s.ball_trajectory->flags=0;
    s.phase=FieldSessionPhase::restart_flight_setup;
@@ -763,12 +794,14 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    const auto recipient=actual_restart_recipient(s);
    const auto cell=recipient==255?s.area_ai_target->cell:current_pass_receiver_position(f,recipient).cell;
    s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,cell,0};
+   retire_session_area_counter_history(s);
    s.shot_flight=ShotFlightContext{calculate_pass_distance(f.ball_x,f.ball_y,cell,*distance),cell,77,false};
   } else {
    if(!content.approach || !observation.random_values)throw std::invalid_argument("Corner shot approach requires its actual content and current E2");
    const auto approach=calculate_shot_approach({f.ball_x,f.ball_y,f.side,s.recovery->attack_subtype,f.random_first},*content.approach);
    f.random_first=approach.random_first;
-   s.area_ai_target=PhaseSessionState::AreaAiTarget{actual_restart_recipient(s),approach.destination_cell,0};
+   s.area_ai_target=PhaseSessionState::AreaAiTarget{retained_restart_recipient(s),approach.destination_cell,0};
+   retire_session_area_counter_history(s);
    s.shot_flight=ShotFlightContext{approach.distance_adjustment,approach.destination_cell,102,approach.loose_ball};
   }
   s.saved_ball_flight_flag=s.action->action;if(s.ball_trajectory)s.ball_trajectory->flags=s.action->action;
@@ -899,7 +932,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    caller.caller==BoundaryRestartCaller::corner || caller.caller==BoundaryRestartCaller::field_foul ||
    caller.caller==BoundaryRestartCaller::goal_foul) &&
    input.phase==FieldSessionPhase::restart_clock_added_time) {
-  if(s.current.clock.script_flags&128u)throw std::invalid_argument("Restart active-control added-time acknowledgement remains unobserved");
+  apply_active_added_time_control(s,out.presentation,"Restart active-control added-time acknowledgement remains unobserved");
   s.phase=FieldSessionPhase::restart_delivery_ready;
  } else if((caller.caller==BoundaryRestartCaller::goal_kick || caller.caller==BoundaryRestartCaller::keeper_outlet || caller.caller==BoundaryRestartCaller::throw_in ||
    caller.caller==BoundaryRestartCaller::corner || caller.caller==BoundaryRestartCaller::field_foul) &&
@@ -957,8 +990,9 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   apply_restart_contact_route(out,acknowledge_general_flight_contact(s,retained_restart_comparison(s),
    s.saved_ball_flight_flag,content,observation.presentation->effect_random_first));
  } else if(flight_contact && input.phase==FieldSessionPhase::restart_contact_added_time) {
-  if(!observation.presentation || (s.current.clock.script_flags&128u))
+  if(!observation.presentation)
    throw std::invalid_argument("Restart contact added-time needs an observed supported acknowledgement");
+  apply_active_added_time_control(s,out.presentation,"Restart contact added-time needs an observed supported acknowledgement");
   s.phase=FieldSessionPhase::restart_contact_clock_resumed;
  } else if(flight_contact && input.phase==FieldSessionPhase::restart_contact_clock_resumed) {
   apply_restart_contact_route(out,resume_general_flight_contact_after_clock(s,s.saved_ball_flight_flag,content));

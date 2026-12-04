@@ -1,8 +1,13 @@
 #include "captain/special_flight_session.hpp"
+#include "captain/ball_flight_session.hpp"
+#include "captain/classic_control_history.hpp"
+#include "captain/control_input.hpp"
+#include "captain/control_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/field_state_io.hpp"
 #include "captain/home_area_shot_session.hpp"
 #include "captain/phase_session_io.hpp"
+#include "captain/recovery_session.hpp"
 #include "captain/match_save.hpp"
 #include <iostream>
 #include <sstream>
@@ -348,6 +353,460 @@ void shot_flight_never_requires_or_fabricates_unread_human_choice_history() {
     require(!inside.human_defense_choices && inside.area_sequence_result==2 && inside.shot_flight->counter==255 &&
         !inside.special_move_context->prepared_strength32,"Unread raw choice bytes became known during numeric flight/recovery");
 }
+void lifecycle_retains_inactive_selected_id_tail_bytes() {
+    auto source=arrival(11);
+    source.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::nullopt,std::nullopt};
+    auto& f=source.current.field;
+    f.ball_owner=13;f.ball_x=52;f.ball_y=132;f.ball_cell=field_cell_at(52,132);
+    f.selected_defenders=1;
+    source.scheduling->selected_ids={3,15,18,20,0};
+    source.shot_flight->destination=f.ball_cell;
+    source.ball_trajectory->x=static_cast<std::uint16_t>((52u<<8)|17u);
+    source.ball_trajectory->y=static_cast<std::uint16_t>((132u<<8)|211u);
+    auto& d3=f.motion[field_motion_index(3)];
+    d3.x=static_cast<std::uint16_t>((52u<<8)|9u);d3.y=static_cast<std::uint16_t>((132u<<8)|13u);
+    source.action->cursor=1;source.action->move_effect=0;source.action->power=5;
+    source.special_move_context->prepared_strength32.reset();
+    source.recovery->opposing_player=4;source.recovery->attack_subtype=0;source.recovery->ball_variant=1;
+    source.area_defender_cursor=1;source.area_sequence_result=0;
+    validate_phase_session(source);
+
+    const auto pending=begin_special_flight_contacts(source);
+    require(pending.phase==FieldSessionPhase::flight_contact_pending && !pending.area_defender_cursor &&
+        pending.current.field.selected_defenders==1 &&
+        pending.scheduling->selected_ids==std::array<std::uint8_t,5>{3,15,18,20,0},
+        "Lifecycle flight entry altered inactive selected_ids tail bytes");
+    validate_phase_session(pending);
+
+    const auto compared=compare_special_flight_contact(pending,content(3));
+    validate_phase_session(compared);
+    const auto intercepted_step=finish_special_flight_contact(compared,observed(std::nullopt),content(3));
+    require(intercepted_step.route==GeneralPassContactRoute::intercepted,
+        "Lifecycle interception fixture did not intercept");
+    auto intercepted=intercepted_step.state;intercepted.phase=FieldSessionPhase::player_control;
+    validate_special_flight_terminal_state(intercepted);validate_phase_session(intercepted);
+
+    const auto ready=prepare_session_control(intercepted).state;
+    require(ready.phase==FieldSessionPhase::control_ready && !ready.current.field.selected_defenders &&
+        ready.scheduling->selected_ids==std::array<std::uint8_t,5>{3,15,18,20,0},
+        "Control setup did not retain physical 601 tail bytes under lifecycle");
+    validate_phase_session(ready);
+    auto terminal_ready=intercepted;terminal_ready.phase=FieldSessionPhase::control_ready;
+    terminal_ready.current.field.selected_defenders=0;terminal_ready.recovery->ball_variant=0;
+    terminal_ready.control->decision_timer=10;
+    terminal_ready.current.field.ball_cell=field_cell_at(
+        terminal_ready.current.field.ball_x,terminal_ready.current.field.ball_y);
+    validate_special_flight_terminal_state(terminal_ready);
+
+    auto added=pending;added.action->power=61;added.current.clock.remaining=1;added.current.clock.extra_time=2;
+    const auto added_step=finish_special_flight_contact(
+        compare_special_flight_contact(added,content(2)),observed(std::nullopt),content(2));
+    require(added_step.route==GeneralPassContactRoute::added_time && added_step.state.area_sequence_result==2,
+        "Lifecycle added-time blocked fixture did not pause clock on result2");
+    auto clock_pending=added_step.state;clock_pending.phase=FieldSessionPhase::flight_contact_added_time;
+    validate_phase_session(clock_pending);
+    const auto resumed=resume_special_flight_contact_after_clock(clock_pending,content(2));
+    require(resumed.route==GeneralPassContactRoute::blocked_ball,
+        "Lifecycle added-time flight resume failed with retained tail bytes");
+    auto blocked=resumed.state;blocked.phase=FieldSessionPhase::ball_recovery;
+    blocked.scheduling->selected_ids={3,15,18,20,0};
+    validate_special_flight_terminal_state(blocked);
+    auto outside=blocked;outside.phase=FieldSessionPhase::boundary_restart;outside.current.field.ball_x=40;
+    outside.ball_trajectory->x=static_cast<std::uint16_t>((40u<<8)|17u);
+    for(auto& p:outside.current.field.motion)p.status=0;
+    validate_special_flight_terminal_state(outside);
+    auto recovered=blocked;recovered.phase=FieldSessionPhase::restart_area_entry;
+    recovered.current.field.elapsed=0;recovered.special_move_context->prepared_strength32.reset();
+    validate_special_flight_terminal_state(recovered);
+    auto keeper_area=recovered;keeper_area.phase=FieldSessionPhase::keeper_area_prepared;
+    keeper_area.action->menu_route=1;
+    keeper_area.keeper_area=KeeperAreaContext{};keeper_area.keeper_area->selection_counter=255;
+    keeper_area.current.field.selected_defenders=1;keeper_area.scheduling->selected_ids={1,15,18,20,0};
+    validate_special_flight_terminal_state(keeper_area);
+
+    auto period=pending;period.action->power=61;period.current.clock.remaining=0;period.current.clock.extra_time=0;
+    const auto period_step=finish_special_flight_contact(
+        compare_special_flight_contact(period,content(1)),observed(std::nullopt),content(1));
+    require(period_step.route==GeneralPassContactRoute::period_end,"Lifecycle period fixture did not end period");
+    auto whistle=period_step.state;whistle.phase=FieldSessionPhase::period_end;
+    validate_special_flight_terminal_state(whistle);validate_phase_session(whistle);
+
+    auto multi=pending;multi.action->power=61;multi.current.field.selected_defenders=2;
+    multi.scheduling->selected_ids={3,4,18,20,0};
+    const auto next_step=finish_special_flight_contact(
+        compare_special_flight_contact(multi,content(1)),observed(std::nullopt),content(1));
+    require(next_step.route==GeneralPassContactRoute::next_defender,"Lifecycle multi-defender did not loop");
+    auto next_pending=next_step.state;next_pending.phase=FieldSessionPhase::flight_contact_pending;
+    validate_special_flight_session_state(next_pending);validate_phase_session(next_pending);
+
+    auto no_lifecycle_pending=pending;no_lifecycle_pending.lifecycle.reset();
+    rejects([&]{validate_special_flight_session_state(no_lifecycle_pending);});
+    auto no_lifecycle_intercepted=intercepted;no_lifecycle_intercepted.lifecycle.reset();
+    rejects([&]{validate_special_flight_terminal_state(no_lifecycle_intercepted);});
+    auto no_lifecycle_ready=terminal_ready;no_lifecycle_ready.lifecycle.reset();
+    rejects([&]{validate_special_flight_terminal_state(no_lifecycle_ready);});
+    auto no_lifecycle_whistle=whistle;no_lifecycle_whistle.lifecycle.reset();
+    rejects([&]{validate_special_flight_terminal_state(no_lifecycle_whistle);});
+    for(auto s:{blocked,outside,recovered,keeper_area}) {
+        s.lifecycle.reset();
+        rejects([&]{validate_special_flight_terminal_state(s);});
+    }
+}
+void lifecycle_open_play_control_rejects_unretired_timer_nine_and_requires_retired_classic_control() {
+    auto entry=arrival(11);
+    entry.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{0},std::uint8_t{0},std::nullopt,std::nullopt};
+    entry.phase=FieldSessionPhase::restart_control_entry;
+    auto& f=entry.current.field;
+    f.side=0;f.ball_owner=6;f.ball_x=87;f.ball_y=152;f.ball_cell=6;
+    f.selected_defenders=0;entry.scheduling->selected_ids={3,15,18,20,0};
+    auto& carrier=f.motion[field_motion_index(6)];
+    carrier.x=static_cast<std::uint16_t>((87u<<8)|17u);carrier.y=static_cast<std::uint16_t>((152u<<8)|211u);
+    entry.action->move_effect=0;entry.action->power=5;entry.action->cursor=1;
+    entry.special_move_context->prepared_strength32.reset();
+    entry.special_move_context->defense_effect445=std::uint8_t{0};
+    entry.special_move_context->defense_subtype43e=std::uint8_t{0};
+    entry.special_move_context->move_cost43f=std::uint16_t{0};
+    entry.recovery->opposing_player=3;entry.recovery->attack_subtype=0;entry.recovery->ball_variant=1;
+    entry.control->controlled_player=3;entry.control->facing=64;
+    entry.area_defender_cursor=0;entry.area_sequence_result=2;
+    entry.area_contact=AreaContactContext{0,0,0,0,78,0,15,3,90,2,false};
+    entry.shot_flight=ShotFlightContext{18,6,255,false};
+    entry.ball_trajectory=BallTrajectoryContext{static_cast<std::uint16_t>((87u<<8)|17u),
+        static_cast<std::uint16_t>((152u<<8)|211u),7,11,entry.recovery->x_jitter_control,0};
+    validate_phase_session(entry);
+
+    auto c=content();
+    c.movement->profiles.ordinary[0]={0,0,0};
+    c.movement->profiles.speeds={{256,256}};
+    ControlMovementContent ctrl{};ctrl.carrier_speeds.fill(256);
+
+    auto unretired=entry;unretired.phase=FieldSessionPhase::control_ready;
+    unretired.current.field.ball_cell=field_cell_at(87,152);
+    unretired.recovery->ball_variant=0;unretired.control->decision_timer=10;
+    validate_special_flight_terminal_state(unretired);
+    const auto polled=poll_session_control(unretired,1,1,c.field_players,*c.movement,ctrl).state;
+    require(polled.phase==FieldSessionPhase::control_ready && polled.control->decision_timer==9 &&
+        polled.control->motion_requested==1,"Open-play poll did not decrement control decision_timer");
+    require(!is_saved_classic_control(polled) && is_special_flight_terminal_state(polled),
+        "Unretired flight/contact state unexpectedly routed to saved classic control");
+    rejects([&]{validate_phase_session(polled);});
+
+    // Once consumed logical flight/contact containers are retired on lifecycle control entry,
+    // is_saved_classic_control owns decision_timer 10..0, movement, and control_clock_pending.
+    auto open_play=unretired;
+    open_play.shot_flight.reset();open_play.ball_trajectory.reset();open_play.area_contact.reset();
+    require(!is_special_flight_terminal_state(open_play) && is_saved_classic_control(open_play),
+        "Retired lifecycle control state was not owned by classic open-play control");
+    const auto check_match_codec=[](const PhaseSessionState& s) {
+        validate_phase_session(s);
+        MatchRuntimeState m{};m.session=s;m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1;
+        m.retained_defense_action=std::uint8_t{0};m.ball_fraction=MatchBallFraction{17,211};
+        MatchContentIdentity id{};id[0]=1;
+        std::ostringstream out(std::ios::binary);write_match_save(out,m,id);
+        std::istringstream in(out.str(),std::ios::binary);const auto loaded=load_match_save(in,id);
+        std::ostringstream again(std::ios::binary);write_match_save(again,loaded,id);
+        require(out.str()==again.str(),"Saved classic control roundtrip changed match bytes");
+    };
+    check_match_codec(open_play);
+    for(unsigned step=0;step<11;++step)
+        open_play=poll_session_control(open_play,1,step==0?std::uint8_t{1}:std::uint8_t{0},c.field_players,*c.movement,ctrl).state,
+        check_match_codec(open_play);
+    require(open_play.phase==FieldSessionPhase::control_clock_pending && open_play.current.field.ball_x==88 &&
+        open_play.scheduling->selected_ids==std::array<std::uint8_t,5>{3,15,18,20,0} &&
+        open_play.area_sequence_result==2 && open_play.human_defense_choices,
+        "Retired lifecycle control loop failed to advance carrier and preserve physical history");
+}
+void lifecycle_retains_keeper_menu_action_43d() {
+    auto source=arrival(11);
+    source.lifecycle=ClassicMatchLifecycleContext{
+        ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::nullopt,std::nullopt};
+    source.keeper_menu_action=std::uint8_t{3};
+    source.current.field.selected_defenders=1;
+    source.scheduling->selected_ids={3,0,0,0,0};
+    source.special_move_context->prepared_strength32.reset();
+
+    auto no_lifecycle_source=source;no_lifecycle_source.lifecycle.reset();
+    rejects([&]{(void)begin_special_flight_contacts(no_lifecycle_source);});
+
+    const auto pending=begin_special_flight_contacts(source);
+    require(pending.phase==FieldSessionPhase::flight_contact_pending &&
+        pending.keeper_menu_action==std::uint8_t{3},
+        "Lifecycle flight entry dropped retained 043D keeper_menu_action");
+    validate_phase_session(pending);
+    {
+        MatchRuntimeState m{};m.session=pending;m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1;
+        m.retained_defense_action=std::uint8_t{3};m.ball_fraction=MatchBallFraction{17,211};
+        MatchContentIdentity id{};id[0]=1;
+        std::ostringstream out(std::ios::binary);write_match_save(out,m,id);
+        std::istringstream in(out.str(),std::ios::binary);const auto loaded=load_match_save(in,id);
+        require(loaded.session.keeper_menu_action==std::uint8_t{3} && loaded.retained_defense_action==std::uint8_t{3},
+            "Lifecycle flight pending codec lost retained 043D");
+    }
+
+    const auto compared=compare_special_flight_contact(pending,content(3));
+    require(compared.keeper_menu_action==std::uint8_t{3},
+        "Flight comparison cleared retained lifecycle keeper_menu_action");
+    validate_phase_session(compared);
+
+    const auto finished=finish_special_flight_contact(compared,observed(),content(3));
+    require(finished.route==GeneralPassContactRoute::intercepted,
+        "Lifecycle retained 043D fixture did not intercept");
+    auto terminal=finished.state;terminal.phase=FieldSessionPhase::player_control;
+    require(terminal.keeper_menu_action==std::uint8_t{3},
+        "Flight terminal lost retained lifecycle keeper_menu_action");
+    validate_special_flight_terminal_state(terminal);validate_phase_session(terminal);
+
+    auto no_lifecycle=pending;no_lifecycle.lifecycle.reset();
+    rejects([&]{validate_special_flight_session_state(no_lifecycle);});
+    auto no_lifecycle_compared=compared;no_lifecycle_compared.lifecycle.reset();
+    rejects([&]{validate_special_flight_session_state(no_lifecycle_compared);});
+    auto no_lifecycle_terminal=terminal;no_lifecycle_terminal.lifecycle.reset();
+    rejects([&]{validate_special_flight_terminal_state(no_lifecycle_terminal);});
+}
+void lifecycle_loose_shot_flight_without_special_context_completes_to_recovery_and_terminals() {
+    auto check_roundtrip=[](const PhaseSessionState& s) {
+        validate_phase_session(s);
+        std::ostringstream phase_out(std::ios::binary);write_phase_session(phase_out,s);
+        std::istringstream phase_in(phase_out.str(),std::ios::binary);const auto loaded_phase=load_phase_session(phase_in);
+        require(!loaded_phase.special_move_context,"Codec fabricated special_move_context on ordinary lifecycle loose shot");
+        MatchRuntimeState m{};m.session=s;m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1;
+        m.retained_defense_action=std::uint8_t{0};m.ball_fraction=MatchBallFraction{17,211};
+        MatchContentIdentity id{};id[0]=1;
+        std::ostringstream out(std::ios::binary);write_match_save(out,m,id);
+        std::istringstream in(out.str(),std::ios::binary);const auto loaded=load_match_save(in,id);
+        std::ostringstream again(std::ios::binary);write_match_save(again,loaded,id);
+        require(out.str()==again.str() && !loaded.session.special_move_context,
+            "Match codec lost byte equality or fabricated special_move_context");
+    };
+    auto base_loose=[&](unsigned side=0) {
+        auto s=arrival(side);
+        s.lifecycle=ClassicMatchLifecycleContext{
+            ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::nullopt,std::nullopt};
+        s.special_move_context.reset();
+        s.action->move_effect=0;s.action->power=61;s.action->cursor=1;
+        s.recovery->attack_subtype=0;s.recovery->ball_variant=1;
+        auto& f=s.current.field;
+        f.ball_x=side?100:180;f.ball_y=124;f.ball_cell=field_cell_at(f.ball_x,f.ball_y);
+        for(auto& p:f.motion){
+            p.x=static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|17u);
+            p.y=static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|211u);
+        }
+        s.shot_flight=ShotFlightContext{18,f.ball_cell,255,true};
+        s.ball_trajectory->x=static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|17u);
+        s.ball_trajectory->y=static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|211u);
+        s.area_defender_cursor=0;s.area_sequence_result=255;
+        return s;
+    };
+    auto c=content(0);c.movement->profiles.ordinary[0]={0,0,0};c.movement->profiles.speeds={{256,256}};
+    auto c1=content(1);c1.movement->profiles=c.movement->profiles;
+
+    // Full loose-ball defender loop (49 -> 594 -> 595 -> 594 -> 595 -> 49 -> 51 -> recovered_owner).
+    auto source=base_loose(0);check_roundtrip(source);
+    auto step=begin_special_flight_contacts(source);
+    require(step.phase==FieldSessionPhase::flight_contact_pending && !step.special_move_context &&
+        step.shot_flight->loose_ball,"Loose lifecycle flight entry lost state or fabricated special_move_context");
+    check_roundtrip(step);
+
+    step=compare_special_flight_contact(step,c1);
+    require(step.phase==FieldSessionPhase::flight_contact_result && !step.special_move_context &&
+        step.area_contact && !step.area_contact->defense_action,"First loose comparison changed context");
+    check_roundtrip(step);
+
+    auto adv=finish_special_flight_contact(step,observed(std::nullopt),c1);
+    require(adv.route==GeneralPassContactRoute::next_defender && !adv.state.special_move_context,
+        "First loose defender did not advance to next defender");
+    step=adv.state;step.phase=FieldSessionPhase::flight_contact_pending;check_roundtrip(step);
+
+    step=compare_special_flight_contact(step,c);
+    require(step.area_defender_cursor==1 && !step.special_move_context,"Second loose defender cursor mismatch");
+    check_roundtrip(step);
+
+    adv=finish_special_flight_contact(step,observed(std::nullopt),c);
+    require(adv.route==GeneralPassContactRoute::loop_complete && !adv.state.special_move_context &&
+        !adv.state.current.field.selected_defenders && !adv.state.current.field.elapsed,
+        "Final loose defender did not complete flight loop cleanly");
+    step=adv.state;step.area_contact.reset();step.phase=FieldSessionPhase::ball_arrival_callback;
+    check_roundtrip(step);
+
+    const auto loose_entry=continue_session_unopposed_arrival(step);
+    require(loose_entry.phase==FieldSessionPhase::shot_loose_recovery && !loose_entry.special_move_context,
+        "Completed loose flight loop did not transition 49 -> 51");
+    check_roundtrip(loose_entry);
+    const auto recovered=advance_session_shot_loose_recovery(loose_entry,c.field_players,*c.movement).state;
+    require(recovered.phase==FieldSessionPhase::recovered_owner && !recovered.special_move_context,
+        "Loose recovery did not reach recovered_owner cleanly");
+    validate_phase_session(recovered);
+
+    // Added-time clock resume without special_move_context on loose ball.
+    auto added=base_loose(0);added.current.clock.remaining=1;added.current.clock.extra_time=2;
+    auto added_compared=compare_special_flight_contact(begin_special_flight_contacts(added),c);
+    auto added_pause=finish_special_flight_contact(added_compared,observed(std::nullopt),c);
+    require(added_pause.route==GeneralPassContactRoute::added_time && !added_pause.state.special_move_context,
+        "Loose added-time pause lost clock route");
+    auto clock_pending=added_pause.state;clock_pending.phase=FieldSessionPhase::flight_contact_added_time;
+    check_roundtrip(clock_pending);
+    const auto resumed=resume_special_flight_contact_after_clock(clock_pending,c);
+    require(resumed.route==GeneralPassContactRoute::next_defender && !resumed.state.special_move_context,
+        "Loose added-time resume failed");
+
+    // Result 2 (blocked_ball) and Result 3 (intercepted) without special_move_context.
+    for(unsigned code:{2u,3u}) {
+        auto s=base_loose(11);auto cfg=content(code);cfg.movement->profiles=c.movement->profiles;
+        auto comp=compare_special_flight_contact(begin_special_flight_contacts(s),cfg);
+        auto fin=finish_special_flight_contact(comp,observed(std::nullopt),cfg);
+        require(fin.route==(code==2?GeneralPassContactRoute::blocked_ball:GeneralPassContactRoute::intercepted) &&
+            !fin.state.special_move_context,"Loose terminal result route mismatch");
+        auto term=fin.state;
+        term.phase=code==2?FieldSessionPhase::ball_recovery:FieldSessionPhase::player_control;
+        require(is_special_flight_terminal_state(term),"Loose terminal state lost ownership");
+        validate_special_flight_terminal_state(term);check_roundtrip(term);
+        if(code==2) {
+            const auto b=recover_general_blocked_pass(term,*term.ball_trajectory,c);
+            require(!b.restart && !b.state.special_move_context,"Loose blocked recovery expected interior restart entry");
+            auto entry=b.state;entry.ball_trajectory=b.trajectory;entry.phase=FieldSessionPhase::restart_area_entry;
+            validate_special_flight_terminal_state(entry);check_roundtrip(entry);
+        } else {
+            auto unretired_ready=term;unretired_ready.phase=FieldSessionPhase::control_ready;
+            unretired_ready.current.field.selected_defenders=0;unretired_ready.recovery->ball_variant=0;
+            unretired_ready.control->decision_timer=10;
+            unretired_ready.current.field.ball_cell=field_cell_at(
+                unretired_ready.current.field.ball_x,unretired_ready.current.field.ball_y);
+            require(is_special_flight_terminal_state(unretired_ready),"Unretired loose control_ready lost ownership");
+            validate_special_flight_terminal_state(unretired_ready);
+
+            const auto ready=prepare_session_control(term).state;
+            require(ready.phase==FieldSessionPhase::control_ready && !ready.special_move_context &&
+                is_saved_classic_control(ready),"Loose intercept did not enter classic open-play control");
+            check_roundtrip(ready);
+        }
+    }
+
+    // Period end without special_move_context.
+    auto period=base_loose(0);period.current.clock.remaining=0;period.current.clock.extra_time=0;
+    auto pfin=finish_special_flight_contact(compare_special_flight_contact(begin_special_flight_contacts(period),c),observed(std::nullopt),c);
+    require(pfin.route==GeneralPassContactRoute::period_end && !pfin.state.special_move_context,
+        "Loose period-end route mismatch");
+    auto whistle=pfin.state;whistle.phase=FieldSessionPhase::period_end;
+    validate_special_flight_terminal_state(whistle);check_roundtrip(whistle);
+
+    // Strict !lifecycle preservation: dropping lifecycle must still reject atomically without mutating state.
+    auto strict_source=base_loose(0);strict_source.lifecycle.reset();
+    const auto strict_source_bytes=field_bytes(strict_source);
+    rejects([&]{(void)begin_special_flight_contacts(strict_source);});
+    require(field_bytes(strict_source)==strict_source_bytes,"Rejected !lifecycle flight entry mutated caller");
+
+    for(auto bad:{begin_special_flight_contacts(source),compare_special_flight_contact(begin_special_flight_contacts(source),c),clock_pending}) {
+        bad.lifecycle.reset();
+        require(!is_special_flight_session_state(bad),"!lifecycle && !special_move_context claimed flight session ownership");
+        rejects([&]{validate_special_flight_session_state(bad);});
+    }
+    auto blocked_term=finish_special_flight_contact(
+        compare_special_flight_contact(begin_special_flight_contacts(base_loose(0)),content(2)),observed(std::nullopt),content(2)).state;
+    blocked_term.phase=FieldSessionPhase::ball_recovery;
+    for(auto bad:{blocked_term,whistle}) {
+        bad.lifecycle.reset();
+        require(!is_special_flight_terminal_state(bad),"!lifecycle && !special_move_context claimed flight terminal ownership");
+        rejects([&]{validate_special_flight_terminal_state(bad);});
+    }
+}
+void lifecycle_added_time_0615_bit128_resumes_both_sides() {
+    auto check_roundtrip=[](const PhaseSessionState& s) {
+        std::ostringstream out(std::ios::binary);write_phase_session(out,s);
+        std::istringstream in(out.str(),std::ios::binary);const auto loaded=load_phase_session(in);
+        std::ostringstream again(std::ios::binary);write_phase_session(again,loaded);
+        require(again.str()==out.str(),"Flight bit-128 added-time roundtrip mismatch");
+    };
+    for(const unsigned side:{0u,11u}) {
+        for(const bool with_smc:{true,false}) {
+            for(const unsigned code:{1u,2u,3u}) {
+                auto source=arrival(side);
+                source.lifecycle=ClassicMatchLifecycleContext{
+                    ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::nullopt,std::nullopt};
+                if(!with_smc) {
+                    source.special_move_context.reset();
+                    source.action->move_effect=0;source.action->power=61;
+                    source.recovery->attack_subtype=0;source.shot_flight->loose_ball=true;
+                }
+                if(code==1)source.current.field.selected_defenders=1;
+                source.current.clock={1,2,0,192,128};
+                source.control->travel_accumulator=4660;
+                source.control->display_parameter=0;
+                source.control->motion_requested=5;
+                source.experience->totals[10]=0x552a;
+
+                auto cfg=content(code);
+                if(!with_smc){cfg.movement->profiles.ordinary[0]={0,0,0};cfg.movement->profiles.speeds={{256,256}};}
+                const auto compared=compare_special_flight_contact(begin_special_flight_contacts(source),cfg);
+                const auto obs=observed(with_smc?std::optional<std::uint8_t>{std::uint8_t{128}}:std::nullopt);
+                const auto paused=finish_special_flight_contact(compared,obs,cfg);
+                require(paused.route==GeneralPassContactRoute::added_time && !paused.state.current.clock.remaining &&
+                    paused.state.current.clock.extra_time==2 && !paused.state.current.clock.ball_mode &&
+                    paused.state.current.clock.script_flags==128,
+                    "Special flight added-time did not preserve bit 7 while clearing bit 6");
+
+                auto pending=paused.state;pending.phase=FieldSessionPhase::flight_contact_added_time;
+                validate_special_flight_session_state(pending);check_roundtrip(pending);
+
+                const auto before=field_bytes(pending);
+                const auto resumed=resume_special_flight_contact_after_clock(pending,cfg);
+                const auto expected_route=code==1?GeneralPassContactRoute::loop_complete:
+                    code==2?GeneralPassContactRoute::blocked_ball:GeneralPassContactRoute::intercepted;
+                require(resumed.route==expected_route &&
+                    resumed.state.current.clock.script_flags==128 &&
+                    resumed.state.current.clock.ball_mode==128 &&
+                    resumed.state.control->travel_accumulator==0 &&
+                    resumed.state.control->display_parameter==2 &&
+                    resumed.state.control->motion_requested==0 &&
+                    resumed.state.experience->totals[10]==0x012a &&
+                    field_bytes(pending)==before,
+                    "Lifecycle special flight bit-128 added-time resume failed $1F:E233 writes");
+
+                auto check_state=resumed.state;
+                check_state.phase=code==1?FieldSessionPhase::ball_arrival_callback:
+                    code==2?FieldSessionPhase::ball_recovery:FieldSessionPhase::player_control;
+                if(code==1) {
+                    check_state.area_contact.reset();
+                    validate_phase_session(check_state);
+                } else {
+                    if(with_smc)check_state.scheduling->selected_ids={side?std::uint8_t{1}:std::uint8_t{12},
+                        side?std::uint8_t{2}:std::uint8_t{13},0,0,0};
+                    validate_special_flight_terminal_state(check_state);
+                    validate_phase_session(check_state);
+                }
+                check_roundtrip(check_state);
+            }
+        }
+    }
+    auto multi=arrival(11);
+    multi.lifecycle=ClassicMatchLifecycleContext{
+        ClassicMatchLifecycleStage::timed_match,std::uint8_t{0},std::uint8_t{0},std::nullopt,std::nullopt};
+    multi.current.clock={1,2,0,192,128};
+    multi.control->travel_accumulator=4660;multi.control->motion_requested=5;
+    multi.experience->totals[10]=0x552a;
+    auto multi_paused=finish_special_flight_contact(
+        compare_special_flight_contact(begin_special_flight_contacts(multi),content(1)),observed(),content(1)).state;
+    multi_paused.phase=FieldSessionPhase::flight_contact_added_time;
+    const auto multi_resumed=resume_special_flight_contact_after_clock(multi_paused,content(1));
+    require(multi_resumed.route==GeneralPassContactRoute::next_defender &&
+        multi_resumed.state.current.clock.script_flags==128 && multi_resumed.state.current.clock.ball_mode==128 &&
+        multi_resumed.state.control->travel_accumulator==0 && multi_resumed.state.control->display_parameter==2 &&
+        multi_resumed.state.control->motion_requested==0 && multi_resumed.state.experience->totals[10]==0x012a,
+        "Next-defender special flight bit-128 resume failed $1F:E233 writes");
+    auto next_pending=multi_resumed.state;next_pending.phase=FieldSessionPhase::flight_contact_pending;
+    validate_special_flight_session_state(next_pending);validate_phase_session(next_pending);
+
+    auto inactive=multi_paused;inactive.current.clock.script_flags=0;inactive.control->motion_requested=5;
+    const auto inactive_resumed=resume_special_flight_contact_after_clock(inactive,content(1));
+    require(!inactive_resumed.state.current.clock.script_flags && !inactive_resumed.state.current.clock.ball_mode &&
+        inactive_resumed.state.control->travel_accumulator==4660 && inactive_resumed.state.control->display_parameter==0 &&
+        inactive_resumed.state.control->motion_requested==5 && inactive_resumed.state.experience->totals[10]==0x032a,
+        "Inactive $0615 falsely triggered $1F:E233 writes");
+
+    auto strict=multi_paused;strict.lifecycle.reset();
+    const auto strict_bytes=field_bytes(strict);
+    rejects([&]{(void)resume_special_flight_contact_after_clock(strict,content(1));});
+    require(field_bytes(strict)==strict_bytes,"Rejected !lifecycle bit-128 special flight mutated caller");
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -365,6 +824,11 @@ int main() {
         {"recovered_control",recovered_flight_control_allows_result_two_after_actual_movement},
         {"terminal_dispatch",terminal_dispatch_requires_the_actual_shot_field_contact_role},
         {"unknown_hdc",shot_flight_never_requires_or_fabricates_unread_human_choice_history},
+        {"lifecycle_tail",lifecycle_retains_inactive_selected_id_tail_bytes},
+        {"lifecycle_open_play",lifecycle_open_play_control_rejects_unretired_timer_nine_and_requires_retired_classic_control},
+        {"lifecycle_43d",lifecycle_retains_keeper_menu_action_43d},
+        {"lifecycle_loose_no_smc",lifecycle_loose_shot_flight_without_special_context_completes_to_recovery_and_terminals},
+        {"lifecycle_0615_bit128",lifecycle_added_time_0615_bit128_resumes_both_sides},
         {"guards",malformed_phase_prefix_content_and_aliases_are_rejected}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& error){++failed;std::cerr<<"FAIL "<<test.first<<": "<<error.what()<<'\n';}

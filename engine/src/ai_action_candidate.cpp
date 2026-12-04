@@ -29,9 +29,9 @@ AiKeeperChoice choose_opponent_keeper_action(const FieldPlayerRecord& player,con
  if(row>=content.rows.size())throw std::invalid_argument("Unsupported keeper AI row");
  std::array<std::uint8_t,4> candidates{};for(unsigned i=0;i<4;++i)candidates[i]=content.rows[row][4*category+i];
  const auto action=choose_ai_action_candidate(candidates,random);
- // The first-fixture generic keeper uses actions5/6 with subtype0 on route3.
- // Other new actions and unobserved keeper profiles remain guarded.
- if(action>3 && !(route==3 && (action==5 || action==6) && player.type==0 && !(player.flags&128u) && content.team_id==3))
+ // Original direct route3 uses generic keeper actions5/6 with subtype0.
+ // Named profiles and other action/route combinations remain guarded.
+ if(action>3 && !(route==3 && (action==5 || action==6) && player.type==0 && !(player.flags&128u)))
   throw std::invalid_argument("Unsupported keeper AI action");
  std::uint8_t subtype=0;
  if(action==0){if(player.type>=content.special_options.size())throw std::invalid_argument("Missing keeper special options");const auto options=content.special_options[player.type];if(options[0] || options[1])subtype=options[0];}
@@ -101,9 +101,8 @@ AiAreaPlan plan_ai_area_action(std::uint8_t type,std::uint8_t flags,std::uint8_t
  if(carrier<12 || carrier>21 || (variant!=1 && variant!=2))throw std::invalid_argument("Unsupported opponent area context");
  const auto choice=choose_ai_area_candidate(type,flags,alternate,ball_x,ball_y,first,content);
  if(choice.candidate!=2){const auto action=choose_ai_area_action(type,flags,alternate,ball_x,ball_y,first,content);return {action.action,action.subtype,first,std::nullopt,std::nullopt};}
- // Original attack action1 handler8D41 skips special options for nonzero variant.
- // Raw types beyond the captured original option-group table remain unsupported.
- if(type>=118)throw std::invalid_argument("Unrepresented original AI move-option group");
+ // Original attack action1 handler8D41 (`LDA $044E; BNE`) exits before reading
+ // the 118-entry special-option table whenever ball_variant is nonzero.
  const auto target=choose_profiled_ai_area_recipient(type,flags,alternate,carrier,ball_x,first,second,teammates,content);
  return {target.action,0,target.random_first,target.recipient,target.cell};
 }

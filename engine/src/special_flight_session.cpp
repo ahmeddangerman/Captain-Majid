@@ -17,19 +17,21 @@ GeneralPassComparison retained_comparison(const PhaseSessionState& s) {
 GeneralPassContactAdvance retire_movement_scratch(GeneralPassContactAdvance value) {
     // Actual88E2 C606 repurposes32/33 as an unmodeled pointer. It does not
     // establish a new prepared strength, nor erase the independent aliases.
-    if(value.route==GeneralPassContactRoute::intercepted)
+    if(value.route==GeneralPassContactRoute::intercepted && value.state.special_move_context)
         value.state.special_move_context->prepared_strength32.reset();
     return value;
 }
 void physical_context(const PhaseSessionState& s) {
-    if(!s.special_move_context || !s.action || !s.control || !s.recovery || !s.scheduling ||
+    if((!s.lifecycle && !s.special_move_context) || !s.action || !s.control || !s.recovery || !s.scheduling ||
         !s.experience || !s.shot_flight || !s.ball_trajectory ||
-        s.action->action || (s.phase!=P::keeper_area_prepared && s.action->menu_route) || s.special_move_context->menu ||
+        s.action->action || (s.phase!=P::keeper_area_prepared && s.action->menu_route) ||
+        (s.special_move_context && s.special_move_context->menu) ||
         s.saved_ball_flight_flag || s.shot_flight->counter!=255 || s.shot_flight->destination>=240 ||
         s.recovery->ball_variant>2 || (s.recovery->attack_subtype&64u) || s.recovery->opposing_player>21 ||
         s.control->controlled_player>10 || (s.control->facing!=0 && s.control->facing!=64) ||
         (s.keeper_area && s.keeper_area->selection_counter!=255))invalid();
-    if(s.boundary_restart || s.pending || s.shot_progress || s.keeper_decision || s.keeper_menu_action ||
+    if(s.boundary_restart || s.pending || s.shot_progress || s.keeper_decision ||
+        (!s.lifecycle && s.keeper_menu_action) ||
         s.area_defense || s.area_ai_target || s.area_pass_contact || s.clearance_flight || s.clearance_race ||
         s.restart_options || s.kickoff_receiver || s.area_special_option || s.area_special_pressed ||
         s.area_special_decision || s.area_action4_restart || s.area_action4_restart_power ||
@@ -44,24 +46,38 @@ void physical_context(const PhaseSessionState& s) {
     validate_experience_state(*s.experience);
 }
 void contact_aliases(const PhaseSessionState& s,bool prepared_strength) {
-    if(!s.area_contact)invalid();const auto& c=*s.area_contact;const auto& aliases=*s.special_move_context;
+    if(!s.area_contact || (!s.lifecycle && !s.special_move_context))invalid();
+    const auto& c=*s.area_contact;
     if(c.cursor>=5 || c.cursor!=s.area_defender_cursor || c.defense_action || (c.defense_subtype&127u) || c.effect || c.weakened ||
-        c.defender_power>255 || c.cost>1023 || c.result>3 || c.result!=s.area_sequence_result ||
-        aliases.defense_effect445!=std::optional<std::uint8_t>{c.effect} ||
-        aliases.defense_subtype43e!=std::optional<std::uint8_t>{c.defense_subtype} ||
-        aliases.move_cost43f!=std::optional<std::uint16_t>{c.cost} ||
-        (prepared_strength?aliases.prepared_strength32!=std::optional<std::uint16_t>{c.defender_power}:
-            bool(aliases.prepared_strength32)))invalid();
+        c.defender_power>255 || c.cost>1023 || c.result>3 || c.result!=s.area_sequence_result)invalid();
+    if(s.special_move_context) {
+        const auto& aliases=*s.special_move_context;
+        if(aliases.defense_effect445!=std::optional<std::uint8_t>{c.effect} ||
+            aliases.defense_subtype43e!=std::optional<std::uint8_t>{c.defense_subtype} ||
+            aliases.move_cost43f!=std::optional<std::uint16_t>{c.cost} ||
+            (prepared_strength?aliases.prepared_strength32!=std::optional<std::uint16_t>{c.defender_power}:
+                bool(aliases.prepared_strength32)))invalid();
+    }
+}
+void validate_selected_prefix(const PhaseSessionState& s,std::uint8_t team_side) {
+    std::array<bool,22> seen{};
+    for(unsigned i=0;i<s.scheduling->selected_ids.size();++i) {
+        const auto id=s.scheduling->selected_ids[i];
+        if(i<s.current.field.selected_defenders) {
+            if(id<=team_side || id>team_side+10u || seen[id])invalid();
+            seen[id]=true;
+        } else if(!s.lifecycle && id)invalid();
+    }
 }
 }
 bool is_special_flight_session_state(const PhaseSessionState& s) noexcept {
-    return s.special_move_context && !s.boundary_restart && (s.phase==P::flight_contact_pending ||
+    return (s.special_move_context || s.lifecycle) && !s.boundary_restart && (s.phase==P::flight_contact_pending ||
         s.phase==P::flight_contact_result || s.phase==P::flight_contact_added_time);
 }
 bool is_special_flight_terminal_state(const PhaseSessionState& s) noexcept {
     // Shared lower phases also carry keeper, initial-area, and pass history.
     // Only the actual numeric0 flight contact identifies this handler's role.
-    return s.special_move_context && !s.boundary_restart && !s.keeper_decision &&
+    return (s.special_move_context || s.lifecycle) && !s.boundary_restart && !s.keeper_decision &&
         s.action && !s.action->action && !s.saved_ball_flight_flag && s.shot_flight &&
         s.shot_flight->counter==255 && s.ball_trajectory && !s.ball_trajectory->flags &&
         s.area_contact && !s.area_contact->defense_action &&
@@ -81,13 +97,7 @@ void validate_special_flight_terminal_state(const PhaseSessionState& s) {
             !f.selected_defenders || f.selected_defenders>(f.side==0?5u:4u) ||
             s.area_defender_cursor>=f.selected_defenders ||
             s.recovery->opposing_player!=s.scheduling->selected_ids[s.area_defender_cursor])invalid();
-        std::array<bool,22> seen{};const auto other=f.side^11u;
-        for(unsigned i=0;i<s.scheduling->selected_ids.size();++i) {
-            const auto id=s.scheduling->selected_ids[i];
-            if(i<f.selected_defenders) {
-                if(id<=other || id>other+10u || seen[id])invalid();seen[id]=true;
-            } else if(id)invalid();
-        }
+        validate_selected_prefix(s,static_cast<std::uint8_t>(f.side^11u));
         return;
     }
     if(s.phase==P::control_ready) {
@@ -96,10 +106,10 @@ void validate_special_flight_terminal_state(const PhaseSessionState& s) {
             field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell)invalid();
         const auto& carrier=f.motion[field_motion_index(f.ball_owner)];
         if((carrier.x>>8)!=f.ball_x || (carrier.y>>8)!=f.ball_y)invalid();
-        for(const auto id:s.scheduling->selected_ids)if(id)invalid();
+        validate_selected_prefix(s,f.side);
     } else if(outside) {
         if(s.area_sequence_result!=2 || f.selected_defenders || field_cell_at(f.ball_x,f.ball_y)!=255)invalid();
-        for(const auto id:s.scheduling->selected_ids)if(id)invalid();
+        validate_selected_prefix(s,f.side);
         for(const auto& player:f.motion)if(player.status)invalid();
         for(const auto& keeper:f.keepers)if(keeper.penalty || keeper.stun)invalid();
     } else if(recovered) {
@@ -109,35 +119,23 @@ void validate_special_flight_terminal_state(const PhaseSessionState& s) {
             if(!s.keeper_area || !in_field_goal_area(f.ball_x,f.ball_y) ||
                 s.action->menu_route!=((f.ball_x<80?0:11)==f.side?2:1) ||
                 f.selected_defenders>(f.side==0?5u:4u))invalid();
-            std::array<bool,22> seen{};const auto other=f.side^11u;
-            for(unsigned i=0;i<s.scheduling->selected_ids.size();++i) {
-                const auto id=s.scheduling->selected_ids[i];
-                if(i<f.selected_defenders) {
-                    if(id<=other || id>other+10u || seen[id])invalid();seen[id]=true;
-                } else if(id)invalid();
-            }
+            validate_selected_prefix(s,static_cast<std::uint8_t>(f.side^11u));
         } else {
             if(f.selected_defenders || ((s.phase==P::restart_possession_pending || s.phase==P::restart_control_entry) &&
                 in_field_goal_area(f.ball_x,f.ball_y)))invalid();
-            for(const auto id:s.scheduling->selected_ids)if(id)invalid();
+            validate_selected_prefix(s,f.side);
         }
     } else if(blocked) {
         if(s.area_sequence_result!=2)invalid();
         if(f.selected_defenders)invalid();const auto other=f.side^11u;
         if(s.recovery->opposing_player<=other || s.recovery->opposing_player>other+10u)invalid();
-        for(const auto id:s.scheduling->selected_ids)if(id)invalid();
+        validate_selected_prefix(s,f.side);
     } else {
         if(s.area_sequence_result!=3 || !f.selected_defenders || f.selected_defenders>(f.side==0?4u:5u) ||
             s.area_defender_cursor>=f.selected_defenders || f.elapsed ||
             s.recovery->opposing_player!=f.ball_owner ||
             s.scheduling->selected_ids[s.area_defender_cursor]!=f.ball_owner)invalid();
-        std::array<bool,22> seen{};
-        for(unsigned i=0;i<s.scheduling->selected_ids.size();++i) {
-            const auto id=s.scheduling->selected_ids[i];
-            if(i<f.selected_defenders) {
-                if(id<=f.side || id>f.side+10u || seen[id])invalid();seen[id]=true;
-            } else if(id)invalid();
-        }
+        validate_selected_prefix(s,f.side);
     }
 }
 void validate_special_flight_session_state(const PhaseSessionState& s) {
@@ -147,13 +145,7 @@ void validate_special_flight_session_state(const PhaseSessionState& s) {
     if(!f.selected_defenders || f.selected_defenders>(f.side==0?5u:4u) ||
         s.area_defender_cursor>=f.selected_defenders ||
         (!blocked_clock && field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell))invalid();
-    std::array<bool,22> seen{};const auto opposing=f.side^11u;
-    for(unsigned i=0;i<s.scheduling->selected_ids.size();++i) {
-        const auto id=s.scheduling->selected_ids[i];
-        if(i<f.selected_defenders) {
-            if(id<=opposing || id>opposing+10 || seen[id])invalid();seen[id]=true;
-        } else if(id)invalid();
-    }
+    validate_selected_prefix(s,static_cast<std::uint8_t>(f.side^11u));
     if(s.phase==P::flight_contact_pending) {
         // Before the first stat write the prior result/aliases are residue.
         // A later loop may retain the just-completed nonterminal contact.
@@ -183,9 +175,12 @@ PhaseSessionState compare_special_flight_contact(const PhaseSessionState& input,
     const auto& c=compared.contact;const auto& p=compared.preparation;
     state.area_contact=AreaContactContext{state.area_defender_cursor,0,c.subtype,p.move_effect,c.defender_power,
         p.stamina_cost,c.strength,c.loss,c.score,c.result_code,false};
-    state.area_sequence_result=c.result_code;auto& aliases=*state.special_move_context;
-    aliases.defense_effect445=p.move_effect;aliases.defense_subtype43e=c.subtype;
-    aliases.move_cost43f=p.stamina_cost;aliases.prepared_strength32=c.defender_power;
+    state.area_sequence_result=c.result_code;
+    if(state.special_move_context) {
+        auto& aliases=*state.special_move_context;
+        aliases.defense_effect445=p.move_effect;aliases.defense_subtype43e=c.subtype;
+        aliases.move_cost43f=p.stamina_cost;aliases.prepared_strength32=c.defender_power;
+    }
     state.recovery->ball_variant=saved_variant;state.phase=P::flight_contact_result;
     validate_special_flight_session_state(state);return state;
 }
@@ -209,8 +204,17 @@ GeneralPassContactAdvance finish_special_flight_contact(const PhaseSessionState&
 }
 GeneralPassContactAdvance resume_special_flight_contact_after_clock(const PhaseSessionState& input,const ShotContent& content) {
     validate_special_flight_session_state(input);if(input.phase!=P::flight_contact_added_time)invalid();
-    if(input.current.clock.script_flags&128u)
-        throw std::invalid_argument("Flight added-time active-control continuation remains unobserved");
-    return retire_movement_scratch(resume_general_flight_contact_after_clock(input,0,content));
+    auto state=input;
+    if(state.current.clock.script_flags&128u) {
+        if(!state.lifecycle)
+            throw std::invalid_argument("Flight added-time active-control continuation remains unobserved");
+        // $1E:D217 (BIT $0615) -> $1F:E233 sets active control flags and resets
+        // travel/display/motion scratch alongside the $0469 display high byte.
+        state.current.clock.script_flags=128;state.current.clock.ball_mode=128;
+        state.control->travel_accumulator=0;state.control->display_parameter=2;
+        state.control->motion_requested=0;
+        state.experience->totals[10]=static_cast<std::uint16_t>((state.experience->totals[10]&255u)|256u);
+    }
+    return retire_movement_scratch(resume_general_flight_contact_after_clock(state,0,content));
 }
 }

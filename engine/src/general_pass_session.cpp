@@ -38,6 +38,28 @@ GeneralPassContactAdvance finish_general_flight_contact(const PhaseSessionState&
  return finish_general_flight_numeric(state,compared,content,
   coupled_flight_defense_action(state.action->action,flag,content));
 }
+GeneralFlightResultTail apply_general_flight_result_tail(const PhaseSessionState& input,
+ const GeneralPassComparison& compared,std::uint8_t defense_action,const ShotContent& content) {
+ validate_general_flight_numeric_input(input,compared,content,defense_action);
+ const auto id=compared.defender;
+ GeneralFlightResultTail result{input};auto& state=result.state;auto& f=state.current.field;
+ const auto code=compared.contact.result_code;state.area_sequence_result=code;state.recovery->opposing_player=id;
+ if(code==1)state.action->power=reduce_action_strength(state.action->power,compared.contact.loss);
+ const auto rewarded=code<2?f.ball_owner:id;
+ for(unsigned i=0;i<(code==2?2u:1u);++i)
+  state.experience=award_player_experience(*state.experience,f.roster[rewarded].type,code<2?1:2,*content.experience).state;
+ if(code==2) {
+  const auto& defender=f.motion[field_motion_index(id)];
+  f.ball_x=static_cast<std::uint8_t>(defender.x>>8);f.ball_y=static_cast<std::uint8_t>(defender.y>>8);
+  if(state.ball_trajectory) {
+   state.ball_trajectory->x=static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|(state.ball_trajectory->x&255u));
+   state.ball_trajectory->y=static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|(state.ball_trajectory->y&255u));
+  }
+ }
+ const auto clock=apply_contact_prelude({state.current,id,defense_action,code<2},*content.contact);
+ state.current=clock.state;result.clock=clock.clock.continuation;
+ return result;
+}
 GeneralPassContactAdvance acknowledge_general_flight_contact(const PhaseSessionState& input,
  const GeneralPassComparison& compared,std::uint8_t flag,const ShotContent& content,
  std::optional<std::uint8_t> sample) {
@@ -101,29 +123,22 @@ static void validate_general_flight_numeric_input(const PhaseSessionState& input
 }
 static GeneralPassContactAdvance finish_general_flight_numeric(const PhaseSessionState& input,
  const GeneralPassComparison& compared,const ShotContent& content,std::uint8_t defense_action) {
- validate_general_flight_numeric_input(input,compared,content,defense_action);
- const auto id=compared.defender;
- GeneralPassContactAdvance result{input};auto& state=result.state;auto& f=state.current.field;
- const auto code=compared.contact.result_code;state.area_sequence_result=code;state.recovery->opposing_player=id;
- if(code==1)state.action->power=reduce_action_strength(state.action->power,compared.contact.loss);
- const auto rewarded=code<2?f.ball_owner:id;
- for(unsigned i=0;i<(code==2?2u:1u);++i)
-  state.experience=award_player_experience(*state.experience,f.roster[rewarded].type,code<2?1:2,*content.experience).state;
- if(code==2) {
-  const auto& defender=f.motion[field_motion_index(id)];
-  f.ball_x=static_cast<std::uint8_t>(defender.x>>8);f.ball_y=static_cast<std::uint8_t>(defender.y>>8);
-  if(state.ball_trajectory) {
-   state.ball_trajectory->x=static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|(state.ball_trajectory->x&255u));
-   state.ball_trajectory->y=static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|(state.ball_trajectory->y&255u));
-  }
- }
- const auto clock=apply_contact_prelude({state.current,id,defense_action,code<2},*content.contact);
- state.current=clock.state;result.clock=clock.clock.continuation;
+ const auto numeric=apply_general_flight_result_tail(input,compared,defense_action,content);
+ GeneralPassContactAdvance result{numeric.state};result.clock=numeric.clock;
  if(result.clock!=ClockContinuation::ready) {
   result.route=result.clock==ClockContinuation::period_end?GeneralPassContactRoute::period_end:GeneralPassContactRoute::added_time;
   return result;
  }
- return resume_general_flight_numeric(state,content);
+ return resume_general_flight_numeric(result.state,content);
+}
+static void advance_pass_field_phase(PhaseSessionState& state,const ShotContent& content) {
+ const auto moved=advance_field_phase(state.current.field,content.field_players,*content.movement);
+ state.current.field=moved.state;
+ // Completed $C606 profile loads reuse $32/$33 as scratch when players move.
+ if(state.lifecycle && !moved.players.empty() && state.special_move_context) {
+  state.special_move_context->prepared_strength32.reset();
+  if(!has_special_move_context_data(*state.special_move_context))state.special_move_context.reset();
+ }
 }
 static GeneralPassContactAdvance resume_general_flight_numeric(const PhaseSessionState& input,const ShotContent& content) {
  if(!input.recovery || !input.scheduling || !input.action || input.area_sequence_result>3 ||
@@ -137,7 +152,7 @@ static GeneralPassContactAdvance resume_general_flight_numeric(const PhaseSessio
  } else if(code==3) {
   if(!content.movement)throw std::invalid_argument("General pass interception requires original movement content");
   f.side=id<11?0:11;f.ball_owner=id;
-  f=advance_field_phase(f,content.field_players,*content.movement).state;
+  advance_pass_field_phase(state,content);
   result.route=GeneralPassContactRoute::intercepted;
  } else {
   ++state.area_defender_cursor;
@@ -198,7 +213,7 @@ GeneralPassRecovery recover_general_blocked_pass(const PhaseSessionState& input,
   result.restart=f.ball_x>=48 && f.ball_x<208?BoundaryRestartKind::throw_in:
    ((f.ball_x&128u)==(f.side==11?128u:0u)?BoundaryRestartKind::goal_kick:BoundaryRestartKind::corner);
  } else {
-  f=advance_field_phase(f,content.field_players,*content.movement).state;
+  advance_pass_field_phase(state,content);
   BallRecoveryInput choice{f.ball_x,f.ball_y,f.ball_owner,state.recovery->opposing_player,
    f.random_first,f.random_second,f.elapsed!=0,{}, {}};
   for(unsigned n=0;n<f.motion.size();++n){const auto& p=f.motion[n];choice.players[n]={static_cast<std::uint8_t>(p.x>>8),static_cast<std::uint8_t>(p.y>>8),p.status!=0};}

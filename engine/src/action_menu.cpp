@@ -943,7 +943,24 @@ PhaseSessionState acknowledge_sampled_unaffordable_shot(const PhaseSessionState&
 PhaseSessionState begin_ordinary_human_pass_target(const PhaseSessionState& input,std::optional<std::uint8_t> home_keeper_y) {
     validate_phase_session(input);
     if (input.phase != FieldSessionPhase::attack_choice_pending || !input.action || !input.recovery ||
-        input.current.field.side != 0 || input.action->action != 1 || (input.action->menu_route != 0 && !(input.action->menu_route==2 && input.keeper_area && ((input.current.field.ball_owner==5 && ((input.current.field.ball_x==71 && input.current.field.ball_y==109 && input.current.clock.remaining==1) || (input.current.field.ball_x==76 && input.current.field.ball_y==132 && (input.current.clock.remaining==66 || input.current.clock.remaining==61)))) || ((input.current.field.ball_owner==3 && input.current.field.ball_x==60 && input.current.field.ball_y==156 && input.current.clock.remaining==48) || (input.current.field.ball_owner==3 && input.current.field.ball_x==76 && input.current.field.ball_y==132 && input.current.clock.remaining==119)) || (input.current.field.ball_owner==7 && input.current.field.ball_x==77 && input.current.field.ball_y==116 && input.current.clock.remaining==2) || (input.current.field.ball_owner==2 && input.current.field.ball_x==74 && input.current.field.ball_y==125 && !input.current.clock.remaining && input.current.clock.extra_time==3)))) || input.human_pass_cursor)
+        input.current.field.side != 0 || input.action->action != 1 || input.human_pass_cursor)
+        throw std::invalid_argument("Ordinary pass target requires a confirmed human pass and acknowledged ordinary type");
+    const bool lifecycle_area = input.lifecycle &&
+        (input.action->menu_route == 1 || input.action->menu_route == 2) && input.keeper_area;
+    const bool sampled_route2 = !input.lifecycle && input.action->menu_route == 2 && input.keeper_area &&
+        ((input.current.field.ball_owner == 5 &&
+          ((input.current.field.ball_x == 71 && input.current.field.ball_y == 109 && input.current.clock.remaining == 1) ||
+           (input.current.field.ball_x == 76 && input.current.field.ball_y == 132 &&
+            (input.current.clock.remaining == 66 || input.current.clock.remaining == 61)))) ||
+         ((input.current.field.ball_owner == 3 && input.current.field.ball_x == 60 && input.current.field.ball_y == 156 &&
+           input.current.clock.remaining == 48) ||
+          (input.current.field.ball_owner == 3 && input.current.field.ball_x == 76 && input.current.field.ball_y == 132 &&
+           input.current.clock.remaining == 119)) ||
+         (input.current.field.ball_owner == 7 && input.current.field.ball_x == 77 && input.current.field.ball_y == 116 &&
+          input.current.clock.remaining == 2) ||
+         (input.current.field.ball_owner == 2 && input.current.field.ball_x == 74 && input.current.field.ball_y == 125 &&
+          !input.current.clock.remaining && input.current.clock.extra_time == 3));
+    if (input.action->menu_route != 0 && !lifecycle_area && !sampled_route2)
         throw std::invalid_argument("Ordinary pass target requires a confirmed human pass and acknowledged ordinary type");
     OrdinaryPassTargetInitialization target{};
     if(input.current.field.ball_owner==0){
@@ -956,7 +973,9 @@ PhaseSessionState begin_ordinary_human_pass_target(const PhaseSessionState& inpu
     state.current.field.ball_y = target.ball_y;
     state.current.field.ball_cell = target.cell;
     state.current.clock.ball_mode = target.ball_mode;
-    if(!state.special_move_context) {
+    if(!state.special_move_context ||
+       (state.lifecycle && (state.action->menu_route==1 || state.action->menu_route==2) &&
+        !(state.recovery->attack_subtype&63u))) {
         state.recovery->attack_subtype = target.attack_subtype;
         state.action->move_flags = 0;
     }
@@ -1297,7 +1316,8 @@ PhaseSessionState resolve_player2_opponent_pass_target(const PhaseSessionState& 
     const auto destination=resolve_pass_target_cell(recipient,input.area_ai_target->cell,static_cast<std::uint8_t>(player.x>>8),static_cast<std::uint8_t>(player.y>>8));
     const auto length=calculate_pass_distance(input.current.field.ball_x,input.current.field.ball_y,destination,distance);
     if(recipient!=21 || destination!=94 || length!=3)throw std::invalid_argument("Unobserved opponent20 pass target or distance");
-    auto state=input;state.area_ai_target->cell=destination;state.shot_flight=ShotFlightContext{length,destination,255,false};
+    auto state=input;retire_session_area_counter_history(state);
+    state.area_ai_target->cell=destination;state.shot_flight=ShotFlightContext{length,destination,255,false};
     state.phase=FieldSessionPhase::player2_opponent_pass_target;validate_phase_session(state);return state;
 }
 PhaseSessionState resolve_ordinary_pass_flight_target(const PhaseSessionState& input,const PassDistanceContent& distance) {
@@ -1313,7 +1333,7 @@ PhaseSessionState resolve_ordinary_pass_flight_target(const PhaseSessionState& i
     const auto destination=resolve_pass_target_cell(recipient,*input.human_pass_cursor,x,y);
     const auto length=calculate_pass_distance(input.current.field.ball_x,input.current.field.ball_y,destination,distance);
     auto state=input;
-    state.sampled_field_pass=SampledFieldPassContext{recipient,destination,255,length};
+    retire_session_area_counter_history(state);state.sampled_field_pass=SampledFieldPassContext{recipient,destination,255,length};
     state.phase=FieldSessionPhase::ordinary_pass_flight_target;
     validate_phase_session(state);
     return state;

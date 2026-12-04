@@ -35,6 +35,10 @@ target_sources(captain_core PRIVATE engine/src/goal_foul_content.cpp engine/src/
 target_sources(captain_core PRIVATE engine/src/foul_wall_session.cpp)
 target_sources(captain_core PRIVATE engine/src/keeper_outcome_session.cpp)
 target_sources(captain_core PRIVATE engine/src/period_session.cpp)
+target_sources(captain_core PRIVATE engine/src/period_runtime.cpp)
+target_sources(captain_core PRIVATE engine/src/completion_runtime.cpp)
+target_sources(captain_core PRIVATE engine/src/classic_campaign_session.cpp)
+target_sources(captain_core PRIVATE engine/src/classic_kickoff_session.cpp)
 target_sources(captain_core PRIVATE engine/src/experience.cpp)
 target_sources(captain_core PRIVATE engine/src/recovery_session.cpp engine/src/keeper_session.cpp engine/src/keeper_save_session.cpp engine/src/goal_session.cpp engine/src/kickoff_selection.cpp engine/src/kickoff_formation.cpp engine/src/kickoff_session.cpp)
 target_sources(captain_core PRIVATE engine/src/control_session.cpp)
@@ -51,6 +55,52 @@ target_sources(captain_core PRIVATE engine/src/match_runtime.cpp engine/src/runt
     engine/src/classic_agy_tactics.cpp engine/src/classic_agy_password.cpp
     engine/src/classic_agy_match_stats.cpp engine/src/classic_agy_input_map.cpp
     engine/src/classic_agy_match_flow.cpp engine/src/classic_agy_match_clock_view.cpp)
+set(CAPTAIN_TASK010_MODULES
+    classic_level_progression classic_penalty_order classic_penalty_round
+    classic_original_penalty_session
+    classic_original_campaign_progression
+    classic_progression_content
+    classic_original_roster_progression
+    classic_lifecycle
+    classic_fixture_catalog
+    classic_result_routes
+    classic_campaign_cleanup
+    classic_fixture_content
+    classic_match_completion
+    classic_fixture_roster
+    classic_field_pass_session
+    classic_home_pass_target_session
+    classic_area_menu_session
+    classic_away_area_menu_session
+    initial_area_actions
+    classic_keeper_event_tail
+    classic_keeper_event_recovery
+    classic_keeper_control_session
+    classic_area_dribble_session
+    classic_control_history
+    classic_direct_keeper_session
+    classic_direct_keeper_content
+    classic_direct_keeper_result
+    classic_penalty_launch
+    classic_agy_audio_mixer classic_agy_event_triggers classic_agy_logic_rules
+    classic_agy_mod_roster classic_agy_shader_presets classic_agy_sprite_pack
+    classic_agy_story_dialogue classic_agy_net_session classic_agy_difficulty_profiles
+    classic_agy_frontend_shell classic_agy_replay_theater classic_agy_save_slots
+    classic_agy_coop_participants classic_agy_touch_controls classic_agy_mod_manifest
+    classic_agy_script_vm classic_agy_character_assets classic_agy_scene_director classic_agy_widescreen_layout)
+foreach(task010_module IN LISTS CAPTAIN_TASK010_MODULES)
+    target_sources(captain_core PRIVATE engine/src/${task010_module}.cpp)
+    if(MSVC)
+        set_property(SOURCE engine/src/${task010_module}.cpp APPEND PROPERTY
+            COMPILE_OPTIONS /W4 /WX /permissive- /utf-8)
+    endif()
+endforeach()
+target_sources(captain_core PRIVATE engine/src/classic_field_attack_choice.cpp engine/src/classic_original_password.cpp)
+if(MSVC)
+    set_property(SOURCE engine/src/classic_field_attack_choice.cpp engine/src/classic_original_password.cpp engine/src/classic_campaign.cpp APPEND PROPERTY
+        COMPILE_OPTIONS /W4 /WX /permissive- /utf-8)
+endif()
+
 target_sources(captain_core PRIVATE engine/src/practice_match.cpp engine/src/practice_run.cpp engine/src/practice_catalog.cpp
     engine/src/practice_capture.cpp engine/src/practice_playback.cpp engine/src/practice_view.cpp engine/src/practice_peer.cpp
     engine/src/rebirth_scenario.cpp)
@@ -92,6 +142,11 @@ target_link_libraries(captain-field-lab PRIVATE captain_core)
 
 add_executable(captain-phase-session engine/src/phase_session_lab.cpp)
 target_link_libraries(captain-phase-session PRIVATE captain_core)
+if(MSVC)
+    target_link_options(captain-phase-session PRIVATE /STACK:8388608)
+elseif(MINGW)
+    target_link_options(captain-phase-session PRIVATE "-Wl,--stack,8388608")
+endif()
 
 option(CAPTAIN_BUILD_SDL_SCENE "Build optional SDL2 development shot window" OFF)
 option(CAPTAIN_BUILD_SDL_CLASSIC "Build the SDL2 Classic development match window" OFF)
@@ -113,6 +168,16 @@ endif()
 if(CAPTAIN_BUILD_SDL_CLASSIC)
     add_executable(captain-classic-sdl engine/src/classic_window_sdl.cpp engine/src/classic_match_playback.cpp)
     target_link_libraries(captain-classic-sdl PRIVATE captain_core SDL2::SDL2)
+    if(MSVC)
+        target_link_options(captain-classic-sdl PRIVATE /STACK:8388608)
+    elseif(MINGW)
+        target_link_options(captain-classic-sdl PRIVATE "-Wl,--stack,8388608")
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET captain-classic-sdl POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:captain-classic-sdl>)
+    endif()
 endif()
 if(CAPTAIN_BUILD_SDL_SCENE)
     add_executable(captain-shot-scene engine/src/shot_scene_view.cpp)
@@ -196,6 +261,7 @@ if(BUILD_TESTING)
     elseif(MINGW)
         target_link_options(keeper-position-provenance-tests PRIVATE -Wl,--stack,8388608)
     endif()
+    add_test(NAME keeper_position_provenance COMMAND keeper-position-provenance-tests)
     add_executable(reference-save-tests engine/tests/reference_save_tests.cpp)
     target_link_libraries(reference-save-tests PRIVATE captain_core)
     add_test(NAME reference_save COMMAND reference-save-tests)
@@ -251,6 +317,82 @@ if(BUILD_TESTING)
     add_executable(classic-special-moves-tests engine/tests/classic_special_moves_tests.cpp)
     target_link_libraries(classic-special-moves-tests PRIVATE captain_core)
     add_test(NAME classic_special_moves COMMAND classic-special-moves-tests)
+    foreach(task010_module IN LISTS CAPTAIN_TASK010_MODULES)
+        string(REPLACE "_" "-" task010_target ${task010_module})
+        add_executable(${task010_target}-tests engine/tests/${task010_module}_tests.cpp)
+        target_link_libraries(${task010_target}-tests PRIVATE captain_core)
+        if(MSVC)
+            target_compile_options(${task010_target}-tests PRIVATE /W4 /WX /permissive- /utf-8 /UNDEBUG)
+            target_link_options(${task010_target}-tests PRIVATE /STACK:8388608)
+        else()
+            target_compile_options(${task010_target}-tests PRIVATE -UNDEBUG)
+        endif()
+        add_test(NAME ${task010_module} COMMAND ${task010_target}-tests)
+    endforeach()
+    foreach(task010_integration IN ITEMS original_penalty_session_io original_penalty_runtime classic_lifecycle_session_io classic_lifecycle_runtime classic_campaign_session_io classic_completion_runtime classic_period_owner classic_home_area_runtime classic_away_area_runtime classic_keeper_position_runtime classic_keeper_event_runtime classic_scored_restart_runtime retained_area_counter classic_restart_area_handoff classic_keeper_reentry_runtime classic_ball_history_io classic_ball_history_retirement classic_direct_keeper_runtime classic_direct_keeper_outlet)
+        string(REPLACE "_" "-" task010_target ${task010_integration})
+        add_executable(${task010_target}-tests engine/tests/${task010_integration}_tests.cpp)
+        target_link_libraries(${task010_target}-tests PRIVATE captain_core)
+        if(MSVC)
+            target_compile_options(${task010_target}-tests PRIVATE /W4 /WX /permissive- /utf-8 /UNDEBUG)
+            target_link_options(${task010_target}-tests PRIVATE /STACK:8388608)
+        else()
+            target_compile_options(${task010_target}-tests PRIVATE -UNDEBUG)
+        endif()
+        add_test(NAME ${task010_integration} COMMAND ${task010_target}-tests)
+    endforeach()
+    add_executable(classic-original-penalty-original-driver EXCLUDE_FROM_ALL
+        engine/tests/classic_original_penalty_original_driver.cpp)
+    target_link_libraries(classic-original-penalty-original-driver PRIVATE captain_core)
+    add_executable(classic-lifecycle-original-driver EXCLUDE_FROM_ALL
+        engine/tests/classic_lifecycle_original_driver.cpp)
+    target_link_libraries(classic-lifecycle-original-driver PRIVATE captain_core)
+    add_executable(classic-fixture-original-driver EXCLUDE_FROM_ALL
+        engine/tests/classic_fixture_original_driver.cpp)
+    target_link_libraries(classic-fixture-original-driver PRIVATE captain_core)
+    if(MSVC)
+        target_compile_options(classic-fixture-original-driver PRIVATE /W4 /WX /permissive- /utf-8 /UNDEBUG)
+        target_link_options(classic-fixture-original-driver PRIVATE /STACK:8388608)
+    else()
+        target_compile_options(classic-fixture-original-driver PRIVATE -UNDEBUG)
+    endif()
+    if(MSVC)
+        target_compile_options(classic-lifecycle-original-driver PRIVATE /W4 /WX /permissive- /utf-8 /UNDEBUG)
+        target_link_options(classic-lifecycle-original-driver PRIVATE /STACK:8388608)
+    else()
+        target_compile_options(classic-lifecycle-original-driver PRIVATE -UNDEBUG)
+    endif()
+    if(MSVC)
+        target_compile_options(classic-original-penalty-original-driver PRIVATE /W4 /WX /permissive- /utf-8 /UNDEBUG)
+        target_link_options(classic-original-penalty-original-driver PRIVATE /STACK:8388608)
+    endif()
+    set(CAPTAIN_TEST_SCRATCH_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-scratch" CACHE PATH
+        "Scratch directory for synthetic native test files")
+    file(MAKE_DIRECTORY "${CAPTAIN_TEST_SCRATCH_DIR}/codex-scratch-task018-saves")
+    set_tests_properties(classic_agy_save_slots PROPERTIES WORKING_DIRECTORY
+        "${CAPTAIN_TEST_SCRATCH_DIR}/codex-scratch-task018-saves")
+    set(CAPTAIN_AGY_PLATFORM_MODULES
+        classic_agy_audio_mixer classic_agy_character_assets classic_agy_coop_participants
+        classic_agy_difficulty_profiles classic_agy_event_triggers classic_agy_mod_manifest
+        classic_agy_frontend_shell classic_agy_logic_rules classic_agy_mod_roster classic_agy_net_session
+        classic_agy_replay_theater classic_agy_save_slots classic_agy_scene_director classic_agy_script_vm
+        classic_agy_shader_presets classic_agy_story_dialogue classic_agy_touch_controls
+        classic_agy_widescreen_layout classic_agy_sprite_pack)
+    add_executable(classic-agy-platform-integration-tests engine/tests/classic_agy_platform_integration_tests.cpp)
+    foreach(platform_module IN LISTS CAPTAIN_AGY_PLATFORM_MODULES)
+        # Direct objects make the complete public-header/link composition a gate;
+        # archive extraction alone can hide unused incompatible module objects.
+        target_sources(classic-agy-platform-integration-tests PRIVATE engine/src/${platform_module}.cpp)
+    endforeach()
+    target_link_libraries(classic-agy-platform-integration-tests PRIVATE captain_core)
+    target_compile_definitions(classic-agy-platform-integration-tests PRIVATE AGY_PLATFORM_WITH_SPRITES)
+    if(MSVC)
+        target_compile_options(classic-agy-platform-integration-tests PRIVATE /W4 /WX /permissive- /utf-8 /UNDEBUG)
+        target_link_options(classic-agy-platform-integration-tests PRIVATE /STACK:8388608)
+    else()
+        target_compile_options(classic-agy-platform-integration-tests PRIVATE -UNDEBUG)
+    endif()
+    file(MAKE_DIRECTORY "${CAPTAIN_TEST_SCRATCH_DIR}/classic-platform")
     foreach(special_suite IN ITEMS content selection session execution phase runtime runtime_edge)
         add_executable(special-move-${special_suite}-tests engine/tests/special_move_${special_suite}_tests.cpp)
         target_link_libraries(special-move-${special_suite}-tests PRIVATE captain_core)
@@ -453,6 +595,13 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME classic_${classic_module} COMMAND ${classic_target})
     endforeach()
+    add_executable(classic-original-password-tests engine/tests/classic_original_password_tests.cpp)
+    target_link_libraries(classic-original-password-tests PRIVATE captain_core)
+    if(MSVC)
+        target_compile_options(classic-original-password-tests PRIVATE /W4 /WX /permissive- /utf-8)
+        target_link_options(classic-original-password-tests PRIVATE /STACK:8388608)
+    endif()
+    add_test(NAME classic_original_password COMMAND classic-original-password-tests)
     add_executable(match-runtime-tests engine/tests/match_runtime_tests.cpp)
     target_link_libraries(match-runtime-tests PRIVATE captain_core)
     # The private integration replay chains many large value snapshots.
@@ -485,7 +634,7 @@ if(BUILD_TESTING)
     add_executable(kickoff-session-tests engine/tests/kickoff_session_tests.cpp)
     target_link_libraries(kickoff-session-tests PRIVATE captain_core)
     if(MSVC)
-        target_link_options(kickoff-session-tests PRIVATE $<$<CONFIG:Debug>:/STACK:8388608>)
+        target_link_options(kickoff-session-tests PRIVATE /STACK:8388608)
     endif()
     add_test(NAME kickoff_session COMMAND kickoff-session-tests)
     add_executable(kickoff-formation-tests engine/tests/kickoff_formation_tests.cpp)
@@ -566,6 +715,13 @@ if(BUILD_TESTING)
     add_executable(shot-tests engine/tests/shot_tests.cpp)
     target_link_libraries(shot-tests PRIVATE captain_core)
     add_test(NAME shot COMMAND shot-tests)
+    add_executable(shot-content-tests engine/tests/shot_content_tests.cpp)
+    target_link_libraries(shot-content-tests PRIVATE captain_core)
+    if(MSVC)
+        target_compile_options(shot-content-tests PRIVATE /W4 /WX /permissive- /utf-8)
+        target_link_options(shot-content-tests PRIVATE /STACK:8388608)
+    endif()
+    add_test(NAME shot_content COMMAND shot-content-tests)
     foreach(case IN ITEMS energy keeper_state random)
         add_executable(${case}-tests engine/tests/${case}_tests.cpp)
         target_link_libraries(${case}-tests PRIVATE captain_core)
@@ -616,10 +772,35 @@ if(BUILD_TESTING)
     add_executable(field-interruption-tests engine/tests/field_interruption_tests.cpp)
     target_link_libraries(field-interruption-tests PRIVATE captain_core)
     add_test(NAME field_interruption COMMAND field-interruption-tests)
-    find_package(Python3 COMPONENTS Interpreter QUIET)
+    add_executable(contact-prelude-tests engine/tests/contact_prelude_tests.cpp)
+    target_link_libraries(contact-prelude-tests PRIVATE captain_core)
+    if(MSVC)
+        target_compile_options(contact-prelude-tests PRIVATE /W4 /WX /permissive- /utf-8)
+    endif()
+    add_test(NAME contact_prelude COMMAND contact-prelude-tests)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME classic_agy_platform_integration COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/engine/tests/run_classic_platform_integration.py
+            --exe $<TARGET_FILE:classic-agy-platform-integration-tests>
+            --scratch-base ${CAPTAIN_TEST_SCRATCH_DIR}/classic-platform)
+        set_tests_properties(classic_agy_platform_integration PROPERTIES TIMEOUT 100)
         add_test(NAME special_move_export COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/engine/tests/special_move_export_tests.py)
+        add_test(NAME classic_progression_export COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_export_classic_progression.py)
+        add_test(NAME classic_fixture_catalog_export COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_export_classic_fixture_catalog.py)
+        add_test(NAME initial_area_actions_export COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_export_initial_area_actions.py)
+        add_test(NAME direct_keeper_flow_export COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_export_direct_keeper_flow.py)
+        add_test(NAME classic_original_password_export COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_export_classic_original_password.py)
+        add_test(NAME saved_classic_period_verifier COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_saved_classic_period_original.py --self-test)
+        add_test(NAME classic_fixture_views_verifier COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_classic_fixture_views_original.py --self-test)
         if(CAPTAIN_BUILD_REFERENCE_WINDOW)
             add_test(NAME reference_save_host COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/engine/tests/check_reference_save.py
@@ -650,6 +831,11 @@ if(BUILD_TESTING)
         if(CAPTAIN_BUILD_SDL_CLASSIC)
             add_executable(classic-sdl-presentation-tests engine/tests/classic_sdl_presentation_tests.cpp engine/src/classic_match_playback.cpp)
             target_link_libraries(classic-sdl-presentation-tests PRIVATE captain_core SDL2::SDL2)
+            if(MSVC)
+                target_link_options(classic-sdl-presentation-tests PRIVATE /STACK:8388608)
+            elseif(MINGW)
+                target_link_options(classic-sdl-presentation-tests PRIVATE "-Wl,--stack,8388608")
+            endif()
             add_test(NAME classic_window_sdl_checkpoint COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/engine/tests/check_classic_sdl.py
                 $<TARGET_FILE:captain-classic-sdl> $<TARGET_FILE:captain-match-lab>

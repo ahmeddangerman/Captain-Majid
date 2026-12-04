@@ -59,6 +59,57 @@ void kernel_units() {
    require(!race.race.winner && race.race.rounds==(distance?6:256) && race.state.area_defender_cursor==5 && race.state.area_sequence_result==1,
     "General free race imposed a five-round cap or erased inactive residue");
   }
+  {
+   auto intercepted_state=state;
+   intercepted_state.current.field.selected_defenders=1;
+   intercepted_state.scheduling->selected_ids={id,0,0,0,0};
+   intercepted_state.area_defender_cursor=0;
+   intercepted_state.area_sequence_result=3;
+   intercepted_state.recovery->opposing_player=id;
+   intercepted_state.current.field.elapsed=1;
+   intercepted_state.special_move_context=SpecialMoveSessionContext{};
+   intercepted_state.special_move_context->prepared_strength32=std::uint16_t{21};
+   const auto non_life_intercept=resume_general_pass_contact_after_clock(intercepted_state,c);
+   require(non_life_intercept.route==GeneralPassContactRoute::intercepted &&
+    non_life_intercept.state.special_move_context &&
+    non_life_intercept.state.special_move_context->prepared_strength32==std::uint16_t{21},
+    "Non-lifecycle pass interception unexpectedly cleared prepared_strength32");
+   intercepted_state.lifecycle=ClassicMatchLifecycleContext{};
+   intercepted_state.lifecycle->period27=std::uint8_t{0};
+   const auto life_empty_intercept=resume_general_pass_contact_after_clock(intercepted_state,c);
+   require(!life_empty_intercept.state.special_move_context,
+    "Lifecycle pass interception leaked empty special_move_context after movement");
+   intercepted_state.special_move_context->story_stage2b=std::uint8_t{3};
+   const auto life_kept_intercept=resume_general_pass_contact_after_clock(intercepted_state,c);
+   require(life_kept_intercept.state.special_move_context &&
+    !life_kept_intercept.state.special_move_context->prepared_strength32 &&
+    life_kept_intercept.state.special_move_context->story_stage2b==std::uint8_t{3},
+    "Lifecycle pass interception did not retire prepared_strength32 while retaining other aliases");
+
+   auto blocked_state=state;
+   blocked_state.current.field.ball_x=120;blocked_state.current.field.ball_y=120;
+   blocked_state.current.field.ball_cell=field_cell_at(120,120);
+   blocked_state.current.field.random_first=0;blocked_state.current.field.random_second=0;
+   blocked_state.current.field.elapsed=1;
+   blocked_state.special_move_context=SpecialMoveSessionContext{};
+   blocked_state.special_move_context->prepared_strength32=std::uint16_t{21};
+   const BallTrajectoryContext blocked_ball{120u<<8,120u<<8,0,0,64,1};
+   const auto non_life_blocked=recover_general_blocked_pass(blocked_state,blocked_ball,c);
+   require(!non_life_blocked.restart && non_life_blocked.state.special_move_context &&
+    non_life_blocked.state.special_move_context->prepared_strength32==std::uint16_t{21},
+    "Non-lifecycle blocked pass recovery unexpectedly cleared prepared_strength32");
+   blocked_state.lifecycle=ClassicMatchLifecycleContext{};
+   blocked_state.lifecycle->period27=std::uint8_t{0};
+   const auto life_empty_blocked=recover_general_blocked_pass(blocked_state,blocked_ball,c);
+   require(!life_empty_blocked.restart && !life_empty_blocked.state.special_move_context,
+    "Lifecycle blocked pass recovery leaked empty special_move_context after movement");
+   blocked_state.special_move_context->story_stage2b=std::uint8_t{3};
+   const auto life_kept_blocked=recover_general_blocked_pass(blocked_state,blocked_ball,c);
+   require(!life_kept_blocked.restart && life_kept_blocked.state.special_move_context &&
+    !life_kept_blocked.state.special_move_context->prepared_strength32 &&
+    life_kept_blocked.state.special_move_context->story_stage2b==std::uint8_t{3},
+    "Lifecycle blocked pass recovery did not retire prepared_strength32 while retaining other aliases");
+  }
  }
  for(const auto probe:std::array<std::array<unsigned,5>,5>{{{{0,200,3,207,1}},{{0,250,3,48,1}},{{11,52,3,48,12}},{{11,50,255,58,12}},{{0,100,32,100,1}}}}) {
   auto state=opponent_area_shot_tests::fixture();state.current.field.side=static_cast<std::uint8_t>(probe[0]);state.current.field.ball_owner=static_cast<std::uint8_t>(probe[4]);
@@ -264,11 +315,23 @@ int main(){try {
   resume.state.session.current.clock.remaining==0 && resume.state.session.current.clock.extra_time==12 && resume.state.flight_defenders.empty(),
   "Added-time pass acknowledgement repeated XP, clock or comparison");
  s.current.clock.remaining=0;c.general_pass_observation->random_values=std::array<std::uint8_t,2>{0,64};
+ s.lifecycle=ClassicMatchLifecycleContext{};s.lifecycle->period27=std::uint8_t{0};
+ s.lifecycle->opening44f=std::uint8_t{0};s.lifecycle->opponent2b=std::uint8_t{3};
+ s.campaign=ClassicCampaignSessionContext{};s.campaign->misugi44d=std::uint8_t{0};
+ s.campaign->reserves=std::array<FieldPlayerState,10>{};s.campaign->reserves->at(3)={32,17,0x3456};
+ s.special_move_context=SpecialMoveSessionContext{};s.special_move_context->story_stage2b=std::uint8_t{3};
+ s.special_move_context->flags448=std::uint8_t{0xa1};
  const auto period=step_match(r,{MatchInputKind::presentation_complete,5},c);
  if(period.unsupported)throw std::runtime_error("General pass period handoff rejected: "+period.diagnostic);
  require(period.state.session.phase==FieldSessionPhase::period_end && period.state.session.current.clock.extra_time==0 &&
   period.state.pass_stage==MatchPassStage::none && period.state.ball_fraction && period.state.ball_fraction->x==17 && period.state.ball_fraction->y==34,
   "General pass did not clear consumed adapters or preserve fractions at period end");
+ require(period.state.session.lifecycle && period.state.session.lifecycle->period27==0 &&
+  period.state.session.lifecycle->opening44f==0 && period.state.session.campaign &&
+  period.state.session.campaign->misugi44d==0 && period.state.session.campaign->reserves &&
+  period.state.session.campaign->reserves->at(3).stamina==0x3456 && period.state.session.special_move_context &&
+  period.state.session.special_move_context->flags448==0xa1,
+  "General pass period handoff dropped persistent lifecycle/campaign/special observations");
  opponent_area_shot_tests::roundtrip(period.state.session);
  const auto whistle=step_match(period.state,{MatchInputKind::tick,6},c);
  if(whistle.unsupported)throw std::runtime_error("General pass did not enter existing period driver: "+whistle.diagnostic);

@@ -7,6 +7,11 @@ from pathlib import Path
 from reference_cartridge import ReferenceCartridge
 from export_goal_area_keeper_cells import goal_area_keeper_cells
 from verify_action_strength import PAYLOAD_SHA256
+from export_classic_progression import export_classic_progression
+from export_classic_fixture_catalog import export_classic_fixture_catalog, export_classic_result_routes, export_classic_corner_ai_pools
+from export_direct_keeper_flow import (export_direct_keeper_flow,
+    read_direct_keeper_human_directions, read_direct_keeper_result_thresholds,
+    read_direct_keeper_shot_script)
 
 
 def word(memory, address):
@@ -255,10 +260,16 @@ def selected_team_bytes(stats, team_id, minimum_size=0):
     return bytes(stats[pointer:pointer + size])
 
 
-def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False, include_direct_keeper=False, include_area_attack5=False, include_goal_kick=False, include_approach_next=False, include_keeper_cells=False, include_field_encounter=False, include_boundary_restart=False, include_boundary_foul_regions=False, include_goal_foul=False, include_boundary_foul_wall=False, include_special_moves=False, include_home_area_defense=False, include_capture_clearance=False, include_stunned_keeper=False):
+def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass=False, include_pass_flight=False, include_pass_race=False, include_keeper_ai=False, include_kickoff=False, include_cell_ai=False, include_cell_shots=False, include_keeper_menu=False, include_pass_defense=False, include_first_match=False, include_generic_pass_defense=False, include_pass_action2=False, include_goal_area_ai=False, include_area_shot_keeper=False, include_area_shot_field=False, include_corner_formations=False, include_keeper_defense_menu=False, include_one_two_flight=False, include_direct_keeper=False, include_area_attack5=False, include_goal_kick=False, include_approach_next=False, include_keeper_cells=False, include_field_encounter=False, include_boundary_restart=False, include_boundary_foul_regions=False, include_goal_foul=False, include_boundary_foul_wall=False, include_special_moves=False, include_home_area_defense=False, include_capture_clearance=False, include_stunned_keeper=False, include_classic_progression=False, include_fixture_catalog=False, fixture_stages=(0, 1), include_initial_area_actions=False, include_direct_keeper_flow=False, include_direct_keeper_menu_results=False, include_direct_keeper_shot_script=False):
     if len(rom) != 393232 or rom[:4] != b'NES\x1a' or hashlib.sha256(rom[16:]).hexdigest() != PAYLOAD_SHA256:
         raise ValueError('ROM does not match verified Japanese reference')
     prg = rom[16:262160]
+    include_direct_keeper_menu_results = include_direct_keeper_menu_results or include_direct_keeper_shot_script
+    include_direct_keeper_flow = include_direct_keeper_flow or include_direct_keeper_menu_results
+    include_initial_area_actions = include_initial_area_actions or include_direct_keeper_flow
+    include_fixture_catalog = include_fixture_catalog or include_initial_area_actions
+    include_classic_progression = include_classic_progression or include_fixture_catalog
+    include_stunned_keeper = include_stunned_keeper or include_classic_progression
     include_capture_clearance = include_capture_clearance or include_stunned_keeper
     include_home_area_defense = include_home_area_defense or include_capture_clearance
     include_special_moves = include_special_moves or include_home_area_defense
@@ -672,6 +683,36 @@ def export_data(rom, team_id=None, include_field_ai=False, include_field_ai_pass
     if include_stunned_keeper:
         data[7] = ord('u')
         data.extend(read_stunned_keeper_thresholds(gameplay))
+    if include_classic_progression:
+        data[7] = ord('v')
+        data.extend(export_classic_progression(prg))
+    if include_fixture_catalog:
+        fixture_stages = tuple(fixture_stages)
+        data[7] = ord('w')
+        data.extend(export_classic_fixture_catalog(prg, fixture_stages))
+        data.extend(export_classic_result_routes(prg))
+        data.extend(export_classic_corner_ai_pools(prg))
+        if team_id - 3 not in fixture_stages:
+            raise ValueError('Fixture catalog must include the selected base team stage')
+    if include_initial_area_actions:
+        from export_initial_area_actions import export_initial_area_actions
+        data[7] = ord('x')
+        data.extend(export_initial_area_actions(prg))
+    if include_direct_keeper_flow:
+        data[7] = ord('y')
+        data.extend(export_direct_keeper_flow(bytes(gameplay[0x8000:0xC000]), bytes(menu[0xC000:0x10000])))
+    if include_direct_keeper_menu_results:
+        data[7] = ord('z')
+        data.extend(read_direct_keeper_human_directions(bytes(menu[0xC000:0x10000])))
+        data.extend(read_direct_keeper_result_thresholds(bytes(gameplay[0x8000:0xC000])))
+    if include_direct_keeper_shot_script:
+        scene = ReferenceCartridge(prg)
+        scene.registers[6:8] = [16, 17]
+        shot_script = read_direct_keeper_shot_script(bytes(scene[0x8000:0xC000]))
+        if len(shot_script) != 35 or any(shot_script[5 * row + 4] for row in range(7)):
+            raise ValueError('Direct-keeper shot script rows must terminate in zero')
+        data[7] = ord('{')
+        data.extend(shot_script)
     return bytes(data)
 
 
@@ -713,16 +754,40 @@ def main():
     parser.add_argument('--include-home-area-defense', action='store_true', help='Include owning context2 field-defender AI profile rows after special rules (CMJSHOTs)')
     parser.add_argument('--include-capture-clearance', action='store_true', help='Include owning E688 capture-clearance destinations and distance adjustment (CMJSHOTt)')
     parser.add_argument('--include-stunned-keeper', action='store_true', help='Include owning 8900 stunned keeper thresholds after capture-clearance content (CMJSHOTu)')
+    parser.add_argument('--include-classic-progression', action='store_true', help='Include original level thresholds, XP remaps and campaign metadata after U (CMJSHOTv)')
+    parser.add_argument('--include-fixture-catalog', action='store_true', help='Include explicit stage/team records and result route tables after V (CMJSHOTw)')
+    parser.add_argument('--include-initial-area-actions', action='store_true', help='Include complete initial-area attack groups and empty-prefix clock operands after W (CMJSHOTx)')
+    parser.add_argument('--include-direct-keeper-flow', action='store_true', help='Include direct human-keeper menu headers and dribble comparison rows after X (CMJSHOTy)')
+    parser.add_argument('--include-direct-keeper-menu-results', action='store_true', help='Include direct human-keeper directions and dribble result thresholds after Y (CMJSHOTz)')
+    parser.add_argument('--include-direct-keeper-shot-script', action='store_true', help='Include direct-keeper script12 7x5 callback table after Z (CMJSHOT{)')
+    parser.add_argument('--fixture-stages', default='0,1', help='Distinct ascending catalog stages, e.g. 0,1 or all')
     args = parser.parse_args()
     if args.output.suffix != '.cmjpack':
         parser.error('Output must use the .cmjpack extension (ignored by Git)')
     try:
-        if args.include_field_encounter or args.include_boundary_restart or args.include_boundary_foul_regions or args.include_goal_foul or args.include_boundary_foul_wall or args.include_special_moves or args.include_home_area_defense or args.include_capture_clearance or args.include_stunned_keeper:
+        if args.include_field_encounter or args.include_boundary_restart or args.include_boundary_foul_regions or args.include_goal_foul or args.include_boundary_foul_wall or args.include_special_moves or args.include_home_area_defense or args.include_capture_clearance or args.include_stunned_keeper or args.include_classic_progression or args.include_fixture_catalog or args.include_initial_area_actions or args.include_direct_keeper_flow or args.include_direct_keeper_menu_results or args.include_direct_keeper_shot_script:
             private = (Path(__file__).resolve().parents[2] / 'Captain-Majid-analysis').resolve()
             if not args.output.resolve().is_relative_to(private):
                 raise ValueError('Field encounter packs must remain in private Captain-Majid-analysis')
         data = export_data(args.rom.read_bytes(), args.team_id, args.include_field_ai, args.include_field_ai_pass, args.include_pass_flight, args.include_pass_race, args.include_keeper_ai, args.include_kickoff, args.include_cell_ai, args.include_cell_shots, args.include_keeper_menu, args.include_pass_defense, args.include_first_match, args.include_generic_pass_defense, args.include_pass_action2, args.include_goal_area_ai, args.include_area_shot_keeper, args.include_area_shot_field, args.include_corner_formations, args.include_keeper_defense_menu, args.include_one_two_flight, args.include_direct_keeper, args.include_area_attack5, args.include_goal_kick, args.include_approach_next, args.include_keeper_cells, args.include_field_encounter)
-        if args.include_stunned_keeper:
+        if args.include_direct_keeper_shot_script:
+            stages = tuple(range(34)) if args.fixture_stages == 'all' else tuple(int(value) for value in args.fixture_stages.split(','))
+            data = export_data(args.rom.read_bytes(), args.team_id, include_direct_keeper_shot_script=True, fixture_stages=stages)
+        elif args.include_direct_keeper_menu_results:
+            stages = tuple(range(34)) if args.fixture_stages == 'all' else tuple(int(value) for value in args.fixture_stages.split(','))
+            data = export_data(args.rom.read_bytes(), args.team_id, include_direct_keeper_menu_results=True, fixture_stages=stages)
+        elif args.include_direct_keeper_flow:
+            stages = tuple(range(34)) if args.fixture_stages == 'all' else tuple(int(value) for value in args.fixture_stages.split(','))
+            data = export_data(args.rom.read_bytes(), args.team_id, include_direct_keeper_flow=True, fixture_stages=stages)
+        elif args.include_initial_area_actions:
+            stages = tuple(range(34)) if args.fixture_stages == 'all' else tuple(int(value) for value in args.fixture_stages.split(','))
+            data = export_data(args.rom.read_bytes(), args.team_id, include_initial_area_actions=True, fixture_stages=stages)
+        elif args.include_fixture_catalog:
+            stages = tuple(range(34)) if args.fixture_stages == 'all' else tuple(int(value) for value in args.fixture_stages.split(','))
+            data = export_data(args.rom.read_bytes(), args.team_id, include_fixture_catalog=True, fixture_stages=stages)
+        elif args.include_classic_progression:
+            data = export_data(args.rom.read_bytes(), args.team_id, include_classic_progression=True)
+        elif args.include_stunned_keeper:
             data = export_data(args.rom.read_bytes(), args.team_id, include_stunned_keeper=True)
         elif args.include_capture_clearance:
             data = export_data(args.rom.read_bytes(), args.team_id, include_capture_clearance=True)

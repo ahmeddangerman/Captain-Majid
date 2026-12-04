@@ -101,7 +101,8 @@ ControlSetupResult prepare_area_pass_control(const PhaseSessionState& input,Fiel
     prepared.area_ai_target.reset();prepared.area_contact.reset();prepared.area_pass_contact.reset();
     prepared.shot_flight.reset();prepared.ball_trajectory.reset();prepared.action=ActionContext{};
     prepared.area_defender_cursor=0;prepared.area_sequence_result=255;
-    prepared.current.field.selected_defenders=0;prepared.scheduling->selected_ids.fill(0);
+    prepared.current.field.selected_defenders=0;
+    if(!prepared.lifecycle)prepared.scheduling->selected_ids.fill(0);
     auto result=prepare_session_control(prepared);auto& state=result.state;
     state.area_ai_target=input.area_ai_target;state.area_contact=input.area_contact;state.area_pass_contact=input.area_pass_contact;
     state.shot_flight=input.shot_flight;state.ball_trajectory=input.ball_trajectory;state.action=input.action;
@@ -139,8 +140,11 @@ ControlSetupResult prepare_session_control(const PhaseSessionState& input) {
     const bool retained_flight=is_special_flight_terminal_state(input);
     const bool recovered_flight=retained_flight && input.phase==FieldSessionPhase::restart_control_entry;
     const bool opponent=input.phase==FieldSessionPhase::restart_control_entry && is_opponent_area_shot_session_continuation(input);
+    const bool area_dribble=input.lifecycle && input.phase==FieldSessionPhase::area_action4_control_pending &&
+        is_opponent_area_shot_session_continuation(input);
+    const bool keeper_control=input.lifecycle && input.phase==FieldSessionPhase::keeper_event_control_presentation;
     if ((input.phase != FieldSessionPhase::player_control && input.phase != FieldSessionPhase::ordinary_pass_control_entry && input.phase != FieldSessionPhase::kickoff_control_pending &&
-         input.phase != FieldSessionPhase::sampled_field_contact_presentation && !restart && !home && !recovered_flight && !opponent) || !input.control ||
+         input.phase != FieldSessionPhase::sampled_field_contact_presentation && !restart && !home && !recovered_flight && !opponent && !area_dribble && !keeper_control) || !input.control ||
         !input.recovery || !input.experience)
         throw std::invalid_argument("Control setup requires a player-control handoff and captured contexts");
     const auto owner_index = field_motion_index(input.current.field.ball_owner);
@@ -181,7 +185,9 @@ ControlSetupResult prepare_session_control(const PhaseSessionState& input) {
     recovery.ball_variant = 0;
     field.selected_defenders = 0;
     if(input.phase==FieldSessionPhase::sampled_field_contact_presentation)state.area_defense.reset();
-    if (state.scheduling) state.scheduling->selected_ids.fill(0);
+    // E100 clears600; the physical601 slots remain until a real selector
+    // overwrites them. Old snapshots retain their former logical cleanup.
+    if (state.scheduling && !state.lifecycle) state.scheduling->selected_ids.fill(0);
     field.side = field.ball_owner < 11 ? 0 : 11;
     control.facing = field.side == 0 ? 64 : 0;
     if (field.side == 0) {
@@ -204,6 +210,16 @@ ControlSetupResult prepare_session_control(const PhaseSessionState& input) {
         control.last_carrier_cell = field.ball_cell;
     }
     status_requests(field.side);
+    if(keeper_control || (state.lifecycle && retained_flight)) {
+        retain_session_area_counter(state);
+        state.area_contact.reset();state.area_ai_target.reset();state.clearance_race.reset();state.keeper_decision.reset();
+        if(retained_flight) {
+            state.shot_flight.reset();state.ball_trajectory.reset();state.area_defense.reset();
+            state.clearance_flight.reset();state.area_pass_contact.reset();
+        }
+        // HDC, four-known-only area history,043D and601/616/612 are physical
+        // history. E0DF/E233 do not clear those bytes with these adapters.
+    }
     state.phase = FieldSessionPhase::control_ready;
     if(restart && input.phase==FieldSessionPhase::kickoff_control_pending)state.boundary_restart->scored_goal=false;
     state.kickoff_receiver.reset();

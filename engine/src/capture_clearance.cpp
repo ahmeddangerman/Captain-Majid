@@ -20,6 +20,7 @@ CaptureClearanceResult prepare_session_capture_clearance(const PhaseSessionState
     auto state=input;
     apply_capture_clearance_placement(state.current.field,content);
     state.clearance_flight=ClearanceFlightContext{content.distance_adjustment};
+    if(state.lifecycle)state.physical_ball_distance62b=content.distance_adjustment;
     state.phase=FieldSessionPhase::capture_clearance_flight;
     validate_phase_session(state);
     return {std::move(state),true,2};

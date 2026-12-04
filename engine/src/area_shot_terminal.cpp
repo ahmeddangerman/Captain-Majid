@@ -189,6 +189,7 @@ CaptureClearanceResult prepare_session_opponent_area_shot_deflection(const Phase
     auto state = input;
     apply_capture_clearance_placement(state.current.field, content);
     state.clearance_flight = ClearanceFlightContext{content.distance_adjustment};
+    if(state.lifecycle)state.physical_ball_distance62b=content.distance_adjustment;
     state.phase = FieldSessionPhase::capture_clearance_flight;
     sync_ball_position(state);
     validate_phase_session(state);

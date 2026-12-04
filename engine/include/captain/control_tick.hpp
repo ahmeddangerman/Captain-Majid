@@ -5,6 +5,9 @@
 #include <istream>
 
 namespace captain {
+// Original E27D tests the opposing keeper and byte-oriented goal-box geometry.
+// Kickoff/history metadata does not participate in this numeric branch.
+bool control_keeper_challenge_available(const FieldPhaseState&) noexcept;
 struct WorldStepContent {
     std::array<std::uint16_t, 256> chase_speeds;
     std::array<std::uint16_t, 96> stamina_curve;

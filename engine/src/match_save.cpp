@@ -1,6 +1,13 @@
 #include "captain/match_save.hpp"
 #include "captain/home_area_shot_session.hpp"
 #include "captain/opponent_area_shot_session.hpp"
+#include "captain/classic_keeper_event_tail.hpp"
+#include "captain/classic_keeper_event_recovery.hpp"
+#include "captain/classic_area_dribble_session.hpp"
+#include "captain/classic_control_history.hpp"
+#include "captain/classic_direct_keeper_session.hpp"
+#include "captain/classic_direct_keeper_result.hpp"
+#include "captain/classic_keeper_control_session.hpp"
 #include "captain/special_flight_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/phase_session_io.hpp"
@@ -17,6 +24,7 @@ namespace captain {
 namespace {
 constexpr char magic[]="CMJMATCH";
 constexpr std::uint8_t current_version=20;
+constexpr std::uint8_t native_keeper_version=21;
 constexpr std::uint32_t max_payload=1024*1024;
 void put(std::string& out,std::uint64_t n,unsigned bytes) {
  for(unsigned i=0;i<bytes;++i)out.push_back(static_cast<char>((n>>(8*i))&255));
@@ -65,6 +73,43 @@ bool retained_catch_after_outlet(const MatchRuntimeState& state) {
 }
 void validate_runtime(const MatchRuntimeState& s) {
  validate_phase_session(s.session);
+ if(s.pass_target && s.session.special_move_context && s.session.special_move_context->retained_area_counter61a)
+  throw std::invalid_argument("Saved pass target and retained area history both own physical61A");
+ if(s.native_away_keeper_y && !s.session.lifecycle)
+  throw std::invalid_argument("Native goalkeeper position requires its lifecycle owner");
+ if(s.session.lifecycle && s.session.keeper_menu_action && is_retained_defense_action_inactive(s.session) &&
+    s.retained_defense_action!=s.session.keeper_menu_action)
+  throw std::invalid_argument("Saved inactive043D disagrees with its retained physical value");
+ if(s.session.original_penalty) {
+  if(s.pass_stage!=MatchPassStage::none || s.pass_target || s.pass_trajectory || s.pass_cell ||
+     s.defense_menu || s.target_chooser || !s.flight_defenders.empty() || !s.processed_flight_defenders.empty() ||
+     s.keeper_outlet_recipient || s.action5_projection)
+   throw std::invalid_argument("Original penalty session has stale external field adapters");
+  if(s.session.keeper_menu_action && s.retained_defense_action!=s.session.keeper_menu_action)
+   throw std::invalid_argument("Original penalty choice disagrees with the retained physical action");
+  if(s.session.original_penalty->stage>=ClassicOriginalPenaltyStage::opening_sample &&
+     (s.home_keeper_y || s.home_keeper_y_tracked))
+   throw std::invalid_argument("Original penalty setup overwrote prior goalkeeper position knowledge");
+ }
+ if(is_classic_keeper_event_tail(s.session) || is_classic_keeper_event_recovery(s.session) ||
+    is_classic_area_dribble_control(s.session) || is_classic_keeper_control(s.session) ||
+    is_saved_classic_direct_keeper(s.session) || is_classic_direct_keeper_result(s.session)) {
+  if(s.pass_stage!=MatchPassStage::none || s.pass_target || s.pass_trajectory || s.pass_cell ||
+     s.defense_menu || (s.target_chooser && s.session.phase!=FieldSessionPhase::ordinary_human_pass_target) ||
+     !s.flight_defenders.empty() || !s.processed_flight_defenders.empty() ||
+     s.keeper_outlet_recipient)
+   throw std::invalid_argument("Keeper event contact has stale external field adapters");
+  // Retired menu views need not own043D. E0DF/E233 preserve a separately
+  // known physical byte; a represented menu view must still agree with it.
+  if(s.session.keeper_menu_action && s.retained_defense_action!=s.session.keeper_menu_action)
+   throw std::invalid_argument("Keeper event contact lost its physical defensive action");
+ }
+ if(is_saved_classic_control(s.session)) {
+  if(s.pass_stage!=MatchPassStage::none || s.pass_target || s.pass_trajectory || s.pass_cell ||
+     s.target_chooser || !s.flight_defenders.empty() || !s.processed_flight_defenders.empty() || s.keeper_outlet_recipient ||
+     (s.defense_menu && s.session.phase!=FieldSessionPhase::field_contact_pending))
+   throw std::invalid_argument("Classic control history has stale external field adapters");
+ }
  if(s.session.boundary_restart) {
   if(s.session.keeper_decision && !is_retained_defense_action_inactive(s.session) &&
      s.retained_defense_action!=s.session.keeper_decision->defense_action)
@@ -89,7 +134,7 @@ void validate_runtime(const MatchRuntimeState& s) {
  const bool one_two_picker=s.session.phase==FieldSessionPhase::field_one_two_partner;
  if(one_two_picker && (!s.target_chooser || s.pass_stage!=MatchPassStage::none || s.defense_menu ||
     s.pass_target || s.pass_trajectory || s.pass_cell || !s.flight_defenders.empty() ||
-    !s.processed_flight_defenders.empty() || s.keeper_outlet_recipient || s.action5_projection))
+    !s.processed_flight_defenders.empty() || s.keeper_outlet_recipient || (!s.session.lifecycle && s.action5_projection)))
   throw std::invalid_argument("Field one-two picker has missing cursor or stale external adapters");
  if(one_two_picker) {
   const auto ids=field_one_two_partners(s.session.current.field);
@@ -105,7 +150,7 @@ void validate_runtime(const MatchRuntimeState& s) {
   (s.session.phase==FieldSessionPhase::field_contact_pending && s.session.human_defense_choices);
  if(field_encounter && (s.pass_stage!=MatchPassStage::none || s.pass_target || s.pass_trajectory || s.pass_cell ||
     s.target_chooser || !s.flight_defenders.empty() || !s.processed_flight_defenders.empty() ||
-    s.keeper_outlet_recipient || s.action5_projection))
+    s.keeper_outlet_recipient || (!s.session.lifecycle && s.action5_projection)))
   throw std::invalid_argument("General field encounter has stale external action adapters");
  const bool original_pass=s.mode==MatchTimingMode::original_backed && s.session.action &&
   (s.session.action->action==1 || s.session.action->action==3) &&
@@ -131,7 +176,10 @@ void validate_runtime(const MatchRuntimeState& s) {
  }
  if(s.mode==MatchTimingMode::provisional_demo && s.random_values_known)throw std::invalid_argument("Provisional random values cannot have original provenance");
  if(s.home_keeper_y_tracked && !supports_tracked_home_keeper_y(s))throw std::invalid_argument("Tracked home keeper position lacks supported provenance");
- if(s.action5_projection){
+ // Lifecycle sessions retain the independently known physical direction and
+ // velocity LOW bytes. Their consuming kernel checks the current owner; these
+ // observations are not tied to a route, coordinate, clock or timing policy.
+ if(s.action5_projection && !s.session.lifecycle){
   const auto phase=s.session.phase;
   const auto& f=s.session.current.field;
   const bool observed_home_area=f.side==0 && f.ball_owner==3 && f.ball_x==76 && f.ball_y==132 && (s.session.current.clock.remaining==119 || s.session.current.clock.remaining==117) && (phase==FieldSessionPhase::keeper_interaction || phase==FieldSessionPhase::keeper_area_prepared || phase==FieldSessionPhase::human_action_menu || phase==FieldSessionPhase::attack_choice_pending || phase==FieldSessionPhase::ordinary_human_pass_target || phase==FieldSessionPhase::ordinary_human_pass_confirmed || phase==FieldSessionPhase::ordinary_pass_defense_selection || phase==FieldSessionPhase::ordinary_pass_defenses_recorded || phase==FieldSessionPhase::ordinary_pass_prepared || phase==FieldSessionPhase::ordinary_pass_defender_compared || phase==FieldSessionPhase::keeper_area_terminal_result || phase==FieldSessionPhase::keeper_area_recovery_ready) && s.session.saved_ball_flight_flag==1 && s.session.action && s.session.action->action==1 && s.action5_projection->direction==241 && s.action5_projection->x_fraction==236 && s.action5_projection->y_fraction==176;
@@ -273,21 +321,40 @@ void validate_runtime(const MatchRuntimeState& s) {
    (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
   const bool known_flight_action=(is_special_flight_session_state(s.session) || is_special_flight_terminal_state(s.session)) &&
    s.session.area_contact && *s.retained_defense_action==s.session.area_contact->defense_action;
-  const bool known_home_area_action=(is_home_area_shot_session_state(s.session) || is_home_area_shot_continuation_state(s.session) ||
-   is_opponent_area_shot_session_state(s.session) || is_opponent_area_shot_session_continuation(s.session)) &&
+  const bool area_action6_phase=(phase>=FieldSessionPhase::keeper_area_ai_chosen && phase<=FieldSessionPhase::keeper_area_recovery_ready) ||
+   phase==FieldSessionPhase::area_action6_destination_pending ||
+   (phase>=FieldSessionPhase::area_action6_race_winner && phase<=FieldSessionPhase::area_action6_recovered_control) ||
+   phase==FieldSessionPhase::area_action6_control_ready;
+  const bool known_area_action6=s.session.lifecycle && s.session.action &&
+   s.session.action->menu_route==2 && s.session.action->action==6 && area_action6_phase &&
    *s.retained_defense_action<=6 &&
    (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
-  const bool known_field_shot_action=is_field_shot_session_state(s.session) && *s.retained_defense_action<=6 &&
+  const bool inactive_pre_contact=s.session.lifecycle && !s.session.area_contact && !s.session.keeper_decision;
+  const bool known_home_area_action=(is_home_area_shot_session_state(s.session) || is_home_area_shot_continuation_state(s.session) ||
+   is_opponent_area_shot_session_state(s.session) || is_opponent_area_shot_session_continuation(s.session)) &&
+   *s.retained_defense_action<=(inactive_pre_contact &&
+    phase!=FieldSessionPhase::keeper_possession && phase!=FieldSessionPhase::keeper_outlet_pending &&
+    phase!=FieldSessionPhase::keeper_outlet_entry?9u:6u) &&
+   (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
+  const bool active_human_keeper_poll=phase==FieldSessionPhase::keeper_presentation_pending &&
+   s.session.action && s.session.action->menu_route==4 && (s.session.action->cursor&128u);
+  const bool known_field_shot_action=is_field_shot_session_state(s.session) &&
+   *s.retained_defense_action<=(s.session.lifecycle && phase!=FieldSessionPhase::keeper_decided &&
+    !(f.side==11 && active_human_keeper_poll)?9u:6u) &&
    (phase==FieldSessionPhase::keeper_decided?*s.retained_defense_action==s.session.keeper_decision->defense_action:
-    !(phase==FieldSessionPhase::keeper_presentation_pending && s.session.action->menu_route==4 &&
-      !is_supported_session_keeper_choice(f.side,*s.retained_defense_action,0)));
+    !(active_human_keeper_poll && !is_supported_session_keeper_choice(f.side,*s.retained_defense_action,0)));
+  const bool shot_pass_defenders=phase>=FieldSessionPhase::shot_pass_defenders_pending &&
+   phase<=FieldSessionPhase::shot_pass_period_end && s.session.action && !s.session.action->action;
+  const bool known_shot_pass_action=shot_pass_defenders && *s.retained_defense_action<=6 &&
+   (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
   const bool known_keeper_outcome_action=is_session_keeper_outcome_handoff(s.session) &&
    is_supported_session_keeper_choice(static_cast<std::uint8_t>(
     phase==FieldSessionPhase::keeper_possession || phase==FieldSessionPhase::keeper_outlet_entry?f.side^11u:f.side),
     *s.retained_defense_action,0) &&
    (phase!=FieldSessionPhase::goal_celebration_pending ||
     (s.session.keeper_decision && *s.retained_defense_action==s.session.keeper_decision->defense_action));
-  const bool known_field_residue=*s.retained_defense_action<=6 && s.session.action && s.session.action->action<=3 &&
+  const bool known_field_residue=*s.retained_defense_action<=(s.session.lifecycle?9u:6u) &&
+   s.session.action && s.session.action->action<=3 &&
    f.ball_owner>f.side && f.ball_owner<=f.side+10 && s.session.control && s.session.recovery &&
    s.session.scheduling && s.session.experience && s.session.saved_ball_flight_flag<=1 && s.session.area_defender_cursor<=5 &&
    !s.session.area_contact && !s.session.human_defense_choices && !s.session.keeper_area && !s.session.area_defense &&
@@ -303,10 +370,17 @@ void validate_runtime(const MatchRuntimeState& s) {
     phase==FieldSessionPhase::human_action_menu || phase==FieldSessionPhase::attack_choice_pending ||
     phase==FieldSessionPhase::field_one_two_partner);
   const auto retained=*s.retained_defense_action;
+  const bool pre_restart_oob=s.session.lifecycle && !s.session.boundary_restart &&
+   phase==FieldSessionPhase::boundary_restart && s.session.control && s.session.action &&
+   s.session.recovery && s.session.scheduling && s.session.experience &&
+   (f.ball_x<48 || f.ball_x>=208 || f.ball_y<80 || f.ball_y>=176) &&
+   retained<=9 && (!s.session.area_contact || retained==s.session.area_contact->defense_action) &&
+   (!s.session.keeper_menu_action || retained==*s.session.keeper_menu_action);
   const bool known_restart_action=s.session.boundary_restart &&
    (retained<=9 || (!s.session.area_contact && (retained==18 || retained==19)));
+  const bool known_penalty_action=s.session.original_penalty.has_value();
   const bool inactive_raw_action=is_retained_defense_action_inactive(s.session);
-  const bool known_pass_action=inactive_raw_action || known_restart_action || known_field_action || known_flight_action || known_home_area_action || known_field_shot_action || known_keeper_outcome_action || known_field_residue || known_area_pass_residue || ((*s.retained_defense_action==2 || preserved_pass_action) && s.session.action &&
+  const bool known_pass_action=is_classic_keeper_event_tail(s.session) || is_classic_keeper_event_recovery(s.session) || known_penalty_action || inactive_raw_action || known_restart_action || pre_restart_oob || known_field_action || known_flight_action || known_home_area_action || known_area_action6 || known_field_shot_action || known_shot_pass_action || known_keeper_outcome_action || known_field_residue || known_area_pass_residue || ((*s.retained_defense_action==2 || preserved_pass_action) && s.session.action &&
    (s.session.action->action==1 || s.session.action->action==3) &&
    s.session.area_defender_cursor<=5 && (numeric_pass || external_pass || intercepted_pass || pass_handoff));
   const bool retained_after_pass=(numeric_pass && !pending_pass) || (s.session.area_defender_cursor && s.session.area_defender_cursor<=5 &&
@@ -324,7 +398,7 @@ void validate_runtime(const MatchRuntimeState& s) {
    (phase==FieldSessionPhase::ordinary_human_pass_target || ((phase==FieldSessionPhase::ordinary_human_pass_confirmed || phase==FieldSessionPhase::ordinary_pass_prepared) &&
     s.session.ordinary_pass_recipient && *s.session.ordinary_pass_recipient==255));
   const bool observed_home_player3_area=(s.session.phase==FieldSessionPhase::keeper_interaction || s.session.phase==FieldSessionPhase::keeper_area_prepared || s.session.phase==FieldSessionPhase::human_action_menu || s.session.phase==FieldSessionPhase::attack_choice_pending) && s.session.current.field.side==0 && s.session.current.field.ball_owner==3 && s.session.current.field.ball_x==76 && s.session.current.field.ball_y==132 && s.session.current.clock.remaining==119 && *s.retained_defense_action==0;
-  if((s.mode!=MatchTimingMode::provisional_demo && !known_pass_action) || (retained>6 && !known_restart_action && !inactive_raw_action) || !(known_pass_action || observed_home_player3_area || shot || goal || kickoff || control || single_interception || pass || retained_after_pass || caught_defense || retained_catch_after_outlet(s) || unopposed_ai || defense_skip || skip_return || opponent_shot_keeper || player8_goal_area_keeper || player4_goal_area_keeper || player3_goal_area_keeper || direct_player8_keeper || observed_pass_defense || player15_goal_area || player21_goal_area || player17_recovered_area || retry_blocked_recovery || live_player9_block_recovery || live_player2_block_recovery || live_player4_block_recovery || live_player7_block_recovery || late_player8_block_recovery || late_player2_block_recovery || late_home_block_control || late_skipped_shot_continuation || late_player2_area))throw std::invalid_argument("Invalid retained defensive action provenance");
+  if((s.mode!=MatchTimingMode::provisional_demo && !known_pass_action) || (retained>6 && !known_restart_action && !pre_restart_oob && !known_penalty_action && !inactive_raw_action) || !(known_pass_action || observed_home_player3_area || shot || goal || kickoff || control || single_interception || pass || retained_after_pass || caught_defense || retained_catch_after_outlet(s) || unopposed_ai || defense_skip || skip_return || opponent_shot_keeper || player8_goal_area_keeper || player4_goal_area_keeper || player3_goal_area_keeper || direct_player8_keeper || observed_pass_defense || player15_goal_area || player21_goal_area || player17_recovered_area || retry_blocked_recovery || live_player9_block_recovery || live_player2_block_recovery || live_player4_block_recovery || live_player7_block_recovery || late_player8_block_recovery || late_player2_block_recovery || late_home_block_control || late_skipped_shot_continuation || late_player2_area))throw std::invalid_argument("Invalid retained defensive action provenance");
  }
  const bool target=static_cast<unsigned>(s.pass_stage)>=static_cast<unsigned>(MatchPassStage::target_ready);
  const bool flight=static_cast<unsigned>(s.pass_stage)>=static_cast<unsigned>(MatchPassStage::flight_ready);
@@ -392,7 +466,8 @@ void validate_runtime(const MatchRuntimeState& s) {
    const auto& f=s.session.current.field;const auto recipient=s.session.area_ai_target->recipient;
    const auto runner=m.one_two_runner.value_or(255);
    const bool before_receipt=phase<=FieldSessionPhase::ordinary_pass_flight_arrival || pending_pass;
-   if(!s.session.action || s.session.action->action!=3 || s.session.recovery->attack_subtype ||
+   if(!s.session.action || s.session.action->action!=3 ||
+      (s.session.recovery->attack_subtype&(s.session.lifecycle?127u:255u)) ||
       runner<=f.side || runner>f.side+10 || recipient<=f.side || recipient>f.side+10 ||
       (before_receipt ? (f.ball_owner==runner?recipient==runner:recipient!=runner) : f.ball_owner!=recipient) ||
       m.stage!=MatchDefenseStage::ai_pass_handoff || count || m.poll.cursor || m.poll.flash_counter ||
@@ -401,7 +476,7 @@ void validate_runtime(const MatchRuntimeState& s) {
       std::any_of(m.poll.defense.subtypes.begin(),m.poll.defense.subtypes.end(),[](auto n){return n!=0;}) ||
       m.attack_cost || m.ai_pass_target || m.ai_pass_distance || m.ai_trajectory || m.ai_ball_cell ||
       s.pass_stage!=MatchPassStage::none || s.pass_target || s.pass_trajectory || s.pass_cell || s.target_chooser ||
-      !s.flight_defenders.empty() || !s.processed_flight_defenders.empty() || s.keeper_outlet_recipient || s.action5_projection)
+      !s.flight_defenders.empty() || !s.processed_flight_defenders.empty() || s.keeper_outlet_recipient || (!s.session.lifecycle && s.action5_projection))
     throw std::invalid_argument("Invalid canonical one-two runner-only metadata");
    return;
   }
@@ -493,6 +568,7 @@ MatchContentIdentity sha256(std::string data) {
  MatchContentIdentity result{};for(unsigned i=0;i<8;++i)for(unsigned j=0;j<4;++j)result[i*4+j]=static_cast<std::uint8_t>(h[i]>>(24-8*j));return result;
 }
 }
+void validate_match_runtime(const MatchRuntimeState& state) {validate_runtime(state);}
 MatchContentIdentity match_content_identity(const std::string& pack,const std::optional<std::string>& distance,const std::optional<std::string>& velocity) {
  std::string bytes="CMJCONTENT1";
  const auto append=[&](const std::optional<std::string>& part){put(bytes,part.has_value(),1);if(part){put(bytes,part->size(),8);bytes+=*part;}};
@@ -522,11 +598,14 @@ void write_match_save(std::ostream& output,const MatchRuntimeState& s,const Matc
  put(payload,s.action5_projection.has_value(),1);if(s.action5_projection){put(payload,s.action5_projection->direction,1);put(payload,s.action5_projection->x_fraction,1);put(payload,s.action5_projection->y_fraction,1);}
  put(payload,s.home_keeper_y_tracked,1);
  const bool has_runner=s.defense_menu && s.defense_menu->one_two_runner;
- if(s.random_values_known)put(payload,has_runner,1);
+ const bool explicit_random=s.random_values_known || s.native_away_keeper_y.has_value();
+ if(explicit_random)put(payload,has_runner,1);
  if(has_runner)put(payload,*s.defense_menu->one_two_runner,1);
- if(s.random_values_known)put(payload,s.random_values_known,1);
+ if(explicit_random)put(payload,s.random_values_known,1);
+ if(s.native_away_keeper_y)put(payload,*s.native_away_keeper_y,1);
  if(payload.size()>max_payload)throw std::invalid_argument("Match save is too large");
- std::string header(magic,sizeof(magic)-1);put(header,s.random_values_known ? current_version : (has_runner ? 19 : 18),1);put(header,payload.size(),4);put(header,checksum(payload),4);
+ std::string header(magic,sizeof(magic)-1);put(header,s.native_away_keeper_y ? native_keeper_version :
+  (s.random_values_known ? current_version : (has_runner ? 19 : 18)),1);put(header,payload.size(),4);put(header,checksum(payload),4);
  output.write(header.data(),header.size());output.write(payload.data(),payload.size());
  if(!output)throw std::invalid_argument("Unable to write match save");
 }
@@ -535,7 +614,7 @@ MatchRuntimeState load_match_save(std::istream& input,const MatchContentIdentity
  std::string header(sizeof(magic)+8,'\0');input.read(&header[0],header.size());
  if(input.gcount()!=static_cast<std::streamsize>(header.size()) || header.compare(0,sizeof(magic)-1,magic,sizeof(magic)-1))
   throw std::invalid_argument("Unsupported or truncated match save");
- Reader head{header,sizeof(magic)-1};const auto version=head.get(1);if(version<1 || version>current_version)throw std::invalid_argument("Unsupported match save version");
+ Reader head{header,sizeof(magic)-1};const auto version=head.get(1);if(version<1 || version>native_keeper_version)throw std::invalid_argument("Unsupported match save version");
  auto size=head.get(4);auto expected=head.get(4);
  if(size>max_payload)throw std::invalid_argument("Match save is too large");
  std::string payload(size,'\0');input.read(payload.data(),size);
@@ -575,6 +654,7 @@ MatchRuntimeState load_match_save(std::istream& input,const MatchContentIdentity
   s.defense_menu->one_two_runner=static_cast<std::uint8_t>(r.get(1));
  }
  if(version>=20)s.random_values_known=r.flag();
+ if(version>=native_keeper_version)s.native_away_keeper_y=static_cast<std::uint8_t>(r.get(1));
  if(r.pos!=payload.size())throw std::invalid_argument("Unexpected match save data");
  validate_runtime(s);return s;
 }

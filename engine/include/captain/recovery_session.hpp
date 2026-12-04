@@ -56,6 +56,9 @@ bool is_goal_area_pass_receipt(const PhaseSessionState& state);
 // Compatibility name; receipts from either side and action1/3 use8B4A.
 bool is_opponent_goal_area_pass_receipt(const PhaseSessionState& state);
 PhaseSessionState prepare_session_keeper_area(const PhaseSessionState& input);
+// A saved lifecycle65 already contains801E's numeric output. Retire its
+// consumed restart adapters without selecting, presenting or ticking again.
+PhaseSessionState retire_consumed_restart_area(const PhaseSessionState& input);
 PhaseSessionState prepare_area_pass_keeper(const PhaseSessionState& input);
 PhaseSessionState continue_sampled_field_pass_control(const PhaseSessionState& input);
 }

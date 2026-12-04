@@ -6,8 +6,8 @@ namespace captain {
 
 enum class ClassicPeriodEvent { tick, presentation_complete };
 
-// The saved field session does not store $0027 or $044F. The caller supplies
-// their observed values for the dispatcher and all later interval boundaries.
+// Legacy sessions require explicit0027/044F observations. New lifecycle
+// sessions retain their owning facts and immutable consumed dispatch source.
 struct ClassicPeriodSessionInput {
     ClassicMatchPeriod finished_period = ClassicMatchPeriod::first_half;
     ClassicOriginalPeriodContext original{};
@@ -16,6 +16,9 @@ struct ClassicPeriodSessionInput {
     // $044B is outside the interval clear. Supply it when scheduling was not
     // captured; an observation must agree with any saved scheduling byte.
     std::optional<std::uint8_t> captured_special_flags{};
+    // Constant original1C observed over the admitted DAC9 header field tasks.
+    // A host acknowledgement alone does not establish this controller byte.
+    std::optional<std::uint8_t> kickoff_field_task_held1c{};
 };
 
 struct PeriodSessionResult {
@@ -25,6 +28,7 @@ struct PeriodSessionResult {
 };
 
 bool is_classic_period_session_phase(FieldSessionPhase phase) noexcept;
+bool is_classic_period_end_phase(FieldSessionPhase phase) noexcept;
 void validate_classic_period_session(const PhaseSessionState& state);
 bool is_classic_interval_kickoff(const PhaseSessionState& state) noexcept;
 

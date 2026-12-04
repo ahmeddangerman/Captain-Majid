@@ -4,19 +4,33 @@
 #include "captain/home_area_shot_session.hpp"
 #include "captain/opponent_area_shot_session.hpp"
 #include "captain/special_flight_session.hpp"
+#include "captain/keeper_outcome_session.hpp"
 #include <stdexcept>
 #include <utility>
 
 namespace captain {
 namespace {
 void select_goal_area_cell_defenders(PhaseSessionState& state) {
- auto& field=state.current.field;field.selected_defenders=0;state.scheduling->selected_ids.fill(0);
+ auto& field=state.current.field;field.selected_defenders=0;
+ // 8B55 clears600 only. Typed original sessions preserve inactive601 tails;
+ // historical snapshots retain their established canonical representation.
+ if(!state.lifecycle)state.scheduling->selected_ids.fill(0);
  FlightDefenderSelectionInput selection{};selection.possession_side=field.side;selection.ball_cell=field.ball_cell;
  selection.random_first=field.random_first;selection.random_second=field.random_second;selection.threshold=255;
  for(unsigned i=0;i<field.motion.size();++i){const auto& player=field.motion[i];
   selection.players[i]={static_cast<std::uint8_t>(player.x>>8),static_cast<std::uint8_t>(player.y>>8),player.status!=0};}
  const auto selected=select_flight_defenders(selection);field.selected_defenders=static_cast<std::uint8_t>(selected.size());
  for(unsigned i=0;i<selected.size();++i)state.scheduling->selected_ids[i]=selected[i];
+}
+void retire_consumed_area_operations(PhaseSessionState& state) noexcept {
+ //801E has established the new area domain and61A. The completed restart,
+ // flight, defense and comparison are logical operations; their independent
+ // physical HDC/043D/601/616/612 and observed word aliases retain their knowledge.
+ state.boundary_restart.reset();state.shot_flight.reset();state.ball_trajectory.reset();state.area_ai_target.reset();
+ state.area_defense.reset();state.area_contact.reset();state.clearance_race.reset();state.clearance_flight.reset();
+ state.keeper_decision.reset();state.area_pass_contact.reset();state.sampled_field_pass.reset();
+ state.ordinary_pass_candidates.reset();state.ordinary_pass_recipient.reset();state.ordinary_pass_defenses.reset();
+ state.human_pass_cursor.reset();state.human_pass_steps=0;
 }
 }
 PhaseSessionState open_ordinary_return_goal_area_menu(const PhaseSessionState& input) {
@@ -158,7 +172,7 @@ PhaseSessionState prepare_area_pass_keeper(const PhaseSessionState& input) {
  auto state=input;auto& field=state.current.field;
  if(!state.recovery->ball_variant)state.recovery->ball_variant=(field.random_first&1u)+1;
  state.action->menu_route=(field.ball_x<80 ? 0 : 11)==field.side ? 2 : 1;
- state.shot_flight->counter=255;select_goal_area_cell_defenders(state);
+ retire_session_area_counter_history(state);state.shot_flight->counter=255;select_goal_area_cell_defenders(state);
  state.keeper_area=KeeperAreaContext{};state.phase=FieldSessionPhase::area_pass_keeper_prepared;
  validate_phase_session(state);return state;
 }
@@ -193,14 +207,25 @@ PhaseSessionState prepare_session_keeper_area(const PhaseSessionState& input) {
  const bool flight=input.phase==FieldSessionPhase::restart_area_entry && is_special_flight_terminal_state(input);
  const bool opponent=input.phase==FieldSessionPhase::restart_area_entry && is_opponent_area_shot_session_continuation(input);
  if((input.phase!=FieldSessionPhase::keeper_interaction && !restart && !home && !flight && !opponent) || !input.action || !input.scheduling ||
-    (!restart && !home && !flight && !opponent && input.action->action && !coherent_goal_area_pass_recovery(input)) || !in_field_goal_area(f.ball_x,f.ball_y))
+    (!input.lifecycle && !restart && !home && !flight && !opponent && input.action->action && !coherent_goal_area_pass_recovery(input)) || !in_field_goal_area(f.ball_x,f.ball_y))
   throw std::invalid_argument("Keeper-area setup requires an ordinary recovered ball or consumed pass receipt in the goal area");
  auto state=input;auto& field=state.current.field;
  if(!state.recovery->ball_variant)state.recovery->ball_variant=(field.random_first&1u)+1;
  state.action->menu_route=(field.ball_x<80 ? 0 : 11)==field.side ? 2 : 1;
  select_goal_area_cell_defenders(state);
+ retire_session_area_counter_history(state);
  if(restart && state.shot_flight)state.shot_flight->counter=255;
  state.keeper_area=KeeperAreaContext{};state.phase=FieldSessionPhase::keeper_area_prepared;
+ if(restart && state.lifecycle)return retire_consumed_restart_area(state);
+ if(state.lifecycle && (home || flight || opponent))retire_consumed_area_operations(state);
+ validate_phase_session(state);return state;
+}
+PhaseSessionState retire_consumed_restart_area(const PhaseSessionState& input) {
+ validate_phase_session(input);
+ if(!input.lifecycle || !input.boundary_restart || input.phase!=FieldSessionPhase::keeper_area_prepared ||
+    !input.keeper_area || input.keeper_area->selection_counter!=255)
+  throw std::invalid_argument("Restart-area retirement requires its already selected lifecycle65 owner");
+ auto state=input;retire_consumed_area_operations(state);
  validate_phase_session(state);return state;
 }
 namespace {
@@ -238,7 +263,7 @@ RecoverySessionResult recover(const PhaseSessionState& input,
         if (!ball.inside_field) {
             if(clear_selection_on_boundary) {
                 field.selected_defenders=0;
-                if(state.scheduling)state.scheduling->selected_ids.fill(0);
+                if(state.scheduling && !state.lifecycle)state.scheduling->selected_ids.fill(0);
                 state.kickoff_formation.reset();
             }
             if(!retained_prefix && field.side==11 && field.ball_owner==21 && field.ball_x==44 && field.ball_y==116 && state.current.clock.remaining==46)state.kickoff_formation.reset();
@@ -249,6 +274,11 @@ RecoverySessionResult recover(const PhaseSessionState& input,
     }
     result.movement = advance_field_phase(field, primary, movement);
     field = result.movement->state;
+    if(state.lifecycle && !result.movement->players.empty() && state.special_move_context) {
+        // The completed C606 profile loads have reused32/33 as scratch.
+        state.special_move_context->prepared_strength32.reset();
+        if(!has_special_move_context_data(*state.special_move_context))state.special_move_context.reset();
+    }
     BallRecoveryInput choice{};
     choice.selected_defenders = selected;
     choice.ball_x = field.ball_x; choice.ball_y = field.ball_y;
@@ -315,7 +345,7 @@ RecoverySessionResult advance_session_shot_loose_recovery(const PhaseSessionStat
  if(input.phase!=FieldSessionPhase::shot_loose_recovery)
   throw std::invalid_argument("Loose recovery requires prepared post-presentation shot entry");
  auto prepared=input;prepared.shot_flight.reset();prepared.ball_trajectory.reset();
- prepared.human_defense_choices.reset();
+ if(!prepared.lifecycle)prepared.human_defense_choices.reset();
  prepared.phase=FieldSessionPhase::ball_recovery;
  return recover(prepared,{},false,false,primary,movement,FieldSessionPhase::recovered_owner);
 }
@@ -362,7 +392,9 @@ RecoverySessionResult advance_session_area_result_recovery(const PhaseSessionSta
     }
     auto state=input;
     state.phase=FieldSessionPhase::ball_recovery;
-    state.keeper_area.reset();state.area_defense.reset();state.area_ai_target.reset();state.area_contact.reset();
+    if(state.lifecycle)retain_session_area_counter(state);
+    else state.keeper_area.reset();
+    state.area_defense.reset();state.area_ai_target.reset();state.area_contact.reset();
     state.area_defender_cursor=0;state.area_sequence_result=255;
     state.action=ActionContext{};
     validate_phase_session(state);
@@ -382,7 +414,8 @@ RecoverySessionResult advance_session_selected_recovery(const PhaseSessionState&
 RecoverySessionResult advance_session_area_action6_recovery(const PhaseSessionState& input,
  const PlayerProfileMappings& primary,const FieldPhaseContent& movement) {
  validate_phase_session(input);
- if(input.phase!=FieldSessionPhase::area_action6_race_timeout || !input.area_defense)
+ if(input.phase!=FieldSessionPhase::area_action6_race_timeout ||
+    (input.current.field.selected_defenders && (!input.area_defense || input.current.field.selected_defenders>4u)))
   throw std::invalid_argument("Area action6 recovery needs retained defender choices after timeout");
  std::vector<RecoveryDefender> selected;selected.reserve(input.current.field.selected_defenders);
  for(unsigned i=0;i<input.current.field.selected_defenders;++i){
@@ -477,6 +510,11 @@ PhaseSessionState continue_session_recovery(const PhaseSessionState& post_presen
     auto state = post_presentation;
     const auto& field = state.current.field;
     if (field.ball_y >= 96 && field.ball_y < 160 && (field.ball_x < 80 || field.ball_x >= 176)) {
+        if(state.lifecycle && is_session_keeper_outcome_handoff(post_presentation)) {
+            //8C31 enters8B4A before44/control. This completed shot trajectory
+            // is a logical cache; outer current LOW fractions remain owned.
+            state.ball_trajectory.reset();state.shot_flight.reset();state.keeper_decision.reset();
+        }
         state.phase = FieldSessionPhase::keeper_interaction;
         validate_phase_session(state);
         return state;

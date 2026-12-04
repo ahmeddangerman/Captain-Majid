@@ -23,23 +23,32 @@
 #include "captain/keeper_save_session.hpp"
 #include "captain/goal_session.hpp"
 #include "captain/kickoff_session.hpp"
+#include "captain/classic_direct_keeper_result.hpp"
+#include "captain/keeper_outcome_session.hpp"
+#include <array>
+#include <cctype>
+#include <cstdint>
 #include <iomanip>
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
 
 namespace {
-unsigned number(const std::string& token) {
+std::uint8_t number(const std::string& token) {
     unsigned value = 0;
     const auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
     if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() || value > 255)
         throw std::invalid_argument("Expected a byte from0 through255");
-    return value;
+    return static_cast<std::uint8_t>(value);
 }
 const char* phase_name(captain::FieldSessionPhase phase) {
     switch (phase) {
@@ -655,7 +664,14 @@ void save(const std::string& path, const captain::PhaseSessionState& state) {
     std::ostringstream output(std::ios::out | std::ios::binary);
     captain::write_phase_session(output, state);
     const auto bytes = output.str();
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
     auto* file = std::fopen(path.c_str(), "wbx");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     if (!file) throw std::invalid_argument("Unable to create new session; existing files are refused");
     const auto written = std::fwrite(bytes.data(), 1, bytes.size(), file);
     const auto closed = std::fclose(file);
@@ -1140,7 +1156,7 @@ void prepare_kickoff_formation(captain::PhaseSessionState& state,const std::stri
   cell=number(token);
  }
  if(in>>token || in.bad())throw std::invalid_argument("Trailing or unreadable kickoff formation data");
- state=captain::prepare_session_kickoff_formation(state,side,content);
+ state=captain::prepare_session_kickoff_formation(state,static_cast<std::uint8_t>(side),content);
 }
 captain::BallVelocityContent read_ball_velocity(const std::string& file) {
  std::ifstream input(file);
@@ -1148,7 +1164,7 @@ captain::BallVelocityContent read_ball_velocity(const std::string& file) {
 }
 
 void begin_ball_flight(captain::PhaseSessionState& state,const captain::ShotContent& content,
- const std::string& file,unsigned low_x,unsigned low_y) {
+ const std::string& file,std::uint8_t low_x,std::uint8_t low_y) {
  const auto velocity=read_ball_velocity(file);
  state=captain::begin_prepared_session_ball_flight(state,low_x,low_y,content.movement->geometry,velocity);
 }
@@ -1160,7 +1176,7 @@ void begin_area_flight(captain::PhaseSessionState& state,const captain::ShotCont
   static_cast<std::uint16_t>(v[5]|(v[6]<<8)),static_cast<std::uint16_t>(v[7]|(v[8]<<8))};
  state=captain::begin_prepared_area_action_flight(state,ack,content.movement->geometry,velocity,content.experience ? &*content.experience : nullptr);
 }
-void continue_area_action6(captain::PhaseSessionState& state,const std::string& file,unsigned facing,unsigned motion,const captain::ShotContent& shot_content) {
+void continue_area_action6(captain::PhaseSessionState& state,const std::string& file,std::uint8_t facing,std::uint8_t motion,const captain::ShotContent& shot_content) {
  std::ifstream in(file);std::string magic,token;
  if(!(in>>magic) || magic!="CMJAREA6")throw std::invalid_argument("Expected private CMJAREA6 destination content");
  captain::AreaAction6DestinationContent content{};
@@ -1176,12 +1192,856 @@ captain::AreaPassComparisonContent read_pass_comparison(const std::string& file)
  if(in>>token || in.bad())throw std::invalid_argument("Trailing or unreadable area pass comparison content");
  return content;
 }
-void compare_area_pass(captain::PhaseSessionState& state,const std::string& file,unsigned low,unsigned high,unsigned context) {
+void compare_area_pass(captain::PhaseSessionState& state,const std::string& file,unsigned low,unsigned high,std::uint8_t context) {
  state=captain::compare_area_pass_defender(state,static_cast<std::uint16_t>(low|(high<<8)),context,read_pass_comparison(file));
+}
+
+struct JsonValue;
+using JsonArray = std::vector<JsonValue>;
+using JsonObject = std::map<std::string, JsonValue, std::less<>>;
+struct JsonValue {
+    std::variant<std::nullptr_t, bool, std::uint64_t, std::string, JsonArray, JsonObject> data{nullptr};
+};
+
+class JsonParser {
+public:
+    explicit JsonParser(std::string_view input) : src_(input) {}
+
+    JsonValue parse() {
+        skip_ws();
+        auto v = parse_value(0);
+        skip_ws();
+        if (pos_ != src_.size()) {
+            throw std::invalid_argument("Trailing data after JSON value");
+        }
+        return v;
+    }
+
+private:
+    std::string_view src_;
+    std::size_t pos_{0};
+
+    void skip_ws() noexcept {
+        while (pos_ < src_.size()) {
+            const char ch = src_[pos_];
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                ++pos_;
+            } else {
+                break;
+            }
+        }
+    }
+
+    char peek() const {
+        if (pos_ >= src_.size()) {
+            throw std::invalid_argument("Unexpected end of JSON input");
+        }
+        return src_[pos_];
+    }
+
+    void expect(char expected) {
+        if (peek() != expected) {
+            throw std::invalid_argument(std::string("Expected '") + expected + "' in JSON");
+        }
+        ++pos_;
+    }
+
+    std::uint16_t parse_hex4() {
+        if (pos_ + 4u > src_.size()) {
+            throw std::invalid_argument("Truncated \\u escape in JSON string");
+        }
+        std::uint16_t value = 0;
+        for (std::size_t i = 0; i < 4u; ++i) {
+            const unsigned char ch = static_cast<unsigned char>(src_[pos_++]);
+            unsigned digit = 0;
+            if (ch >= '0' && ch <= '9') {
+                digit = ch - '0';
+            } else if (ch >= 'a' && ch <= 'f') {
+                digit = 10u + (ch - 'a');
+            } else if (ch >= 'A' && ch <= 'F') {
+                digit = 10u + (ch - 'A');
+            } else {
+                throw std::invalid_argument("Invalid hex digit in \\u escape");
+            }
+            value = static_cast<std::uint16_t>((value << 4u) | digit);
+        }
+        return value;
+    }
+
+    static void append_utf8(std::string& out, std::uint32_t cp) {
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6u)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12u)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18u)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+
+    std::string parse_string() {
+        expect('"');
+        std::string out;
+        while (pos_ < src_.size()) {
+            const unsigned char ch = static_cast<unsigned char>(src_[pos_++]);
+            if (ch == '"') {
+                return out;
+            }
+            if (ch < 0x20u) {
+                throw std::invalid_argument("Unescaped control character in JSON string");
+            }
+            if (ch != '\\') {
+                out.push_back(static_cast<char>(ch));
+                continue;
+            }
+            if (pos_ >= src_.size()) {
+                throw std::invalid_argument("Unterminated escape in JSON string");
+            }
+            const char esc = src_[pos_++];
+            switch (esc) {
+            case '"': out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/': out.push_back('/'); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'u': {
+                const std::uint16_t first = parse_hex4();
+                if (first >= 0xD800u && first <= 0xDBFFu) {
+                    if (pos_ + 2u > src_.size() || src_[pos_] != '\\' || src_[pos_ + 1u] != 'u') {
+                        throw std::invalid_argument("Unpaired UTF-16 high surrogate in JSON string");
+                    }
+                    pos_ += 2u;
+                    const std::uint16_t low = parse_hex4();
+                    if (low < 0xDC00u || low > 0xDFFFu) {
+                        throw std::invalid_argument("Invalid UTF-16 low surrogate in JSON string");
+                    }
+                    const std::uint32_t cp =
+                        0x10000u + ((static_cast<std::uint32_t>(first - 0xD800u) << 10u) | (low - 0xDC00u));
+                    append_utf8(out, cp);
+                } else if (first >= 0xDC00u && first <= 0xDFFFu) {
+                    throw std::invalid_argument("Unexpected UTF-16 low surrogate in JSON string");
+                } else {
+                    append_utf8(out, first);
+                }
+                break;
+            }
+            default:
+                throw std::invalid_argument("Unsupported escape sequence in JSON string");
+            }
+        }
+        throw std::invalid_argument("Unterminated JSON string");
+    }
+
+    std::uint64_t parse_uint() {
+        const std::size_t start = pos_;
+        if (peek() == '0') {
+            ++pos_;
+            if (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') {
+                throw std::invalid_argument("Leading zeros are invalid in JSON numbers");
+            }
+        } else if (peek() >= '1' && peek() <= '9') {
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') {
+                ++pos_;
+            }
+        } else {
+            throw std::invalid_argument("Expected non-negative integer JSON number");
+        }
+        if (pos_ < src_.size() &&
+            (src_[pos_] == '.' || src_[pos_] == 'e' || src_[pos_] == 'E')) {
+            throw std::invalid_argument("Floating-point JSON numbers are not supported");
+        }
+        std::uint64_t value = 0;
+        const auto res = std::from_chars(src_.data() + start, src_.data() + pos_, value);
+        if (res.ec != std::errc{} || res.ptr != src_.data() + pos_) {
+            throw std::invalid_argument("Integer overflow in JSON number");
+        }
+        return value;
+    }
+
+    JsonValue parse_value(unsigned depth) {
+        if (depth > 16u) {
+            throw std::invalid_argument("JSON nesting exceeds depth limit");
+        }
+        skip_ws();
+        const char ch = peek();
+        if (ch == '{') {
+            ++pos_;
+            JsonObject obj;
+            skip_ws();
+            if (peek() == '}') {
+                ++pos_;
+                return JsonValue{std::move(obj)};
+            }
+            while (true) {
+                skip_ws();
+                auto key = parse_string();
+                skip_ws();
+                expect(':');
+                auto val = parse_value(depth + 1u);
+                if (!obj.emplace(std::move(key), std::move(val)).second) {
+                    throw std::invalid_argument("Duplicate key in JSON object");
+                }
+                skip_ws();
+                if (peek() == '}') {
+                    ++pos_;
+                    return JsonValue{std::move(obj)};
+                }
+                expect(',');
+            }
+        }
+        if (ch == '[') {
+            ++pos_;
+            JsonArray arr;
+            skip_ws();
+            if (peek() == ']') {
+                ++pos_;
+                return JsonValue{std::move(arr)};
+            }
+            while (true) {
+                arr.push_back(parse_value(depth + 1u));
+                skip_ws();
+                if (peek() == ']') {
+                    ++pos_;
+                    return JsonValue{std::move(arr)};
+                }
+                expect(',');
+            }
+        }
+        if (ch == '"') {
+            return JsonValue{parse_string()};
+        }
+        if (ch == 't' && src_.substr(pos_, 4u) == "true") {
+            pos_ += 4u;
+            return JsonValue{true};
+        }
+        if (ch == 'f' && src_.substr(pos_, 5u) == "false") {
+            pos_ += 5u;
+            return JsonValue{false};
+        }
+        if (ch == 'n' && src_.substr(pos_, 4u) == "null") {
+            pos_ += 4u;
+            return JsonValue{nullptr};
+        }
+        if (ch >= '0' && ch <= '9') {
+            return JsonValue{parse_uint()};
+        }
+        throw std::invalid_argument("Invalid JSON token");
+    }
+};
+
+const JsonObject& require_object(const JsonValue& v, std::string_view label) {
+    if (!std::holds_alternative<JsonObject>(v.data)) {
+        throw std::invalid_argument(std::string(label) + " must be a JSON object");
+    }
+    return std::get<JsonObject>(v.data);
+}
+
+const JsonArray& require_array(const JsonValue& v, std::string_view label) {
+    if (!std::holds_alternative<JsonArray>(v.data)) {
+        throw std::invalid_argument(std::string(label) + " must be a JSON array");
+    }
+    return std::get<JsonArray>(v.data);
+}
+
+const std::string& require_string(const JsonValue& v, std::string_view label) {
+    if (!std::holds_alternative<std::string>(v.data)) {
+        throw std::invalid_argument(std::string(label) + " must be a JSON string");
+    }
+    return std::get<std::string>(v.data);
+}
+
+std::uint8_t require_uint8(const JsonValue& v, std::string_view label) {
+    if (!std::holds_alternative<std::uint64_t>(v.data)) {
+        throw std::invalid_argument(std::string(label) + " must be a byte integer");
+    }
+    const auto val = std::get<std::uint64_t>(v.data);
+    if (val > 255u) {
+        throw std::invalid_argument(std::string(label) + " exceeds byte range 0..255");
+    }
+    return static_cast<std::uint8_t>(val);
+}
+
+std::uint16_t require_uint16(const JsonValue& v, std::string_view label) {
+    if (!std::holds_alternative<std::uint64_t>(v.data)) {
+        throw std::invalid_argument(std::string(label) + " must be a uint16 integer");
+    }
+    const auto val = std::get<std::uint64_t>(v.data);
+    if (val > 65535u) {
+        throw std::invalid_argument(std::string(label) + " exceeds uint16 range 0..65535");
+    }
+    return static_cast<std::uint16_t>(val);
+}
+
+void reject_unknown_keys(const JsonObject& obj, std::initializer_list<std::string_view> allowed,
+    std::string_view context) {
+    for (const auto& [key, unused_val] : obj) {
+        (void)unused_val;
+        bool found = false;
+        for (const auto ok_key : allowed) {
+            if (key == ok_key) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            throw std::invalid_argument(std::string("Unknown key '") + key + "' in " + std::string(context));
+        }
+    }
+}
+
+void write_json_string(std::ostream& out, std::string_view text) {
+    static constexpr char hex[] = "0123456789abcdef";
+    out << '"';
+    for (const unsigned char ch : text) {
+        switch (ch) {
+        case '"': out << "\\\""; break;
+        case '\\': out << "\\\\"; break;
+        case '\b': out << "\\b"; break;
+        case '\f': out << "\\f"; break;
+        case '\n': out << "\\n"; break;
+        case '\r': out << "\\r"; break;
+        case '\t': out << "\\t"; break;
+        default:
+            if (ch < 0x20u) {
+                out << "\\u00" << hex[ch >> 4u] << hex[ch & 15u];
+            } else {
+                out << static_cast<char>(ch);
+            }
+            break;
+        }
+    }
+    out << '"';
+}
+
+std::vector<std::uint8_t> decode_hex(std::string_view hex, std::string_view label) {
+    if ((hex.size() & 1u) != 0u) {
+        throw std::invalid_argument(std::string(label) + " must have even hex length");
+    }
+    auto nibble = [&](char c) -> unsigned {
+        if (c >= '0' && c <= '9') return static_cast<unsigned>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<unsigned>(10 + (c - 'a'));
+        if (c >= 'A' && c <= 'F') return static_cast<unsigned>(10 + (c - 'A'));
+        throw std::invalid_argument(std::string(label) + " contains invalid hex characters");
+    };
+    std::vector<std::uint8_t> out;
+    out.reserve(hex.size() / 2u);
+    for (std::size_t i = 0; i < hex.size(); i += 2u) {
+        out.push_back(static_cast<std::uint8_t>((nibble(hex[i]) << 4u) | nibble(hex[i + 1u])));
+    }
+    return out;
+}
+
+std::string encode_hex(std::string_view bytes) {
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2u);
+    for (const unsigned char b : bytes) {
+        out.push_back(hex[b >> 4u]);
+        out.push_back(hex[b & 15u]);
+    }
+    return out;
+}
+
+std::string serialize_session_hex(const captain::PhaseSessionState& state) {
+    std::ostringstream out(std::ios::out | std::ios::binary);
+    captain::write_phase_session(out, state);
+    return encode_hex(out.str());
+}
+
+captain::FieldSessionPhase parse_direct_entry_phase(std::string_view token) {
+    using P = captain::FieldSessionPhase;
+    if (token == "direct_keeper_result_pending") return P::direct_keeper_result_pending;
+    if (token == "stunned_keeper_decided") return P::stunned_keeper_decided;
+    if (token == "direct_keeper_dribble_result_pending") return P::direct_keeper_dribble_result_pending;
+    if (token == "keeper_possession") return P::keeper_possession;
+    if (token == "keeper_outlet_entry") return P::keeper_outlet_entry;
+    throw std::invalid_argument(std::string("Unsupported direct result entry_phase: ") + std::string(token));
+}
+
+std::string direct_phase_token(captain::FieldSessionPhase phase) {
+    using P = captain::FieldSessionPhase;
+    switch (phase) {
+    case P::goal_celebration_pending: return "goal_celebration_pending";
+    case P::keeper_possession: return "keeper_possession";
+    case P::keeper_outlet_pending: return "keeper_outlet_pending";
+    case P::keeper_outlet_entry: return "keeper_outlet_entry";
+    case P::stunned_keeper_decided: return "stunned_keeper_decided";
+    case P::direct_keeper_result_pending: return "direct_keeper_result_pending";
+    case P::direct_keeper_dribble_result_pending: return "direct_keeper_dribble_result_pending";
+    case P::direct_keeper_recovery_pending: return "direct_keeper_recovery_pending";
+    case P::direct_keeper_foul_pending: return "direct_keeper_foul_pending";
+    default: return "phase_" + std::to_string(static_cast<unsigned>(phase));
+    }
+}
+
+captain::PhaseSessionState state_from_direct_ram(const std::vector<std::uint8_t>& r,
+    captain::FieldSessionPhase entry_phase) {
+    if (r.size() != 2048u) {
+        throw std::invalid_argument("ram_hex must decode to exactly 2048 bytes");
+    }
+    auto word = [&](std::size_t addr) -> std::uint16_t {
+        return static_cast<std::uint16_t>(unsigned(r[addr]) | (unsigned(r[addr + 1u]) << 8u));
+    };
+
+    captain::PhaseSessionState s{};
+    s.phase = entry_phase;
+    auto& f = s.current.field;
+    f.side = r[0x5fb];
+    f.ball_owner = r[0x441];
+    f.ball_x = r[0x635];
+    f.ball_y = r[0x637];
+    f.ball_cell = r[0x5fe];
+    f.elapsed = r[0x5ff];
+    f.random_first = r[0xe2];
+    f.random_second = r[0xe3];
+    f.selected_defenders = r[0x600];
+    f.movement_region = r[0x62a];
+    f.teams = {{{r[0x2c], r[0x2d]}, {r[0x2e], r[0x2f]}}};
+
+    for (std::size_t id = 0; id < 22u; ++id) {
+        const std::size_t a = 0x300u + 12u * id;
+        f.roster[id] = {r[a], r[a + 3u], word(a + 1u)};
+        if (id == 0u || id == 11u) {
+            f.keepers[id == 0u ? 0u : 1u] = {r[a + 5u], r[a + 6u], r[a + 7u], r[a + 10u]};
+        } else {
+            f.motion[captain::field_motion_index(static_cast<std::uint8_t>(id))] = {
+                word(a + 5u), word(a + 7u), r[a + 9u], r[a + 10u]};
+        }
+    }
+
+    s.current.clock = {word(0x5f7), r[0x5f9], r[0x63e], r[0x615], r[0x62d]};
+    s.current.shared_recovery_flags = r[0x449];
+    s.current.shared_recovery_timer = r[0x44a];
+
+    s.experience = captain::ExperienceState{r[0x2a], r[0x26], {}};
+    for (std::size_t i = 0; i < 11u; ++i) {
+        s.experience->totals[i] = word(0x454u + 2u * i);
+    }
+
+    s.recovery = captain::RecoveryContext{r[0x442], r[0x43c], r[0x44c], r[0x44e], r[0x446], r[0x62c]};
+    s.control = captain::ControlContext{r[0x614], r[0x517], r[0x5fd], r[0x617], word(0x642), r[0x8e], r[0x532]};
+    s.scheduling = captain::SchedulingContext{
+        r[0x613], r[0x618], r[0x44b], {r[0x601], r[0x602], r[0x603], r[0x604], r[0x605]}};
+    s.action = captain::ActionContext{
+        r[0x43b], r[0x621], r[0x61e], r[0x61f], r[0x628], r[0x444], r[0x443], word(0x61c)};
+    s.area_defender_cursor = r[0x616];
+    s.area_sequence_result = r[0x612];
+    s.saved_ball_flight_flag = r[0x61b];
+    s.score = captain::MatchScoreContext{r[0x28], r[0x29], r[0x629]};
+    s.keeper_menu_action = r[0x43d];
+    s.physical_ball_distance62b = r[0x62b];
+
+    captain::SpecialMoveSessionContext smc{};
+    smc.story_stage2b = r[0x2b];
+    smc.flags448 = r[0x448];
+    smc.cursor622 = r[0x622];
+    smc.defense_effect445 = r[0x445];
+    smc.defense_subtype43e = r[0x43e];
+    smc.move_cost43f = word(0x43f);
+    smc.prepared_strength32 = word(0x32);
+    smc.retained_area_counter61a = r[0x61a];
+    s.special_move_context = smc;
+
+    captain::ClassicMatchLifecycleContext lifecycle{};
+    lifecycle.stage = captain::ClassicMatchLifecycleStage::timed_match;
+    lifecycle.period27 = r[0x27];
+    lifecycle.opening44f = r[0x44f];
+    lifecycle.opponent2b = r[0x2b];
+    s.lifecycle = lifecycle;
+
+    const auto side_before_flip =
+        (entry_phase == captain::FieldSessionPhase::keeper_possession ||
+         entry_phase == captain::FieldSessionPhase::keeper_outlet_entry)
+            ? static_cast<std::uint8_t>(r[0x5fb] ^ 11u)
+            : r[0x5fb];
+    const auto history_subtype = static_cast<std::uint8_t>(r[0x43e] & 127u);
+    if (side_before_flip == 0u && (r[0x60b] != r[0x43d] || r[0x606] != history_subtype)) {
+        captain::KeeperAreaDefenseContext kad{};
+        kad.actions = {r[0x43d], 255u, 255u, 255u};
+        kad.subtypes = {history_subtype, 0u, 0u, 0u};
+        kad.blink = r[0x620];
+        s.area_defense = kad;
+    } else {
+        captain::HumanDefenseChoices hdc{};
+        for (std::size_t i = 0; i < 5u; ++i) {
+            hdc.actions[i] = r[0x60bu + i];
+            hdc.subtypes[i] = r[0x606u + i];
+        }
+        s.human_defense_choices = hdc;
+    }
+
+    captain::AreaContactContext contact{};
+    contact.cursor = r[0x616];
+    contact.defense_action = r[0x43d];
+    contact.defense_subtype = r[0x43e];
+    contact.effect = r[0x445];
+    contact.defender_power = word(0x32);
+    contact.cost = word(0x43f);
+    contact.loss = r[0x619];
+    if (entry_phase == captain::FieldSessionPhase::direct_keeper_result_pending) {
+        contact.strength = r[0x71];
+        contact.result = r[0x612];
+    } else {
+        contact.strength = ((r[0x71] >> 2u) == r[0x619])
+            ? r[0x71]
+            : (r[0x619] < 64u ? static_cast<std::uint8_t>(r[0x619] << 2u) : r[0x71]);
+        contact.result =
+            (entry_phase == captain::FieldSessionPhase::keeper_possession) ? std::uint8_t{3} : std::uint8_t{0};
+    }
+    contact.score = r[0x6f];
+    contact.weakened = (r[0x3a] & 128u) != 0u;
+    s.area_contact = contact;
+
+    if (entry_phase == captain::FieldSessionPhase::direct_keeper_result_pending) {
+        captain::validate_saved_classic_direct_keeper(s);
+    } else {
+        captain::validate_classic_direct_keeper_result(s);
+    }
+    return s;
+}
+
+enum class DirectResultOp { result, shot_finish, dribble_finish, outlet_prepare };
+
+struct DirectResultRequest {
+    DirectResultOp op{DirectResultOp::result};
+    captain::PhaseSessionState input_state{};
+    captain::ClassicDirectKeeperResultObservation observation{};
+    std::optional<std::uint8_t> captured_keeper_y{};
+};
+
+DirectResultOp parse_direct_op(std::string_view token) {
+    if (token == "result") return DirectResultOp::result;
+    if (token == "shot_finish") return DirectResultOp::shot_finish;
+    if (token == "dribble_finish") return DirectResultOp::dribble_finish;
+    if (token == "outlet_prepare") return DirectResultOp::outlet_prepare;
+    throw std::invalid_argument(std::string("Unsupported direct result op: ") + std::string(token));
+}
+
+captain::FieldEncounterPresentation parse_presentation_json(const JsonObject& obj) {
+    reject_unknown_keys(
+        obj, {"facing", "motion", "stamina", "display_flags", "effect_random_first", "result_effect_random_first"},
+        "observation.presentation");
+    const auto facing_it = obj.find("facing");
+    const auto motion_it = obj.find("motion");
+    if (facing_it == obj.end() || motion_it == obj.end()) {
+        throw std::invalid_argument("observation.presentation requires facing and motion");
+    }
+    captain::FieldEncounterPresentation out{};
+    out.facing = require_uint8(facing_it->second, "presentation.facing");
+    out.motion = require_uint8(motion_it->second, "presentation.motion");
+    if (const auto it = obj.find("stamina"); it != obj.end()) {
+        (void)require_uint16(it->second, "presentation.stamina");
+    }
+    if (const auto it = obj.find("display_flags");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        out.display_flags = require_uint8(it->second, "presentation.display_flags");
+    }
+    if (const auto it = obj.find("effect_random_first");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        out.effect_random_first = require_uint8(it->second, "presentation.effect_random_first");
+    }
+    if (const auto it = obj.find("result_effect_random_first");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "presentation.result_effect_random_first");
+        if (arr.size() != 2u) {
+            throw std::invalid_argument("presentation.result_effect_random_first must contain 2 bytes");
+        }
+        out.result_effect_random_first = std::array<std::uint8_t, 2>{
+            require_uint8(arr[0], "presentation.result_effect_random_first[0]"),
+            require_uint8(arr[1], "presentation.result_effect_random_first[1]")};
+    }
+    return out;
+}
+
+captain::ClassicDirectKeeperShotScriptObservation parse_shot_script_json(const JsonObject& obj) {
+    reject_unknown_keys(obj, {"direction62c", "random_second"}, "observation.shot_script");
+    captain::ClassicDirectKeeperShotScriptObservation out{};
+    if (const auto it = obj.find("direction62c");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        out.direction62c = require_uint8(it->second, "shot_script.direction62c");
+    }
+    if (const auto it = obj.find("random_second");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        out.random_second = require_uint8(it->second, "shot_script.random_second");
+    }
+    return out;
+}
+
+void populate_direct_observation(const JsonObject& req_obj, DirectResultRequest& req) {
+    const auto obs_it = req_obj.find("observation");
+    if (obs_it == req_obj.end()) {
+        return;
+    }
+    const auto& obs_obj = require_object(obs_it->second, "observation");
+    if (req.op == DirectResultOp::outlet_prepare) {
+        reject_unknown_keys(obs_obj, {"captured_keeper_y"}, "observation");
+        if (const auto y_it = obs_obj.find("captured_keeper_y");
+            y_it != obs_obj.end() && !std::holds_alternative<std::nullptr_t>(y_it->second.data)) {
+            req.captured_keeper_y = require_uint8(y_it->second, "observation.captured_keeper_y");
+        }
+        return;
+    }
+    reject_unknown_keys(obs_obj, {"presentation", "post_script_random", "shot_script"}, "observation");
+    if (const auto p_it = obs_obj.find("presentation");
+        p_it != obs_obj.end() && !std::holds_alternative<std::nullptr_t>(p_it->second.data)) {
+        req.observation.presentation = parse_presentation_json(require_object(p_it->second, "observation.presentation"));
+    }
+    if (const auto r_it = obs_obj.find("post_script_random");
+        r_it != obs_obj.end() && !std::holds_alternative<std::nullptr_t>(r_it->second.data)) {
+        const auto& arr = require_array(r_it->second, "observation.post_script_random");
+        if (arr.size() != 2u) {
+            throw std::invalid_argument("observation.post_script_random must contain 2 bytes");
+        }
+        req.observation.post_script_random = std::array<std::uint8_t, 2>{
+            require_uint8(arr[0], "observation.post_script_random[0]"),
+            require_uint8(arr[1], "observation.post_script_random[1]")};
+    }
+    if (const auto s_it = obs_obj.find("shot_script");
+        s_it != obs_obj.end() && !std::holds_alternative<std::nullptr_t>(s_it->second.data)) {
+        req.observation.shot_script = parse_shot_script_json(require_object(s_it->second, "observation.shot_script"));
+    }
+}
+
+DirectResultRequest parse_direct_result_request(const JsonObject& req_obj,
+    std::optional<captain::PhaseSessionState>& decoded_state, std::string& pre_session_hex) {
+    reject_unknown_keys(
+        req_obj, {"version", "op", "ram_hex", "session_hex", "entry_phase", "observation"}, "request");
+    const auto ver_it = req_obj.find("version");
+    const auto op_it = req_obj.find("op");
+    if (ver_it == req_obj.end() || require_string(ver_it->second, "version") != "CMJDIRECTRES1") {
+        throw std::invalid_argument("Expected CMJDIRECTRES1 request version");
+    }
+    if (op_it == req_obj.end()) {
+        throw std::invalid_argument("Missing request op");
+    }
+    DirectResultRequest req{};
+    req.op = parse_direct_op(require_string(op_it->second, "op"));
+
+    const auto ram_it = req_obj.find("ram_hex");
+    const auto ses_it = req_obj.find("session_hex");
+    const bool has_ram = ram_it != req_obj.end() && !std::holds_alternative<std::nullptr_t>(ram_it->second.data);
+    const bool has_ses = ses_it != req_obj.end() && !std::holds_alternative<std::nullptr_t>(ses_it->second.data);
+    if (has_ram == has_ses) {
+        throw std::invalid_argument("Supply exactly one of ram_hex or session_hex");
+    }
+
+    std::optional<captain::FieldSessionPhase> entry_phase;
+    if (const auto ep_it = req_obj.find("entry_phase");
+        ep_it != req_obj.end() && !std::holds_alternative<std::nullptr_t>(ep_it->second.data)) {
+        entry_phase = parse_direct_entry_phase(require_string(ep_it->second, "entry_phase"));
+    }
+
+    if (has_ram) {
+        if (!entry_phase) {
+            throw std::invalid_argument("entry_phase is required when ram_hex is supplied");
+        }
+        const auto ram_bytes = decode_hex(require_string(ram_it->second, "ram_hex"), "ram_hex");
+        req.input_state = state_from_direct_ram(ram_bytes, *entry_phase);
+    } else {
+        const auto ses_bytes = decode_hex(require_string(ses_it->second, "session_hex"), "session_hex");
+        std::string raw(reinterpret_cast<const char*>(ses_bytes.data()), ses_bytes.size());
+        std::istringstream in(std::move(raw), std::ios::in | std::ios::binary);
+        req.input_state = captain::load_phase_session(in);
+        if (entry_phase && req.input_state.phase != *entry_phase) {
+            throw std::invalid_argument("Loaded session_hex phase contradicts supplied entry_phase");
+        }
+    }
+    pre_session_hex = serialize_session_hex(req.input_state);
+    decoded_state = req.input_state;
+
+    populate_direct_observation(req_obj, req);
+    return req;
+}
+
+captain::PhaseSessionState prepare_direct_keeper_outlet_step(const captain::PhaseSessionState& input,
+    std::optional<std::uint8_t> captured_keeper_y) {
+    if (input.phase == captain::FieldSessionPhase::keeper_outlet_entry &&
+        !captain::is_session_keeper_outcome_handoff(input)) {
+        captain::validate_classic_direct_keeper_result(input);
+        if (!captured_keeper_y) {
+            throw std::invalid_argument("Keeper outlet needs the actual keeper Y");
+        }
+        auto ns = input;
+        auto& field = ns.current.field;
+        const auto side = field.side;
+        const auto index = static_cast<std::size_t>(side == 0u ? 0u : 1u);
+        field.ball_owner = side;
+        const auto roll = static_cast<std::uint8_t>(field.random_first & 7u);
+        const auto receiver = static_cast<std::uint8_t>(side + 5u + (roll >= 6u ? roll - 6u : roll));
+        field.ball_x = field.keepers[index].penalty_duration;
+        field.ball_y = *captured_keeper_y;
+        field.ball_cell = captain::field_cell_at(field.ball_x, field.ball_y);
+        if (field.ball_cell >= 240u) {
+            throw std::invalid_argument("Direct keeper outlet ball coordinate is outside the pitch");
+        }
+        ns.action->auxiliary = 0;
+        field.keepers[index].stun = 0;
+        ns.recovery->ball_variant = static_cast<std::uint8_t>((field.random_first & 1u) + 1u);
+        ns.action->action = 1;
+        ns.recovery->attack_subtype = 0;
+        captain::BoundaryRestartContext outlet{};
+        outlet.caller = captain::BoundaryRestartCaller::keeper_outlet;
+        outlet.recipient5fc = receiver;
+        ns.boundary_restart = outlet;
+        ns.phase = captain::FieldSessionPhase::keeper_outlet_pending;
+        captain::validate_phase_session(ns);
+        captain::validate_classic_direct_keeper_result(ns);
+        return ns;
+    }
+    return captain::prepare_session_keeper_outlet(input, captured_keeper_y).state;
+}
+
+captain::ClassicDirectKeeperResultAdvance execute_direct_result_request(const DirectResultRequest& req,
+    const captain::ShotContent& content) {
+    switch (req.op) {
+    case DirectResultOp::result:
+        return captain::acknowledge_classic_direct_keeper_result(req.input_state, content, req.observation);
+    case DirectResultOp::shot_finish:
+        return captain::acknowledge_classic_direct_keeper_shot_finish(req.input_state, content, req.observation);
+    case DirectResultOp::dribble_finish:
+        return captain::acknowledge_classic_direct_keeper_dribble_finish(req.input_state, content, req.observation);
+    case DirectResultOp::outlet_prepare:
+        return captain::ClassicDirectKeeperResultAdvance{
+            prepare_direct_keeper_outlet_step(req.input_state, req.captured_keeper_y), {}, false};
+    }
+    throw std::invalid_argument("Unsupported direct result operation");
+}
+
+void emit_direct_result_success(std::ostream& out, const captain::ClassicDirectKeeperResultAdvance& adv) {
+    const auto& s = adv.state;
+    const auto& f = s.current.field;
+    const auto ses_hex = serialize_session_hex(s);
+    const std::uint8_t opposing = s.recovery ? s.recovery->opposing_player : 0u;
+    const std::uint8_t atk_sub = s.recovery ? s.recovery->attack_subtype : 0u;
+    const std::uint8_t move_flags = s.action ? s.action->move_flags : 0u;
+    const std::uint8_t ball_var = s.recovery ? s.recovery->ball_variant : 0u;
+    const std::uint8_t left_g = s.score ? s.score->left_goals : 0u;
+    const std::uint8_t right_g = s.score ? s.score->right_goals : 0u;
+
+    out << "{\"ok\":true,\"session_hex\":";
+    write_json_string(out, ses_hex);
+    out << ",\"phase\":";
+    write_json_string(out, direct_phase_token(s.phase));
+    out << ",\"side\":" << unsigned(f.side)
+        << ",\"ball_owner\":" << unsigned(f.ball_owner)
+        << ",\"ball_x\":" << unsigned(f.ball_x)
+        << ",\"ball_y\":" << unsigned(f.ball_y)
+        << ",\"ball_cell\":" << unsigned(f.ball_cell)
+        << ",\"area_sequence_result\":" << unsigned(s.area_sequence_result)
+        << ",\"area_defender_cursor\":" << unsigned(s.area_defender_cursor)
+        << ",\"opposing_player\":" << unsigned(opposing)
+        << ",\"attack_subtype\":" << unsigned(atk_sub)
+        << ",\"move_flags\":" << unsigned(move_flags)
+        << ",\"ball_variant\":" << unsigned(ball_var)
+        << ",\"selected_defenders\":" << unsigned(f.selected_defenders)
+        << ",\"keepers\":[";
+    for (std::size_t i = 0; i < 2u; ++i) {
+        if (i != 0u) out << ',';
+        out << "{\"timer\":" << unsigned(f.keepers[i].timer)
+            << ",\"penalty\":" << unsigned(f.keepers[i].penalty)
+            << ",\"penalty_duration\":" << unsigned(f.keepers[i].penalty_duration)
+            << ",\"stun\":" << unsigned(f.keepers[i].stun) << '}';
+    }
+    out << "],\"left_goals\":" << unsigned(left_g)
+        << ",\"right_goals\":" << unsigned(right_g)
+        << ",\"xp_words\":[";
+    for (std::size_t i = 0; i < 11u; ++i) {
+        if (i != 0u) out << ',';
+        out << (s.experience ? unsigned(s.experience->totals[i]) : 0u);
+    }
+    out << "],\"presentation_scripts\":[";
+    bool first_script = true;
+    for (const auto& item : adv.presentation) {
+        if (item.kind == captain::ControlPresentationKind::script) {
+            if (!first_script) out << ',';
+            first_script = false;
+            out << unsigned(item.id);
+        }
+    }
+    out << "],\"side_music_requested\":" << (adv.side_music_requested ? "true" : "false") << "}\n";
+}
+
+void emit_direct_result_error(std::ostream& out, std::string_view message,
+    const std::optional<captain::PhaseSessionState>& decoded_state, std::string_view pre_session_hex) {
+    out << "{\"ok\":false,\"error\":";
+    write_json_string(out, message);
+    if (decoded_state) {
+        const auto after_hex = serialize_session_hex(*decoded_state);
+        if (after_hex != pre_session_hex) {
+            out << ",\"atomic_violation\":true";
+        } else {
+            out << ",\"session_hex\":";
+            write_json_string(out, pre_session_hex);
+        }
+    }
+    out << "}\n";
+}
+
+int run_direct_result_batch(const std::string& pack_path) {
+    captain::ShotContent content{};
+    try {
+        std::ifstream pack_stream(pack_path, std::ios::binary);
+        if (!pack_stream) {
+            std::cerr << "Unable to open shot pack: " << pack_path << '\n';
+            return 1;
+        }
+        content = captain::load_shot_content(pack_stream);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) {
+                blank = false;
+                break;
+            }
+        }
+        if (blank) {
+            continue;
+        }
+
+        std::optional<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto req = parse_direct_result_request(
+                require_object(parsed, "request"), decoded_state, pre_session_hex);
+            const auto adv = execute_direct_result_request(req, content);
+            emit_direct_result_success(std::cout, adv);
+        } catch (const std::exception& e) {
+            emit_direct_result_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
 }
 }
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "--direct-result") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --direct-result PACK\n";
+            return 2;
+        }
+        return run_direct_result_batch(argv[2]);
+    }
     if (argc < 3) {
         std::cerr << "Usage: captain-phase-session PACK STATE [--contact CODE | --rewarded-contact CODE] --defender ID; "
                      "or [--resume | --recover | --continue-recovery | --setup-control | --poll-control HELD PRESSED | --begin-sampled-human-pass-target | --begin-ordinary-human-pass-target | --confirm-ordinary-human-pass-target | --begin-ordinary-pass-defenses | --prepare-ordinary-pass | --prepare-first-ordinary-pass-defender VARIANT | --compare-first-ordinary-pass-defender RANGE OFFSET ELIGIBLE T0 T1 T2 T3 | --advance-first-ordinary-pass-contact | --prepare-next-ordinary-pass-defender | --compare-next-ordinary-pass-defender RANGE OFFSET ELIGIBLE T0 T1 T2 T3 | --advance-next-ordinary-pass-contact | --advance-ordinary-pass-dispatch-clock | --advance-ordinary-pass-ball-cell | --resolve-ordinary-pass-ball-cell | --continue-ordinary-pass-reception | --position-ordinary-pass-recipient | --continue-ordinary-pass-control FACING | --record-ordinary-return-shot-defense DEFENDER ACTION SUBTYPE | --prepare-ordinary-return-shot | --prepare-ordinary-return-shot-defender VARIANT | --compare-ordinary-return-shot-defender RANGE OFFSET ELIGIBLE T0 T1 T2 T3 | --advance-ordinary-return-shot-contact | --advance-ordinary-return-shot-dispatch | --prepare-ordinary-return-flight-defender | --compare-ordinary-return-flight-defender | --position-ordinary-return-blocked-shot | --advance-ordinary-return-blocked-shot-clock | --jitter-ordinary-return-blocked-recovery | --choose-ordinary-return-blocked-owner | --prepare-ordinary-return-goal-area | --resolve-ordinary-return-goal-area FILE | --open-ordinary-return-goal-area-menu | --begin-ordinary-return-goal-shot-clock | --advance-ordinary-return-goal-shot-clock | --advance-ordinary-return-goal-shot-dispatch | --handoff-ordinary-return-goal-shot | --record-ordinary-pass-defense DEFENDER ACTION SUBTYPE | --poll-sampled-human-pass-target HELD PRESSED | --poll-ordinary-human-pass-cursor HELD PRESSED | --capture-sampled-score25-pass-defenses A0 A1 A2 S0 S1 S2 | --prepare-sampled-score25-player7-pass | --prepare-sampled-human-empty-pass | --prepare-sampled-player3-defender | --compare-sampled-player3-defender RANGE OFFSET ELIGIBLE T0 T1 T2 T3 | --advance-sampled-player3-contact | --advance-sampled-player3-dispatch | --capture-sampled-player3-pass-handoff FILE | --ack-sampled-human-empty-pass | --capture-sampled-human-pass-recovery FILE | "
@@ -1208,32 +2068,34 @@ int main(int argc, char** argv) {
         std::optional<std::array<std::uint8_t,2>> stunned_thresholds;
         std::optional<std::array<std::uint8_t,3>> keeper_choice,goal_baseline;
         std::optional<std::string> flight_file,kickoff_file,area_flight_file,restart_flight_file,area_action6_file,area_action6_race_file,area_action4_restart_field,area_action4_restart_table,sampled_result4_formation_file;
-        std::array<unsigned,2> area_action6_ack{};
+        std::array<std::uint8_t,2> area_action6_ack{};
         std::array<unsigned,9> area_flight_input{};
-        std::optional<unsigned> area_announce_facing,area_ordinary_facing,area_story_facing;
+        std::optional<std::uint8_t> area_announce_facing,area_ordinary_facing,area_story_facing;
         std::optional<std::array<unsigned,2>> area_pass_cost;
-        std::optional<std::array<unsigned,2>> area_pass_result_ack;
-        std::optional<std::array<unsigned,2>> area_pass_capture_ack;
-        std::optional<std::array<unsigned,2>> area_pass_recovery_ack;
-        std::optional<std::string> area_pass_compare_file,postgoal_defender_compare_file;std::array<unsigned,3> area_pass_compare_values{};
+        std::optional<std::array<std::uint8_t,2>> area_pass_result_ack;
+        std::optional<std::array<std::uint8_t,2>> area_pass_capture_ack;
+        std::optional<std::array<std::uint8_t,2>> area_pass_recovery_ack;
+        std::optional<std::string> area_pass_compare_file,postgoal_defender_compare_file;std::array<std::uint8_t,3> area_pass_compare_values{};
         bool run_area_pass_restore=false,run_area_pass_nonterminal=false,run_area_pass_next=false,run_area_pass_blocked=false,run_area_pass_terminal=false,run_area_pass_capture=false,run_area_pass_capture_control=false,run_area_pass_resume=false,run_area_pass_recovery=false,run_area_pass_recover=false,run_area_pass_blocked_control=false;
         bool run_area_contact=false,run_area_clock=false,run_area_clock_resume=false;
         bool run_area_result_dispatch=false,run_area_result_recovery=false,run_area_ball_step=false,run_area_ball_cell=false,run_area_pass_received=false,run_area_pass_keeper=false,run_prepare_area_pass_keeper=false,run_area_action6_recover=false,run_area_action6_control=false,run_area_pass_announcement=false;
-        std::optional<unsigned> area_sequence_operation,area_prefix_elapsed;
+        std::optional<unsigned> area_sequence_operation;std::optional<std::uint8_t> area_prefix_elapsed;
         bool resume_area_prefix=false,run_profiled_area_prefix=false,run_area_action4_field_entry=false,run_area_action4_control_entry=false,run_area_action4_control_ready=false,run_area_action4_keeper=false,run_area_action4_keeper_stamina=false,run_area_action4_keeper_result_ack=false,run_area_action4_keeper_jitter=false,run_area_action4_keeper_restart=false,run_area_action4_restart_power=false,run_area_action4_restart_clock=false,run_area_action4_restart_resume=false,run_area_action4_restart_dispatch=false,run_area_action4_restart_pass=false,run_area_action4_restart_pass_control=false,run_area_action4_result0_goal=false,run_area_action4_postgoal=false,run_sampled_loose_defender=false,run_compare_sampled_loose_defender=false,run_recover_sampled_loose_result2=false,run_sampled_result4_extra_time=false,run_recover_sampled_result4_action=false;
         unsigned kickoff_side=0;
         std::optional<std::array<std::uint8_t,6>> kickoff_receiver;
-        std::array<unsigned,2> flight_fractions{};
-        std::optional<std::array<unsigned,2>> restart_input,area_action4_ack,area_action4_keeper_ack,sampled_keeper_result4,area_action6_winner_ack,area_action6_recovery_ack;
-        std::optional<std::array<unsigned,5>> sampled_result4_action;
-        std::optional<std::array<unsigned,4>> area_action4_keeper_prep,area_action4_keeper_compare,area_action4_keeper_restart_prep;
-        std::optional<unsigned> area_action4_keeper_result_action;
+        std::array<std::uint8_t,2> flight_fractions{};
+        std::optional<std::array<std::uint8_t,2>> restart_input,area_action4_ack,area_action4_keeper_ack,sampled_keeper_result4,area_action6_winner_ack,area_action6_recovery_ack;
+        std::optional<std::array<std::uint8_t,5>> sampled_result4_action;
+        std::optional<std::array<unsigned,4>> area_action4_keeper_prep,area_action4_keeper_compare;
+        std::optional<std::array<std::uint8_t,4>> area_action4_keeper_restart_prep;
+        std::optional<std::uint8_t> area_action4_keeper_result_action;
         std::optional<std::string> selected_recovery_file, clearance_file, race_file, player3_race_file, human_race_recovery_file;
         std::optional<std::string> ordinary_free_race_file, player2_timeout_race_file;
         std::optional<std::array<unsigned,4>> staged_input;
-        std::optional<unsigned> dispatch_elapsed, unopposed_attack;
-        std::optional<std::array<unsigned,2>> sampled_field_ai,sampled_field_ai_prep,sampled_home_shot_defender,score24_dribble_defense;
-        std::optional<std::array<unsigned,4>> postgoal_opponent_choice;
+        std::optional<unsigned> dispatch_elapsed; std::optional<std::uint8_t> unopposed_attack;
+        std::optional<std::array<std::uint8_t,2>> sampled_field_ai,sampled_home_shot_defender;
+        std::optional<std::array<unsigned,2>> sampled_field_ai_prep,score24_dribble_defense;
+        std::optional<std::array<std::uint8_t,4>> postgoal_opponent_choice;
         bool run_postgoal_opponent_prepare=false,run_postgoal_opponent_wait=false,run_postgoal_opponent_handoff=false,run_postgoal_opponent_clock=false,run_postgoal_opponent_dispatch=false,run_postgoal_flight_handoff=false;
         bool run_postgoal_first_step=false,run_postgoal_first_callback=false,run_postgoal_runner=false,run_postgoal_exchange=false;
         bool run_postgoal_return_step=false,run_postgoal_return_callback=false,run_postgoal_return_snap=false,run_postgoal_defender_wait=false,run_postgoal_defender_clock=false,run_postgoal_defender_done=false,run_postgoal_return_received=false,run_postgoal_reception_wait=false;
@@ -1244,14 +2106,14 @@ int main(int argc, char** argv) {
         bool run_sampled_contact_attack=false,run_sampled_home_shot_defender=false,run_sampled_home_shot_contact=false,run_sampled_home_shot_dispatch=false,run_sampled_mixed_defender=false,run_sampled_mixed_compare=false,run_sampled_mixed_result4=false,run_sampled_mixed_pass=false,run_keeper_overlay=false,run_sampled_home_keeper=false,run_sampled_opponent_goal=false,run_sampled_goal_presentation=false,run_sampled_goal_restart=false;
         bool run_third_return_defender=false,run_third_return_classify=false,run_third_return_contact=false,run_third_return_jitter=false,run_third_return_recover=false;
         bool sampled_field_ai_ack=false,sampled_field_ai_dispatch=false,sampled_field_ai_pass_handoff=false,sampled_field_pass_control=false,sampled_opponent_contact_ack=false;
-        std::optional<unsigned> sampled_field_defense_blink;
+        std::optional<std::uint8_t> sampled_field_defense_blink;
         std::optional<std::string> sampled_field_ai_pass_field,sampled_home_shot_handoff_field,human_pass_recovery_field,player3_handoff_field;
-        std::optional<std::array<unsigned,4>> sampled_field_pass_target;
+        std::optional<std::array<std::uint8_t,4>> sampled_field_pass_target;
         std::optional<std::string> sampled_pass_distance_file;bool sampled_resolve_pass_target=false;
-        std::optional<std::string> sampled_field_pass_flight_file;std::array<unsigned,2> sampled_field_pass_fractions{};
-        std::optional<std::string> ordinary_pass_flight_file;std::array<unsigned,2> ordinary_pass_fractions{};
-        std::optional<std::string> player2_opponent_pass_flight_file;std::array<unsigned,2> player2_opponent_pass_fractions{};
-        std::optional<std::string> postgoal_first_flight_file;std::array<unsigned,3> postgoal_first_flight_values{};
+        std::optional<std::string> sampled_field_pass_flight_file;std::array<std::uint8_t,2> sampled_field_pass_fractions{};
+        std::optional<std::string> ordinary_pass_flight_file;std::array<std::uint8_t,2> ordinary_pass_fractions{};
+        std::optional<std::string> player2_opponent_pass_flight_file;std::array<std::uint8_t,2> player2_opponent_pass_fractions{};
+        std::optional<std::string> postgoal_first_flight_file;std::array<std::uint8_t,3> postgoal_first_flight_values{};
         std::optional<std::string> postgoal_return_flight_file;
         std::optional<unsigned> code, defender, elapsed;
         std::optional<unsigned> menu_pressed,area_menu_facing,area_defense_blink,area_defense_pressed,area_special_pressed;
@@ -1273,7 +2135,7 @@ int main(int argc, char** argv) {
         bool advance_ordinary_ball=false, resolve_ordinary_ball=false;
         bool continue_ordinary_reception=false,position_ordinary_recipient=false;
         std::optional<unsigned> ordinary_control_facing;
-        std::optional<std::array<unsigned,3>> ordinary_return_shot_defense;
+        std::optional<std::array<std::uint8_t,3>> ordinary_return_shot_defense;
         std::optional<std::array<unsigned,3>> player3_one_two_defenses;
         bool prepare_player3_one_two=false, prepare_player3_one_two_defender=false, advance_player3_one_two_contact=false, prepare_player3_one_two_next=false, advance_player3_one_two_next_contact=false, advance_player3_one_two_terminal=false, jitter_player3_one_two=false, recover_player3_one_two=false, recover_player2_same_cell=false;
         std::optional<std::array<unsigned,7>> compare_player3_one_two_next;
@@ -1340,15 +2202,15 @@ int main(int argc, char** argv) {
             else if (option == "--prepare-area-pass-blocked-control") {if(run_area_pass_blocked_control)throw std::invalid_argument("Repeated blocked pass control setup");run_area_pass_blocked_control=true;}
             else if (option == "--continue-area-pass-capture") {
                 if(i+2>=argc || area_pass_capture_ack)throw std::invalid_argument("Expected captured facing and motion");
-                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_pass_capture_ack=std::array<unsigned,2>{facing,motion};
+                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_pass_capture_ack=std::array<std::uint8_t,2>{facing,motion};
             }
             else if (option == "--continue-area-pass-blocked-recovery") {
                 if(i+2>=argc || area_pass_recovery_ack)throw std::invalid_argument("Expected captured facing and motion");
-                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_pass_recovery_ack=std::array<unsigned,2>{facing,motion};
+                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_pass_recovery_ack=std::array<std::uint8_t,2>{facing,motion};
             }
             else if (option == "--ack-area-pass-result") {
                 if(i+2>=argc || area_pass_result_ack)throw std::invalid_argument("Expected captured facing and motion");
-                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_pass_result_ack=std::array<unsigned,2>{facing,motion};
+                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_pass_result_ack=std::array<std::uint8_t,2>{facing,motion};
             }
             else if (option == "--prepare-area-pass-defender") {
                 if(i+2>=argc || area_pass_cost)throw std::invalid_argument("Expected captured cost low and high bytes");
@@ -1363,7 +2225,7 @@ int main(int argc, char** argv) {
             else if (option == "--prepare-area-pass-keeper") {if(run_prepare_area_pass_keeper)throw std::invalid_argument("Repeated area pass keeper setup");run_prepare_area_pass_keeper=true;}
             else if (option == "--continue-area-action4") {
                 if(i+2>=argc || area_action4_ack)throw std::invalid_argument("Expected captured facing and motion");
-                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action4_ack=std::array<unsigned,2>{facing,motion};
+                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action4_ack=std::array<std::uint8_t,2>{facing,motion};
             }
             else if (option == "--begin-area-action4-encounters") {if(run_area_action4_field_entry)throw std::invalid_argument("Repeated action4 field entry");run_area_action4_field_entry=true;}
             else if (option == "--continue-area-action4-control") {if(run_area_action4_control_entry)throw std::invalid_argument("Repeated action4 control entry");run_area_action4_control_entry=true;}
@@ -1391,25 +2253,24 @@ int main(int argc, char** argv) {
             else if (option == "--advance-sampled-keeper-result4-extra-time") {if(run_sampled_result4_extra_time)throw std::invalid_argument("Repeated result4 extra-time update");run_sampled_result4_extra_time=true;}
             else if (option == "--prepare-sampled-keeper-result4-action") {
                 if(i+5>=argc || sampled_result4_action)throw std::invalid_argument("Expected captured action, subtype, context, cost and power");
-                std::array<unsigned,5> values{};for(auto& v:values)v=number(argv[++i]);
-                if(values[0]>255 || values[1]>255 || values[2]>255 || values[3]>65535 || values[4]>65535)throw std::invalid_argument("Invalid captured action values");
+                std::array<std::uint8_t,5> values{};for(auto& v:values)v=number(argv[++i]);
                 sampled_result4_action=values;
             }
             else if (option == "--ack-sampled-keeper-result4-formation") { if(i+1>=argc || sampled_result4_formation_file)throw std::invalid_argument("Expected captured result4 formation file");sampled_result4_formation_file=argv[++i]; }
             else if (option == "--route-sampled-keeper-result4") {
                 if(i+2>=argc || sampled_keeper_result4)throw std::invalid_argument("Expected captured carry and side");
-                const auto carry=number(argv[++i]),side=number(argv[++i]);if(carry>1 || side>255)throw std::invalid_argument("Invalid captured branch");
-                sampled_keeper_result4=std::array<unsigned,2>{carry,side};
+                const auto carry=number(argv[++i]),side=number(argv[++i]);if(carry>1)throw std::invalid_argument("Invalid captured branch");
+                sampled_keeper_result4=std::array<std::uint8_t,2>{carry,side};
             }
             else if (option == "--prepare-area-action4-keeper-restart") {
                 if(i+4>=argc || area_action4_keeper_restart_prep)throw std::invalid_argument("Expected captured restart recipient, action, subtype, choice");
-                std::array<unsigned,4> values{};for(auto& value:values){value=number(argv[++i]);if(value>255)throw std::invalid_argument("Invalid captured restart value");}area_action4_keeper_restart_prep=values;
+                std::array<std::uint8_t,4> values{};for(auto& value:values){value=number(argv[++i]);}area_action4_keeper_restart_prep=values;
             }
             else if (option == "--route-area-action4-keeper-restart") {if(run_area_action4_keeper_restart)throw std::invalid_argument("Repeated keeper restart route");run_area_action4_keeper_restart=true;}
             else if (option == "--advance-area-action4-keeper-jitter") {if(run_area_action4_keeper_jitter)throw std::invalid_argument("Repeated keeper jitter");run_area_action4_keeper_jitter=true;}
             else if (option == "--continue-area-action4-keeper-result") {
                 if(i+1>=argc || area_action4_keeper_result_action)throw std::invalid_argument("Expected captured attack action");
-                const auto action=number(argv[++i]);if(action>255)throw std::invalid_argument("Invalid captured attack action");area_action4_keeper_result_action=action;
+                const auto keeper_result_action=number(argv[++i]);area_action4_keeper_result_action=keeper_result_action;
             }
             else if (option == "--ack-area-action4-keeper-result") {if(run_area_action4_keeper_result_ack)throw std::invalid_argument("Repeated keeper result acknowledgment");run_area_action4_keeper_result_ack=true;}
             else if (option == "--spend-area-action4-keeper-stamina") {if(run_area_action4_keeper_stamina)throw std::invalid_argument("Repeated keeper stamina");run_area_action4_keeper_stamina=true;}
@@ -1421,7 +2282,7 @@ int main(int argc, char** argv) {
             else if (option == "--begin-area-action4-keeper") {if(run_area_action4_keeper)throw std::invalid_argument("Repeated action4 keeper entry");run_area_action4_keeper=true;}
             else if (option == "--ack-area-action4-keeper") {
                 if(i+2>=argc || area_action4_keeper_ack)throw std::invalid_argument("Expected captured keeper facing and motion");
-                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action4_keeper_ack=std::array<unsigned,2>{facing,motion};
+                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action4_keeper_ack=std::array<std::uint8_t,2>{facing,motion};
             }
             else if (option == "--prepare-area-action4-keeper") {
                 if(i+4>=argc || area_action4_keeper_prep)throw std::invalid_argument("Expected captured keeper cost and power bytes");
@@ -1433,11 +2294,11 @@ int main(int argc, char** argv) {
             }
             else if (option == "--continue-area-action6-winner") {
                 if(i+2>=argc || area_action6_winner_ack)throw std::invalid_argument("Expected captured facing and motion");
-                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action6_winner_ack=std::array<unsigned,2>{facing,motion};
+                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action6_winner_ack=std::array<std::uint8_t,2>{facing,motion};
             }
             else if (option == "--continue-area-action6-recovery") {
                 if(i+2>=argc || area_action6_recovery_ack)throw std::invalid_argument("Expected captured facing and motion");
-                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action6_recovery_ack=std::array<unsigned,2>{facing,motion};
+                const auto facing=number(argv[++i]);const auto motion=number(argv[++i]);area_action6_recovery_ack=std::array<std::uint8_t,2>{facing,motion};
             }
             else if (option == "--area-action6-race-file") {
                 if(++i>=argc || area_action6_race_file)throw std::invalid_argument("Expected private area action6 race file");
@@ -1536,7 +2397,7 @@ int main(int argc, char** argv) {
             }
             else if (option == "--record-ordinary-return-shot-defense") {
                 if(i+3>=argc || ordinary_return_shot_defense)throw std::invalid_argument("Expected defender, action and subtype");
-                std::array<unsigned,3> values{};for(auto& value:values){value=number(argv[++i]);if(value>255)throw std::invalid_argument("Defense values must be bytes");}
+                std::array<std::uint8_t,3> values{};for(auto& value:values){value=number(argv[++i]);}
                 ordinary_return_shot_defense=values;
             }
             else if (option == "--prepare-ordinary-return-shot") prepare_ordinary_return_shot=true;
@@ -1687,8 +2548,8 @@ int main(int argc, char** argv) {
             else if (option == "--recover-keeper-punch")run_punch_recovery=true;
             else if (option == "--resolve-prepared-keeper") {
                 if(i+3>=argc || keeper_choice)throw std::invalid_argument("Expected keeper action, subtype and opponent team");
-                const auto action=number(argv[++i]),subtype=number(argv[++i]),team=number(argv[++i]);
-                keeper_choice=std::array<std::uint8_t,3>{static_cast<std::uint8_t>(action),static_cast<std::uint8_t>(subtype),static_cast<std::uint8_t>(team)};
+                const auto keeper_action=number(argv[++i]),keeper_subtype=number(argv[++i]),keeper_team=number(argv[++i]);
+                keeper_choice=std::array<std::uint8_t,3>{keeper_action,keeper_subtype,keeper_team};
             }
             else if ((option == "--poll-keeper-area-defense" || option == "--poll-sampled-field-defense")) {
                 if(++i>=argc || area_defense_pressed)throw std::invalid_argument("Expected sampled pressed byte");
@@ -1751,7 +2612,7 @@ int main(int argc, char** argv) {
             else if (option == "--restart-options-input") {
                 if (i+2 >= argc || restart_input) throw std::invalid_argument("Expected two restart input bytes");
                 const auto held=number(argv[++i]); const auto pressed=number(argv[++i]);
-                restart_input=std::array<unsigned,2>{held,pressed};
+                restart_input=std::array<std::uint8_t,2>{held,pressed};
             }
             else if (option == "--clearance-race-file") {
                 if(++i>=argc || race_file) throw std::invalid_argument("Expected one race content file");
@@ -1944,13 +2805,13 @@ int main(int argc, char** argv) {
             else if (option == "--calculate-sampled-field-pass-target" || option == "--resolve-sampled-field-pass-target") {
                 if (i+4>=argc || sampled_field_pass_target) throw std::invalid_argument("Expected distance table, recipient, target cell and counter");
                 sampled_resolve_pass_target=option=="--resolve-sampled-field-pass-target";
-                sampled_pass_distance_file=argv[++i];std::array<unsigned,4> values{};
+                sampled_pass_distance_file=argv[++i];std::array<std::uint8_t,4> values{};
                 for(unsigned j=0;j<3;++j)values[j]=number(argv[++i]);
                 sampled_field_pass_target=values;
             }
             else if (option == "--capture-sampled-field-pass-target") {
                 if (i+4>=argc || sampled_field_pass_target) throw std::invalid_argument("Expected captured recipient, destination, counter and distance");
-                std::array<unsigned,4> values{};for(auto& value:values)value=number(argv[++i]);sampled_field_pass_target=values;
+                std::array<std::uint8_t,4> values{};for(auto& value:values)value=number(argv[++i]);sampled_field_pass_target=values;
             }
             else if (option == "--ack-sampled-field-ai-pass-handoff") { if(sampled_field_ai_pass_handoff)throw std::invalid_argument("Duplicate AI pass handoff");sampled_field_ai_pass_handoff=true; }
             else if (option == "--ack-sampled-field-ai-pass-presentation") {
@@ -1961,8 +2822,8 @@ int main(int argc, char** argv) {
             else if (option == "--ack-sampled-field-ai-presentation") { if(sampled_field_ai_ack)throw std::invalid_argument("Duplicate AI presentation acknowledgement");sampled_field_ai_ack=true; }
             else if (option == "--capture-sampled-field-ai-preparation") {
                 if (i + 2 >= argc || sampled_field_ai_prep) throw std::invalid_argument("Expected captured AI subtype and power");
-                const auto subtype=number(argv[++i]);const auto power=number(argv[++i]);
-                sampled_field_ai_prep=std::array<unsigned,2>{subtype,power};
+                const auto ai_subtype=number(argv[++i]);const auto ai_power=number(argv[++i]);
+                sampled_field_ai_prep=std::array<unsigned,2>{ai_subtype,ai_power};
             }
             else if (option == "--advance-sampled-home-shot-dispatch") {if(run_sampled_home_shot_dispatch)throw std::invalid_argument("Duplicate home shot dispatch");run_sampled_home_shot_dispatch=true;}
             else if (option == "--capture-sampled-home-shot-handoff") {if(i+1>=argc || sampled_home_shot_handoff_field)throw std::invalid_argument("Expected captured home shot field file");sampled_home_shot_handoff_field=argv[++i];}
@@ -1970,19 +2831,18 @@ int main(int argc, char** argv) {
             else if (option == "--resolve-sampled-home-shot-defender") {if(run_sampled_home_shot_defender)throw std::invalid_argument("Duplicate home-shot defender resolution");run_sampled_home_shot_defender=true;}
             else if (option == "--capture-sampled-home-shot-defender") {
                 if (i + 2 >= argc || sampled_home_shot_defender) throw std::invalid_argument("Expected home-shot defender action and subtype");
-                const auto action=number(argv[++i]);const auto subtype=number(argv[++i]);
-                if(action>255 || subtype>255)throw std::invalid_argument("Defender value exceeds byte");
-                sampled_home_shot_defender=std::array<unsigned,2>{action,subtype};
+                const auto defender_action=number(argv[++i]);const auto defender_subtype=number(argv[++i]);
+                sampled_home_shot_defender=std::array<std::uint8_t,2>{defender_action,defender_subtype};
             }
             else if (option == "--capture-sampled-field-ai-choice") {
                 if (i + 2 >= argc || sampled_field_ai) throw std::invalid_argument("Expected captured AI action and subtype");
-                const auto action=number(argv[++i]);const auto subtype=number(argv[++i]);
-                sampled_field_ai=std::array<unsigned,2>{action,subtype};
+                const auto ai_action=number(argv[++i]);const auto ai_subtype=number(argv[++i]);
+                sampled_field_ai=std::array<std::uint8_t,2>{ai_action,ai_subtype};
             }
             else if (option == "--capture-postgoal-opponent-choice") {
                 if (i + 4 >= argc || postgoal_opponent_choice) throw std::invalid_argument("Expected action, subtype, recipient and target");
-                std::array<unsigned,4> values{};
-                for(auto& value:values) { value=number(argv[++i]); if(value>255)throw std::invalid_argument("Choice value exceeds byte"); }
+                std::array<std::uint8_t,4> values{};
+                for(auto& value:values) { value=number(argv[++i]); }
                 postgoal_opponent_choice=values;
             }
             else if (option == "--prepare-postgoal-opponent-action") {
@@ -2160,9 +3020,9 @@ int main(int argc, char** argv) {
             if(!content.experience)throw std::invalid_argument("Keeper result handler requires experience content");
             state=captain::continue_session_area_action4_keeper_result(state,*area_action4_keeper_result_action,*content.experience);
         }
-        if (area_action4_keeper_compare) state=captain::compare_session_area_action4_keeper(state,(*area_action4_keeper_compare)[0],(*area_action4_keeper_compare)[1],(*area_action4_keeper_compare)[2],(*area_action4_keeper_compare)[3]);
+        if (area_action4_keeper_compare) state=captain::compare_session_area_action4_keeper(state,static_cast<std::uint16_t>((*area_action4_keeper_compare)[0]),static_cast<std::uint8_t>((*area_action4_keeper_compare)[1]),static_cast<std::uint8_t>((*area_action4_keeper_compare)[2]),static_cast<std::uint8_t>((*area_action4_keeper_compare)[3]));
         if (area_action4_keeper_ack) state=captain::acknowledge_session_area_action4_keeper(state,(*area_action4_keeper_ack)[0],(*area_action4_keeper_ack)[1]);
-        if (area_action4_keeper_prep) state=captain::prepare_session_area_action4_keeper(state,(*area_action4_keeper_prep)[0] | ((*area_action4_keeper_prep)[1]<<8),(*area_action4_keeper_prep)[2] | ((*area_action4_keeper_prep)[3]<<8));
+        if (area_action4_keeper_prep) state=captain::prepare_session_area_action4_keeper(state,static_cast<std::uint16_t>((*area_action4_keeper_prep)[0] | ((*area_action4_keeper_prep)[1]<<8)),static_cast<std::uint16_t>((*area_action4_keeper_prep)[2] | ((*area_action4_keeper_prep)[3]<<8)));
         if (area_action6_file) continue_area_action6(state,*area_action6_file,area_action6_ack[0],area_action6_ack[1],content);
         if (area_action6_race_file) clearance_race_file(state,content,*area_action6_race_file,true);
         if (area_action6_winner_ack) state=captain::continue_session_area_action6_winner(state,(*area_action6_winner_ack)[0],(*area_action6_winner_ack)[1]);
@@ -2493,7 +3353,7 @@ int main(int argc, char** argv) {
             if(!captured)throw std::invalid_argument("Unable to open captured home shot field");
             state=captain::capture_sampled_home_shot_handoff(state,captain::load_field_state(captured));
         }
-        if(sampled_field_ai_prep)state=captain::capture_sampled_field_ai_preparation(state,(*sampled_field_ai_prep)[0],(*sampled_field_ai_prep)[1]);
+        if(sampled_field_ai_prep)state=captain::capture_sampled_field_ai_preparation(state,static_cast<std::uint8_t>((*sampled_field_ai_prep)[0]),static_cast<std::uint16_t>((*sampled_field_ai_prep)[1]));
         if(sampled_field_ai_ack)state=captain::acknowledge_sampled_field_ai_presentation(state);
         if(sampled_field_ai_dispatch)state=captain::advance_sampled_field_ai_dispatch(state);
         if(sampled_field_ai_pass_handoff)state=captain::acknowledge_sampled_field_ai_pass_handoff(state);
@@ -2706,7 +3566,7 @@ int main(int argc, char** argv) {
                 } else if (command == "prepare-area-action4-keeper") {
                     std::string second,third,fourth;
                     if(!(input>>value>>second>>third>>fourth) || (input>>extra))throw std::invalid_argument("Expected captured keeper cost and power bytes");
-                    state=captain::prepare_session_area_action4_keeper(state,number(value) | (number(second)<<8),number(third) | (number(fourth)<<8));show(state);
+                    state=captain::prepare_session_area_action4_keeper(state,static_cast<std::uint16_t>(number(value) | (unsigned(number(second))<<8)),static_cast<std::uint16_t>(number(third) | (unsigned(number(fourth))<<8)));show(state);
                 } else if (command == "prepare-area-pass-keeper") {
                     if(input>>extra)throw std::invalid_argument("Expected no arguments");
                     state=captain::prepare_area_pass_keeper(state);show(state);
@@ -2845,9 +3705,9 @@ int main(int argc, char** argv) {
                     if(!(input>>left>>right>>kickoff)||(input>>extra))throw std::invalid_argument("Expected prepare-scored-goal LEFT RIGHT KICKOFF");
                     state=captain::prepare_session_scored_goal(state,{static_cast<std::uint8_t>(number(left)),static_cast<std::uint8_t>(number(right)),static_cast<std::uint8_t>(number(kickoff))},content);show(state);
                 } else if (command == "resolve-prepared-keeper") {
-                    std::string action,subtype,team;
-                    if(!(input>>action>>subtype>>team)||(input>>extra))throw std::invalid_argument("Expected resolve-prepared-keeper ACTION SUBTYPE OPPONENT_TEAM");
-                    state=captain::resolve_prepared_session_keeper(state,number(action),number(subtype),number(team),content);show(state);
+                    std::string keeper_action,keeper_subtype,keeper_team;
+                    if(!(input>>keeper_action>>keeper_subtype>>keeper_team)||(input>>extra))throw std::invalid_argument("Expected resolve-prepared-keeper ACTION SUBTYPE OPPONENT_TEAM");
+                    state=captain::resolve_prepared_session_keeper(state,number(keeper_action),number(keeper_subtype),number(keeper_team),content);show(state);
                 } else if (command == "resolve-stunned-keeper") {
                     std::string t0,t1;
                     if(!(input>>t0>>t1)||(input>>extra))throw std::invalid_argument("Expected resolve-stunned-keeper T0 T1");

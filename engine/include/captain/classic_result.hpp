@@ -3,6 +3,7 @@
 #include "captain/control_tick.hpp"
 #include "captain/experience.hpp"
 #include "captain/phase_session.hpp"
+#include "captain/classic_result_route.hpp"
 
 #include <array>
 #include <cstdint>
@@ -36,13 +37,6 @@ enum class ClassicPeriodActionKind : std::uint8_t {
     start_next_period = 0,
     start_penalty_shootout = 1,
     finish_match = 2
-};
-
-enum class ClassicResultRoute : std::uint8_t {
-    home_win_scene,
-    loss_scene,
-    replay_after_draw,
-    advance_after_draw
 };
 
 // Explicit inputs from the original match. The opening side at $044F is
@@ -83,6 +77,9 @@ ClassicPeriodResolution resolve_original_classic_period_end(
     ClassicMatchPeriod finished_period,
     const MatchScoreContext& score,
     const ClassicOriginalPeriodContext& original);
+
+// D128/D155 select the same regulation duration for initial and later halves.
+std::uint16_t original_classic_regulation_half_clock(std::uint8_t opponent_team) noexcept;
 
 // Applies general inter-period field/clock/status reset and interval stamina recovery
 // when transitioning into next_period (stamina_recovery_index 1 or 2 calls restore_period_stamina).

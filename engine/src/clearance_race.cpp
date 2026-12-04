@@ -193,7 +193,10 @@ ClearanceRaceResult resolve_race(const PhaseSessionState& input,
     if(input.phase!=(area ? FieldSessionPhase::area_action6_destination_pending : FieldSessionPhase::capture_clearance_flight))
         throw std::invalid_argument("Clearance race requires prepared flight setup");
     auto state=input;
-    if(area)state.clearance_flight=ClearanceFlightContext{4};
+    if(area) {
+        state.clearance_flight=ClearanceFlightContext{4};
+        if(state.lifecycle)state.physical_ball_distance62b=state.clearance_flight->distance_adjustment;
+    }
     auto numeric=resolve_field_loose_ball_race(state.current.field,state.recovery->opposing_player,
         state.clearance_flight->distance_adjustment,mappings,movement,content);
     state.current.field=std::move(numeric.field);

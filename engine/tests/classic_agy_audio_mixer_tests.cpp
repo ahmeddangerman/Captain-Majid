@@ -1,0 +1,983 @@
+#include "captain/classic_agy_audio_mixer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace captain;
+
+int g_assertions = 0;
+
+void fail(const std::string& msg, int line) {
+    throw std::runtime_error("Assertion failed at line " + std::to_string(line) + ": " + msg);
+}
+
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        ++g_assertions;                                                 \
+        if (!(cond)) {                                                  \
+            fail(#cond, __LINE__);                                      \
+        }                                                               \
+    } while (false)
+
+#define CHECK_THROWS(expr)                                              \
+    do {                                                                \
+        ++g_assertions;                                                 \
+        bool threw = false;                                             \
+        try {                                                           \
+            (void)(expr);                                               \
+        } catch (const std::invalid_argument&) {                        \
+            threw = true;                                               \
+        }                                                               \
+        if (!threw) {                                                   \
+            fail(std::string("Expected std::invalid_argument: ") + #expr, __LINE__); \
+        }                                                               \
+    } while (false)
+
+void append_le16(std::vector<std::uint8_t>& buf, std::uint16_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+}
+
+void append_le32(std::vector<std::uint8_t>& buf, std::uint32_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+}
+
+void append_tag(std::vector<std::uint8_t>& buf, const char (&tag)[5]) {
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        buf.push_back(static_cast<std::uint8_t>(tag[i]));
+    }
+}
+
+void write_le32_at(std::vector<std::uint8_t>& buf, std::size_t offset, std::uint32_t v) {
+    buf[offset] = static_cast<std::uint8_t>(v & 0xFFu);
+    buf[offset + 1u] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+    buf[offset + 2u] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+    buf[offset + 3u] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+}
+
+std::vector<std::uint8_t> build_wav_pcm16(
+    std::uint32_t sample_rate,
+    std::uint16_t channels,
+    const std::vector<std::int16_t>& samples,
+    bool include_odd_junk_chunk = false) {
+    std::vector<std::uint8_t> out;
+    append_tag(out, "RIFF");
+    append_le32(out, 0u); // patched below
+    append_tag(out, "WAVE");
+
+    if (include_odd_junk_chunk) {
+        append_tag(out, "JUNK");
+        append_le32(out, 3u);
+        out.push_back(0xAAu);
+        out.push_back(0xBBu);
+        out.push_back(0xCCu);
+        out.push_back(0x00u); // RIFF even-byte pad
+    }
+
+    const std::uint16_t block_align = static_cast<std::uint16_t>(channels * 2u);
+    const std::uint32_t byte_rate = sample_rate * static_cast<std::uint32_t>(block_align);
+
+    append_tag(out, "fmt ");
+    append_le32(out, 16u);
+    append_le16(out, 1u); // PCM
+    append_le16(out, channels);
+    append_le32(out, sample_rate);
+    append_le32(out, byte_rate);
+    append_le16(out, block_align);
+    append_le16(out, 16u);
+
+    const std::uint32_t data_bytes = static_cast<std::uint32_t>(samples.size() * 2u);
+    append_tag(out, "data");
+    append_le32(out, data_bytes);
+    for (std::int16_t s : samples) {
+        std::uint16_t raw = 0u;
+        std::memcpy(&raw, &s, sizeof(raw));
+        append_le16(out, raw);
+    }
+
+    write_le32_at(out, 4u, static_cast<std::uint32_t>(out.size() - 8u));
+    return out;
+}
+
+std::vector<std::uint8_t> build_wav_pcm8(
+    std::uint32_t sample_rate,
+    std::uint16_t channels,
+    const std::vector<std::uint8_t>& samples) {
+    std::vector<std::uint8_t> out;
+    append_tag(out, "RIFF");
+    append_le32(out, 0u);
+    append_tag(out, "WAVE");
+
+    const std::uint16_t block_align = channels;
+    const std::uint32_t byte_rate = sample_rate * static_cast<std::uint32_t>(block_align);
+
+    append_tag(out, "fmt ");
+    append_le32(out, 16u);
+    append_le16(out, 1u);
+    append_le16(out, channels);
+    append_le32(out, sample_rate);
+    append_le32(out, byte_rate);
+    append_le16(out, block_align);
+    append_le16(out, 8u);
+
+    append_tag(out, "data");
+    append_le32(out, static_cast<std::uint32_t>(samples.size()));
+    out.insert(out.end(), samples.begin(), samples.end());
+    if ((samples.size() & 1u) != 0u) {
+        out.push_back(0u);
+    }
+    write_le32_at(out, 4u, static_cast<std::uint32_t>(out.size() - 8u));
+    return out;
+}
+
+std::vector<std::uint8_t> build_wav_float32(
+    std::uint32_t sample_rate,
+    std::uint16_t channels,
+    const std::vector<float>& samples,
+    bool extensible = false) {
+    std::vector<std::uint8_t> out;
+    append_tag(out, "RIFF");
+    append_le32(out, 0u);
+    append_tag(out, "WAVE");
+
+    const std::uint16_t block_align = static_cast<std::uint16_t>(channels * 4u);
+    const std::uint32_t byte_rate = sample_rate * static_cast<std::uint32_t>(block_align);
+
+    append_tag(out, "fmt ");
+    if (extensible) {
+        append_le32(out, 40u);
+        append_le16(out, 0xFFFEu);
+        append_le16(out, channels);
+        append_le32(out, sample_rate);
+        append_le32(out, byte_rate);
+        append_le16(out, block_align);
+        append_le16(out, 32u);
+        append_le16(out, 22u); // cbSize
+        append_le16(out, 32u); // validBitsPerSample
+        append_le32(out, channels == 2u ? 3u : 4u); // channelMask
+        // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: 00000003-0000-0010-8000-00aa00389b71
+        append_le16(out, 3u);
+        append_le16(out, 0u);
+        const std::array<std::uint8_t, 12> tail = {
+            0x00u, 0x00u, 0x10u, 0x00u, 0x80u, 0x00u,
+            0x00u, 0xAAu, 0x00u, 0x38u, 0x9Bu, 0x71u,
+        };
+        out.insert(out.end(), tail.begin(), tail.end());
+    } else {
+        append_le32(out, 16u);
+        append_le16(out, 3u); // IEEE float
+        append_le16(out, channels);
+        append_le32(out, sample_rate);
+        append_le32(out, byte_rate);
+        append_le16(out, block_align);
+        append_le16(out, 32u);
+    }
+
+    append_tag(out, "data");
+    append_le32(out, static_cast<std::uint32_t>(samples.size() * 4u));
+    for (float f : samples) {
+        std::uint32_t raw = 0u;
+        std::memcpy(&raw, &f, sizeof(raw));
+        append_le32(out, raw);
+    }
+
+    write_le32_at(out, 4u, static_cast<std::uint32_t>(out.size() - 8u));
+    return out;
+}
+
+double compute_rms(const std::vector<std::int16_t>& pcm, bool left_channel, bool right_channel) {
+    if (pcm.empty()) {
+        return 0.0;
+    }
+    double sum_sq = 0.0;
+    std::size_t count = 0u;
+    for (std::size_t i = 0u; i + 1u < pcm.size(); i += 2u) {
+        if (left_channel) {
+            const double v = static_cast<double>(pcm[i]) / 32768.0;
+            sum_sq += v * v;
+            ++count;
+        }
+        if (right_channel) {
+            const double v = static_cast<double>(pcm[i + 1u]) / 32768.0;
+            sum_sq += v * v;
+            ++count;
+        }
+    }
+    return count > 0u ? std::sqrt(sum_sq / static_cast<double>(count)) : 0.0;
+}
+
+bool all_zero(const std::vector<std::int16_t>& pcm) {
+    return std::all_of(pcm.begin(), pcm.end(), [](std::int16_t s) { return s == 0; });
+}
+
+struct TempDirGuard {
+    std::filesystem::path dir;
+    explicit TempDirGuard(const std::string& prefix) {
+        const auto stamp = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        dir = std::filesystem::temp_directory_path() / (prefix + "_" + std::to_string(stamp));
+        std::filesystem::create_directories(dir);
+    }
+    ~TempDirGuard() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+void write_bytes_file(const std::filesystem::path& path, const std::vector<std::uint8_t>& data) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw std::runtime_error("Failed to create test file: " + path.string());
+    }
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    if (!out) {
+        throw std::runtime_error("Failed to write test file: " + path.string());
+    }
+}
+
+void write_text_file(const std::filesystem::path& path, std::string_view text) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw std::runtime_error("Failed to create test text file: " + path.string());
+    }
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!out) {
+        throw std::runtime_error("Failed to write test text file: " + path.string());
+    }
+}
+
+// ============================================================================
+// Test Group 1: Catalog & Cue Metadata
+// ============================================================================
+void test_catalog_and_cues() {
+    const auto& cues = all_classic_audio_cues();
+    CHECK(cues.size() == kClassicAudioCueCount);
+    static_assert(kClassicBgmCueCount == 10u, "Expected 10 BGM cues");
+    static_assert(kClassicSfxCueCount == 16u, "Expected 16 SFX cues");
+
+    std::size_t bgm_count = 0u;
+    std::size_t sfx_count = 0u;
+    for (std::size_t i = 0u; i < cues.size(); ++i) {
+        const ClassicAudioCue cue = cues[i];
+        CHECK(static_cast<std::size_t>(cue) == i);
+        const bool is_bgm = is_bgm_audio_cue(cue);
+        const bool is_sfx = is_sfx_audio_cue(cue);
+        CHECK(is_bgm != is_sfx);
+        if (is_bgm) {
+            ++bgm_count;
+        } else {
+            ++sfx_count;
+        }
+        const std::string_view id = classic_audio_cue_id(cue);
+        CHECK(!id.empty());
+        const auto parsed = parse_classic_audio_cue(id);
+        CHECK(parsed.has_value());
+        CHECK(*parsed == cue);
+    }
+    CHECK(bgm_count == kClassicBgmCueCount);
+    CHECK(sfx_count == kClassicSfxCueCount);
+
+    CHECK(!parse_classic_audio_cue("").has_value());
+    CHECK(!parse_classic_audio_cue("TITLE_THEME").has_value());
+    CHECK(!parse_classic_audio_cue("nonexistent_cue").has_value());
+
+    const auto invalid_cue = static_cast<ClassicAudioCue>(200u);
+    CHECK(!is_bgm_audio_cue(invalid_cue));
+    CHECK(!is_sfx_audio_cue(invalid_cue));
+    CHECK_THROWS(classic_audio_cue_id(invalid_cue));
+
+    ClassicAudioMixer mixer;
+    CHECK(!mixer.has_override(invalid_cue));
+    CHECK_THROWS(mixer.track_info(invalid_cue));
+}
+
+// ============================================================================
+// Test Group 2: Config Validation, Move Semantics, & Atomic Setters
+// ============================================================================
+void test_config_and_atomic_setters() {
+    ClassicAudioMixer default_mixer;
+    CHECK(default_mixer.sample_rate() == 44100u);
+    CHECK(default_mixer.master_volume() == 1.0f);
+    CHECK(default_mixer.bgm_volume() == 1.0f);
+    CHECK(default_mixer.sfx_volume() == 1.0f);
+    CHECK(!default_mixer.is_muted());
+    CHECK(!default_mixer.is_headless_silent());
+    CHECK(default_mixer.config().max_sfx_polyphony == 16u);
+    CHECK(!default_mixer.current_bgm().has_value());
+    CHECK(!default_mixer.is_bgm_crossfading());
+    CHECK(default_mixer.bgm_position_samples() == 0u);
+    CHECK(default_mixer.bgm_loop_count() == 0u);
+    CHECK(default_mixer.active_sfx_count() == 0u);
+
+    // 48000 Hz + move construction/assignment
+    ClassicAudioConfig cfg48{};
+    cfg48.sample_rate = 48000u;
+    cfg48.master_volume = 0.8f;
+    cfg48.bgm_volume = 0.6f;
+    cfg48.sfx_volume = 0.7f;
+    cfg48.max_sfx_polyphony = 8u;
+    ClassicAudioMixer moved_from(cfg48);
+    ClassicAudioMixer moved_to(std::move(moved_from));
+    CHECK(moved_to.sample_rate() == 48000u);
+    CHECK(moved_to.master_volume() == 0.8f);
+    CHECK(moved_to.config().max_sfx_polyphony == 8u);
+
+    ClassicAudioMixer assigned;
+    assigned = std::move(moved_to);
+    CHECK(assigned.sample_rate() == 48000u);
+
+    // Invalid configs
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+
+    for (std::uint32_t bad_sr : {0u, 22050u, 96000u}) {
+        ClassicAudioConfig bad{};
+        bad.sample_rate = bad_sr;
+        CHECK_THROWS(ClassicAudioMixer(bad));
+    }
+    for (float bad_vol : {-0.01f, 1.01f, nan_f, inf_f, -inf_f}) {
+        ClassicAudioConfig b1{};
+        b1.master_volume = bad_vol;
+        CHECK_THROWS(ClassicAudioMixer(b1));
+        ClassicAudioConfig b2{};
+        b2.bgm_volume = bad_vol;
+        CHECK_THROWS(ClassicAudioMixer(b2));
+        ClassicAudioConfig b3{};
+        b3.sfx_volume = bad_vol;
+        CHECK_THROWS(ClassicAudioMixer(b3));
+    }
+    {
+        ClassicAudioConfig bad{};
+        bad.max_sfx_polyphony = 0u;
+        CHECK_THROWS(ClassicAudioMixer(bad));
+        bad.max_sfx_polyphony = 65u;
+        CHECK_THROWS(ClassicAudioMixer(bad));
+    }
+
+    // Atomic volume setters preserve previous value on error
+    default_mixer.set_master_volume(0.55f);
+    default_mixer.set_bgm_volume(0.45f);
+    default_mixer.set_sfx_volume(0.35f);
+    CHECK_THROWS(default_mixer.set_master_volume(-0.1f));
+    CHECK_THROWS(default_mixer.set_master_volume(nan_f));
+    CHECK(default_mixer.master_volume() == 0.55f);
+    CHECK_THROWS(default_mixer.set_bgm_volume(1.5f));
+    CHECK_THROWS(default_mixer.set_bgm_volume(inf_f));
+    CHECK(default_mixer.bgm_volume() == 0.45f);
+    CHECK_THROWS(default_mixer.set_sfx_volume(-inf_f));
+    CHECK_THROWS(default_mixer.set_sfx_volume(1.001f));
+    CHECK(default_mixer.sfx_volume() == 0.35f);
+
+    // render_frames edge cases
+    default_mixer.render_frames(nullptr, 0u); // valid no-op
+    CHECK(default_mixer.render_frames(0u).empty());
+    CHECK_THROWS(default_mixer.render_frames(nullptr, 4u));
+}
+
+// ============================================================================
+// Test Group 3: Built-in 5-Channel NES APU Synth Coverage & Determinism
+// ============================================================================
+void test_builtin_synth_and_determinism() {
+    ClassicAudioMixer mixer;
+
+    // Verify all 10 BGM tracks render non-zero audio and valid track_info
+    for (const ClassicAudioCue cue : all_classic_audio_cues()) {
+        const ClassicAudioTrackInfo info = mixer.track_info(cue);
+        CHECK(info.cue == cue);
+        CHECK(info.source == ClassicAudioSourceKind::builtin_apu_synth);
+        CHECK(info.sample_rate == 44100u);
+        CHECK(info.total_samples > 0u);
+        CHECK(info.loop_end_sample == info.total_samples);
+        CHECK(info.gain_db == 0.0f);
+
+        if (is_bgm_audio_cue(cue)) {
+            CHECK(info.loop_start_sample < info.total_samples);
+            mixer.reset();
+            mixer.play_bgm(cue, 0u);
+            CHECK(mixer.current_bgm() == cue);
+            const auto pcm = mixer.render_frames(4096u);
+            CHECK(pcm.size() == 8192u);
+            CHECK(compute_rms(pcm, true, true) > 0.01);
+        } else {
+            CHECK(info.loop_start_sample == 0u);
+            mixer.reset();
+            mixer.play_sfx(cue);
+            CHECK(mixer.active_sfx_count() == 1u);
+            const auto pcm = mixer.render_frames(static_cast<std::size_t>(info.total_samples) + 16u);
+            CHECK(compute_rms(pcm, true, true) > 0.002);
+            CHECK(mixer.active_sfx_count() == 0u);
+        }
+    }
+
+    // Strict bit-for-bit determinism at 44100 Hz and 48000 Hz
+    for (std::uint32_t sr : {44100u, 48000u}) {
+        ClassicAudioConfig cfg{};
+        cfg.sample_rate = sr;
+        ClassicAudioMixer a(cfg);
+        ClassicAudioMixer b(cfg);
+
+        a.play_bgm(ClassicAudioCue::home_possession_bgm, 0u);
+        b.play_bgm(ClassicAudioCue::home_possession_bgm, 0u);
+        a.play_sfx(ClassicAudioCue::ball_kick_shot, -0.35f, 1.2f);
+        b.play_sfx(ClassicAudioCue::ball_kick_shot, -0.35f, 1.2f);
+
+        const auto p1a = a.render_frames(2048u);
+        const auto p1b = b.render_frames(2048u);
+        CHECK(p1a == p1b);
+
+        a.play_bgm(ClassicAudioCue::special_duel_bgm, 40u);
+        b.play_bgm(ClassicAudioCue::special_duel_bgm, 40u);
+        a.play_sfx(ClassicAudioCue::special_shot_roar, 0.5f, 1.0f);
+        b.play_sfx(ClassicAudioCue::special_shot_roar, 0.5f, 1.0f);
+
+        const auto p2a = a.render_frames(4096u);
+        const auto p2b = b.render_frames(4096u);
+        CHECK(p2a == p2b);
+    }
+
+    // BGM intro + loop-point wrap verification
+    mixer.reset();
+    const ClassicAudioTrackInfo title_info = mixer.track_info(ClassicAudioCue::title_theme);
+    mixer.play_bgm(ClassicAudioCue::title_theme, 0u);
+    CHECK(mixer.bgm_loop_count() == 0u);
+
+    // Calling play_bgm with the same active track is a no-op
+    (void)mixer.render_frames(512u);
+    CHECK(mixer.bgm_position_samples() == 512u);
+    mixer.play_bgm(ClassicAudioCue::title_theme, 50u);
+    CHECK(mixer.bgm_position_samples() == 512u);
+    CHECK(!mixer.is_bgm_crossfading());
+
+    // Advance past total_samples in chunks to verify loop wrap & counter
+    std::uint64_t remaining = title_info.total_samples - 512u + 100u;
+    while (remaining > 0u) {
+        const std::size_t chunk = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, 8192u));
+        (void)mixer.render_frames(chunk);
+        remaining -= chunk;
+    }
+    CHECK(mixer.bgm_loop_count() >= 1u);
+    CHECK(mixer.bgm_position_samples() >= title_info.loop_start_sample);
+    CHECK(mixer.bgm_position_samples() < title_info.loop_end_sample);
+
+    // Type-checked cue dispatch
+    CHECK_THROWS(mixer.play_bgm(ClassicAudioCue::menu_cursor));
+    CHECK_THROWS(mixer.play_sfx(ClassicAudioCue::title_theme));
+}
+
+// ============================================================================
+// Test Group 4: Crossfade, Fade-Out, Independent Gains, Mute, & Headless
+// ============================================================================
+void test_mixing_controls_and_fades() {
+    ClassicAudioMixer mixer;
+
+    // Crossfade transition
+    mixer.play_bgm(ClassicAudioCue::home_possession_bgm, 0u);
+    (void)mixer.render_frames(512u);
+    mixer.play_bgm(ClassicAudioCue::away_possession_bgm, 50u);
+    CHECK(mixer.current_bgm() == ClassicAudioCue::away_possession_bgm);
+    CHECK(mixer.is_bgm_crossfading());
+
+    // 50 ms at 44100 Hz = 2205 samples; after 1000 samples still crossfading
+    const auto mid_xfade = mixer.render_frames(1000u);
+    CHECK(mixer.is_bgm_crossfading());
+    CHECK(compute_rms(mid_xfade, true, true) > 0.01);
+
+    // After 1500 more samples crossfade must be complete
+    (void)mixer.render_frames(1500u);
+    CHECK(!mixer.is_bgm_crossfading());
+    CHECK(mixer.current_bgm() == ClassicAudioCue::away_possession_bgm);
+
+    // Smooth fade-out
+    mixer.stop_bgm(25u); // ~1103 samples
+    CHECK(!mixer.current_bgm().has_value());
+    CHECK(mixer.is_bgm_crossfading());
+    const auto fade_first = mixer.render_frames(500u);
+    CHECK(mixer.is_bgm_crossfading());
+    CHECK(compute_rms(fade_first, true, true) > 0.005);
+    (void)mixer.render_frames(800u);
+    CHECK(!mixer.is_bgm_crossfading());
+    const auto after_fade = mixer.render_frames(256u);
+    CHECK(all_zero(after_fade));
+
+    // Immediate stop_bgm(0)
+    mixer.play_bgm(ClassicAudioCue::victory_result_bgm, 0u);
+    mixer.stop_bgm(0u);
+    CHECK(!mixer.current_bgm().has_value());
+    CHECK(!mixer.is_bgm_crossfading());
+    CHECK(all_zero(mixer.render_frames(128u)));
+
+    // Independent BGM vs SFX gain isolation
+    mixer.reset();
+    mixer.play_bgm(ClassicAudioCue::special_duel_bgm, 0u);
+    mixer.set_bgm_volume(0.0f);
+    mixer.set_sfx_volume(1.0f);
+    CHECK(all_zero(mixer.render_frames(512u))); // BGM silenced
+    mixer.play_sfx(ClassicAudioCue::referee_whistle_short);
+    CHECK(compute_rms(mixer.render_frames(512u), true, true) > 0.01); // SFX audible
+
+    mixer.reset();
+    mixer.set_bgm_volume(1.0f);
+    mixer.set_sfx_volume(0.0f);
+    mixer.play_sfx(ClassicAudioCue::ball_kick_shot);
+    CHECK(all_zero(mixer.render_frames(512u))); // SFX silenced
+    mixer.play_bgm(ClassicAudioCue::title_theme, 0u);
+    const auto full_bgm = mixer.render_frames(2048u);
+    const double rms_full = compute_rms(full_bgm, true, true);
+    CHECK(rms_full > 0.01);
+
+    // Master volume scaling
+    ClassicAudioMixer half_mixer;
+    half_mixer.set_master_volume(0.5f);
+    half_mixer.play_bgm(ClassicAudioCue::title_theme, 0u);
+    const auto half_bgm = half_mixer.render_frames(2048u);
+    const double rms_half = compute_rms(half_bgm, true, true);
+    CHECK(rms_half > 0.005);
+    CHECK(std::abs((rms_half / rms_full) - 0.5) < 0.02);
+
+    // Mute & headless_silent output exact zeros while still advancing playback timelines
+    mixer.reset();
+    mixer.set_bgm_volume(1.0f);
+    mixer.set_sfx_volume(1.0f);
+    mixer.set_muted(true);
+    mixer.play_bgm(ClassicAudioCue::pre_match_briefing, 0u);
+    mixer.play_sfx(ClassicAudioCue::menu_cursor);
+    const auto muted_pcm = mixer.render_frames(2048u);
+    CHECK(all_zero(muted_pcm));
+    CHECK(mixer.bgm_position_samples() == 2048u);
+
+    mixer.set_muted(false);
+    mixer.set_headless_silent(true);
+    CHECK(mixer.is_headless_silent());
+    const auto headless_pcm = mixer.render_frames(2048u);
+    CHECK(all_zero(headless_pcm));
+    CHECK(mixer.bgm_position_samples() == 4096u);
+
+    // Reset clears voices but preserves config
+    mixer.set_headless_silent(false);
+    mixer.set_master_volume(0.75f);
+    mixer.play_sfx(ClassicAudioCue::crowd_goal_cheer);
+    CHECK(mixer.active_sfx_count() == 1u);
+    mixer.reset();
+    CHECK(!mixer.current_bgm().has_value());
+    CHECK(mixer.active_sfx_count() == 0u);
+    CHECK(mixer.master_volume() == 0.75f);
+}
+
+// ============================================================================
+// Test Group 5: Polyphonic SFX, Voice Stealing, Panning, & Validation
+// ============================================================================
+void test_polyphonic_sfx_and_panning() {
+    ClassicAudioConfig cfg{};
+    cfg.max_sfx_polyphony = 4u;
+    ClassicAudioMixer mixer(cfg);
+
+    // Fill all 4 voices then trigger 2 more (oldest voice stolen, count stays capped at 4)
+    mixer.play_sfx(ClassicAudioCue::crowd_goal_cheer);
+    mixer.play_sfx(ClassicAudioCue::referee_whistle_long);
+    mixer.play_sfx(ClassicAudioCue::special_shot_roar);
+    mixer.play_sfx(ClassicAudioCue::player_blow_away);
+    CHECK(mixer.active_sfx_count() == 4u);
+
+    mixer.play_sfx(ClassicAudioCue::keeper_catch);
+    mixer.play_sfx(ClassicAudioCue::goal_post_clang);
+    CHECK(mixer.active_sfx_count() == 4u);
+
+    // Invalid pan or gain_scale must throw without altering active voices
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS(mixer.play_sfx(ClassicAudioCue::menu_cursor, -1.01f, 1.0f));
+    CHECK_THROWS(mixer.play_sfx(ClassicAudioCue::menu_cursor, 1.01f, 1.0f));
+    CHECK_THROWS(mixer.play_sfx(ClassicAudioCue::menu_cursor, nan_f, 1.0f));
+    CHECK_THROWS(mixer.play_sfx(ClassicAudioCue::menu_cursor, 0.0f, -0.01f));
+    CHECK_THROWS(mixer.play_sfx(ClassicAudioCue::menu_cursor, 0.0f, 2.01f));
+    CHECK_THROWS(mixer.play_sfx(ClassicAudioCue::menu_cursor, 0.0f, nan_f));
+    CHECK(mixer.active_sfx_count() == 4u);
+
+    mixer.stop_all_sfx();
+    CHECK(mixer.active_sfx_count() == 0u);
+    CHECK(all_zero(mixer.render_frames(128u)));
+
+    // Stereo panning verification: left vs right
+    mixer.play_sfx(ClassicAudioCue::referee_whistle_short, -1.0f, 1.0f);
+    const auto pan_left = mixer.render_frames(2048u);
+    const double left_l = compute_rms(pan_left, true, false);
+    const double left_r = compute_rms(pan_left, false, true);
+    CHECK(left_l > 0.01);
+    CHECK(left_r < left_l * 0.05);
+
+    mixer.stop_all_sfx();
+    mixer.play_sfx(ClassicAudioCue::referee_whistle_short, 1.0f, 1.0f);
+    const auto pan_right = mixer.render_frames(2048u);
+    const double right_l = compute_rms(pan_right, true, false);
+    const double right_r = compute_rms(pan_right, false, true);
+    CHECK(right_r > 0.01);
+    CHECK(right_l < right_r * 0.05);
+}
+
+// ============================================================================
+// Test Group 6: RIFF WAV Decoder (PCM8, PCM16, Float32, Extensible, Malformed)
+// ============================================================================
+void test_wav_decoder() {
+    // PCM8 mono
+    {
+        const auto bytes = build_wav_pcm8(44100u, 1u, {0u, 128u, 255u});
+        const DecodedWavAudio wav = decode_wav_bytes(bytes);
+        CHECK(wav.sample_rate == 44100u);
+        CHECK(wav.source_channels == 1u);
+        CHECK(wav.source_bits_per_sample == 8u);
+        CHECK(wav.frame_count == 3u);
+        CHECK(wav.stereo_frames.size() == 6u);
+        CHECK(std::abs(wav.stereo_frames[0] - (-1.0f)) < 1e-5f);
+        CHECK(std::abs(wav.stereo_frames[1] - (-1.0f)) < 1e-5f);
+        CHECK(std::abs(wav.stereo_frames[2] - 0.0f) < 1e-5f);
+        CHECK(std::abs(wav.stereo_frames[4] - (127.0f / 128.0f)) < 1e-5f);
+    }
+
+    // PCM16 stereo with odd-sized JUNK chunk before fmt
+    {
+        const auto bytes = build_wav_pcm16(48000u, 2u, {-32768, 16384, 0, -16384}, true);
+        const DecodedWavAudio wav = decode_wav_bytes(bytes);
+        CHECK(wav.sample_rate == 48000u);
+        CHECK(wav.source_channels == 2u);
+        CHECK(wav.source_bits_per_sample == 16u);
+        CHECK(wav.frame_count == 2u);
+        CHECK(std::abs(wav.stereo_frames[0] - (-1.0f)) < 1e-5f);
+        CHECK(std::abs(wav.stereo_frames[1] - 0.5f) < 1e-5f);
+        CHECK(std::abs(wav.stereo_frames[2] - 0.0f) < 1e-5f);
+        CHECK(std::abs(wav.stereo_frames[3] - (-0.5f)) < 1e-5f);
+    }
+
+    // IEEE Float32 stereo (standard + WAVE_FORMAT_EXTENSIBLE)
+    for (bool extensible : {false, true}) {
+        const auto bytes = build_wav_float32(44100u, 2u, {0.25f, -0.75f, 1.0f, -1.0f}, extensible);
+        const DecodedWavAudio wav = decode_wav_bytes(bytes);
+        CHECK(wav.sample_rate == 44100u);
+        CHECK(wav.source_channels == 2u);
+        CHECK(wav.source_bits_per_sample == 32u);
+        CHECK(wav.frame_count == 2u);
+        CHECK(std::abs(wav.stereo_frames[0] - 0.25f) < 1e-6f);
+        CHECK(std::abs(wav.stereo_frames[1] - (-0.75f)) < 1e-6f);
+    }
+
+    // Malformed WAV rejections
+    CHECK_THROWS(decode_wav_bytes({}));
+    CHECK_THROWS(decode_wav_bytes({'R', 'I', 'F', 'F', 4u, 0u, 0u, 0u, 'A', 'V', 'I', ' '}));
+
+    // Truncated payload
+    {
+        auto truncated = build_wav_pcm16(44100u, 1u, {1000, 2000, 3000});
+        truncated.pop_back();
+        CHECK_THROWS(decode_wav_bytes(truncated));
+    }
+
+    // NaN sample in Float32 WAV
+    {
+        const auto nan_wav = build_wav_float32(44100u, 1u, {0.5f, std::numeric_limits<float>::quiet_NaN()});
+        CHECK_THROWS(decode_wav_bytes(nan_wav));
+    }
+
+    // Inf sample in Float32 WAV
+    {
+        const auto inf_wav = build_wav_float32(44100u, 1u, {std::numeric_limits<float>::infinity()});
+        CHECK_THROWS(decode_wav_bytes(inf_wav));
+    }
+
+    // Unsupported channel count (3)
+    {
+        auto bad_ch = build_wav_pcm16(44100u, 1u, {100, 200, 300});
+        // channels field is at offset 22 (12 RIFF + 8 fmt header + 2 audio_format)
+        bad_ch[22] = 3u;
+        bad_ch[23] = 0u;
+        CHECK_THROWS(decode_wav_bytes(bad_ch));
+    }
+
+    // Unsupported sample rate (4000 Hz)
+    {
+        const auto bad_sr = build_wav_pcm16(4000u, 1u, {100, 200});
+        CHECK_THROWS(decode_wav_bytes(bad_sr));
+    }
+
+    // Empty data chunk
+    {
+        const auto empty_data = build_wav_pcm16(44100u, 1u, {});
+        CHECK_THROWS(decode_wav_bytes(empty_data));
+    }
+
+    // Missing file
+    CHECK_THROWS(decode_wav_file(std::filesystem::path("nonexistent_audio_mixer_test_file.wav")));
+}
+
+// ============================================================================
+// Test Group 7: JSON Manifest Parser & Path-Traversal Security Guard
+// ============================================================================
+void test_manifest_parser_and_path_security() {
+    const std::string valid_json = R"({
+        "format_version": 1,
+        "pack_name": "Classic \u0041udio Pack",
+        "author": "Tester",
+        "description": "Unit test pack",
+        "track_overrides": {
+            "title_theme": {
+                "path": "bgm/title.wav",
+                "loop_start_sample": 100,
+                "loop_end_sample": 2000,
+                "gain_db": -3.5
+            },
+            "ball_kick_shot": {
+                "path": "sfx/shot.wav",
+                "gain_db": 6
+            }
+        }
+    })";
+    const ClassicAudioPackManifest manifest = parse_audio_pack_manifest_json(valid_json);
+    CHECK(manifest.format_version == 1u);
+    CHECK(manifest.pack_name == "Classic Audio Pack");
+    CHECK(manifest.track_overrides.size() == 2u);
+
+    // Malformed / invalid manifests
+    CHECK_THROWS(parse_audio_pack_manifest_json("{"));
+    CHECK_THROWS(parse_audio_pack_manifest_json("[]"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(R"({"track_overrides":{}} trailing)"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(R"({"format_version":2,"track_overrides":{}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(R"({"pack_name":"no_overrides"})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(R"({"unknown_key":1,"track_overrides":{}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"unknown_cue":{"path":"a.wav"}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav","bogus":1}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":""}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav","loop_end_sample":0}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav","loop_start_sample":500,"loop_end_sample":500}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav","loop_start_sample":-1}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav","loop_start_sample":1.5}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav","gain_db":-61.0}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav","gain_db":25.0}}})"));
+    CHECK_THROWS(parse_audio_pack_manifest_json(
+        R"({"track_overrides":{"title_theme":{"path":"a.wav"},"title_theme":{"path":"b.wav"}}})"));
+
+    // Path-traversal security guard
+    TempDirGuard tmp("cmj_audio_path_guard");
+    const auto safe = resolve_safe_pack_relative_path(tmp.dir, "bgm/title.wav");
+    CHECK(safe.filename() == "title.wav");
+
+    const std::array<std::string_view, 14> unsafe_paths = {
+        "",
+        "/etc/passwd",
+        "\\windows\\system.ini",
+        "C:evil.wav",
+        "C:\\evil.wav",
+        "bgm/file:stream.wav",
+        "../outside.wav",
+        "bgm/../outside.wav",
+        "./title.wav",
+        "bgm//title.wav",
+        "bgm/",
+        "bgm /title.wav",
+        "bgm./title.wav",
+        "bgm/bad\nname.wav",
+    };
+    for (std::string_view bad : unsafe_paths) {
+        CHECK_THROWS(resolve_safe_pack_relative_path(tmp.dir, bad));
+    }
+}
+
+// ============================================================================
+// Test Group 8: External Audio Pack Overrides & Atomic Failure Handling
+// ============================================================================
+void test_external_audio_pack_and_atomicity() {
+    TempDirGuard tmp("cmj_audio_pack_test");
+    const auto pack_a = tmp.dir / "pack_a";
+    const auto pack_b = tmp.dir / "pack_b_fallback";
+    const auto pack_bad = tmp.dir / "pack_bad";
+
+    // Generate deterministic 44100 Hz stereo sine BGM (400 frames)
+    std::vector<std::int16_t> bgm_samples(400u * 2u, 0);
+    for (std::size_t i = 0u; i < 400u; ++i) {
+        const double t = static_cast<double>(i) / 44100.0;
+        const auto s = static_cast<std::int16_t>(std::lround(std::sin(2.0 * 3.14159265358979323846 * 440.0 * t) * 16000.0));
+        bgm_samples[i * 2u] = s;
+        bgm_samples[i * 2u + 1u] = s;
+    }
+    write_bytes_file(pack_a / "bgm" / "title.wav", build_wav_pcm16(44100u, 2u, bgm_samples));
+
+    // Generate deterministic 48000 Hz mono float32 SFX (300 frames) to exercise resampler
+    std::vector<float> sfx_samples(300u, 0.0f);
+    for (std::size_t i = 0u; i < 300u; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        sfx_samples[i] = static_cast<float>(0.6 * std::sin(2.0 * 3.14159265358979323846 * 880.0 * t));
+    }
+    write_bytes_file(pack_a / "sfx" / "kick.wav", build_wav_float32(48000u, 1u, sfx_samples));
+
+    const std::string manifest_a = R"({
+        "format_version": 1,
+        "pack_name": "Pack Alpha",
+        "track_overrides": {
+            "title_theme": {
+                "path": "bgm/title.wav",
+                "loop_start_sample": 100,
+                "loop_end_sample": 300,
+                "gain_db": -2.0
+            },
+            "ball_kick_shot": {
+                "path": "sfx/kick.wav",
+                "gain_db": 0.0
+            }
+        }
+    })";
+    write_text_file(pack_a / "audio_pack.json", manifest_a);
+
+    ClassicAudioMixer mixer;
+    mixer.play_bgm(ClassicAudioCue::title_theme, 0u);
+    CHECK(!mixer.has_override(ClassicAudioCue::title_theme));
+
+    // Load via directory (audio_pack.json) while title_theme is playing -> hot-rebinds BGM
+    mixer.load_audio_pack_from_directory(pack_a);
+    CHECK(mixer.has_override(ClassicAudioCue::title_theme));
+    CHECK(mixer.has_override(ClassicAudioCue::ball_kick_shot));
+    CHECK(!mixer.has_override(ClassicAudioCue::menu_cursor));
+
+    const auto info = mixer.loaded_pack_info();
+    CHECK(info.has_value());
+    CHECK(info->pack_name == "Pack Alpha");
+    CHECK(info->overridden_cues.size() == 2u);
+
+    const ClassicAudioTrackInfo ti_bgm = mixer.track_info(ClassicAudioCue::title_theme);
+    CHECK(ti_bgm.source == ClassicAudioSourceKind::external_wav);
+    CHECK(ti_bgm.sample_rate == 44100u);
+    CHECK(ti_bgm.total_samples == 400u);
+    CHECK(ti_bgm.loop_start_sample == 100u);
+    CHECK(ti_bgm.loop_end_sample == 300u);
+    CHECK(std::abs(ti_bgm.gain_db - (-2.0f)) < 1e-5f);
+
+    const ClassicAudioTrackInfo ti_sfx = mixer.track_info(ClassicAudioCue::ball_kick_shot);
+    CHECK(ti_sfx.source == ClassicAudioSourceKind::external_wav);
+    CHECK(ti_sfx.sample_rate == 48000u);
+    CHECK(ti_sfx.total_samples == 300u);
+
+    // Render overridden BGM past loop_end_sample (300) and verify custom loop wrap [100, 300)
+    const auto bgm_pcm = mixer.render_frames(350u);
+    CHECK(compute_rms(bgm_pcm, true, true) > 0.05);
+    CHECK(mixer.bgm_loop_count() == 1u);
+    CHECK(mixer.bgm_position_samples() == 150u);
+
+    // Trigger resampled overridden SFX and verify completion
+    mixer.stop_bgm(0u);
+    mixer.play_sfx(ClassicAudioCue::ball_kick_shot);
+    CHECK(mixer.active_sfx_count() == 1u);
+    const auto sfx_pcm = mixer.render_frames(400u);
+    CHECK(compute_rms(sfx_pcm, true, true) > 0.05);
+    CHECK(mixer.active_sfx_count() == 0u);
+
+    // Atomicity: failing pack loads MUST leave Pack Alpha completely intact
+    // 1. Missing WAV file
+    write_text_file(pack_bad / "missing_wav.json", R"({
+        "format_version": 1,
+        "pack_name": "Broken Missing WAV",
+        "track_overrides": {
+            "title_theme": { "path": "bgm/does_not_exist.wav" }
+        }
+    })");
+    CHECK_THROWS(mixer.load_audio_pack(pack_bad / "missing_wav.json"));
+
+    // 2. Out-of-bounds loop_end_sample against actual WAV length
+    write_bytes_file(pack_bad / "short.wav", build_wav_pcm16(44100u, 1u, {1000, 2000, 3000, 4000}));
+    write_text_file(pack_bad / "oob_loop.json", R"({
+        "format_version": 1,
+        "pack_name": "Broken OOB Loop",
+        "track_overrides": {
+            "title_theme": { "path": "short.wav", "loop_start_sample": 1, "loop_end_sample": 100 }
+        }
+    })");
+    CHECK_THROWS(mixer.load_audio_pack(pack_bad / "oob_loop.json"));
+
+    // 3. Path traversal in manifest
+    write_text_file(pack_bad / "traversal.json", R"({
+        "format_version": 1,
+        "pack_name": "Broken Traversal",
+        "track_overrides": {
+            "title_theme": { "path": "../pack_a/bgm/title.wav" }
+        }
+    })");
+    CHECK_THROWS(mixer.load_audio_pack(pack_bad / "traversal.json"));
+
+    // 4. Empty directory without manifest
+    CHECK_THROWS(mixer.load_audio_pack_from_directory(pack_bad));
+
+    // Confirm Pack Alpha is still active and untouched
+    CHECK(mixer.loaded_pack_info().has_value());
+    CHECK(mixer.loaded_pack_info()->pack_name == "Pack Alpha");
+    CHECK(mixer.has_override(ClassicAudioCue::title_theme));
+    CHECK(mixer.has_override(ClassicAudioCue::ball_kick_shot));
+
+    // Fallback manifest.json discovery
+    write_bytes_file(pack_b / "whistle.wav", build_wav_pcm16(44100u, 1u, {5000, -5000, 5000, -5000}));
+    write_text_file(pack_b / "manifest.json", R"({
+        "format_version": 1,
+        "pack_name": "Fallback Pack",
+        "track_overrides": {
+            "referee_whistle_short": { "path": "whistle.wav" }
+        }
+    })");
+    mixer.load_audio_pack_from_directory(pack_b);
+    CHECK(mixer.loaded_pack_info().has_value());
+    CHECK(mixer.loaded_pack_info()->pack_name == "Fallback Pack");
+    CHECK(!mixer.has_override(ClassicAudioCue::title_theme));
+    CHECK(mixer.has_override(ClassicAudioCue::referee_whistle_short));
+
+    // clear_audio_pack reverts active BGM and clears pack info
+    mixer.play_bgm(ClassicAudioCue::title_theme, 0u);
+    mixer.clear_audio_pack();
+    CHECK(!mixer.loaded_pack_info().has_value());
+    CHECK(!mixer.has_override(ClassicAudioCue::referee_whistle_short));
+    CHECK(mixer.track_info(ClassicAudioCue::referee_whistle_short).source ==
+          ClassicAudioSourceKind::builtin_apu_synth);
+    CHECK(mixer.current_bgm() == ClassicAudioCue::title_theme);
+}
+
+} // namespace
+
+int main() {
+    try {
+        test_catalog_and_cues();
+        test_config_and_atomic_setters();
+        test_builtin_synth_and_determinism();
+        test_mixing_controls_and_fades();
+        test_polyphonic_sfx_and_panning();
+        test_wav_decoder();
+        test_manifest_parser_and_path_security();
+        test_external_audio_pack_and_atomicity();
+    } catch (const std::exception& ex) {
+        std::cerr << "[FAIL] " << ex.what() << "\n";
+        return 1;
+    }
+
+    std::cout << "[PASS] classic_agy_audio_mixer_tests: 8 test groups, "
+              << g_assertions << " assertions passed.\n";
+    return 0;
+}

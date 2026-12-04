@@ -24,7 +24,9 @@ SessionApproachResult prepare_session_shot_approach(const PhaseSessionState& inp
   throw std::invalid_argument("Only the observed same-cell goal-area shot is supported");
  auto state=input;state.current.field.random_first=approach.random_first;
  if(player7)state.human_defense_choices.reset();
+ retire_session_area_counter_history(state);
  state.shot_flight=ShotFlightContext{approach.distance_adjustment,approach.destination_cell,255,approach.loose_ball};
+  if(state.lifecycle)state.physical_ball_distance62b=approach.distance_adjustment;
  state.phase=returned_goal ? FieldSessionPhase::ordinary_return_goal_area_target : returned ? FieldSessionPhase::ordinary_return_shot_target : player7 ? FieldSessionPhase::sampled_score25_shot_target : score23 ? FieldSessionPhase::sampled_score23_shot_target : FieldSessionPhase::shot_flight_pending;
  validate_phase_session(state);return {std::move(state),approach};
 }

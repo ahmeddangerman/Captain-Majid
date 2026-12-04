@@ -1,11 +1,24 @@
 #define SDL_MAIN_HANDLED
+#include "captain/classic_agy_match_flow.hpp"
+#include "captain/classic_agy_match_stats.hpp"
+#include "captain/classic_agy_tactics.hpp"
+#include "captain/classic_campaign.hpp"
+#include "captain/classic_localization.hpp"
+#include "captain/classic_original_password.hpp"
 #include "captain/match_client.hpp"
 #include "captain/match_save.hpp"
 #include "captain/restart_execution_provider.hpp"
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
 #include "match_display_aspect.hpp"
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4244)
+#endif
 #include "practice_input_sdl.hpp"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include "sdl_placeholder_draw.hpp"
 #include <SDL.h>
 #include <algorithm>
@@ -23,6 +36,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -46,10 +60,11 @@ void advance_tick_deadline(Clock::time_point& next,Clock::time_point now) {
 
 struct Options {
     fs::path pack;
-    std::optional<fs::path> resume,watch,distance,velocity,record,render,restart_provider;
+    std::optional<fs::path> resume,watch,distance,velocity,record,render,restart_provider,password_content;
     std::optional<std::uint64_t> replay_sequence;
     std::uint32_t seed=3;
     int width=960;
+    ClassicLanguage language=ClassicLanguage::english;
 };
 
 Options parse(int argc,char** argv) {
@@ -57,7 +72,7 @@ Options parse(int argc,char** argv) {
         "Usage: captain-classic-sdl PACK --first-match --distance FILE --velocity FILE [--seed N]\n"
         "       captain-classic-sdl PACK --resume SAVE [--distance FILE] [--velocity FILE]\n"
         "       captain-classic-sdl PACK --watch DIRECTORY [--at-sequence N] [--distance FILE] [--velocity FILE]\n"
-        "       Optional: --aspect 4:3|16:9 --record NEW_DIRECTORY --restart-provider PACK");
+        "       Optional: --aspect 4:3|16:9 --lang en|ar|ja --password-content FILE --record NEW_DIRECTORY --restart-provider PACK");
     Options result;
     result.pack=fs::u8path(argv[1]);
     int i=3;
@@ -65,7 +80,7 @@ Options parse(int argc,char** argv) {
     if(mode=="--resume" && i<argc)result.resume=fs::u8path(argv[i++]);
     else if(mode=="--watch" && i<argc)result.watch=fs::u8path(argv[i++]);
     else if(mode!="--first-match")throw std::invalid_argument("Choose --first-match, --resume SAVE or --watch DIRECTORY");
-    bool have_seed=false,have_aspect=false;
+    bool have_seed=false,have_aspect=false,have_language=false;
     while(i<argc) {
         const std::string option=argv[i++];
         if(i==argc)throw std::invalid_argument("Missing value for "+option);
@@ -73,9 +88,15 @@ Options parse(int argc,char** argv) {
         if(option=="--distance" && !result.distance)result.distance=fs::u8path(value);
         else if(option=="--velocity" && !result.velocity)result.velocity=fs::u8path(value);
         else if(option=="--restart-provider" && !result.restart_provider)result.restart_provider=fs::u8path(value);
+        else if(option=="--password-content" && !result.password_content)result.password_content=fs::u8path(value);
         else if(option=="--record" && !result.record)result.record=fs::u8path(value);
         else if(option=="--render-check" && !result.render)result.render=fs::u8path(value);
-        else if(option=="--aspect" && !have_aspect) {
+        else if(option=="--lang" && !have_language) {
+            const auto parsed_lang=parse_classic_language(value);
+            if(!parsed_lang)throw std::invalid_argument("Choose --lang en, ar, or ja");
+            result.language=*parsed_lang;
+            have_language=true;
+        } else if(option=="--aspect" && !have_aspect) {
             result.width=frame_match_display({960,height},parse_match_display_aspect(value)).width;
             have_aspect=true;
         } else if(option=="--at-sequence" && result.watch && !result.replay_sequence) {
@@ -106,6 +127,38 @@ std::string bytes(const fs::path& path) {
     return data;
 }
 
+enum class ClassicTacticsTab : std::uint8_t {
+    formation_defense = 0,
+    outfield_swap = 1,
+    substitution = 2
+};
+
+struct ClassicTacticsUiState {
+    ClassicTacticsTab tab=ClassicTacticsTab::formation_defense;
+    std::uint8_t formation=0;
+    std::uint8_t defense_tactic=0;
+    std::uint8_t cursor_slot=1;
+    std::optional<std::uint8_t> swap_first_slot{};
+    std::size_t bench_cursor=0;
+    bool selecting_bench=true;
+    std::string status_error;
+};
+
+enum class ClassicPasswordOverlayMode : std::uint8_t {
+    hidden = 0,
+    display = 1,
+    entry = 2
+};
+
+struct ClassicPasswordUiState {
+    ClassicPasswordOverlayMode mode=ClassicPasswordOverlayMode::hidden;
+    ClassicOriginalPasswordKeyboard keyboard{};
+    ClassicOriginalPasswordSymbols encoded_symbols{};
+    bool has_encoded_password=false;
+    std::optional<bool> last_apply_accepted{};
+    std::string status_text;
+};
+
 struct Match {
     struct PresentedPlaceholder {
         FieldSessionPhase phase;
@@ -116,13 +169,107 @@ struct Match {
     MatchRuntimeState state;
     std::optional<ClassicMatchPlayback> playback;
     std::optional<PresentedPlaceholder> presented_placeholder;
+    std::optional<ClassicOriginalPasswordContent> password_content;
+    ClassicLanguage language=ClassicLanguage::english;
+    ClassicMatchFlowState flow{};
+    ClassicMatchStats stats{};
+    std::uint8_t seen_story_cutscene=0;
+    ClassicBenchState bench{};
+    ClassicTacticsUiState tactics_ui{};
+    bool tactics_overlay=false;
+    ClassicOriginalCampaignContinueState campaign_continue{};
+    ClassicPasswordUiState password_ui{};
 
     const MatchRuntimeState& view_state() const { return playback ? playback->state() : state; }
 };
 
+void sync_tactics_ui_from_session(Match& match) {
+    const auto& field=match.view_state().session.current.field;
+    match.tactics_ui.formation=field.teams[0].formation<4u ? field.teams[0].formation : std::uint8_t{0};
+    match.tactics_ui.defense_tactic=field.teams[0].defense_tactic<3u ? field.teams[0].defense_tactic : std::uint8_t{0};
+    match.tactics_ui.status_error.clear();
+}
+
+void sync_campaign_continue_from_match(Match& match) {
+    const auto& session=match.view_state().session;
+    const auto& field=session.current.field;
+    std::uint8_t stage=match.flow.original.stage<34u ? match.flow.original.stage : std::uint8_t{0};
+    if(session.experience && session.experience->opponent_stage<34u)
+        stage=session.experience->opponent_stage;
+    std::uint8_t act=session.experience && session.experience->campaign<3u ? session.experience->campaign : std::uint8_t{0};
+    if(match.content.data && match.content.data->classic_progression)
+        act=match.content.data->classic_progression->campaign_by_stage[stage];
+
+    auto& cc=match.campaign_continue;
+    cc.campaign.current_stage=stage;
+    cc.campaign.completed=false;
+    cc.flags448=static_cast<std::uint8_t>(cc.campaign.retries & 1u);
+    cc.campaign_act=act;
+    cc.opponent_team=static_cast<std::uint8_t>(stage+3u);
+    cc.home_formation=field.teams[0].formation;
+    if(session.experience)cc.campaign.campaign_xp[act]=session.experience->totals;
+    for(std::size_t idx=0;idx<11u;++idx) {
+        cc.home_players[idx]={field.roster[idx].type,field.roster[idx].level};
+        if(field.roster[idx].type>=1u && field.roster[idx].type<35u)
+            cc.campaign.player_levels[field.roster[idx].type]=field.roster[idx].level;
+    }
+    for(std::size_t idx=0;idx<kClassicBenchSlotCount;++idx) {
+        const auto& slot=match.bench.slots[idx];
+        cc.reserve_players[idx]={slot.type,slot.level};
+        if(stage>=16u && slot.type>=1u && slot.type<35u)
+            cc.campaign.player_levels[slot.type]=slot.level;
+    }
+}
+
+void sync_bench_from_continue_state(Match& match) {
+    const auto& cc=match.campaign_continue;
+    match.bench=ClassicBenchState{};
+    match.bench.campaign=cc.campaign_act;
+    if(cc.campaign.current_stage>=16u) {
+        for(std::size_t idx=0;idx<kClassicBenchSlotCount;++idx)
+            match.bench.slots[idx]={cc.reserve_players[idx].type,cc.reserve_players[idx].level,0u};
+        if(match.content.data && match.content.data->world_step) {
+            match.bench=initialize_classic_bench_stamina(
+                match.bench,cc.misugi44d,
+                match.content.data->field_players,match.content.data->goalkeepers,
+                *match.content.data->world_step);
+        }
+    }
+    match.tactics_ui.formation=cc.home_formation;
+}
+
+void sync_telemetry_on_load(Match& match) {
+    match.flow=ClassicMatchFlowState{};
+    match.stats=ClassicMatchStats{};
+    match.seen_story_cutscene=0;
+    match.tactics_overlay=false;
+    match.password_ui=ClassicPasswordUiState{};
+    sync_tactics_ui_from_session(match);
+    sync_classic_match_flow(match.view_state(),match.flow);
+    match.bench=ClassicBenchState{};
+    match.bench.campaign=match.flow.original.stage>=16u ? std::uint8_t{2} : std::uint8_t{0};
+    if(match.content.data && match.content.data->classic_progression && match.flow.original.stage<34u)
+        match.bench.campaign=match.content.data->classic_progression->campaign_by_stage[match.flow.original.stage];
+    if(match.content.data && match.content.data->classic_fixtures && match.flow.original.stage>=16u && match.flow.original.stage<34u) {
+        const auto home_types=setup_classic_fixture_home_types(
+            ClassicFixtureHomeTypes{},match.flow.original.stage,std::nullopt,*match.content.data->classic_fixtures,true);
+        const auto& roster=match.view_state().session.current.field.roster;
+        for(std::size_t idx=0;idx<kClassicBenchSlotCount;++idx)
+            match.bench.slots[idx]={home_types.reserve_types[idx],roster[0].level,0u};
+        if(match.content.data->world_step) {
+            match.bench=initialize_classic_bench_stamina(
+                match.bench,match.campaign_continue.misugi44d,
+                match.content.data->field_players,match.content.data->goalkeepers,
+                *match.content.data->world_step);
+        }
+    }
+    sync_campaign_continue_from_match(match);
+}
+
 void load(Match& match,const Options& options) {
     // Presentation is window-local evidence, never restored from a save.
     match.presented_placeholder.reset();
+    match.language=options.language;
     const auto pack=bytes(options.pack);
     std::optional<std::string> distance,velocity;
     if(options.distance)distance=bytes(*options.distance);
@@ -138,6 +285,12 @@ void load(Match& match,const Options& options) {
     match.content.restart_execution_provider.reset();
     if(options.restart_provider)
         match.content.restart_execution_provider=load_restart_execution_provider(pack,bytes(*options.restart_provider));
+    match.password_content.reset();
+    if(options.password_content) {
+        const auto raw_pwd=bytes(*options.password_content);
+        std::istringstream pwd_stream(raw_pwd,std::ios::binary);
+        match.password_content=read_classic_original_password_content(pwd_stream);
+    }
     if(distance) {std::istringstream file(*distance);match.content.pass_distance=read_pass_distance_content(file);}
     if(velocity) {std::istringstream file(*velocity);match.content.ball_velocity=read_ball_velocity_content(file);}
     if(options.watch) {
@@ -148,6 +301,209 @@ void load(Match& match,const Options& options) {
         if(start.unsupported)throw std::runtime_error(std::string("Cannot start match: ")+capability_name(*start.unsupported));
         match.state=std::move(start.state);
     }
+    sync_telemetry_on_load(match);
+}
+
+MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
+    auto result=step_match(match.state,action,match.content);
+    if(!result.unsupported) {
+        const bool was_interval=match.flow.stage==ClassicMatchFlowStage::interval;
+        const auto prev_stage=match.flow.original.stage;
+        observe_classic_match_stats_step(match.state,result.state,match.stats);
+        match.state=std::move(result.state);
+        sync_classic_match_flow(match.state,match.flow);
+        if(was_interval && match.flow.stage==ClassicMatchFlowStage::playing &&
+           prev_stage>match.seen_story_cutscene &&
+           classic_halftime_story_cutscene_id(prev_stage,match.seen_story_cutscene).has_value()) {
+            match.seen_story_cutscene=prev_stage;
+        }
+        if(match.state.session.phase==FieldSessionPhase::restart_tactics)sync_tactics_ui_from_session(match);
+    }
+    return result;
+}
+
+bool tactics_active(const Match& match) noexcept {
+    return !match.playback && (match.state.session.phase==FieldSessionPhase::restart_tactics || match.tactics_overlay);
+}
+
+void cycle_classic_tactics_tab(Match& match) {
+    const auto next=static_cast<unsigned>(match.tactics_ui.tab)+1u;
+    match.tactics_ui.tab=static_cast<ClassicTacticsTab>(next%3u);
+    match.tactics_ui.swap_first_slot.reset();
+    match.tactics_ui.selecting_bench=true;
+    match.tactics_ui.status_error.clear();
+}
+
+void select_classic_tactics_formation_defense(Match& match,std::uint8_t formation,std::uint8_t defense_tactic) {
+    match.tactics_ui.formation=formation;
+    match.tactics_ui.defense_tactic=defense_tactic;
+    match.state.session.current.field=apply_classic_team_tactics(
+        match.state.session.current.field,0u,{formation,defense_tactic});
+    match.tactics_ui.status_error.clear();
+}
+
+bool perform_classic_tactics_outfield_swap(Match& match,std::uint8_t slot_a,std::uint8_t slot_b) {
+    try {
+        match.state.session.current.field=swap_classic_active_outfield_slots(
+            match.state.session.current.field,slot_a,slot_b,false);
+        match.tactics_ui.swap_first_slot.reset();
+        match.tactics_ui.status_error.clear();
+        return true;
+    } catch(const std::exception& err) {
+        match.tactics_ui.status_error=err.what();
+        return false;
+    }
+}
+
+bool perform_classic_tactics_bench_substitution(Match& match,std::uint8_t active_slot,std::size_t bench_index) {
+    try {
+        const auto sub=substitute_classic_bench_player(
+            match.state.session.current.field,match.bench,active_slot,bench_index);
+        match.state.session.current.field=sub.field;
+        match.bench=sub.bench;
+        match.tactics_ui.selecting_bench=true;
+        match.tactics_ui.status_error.clear();
+        return true;
+    } catch(const std::exception& err) {
+        match.tactics_ui.status_error=err.what();
+        return false;
+    }
+}
+
+bool confirm_classic_tactics(Match& match,bool return_to_options_menu=false) {
+    try {
+        const FieldTeamShape shape{match.tactics_ui.formation,match.tactics_ui.defense_tactic};
+        if(match.state.session.phase==FieldSessionPhase::restart_tactics) {
+            match.state.session=complete_classic_restart_tactics(
+                match.state.session,shape,return_to_options_menu);
+        } else {
+            match.state.session.current.field=apply_classic_team_tactics(
+                match.state.session.current.field,0u,shape);
+        }
+        match.tactics_overlay=false;
+        match.tactics_ui.status_error.clear();
+        return true;
+    } catch(const std::exception& err) {
+        match.tactics_ui.status_error=err.what();
+        return false;
+    }
+}
+
+void handle_classic_tactics_input(Match& match,std::uint8_t pressed) {
+    if(!tactics_active(match))return;
+    auto& ui=match.tactics_ui;
+    if(pressed & 32u) {cycle_classic_tactics_tab(match);return;}
+    if(pressed & 16u) {(void)confirm_classic_tactics(match,false);return;}
+    if(ui.tab==ClassicTacticsTab::formation_defense) {
+        if(pressed & 8u)ui.formation=static_cast<std::uint8_t>((ui.formation+3u)%4u);
+        if(pressed & 4u)ui.formation=static_cast<std::uint8_t>((ui.formation+1u)%4u);
+        if(pressed & 2u)ui.defense_tactic=static_cast<std::uint8_t>((ui.defense_tactic+2u)%3u);
+        if(pressed & 1u)ui.defense_tactic=static_cast<std::uint8_t>((ui.defense_tactic+1u)%3u);
+        if(pressed & (1u | 2u | 4u | 8u | 128u))
+            select_classic_tactics_formation_defense(match,ui.formation,ui.defense_tactic);
+        if(pressed & 64u)(void)confirm_classic_tactics(match,true);
+    } else if(ui.tab==ClassicTacticsTab::outfield_swap) {
+        if(pressed & 8u)ui.cursor_slot=ui.cursor_slot<=1u ? std::uint8_t{10} : static_cast<std::uint8_t>(ui.cursor_slot-1u);
+        if(pressed & 4u)ui.cursor_slot=ui.cursor_slot>=10u ? std::uint8_t{1} : static_cast<std::uint8_t>(ui.cursor_slot+1u);
+        if(pressed & 128u) {
+            if(!ui.swap_first_slot)ui.swap_first_slot=ui.cursor_slot;
+            else if(*ui.swap_first_slot==ui.cursor_slot)ui.swap_first_slot.reset();
+            else (void)perform_classic_tactics_outfield_swap(match,*ui.swap_first_slot,ui.cursor_slot);
+        } else if(pressed & 64u) {
+            if(ui.swap_first_slot)ui.swap_first_slot.reset();
+            else (void)confirm_classic_tactics(match,true);
+        }
+    } else {
+        if(ui.selecting_bench) {
+            if(pressed & 8u)ui.bench_cursor=(ui.bench_cursor+kClassicBenchSlotCount-1u)%kClassicBenchSlotCount;
+            if(pressed & 4u)ui.bench_cursor=(ui.bench_cursor+1u)%kClassicBenchSlotCount;
+            if(pressed & 128u) {
+                ui.selecting_bench=false;
+                ui.cursor_slot=ui.bench_cursor>=kClassicOutfieldBenchCount ? std::uint8_t{0} :
+                    (ui.cursor_slot>=1u && ui.cursor_slot<=10u ? ui.cursor_slot : std::uint8_t{1});
+                ui.status_error.clear();
+            } else if(pressed & 64u) {
+                (void)confirm_classic_tactics(match,true);
+            }
+        } else {
+            if(ui.bench_cursor>=kClassicOutfieldBenchCount) {
+                ui.cursor_slot=0u; // 1A:9A2D locks bench 8..9 strictly to GK slot 0
+            } else {
+                if(pressed & 8u)ui.cursor_slot=ui.cursor_slot<=1u ? std::uint8_t{10} : static_cast<std::uint8_t>(ui.cursor_slot-1u);
+                if(pressed & 4u)ui.cursor_slot=ui.cursor_slot>=10u ? std::uint8_t{1} : static_cast<std::uint8_t>(ui.cursor_slot+1u);
+            }
+            if(pressed & 128u)(void)perform_classic_tactics_bench_substitution(match,ui.cursor_slot,ui.bench_cursor);
+            else if(pressed & 64u) {ui.selecting_bench=true;ui.status_error.clear();}
+        }
+    }
+}
+
+bool open_classic_password_display(Match& match,std::array<std::uint8_t,2> entropy_e1_e2) {
+    if(!match.password_content || !match.content.data || !match.content.data->classic_progression)return false;
+    match.password_ui.encoded_symbols=encode_classic_campaign_original_password(
+        match.campaign_continue,*match.content.data->classic_progression,*match.password_content,entropy_e1_e2);
+    match.password_ui.has_encoded_password=true;
+    match.password_ui.mode=ClassicPasswordOverlayMode::display;
+    match.password_ui.last_apply_accepted.reset();
+    match.password_ui.status_text.clear();
+    return true;
+}
+
+void open_classic_password_entry(Match& match) {
+    match.password_ui.mode=ClassicPasswordOverlayMode::entry;
+    match.password_ui.keyboard=ClassicOriginalPasswordKeyboard{};
+    match.password_ui.last_apply_accepted.reset();
+    match.password_ui.status_text.clear();
+}
+
+bool resume_classic_campaign_from_decoded(Match& match,const ClassicOriginalPasswordDecoded& decoded) {
+    if(!match.content.data || !match.content.data->classic_progression ||
+       !match.content.data->experience || !match.content.data->classic_fixtures)return false;
+    match.campaign_continue=restore_classic_campaign_from_original_password(
+        decoded,*match.content.data->classic_progression,
+        *match.content.data->experience,*match.content.data->classic_fixtures);
+    sync_bench_from_continue_state(match);
+    match.password_ui.last_apply_accepted=true;
+    match.password_ui.status_text.clear();
+    return true;
+}
+
+bool submit_classic_password_symbols(Match& match,const std::vector<std::uint8_t>& symbols) {
+    if(!match.password_content || !match.content.data || !match.content.data->classic_progression ||
+       !match.content.data->experience || !match.content.data->classic_fixtures)return false;
+    try {
+        const bool accepted=apply_classic_original_password(
+            match.campaign_continue,symbols,*match.password_content,
+            *match.content.data->classic_progression,*match.content.data->experience,
+            *match.content.data->classic_fixtures);
+        match.password_ui.last_apply_accepted=accepted;
+        if(accepted) {
+            sync_bench_from_continue_state(match);
+            match.password_ui.status_text.clear();
+        } else {
+            match.password_ui.status_text="Invalid checksum";
+        }
+        return accepted;
+    } catch(const std::exception& err) {
+        match.password_ui.last_apply_accepted=false;
+        match.password_ui.status_text=err.what();
+        return false;
+    }
+}
+
+bool submit_classic_password_symbols(Match& match,const ClassicOriginalPasswordSymbols& symbols) {
+    return submit_classic_password_symbols(
+        match,std::vector<std::uint8_t>(symbols.begin(),symbols.end()));
+}
+
+void handle_classic_password_input(Match& match,std::uint8_t held,std::uint8_t pressed) {
+    if(match.password_ui.mode!=ClassicPasswordOverlayMode::entry || !match.password_content)return;
+    const auto polled=poll_classic_original_password_keyboard(
+        match.password_ui.keyboard,held,pressed,*match.password_content);
+    match.password_ui.keyboard=polled.state;
+    if(polled.operation==ClassicOriginalPasswordKeyboardOperation::validate) {
+        (void)submit_classic_password_symbols(match,match.password_ui.keyboard.symbols);
+    }
 }
 
 struct LiveInput {
@@ -157,7 +513,7 @@ struct LiveInput {
 
 std::optional<LiveInput> take_live_input(Match& match,PracticeSdlInput& input) {
     const auto& state=match.state;
-    const bool pending=is_placeholder_presentation_pending(state.session.phase);
+    const bool pending=is_placeholder_presentation_pending(state.session);
     const auto& shown=match.presented_placeholder;
     const bool presented=pending && shown && shown->phase==state.session.phase && shown->sequence==state.last_sequence;
     if(pending && !presented) {
@@ -165,21 +521,9 @@ std::optional<LiveInput> take_live_input(Match& match,PracticeSdlInput& input) {
         return std::nullopt; // Preserve queued button edges until presentation.
     }
     const auto keys=input.take(state);
+    if(!classic_host_can_step(state.session,keys.pressed))return std::nullopt;
     match.presented_placeholder.reset(); // A presented frame can acknowledge once.
     return LiveInput{keys,client_input(state,keys.held,keys.pressed,presented)};
-}
-
-struct Panel {
-    std::string title;
-    std::vector<std::string> lines;
-};
-
-template<class Name>
-void menu(Panel& panel,const std::array<std::uint8_t,4>& values,std::optional<unsigned> selected,Name name) {
-    for(unsigned i=0;i<directions.size();++i) {
-        const std::string marker=(selected==i ? "> " : "  ");
-        panel.lines.push_back(marker+directions[i]+"  "+name(values[i]));
-    }
 }
 
 std::optional<unsigned> selected_direction(std::uint8_t cursor) {
@@ -192,82 +536,416 @@ bool aiming(const PhaseSessionState& session) {
            (session.phase==FieldSessionPhase::ordinary_pass_defender_compared && session.area_sequence_result==4);
 }
 
+std::string ascii_text(std::wstring_view value) {
+    std::string out;
+    for(const auto c:value)out.push_back(c>=0 && c<=127?static_cast<char>(c):'?');
+    return out;
+}
+
+std::wstring pick_wide(ClassicLanguage lang,std::wstring_view en,std::wstring_view ar,std::wstring_view ja) {
+    if(lang==ClassicLanguage::arabic)return std::wstring(ar);
+    if(lang==ClassicLanguage::japanese)return std::wstring(ja);
+    return std::wstring(en);
+}
+
+std::wstring ltr_embed(std::uint64_t value,bool rtl) {
+    auto digits=std::to_wstring(value);
+    return rtl ? (L"\u200e"+digits+L"\u200e") : digits;
+}
+
+struct Panel {
+    std::wstring title;
+    std::vector<std::wstring> lines;
+    std::string ascii_title;
+    std::vector<std::string> ascii_lines;
+    bool right_to_left=false;
+};
+
+void set_panel_title(Panel& panel,std::wstring wide,std::string ascii={}) {
+    panel.ascii_title=ascii.empty() ? ascii_text(wide) : std::move(ascii);
+    panel.title=std::move(wide);
+}
+
+void add_panel_line(Panel& panel,std::wstring wide,std::string ascii={}) {
+    panel.ascii_lines.push_back(ascii.empty() ? ascii_text(wide) : std::move(ascii));
+    panel.lines.push_back(std::move(wide));
+}
+
+template<class Name>
+void add_menu_lines(Panel& panel,const std::array<std::uint8_t,4>& values,std::optional<unsigned> selected,ClassicLanguage lang,Name name) {
+    for(unsigned idx=0;idx<directions.size();++idx) {
+        const std::wstring wmarker=(selected==idx ? L"> " : L"  ");
+        const std::string amarker=(selected==idx ? "> " : "  ");
+        auto wname=name(values[idx]);
+        std::wstring dir_wide(classic_direction_label(static_cast<ClassicDirectionSlot>(idx),lang));
+        std::string ascii_line=amarker+directions[idx]+" "+ascii_text(wname);
+        add_panel_line(panel,wmarker+dir_wide+L" "+wname,std::move(ascii_line));
+    }
+}
+
+void append_stats_lines(Panel& panel,const ClassicMatchStats& stats,ClassicLanguage lang) {
+    const bool rtl=is_classic_rtl(lang);
+    const auto hp=classic_possession_percent(stats,0u);
+    const auto ap=classic_possession_percent(stats,11u);
+    const auto& ht=stats.teams[0];
+    const auto& at=stats.teams[1];
+
+    add_panel_line(panel,
+        pick_wide(lang,L"Match stats",L"\u0625\u062d\u0635\u0627\u0626\u064a\u0627\u062a \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",L"\u8a66\u5408\u7d71\u8a08"),
+        "Match stats");
+    add_panel_line(panel,
+        pick_wide(lang,L"Poss ",L"\u0627\u0644\u0627\u0633\u062a\u062d\u0648\u0627\u0630 ",L"\u652f\u914d\u7387 ")+
+            ltr_embed(hp,rtl)+L"% - "+ltr_embed(ap,rtl)+L"%",
+        "Poss "+std::to_string(hp)+"% - "+std::to_string(ap)+"%");
+    add_panel_line(panel,
+        pick_wide(lang,L"Shots ",L"\u0627\u0644\u062a\u0633\u062f\u064a\u062f\u0627\u062a ",L"\u30b7\u30e5\u30fc\u30c8 ")+
+            ltr_embed(ht.shots,rtl)+L"("+ltr_embed(ht.shots_on_target,rtl)+L")-"+
+            ltr_embed(at.shots,rtl)+L"("+ltr_embed(at.shots_on_target,rtl)+L")",
+        "Shots "+std::to_string(ht.shots)+"("+std::to_string(ht.shots_on_target)+")-"+
+            std::to_string(at.shots)+"("+std::to_string(at.shots_on_target)+")");
+    add_panel_line(panel,
+        pick_wide(lang,L"Saves ",L"\u0627\u0644\u062a\u0635\u062f\u064a\u0627\u062a ",L"\u30bb\u30fc\u30d6 ")+
+            ltr_embed(ht.keeper_saves,rtl)+L" - "+ltr_embed(at.keeper_saves,rtl),
+        "Saves "+std::to_string(ht.keeper_saves)+" - "+std::to_string(at.keeper_saves));
+    add_panel_line(panel,
+        pick_wide(lang,L"Pass ",L"\u0627\u0644\u062a\u0645\u0631\u064a\u0631\u0627\u062a ",L"\u30d1\u30b9 ")+
+            ltr_embed(ht.passes_completed,rtl)+L"/"+ltr_embed(ht.passes_attempted,rtl)+L"-"+
+            ltr_embed(at.passes_completed,rtl)+L"/"+ltr_embed(at.passes_attempted,rtl),
+        "Pass "+std::to_string(ht.passes_completed)+"/"+std::to_string(ht.passes_attempted)+"-"+
+            std::to_string(at.passes_completed)+"/"+std::to_string(at.passes_attempted));
+    add_panel_line(panel,
+        pick_wide(lang,L"Int ",L"\u0627\u0644\u062a\u062f\u062e\u0644\u0627\u062a ",L"\u30ab\u30c3\u30c8 ")+
+            ltr_embed(ht.interceptions,rtl)+L"-"+ltr_embed(at.interceptions,rtl)+
+            L" Sp "+ltr_embed(ht.special_moves,rtl)+L"-"+ltr_embed(at.special_moves,rtl),
+        "Int "+std::to_string(ht.interceptions)+"-"+std::to_string(at.interceptions)+
+            " Sp "+std::to_string(ht.special_moves)+"-"+std::to_string(at.special_moves));
+}
+
+std::string format_symbol_group(const ClassicOriginalPasswordSymbols& symbols,std::size_t begin,std::size_t end) {
+    std::string out;
+    for(std::size_t idx=begin;idx<end && idx<symbols.size();++idx) {
+        if(idx>begin)out.push_back(' ');
+        const unsigned v=symbols[idx];
+        out.push_back(static_cast<char>('0'+(v/10u)%10u));
+        out.push_back(static_cast<char>('0'+(v%10u)));
+    }
+    return out;
+}
+
+Panel password_panel_for(const Match& match) {
+    const auto lang=match.language;
+    const bool rtl=is_classic_rtl(lang);
+    const auto& pw=match.password_ui;
+    const auto& cc=match.campaign_continue;
+    Panel panel;
+    panel.right_to_left=rtl;
+    if(pw.mode==ClassicPasswordOverlayMode::display) {
+        set_panel_title(panel,
+            pick_wide(lang,L"Original Password",L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0623\u0635\u0644\u064a\u0629",L"\u30d1\u30b9\u30ef\u30fc\u30c9"),
+            "Original Password");
+        for(std::size_t off=0;off<18u;off+=6u) {
+            const auto grp=format_symbol_group(pw.encoded_symbols,off,off+6u);
+            add_panel_line(panel,std::wstring(grp.begin(),grp.end()),grp);
+        }
+        add_panel_line(panel,
+            L"St "+ltr_embed(cc.campaign.current_stage,rtl)+L" Act "+ltr_embed(cc.campaign_act,rtl),
+            "St "+std::to_string(cc.campaign.current_stage)+" Act "+std::to_string(cc.campaign_act));
+        add_panel_line(panel,
+            L"M "+ltr_embed(cc.mode446,rtl)+L" L&1 "+ltr_embed(cc.flags448,rtl)+L" S32 "+ltr_embed(cc.misugi44d,rtl),
+            "M "+std::to_string(cc.mode446)+" L&1 "+std::to_string(cc.flags448)+" S32 "+std::to_string(cc.misugi44d));
+        add_panel_line(panel,L"P: Close", "P: Close");
+        return panel;
+    }
+
+    set_panel_title(panel,
+        pick_wide(lang,L"Password Entry",L"\u0625\u062f\u062e\u0627\u0644 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",L"\u30d1\u30b9\u30ef\u30fc\u30c9\u5165\u529b"),
+        "Password Entry");
+    for(std::size_t off=0;off<18u;off+=6u) {
+        const auto grp=format_symbol_group(pw.keyboard.symbols,off,off+6u);
+        add_panel_line(panel,std::wstring(grp.begin(),grp.end()),grp);
+    }
+    add_panel_line(panel,
+        L"Slot "+ltr_embed(pw.keyboard.caret,rtl)+L" Cell "+ltr_embed(pw.keyboard.character_cursor,rtl),
+        "Slot "+std::to_string(pw.keyboard.caret)+" Cell "+std::to_string(pw.keyboard.character_cursor));
+    if(pw.last_apply_accepted.has_value()) {
+        if(*pw.last_apply_accepted) {
+            add_panel_line(panel,
+                pick_wide(lang,L"Campaign resumed",L"\u062a\u0645 \u0627\u0633\u062a\u0626\u0646\u0627\u0641 \u0627\u0644\u062d\u0645\u0644\u0629",L"\u30d1\u30b9\u30ef\u30fc\u30c9\u518d\u958b\u5b8c\u4e86")+
+                    L" "+ltr_embed(cc.campaign.current_stage,rtl),
+                "Resumed Stage "+std::to_string(cc.campaign.current_stage));
+        } else {
+            add_panel_line(panel,
+                pick_wide(lang,L"Invalid password",L"\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u063a\u064a\u0631 \u0635\u0627\u0644\u062d\u0629",L"\u30d1\u30b9\u30ef\u30fc\u30c9\u304c\u9055\u3044\u307e\u3059"),
+                pw.status_text.empty() ? "Invalid checksum" : pw.status_text.substr(0,22));
+        }
+    } else {
+        add_panel_line(panel,L"Z:Type Enter:Check","Z:Type Enter:Check");
+    }
+    return panel;
+}
+
+Panel tactics_panel_for(const Match& match) {
+    const auto lang=match.language;
+    const bool rtl=is_classic_rtl(lang);
+    const auto& field=match.view_state().session.current.field;
+    const auto& ui=match.tactics_ui;
+    const auto& bench=match.bench;
+    Panel panel;
+    panel.right_to_left=rtl;
+    set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::restart_tactics,lang)),"Tactics");
+    if(ui.tab==ClassicTacticsTab::formation_defense) {
+        add_panel_line(panel,
+            pick_wide(lang,L"[1/3] Formation & Def",L"[1/3] \u0627\u0644\u062e\u0637\u0629 \u0648\u0627\u0644\u062f\u0641\u0627\u0639",L"[1/3] \u30d5\u30a9\u30fc\u30e1\u30fc\u30b7\u30e7\u30f3"),
+            "[1/3] Form & Def");
+        add_panel_line(panel,
+            L"Form "+ltr_embed(ui.formation,rtl)+L"  Def "+ltr_embed(ui.defense_tactic,rtl),
+            "Form "+std::to_string(ui.formation)+"  Def "+std::to_string(ui.defense_tactic));
+        add_panel_line(panel,L"Up/Dn:Form L/R:Def","Up/Dn:Form L/R:Def");
+        add_panel_line(panel,L"Tab:Next Enter:Done","Tab:Next Enter:Done");
+    } else if(ui.tab==ClassicTacticsTab::outfield_swap) {
+        add_panel_line(panel,
+            pick_wide(lang,L"[2/3] Position Swap",L"[2/3] \u062a\u0628\u062f\u064a\u0644 \u0627\u0644\u0645\u0631\u0627\u0643\u0632",L"[2/3] \u30dd\u30b8\u30b7\u30e7\u30f3\u5909\u66f4"),
+            "[2/3] Outfield Swap");
+        if(ui.swap_first_slot) {
+            const auto& first=field.roster[*ui.swap_first_slot];
+            add_panel_line(panel,
+                L"A: #"+ltr_embed(*ui.swap_first_slot,rtl)+L" T"+ltr_embed(first.type,rtl),
+                "A: #"+std::to_string(*ui.swap_first_slot)+" T"+std::to_string(first.type));
+        } else {
+            add_panel_line(panel,L"A: (Pick slot 1..10)","A: (Pick slot 1..10)");
+        }
+        const auto& cur=field.roster[ui.cursor_slot];
+        add_panel_line(panel,
+            L"> #"+ltr_embed(ui.cursor_slot,rtl)+L" T"+ltr_embed(cur.type,rtl)+L" Lv"+ltr_embed(cur.level,rtl),
+            "> #"+std::to_string(ui.cursor_slot)+" T"+std::to_string(cur.type)+" Lv"+std::to_string(cur.level));
+        add_panel_line(panel,L"Z:Select/Swap Tab:Next","Z:Select/Swap Tab:Next");
+    } else {
+        add_panel_line(panel,
+            pick_wide(lang,L"[3/3] Substitutions",L"[3/3] \u0627\u0644\u062a\u0628\u062f\u064a\u0644\u0627\u062a",L"[3/3] \u9078\u624b\u4ea4\u4ee3"),
+            "[3/3] Substitutions");
+        add_panel_line(panel,
+            L"Camp "+ltr_embed(bench.campaign,rtl)+L" Subs "+ltr_embed(bench.substitutions_used,rtl)+L"/"+ltr_embed(bench.max_substitutions,rtl),
+            "Camp "+std::to_string(bench.campaign)+" Subs "+std::to_string(bench.substitutions_used)+"/"+std::to_string(bench.max_substitutions));
+        const auto& b=bench.slots[ui.bench_cursor];
+        add_panel_line(panel,
+            std::wstring(ui.selecting_bench?L">B":L" B")+ltr_embed(ui.bench_cursor,rtl)+L" T"+ltr_embed(b.type,rtl)+L" St"+ltr_embed(b.stamina,rtl),
+            std::string(ui.selecting_bench?">B":" B")+std::to_string(ui.bench_cursor)+" T"+std::to_string(b.type)+" St"+std::to_string(b.stamina));
+        const std::uint8_t active_slot=ui.selecting_bench
+            ? (ui.bench_cursor>=kClassicOutfieldBenchCount ? std::uint8_t{0} : ui.cursor_slot)
+            : ui.cursor_slot;
+        const auto& a=field.roster[active_slot];
+        add_panel_line(panel,
+            std::wstring(ui.selecting_bench?L" -> #":L">-> #")+ltr_embed(active_slot,rtl)+L" T"+ltr_embed(a.type,rtl),
+            std::string(ui.selecting_bench?" -> #":">-> #")+std::to_string(active_slot)+" T"+std::to_string(a.type));
+        add_panel_line(panel,L"Z:Sub X:Back Tab:Next","Z:Sub X:Back Tab:Next");
+    }
+    if(!ui.status_error.empty()) {
+        const auto short_err=ui.status_error.substr(0,22);
+        add_panel_line(panel,std::wstring(short_err.begin(),short_err.end()),short_err);
+    }
+    return panel;
+}
+
+bool panel_suppresses_open_controls(const Match& match) {
+    const auto& session=match.view_state().session;
+    const auto phase=session.phase;
+    const bool pending_special=session.special_move_context && session.special_move_context->menu &&
+        session.special_move_context->menu->stage!=SpecialMoveMenuStage::choosing;
+    const bool is_interval=match.flow.stage==ClassicMatchFlowStage::interval ||
+        is_classic_period_session_phase(phase) ||
+        (phase>=FieldSessionPhase::observed_period_display && phase<=FieldSessionPhase::observed_interval_restart);
+    const bool is_finished=match.flow.stage==ClassicMatchFlowStage::finished ||
+        phase==FieldSessionPhase::match_result_pending;
+    return pending_special || is_interval || is_finished || tactics_active(match) ||
+           match.password_ui.mode!=ClassicPasswordOverlayMode::hidden ||
+           phase==FieldSessionPhase::goal_celebration_pending ||
+           classic_lifecycle_text(session,match.language).has_value();
+}
+
 Panel panel_for(const Match& match) {
+    if(match.password_ui.mode!=ClassicPasswordOverlayMode::hidden)return password_panel_for(match);
+    if(tactics_active(match))return tactics_panel_for(match);
+
+    const auto lang=match.language;
+    const bool rtl=is_classic_rtl(lang);
     const auto& state=match.view_state();
     const auto& session=state.session;
     const auto& content=*match.content.data;
     const auto phase=session.phase;
     const auto& field=session.current.field;
+    const auto chrome=classic_chrome_text(lang);
+
     Panel panel;
+    panel.right_to_left=rtl;
+
+    const bool is_interval=match.flow.stage==ClassicMatchFlowStage::interval ||
+        is_classic_period_session_phase(phase) ||
+        (phase>=FieldSessionPhase::observed_period_display && phase<=FieldSessionPhase::observed_interval_restart);
+    const bool is_finished=match.flow.stage==ClassicMatchFlowStage::finished ||
+        phase==FieldSessionPhase::match_result_pending;
+
+    if(const auto lifecycle=classic_lifecycle_text(session,lang)) {
+        set_panel_title(panel,lifecycle->title,
+            lang==ClassicLanguage::english ? ascii_text(lifecycle->title) :
+            (is_finished ? "Match result" : is_interval ? "Halftime" : "Penalty shootout"));
+        if(!lifecycle->help.empty()) {
+            add_panel_line(panel,lifecycle->help,
+                lang==ClassicLanguage::english ? ascii_text(lifecycle->help) :
+                ("Score "+std::to_string(match.flow.home_goals)+" : "+std::to_string(match.flow.away_goals)));
+        }
+        for(const auto& row:lifecycle->rows)add_panel_line(panel,row);
+        if(is_interval && !is_finished) {
+            const auto stage=match.flow.original.stage<34u ? match.flow.original.stage : std::uint8_t{0};
+            const auto comm_id=classic_halftime_commentary_id(stage);
+            add_panel_line(panel,
+                pick_wide(lang,L"Commentary ID ",L"\u0645\u0639\u0631\u0641 \u0627\u0644\u062a\u0639\u0644\u064a\u0642 ",L"\u89e3\u8aacID ")+ltr_embed(comm_id,rtl),
+                "Commentary ID "+std::to_string(comm_id));
+            if(const auto cutscene=classic_halftime_story_cutscene_id(stage,match.seen_story_cutscene)) {
+                add_panel_line(panel,
+                    pick_wide(lang,L"Story scene ID ",L"\u0645\u0634\u0647\u062f \u0627\u0644\u0642\u0635\u0629 ",L"\u30a4\u30d9\u30f3\u30c8ID ")+ltr_embed(*cutscene,rtl),
+                    "Cutscene ID "+std::to_string(*cutscene));
+            }
+            append_stats_lines(panel,match.stats,lang);
+        } else if(is_finished) {
+            if(match.flow.summary && match.flow.summary->penalties) {
+                const auto& pk=*match.flow.summary->penalties;
+                add_panel_line(panel,
+                    L"PK "+ltr_embed(pk.home_scored,rtl)+L" - "+ltr_embed(pk.away_scored,rtl),
+                    "PK "+std::to_string(pk.home_scored)+" - "+std::to_string(pk.away_scored));
+            }
+            append_stats_lines(panel,match.stats,lang);
+        }
+        return panel;
+    }
+
+    if(is_interval && !is_finished) {
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::halftime,lang)),"Halftime");
+        const auto stage=match.flow.original.stage<34u ? match.flow.original.stage : std::uint8_t{0};
+        const auto comm_id=classic_halftime_commentary_id(stage);
+        add_panel_line(panel,
+            pick_wide(lang,L"Commentary ID ",L"\u0645\u0639\u0631\u0641 \u0627\u0644\u062a\u0639\u0644\u064a\u0642 ",L"\u89e3\u8aacID ")+ltr_embed(comm_id,rtl),
+            "Commentary ID "+std::to_string(comm_id));
+        if(const auto cutscene=classic_halftime_story_cutscene_id(stage,match.seen_story_cutscene)) {
+            add_panel_line(panel,
+                pick_wide(lang,L"Story scene ID ",L"\u0645\u0634\u0647\u062f \u0627\u0644\u0642\u0635\u0629 ",L"\u30a4\u30d9\u30f3\u30c8ID ")+ltr_embed(*cutscene,rtl),
+                "Cutscene ID "+std::to_string(*cutscene));
+        }
+        append_stats_lines(panel,match.stats,lang);
+        return panel;
+    }
+
+    if(is_finished) {
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::full_time,lang)),"Full time");
+        add_panel_line(panel,
+            classic_score_text(match.flow.home_goals,match.flow.away_goals,lang),
+            "Score "+std::to_string(match.flow.home_goals)+" : "+std::to_string(match.flow.away_goals));
+        if(match.flow.summary && match.flow.summary->penalties) {
+            const auto& pk=*match.flow.summary->penalties;
+            add_panel_line(panel,
+                L"PK "+ltr_embed(pk.home_scored,rtl)+L" - "+ltr_embed(pk.away_scored,rtl),
+                "PK "+std::to_string(pk.home_scored)+" - "+std::to_string(pk.away_scored));
+        }
+        append_stats_lines(panel,match.stats,lang);
+        return panel;
+    }
+
     if(session.special_move_context && session.special_move_context->menu) {
         const auto& selected=*session.special_move_context->menu;
-        panel.title=selected.stage==SpecialMoveMenuStage::denied?"Not enough stamina":"Choose a move";
+        const bool denied=selected.stage==SpecialMoveMenuStage::denied;
+        set_panel_title(panel,
+            std::wstring(classic_banner_text(denied ? ClassicBannerKind::insufficient_stamina : ClassicBannerKind::choose_move,lang)),
+            denied ? "Not enough stamina" : "Choose a move");
         if(selected.stage==SpecialMoveMenuStage::choosing) {
             const unsigned first=selected.chooser.cursor>4?selected.chooser.cursor-4u:0u;
             const auto end=std::min<unsigned>(static_cast<unsigned>(selected.chooser.special_options.size()+1u),first+6u);
-            for(unsigned i=first;i<end;++i)
-                panel.lines.push_back(std::string(i==selected.chooser.cursor?"> ":"  ")+
-                    (i?"Special move "+std::to_string(i):"Normal move"));
+            for(unsigned idx=first;idx<end;++idx) {
+                const auto prefix=std::string(idx==selected.chooser.cursor?"> ":"  ");
+                const auto wprefix=std::wstring(idx==selected.chooser.cursor?L"> ":L"  ");
+                add_panel_line(panel,
+                    wprefix+classic_special_move_label(idx,lang),
+                    prefix+(idx ? "Special move "+std::to_string(idx) : "Normal move"));
+            }
         }
-    } else if(phase==FieldSessionPhase::human_action_menu && session.action && content.action_menu) {
-        panel.title="Choose an action";
-        const auto route=session.action->menu_route;
-        if(route<content.action_menu->directions.size())
-            menu(panel,content.action_menu->directions[route],selected_direction(session.action->cursor),
-                 [](unsigned value){return value==0?"Shot":value==1?"Pass":value==255?"Unavailable":"Other action";});
+    } else if(phase==FieldSessionPhase::human_action_menu && session.action) {
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::choose_action,lang)),"Choose an action");
+        if(const auto view=match_action_menu_view(session,content)) {
+            if(view->kind==ClassicActionMenuKind::area_keeper_defense) {
+                set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::choose_keeper_action,lang)),"Goalkeeper action");
+            }
+            add_menu_lines(panel,view->directions,selected_direction(session.action->cursor),lang,
+                [kind=view->kind,lang](unsigned value){return classic_action_label(kind,static_cast<std::uint8_t>(value),lang);});
+        }
     } else if(aiming(session)) {
-        panel.title=state.target_chooser ? "Choose a teammate" : "Choose a pass target";
-        if(state.target_chooser && session.ordinary_pass_candidates) {
+        const bool chooser=state.target_chooser.has_value();
+        set_panel_title(panel,
+            std::wstring(classic_banner_text(chooser ? ClassicBannerKind::choose_teammate : ClassicBannerKind::choose_pass_target,lang)),
+            chooser ? "Choose a teammate" : "Choose a pass target");
+        if(chooser && session.ordinary_pass_candidates) {
             const auto& candidates=session.ordinary_pass_candidates->candidates;
-            for(unsigned i=0;i<candidates.allied_count && i<candidates.ids.size();++i)
-                panel.lines.push_back(std::string(i==state.target_chooser->index ? "> Player " : "  Player ")+
-                                      std::to_string(candidates.ids[i]));
-        } else panel.lines.push_back("Aim the gold cursor.");
+            for(unsigned idx=0;idx<candidates.allied_count && idx<candidates.ids.size();++idx) {
+                const bool sel=idx==state.target_chooser->index;
+                add_panel_line(panel,
+                    std::wstring(sel?L"> ":L"  ")+classic_player_slot_text(candidates.ids[idx],lang),
+                    std::string(sel?"> Player ":"  Player ")+std::to_string(candidates.ids[idx]));
+            }
+        } else {
+            add_panel_line(panel,std::wstring(chrome.pass_target_help),"Aim the gold cursor.");
+        }
     } else if(phase==FieldSessionPhase::keeper_presentation_pending && field.side==11 && session.action &&
               session.action->menu_route==4 && content.action_menu && content.action_menu->keeper_directions) {
-        panel.title="Goalkeeper action";
-        menu(panel,*content.action_menu->keeper_directions,selected_direction(session.action->cursor),
-             [](unsigned value){return value==0?"Catch":value==1?"Punch":value==2?"Special save":value==255?"Unavailable":"Other action";});
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::choose_keeper_action,lang)),"Goalkeeper action");
+        add_menu_lines(panel,*content.action_menu->keeper_directions,selected_direction(session.action->cursor),lang,
+            [lang](unsigned value){return classic_action_label(ClassicActionMenuKind::keeper_save,static_cast<std::uint8_t>(value),lang);});
     } else if((phase==FieldSessionPhase::keeper_area_defense_ready || phase==FieldSessionPhase::keeper_area_defense_poll) &&
               session.action && session.area_defense && session.scheduling && content.area_defense_menu) {
-        panel.title="Choose a defense";
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::choose_defense,lang)),"Choose a defense");
         const auto cursor=session.action->cursor;
-        if(cursor>=field.selected_defenders)panel.lines.push_back("Defenders set. Press Z.");
-        else {
+        if(cursor>=field.selected_defenders) {
+            add_panel_line(panel,std::wstring(chrome.defenders_set_prompt),"Defenders set. Press Z.");
+        } else {
             const auto id=session.scheduling->selected_ids[cursor];
             const auto& content_menu=*content.area_defense_menu;
             const auto* choices=id ? &content_menu.directions[session.action->menu_route==1 ? 1 : 2] :
                 (content_menu.home_keeper_directions ? &*content_menu.home_keeper_directions : nullptr);
-            panel.lines.push_back(id ? "Defender "+std::to_string(id) : "Goalkeeper");
+            add_panel_line(panel,classic_player_slot_text(id,lang),id ? "Defender "+std::to_string(id) : "Goalkeeper");
             if(choices) {
                 const auto action=session.area_defense->actions[cursor];
                 const auto found=std::find(choices->begin(),choices->end(),action);
-                menu(panel,*choices,action==255 ? std::nullopt : std::optional<unsigned>(found-choices->begin()),
-                     [](unsigned value){return value==255 ? std::string("Unavailable") : "Action "+std::to_string(value);});
+                add_menu_lines(panel,*choices,action==255 ? std::nullopt : std::optional<unsigned>(static_cast<unsigned>(found-choices->begin())),lang,
+                    [](unsigned value){return value==255 ? std::wstring(L"Unavailable") : L"Action "+std::to_wstring(value);});
             }
         }
     } else if(phase==FieldSessionPhase::field_contact_pending && state.defense_menu &&
               state.defense_menu->stage==MatchDefenseStage::polling && content.area_defense_menu) {
-        panel.title="Choose a defense";
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::choose_defense,lang)),"Choose a defense");
         const auto& defense=*state.defense_menu;
-        if(defense.poll.cursor>=defense.defender_count)panel.lines.push_back("Defenders set. Press Z.");
-        else {
-            panel.lines.push_back("Defender "+std::to_string(defense.poll.cursor+1)+" of "+std::to_string(defense.defender_count));
+        if(defense.poll.cursor>=defense.defender_count) {
+            add_panel_line(panel,std::wstring(chrome.defenders_set_prompt),"Defenders set. Press Z.");
+        } else {
+            add_panel_line(panel,
+                classic_defender_order_text(defense.poll.cursor+1u,defense.defender_count,lang),
+                "Defender "+std::to_string(defense.poll.cursor+1)+" of "+std::to_string(defense.defender_count));
             const auto& choices=content.area_defense_menu->directions[0];
             const auto action=defense.poll.defense.actions[defense.poll.cursor];
             const auto found=std::find(choices.begin(),choices.end(),action);
-            menu(panel,choices,action==255 ? std::nullopt : std::optional<unsigned>(found-choices.begin()),
-                 [](unsigned value){return value==6?"Skip":value==255?"Unavailable":"Other action";});
+            add_menu_lines(panel,choices,action==255 ? std::nullopt : std::optional<unsigned>(static_cast<unsigned>(found-choices.begin())),lang,
+                [lang](unsigned value){return classic_action_label(ClassicActionMenuKind::field_defense,static_cast<std::uint8_t>(value),lang);});
         }
     } else if(const auto player=open_play_player(state)) {
-        panel.title=field.side==0 ? "Your possession" : "Opponent possession";
-        panel.lines.push_back("You control player "+std::to_string(*player));
-    } else if(phase>=FieldSessionPhase::observed_period_display && phase<=FieldSessionPhase::observed_interval_restart)
-        panel.title="Halftime";
-    else if(phase>=FieldSessionPhase::goal_kickoff_pending && phase<=FieldSessionPhase::kickoff_control_pending)
-        panel.title="Kickoff";
-    else if(phase==FieldSessionPhase::goal_celebration_pending)panel.title="Goal";
-    else panel.title="Play in progress";
+        const bool mine=field.side==0;
+        set_panel_title(panel,
+            std::wstring(classic_banner_text(mine ? ClassicBannerKind::your_possession : ClassicBannerKind::opponent_possession,lang)),
+            mine ? "Your possession" : "Opponent possession");
+        add_panel_line(panel,
+            classic_controlled_player_text(*player,mine,lang),
+            "You control player "+std::to_string(*player));
+    } else if(phase>=FieldSessionPhase::goal_kickoff_pending && phase<=FieldSessionPhase::kickoff_control_pending) {
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::kickoff,lang)),"Kickoff");
+    } else if(phase==FieldSessionPhase::goal_celebration_pending) {
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::goal,lang)),"Goal");
+    } else {
+        set_panel_title(panel,std::wstring(classic_banner_text(ClassicBannerKind::play_in_progress,lang)),"Play in progress");
+    }
     return panel;
 }
 
@@ -303,11 +981,14 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     const auto& state=match.view_state();
     const auto& session=state.session;
     const auto& field=session.current.field;
+    const auto panel=panel_for(match);
+    const bool rtl=panel.right_to_left;
     const int pitch_width=std::min(width-334,860);
-    const SDL_Rect pitch{26,144,pitch_width,pitch_width*3/5};
+    const int sidebar_width=308;
+    const SDL_Rect pitch{rtl ? (26+sidebar_width+25) : 26,144,pitch_width,pitch_width*3/5};
     auto px=[&](int x){return pitch.x+(x-48)*pitch.w/160;};
     auto py=[&](int y){return pitch.y+(y-80)*pitch.h/96;};
-    const int side=pitch.x+pitch.w+25;
+    const int side=rtl ? 26 : (pitch.x+pitch.w+25);
     SDL_SetRenderDrawColor(renderer,230,236,224,255);
     SDL_RenderClear(renderer);
     fill(renderer,0,0,width,110,ink);
@@ -348,18 +1029,26 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         disc(renderer,px(ball.x),py(ball.y),5,ink);
         disc(renderer,px(ball.x),py(ball.y),3,paper);
     }
-    if(is_placeholder_presentation_pending(session.phase)) {
+    const auto lifecycle=classic_lifecycle_text(session,match.language);
+    if(is_placeholder_presentation_pending(session)) {
         // Explicitly provisional, matching the native Windows client banner.
-        fill(renderer,205,345,470,62,ink);
-        const auto title=session.phase==FieldSessionPhase::route1_defender_presentation_pending
-            ? "Defender announcement placeholder" : "Shot presentation placeholder";
-        text(renderer,title,215,356,2,paper);
-        text(renderer,"Original animation and timing pending",215,383,1,paper);
+        const int banner_x=rtl ? (pitch.x+179) : 205;
+        fill(renderer,banner_x,345,470,62,ink);
+        const std::string title=lifecycle ? (match.language==ClassicLanguage::english ? ascii_text(lifecycle->title) : "Classic event")
+            : session.phase==FieldSessionPhase::route1_defender_presentation_pending
+                ? "Defender announcement placeholder"
+            : session.phase==FieldSessionPhase::goal_celebration_pending ? "Goal"
+            : session.phase==FieldSessionPhase::keeper_outlet_pending ? "Goalkeeper outlet"
+            : (session.phase>=FieldSessionPhase::goal_kickoff_pending &&
+               session.phase<=FieldSessionPhase::kickoff_control_pending)
+                ? "Kickoff"
+            : "Shot presentation placeholder";
+        text(renderer,title,banner_x+10,356,2,paper);
+        text(renderer,"Original animation and timing pending",banner_x+10,383,1,paper);
     }
-    const auto panel=panel_for(match);
-    text(renderer,panel.title,side,152,2,ink);
-    for(std::size_t i=0;i<panel.lines.size();++i)
-        text(renderer,panel.lines[i],side,196+static_cast<int>(i)*23,2,ink);
+    text(renderer,panel.ascii_title,side,152,2,ink);
+    for(std::size_t i=0;i<panel.ascii_lines.size() && i<13u;++i)
+        text(renderer,panel.ascii_lines[i],side,196+static_cast<int>(i)*23,2,ink);
     if(match.playback) {
         const auto& replay=*match.playback;
         text(renderer,"Space play or pause",side,499,2,ink);
@@ -376,12 +1065,12 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
         return;
     }
-    const bool pending_special=session.special_move_context && session.special_move_context->menu &&
-        session.special_move_context->menu->stage!=SpecialMoveMenuStage::choosing;
-    if(!pending_special && session.phase!=FieldSessionPhase::goal_celebration_pending) {
+    if(!panel_suppresses_open_controls(match)) {
         text(renderer,"Arrows move or choose",side,499,2,ink);
         text(renderer,"X menu or back",side,527,2,ink);
         text(renderer,"Z confirm",side,555,2,ink);
+    } else if(match.flow.stage==ClassicMatchFlowStage::interval && !tactics_active(match)) {
+        text(renderer,"T tactics   P password",side,555,2,ink);
     }
     text(renderer,"Space pause   Esc quit",side,583,2,ink);
     if(recording)text(renderer,"F5 save checkpoint",side,611,2,ink);
@@ -395,7 +1084,7 @@ void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std
     match.presented_placeholder.reset();
     draw(renderer,width,match,paused,message,recording);
     SDL_RenderPresent(renderer);
-    if(!match.playback && is_placeholder_presentation_pending(match.state.session.phase))
+    if(!match.playback && is_placeholder_presentation_pending(match.state.session))
         match.presented_placeholder=Match::PresentedPlaceholder{match.state.session.phase,match.state.last_sequence};
 }
 
@@ -417,10 +1106,17 @@ void render_check(const Options& options,const Match& match) {
     const auto length=SDL_RWtell(stream.get());
     if(length<=0 || static_cast<std::size_t>(length)>bytes.size())
         throw std::runtime_error("Cannot read render check length");
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4996)
+#endif
 #ifdef _WIN32
     auto* file=_wfopen(options.render->c_str(),L"wbx");
 #else
     auto* file=std::fopen(options.render->c_str(),"wbx");
+#endif
+#ifdef _MSC_VER
+#pragma warning(pop)
 #endif
     if(!file)throw std::runtime_error("Cannot create render check. Use a new file path.");
     const auto size=static_cast<std::size_t>(length);
@@ -430,6 +1126,22 @@ void render_check(const Options& options,const Match& match) {
         std::error_code ignored;
         fs::remove(*options.render,ignored);
         throw std::runtime_error("Cannot finish writing render check");
+    }
+}
+
+std::uint8_t sdl_pad_mask_for_event(const SDL_Keysym& key) noexcept {
+    switch(key.scancode) {
+    case SDL_SCANCODE_RIGHT: return 1u;
+    case SDL_SCANCODE_LEFT: return 2u;
+    case SDL_SCANCODE_DOWN: return 4u;
+    case SDL_SCANCODE_UP: return 8u;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER: return 16u;
+    case SDL_SCANCODE_TAB: return 32u;
+    case SDL_SCANCODE_X:
+    case SDL_SCANCODE_BACKSPACE: return 64u;
+    case SDL_SCANCODE_Z: return 128u;
+    default: return 0u;
     }
 }
 
@@ -466,8 +1178,33 @@ int play(const Options& options,Match& match) {
                     const auto command=playback_control(event.key.keysym.scancode);
                     if(command && !(event.key.repeat && *command==PlaybackControl::toggle)) {
                         replay->control(*command);
+                        sync_classic_match_flow(match.view_state(),match.flow);
                         next=Clock::now()+tick_period;
                     }
+                }
+            } else if(event.type==SDL_KEYDOWN && !event.key.repeat && input.active()) {
+                const auto scancode=event.key.keysym.scancode;
+                if(scancode==SDL_SCANCODE_F2) {
+                    match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
+                } else if(scancode==SDL_SCANCODE_T && match.flow.stage==ClassicMatchFlowStage::interval &&
+                          match.password_ui.mode==ClassicPasswordOverlayMode::hidden) {
+                    match.tactics_overlay=!match.tactics_overlay;
+                    if(match.tactics_overlay)sync_tactics_ui_from_session(match);
+                } else if(scancode==SDL_SCANCODE_P && match.password_content) {
+                    if(match.password_ui.mode==ClassicPasswordOverlayMode::hidden) {
+                        if(!open_classic_password_display(match,std::array<std::uint8_t,2>{0u,0u}))
+                            open_classic_password_entry(match);
+                    } else if(match.password_ui.mode==ClassicPasswordOverlayMode::display) {
+                        open_classic_password_entry(match);
+                    } else {
+                        match.password_ui.mode=ClassicPasswordOverlayMode::hidden;
+                    }
+                } else if(match.password_ui.mode==ClassicPasswordOverlayMode::entry) {
+                    const auto mask=sdl_pad_mask_for_event(event.key.keysym);
+                    if(mask)handle_classic_password_input(match,static_cast<std::uint8_t>(mask & 15u),mask);
+                } else if(tactics_active(match)) {
+                    const auto mask=sdl_pad_mask_for_event(event.key.keysym);
+                    if(mask)handle_classic_tactics_input(match,mask);
                 }
             }
             if(event.type==SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode==SDL_SCANCODE_F5 && recording) {
@@ -483,30 +1220,36 @@ int play(const Options& options,Match& match) {
         if(replay && replay->playing() && Clock::now()>=next) {
             advance_tick_deadline(next,Clock::now());
             replay->advance(1);
+            sync_classic_match_flow(match.view_state(),match.flow);
             redraw=true;
         } else if(!replay && !input.paused && Clock::now()>=next) {
             advance_tick_deadline(next,Clock::now());
-            ClientButtonSample keys{};
-            bool attempted=false;
-            std::string detail;
-            try {
-                if(const auto selected=take_live_input(match,input)) {
-                    keys=selected->keys;
-                    attempted=true;
-                    auto result=step_match(match.state,selected->action,match.content);
-                    if(result.unsupported) {
-                        message=std::string("Play stopped: ")+capability_name(*result.unsupported);
-                        detail=std::move(result.diagnostic);
-                    } else match.state=std::move(result.state);
-                }
-            } catch(const std::exception& e) {message=std::string("Play stopped: ")+e.what();}
-            if(!message.empty()) {
-                stopped=input.paused=true;
-                input.clear();
-                std::cerr<<message<<" at sequence "<<match.state.last_sequence<<'\n';
-                if(recording)recording->stopped(keys,match.state,detail.empty() ? message : message+'\n'+detail);
-            } else if(attempted && recording)recording->accepted(keys,match.state);
-            redraw=true;
+            if(tactics_active(match) || match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
+                (void)input.take(match.state);
+                redraw=true;
+            } else {
+                ClientButtonSample keys{};
+                bool attempted=false;
+                std::string detail;
+                try {
+                    if(const auto selected=take_live_input(match,input)) {
+                        keys=selected->keys;
+                        attempted=true;
+                        auto result=apply_live_step(match,selected->action);
+                        if(result.unsupported) {
+                            message=std::string("Play stopped: ")+capability_name(*result.unsupported);
+                            detail=std::move(result.diagnostic);
+                        }
+                    }
+                } catch(const std::exception& e) {message=std::string("Play stopped: ")+e.what();}
+                if(!message.empty()) {
+                    stopped=input.paused=true;
+                    input.clear();
+                    std::cerr<<message<<" at sequence "<<match.state.last_sequence<<'\n';
+                    if(recording)recording->stopped(keys,match.state,detail.empty() ? message : message+'\n'+detail);
+                } else if(attempted && recording)recording->accepted(keys,match.state);
+                redraw=true;
+            }
         }
         if(redraw) {
             present(renderer.get(),options.width,match,input.paused,message,recording.has_value());

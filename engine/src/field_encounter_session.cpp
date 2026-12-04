@@ -1,4 +1,5 @@
 #include "captain/field_encounter_session.hpp"
+#include "captain/classic_field_attack_choice.hpp"
 #include "captain/prepared_attack.hpp"
 #include "captain/action_strength.hpp"
 #include "captain/defender_selection.hpp"
@@ -52,14 +53,22 @@ PhaseSessionState begin_field_encounter_pass_flight(const PhaseSessionState& inp
     (input.action->action!=1 && input.action->action!=3) || !(input.control->last_carrier_cell&128u))
   throw std::invalid_argument("Prepared field flight requires its completed8170 operation");
  auto s=input;const auto& f=s.current.field;
+ if(s.lifecycle) {
+  // DF8B stores the computed byte; DFD9 supplies an actual retained byte
+  // without writing it. Neither operation reads a stale logical flight view.
+  if(s.action->action==3 && s.physical_ball_distance62b && *s.physical_ball_distance62b!=distance)
+   throw std::invalid_argument("One-two observation contradicts current physical062B");
+  s.physical_ball_distance62b=distance;
+ }
  // DFD9 runs E059 after field movement, immediately before counter255/E73E.
  if(s.action->action==3)s.area_ai_target->cell=current_pass_receiver_position(f,s.area_ai_target->recipient).cell;
  const auto target=s.area_ai_target->cell;
- s.human_defense_choices.reset();s.area_contact.reset();s.saved_ball_flight_flag=1;
+ if(!s.lifecycle)s.human_defense_choices.reset();s.area_contact.reset();s.saved_ball_flight_flag=1;
+ retire_session_area_counter_history(s);
  s.shot_flight=ShotFlightContext{distance,target,static_cast<std::uint8_t>(s.action->action==1 && (s.action->auxiliary&128u)?38:255),false};
  BallTrajectoryContext t{static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|position.x_fraction),
   static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|position.y_fraction),position.prior_vx,position.prior_vy,s.recovery->x_jitter_control,1};
- s.current.field.selected_defenders=0;s.scheduling->selected_ids.fill(0);s.current.field.elapsed=0;
+ s.current.field.selected_defenders=0;if(!s.lifecycle)s.scheduling->selected_ids.fill(0);s.current.field.elapsed=0;
  if(f.ball_cell==target)s.phase=FieldSessionPhase::ordinary_pass_flight_arrival;
  else {
   t.direction=calculate_player_direction({t.x,t.y,target,0},f.ball_cell,geometry);
@@ -77,7 +86,7 @@ PhaseSessionState begin_field_encounter_one_two_return(const PhaseSessionState& 
  const auto returned=prepare_general_one_two_return(input,input.area_ai_target->recipient);auto s=returned.state;
  auto t=*input.ball_trajectory;s.current.field.ball_x=static_cast<std::uint8_t>(t.x>>8);s.current.field.ball_y=static_cast<std::uint8_t>(t.y>>8);
  s.area_ai_target=PhaseSessionState::AreaAiTarget{returned.recipient,returned.destination,0};
- s.shot_flight->destination=returned.destination;s.shot_flight->counter=255;
+ retire_session_area_counter_history(s);s.shot_flight->destination=returned.destination;s.shot_flight->counter=255;
  if(s.current.field.ball_cell==returned.destination)s.phase=FieldSessionPhase::ordinary_pass_flight_arrival;
  else {
   t.direction=calculate_player_direction({t.x,t.y,returned.destination,0},s.current.field.ball_cell,geometry);
@@ -109,15 +118,26 @@ void phase(const PhaseSessionState& s,FieldSessionPhase expected) {
  validate_phase_session(s);
 }
 FieldEncounterAdvance checked(FieldEncounterAdvance result) {validate_phase_session(result.state);return result;}
-void clear_active(PhaseSessionState& s) {s.area_contact.reset();s.human_defense_choices.reset();}
+void clear_active(PhaseSessionState& s) {
+ s.area_contact.reset();
+ // Returning from the encounter retires its logical choices. Only an
+ // owning menu/reset store changes the physical606..60F history.
+ if(!s.lifecycle)s.human_defense_choices.reset();
+ // A block recovery or interception has ended this attempted pass/one-two.
+ // Retire its logical target before the new possession is validated.
+ s.area_ai_target.reset();
+}
 void advance_field_movement(PhaseSessionState& s,const ShotContent& content) {
  if(!content.movement)throw std::invalid_argument("Field movement requires original content");
  s.current.field=advance_field_phase(s.current.field,content.field_players,*content.movement).state;
  // C606 and its ownership continuation reuse32/33 as pointer scratch.
  // The prepared-strength alias no longer represents that physical word.
- if(s.special_move_context)s.special_move_context->prepared_strength32.reset();
+ if(s.special_move_context) {
+  s.special_move_context->prepared_strength32.reset();
+  if(!has_special_move_context_data(*s.special_move_context))s.special_move_context.reset();
+ }
 }
-void reset_unused_prefix(PhaseSessionState& s) {if(!s.current.field.selected_defenders)s.scheduling->selected_ids.fill(0);}
+void reset_unused_prefix(PhaseSessionState& s) {if(!s.lifecycle && !s.current.field.selected_defenders)s.scheduling->selected_ids.fill(0);}
 FieldEncounterAdvance period(FieldEncounterAdvance result) {
  auto& s=result.state;clear_active(s);s.area_ai_target.reset();s.phase=FieldSessionPhase::period_end;
  result.boundary=FieldEncounterBoundary::period_end;return checked(std::move(result));
@@ -136,6 +156,22 @@ void spend_special_block_energy(PhaseSessionState& s) {
   s.action->action,s.recovery->attack_subtype,false,false});
  defender.stamina=spent.stamina;s.area_contact->cost=spent.cost;
  if(s.special_move_context)s.special_move_context->move_cost43f=spent.cost;
+}
+std::vector<ControlPresentationRequest> apply_active_added_time_control(PhaseSessionState& s,const char* legacy_error) {
+ std::vector<ControlPresentationRequest> requests;
+ if(!(s.current.clock.script_flags&128u))return requests;
+ if(!s.lifecycle)throw std::invalid_argument(legacy_error);
+ if(!s.control || !s.experience)throw std::invalid_argument("Added-time active-control requires control and XP owners");
+ requests={{ControlPresentationKind::script,30},{ControlPresentationKind::field_map,0}};
+ if(s.current.field.side==0)requests.push_back({ControlPresentationKind::display,48});
+ else {
+  requests.push_back({ControlPresentationKind::display,49});
+  requests.push_back({ControlPresentationKind::display,50});
+ }
+ s.current.clock.script_flags=128;s.current.clock.ball_mode=128;
+ s.control->travel_accumulator=0;s.control->display_parameter=2;s.control->motion_requested=0;
+ s.experience->totals[10]=static_cast<std::uint16_t>((s.experience->totals[10]&255u)|256u);
+ return requests;
 }
 FieldEncounterAdvance contact_continuation(const PhaseSessionState& input,const ShotContent& content) {
  FieldEncounterAdvance result{input};auto& s=result.state;auto& f=s.current.field;
@@ -238,85 +274,11 @@ std::uint8_t choose_field_encounter_defense(const PhaseSessionState& s,std::uint
 }
 FieldEncounterAdvance choose_field_encounter_attack(const PhaseSessionState& input,const ShotContent& content) {
  phase(input,FieldSessionPhase::field_defense_menu);prefix(input,false,false);
- const auto& f=input.current.field;const auto& p=f.roster[f.ball_owner];
- if(f.side!=11 || !content.ai_field_choice || !content.ai_area_choice)
-  throw std::invalid_argument("Field AI carrier requires original field candidate/recipient content");
- const auto flags=static_cast<std::uint8_t>(p.stamina),alternate=static_cast<std::uint8_t>(p.stamina>>8);
- const auto choice=p.type?choose_ai_field_candidate(p.type,flags,alternate,f.ball_x,f.ball_y,f.random_first,*content.ai_field_choice):
-  choose_generic_ai_field_candidate(f.ball_owner,flags,alternate,f.ball_x,f.ball_y,f.random_first,content.field_players,*content.ai_field_choice);
- std::array<std::array<std::uint8_t,2>,10> teammates{};
- for(unsigned id=12;id<=21;++id){const auto& m=f.motion[field_motion_index(static_cast<std::uint8_t>(id))];teammates[id-12]={static_cast<std::uint8_t>(m.x>>8),static_cast<std::uint8_t>(m.y>>8)};}
- FieldEncounterAdvance out{input};auto& s=out.state;s.area_ai_target.reset();s.recovery->attack_subtype=0;
- if(content.special_moves) {
-  const auto first=[&](std::uint8_t action) {
-   const auto options=session_special_move_options(s,f.ball_owner,SpecialMoveNamespace::field_attack,action,content);
-   return options.empty()?std::uint8_t{0}:options.front();
-  };
-  if(choice.candidate==0 || choice.candidate==1) {
-   s.action->action=0;
-   //87DF optionally bypasses8A3F;87E9 always establishes the ordinary
-   // shot/variant before the ordered catalog can replace its subtype.
-   s.recovery->attack_subtype=s.recovery->ball_variant;
-   if(choice.candidate==1 || (f.random_first&32u)) {
-    const auto special=first(0);if(special)s.recovery->attack_subtype=special;
-   }
-  } else if(choice.candidate==3) {
-   s.action->action=2;s.recovery->attack_subtype=first(2);
-  } else if(choice.candidate==2) {
-   auto type=field_ai_candidate_type(f,f.ball_owner,content.field_players);if(flags&128u)type=alternate;
-   const auto row=content.ai_field_choice->recipient_profile_rows[type];
-   if(row>=content.ai_area_choice->recipient_rows.size())throw std::invalid_argument("Missing field AI recipient row");
-   const auto target=choose_ai_area_recipient(content.ai_area_choice->recipient_rows[row][f.random_first&7u],
-    f.ball_owner,f.ball_x,f.random_first,f.random_second,teammates);
-   s.current.field.random_first=target.random_first;
-   if(target.recipient) {
-    if(!target.cell || *target.cell>=240)throw std::invalid_argument("Field AI recipient is outside the field");
-    s.action->action=1;s.area_ai_target=PhaseSessionState::AreaAiTarget{*target.recipient,*target.cell};
-    s.recovery->attack_subtype=first(1);
-   } else s.action->action=2; //89B5 skips the dribble catalog on this return.
-  } else if(choice.candidate==4) {
-   s.action->action=3;s.recovery->attack_subtype=first(3);
-   if(!s.recovery->attack_subtype) {
-    const auto recipient=choose_ordinary_one_two_recipient(f.ball_owner,f.ball_x,f.ball_y,teammates);
-    if(recipient) {
-     const auto& partner=f.motion[field_motion_index(*recipient)];
-     const auto cell=field_cell_at(static_cast<std::uint8_t>(partner.x>>8),static_cast<std::uint8_t>(partner.y>>8));
-     if(cell>=240)throw std::invalid_argument("Field one-two partner is outside the field");
-     s.area_ai_target=PhaseSessionState::AreaAiTarget{*recipient,cell};
-    } else {s.action->action=2;s.recovery->attack_subtype=first(2);}
-   }
-  } else if(choice.candidate==5 || choice.candidate==6) {
-   s.action->action=0;s.recovery->attack_subtype=static_cast<std::uint8_t>(choice.candidate+7u);
-  } else throw std::invalid_argument("Field AI story prelude requires its separate original continuation");
-  s.action->menu_route=0;out.boundary=FieldEncounterBoundary::attack_chosen;return checked(std::move(out));
- }
- if(choice.candidate==1) {
-  if(!content.ai_keeper_choice || p.type>=content.ai_keeper_choice->special_options.size() ||
-     content.ai_keeper_choice->special_options[p.type]!=std::array<std::uint8_t,2>{0,0})
-   throw std::invalid_argument("Field shot special-option pointer is missing or nonempty");
-  s.action->action=0;
- } else if(choice.candidate==3) {
-  if(!content.ai_field_choice->empty_action2_options || p.type>=content.ai_field_choice->empty_action2_options->size() ||
-     (*content.ai_field_choice->empty_action2_options)[p.type]!=1)
-   throw std::invalid_argument("Field dribble special-option rules are missing or nonempty");
-  s.action->action=2;
- } else if(choice.candidate==2) {
-  const auto plan=p.type?plan_ai_field_pass_candidate(p.type,flags,alternate,f.ball_owner,f.ball_x,f.ball_y,f.random_first,f.random_second,
-   teammates,*content.ai_field_choice,*content.ai_area_choice):
-   plan_generic_ai_field_pass(f.ball_owner,flags,alternate,f.ball_x,f.ball_y,f.random_first,f.random_second,teammates,content.field_players,*content.ai_field_choice,*content.ai_area_choice);
-  s.action->action=plan.action;s.recovery->attack_subtype=plan.subtype;s.current.field.random_first=plan.random_first;
-  if(plan.recipient && plan.cell)s.area_ai_target=PhaseSessionState::AreaAiTarget{*plan.recipient,*plan.cell};
- } else if(choice.candidate==4) {
-  if(!content.field_encounter_one_two_options || p.type>=content.field_encounter_one_two_options->size() ||
-     (*content.field_encounter_one_two_options)[p.type]!=1)
-   throw std::invalid_argument("Field one-two special-option rules are missing or nonempty");
-  const auto recipient=choose_ordinary_one_two_recipient(f.ball_owner,f.ball_x,f.ball_y,teammates);
-  if(!recipient)throw std::invalid_argument("Field one-two has no eligible ordinary partner");
-  const auto& partner=f.motion[field_motion_index(*recipient)];
-  const auto target=field_cell_at(static_cast<std::uint8_t>(partner.x>>8),static_cast<std::uint8_t>(partner.y>>8));
-  if(target>=240)throw std::invalid_argument("Field one-two partner is outside the field");
-  s.action->action=3;s.area_ai_target=PhaseSessionState::AreaAiTarget{*recipient,target};
- } else throw std::invalid_argument("Unsupported original field AI carrier candidate");
+ const auto choice=choose_classic_field_attack(input,content);
+ FieldEncounterAdvance out{input};auto& s=out.state;
+ s.action->action=choice.action;s.recovery->attack_subtype=choice.raw_subtype;
+ s.current.field.random_first=choice.random_first;s.area_ai_target.reset();
+ if(choice.recipient && choice.cell)s.area_ai_target=PhaseSessionState::AreaAiTarget{*choice.recipient,*choice.cell};
  s.action->menu_route=0;out.boundary=FieldEncounterBoundary::attack_chosen;return checked(std::move(out));
 }
 FieldEncounterAdvance prepare_field_encounter_attack(const PhaseSessionState& input,const ShotContent& content) {
@@ -478,9 +440,12 @@ FieldEncounterAdvance acknowledge_field_encounter_result(const PhaseSessionState
 }
 FieldEncounterAdvance resume_field_encounter_contact_after_clock(const PhaseSessionState& input,const ShotContent& content) {
  phase(input,FieldSessionPhase::field_contact_added_time);prefix(input,true);
- if(input.current.clock.script_flags&128u)throw std::invalid_argument("Field added-time E233 active-control presentation remains unobserved");
- if(!input.area_contact || input.area_sequence_result>3)throw std::invalid_argument("Field clock resume lost its completed result");
- return contact_continuation(input,content);
+ auto state=input;
+ auto requests=apply_active_added_time_control(state,"Field added-time E233 active-control presentation remains unobserved");
+ if(!state.area_contact || state.area_sequence_result>3)throw std::invalid_argument("Field clock resume lost its completed result");
+ auto result=contact_continuation(state,content);
+ result.presentation.insert(result.presentation.begin(),requests.begin(),requests.end());
+ return result;
 }
 FieldEncounterAdvance advance_field_encounter_prefix_clock(const PhaseSessionState& input,const ShotContent& content) {
  phase(input,FieldSessionPhase::field_prefix_done);prefix(input,false);
@@ -500,8 +465,8 @@ FieldEncounterAdvance advance_field_encounter_prefix_clock(const PhaseSessionSta
 }
 FieldEncounterAdvance resume_field_encounter_prefix_after_clock(const PhaseSessionState& input,const ShotContent&) {
  phase(input,FieldSessionPhase::field_prefix_added_time);prefix(input,false);
- if(input.current.clock.script_flags&128u)throw std::invalid_argument("Field prefix E233 active-control presentation remains unobserved");
  FieldEncounterAdvance out{input};
+ out.presentation=apply_active_added_time_control(out.state,"Field prefix E233 active-control presentation remains unobserved");
  if(!out.state.current.field.selected_defenders)out.state.control->last_carrier_cell=0;
  out.state.phase=FieldSessionPhase::field_dispatch_ready;out.boundary=FieldEncounterBoundary::dispatch_ready;return checked(std::move(out));
 }
@@ -509,7 +474,7 @@ FieldEncounterAdvance dispatch_field_encounter(const PhaseSessionState& input,co
  phase(input,FieldSessionPhase::field_dispatch_ready);prefix(input,false);
  if(!content.movement)throw std::invalid_argument("Field dispatch requires movement content");
  FieldEncounterAdvance out{input};auto& s=out.state;advance_field_movement(s,content);
- s.area_contact.reset();if(s.action->action==2)s.human_defense_choices.reset();
+ s.area_contact.reset();if(s.action->action==2 && !s.lifecycle)s.human_defense_choices.reset();
  s.phase=s.action->action==2?FieldSessionPhase::player_control:FieldSessionPhase::field_action_handoff;
  out.boundary=s.action->action==2?FieldEncounterBoundary::control:FieldEncounterBoundary::dispatch_ready;return checked(std::move(out));
 }

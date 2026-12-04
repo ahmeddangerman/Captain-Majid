@@ -34,6 +34,27 @@ static void roundtrip(const PhaseSessionState& state) {
  std::ostringstream again(std::ios::binary);write_match_save(again,reopened,identity);
  require(outer.str()==again.str(),"A real restart boundary failed match-save roundtrip");
 }
+static void verify_e233_active_control(const BoundaryRestartAdvance& out,std::uint8_t side,std::uint16_t prior_xp10) {
+ const auto& s=out.state;
+ require(s.current.clock.script_flags==128 && s.current.clock.ball_mode==128 &&
+  s.control->travel_accumulator==0 && s.control->display_parameter==2 && s.control->motion_requested==0 &&
+  s.experience->totals[10]==static_cast<std::uint16_t>((prior_xp10&255u)|256u),
+  "1F:E233 added-time active control lost its clock/control/XP10 state writes");
+ if(side==0) {
+  require(out.presentation.size()==3 &&
+   out.presentation[0].kind==ControlPresentationKind::script && out.presentation[0].id==30 &&
+   out.presentation[1].kind==ControlPresentationKind::field_map && out.presentation[1].id==0 &&
+   out.presentation[2].kind==ControlPresentationKind::display && out.presentation[2].id==48,
+   "1F:E233 side0 added-time emitted the wrong presentation sequence");
+ } else {
+  require(out.presentation.size()==4 &&
+   out.presentation[0].kind==ControlPresentationKind::script && out.presentation[0].id==30 &&
+   out.presentation[1].kind==ControlPresentationKind::field_map && out.presentation[1].id==0 &&
+   out.presentation[2].kind==ControlPresentationKind::display && out.presentation[2].id==49 &&
+   out.presentation[3].kind==ControlPresentationKind::display && out.presentation[3].id==50,
+   "1F:E233 side11 added-time emitted the wrong presentation sequence");
+ }
+}
 static void retained_restart_action_roundtrip(const PhaseSessionState& state) {
  MatchContentIdentity identity{};identity[0]=1;
  for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
@@ -375,6 +396,26 @@ static void goal_kick_uses_current_keeper_without_energy_debit() {
   for(unsigned id=0;id<22;++id)require(s.current.field.roster[id].stamina==400,"Goal kick invented an attacking energy debit");
   bool rejected=false;try{advance_boundary_restart(s,observed,content);}catch(const std::invalid_argument&){rejected=true;}
   require(rejected && before.current.clock.remaining==180,"A completed goal-kick clock could be applied twice or mutated its input");
+  {
+   auto active=before;active.current.clock.remaining=1;active.current.clock.extra_time=2;
+   active.current.clock.script_flags=192;active.current.clock.ball_mode=128;
+   active.control->travel_accumulator=17;active.control->display_parameter=9;active.control->motion_requested=5;
+   active.experience->totals[10]=0x005au;
+   auto active_obs=observed;active_obs.random_values=std::array<std::uint8_t,2>{128,156};
+   const auto clock_out=advance_boundary_restart(active,active_obs,content);
+   auto pending_active=clock_out.state;roundtrip(pending_active);
+   require(pending_active.phase==FieldSessionPhase::restart_clock_added_time && !pending_active.current.clock.remaining &&
+    pending_active.current.clock.extra_time==16 && pending_active.current.clock.script_flags==128 &&
+    !pending_active.current.clock.ball_mode && clock_out.presentation.size()==1 && clock_out.presentation[0].id==67,
+    "Goal-kick clock added-time failed 192->128 bit6 clear or display67 pause");
+   opponent_area_shot_tests::rejects_unchanged(pending_active,[&]{advance_boundary_restart(pending_active,active_obs,content);});
+   pending_active.lifecycle=ClassicMatchLifecycleContext{};pending_active.lifecycle->period27=0;
+   pending_active.lifecycle->opening44f=0;pending_active.lifecycle->opponent2b=3;
+   const auto resumed_active=advance_boundary_restart(pending_active,active_obs,content);roundtrip(resumed_active.state);
+   require(resumed_active.state.phase==FieldSessionPhase::restart_delivery_ready,
+    "Restart clock added-time did not resume delivery_ready under active 0615 bit128");
+   verify_e233_active_control(resumed_active,side,0x005au);
+  }
   // A second energy debit, ordinary DF8B distance, or lost inactive cursor/result
   // would contradict the continuous955E/E73E caller observations.
   s.area_defender_cursor=5;s.area_sequence_result=3;
@@ -553,6 +594,29 @@ static void goal_kick_defender_contact_preserves_saved_variant_and_clock() {
   require(resumed.phase==FieldSessionPhase::restart_flight_arrival && !resumed.current.field.selected_defenders &&
    resumed.area_defender_cursor==1 && resumed.experience->totals[0]==32 && resumed.current.clock.extra_time==14,
    "Goal-kick contact resume repeated XP/time or failed its remaining prefix cleanup");
+  {
+   auto active=result.state;active.current.clock.remaining=1;active.current.clock.extra_time=2;
+   active.current.clock.script_flags=192;active.current.clock.ball_mode=128;
+   active.control->travel_accumulator=17;active.control->display_parameter=9;active.control->motion_requested=5;
+   active.experience->totals[10]=0x005au;
+   const auto clock_out=advance_boundary_restart(active,observed,content);
+   auto pending_active=clock_out.state;roundtrip(pending_active);
+   require(pending_active.phase==FieldSessionPhase::restart_contact_added_time && pending_active.current.clock.script_flags==128 &&
+    !pending_active.current.clock.ball_mode && clock_out.presentation.size()==1 && clock_out.presentation[0].id==67,
+    "Contact added-time failed 192->128 bit6 clear or display67 pause");
+   opponent_area_shot_tests::rejects_unchanged(pending_active,[&]{advance_boundary_restart(pending_active,observed,content);});
+   pending_active.lifecycle=ClassicMatchLifecycleContext{};pending_active.lifecycle->period27=0;
+   pending_active.lifecycle->opening44f=0;pending_active.lifecycle->opponent2b=3;
+   const auto ack_active=advance_boundary_restart(pending_active,observed,content);roundtrip(ack_active.state);
+   require(ack_active.state.phase==FieldSessionPhase::restart_contact_clock_resumed,
+    "Restart contact added-time did not resume under active 0615 bit128");
+   verify_e233_active_control(ack_active,side,0x005au);
+   const auto finished_active=advance_boundary_restart(ack_active.state,observed,content);roundtrip(finished_active.state);
+   require(finished_active.state.phase==FieldSessionPhase::restart_flight_arrival && !finished_active.state.current.field.selected_defenders &&
+    finished_active.state.area_defender_cursor==1 && finished_active.state.current.clock.script_flags==128 &&
+    finished_active.state.current.clock.ball_mode==128,
+    "Restart contact continuation after E233 dropped active-control clock state");
+  }
  }
 }
 static void corner_pass_contact_and_receipt_use_the_actual_caller() {
@@ -959,6 +1023,20 @@ static void wall_terminal_results_keep_their_own_recovery_and_capture_rules() {
     require(resumed.phase==FieldSessionPhase::restart_intercepted_control && resumed.current.field.ball_owner==wall &&
      resumed.current.field.side==opposing && !resumed.current.field.elapsed && resumed.experience->totals[0]==32 &&
      resumed.current.clock.extra_time==4,"Wall capture67ACK repeated XP/clock or skipped transfer/C606");
+    auto active=s;active.current.clock.script_flags=192;active.current.clock.ball_mode=128;
+    active.control->travel_accumulator=17;active.control->display_parameter=9;active.control->motion_requested=5;
+    active.experience->totals[10]=0x005au;
+    auto pending_active=advance_boundary_restart(active,observed,content).state;roundtrip(pending_active);
+    require(pending_active.phase==FieldSessionPhase::restart_wall_capture_added_time && pending_active.current.clock.script_flags==128 &&
+     !pending_active.current.clock.ball_mode,"Wall capture added-time failed 192->128 bit6 clear");
+    opponent_area_shot_tests::rejects_unchanged(pending_active,[&]{advance_boundary_restart(pending_active,observed,content);});
+    pending_active.lifecycle=ClassicMatchLifecycleContext{};pending_active.lifecycle->period27=0;
+    pending_active.lifecycle->opening44f=0;pending_active.lifecycle->opponent2b=3;
+    const auto ack_active=advance_boundary_restart(pending_active,observed,content);roundtrip(ack_active.state);
+    require(ack_active.state.phase==FieldSessionPhase::restart_intercepted_control &&
+     ack_active.state.current.field.ball_owner==wall && ack_active.state.current.field.side==opposing,
+     "Wall capture added-time did not finish interception under active 0615 bit128");
+    verify_e233_active_control(ack_active,side,0x005au);
    }
    continue;
   }
@@ -1167,6 +1245,143 @@ static void goal_foul_uses_real_roles_preparation_and_zero_elapsed_clock() {
    "Goal foul did not retain its true result/actions at94F8 before owning result tail");
  }
 }
+static void corner_and_foul_confirmation_without_prior_ai_target() {
+ const auto content=corner_content();
+ for(const bool life:{false,true})for(const bool stale_raw626:{false,true}) {
+  auto s=corner_after_options(0,false,content);
+  s.area_ai_target.reset();
+  if(stale_raw626)s.boundary_restart->raw626=99;else s.boundary_restart->raw626.reset();
+  if(life) {
+   s.lifecycle=ClassicMatchLifecycleContext{};s.lifecycle->period27=0;
+   s.lifecycle->opening44f=0;s.lifecycle->opponent2b=3;
+  }
+  BoundaryRestartObservation observed{};observed.random_values=std::array<std::uint8_t,2>{0,156};
+  s=advance_boundary_restart(s,observed,content).state;roundtrip(s);
+  require(s.phase==FieldSessionPhase::restart_taker_poll && s.current.field.ball_owner==1 &&
+   !s.boundary_restart->recipient5fc && !s.area_ai_target,
+   "Home corner without prior pass invented a recipient before formation confirmation");
+  observed.buttons=std::array<std::uint8_t,2>{128,128};
+  s=advance_boundary_restart(s,observed,content).state;roundtrip(s);
+  require(s.phase==FieldSessionPhase::restart_formation_ready,"Home corner skipped formation ready boundary");
+  const auto confirm=advance_boundary_restart(s,{},content);s=confirm.state;roundtrip(s);
+  require(s.phase==FieldSessionPhase::restart_formation_confirm &&
+   s.boundary_restart->cursor624==0 && s.boundary_restart->raw626==0 &&
+   s.boundary_restart->recipient5fc==0 && confirm.presentation.size()==1 &&
+   confirm.presentation[0].kind==ControlPresentationKind::display && confirm.presentation[0].id==40,
+   "Home corner formation confirmation did not initialize retained05FC/0626 from idle RAM 0");
+  observed.buttons=std::array<std::uint8_t,2>{64,64};
+  s=advance_boundary_restart(s,observed,content).state;roundtrip(s);
+  require(s.phase==FieldSessionPhase::restart_taker_poll && s.boundary_restart->recipient5fc==0,
+   "Home corner cancel did not retain idle 0 in 05FC");
+  observed.buttons=std::array<std::uint8_t,2>{128,128};
+  s=advance_boundary_restart(s,observed,content).state;
+  s=advance_boundary_restart(s,{},content).state;roundtrip(s);
+  s=advance_boundary_restart(s,observed,content).state;roundtrip(s);
+  require(s.phase==FieldSessionPhase::restart_action_poll && s.action->menu_route==4,
+   "Home corner confirm did not enter route4 action menu");
+  observed.buttons=std::array<std::uint8_t,2>{1,1};
+  s=advance_boundary_restart(s,observed,content).state;
+  observed.buttons=std::array<std::uint8_t,2>{128,128};
+  s=advance_boundary_restart(s,observed,content).state;roundtrip(s);
+  require(s.phase==FieldSessionPhase::restart_attack_prepare && !s.action->action,
+   "Home corner shot selection failed after idle05FC confirmation");
+  observed.random_values=std::array<std::uint8_t,2>{20,156};
+  s=advance_boundary_restart(s,observed,content).state;
+  s=advance_boundary_restart(s,observed,content).state;
+  s=advance_boundary_restart(s,{},content).state;
+  observed.presentation=BoundaryRestartPresentation{64,0,1};
+  s=advance_boundary_restart(s,observed,content).state;roundtrip(s);
+  require(s.phase==FieldSessionPhase::restart_flight_setup && s.shot_flight &&
+   s.shot_flight->counter==102 && s.area_ai_target && s.area_ai_target->recipient==0,
+   "Home corner DD02 shot lost retained idle05FC across delivery setup");
+ }
+ {
+  auto shot_content=corner_content();shot_content.boundary_restart->corner_action_choices.fill(17);
+  auto away=corner_after_options(11,false,shot_content);
+  away.area_ai_target.reset();away.boundary_restart->raw626.reset();
+  BoundaryRestartObservation observed{};observed.random_values=std::array<std::uint8_t,2>{20,156};
+  away=advance_boundary_restart(away,observed,shot_content).state;roundtrip(away);
+  require(away.phase==FieldSessionPhase::restart_formation_ready && !away.action->action &&
+   !away.boundary_restart->recipient5fc && !away.area_ai_target,
+   "Away corner AI shot fabricated a target before formation confirmation");
+  away=advance_boundary_restart(away,{},shot_content).state;roundtrip(away);
+  require(away.phase==FieldSessionPhase::restart_formation_confirm &&
+   away.boundary_restart->raw626==0 && away.boundary_restart->recipient5fc==0,
+   "Away corner AI shot failed confirmation with unset prior target");
+  observed.buttons=std::array<std::uint8_t,2>{128,128};
+  away=advance_boundary_restart(away,observed,shot_content).state;
+  away=advance_boundary_restart(away,observed,shot_content).state;
+  away=advance_boundary_restart(away,observed,shot_content).state;
+  away=advance_boundary_restart(away,{},shot_content).state;
+  observed.presentation=BoundaryRestartPresentation{64,0,1};
+  away=advance_boundary_restart(away,observed,shot_content).state;roundtrip(away);
+  require(away.phase==FieldSessionPhase::restart_flight_setup && away.shot_flight &&
+   away.shot_flight->counter==102 && away.area_ai_target && away.area_ai_target->recipient==0,
+   "Away corner AI shot failed DD02 flight setup without prior pass target");
+ }
+ {
+  auto regional_content=corner_content();regional_content.boundary_foul_regions=BoundaryFoulRegionsContent{};
+  regional_content.boundary_foul_regions->cells[4]={192};regional_content.restart_formations->cells[4][6]=221;
+  for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
+   auto s=field_foul_after_options(side);s.area_ai_target.reset();
+   auto& f=s.current.field;f.ball_x=side?76:180;f.ball_y=side?171:84;
+   f.ball_cell=field_cell_at(f.ball_x,f.ball_y);
+   auto& carrier=f.motion[field_motion_index(f.ball_owner)];
+   carrier.x=static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|17u);
+   carrier.y=static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|211u);
+   BoundaryRestartObservation observed{};observed.random_values=std::array<std::uint8_t,2>{20,157};
+   s=advance_boundary_restart(s,observed,regional_content).state;roundtrip(s);
+   observed.buttons=std::array<std::uint8_t,2>{128,128};
+   if(!side)s=advance_boundary_restart(s,observed,regional_content).state;
+   s=advance_boundary_restart(s,{},regional_content).state;roundtrip(s);
+   require(s.phase==FieldSessionPhase::restart_formation_confirm &&
+    s.boundary_restart->raw626==0 && s.boundary_restart->recipient5fc==0,
+    "Regional foul confirmation without prior target failed to retain idle05FC 0");
+   s=advance_boundary_restart(s,observed,regional_content).state;roundtrip(s);
+   require(s.phase==(side?FieldSessionPhase::restart_foul_style_poll:FieldSessionPhase::restart_action_poll) &&
+    s.boundary_restart->recipient5fc==0,
+    "Regional foul confirmation did not advance with idle05FC 0");
+  }
+ }
+ {
+  // Home corner pass tail starting from idle 05FC == 0 (no prior area_ai_target or recipient5fc).
+  auto pass=corner_after_options(0,false,content);
+  pass.area_ai_target.reset();pass.boundary_restart->raw626.reset();
+  BoundaryRestartObservation observed{};observed.random_values=std::array<std::uint8_t,2>{0,156};
+  pass=advance_boundary_restart(pass,observed,content).state;
+  observed.buttons=std::array<std::uint8_t,2>{128,128};
+  pass=advance_boundary_restart(pass,observed,content).state;
+  pass=advance_boundary_restart(pass,{},content).state;roundtrip(pass);
+  pass=advance_boundary_restart(pass,observed,content).state;roundtrip(pass);
+  observed.buttons=std::array<std::uint8_t,2>{2,2};
+  pass=advance_boundary_restart(pass,observed,content).state;
+  observed.buttons=std::array<std::uint8_t,2>{128,128};
+  pass=advance_boundary_restart(pass,observed,content).state;roundtrip(pass);
+  require(pass.phase==FieldSessionPhase::restart_target_opening && pass.action->action==1,"Home corner pass opening failed after idle confirmation");
+  observed.presentation=BoundaryRestartPresentation{64,0,1};
+  pass=advance_boundary_restart(pass,observed,content).state;roundtrip(pass);
+  observed.presentation.reset();observed.buttons=std::array<std::uint8_t,2>{2,2};
+  pass=advance_boundary_restart(pass,observed,content).state;roundtrip(pass);
+  require(pass.area_special_cursor==1 && pass.boundary_restart->target_candidates &&
+   pass.boundary_restart->target_candidates->ids[0]==3,"Home corner pass target scan did not locate candidate player3");
+  observed.buttons=std::array<std::uint8_t,2>{128,128};
+  pass=advance_boundary_restart(pass,observed,content).state;roundtrip(pass);
+  require(pass.phase==FieldSessionPhase::restart_attack_prepare && pass.boundary_restart->recipient5fc==3 &&
+   pass.area_ai_target && pass.area_ai_target->recipient==3 && pass.area_ai_target->cell==221,
+   "Home corner pass confirmation did not replace idle05FC with chosen recipient3");
+ }
+ {
+  auto missing_outlet=caught_keeper_outlet(0,4,109);
+  missing_outlet.boundary_restart->recipient5fc.reset();
+  PassDistanceContent distance{};distance.values.fill(7);
+  BoundaryRestartObservation ack{};ack.presentation=BoundaryRestartPresentation{64,0,1};
+  bool rejected=false;
+  try{(void)advance_boundary_restart(missing_outlet,ack,content,&distance);}
+  catch(const std::invalid_argument&){rejected=true;}
+  require(rejected && !missing_outlet.boundary_restart->recipient5fc && !missing_outlet.area_ai_target,
+   "Keeper outlet accepted or mutated a state without actual recipient5fc");
+ }
+}
 int main(){try {
  keeper_outlet_ack_prepares_the_actual_pass_without_another_clock();
  corner_actions_prepare_once_and_use_actual_delivery_tails();
@@ -1188,6 +1403,7 @@ int main(){try {
  corner_confirmation_editor_preserves_real_scratch_and_both_sides();
  corner_pass_contact_and_receipt_use_the_actual_caller();
  corner_missing_dependencies_reject_atomically();
+ corner_and_foul_confirmation_without_prior_ai_target();
  goal_kick_defender_contact_preserves_saved_variant_and_clock();
  goal_kick_uses_current_keeper_without_energy_debit();
  for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {

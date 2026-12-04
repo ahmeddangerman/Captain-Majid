@@ -37,5 +37,13 @@ int main(){try{
  r=advance_ball_to_next_cell(goal_release,BallStepOrigin::boundary_keeper_release);
  check(r.additions==1 && !r.forced_destination && r.cell==233 && r.x==(207u<<8),
   "Away goal-kick release that enters the field must retain its real cell callback");
+ BallStepInput cached{(48u<<8)|17u,(96u<<8)|211u,{25,252},6,5};
+ rejects([&]{advance_ball_to_next_cell(cached);});
+ r=advance_ball_to_next_cell(cached,BallStepOrigin::retained_classic_flight);
+ check(r.x==((48u<<8)|42u) && r.y==((97u<<8)|207u) && r.cell==2 && r.additions==1 &&
+  r.event==BallStepEvent::cell_changed && !r.forced_destination,
+  "Actual numeric shot step must consume cached5FE before its first owning cell write");
+ cached.current_cell=240;rejects([&]{advance_ball_to_next_cell(cached,BallStepOrigin::retained_classic_flight);});
+ cached.current_cell=6;cached.x=47u<<8;rejects([&]{advance_ball_to_next_cell(cached,BallStepOrigin::retained_classic_flight);});
  std::cout<<"Ball coordinate step checks passed\n";
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

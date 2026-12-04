@@ -5,6 +5,10 @@
 #include "captain/defender_outcome.hpp"
 #include "captain/shot_power.hpp"
 #include "captain/area_shot_terminal.hpp"
+#include "captain/area_shot_continuation.hpp"
+#include "captain/ball_flight_session.hpp"
+#include "captain/ball_velocity.hpp"
+#include "captain/classic_field_pass_session.hpp"
 #include <stdexcept>
 #include <utility>
 
@@ -65,9 +69,22 @@ void chosen_defenses(const PhaseSessionState& s) {
         if(!skip && raw>=64)wrong();
     }
 }
+void pass_target(const PhaseSessionState& s) {
+    if(!s.lifecycle || !s.area_ai_target || s.area_ai_target->cell>=240 || s.area_ai_target->cost ||
+       (s.area_ai_target->recipient!=255 && (s.area_ai_target->recipient<1 || s.area_ai_target->recipient>10)))wrong();
+    validate_session_lifecycle(s);
+}
+bool is_away_keeper_goal_mouth_outlet_position(const PhaseSessionState& s) noexcept {
+    const auto& f=s.current.field;
+    return s.lifecycle && s.phase==P::keeper_possession && f.side==11 && f.ball_owner==11 &&
+        s.action && s.action->action==1 && s.recovery && !s.recovery->attack_subtype &&
+        !s.action->auxiliary && f.ball_x==f.keepers[1].penalty_duration &&
+        f.ball_x>=208 && f.ball_y>=80 && f.ball_y<176 && f.ball_cell==255;
+}
 }
 bool is_home_area_shot_session_state(const PhaseSessionState& s) noexcept {
-    return s.special_move_context && s.current.field.side==0 && s.action && s.action->action==0 &&
+    return s.special_move_context && s.current.field.side==0 && s.action &&
+        (s.action->action==0 || (s.action->action==1 && s.lifecycle)) &&
         s.action->menu_route==1 && s.phase>=P::keeper_area_ai_chosen && s.phase<=P::keeper_area_attack_continuation;
 }
 bool home_area_shot_needs_acknowledgement(const PhaseSessionState& s) noexcept {
@@ -80,7 +97,20 @@ bool home_area_shot_needs_acknowledgement(const PhaseSessionState& s) noexcept {
 }
 bool is_home_area_shot_continuation_state(const PhaseSessionState& s) noexcept {
     if(!s.special_move_context || !s.keeper_area || !s.human_defense_choices || !s.action)return false;
-    if(s.action->action==1)return s.phase==P::keeper_possession || s.phase==P::keeper_outlet_pending;
+    if(s.action->action==1) {
+        if(s.phase==P::keeper_possession || s.phase==P::keeper_outlet_pending)return true;
+        if(!s.lifecycle)return false;
+        if(!s.current.field.side && s.action->menu_route==1 &&
+            (s.phase==P::ordinary_pass_flight_target || s.phase==P::attack_clock_added_time || s.phase==P::period_end))return true;
+        if(!s.area_contact)return false;
+        switch(s.phase) {
+        case P::ball_recovery:case P::player_control:case P::control_ready:case P::restart_area_entry:case P::boundary_restart:
+        case P::keeper_area_prepared:case P::restart_possession_pending:case P::restart_control_entry:
+        case P::capture_clearance_flight:case P::clearance_race_timeout:case P::clearance_recovery_ready:
+        case P::selected_defense_animation:case P::field_restart_pending:return true;
+        default:return false;
+        }
+    }
     if(s.action->action)return false;
     switch(s.phase) {
     case P::period_end:case P::attack_clock_added_time:case P::ball_recovery:case P::player_control:case P::control_ready:
@@ -106,6 +136,51 @@ void validate_home_area_shot_continuation_state(const PhaseSessionState& s) {
     for(unsigned i=0;i<f.selected_defenders;++i) {
         const auto id=s.scheduling->selected_ids[i];if(id>21 || seen[id])wrong();seen[id]=true;
     }
+    const bool initial_pass_terminal=s.lifecycle && s.action->action==1 &&
+        (p==P::ball_recovery || p==P::player_control || p==P::selected_defense_animation ||
+            (p==P::keeper_possession && s.area_contact) || p==P::field_restart_pending);
+    if(initial_pass_terminal) {
+        if(!s.area_contact || s.area_defender_cursor>=f.selected_defenders || s.action->menu_route!=1 ||
+            s.area_contact->cursor!=s.area_defender_cursor || s.area_contact->result!=s.area_sequence_result ||
+            s.area_sequence_result<2 || s.area_sequence_result>4 || f.elapsed ||
+            (f.ball_cell>=240 && !is_away_keeper_goal_mouth_outlet_position(s)) ||
+            s.recovery->opposing_player!=s.scheduling->selected_ids[s.area_defender_cursor] ||
+            s.area_contact->defense_action!=s.human_defense_choices->actions[s.area_defender_cursor] ||
+            (s.area_contact->defense_subtype&63u)!=(s.human_defense_choices->subtypes[s.area_defender_cursor]&63u) ||
+            s.area_contact->defender_power>255 || s.area_contact->cost>1023 || s.area_contact->weakened ||
+            s.special_move_context->prepared_strength32 || s.shot_flight || s.ball_trajectory || s.clearance_flight ||
+            s.clearance_race || s.keeper_decision || s.boundary_restart)wrong();
+        const auto& contact=*s.area_contact;const auto& aliases=*s.special_move_context;
+        if((aliases.move_cost43f && *aliases.move_cost43f!=contact.cost) ||
+            (aliases.defense_effect445 && *aliases.defense_effect445!=contact.effect) ||
+            (aliases.defense_subtype43e && *aliases.defense_subtype43e!=contact.defense_subtype))wrong();
+        const auto defender=s.recovery->opposing_player;const auto code=s.area_sequence_result;
+        const auto expected=code==2?P::ball_recovery:code==4?P::field_restart_pending:
+            defender==11?P::keeper_possession:contact.defense_action==2?P::player_control:P::selected_defense_animation;
+        if(p!=expected || defender<11 || defender>21)wrong();
+        if(p==P::keeper_possession || p==P::player_control) {
+            if(f.side!=11 || f.ball_owner!=defender)wrong();
+        } else if(f.side || f.ball_owner<1 || f.ball_owner>10)wrong();
+        // C633/DDFD has not run yet. In particular43B1,43C,628, keeper
+        // stun and the old ball XY/cell are physical history, not outlet setup.
+        return;
+    }
+    if(s.action->action==1 && !f.side &&
+        (p==P::ordinary_pass_flight_target || p==P::attack_clock_added_time || p==P::period_end)) {
+        pass_target(s);
+        if(s.action->menu_route!=1 || f.ball_owner<1 || f.ball_owner>10 || s.area_contact ||
+           s.special_move_context->prepared_strength32 || s.shot_flight || s.ball_trajectory ||
+           s.clearance_flight || s.clearance_race || s.keeper_decision || s.area_sequence_result>1 ||
+           (f.selected_defenders && s.area_defender_cursor!=f.selected_defenders) ||
+           f.ball_cell>=240 || (!s.lifecycle && field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell))wrong();
+        for(unsigned i=0;i<f.selected_defenders;++i)
+            if(s.scheduling->selected_ids[i]<11 || s.scheduling->selected_ids[i]>21)wrong();
+        if(p==P::attack_clock_added_time && (s.current.clock.remaining || !s.current.clock.extra_time ||
+            !f.elapsed || s.current.clock.ball_mode || (s.current.clock.script_flags&64u)))wrong();
+        if(p==P::period_end && (s.current.clock.remaining ||
+            !(static_cast<std::uint8_t>(s.current.clock.extra_time-f.elapsed)&128u)))wrong();
+        return;
+    }
     const bool deflection=p==P::capture_clearance_flight || p==P::clearance_race_timeout || p==P::clearance_recovery_ready;
     const bool deflection_history=deflection || p==P::restart_area_entry || p==P::keeper_area_prepared ||
         p==P::restart_possession_pending || p==P::restart_control_entry || p==P::player_control || p==P::control_ready;
@@ -130,7 +205,7 @@ void validate_home_area_shot_continuation_state(const PhaseSessionState& s) {
            s.area_contact || s.special_move_context->prepared_strength32 || s.area_sequence_result>1 ||
            (f.selected_defenders && s.area_defender_cursor!=f.selected_defenders) ||
            s.action->menu_route!=(p==P::shot_approach_ready?0:1) ||
-           f.ball_cell>=240 || field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell)wrong();
+           f.ball_cell>=240 || (!s.lifecycle && field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell))wrong();
     }
     if(p==P::attack_clock_added_time && (s.current.clock.remaining || !s.current.clock.extra_time ||
         !f.elapsed || s.current.clock.ball_mode || (s.current.clock.script_flags&64u)))wrong();
@@ -189,10 +264,12 @@ void validate_home_area_shot_continuation_state(const PhaseSessionState& s) {
         for(const auto& player:f.motion)if(player.status)wrong();
         for(const auto& keeper:f.keepers)if(keeper.penalty || keeper.stun)wrong();
     }
-    if(s.action->action==1) {
+    if(s.action->action==1 && (p==P::keeper_possession || p==P::keeper_outlet_pending)) {
         if(f.side!=11 || f.ball_owner!=11 || s.recovery->opposing_player!=11 || s.recovery->attack_subtype ||
            s.action->auxiliary || f.ball_x!=f.keepers[1].penalty_duration ||
-           f.ball_cell>=240 || field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell || s.keeper_decision)wrong();
+           (!is_away_keeper_goal_mouth_outlet_position(s) &&
+            (f.ball_cell>=240 || field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell)) ||
+           s.keeper_decision)wrong();
     }
 }
 bool home_area_shot_consumes_random(const PhaseSessionState& s) noexcept {
@@ -217,7 +294,12 @@ void validate_home_area_shot_session_state(const PhaseSessionState& s) {
        s.recovery->opposing_player>21 || s.control->controlled_player<1 || s.control->controlled_player>10 ||
        (s.control->facing!=0 && s.control->facing!=64) || s.saved_ball_flight_flag>1)wrong();
     const auto& f=s.current.field;const auto count=f.selected_defenders;
-    if(f.ball_cell>=240 || field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell)wrong();
+    // Lifecycle 8B4A retains pre-recovery 5FE (<240) when integer recovery moves (ball_x, ball_y).
+    if(f.ball_cell>=240 || (!s.lifecycle && field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell))wrong();
+    if(s.action->action==1) {
+        pass_target(s);
+        if(s.shot_flight || s.ball_trajectory || s.keeper_decision || s.shot_progress)wrong();
+    }
     validate_experience_state(*s.experience);
     for(const auto& team:f.teams)if(team.formation>=4 || team.defense_tactic>=3)wrong();
     std::array<bool,22> seen{};
@@ -303,7 +385,7 @@ HomeAreaShotAdvance prepare_home_area_shot_attack(const PhaseSessionState& input
     chosen_defenses(input);
     HomeAreaShotAdvance result{input};auto& s=result.state;auto& f=s.current.field;const auto& actor=f.roster[f.ball_owner];
     const auto prepared=prepare_attacking_action({{f.ball_owner,actor.type,static_cast<std::uint8_t>(actor.stamina),
-        static_cast<std::uint8_t>(actor.stamina>>8),actor.level},0,s.recovery->ball_variant,s.recovery->attack_subtype,
+        static_cast<std::uint8_t>(actor.stamina>>8),actor.level},s.action->action,s.recovery->ball_variant,s.recovery->attack_subtype,
         0,f.selected_defenders,f.random_first,f.random_second,false},content.field_players,content.attack);
     f.roster[f.ball_owner].stamina=prepared.energy.stamina;s.action->power=prepared.action_power.power;
     s.action->move_effect=prepared.preparation.move_effect;s.action->move_flags=prepared.move_flags;
@@ -361,7 +443,7 @@ HomeAreaShotAdvance compare_home_area_shot_defender(const PhaseSessionState& inp
     const auto prepared=id==11?keeper_stat(player,action,raw,content):
         prepare_profiled_field_defender(player,content.field_players,action,s.recovery->ball_variant,raw,content.defense);
     const auto compared=compare_defender_contact(configure_field_comparison({s.action->power,prepared.base_strength,
-        f.random_first,f.random_second,0,0,false,false,s.action->menu_route,id,raw,{}},0,action,id,content.field_comparison));
+        f.random_first,f.random_second,0,0,false,false,s.action->menu_route,id,raw,{}},s.action->action,action,id,content.field_comparison));
     const auto code=postcompare_defender_result(compared.result_code,f.selected_defenders,id,action,f.ball_x,f.ball_y,f.random_first);
     if(code==4 && compared.result_code==0) {
         for(auto& pstate:f.motion)pstate.status=0;
@@ -430,11 +512,16 @@ HomeAreaShotAdvance advance_home_area_shot_defender(const PhaseSessionState& inp
 }
 HomeAreaShotAdvance advance_home_area_shot_prefix_clock(const PhaseSessionState& input,const ShotContent& content) {
     validate_home_area_shot_session_state(input);
-    if(input.phase!=P::keeper_area_prefix_done || !content.area_prefix_elapsed)
+    const bool empty=!input.current.field.selected_defenders;
+    const bool pass=input.action->action==1;
+    if(input.phase!=P::keeper_area_prefix_done ||
+       ((!empty || !pass) && !content.area_prefix_elapsed) || (empty && pass && !content.field_encounter_flow))
         throw std::invalid_argument("Home area prefix clock requires its completed prefix and elapsed content");
     HomeAreaShotAdvance result{input};auto& s=result.state;
-    // Empty82AA branches to90DD, whose LDA#1 bypasses the prefix table.
-    const auto elapsed=s.current.field.selected_defenders?(*content.area_prefix_elapsed)[0]:std::uint8_t{1};
+    // The nonempty prefix reads908E[43B]. Empty90DD reads9109[43B];
+    // preserve the established shot0 one-tick path and consume the pass row.
+    const auto elapsed=!empty?(*content.area_prefix_elapsed)[s.action->action]:
+        pass?content.field_encounter_flow->empty_elapsed[1]:std::uint8_t{1};
     s.current.field.elapsed=static_cast<std::uint8_t>(s.current.field.elapsed+elapsed);
     const auto recovery=advance_keeper_recovery({s.current.field.keepers,s.current.shared_recovery_flags,s.current.shared_recovery_timer},elapsed);
     s.current.field.keepers=recovery.keepers;s.current.shared_recovery_flags=recovery.shared_flags;s.current.shared_recovery_timer=recovery.shared_timer;
@@ -494,6 +581,13 @@ HomeAreaShotAdvance dispatch_home_area_shot(const PhaseSessionState& input,const
 namespace {
 HomeAreaShotAdvance attack_clock_ready(HomeAreaShotAdvance result) {
     auto& s=result.state;
+    if(s.action->action==1) {
+        //847F precedes the action table: keeper participation stuns, but
+        // action1 still dispatches C612 rather than the shot's88F3 resolver.
+        if(s.control->last_carrier_cell)s.current.field.keepers[1].stun=6;
+        s.phase=P::ordinary_pass_flight_target;
+        validate_home_area_shot_continuation_state(s);return result;
+    }
     if(s.control->last_carrier_cell) {
         s.current.field.keepers[1].stun=6;s.recovery->opposing_player=11;
         s.phase=P::stunned_keeper_pending;
@@ -504,13 +598,17 @@ HomeAreaShotAdvance attack_clock_ready(HomeAreaShotAdvance result) {
 HomeAreaShotAdvance acknowledge_home_area_shot_attack(const PhaseSessionState& input,const HomeAreaShotPresentation& observation,
     const ShotContent& content,std::optional<std::uint8_t> unopposed) {
     validate_home_area_shot_session_state(input);
+    const bool keeper=input.recovery->opposing_player==0 || input.recovery->opposing_player==11;
     if(input.phase!=P::keeper_area_attack_continuation || !input.keeper_area || !content.contact ||
-        bool(input.current.field.selected_defenders)==bool(unopposed) || (unopposed && *unopposed>6))
+        bool(input.current.field.selected_defenders)==bool(unopposed) ||
+        (unopposed && (*unopposed>(input.lifecycle?9u:6u) ||
+            (*unopposed>=7u && !keeper && !content.initial_area_actions))))
         throw std::invalid_argument("Home area script8 requires its actual last defense action and contact content");
     HomeAreaShotAdvance result{input};auto& s=result.state;observe(s,observation);
     const auto count=s.current.field.selected_defenders;
     const auto defense=count?s.human_defense_choices->actions[count-1]:*unopposed;
-    const auto clock=apply_contact_prelude({s.current,s.recovery->opposing_player,defense,true},*content.contact);
+    const auto clock=apply_contact_prelude({s.current,s.recovery->opposing_player,defense,true},*content.contact,
+        content.initial_area_actions?std::optional<std::array<std::uint8_t,6>>{content.initial_area_actions->empty_elapsed}:std::nullopt);
     s.current=clock.state;result.clock=clock.clock.continuation;
     if(result.clock==ClockContinuation::period_end) {
         s.phase=P::period_end;validate_home_area_shot_continuation_state(s);return result;
@@ -525,6 +623,38 @@ HomeAreaShotAdvance resume_home_area_shot_attack_clock(const PhaseSessionState& 
     validate_home_area_shot_continuation_state(input);
     if(input.phase!=P::attack_clock_added_time)throw std::invalid_argument("Home area attack clock has no pending added-time presentation");
     return attack_clock_ready({input});
+}
+PhaseSessionState begin_home_area_pass_flight(const PhaseSessionState& input,
+    const AreaShotFlightPosition& position,std::uint8_t distance,const MovementGeometryContent& geometry,
+    const BallVelocityContent& velocity) {
+    validate_home_area_shot_continuation_state(input);
+    if(input.phase!=P::ordinary_pass_flight_target || input.action->action!=1 || input.current.field.side)
+        throw std::invalid_argument("Home pass flight requires its actual C612/DE5E target handoff");
+    auto s=input;auto& f=s.current.field;
+    // DE5E calls E059 for a named recipient. A free255 target retains638.
+    if(s.area_ai_target->recipient!=255)
+        s.area_ai_target->cell=current_pass_receiver_position(f,s.area_ai_target->recipient).cell;
+    const auto target=s.area_ai_target->cell;
+    retire_session_area_counter_history(s);
+    s.shot_flight=ShotFlightContext{distance,target,
+        static_cast<std::uint8_t>((s.action->auxiliary&128u)?38:255),false};
+    if(s.lifecycle)s.physical_ball_distance62b=distance;
+    // New ShotFlight owns actual61A. E73E clears600/5FF, without writing
+    // the inactive601 tails, HDC,616/612/617, route1 or the retained043D.
+    s.keeper_area.reset();s.area_contact.reset();s.saved_ball_flight_flag=1;
+    f.selected_defenders=0;f.elapsed=0;
+    BallTrajectoryContext trajectory{
+        static_cast<std::uint16_t>((unsigned(f.ball_x)<<8u)|position.x_fraction),
+        static_cast<std::uint16_t>((unsigned(f.ball_y)<<8u)|position.y_fraction),
+        position.prior_vx,position.prior_vy,s.recovery->x_jitter_control,1};
+    if(f.ball_cell==target)s.phase=P::ordinary_pass_flight_arrival;
+    else {
+        trajectory.direction=calculate_player_direction({trajectory.x,trajectory.y,target,0},f.ball_cell,geometry);
+        const auto moved=calculate_ball_velocity(trajectory.direction,velocity);
+        trajectory.vx=moved.x;trajectory.vy=moved.y;s.recovery->x_jitter_control=trajectory.direction;
+        s.phase=P::ordinary_pass_flight_ready;
+    }
+    s.ball_trajectory=trajectory;validate_saved_classic_field_pass(s);return s;
 }
 ControlSetupResult prepare_home_area_shot_control(const PhaseSessionState& input) {
     validate_home_area_shot_continuation_state(input);
@@ -582,6 +712,7 @@ CaptureClearanceResult prepare_home_area_shot_deflection(const PhaseSessionState
         throw std::invalid_argument("Home area deflection requires its actual non-intercept C630 result");
     auto s=input;apply_capture_clearance_placement(s.current.field,content);
     s.clearance_flight=ClearanceFlightContext{content.distance_adjustment};s.phase=P::capture_clearance_flight;
+    if(s.lifecycle)s.physical_ball_distance62b=content.distance_adjustment;
     validate_home_area_shot_continuation_state(s);return {std::move(s),true,2};
 }
 ClearanceRaceResult resolve_home_area_shot_deflection_race(const PhaseSessionState& input,const ShotContent& content) {

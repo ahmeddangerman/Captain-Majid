@@ -15,6 +15,8 @@
 #include "captain/kickoff_session.hpp"
 #include "captain/staged_shot.hpp"
 #include "captain/ball_flight_session.hpp"
+#include "captain/special_flight_session.hpp"
+#include "captain/opponent_area_shot_session.hpp"
 #include "captain/recovery_session.hpp"
 #include "captain/attack_clock.hpp"
 #include <cassert>
@@ -4111,6 +4113,435 @@ static void test_defended_arrival(const captain::MatchRuntimeState& base,const c
  assert(!received.unsupported && received.state.session.current.field.ball_owner==20);
  control=step_match(received.state,{MatchInputKind::tick,seq+2},content);
  assert(!control.unsupported && control.state.session.phase==FieldSessionPhase::control_ready);
+ {
+  auto saved_arrival=std::make_unique<MatchRuntimeState>(arrival);
+  saved_arrival->defense_menu.reset();
+  saved_arrival->flight_defenders.clear();
+  saved_arrival->processed_flight_defenders.clear();
+  saved_arrival->ball_fraction=MatchBallFraction{17,211};
+  PhaseSessionState target=saved_arrival->session;
+  target.phase=FieldSessionPhase::ordinary_pass_flight_target;
+  target.lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  target.kickoff_formation.reset();
+  target.ordinary_pass_candidates.reset();
+  target.ordinary_pass_recipient.reset();
+  target.ordinary_pass_defenses.reset();
+  target.sampled_field_pass.reset();
+  target.shot_flight.reset();
+  target.ball_trajectory.reset();
+  target.keeper_area=KeeperAreaContext{};
+  target.area_defense=KeeperAreaDefenseContext{};
+  target.human_defense_choices.reset();
+  target.area_contact.reset();
+  target.area_defender_cursor=0;
+  target.area_sequence_result=0;
+  target.keeper_menu_action=5;
+  target.special_move_context=SpecialMoveSessionContext{};
+  target.special_move_context->story_stage2b=std::uint8_t{3};
+  target.special_move_context->flags448=std::uint8_t{0};
+  target.special_move_context->cursor622=std::uint8_t{7};
+  target.special_move_context->move_cost43f=std::uint16_t{17};
+  target.special_move_context->defense_effect445=std::uint8_t{9};
+  target.special_move_context->defense_subtype43e=std::uint8_t{128};
+  target.control=ControlContext{};
+  target.control->controlled_player=1;
+  target.recovery=RecoveryContext{0,0,0,1,0,19};
+  target.action->action=1;
+  target.action->menu_route=1;
+  target.action->auxiliary=0;
+  target.action->power=34;
+  target.current.field.side=11;
+  target.current.field.ball_owner=12;
+  target.current.field.ball_x=76;
+  target.current.field.ball_y=127;
+  target.current.field.ball_cell=field_cell_at(76,127);
+  target.current.field.selected_defenders=0;
+  target.scheduling->selected_ids={1,1,0,0,0};
+  target.current.field.motion[field_motion_index(20)].x=static_cast<std::uint16_t>((76u<<8)|17u);
+  target.current.field.motion[field_motion_index(20)].y=static_cast<std::uint16_t>((127u<<8)|211u);
+  target.area_ai_target=PhaseSessionState::AreaAiTarget{20,target.current.field.ball_cell,0};
+  saved_arrival->session=begin_opponent_area_pass_flight(
+   target,{17,211,0x1234,0x5678},std::uint16_t{3},content.data->movement->geometry,*content.ball_velocity);
+  saved_arrival->session.current.field.selected_defenders=1;
+  saved_arrival->session.scheduling->selected_ids={1,0,0,0,0};
+  saved_arrival->retained_defense_action=5;
+  auto initial_roundtrip=std::make_unique<MatchRuntimeState>(checkpoint(*saved_arrival));
+  if(initial_roundtrip->session.phase!=FieldSessionPhase::ordinary_pass_flight_arrival ||
+     initial_roundtrip->retained_defense_action!=5 ||
+     initial_roundtrip->session.keeper_menu_action!=5)
+   throw std::runtime_error("Saved arrival initial roundtrip mismatch");
+  auto first_contact=std::make_unique<MatchStepResult>(
+   step_match(*initial_roundtrip,{MatchInputKind::presentation_complete,seq},content));
+  if(first_contact->unsupported ||
+     first_contact->state.session.phase!=FieldSessionPhase::ordinary_pass_flight_arrival ||
+     first_contact->state.retained_defense_action!=2 ||
+     first_contact->state.session.keeper_menu_action ||
+     first_contact->state.session.current.field.selected_defenders!=0)
+   throw std::runtime_error("Saved arrival contact mismatch: "+
+    (first_contact->unsupported ? std::string(capability_name(*first_contact->unsupported)) :
+     "phase="+std::to_string(unsigned(first_contact->state.session.phase))+
+     " sd="+std::to_string(first_contact->state.session.current.field.selected_defenders)));
+  auto restored_contact=std::make_unique<MatchRuntimeState>(checkpoint(first_contact->state));
+  if(restored_contact->retained_defense_action!=2 ||
+     restored_contact->session.keeper_menu_action)
+   throw std::runtime_error("Saved arrival contact roundtrip mismatch");
+  auto received_saved=std::make_unique<MatchStepResult>(
+   step_match(*restored_contact,{MatchInputKind::presentation_complete,seq+1},content));
+  if(received_saved->unsupported ||
+     received_saved->state.session.phase!=FieldSessionPhase::ordinary_pass_received ||
+     received_saved->state.retained_defense_action!=2 ||
+     received_saved->state.session.keeper_menu_action)
+   throw std::runtime_error("Saved arrival reception mismatch: "+
+    (received_saved->unsupported ? std::string(capability_name(*received_saved->unsupported)) :
+     "phase="+std::to_string(unsigned(received_saved->state.session.phase))));
+  (void)checkpoint(received_saved->state);
+  auto clock_content=std::make_unique<MatchContent>(content);
+  clock_content->data->contact->field_elapsed[5]=2;
+  auto clock_arrival=std::make_unique<MatchRuntimeState>(*initial_roundtrip);
+  clock_arrival->session.current.clock.remaining=0;
+  clock_arrival->session.current.clock.extra_time=1;
+  auto period=std::make_unique<MatchStepResult>(
+   step_match(*clock_arrival,{MatchInputKind::presentation_complete,seq},*clock_content));
+  if(period->unsupported ||
+     period->state.session.phase!=FieldSessionPhase::period_end ||
+     period->state.retained_defense_action!=2 ||
+     period->state.session.keeper_menu_action)
+   throw std::runtime_error("Saved arrival period-end clock mismatch: "+
+    (period->unsupported ? std::string(capability_name(*period->unsupported))+": "+period->diagnostic :
+     "phase="+std::to_string(unsigned(period->state.session.phase))));
+  (void)checkpoint(period->state);
+ }
+}
+
+static void test_shot_pass_defender_save_provenance(const captain::MatchContentIdentity& identity) {
+ using namespace captain;
+ const auto roundtrip=[&](const PhaseSessionState& s,MatchTimingMode mode,std::optional<std::uint8_t> retained){
+  auto mr=std::make_unique<MatchRuntimeState>();
+  mr->session=s;
+  mr->mode=mode;
+  mr->demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+  mr->retained_defense_action=retained;
+  std::ostringstream out(std::ios::binary);
+  write_match_save(out,*mr,identity);
+  std::istringstream in(out.str(),std::ios::binary);
+  const auto loaded=load_match_save(in,identity);
+  std::ostringstream again(std::ios::binary);
+  write_match_save(again,loaded,identity);
+  if(again.str()!=out.str())throw std::runtime_error("Shot pass save did not roundtrip byte-identically");
+ };
+ const auto rejects=[&](const PhaseSessionState& s,MatchTimingMode mode,std::optional<std::uint8_t> retained){
+  auto mr=std::make_unique<MatchRuntimeState>();
+  mr->session=s;
+  mr->mode=mode;
+  mr->demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+  mr->retained_defense_action=retained;
+  bool threw=false;
+  try{
+   std::ostringstream out(std::ios::binary);
+   write_match_save(out,*mr,identity);
+  }catch(const std::invalid_argument&){threw=true;}
+  if(!threw)throw std::runtime_error("Shot pass accepted invalid retained defensive action");
+ };
+ const auto check_both=[&](const PhaseSessionState& s,std::optional<std::uint8_t> retained){
+  roundtrip(s,MatchTimingMode::original_backed,retained);
+  roundtrip(s,MatchTimingMode::provisional_demo,retained);
+ };
+ const auto reject_both=[&](const PhaseSessionState& s,std::optional<std::uint8_t> retained){
+  rejects(s,MatchTimingMode::original_backed,retained);
+  rejects(s,MatchTimingMode::provisional_demo,retained);
+ };
+ ContactPreludeContent clock{};clock.field_elapsed[5]=1;clock.defender_status[2]=6;
+ ExperienceContent exp{};exp.stage_bases[0]=4;exp.reward_factors[1]=64;
+ const AreaPassComparisonContent zero_range{0,0,0,{192,128,64,0}};
+ auto s49=std::make_unique<PhaseSessionState>();
+ s49->phase=FieldSessionPhase::ball_arrival_callback;
+ s49->lifecycle=ClassicMatchLifecycleContext{
+  ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+ s49->experience=ExperienceState{};
+ s49->score=MatchScoreContext{2,1,4};
+ s49->recovery=RecoveryContext{16,0,0,0,0,0};
+ s49->control=ControlContext{10,0,1,128,0,0,0};
+ s49->scheduling=SchedulingContext{};
+ s49->scheduling->selected_ids={12,13,0,0,0};
+ s49->action=ActionContext{0,0,224,12,0,0,0,9};
+ s49->human_defense_choices=HumanDefenseChoices{{6,255,255,255,0},{0,0,0,0,0}};
+ s49->shot_flight=ShotFlightContext{99,221,255,true};
+ s49->ball_trajectory=BallTrajectoryContext{196u<<8,124u<<8,0,0,0,0};
+ s49->area_defender_cursor=1;
+ s49->area_sequence_result=255;
+ s49->current.clock={12,3,128,0,0};
+ auto& f=s49->current.field;
+ f.side=0;f.ball_owner=7;f.ball_x=196;f.ball_y=124;f.ball_cell=field_cell_at(196,124);
+ f.selected_defenders=2;f.movement_region=135;
+ for(auto& p:f.roster)p={2,0,300};
+ for(auto& m:f.motion){m.x=196u<<8;m.y=124u<<8;}
+ {
+  bool rejected=false;
+  try{(void)continue_session_unopposed_arrival(*s49);}catch(const std::invalid_argument&){rejected=true;}
+  if(!rejected)throw std::runtime_error("Lifecycle loose-ball arrival unexpectedly entered 150 without saved flag");
+ }
+ auto s150_state=std::make_unique<PhaseSessionState>(*s49);
+ s150_state->phase=FieldSessionPhase::shot_pass_defenders_pending;
+ s150_state->area_defender_cursor=0;
+ s150_state->area_sequence_result=255;
+ const auto& s150=*s150_state;
+ const auto s151=acknowledge_area_pass_defender_announcement(s150);
+ auto prep=std::make_unique<PhaseSessionState>(s151);
+ prep->phase=FieldSessionPhase::shot_pass_defender_prepared;
+ prep->area_pass_contact=AreaPassContactContext{0,50};
+ prep->recovery->opposing_player=12;
+ const auto s152=*prep;
+ prep->current.field.random_first=0;prep->current.field.random_second=0;
+ const auto s153=compare_area_pass_defender(*prep,32,0,zero_range);
+ const auto s154=restore_area_pass_ball_variant(s153);
+ const auto s155=acknowledge_area_pass_result(s154,64,0);
+ const auto s156=advance_area_pass_nonterminal(s155,clock,exp);
+ auto done_in=std::make_unique<PhaseSessionState>(s156);
+ done_in->current.field.selected_defenders=1;
+ done_in->scheduling->selected_ids={12,0,0,0,0};
+ const auto s157=advance_area_pass_defender(*done_in);
+ auto add_in=std::make_unique<PhaseSessionState>(s155);
+ add_in->current.clock.remaining=1;add_in->current.clock.extra_time=5;
+ add_in->current.clock.script_flags=0;add_in->current.clock.ball_mode=0;
+ const auto s158=advance_area_pass_nonterminal(*add_in,clock,exp);
+ auto end_in=std::make_unique<PhaseSessionState>(s155);
+ end_in->current.clock.remaining=0;end_in->current.clock.extra_time=0;
+ const auto s159=advance_area_pass_nonterminal(*end_in,clock,exp);
+ for(const auto* st:{&s150,&s151,&s152,&s157}){
+  check_both(*st,std::uint8_t{2});
+  check_both(*st,std::uint8_t{9});
+ }
+ for(const auto* st:{&s153,&s154,&s155,&s156,&s158,&s159}){
+  check_both(*st,std::nullopt);
+  check_both(*st,std::uint8_t{2});
+  for(const auto bad:{std::uint8_t{0},std::uint8_t{1},std::uint8_t{3},std::uint8_t{6},std::uint8_t{9}})
+   reject_both(*st,bad);
+ }
+ auto kma153=std::make_unique<PhaseSessionState>(s153);
+ kma153->human_defense_choices.reset();
+ kma153->special_move_context=SpecialMoveSessionContext{};
+ kma153->special_move_context->story_stage2b=std::uint8_t{3};
+ kma153->keeper_menu_action=std::uint8_t{2};
+ check_both(*kma153,std::uint8_t{2});
+ reject_both(*kma153,std::uint8_t{5});
+ auto ret49=std::make_unique<PhaseSessionState>(*s49);
+ ret49->lifecycle.reset();
+ ret49->human_defense_choices.reset();
+ ret49->area_defender_cursor=0;
+ ret49->area_sequence_result=255;
+ ret49->saved_ball_flight_flag=1;
+ ret49->ball_trajectory->flags=1;
+ const auto r150=continue_session_unopposed_arrival(*ret49);
+ const auto r151=acknowledge_area_pass_defender_announcement(r150);
+ const auto r152=prepare_area_pass_defender(r151,50);
+ auto r152_cmp=std::make_unique<PhaseSessionState>(r152);
+ r152_cmp->current.field.random_first=0;r152_cmp->current.field.random_second=0;
+ const auto r153=compare_area_pass_defender(*r152_cmp,32,0,zero_range);
+ const auto r154=restore_area_pass_ball_variant(r153);
+ const auto r155=acknowledge_area_pass_result(r154,64,0);
+ const auto r156=advance_area_pass_nonterminal(r155,clock,exp);
+ auto r156_done=std::make_unique<PhaseSessionState>(r156);
+ r156_done->current.field.selected_defenders=1;
+ r156_done->scheduling->selected_ids={12,0,0,0,0};
+ const auto r157=advance_area_pass_defender(*r156_done);
+ auto r155_add=std::make_unique<PhaseSessionState>(r155);
+ r155_add->current.clock.remaining=1;r155_add->current.clock.extra_time=5;
+ r155_add->current.clock.script_flags=0;r155_add->current.clock.ball_mode=0;
+ const auto r158=advance_area_pass_nonterminal(*r155_add,clock,exp);
+ auto r155_end=std::make_unique<PhaseSessionState>(r155);
+ r155_end->current.clock.remaining=0;r155_end->current.clock.extra_time=0;
+ const auto r159=advance_area_pass_nonterminal(*r155_end,clock,exp);
+ for(const auto* st:{&r150,&r151,&r152,&r157}){
+  check_both(*st,std::uint8_t{2});
+  check_both(*st,std::uint8_t{6});
+  reject_both(*st,std::uint8_t{9});
+ }
+ for(const auto* st:{&r153,&r154,&r155,&r156,&r158,&r159}){
+  check_both(*st,std::uint8_t{2});
+  for(const auto bad:{std::uint8_t{0},std::uint8_t{1},std::uint8_t{3},std::uint8_t{6},std::uint8_t{9}})
+   reject_both(*st,bad);
+ }
+}
+
+static void test_flight_contact_save_provenance(const captain::MatchContentIdentity& identity) {
+ using namespace captain;
+ const auto roundtrip=[&](const PhaseSessionState& s,MatchTimingMode mode,std::optional<std::uint8_t> retained){
+  auto mr=std::make_unique<MatchRuntimeState>();
+  mr->session=s;
+  mr->mode=mode;
+  mr->demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+  mr->retained_defense_action=retained;
+  mr->ball_fraction=MatchBallFraction{17,211};
+  std::ostringstream out(std::ios::binary);
+  write_match_save(out,*mr,identity);
+  std::istringstream in(out.str(),std::ios::binary);
+  const auto loaded=load_match_save(in,identity);
+  std::ostringstream again(std::ios::binary);
+  write_match_save(again,loaded,identity);
+  if(again.str()!=out.str())throw std::runtime_error("Flight contact save did not roundtrip byte-identically");
+ };
+ const auto rejects=[&](const PhaseSessionState& s,MatchTimingMode mode,std::optional<std::uint8_t> retained){
+  auto mr=std::make_unique<MatchRuntimeState>();
+  mr->session=s;
+  mr->mode=mode;
+  mr->demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+  mr->retained_defense_action=retained;
+  mr->ball_fraction=MatchBallFraction{17,211};
+  bool threw=false;
+  try{
+   std::ostringstream out(std::ios::binary);
+   write_match_save(out,*mr,identity);
+  }catch(const std::invalid_argument&){threw=true;}
+  if(!threw)throw std::runtime_error("Flight contact accepted invalid retained defensive action");
+ };
+ const auto check_both=[&](const PhaseSessionState& s,std::optional<std::uint8_t> retained){
+  roundtrip(s,MatchTimingMode::original_backed,retained);
+  roundtrip(s,MatchTimingMode::provisional_demo,retained);
+ };
+ const auto reject_both=[&](const PhaseSessionState& s,std::optional<std::uint8_t> retained){
+  rejects(s,MatchTimingMode::original_backed,retained);
+  rejects(s,MatchTimingMode::provisional_demo,retained);
+ };
+ ShotContent content{};
+ content.field_players.ordinary.fill(0);
+ content.field_players.skills.resize(1);
+ content.defense.skill_selectors[0]={1,1,1};
+ content.defense.moves[0]={{0,0,23,1}};
+ content.defense.strength_curve.fill(78);
+ content.flight=FlightContactContent{};
+ content.flight->defense_actions={0,2};
+ content.flight->eligibility={0,0};
+ content.flight->variation={{{1,128},{1,0}}};
+ content.flight->thresholds[0]={200,100,50,0};
+ content.experience=ExperienceContent{};
+ content.experience->player_mappings[2]=0;
+ content.experience->stage_bases[0]=64;
+ content.experience->reward_factors[1]=12;
+ content.experience->reward_factors[2]=12;
+ content.contact=ContactPreludeContent{};
+ content.contact->field_elapsed[0]=2;
+ content.contact->field_elapsed[1]=1;
+ content.contact->defender_status[0]=6;
+ FieldEncounterPresentation obs{};
+ obs.facing=64;obs.motion=2;obs.display_flags=std::uint8_t{3};obs.effect_random_first=std::uint8_t{128};
+ for(const bool loose:{false,true})for(const bool with_special:{true,false}) {
+  auto base=std::make_unique<PhaseSessionState>();
+  base->phase=FieldSessionPhase::ball_arrival_callback;
+  base->lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  base->action=ActionContext{0,0,0,0,0,252,101,61};
+  base->control=ControlContext{};base->control->controlled_player=1;
+  base->recovery=RecoveryContext{0,131,0,2,0,3};
+  base->scheduling=SchedulingContext{};
+  base->scheduling->selected_ids={12,13,0,0,0};
+  base->experience=ExperienceState{};
+  base->score=MatchScoreContext{};
+  if(with_special) {
+   base->special_move_context=SpecialMoveSessionContext{};
+   base->special_move_context->move_cost43f=std::uint16_t{90};
+   base->special_move_context->defense_effect445=std::uint8_t{81};
+   base->special_move_context->defense_subtype43e=std::uint8_t{17};
+  }
+  auto& f=base->current.field;
+  f.side=0;f.ball_owner=6;f.ball_x=204;f.ball_y=124;f.ball_cell=field_cell_at(204,124);
+  f.selected_defenders=2;
+  for(auto& p:f.roster)p={2,0,400};
+  f.roster[6].stamina=500;
+  for(auto& m:f.motion){m.x=(204u<<8)|17u;m.y=(124u<<8)|211u;}
+  base->current.clock.remaining=137;
+  base->area_defender_cursor=224;base->area_sequence_result=3;
+  base->shot_flight=ShotFlightContext{18,f.ball_cell,255,loose};
+  base->ball_trajectory=BallTrajectoryContext{(204u<<8)|17u,(124u<<8)|211u,7,11,3,0};
+  const auto pending=begin_special_flight_contacts(*base);
+  for(const auto r:{std::optional<std::uint8_t>{},std::optional<std::uint8_t>{std::uint8_t{0}},
+      std::optional<std::uint8_t>{std::uint8_t{2}},std::optional<std::uint8_t>{std::uint8_t{9}}})
+   check_both(pending,r);
+  const auto compared=compare_special_flight_contact(pending,content);
+  check_both(compared,std::nullopt);
+  check_both(compared,std::uint8_t{0});
+  reject_both(compared,std::uint8_t{2});
+  reject_both(compared,std::uint8_t{9});
+  auto loop_next=finish_special_flight_contact(compared,obs,content).state;
+  loop_next.phase=FieldSessionPhase::flight_contact_pending;
+  check_both(loop_next,std::nullopt);
+  check_both(loop_next,std::uint8_t{0});
+  reject_both(loop_next,std::uint8_t{2});
+  auto clock_base=std::make_unique<PhaseSessionState>(*base);
+  clock_base->current.clock.remaining=1;clock_base->current.clock.extra_time=2;
+  const auto clock_cmp=compare_special_flight_contact(begin_special_flight_contacts(*clock_base),content);
+  auto added=finish_special_flight_contact(clock_cmp,obs,content).state;
+  added.phase=FieldSessionPhase::flight_contact_added_time;
+  check_both(added,std::nullopt);
+  check_both(added,std::uint8_t{0});
+  reject_both(added,std::uint8_t{2});
+ }
+}
+
+static void test_pre_restart_oob_save_provenance(const captain::MatchContentIdentity& identity) {
+ using namespace captain;
+ const auto roundtrip=[&](const PhaseSessionState& s,MatchTimingMode mode,std::optional<std::uint8_t> retained){
+  auto mr=std::make_unique<MatchRuntimeState>();
+  mr->session=s;mr->mode=mode;
+  mr->demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+  mr->retained_defense_action=retained;
+  mr->ball_fraction=MatchBallFraction{17,211};
+  std::ostringstream out(std::ios::binary);write_match_save(out,*mr,identity);
+  std::istringstream in(out.str(),std::ios::binary);const auto loaded=load_match_save(in,identity);
+  std::ostringstream again(std::ios::binary);write_match_save(again,loaded,identity);
+  if(again.str()!=out.str())throw std::runtime_error("Pre-8CA4 OOB save did not roundtrip byte-identically");
+ };
+ const auto rejects=[&](const PhaseSessionState& s,MatchTimingMode mode,std::optional<std::uint8_t> retained){
+  auto mr=std::make_unique<MatchRuntimeState>();
+  mr->session=s;mr->mode=mode;
+  mr->demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+  mr->retained_defense_action=retained;
+  mr->ball_fraction=MatchBallFraction{17,211};
+  bool threw=false;
+  try{std::ostringstream out(std::ios::binary);write_match_save(out,*mr,identity);}
+  catch(const std::invalid_argument&){threw=true;}
+  if(!threw)throw std::runtime_error("Pre-8CA4 OOB accepted invalid retained defensive action");
+ };
+ const auto check_both=[&](const PhaseSessionState& s,std::optional<std::uint8_t> retained){
+  roundtrip(s,MatchTimingMode::original_backed,retained);
+  roundtrip(s,MatchTimingMode::provisional_demo,retained);
+ };
+ const auto reject_both=[&](const PhaseSessionState& s,std::optional<std::uint8_t> retained){
+  rejects(s,MatchTimingMode::original_backed,retained);
+  rejects(s,MatchTimingMode::provisional_demo,retained);
+ };
+ auto oob=std::make_unique<PhaseSessionState>();
+ oob->phase=FieldSessionPhase::boundary_restart;
+ oob->lifecycle=ClassicMatchLifecycleContext{
+  ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+ oob->experience=ExperienceState{};
+ oob->score=MatchScoreContext{0,0,4};
+ oob->action=ActionContext{1,0,225,12,0,0,0,8};
+ oob->recovery=RecoveryContext{13,0,1,0,0,0};
+ oob->control=ControlContext{10,0,1,128,0,0,0};
+ oob->scheduling=SchedulingContext{};
+ oob->scheduling->selected_ids={13,14,15,0,0};
+ oob->human_defense_choices=HumanDefenseChoices{{2,6,1,255,0},{}};
+ oob->area_defender_cursor=0;
+ oob->area_sequence_result=2;
+ oob->current.clock={120,0,0,0,0};
+ auto& f=oob->current.field;
+ f.side=0;f.ball_owner=10;f.ball_x=97;f.ball_y=60;f.ball_cell=36;f.selected_defenders=3;
+ for(const auto retained:{std::uint8_t{0},std::uint8_t{2},std::uint8_t{6},std::uint8_t{7},std::uint8_t{8},std::uint8_t{9}})
+  check_both(*oob,retained);
+ reject_both(*oob,std::uint8_t{10});
+ auto kma_bad=std::make_unique<PhaseSessionState>(*oob);
+ kma_bad->keeper_menu_action=std::uint8_t{2};
+ check_both(*kma_bad,std::uint8_t{2});
+ reject_both(*kma_bad,std::uint8_t{5});
+ auto contact_oob=std::make_unique<PhaseSessionState>(*oob);
+ contact_oob->area_contact=AreaContactContext{0,2,0,0,12,50,4,1,128,2,false};
+ check_both(*contact_oob,std::uint8_t{2});
+ reject_both(*contact_oob,std::uint8_t{1});
+ auto non_life=std::make_unique<PhaseSessionState>(*oob);
+ non_life->lifecycle.reset();
+ non_life->human_defense_choices.reset();
+ rejects(*non_life,MatchTimingMode::original_backed,std::uint8_t{2});
 }
 
 static void random_provenance_save_tests() {
@@ -7271,6 +7702,189 @@ for(unsigned k=0;k<6;k++){auto bad=s;auto ev=client_input(bad,0,0);if(k==0)ev.he
 auto neutral=step_match(s,client_input(s,0,0),c);auto held=step_match(s,client_input(s,128,0),c);if(neutral.unsupported||held.unsupported||serial(neutral.state)!=serial(held.state))throw std::runtime_error("announcement stopped or held differs");if(neutral.events.size()!=1||neutral.events[0].presentation.kind!=ControlPresentationKind::script||neutral.events[0].presentation.id!=2)throw std::runtime_error("wrong defender request");auto pending=neutral.state;if(static_cast<unsigned>(pending.session.phase)!=519||pending.session.control->motion_requested!=2||pending.session.area_defender_cursor!=0||pending.session.recovery->opposing_player!=0)throw std::runtime_error("pending advanced too early");auto bytes=serial(pending);std::istringstream load(bytes,std::ios::binary);pending=load_match_save(load,id);if(serial(pending)!=bytes)throw std::runtime_error("pending save roundtrip");auto ev=client_input(pending,0,0);if(ev.kind!=MatchInputKind::tick)throw std::runtime_error("ack without paint");auto blocked=step_match(pending,ev,c);if(!blocked.unsupported||serial(blocked.state)!=bytes)throw std::runtime_error("advanced before paint");auto ack=client_input(pending,1,1,true);if(ack.kind!=MatchInputKind::presentation_complete || ack.held || ack.pressed)throw std::runtime_error("paint acknowledgement invalid");auto done=step_match(pending,ack,c);if(done.unsupported||static_cast<unsigned>(done.state.session.phase)!=520||done.state.session.area_defender_cursor!=0||done.state.session.control->motion_requested!=0||done.state.session.recovery->opposing_player!=0)throw std::runtime_error("pre-wait boundary mismatch");auto orig=read_clock122_menu(std::string(argv[5])+"/clock113-announce-before-wait.cmjsession");auto normalized=done.state.session;normalized.phase=FieldSessionPhase::keeper_area_attack_prepared;std::ostringstream o(std::ios::binary);write_phase_session(o,normalized);auto a=o.str();for(unsigned j=11;j<383;j++)if(j!=258&&a[j]!=orig[j])throw std::runtime_error("original mismatch "+std::to_string(j));auto post=serial(done.state);std::istringstream reload(post,std::ios::binary);if(serial(load_match_save(reload,id))!=post)throw std::runtime_error("wait save roundtrip");auto stop=step_match(done.state,client_input(done.state,0,0),c);if(!stop.unsupported||serial(stop.state)!=post)throw std::runtime_error("original 20-frame wait was skipped");std::cout<<"PASS first defender pending/ack, stop before original wait\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}
 
 
+static void test_flight_contact_active_added_time_e233(const captain::MatchContentIdentity& identity) {
+ using namespace captain;
+ const auto make_match_content=[&](unsigned code) {
+  auto mc=std::make_unique<MatchContent>();
+  auto& c=mc->data.emplace();
+  c.field_players.ordinary.fill(0);
+  c.field_players.skills.resize(1);
+  c.defense.skill_selectors[0]={1,1,1};
+  c.defense.moves[0]={{0,0,23,1}};
+  c.defense.strength_curve.fill(78);
+  c.flight=FlightContactContent{};
+  c.flight->defense_actions={0,2};
+  c.flight->eligibility={0,0};
+  c.flight->variation={{{1,128},{1,0}}};
+  c.flight->thresholds[0]=code==3?std::array<std::uint8_t,4>{230,180,120,0}:std::array<std::uint8_t,4>{80,50,25,0};
+  c.experience=ExperienceContent{};
+  c.experience->player_mappings[2]=0;
+  c.experience->stage_bases[0]=64;
+  c.experience->reward_factors[1]=12;
+  c.experience->reward_factors[2]=12;
+  c.contact=ContactPreludeContent{};
+  c.contact->field_elapsed[0]=2;
+  c.contact->field_elapsed[1]=1;
+  c.contact->defender_status[0]=6;
+  c.field_encounter_comparison=FieldEncounterComparisonContent{};
+  c.field_encounter_flow=FieldEncounterFlowContent{};
+  c.movement=FieldPhaseContent{};
+  c.movement->profiles.speeds.push_back({0,0});
+  c.movement->geometry.direction_thresholds.fill(65535);
+  for(auto& row:c.movement->targets.on_ball)row.fill(240);
+  for(auto& row:c.movement->targets.off_ball)row.fill(240);
+  return mc;
+ };
+ const auto make_added_state=[&](std::uint8_t side,unsigned code,std::uint8_t script_flags,bool with_lifecycle) {
+  const auto mc=make_match_content(code);
+  const auto& content=*mc->data;
+  auto base=std::make_unique<PhaseSessionState>();
+  base->phase=FieldSessionPhase::ball_arrival_callback;
+  if(with_lifecycle)base->lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  base->action=ActionContext{0,0,0,0,0,252,101,61};
+  base->control=ControlContext{};base->control->controlled_player=1;
+  base->recovery=RecoveryContext{0,131,0,2,0,3};
+  base->scheduling=SchedulingContext{};
+  base->scheduling->selected_ids=side?std::array<std::uint8_t,5>{1,code==3?std::uint8_t{0}:std::uint8_t{2},0,0,0}:
+   std::array<std::uint8_t,5>{12,code==3?std::uint8_t{0}:std::uint8_t{13},0,0,0};
+  base->experience=ExperienceState{};
+  base->score=MatchScoreContext{};
+  base->special_move_context=SpecialMoveSessionContext{};
+  base->special_move_context->move_cost43f=std::uint16_t{90};
+  base->special_move_context->defense_effect445=std::uint8_t{81};
+  base->special_move_context->defense_subtype43e=std::uint8_t{17};
+  auto& f=base->current.field;
+  f.side=side;f.ball_owner=static_cast<std::uint8_t>(side+6u);
+  f.ball_x=side?52:204;f.ball_y=124;f.ball_cell=field_cell_at(f.ball_x,f.ball_y);
+  f.selected_defenders=static_cast<std::uint8_t>(code==3?1:2);
+  for(auto& p:f.roster)p={2,0,400};
+  f.roster[f.ball_owner].stamina=500;
+  for(auto& m:f.motion){m.x=(unsigned(f.ball_x)<<8)|17u;m.y=(unsigned(f.ball_y)<<8)|211u;}
+  base->current.clock={1,2,0,script_flags,0};
+  base->area_defender_cursor=224;base->area_sequence_result=3;
+  base->shot_flight=ShotFlightContext{18,f.ball_cell,255,false};
+  base->ball_trajectory=BallTrajectoryContext{static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|17u),
+   static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|211u),7,11,3,0};
+  const auto cmp=compare_special_flight_contact(begin_special_flight_contacts(*base),content);
+  FieldEncounterPresentation obs{};obs.facing=64;obs.motion=2;obs.display_flags=std::uint8_t{3};obs.effect_random_first=std::uint8_t{128};
+  auto added=finish_special_flight_contact(cmp,obs,content).state;
+  if(added.area_sequence_result!=code)throw std::runtime_error("Unexpected flight contact result in added-time test");
+  added.phase=FieldSessionPhase::flight_contact_added_time;
+  added.control->travel_accumulator=4660;
+  added.control->motion_requested=5;
+  added.experience->totals[10]=0x552a;
+  return added;
+ };
+ const auto roundtrip=[&](const MatchRuntimeState& m) {
+  std::ostringstream out(std::ios::binary);write_match_save(out,m,identity);
+  std::istringstream in(out.str(),std::ios::binary);auto loaded=load_match_save(in,identity);
+  std::ostringstream again(std::ios::binary);write_match_save(again,loaded,identity);
+  if(out.str()!=again.str())throw std::runtime_error("Flight added-time roundtrip changed bytes");
+ };
+ const auto expect_banner=[&](const std::vector<MatchEvent>& events,std::uint8_t entry_side,bool expect_wait) {
+  std::vector<ControlPresentationRequest> expected{{ControlPresentationKind::script,30},{ControlPresentationKind::field_map,0}};
+  if(entry_side==0)expected.push_back({ControlPresentationKind::display,48});
+  else{expected.push_back({ControlPresentationKind::display,49});expected.push_back({ControlPresentationKind::display,50});}
+  if(expect_wait)expected.push_back({ControlPresentationKind::wait_frames,1});
+  if(events.size()!=expected.size())throw std::runtime_error("Flight added-time E233 presentation count mismatch");
+  for(std::size_t i=0;i<expected.size();++i)
+   if(events[i].presentation.kind!=expected[i].kind || events[i].presentation.id!=expected[i].id)
+    throw std::runtime_error("Flight added-time E233 presentation order/id mismatch");
+ };
+ for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+  // 1. Both entry sides on multi-defender continuation prepend E233 banner before wait_frames(1).
+  for(const std::uint8_t side:{std::uint8_t{0},std::uint8_t{11}}) {
+   auto mr=std::make_unique<MatchRuntimeState>();
+   mr->session=make_added_state(side,0,128,true);
+   mr->mode=mode;mr->retained_defense_action=std::uint8_t{0};mr->ball_fraction=MatchBallFraction{17,211};
+   mr->random_values_known=mode==MatchTimingMode::original_backed;
+   if(mode==MatchTimingMode::provisional_demo)mr->demo_rng=1392488057u;
+   mr->last_sequence=10;project_field_random_memory(mr->session.current.field,mr->random_memory);
+   roundtrip(*mr);
+   auto mc=make_match_content(0);
+   if(mode==MatchTimingMode::original_backed) {
+    mc->field_encounter_observation=FieldEncounterObservation{};
+    mc->field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::nullopt};
+   }
+   const auto stepped=step_match(*mr,{MatchInputKind::presentation_complete,11,0,0},*mc);
+   if(stepped.unsupported)throw std::runtime_error(std::string("Active flight added-time stopped: ")+stepped.diagnostic);
+   expect_banner(stepped.events,side,true);
+   if(stepped.state.session.phase!=FieldSessionPhase::flight_contact_pending ||
+      stepped.state.session.current.clock.script_flags!=128 || stepped.state.session.current.clock.ball_mode!=128 ||
+      stepped.state.session.control->travel_accumulator!=0 || stepped.state.session.control->display_parameter!=2 ||
+      stepped.state.session.control->motion_requested!=0 || (stepped.state.session.experience->totals[10]>>8)!=1)
+    throw std::runtime_error("Active flight added-time next_defender state differs from 1F:E233");
+   roundtrip(stepped.state);
+  }
+  // 2. Entry side=0 intercept flips side to 11 AFTER 1F:E233, so HUD still emits display 48.
+  {
+   auto mr=std::make_unique<MatchRuntimeState>();
+   mr->session=make_added_state(0,3,128,true);
+   mr->mode=mode;mr->retained_defense_action=std::uint8_t{0};mr->ball_fraction=MatchBallFraction{17,211};
+   mr->random_values_known=mode==MatchTimingMode::original_backed;
+   if(mode==MatchTimingMode::provisional_demo)mr->demo_rng=1392488057u;
+   mr->last_sequence=20;project_field_random_memory(mr->session.current.field,mr->random_memory);
+   roundtrip(*mr);
+   auto mc=make_match_content(3);
+   if(mode==MatchTimingMode::original_backed) {
+    mc->field_encounter_observation=FieldEncounterObservation{};
+    mc->field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::nullopt};
+    mc->field_encounter_observation->random_values=std::array<std::uint8_t,2>{11,22};
+    mc->field_encounter_observation->movement_motion532=std::uint8_t{4};
+   }
+   const auto stepped=step_match(*mr,{MatchInputKind::presentation_complete,21,0,0},*mc);
+   if(stepped.unsupported)throw std::runtime_error(std::string("Active flight intercept stopped: ")+stepped.diagnostic);
+   expect_banner(stepped.events,0,false);
+   if(stepped.state.session.phase!=FieldSessionPhase::player_control ||
+      stepped.state.session.current.field.side!=11 ||
+      stepped.state.session.current.clock.script_flags!=128 || stepped.state.session.current.clock.ball_mode!=128 ||
+      stepped.state.session.control->travel_accumulator!=0 || stepped.state.session.control->display_parameter!=2 ||
+      (stepped.state.session.experience->totals[10]>>8)!=1)
+    throw std::runtime_error("Active flight intercept added-time did not preserve entry-side E233 banner");
+   roundtrip(stepped.state);
+  }
+  // 3. Inactive $0615 (script_flags == 0) emits only wait_frames(1) without E233 banner.
+  {
+   auto mr=std::make_unique<MatchRuntimeState>();
+   mr->session=make_added_state(11,0,0,true);
+   mr->mode=mode;mr->retained_defense_action=std::uint8_t{0};mr->ball_fraction=MatchBallFraction{17,211};
+   mr->random_values_known=mode==MatchTimingMode::original_backed;
+   if(mode==MatchTimingMode::provisional_demo)mr->demo_rng=1392488057u;
+   mr->last_sequence=30;project_field_random_memory(mr->session.current.field,mr->random_memory);
+   auto mc=make_match_content(0);
+   if(mode==MatchTimingMode::original_backed) {
+    mc->field_encounter_observation=FieldEncounterObservation{};
+    mc->field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::nullopt};
+   }
+   const auto stepped=step_match(*mr,{MatchInputKind::presentation_complete,31,0,0},*mc);
+   if(stepped.unsupported || stepped.events.size()!=1 ||
+      stepped.events[0].presentation.kind!=ControlPresentationKind::wait_frames ||
+      stepped.events[0].presentation.id!=1 || stepped.state.session.current.clock.script_flags)
+    throw std::runtime_error("Inactive $0615 falsely emitted E233 banner");
+  }
+  // 4. !lifecycle with active $0615 bit 128 rejects atomically without mutating state.
+  {
+   auto mr=std::make_unique<MatchRuntimeState>();
+   mr->session=make_added_state(11,0,128,false);
+   mr->mode=mode;mr->retained_defense_action=std::uint8_t{0};mr->ball_fraction=MatchBallFraction{17,211};
+   mr->random_values_known=mode==MatchTimingMode::original_backed;
+   if(mode==MatchTimingMode::provisional_demo)mr->demo_rng=1392488057u;
+   mr->last_sequence=40;project_field_random_memory(mr->session.current.field,mr->random_memory);
+   std::ostringstream before(std::ios::binary);write_match_save(before,*mr,identity);
+   auto mc=make_match_content(0);
+   if(mode==MatchTimingMode::original_backed) {
+    mc->field_encounter_observation=FieldEncounterObservation{};
+    mc->field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::nullopt};
+   }
+   const auto stepped=step_match(*mr,{MatchInputKind::presentation_complete,41,0,0},*mc);
+   std::ostringstream after(std::ios::binary);write_match_save(after,stepped.state,identity);
+   if(!stepped.unsupported || before.str()!=after.str())
+    throw std::runtime_error("!lifecycle bit-128 flight added-time did not reject atomically");
+  }
+ }
+}
+
 int main(int argc,char** argv) try {
 #ifdef _WIN32
  _set_error_mode(_OUT_TO_STDERR);
@@ -7518,6 +8132,10 @@ int main(int argc,char** argv) try {
  test_goal_kickoff(deferred_human_shot_test->state,deferred_human_shot_test->content,deferred_human_shot_test->identity);
  test_unopposed_ai_pass(deferred_unopposed_ai_pass_test->state,deferred_unopposed_ai_pass_test->content,deferred_unopposed_ai_pass_test->identity);
  test_opponent_shot_gate(deferred_unopposed_ai_pass_test->state,deferred_unopposed_ai_pass_test->content,deferred_unopposed_ai_pass_test->identity);
+ test_shot_pass_defender_save_provenance(deferred_human_shot_test->identity);
+ test_flight_contact_save_provenance(deferred_human_shot_test->identity);
+ test_pre_restart_oob_save_provenance(deferred_human_shot_test->identity);
+ test_flight_contact_active_added_time_e233(deferred_human_shot_test->identity);
  return result;
 } catch(const std::exception& e) {
  std::cerr<<"Match runtime test exception: "<<e.what()<<'\n';return 1;

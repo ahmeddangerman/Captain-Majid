@@ -31,6 +31,10 @@ CORE_SOURCES += engine/src/phase_session.cpp engine/src/phase_session_io.cpp
 CORE_SOURCES += engine/src/area_shot_continuation.cpp engine/src/area_shot_terminal.cpp
 CORE_SOURCES += engine/src/keeper_outcome_session.cpp
 CORE_SOURCES += engine/src/period_session.cpp
+CORE_SOURCES += engine/src/period_runtime.cpp
+CORE_SOURCES += engine/src/completion_runtime.cpp
+CORE_SOURCES += engine/src/classic_campaign_session.cpp
+CORE_SOURCES += engine/src/classic_kickoff_session.cpp
 CORE_SOURCES += engine/src/experience.cpp
 CORE_SOURCES += engine/src/recovery_session.cpp engine/src/keeper_session.cpp engine/src/keeper_save_session.cpp engine/src/goal_session.cpp engine/src/kickoff_selection.cpp engine/src/kickoff_formation.cpp engine/src/kickoff_session.cpp
 CORE_SOURCES += engine/src/control_travel.cpp
@@ -39,9 +43,30 @@ CORE_SOURCES += engine/src/control_input.cpp
 CORE_SOURCES += engine/src/control_tick.cpp
 CORE_SOURCES += engine/src/action_menu.cpp engine/src/session_shot.cpp engine/src/staged_shot.cpp engine/src/selected_dispatch.cpp engine/src/capture_clearance.cpp engine/src/clearance_race.cpp engine/src/clearance_handoff.cpp engine/src/restart_route.cpp engine/src/restart_options.cpp engine/src/attack_clock.cpp engine/src/approach_session.cpp engine/src/ball_velocity.cpp engine/src/ball_step.cpp engine/src/ball_flight_session.cpp
 CORE_SOURCES += engine/src/match_runtime.cpp engine/src/runtime_random.cpp engine/src/match_save.cpp engine/src/match_client.cpp engine/src/classic_localization.cpp engine/src/chr_tile.cpp engine/src/classic_result.cpp engine/src/classic_special_moves.cpp engine/src/classic_roster_setup.cpp engine/src/classic_wait_scheduler.cpp
-CORE_SOURCES += engine/src/classic_penalty_session.cpp engine/src/classic_campaign.cpp engine/src/classic_agy_tactics.cpp engine/src/classic_agy_password.cpp
+CORE_SOURCES += engine/src/classic_penalty_session.cpp engine/src/classic_campaign.cpp engine/src/classic_agy_tactics.cpp engine/src/classic_agy_password.cpp engine/src/classic_original_password.cpp
 CORE_SOURCES += engine/src/classic_agy_match_stats.cpp engine/src/classic_agy_input_map.cpp engine/src/classic_agy_match_flow.cpp
 CORE_SOURCES += engine/src/classic_agy_match_clock_view.cpp engine/src/field_encounter_session.cpp
+CLASSIC_TASK010_MODULES = classic_level_progression classic_penalty_order classic_penalty_round classic_original_penalty_session classic_original_campaign_progression classic_progression_content classic_original_roster_progression classic_lifecycle classic_fixture_catalog classic_result_routes classic_campaign_cleanup classic_fixture_content classic_match_completion classic_fixture_roster classic_field_pass_session classic_home_pass_target_session classic_area_menu_session classic_away_area_menu_session initial_area_actions classic_keeper_event_tail classic_keeper_event_recovery classic_keeper_control_session classic_area_dribble_session classic_control_history classic_direct_keeper_session classic_direct_keeper_content classic_direct_keeper_result classic_penalty_launch \
+	classic_agy_audio_mixer classic_agy_event_triggers classic_agy_logic_rules \
+	classic_agy_mod_roster classic_agy_shader_presets classic_agy_sprite_pack \
+	classic_agy_story_dialogue classic_agy_net_session classic_agy_difficulty_profiles \
+	classic_agy_frontend_shell classic_agy_replay_theater classic_agy_save_slots \
+	classic_agy_coop_participants classic_agy_touch_controls classic_agy_mod_manifest \
+	classic_agy_script_vm classic_agy_character_assets classic_agy_scene_director classic_agy_widescreen_layout
+CORE_SOURCES += $(addprefix engine/src/,$(addsuffix .cpp,$(CLASSIC_TASK010_MODULES)))
+CORE_SOURCES += engine/src/classic_field_attack_choice.cpp
+CLASSIC_TASK010_TESTS = $(foreach task010_module,$(CLASSIC_TASK010_MODULES),build/$(subst _,-,$(task010_module))-tests)
+CLASSIC_TASK010_INTEGRATION_TESTS = original_penalty_session_io original_penalty_runtime classic_lifecycle_session_io classic_lifecycle_runtime classic_campaign_session_io classic_completion_runtime classic_period_owner classic_home_area_runtime classic_away_area_runtime classic_keeper_position_runtime classic_keeper_event_runtime classic_scored_restart_runtime retained_area_counter classic_restart_area_handoff classic_keeper_reentry_runtime classic_ball_history_io classic_ball_history_retirement classic_direct_keeper_runtime classic_direct_keeper_outlet
+CLASSIC_TASK010_TESTS += $(foreach task010_integration,$(CLASSIC_TASK010_INTEGRATION_TESTS),build/$(subst _,-,$(task010_integration))-tests)
+CLASSIC_AGY_PLATFORM_MODULES = classic_agy_audio_mixer classic_agy_character_assets classic_agy_coop_participants \
+	classic_agy_difficulty_profiles classic_agy_event_triggers classic_agy_mod_manifest classic_agy_frontend_shell \
+	classic_agy_logic_rules classic_agy_mod_roster classic_agy_net_session classic_agy_replay_theater classic_agy_save_slots \
+	classic_agy_scene_director classic_agy_script_vm classic_agy_shader_presets classic_agy_story_dialogue \
+	classic_agy_touch_controls classic_agy_widescreen_layout classic_agy_sprite_pack
+CLASSIC_AGY_PLATFORM_OBJECTS = $(addprefix build/core/,$(addsuffix .o,$(CLASSIC_AGY_PLATFORM_MODULES)))
+CLASSIC_TASK010_TESTS += build/classic-agy-platform-integration-tests
+CLASSIC_TASK010_SIMPLE_TESTS = $(filter-out build/classic-agy-save-slots-tests build/classic-agy-platform-integration-tests,$(CLASSIC_TASK010_TESTS))
+CLASSIC_TASK010_SCRATCH ?= $(CURDIR)/build/task010-test-scratch
 CORE_SOURCES += engine/src/boundary_restart_session.cpp engine/src/boundary_restart_content.cpp
 CORE_SOURCES += engine/src/restart_execution_provider.cpp
 CORE_SOURCES += engine/src/goal_foul_content.cpp engine/src/goal_foul_session.cpp
@@ -117,6 +142,9 @@ build/defender-tests: engine/tests/defender_tests.cpp $(CORE) $(HEADERS) | build
 build/shot-tests: engine/tests/shot_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/shot_tests.cpp $(CORE) -o $@
 
+build/shot-content-tests: engine/tests/shot_content_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/shot_content_tests.cpp $(CORE) -o $@
+
 build/energy-tests: engine/tests/energy_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/energy_tests.cpp $(CORE) -o $@
 
@@ -171,6 +199,9 @@ build/field-comparison-content-tests: engine/tests/field_comparison_content_test
 build/field-interruption-tests: engine/tests/field_interruption_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/field_interruption_tests.cpp $(CORE) -o $@
 
+build/contact-prelude-tests: engine/tests/contact_prelude_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/contact_prelude_tests.cpp $(CORE) -o $@
+
 build/session-shot-tests: engine/tests/session_shot_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/session_shot_tests.cpp $(CORE) -o $@
 
@@ -221,6 +252,9 @@ build/loose-arrival-tests: engine/tests/loose_arrival_tests.cpp $(CORE) $(HEADER
 
 build/keeper-session-tests: engine/tests/keeper_session_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/keeper_session_tests.cpp $(CORE) -o $@
+
+build/keeper-position-provenance-tests: engine/tests/keeper_position_provenance_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/keeper_position_provenance_tests.cpp $(CORE) -o $@
 
 build/keeper-save-session-tests: engine/tests/keeper_save_session_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) engine/tests/keeper_save_session_tests.cpp $(CORE) -o $@
@@ -393,6 +427,9 @@ build/classic-penalty-session-tests: engine/tests/classic_penalty_session_tests.
 build/classic-campaign-tests: engine/tests/classic_campaign_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
 
+build/classic-original-password-tests: engine/tests/classic_original_password_tests.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
 build/classic-agy-tactics-tests: engine/tests/classic_agy_tactics_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
 
@@ -410,6 +447,24 @@ build/classic-agy-match-flow-tests: engine/tests/classic_agy_match_flow_tests.cp
 
 build/classic-agy-match-clock-view-tests: engine/tests/classic_agy_match_clock_view_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
+define CLASSIC_TASK010_TEST_RULE
+build/$(subst _,-,$(1))-tests: engine/tests/$(1)_tests.cpp $(CORE) $(HEADERS) | build
+	$$(CXX) $$(CPPFLAGS) $$(CXXFLAGS) -UNDEBUG $$< $$(CORE) -o $$@
+endef
+$(foreach task010_module,$(CLASSIC_TASK010_MODULES) $(CLASSIC_TASK010_INTEGRATION_TESTS),$(eval $(call CLASSIC_TASK010_TEST_RULE,$(task010_module))))
+
+build/classic-agy-platform-integration-tests: engine/tests/classic_agy_platform_integration_tests.cpp $(CLASSIC_AGY_PLATFORM_OBJECTS) $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -DAGY_PLATFORM_WITH_SPRITES $< $(CLASSIC_AGY_PLATFORM_OBJECTS) $(CORE) -o $@
+
+build/classic-original-penalty-original-driver: engine/tests/classic_original_penalty_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG $< $(CORE) -o $@
+
+build/classic-lifecycle-original-driver: engine/tests/classic_lifecycle_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG $< $(CORE) -o $@
+
+build/classic-fixture-original-driver: engine/tests/classic_fixture_original_driver.cpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG $< $(CORE) -o $@
 
 build/field-encounter-session-tests: engine/tests/field_encounter_session_tests.cpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
@@ -463,12 +518,13 @@ build/boundary-restart-original-driver: engine/tests/boundary_restart_original_d
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
 
 
-check: build/classic-penalty-session-tests build/classic-campaign-tests build/classic-agy-tactics-tests build/classic-agy-password-tests
+check: build/classic-penalty-session-tests build/classic-campaign-tests build/classic-original-password-tests build/classic-agy-tactics-tests build/classic-agy-password-tests
 check: build/classic-agy-match-stats-tests build/classic-agy-input-map-tests build/classic-agy-match-flow-tests
 check: build/area-shot-pipeline-tests
 check: build/general-pass-session-tests
 check: build/general-pass-phase-tests
 check: build/classic-agy-match-clock-view-tests build/field-encounter-session-tests build/field-encounter-phase-tests build/field-encounter-content-tests
+check: $(CLASSIC_TASK010_TESTS)
 check: build/boundary-restart-session-tests build/boundary-restart-phase-tests build/boundary-restart-content-tests build/boundary-restart-continuation-tests
 check: build/restart-execution-provider-tests
 check: build/boundary-restart-legacy-tests
@@ -488,7 +544,7 @@ check: build/runtime-random-tests build/match-runtime-tests build/match-client-t
 check: build/pass-distance-cpu-tests build/ball-velocity-cpu-tests build/reference-save-tests build/reference-random-cpu-tests
 check: build/area-shot-continuation-tests build/area-shot-terminal-tests
 check: build/general-keeper-session-tests build/keeper-outcome-session-tests build/period-session-tests build/classic-period-runtime-tests
-check: build/pass-target-tests build/pass-distance-tests build/ai-action-candidate-tests build/defensive-move-inspection-tests build/defense-affordability-tests build/kickoff-session-tests build/kickoff-formation-tests build/kickoff-selection-tests build/goal-session-tests build/keeper-save-session-tests build/keeper-session-tests build/loose-arrival-tests build/ball-flight-session-tests build/ball-step-tests build/ball-velocity-tests build/approach-session-tests build/attack-clock-tests build/restart-options-tests build/restart-route-tests build/clearance-handoff-tests build/clearance-race-tests build/capture-clearance-tests build/selected-recovery-tests build/selected-dispatch-tests build/staged-shot-tests build/session-shot-tests build/field-interruption-tests build/field-comparison-content-tests build/complete-prepared-shot-tests build/prepared-keeper-tests build/prepared-attack-tests build/prepared-field-shot-tests build/prepared-defender-sequence-tests build/field-player-profile-tests build/core-tests build/defender-tests build/shot-tests build/energy-tests build/keeper-state-tests build/random-tests build/shot-sequence-tests build/defender-sequence-tests build/defender-outcome-tests build/ball-recovery-tests build/field-handoff-tests build/defender-selection-tests build/field-defender-preparation-tests build/captain-prototype
+check: build/pass-target-tests build/pass-distance-tests build/ai-action-candidate-tests build/defensive-move-inspection-tests build/defense-affordability-tests build/kickoff-session-tests build/kickoff-formation-tests build/kickoff-selection-tests build/goal-session-tests build/keeper-save-session-tests build/keeper-session-tests build/keeper-position-provenance-tests build/loose-arrival-tests build/ball-flight-session-tests build/ball-step-tests build/ball-velocity-tests build/approach-session-tests build/attack-clock-tests build/restart-options-tests build/restart-route-tests build/clearance-handoff-tests build/clearance-race-tests build/capture-clearance-tests build/selected-recovery-tests build/selected-dispatch-tests build/staged-shot-tests build/session-shot-tests build/field-interruption-tests build/contact-prelude-tests build/field-comparison-content-tests build/complete-prepared-shot-tests build/prepared-keeper-tests build/prepared-attack-tests build/prepared-field-shot-tests build/prepared-defender-sequence-tests build/field-player-profile-tests build/core-tests build/defender-tests build/shot-tests build/shot-content-tests build/energy-tests build/keeper-state-tests build/random-tests build/shot-sequence-tests build/defender-sequence-tests build/defender-outcome-tests build/ball-recovery-tests build/field-handoff-tests build/defender-selection-tests build/field-defender-preparation-tests build/captain-prototype
 	./build/runtime-random-tests
 	./build/classic-localization-tests
 	./build/chr-tile-tests
@@ -510,6 +566,13 @@ check: build/pass-target-tests build/pass-distance-tests build/ai-action-candida
 	./build/special-move-runtime_edge-tests
 	./build/special-opponent-runtime-tests
 	python3 engine/tests/special_move_export_tests.py
+	python3 tools/test_export_classic_progression.py
+	python3 tools/test_export_classic_fixture_catalog.py
+	python3 tools/test_export_initial_area_actions.py
+	python3 tools/test_export_direct_keeper_flow.py
+	python3 tools/test_export_classic_original_password.py
+	python3 tools/check_saved_classic_period_original.py --self-test
+	python3 tools/check_classic_fixture_views_original.py --self-test
 	./build/classic-roster-setup-tests
 	./build/classic-wait-scheduler-tests
 	./build/area-shot-pipeline-tests
@@ -530,8 +593,14 @@ check: build/pass-target-tests build/pass-distance-tests build/ai-action-candida
 	./build/field-encounter-phase-tests
 	./build/field-encounter-content-tests
 	./build/classic-agy-match-clock-view-tests
+	@for task010_test in $(CLASSIC_TASK010_SIMPLE_TESTS); do ./$$task010_test || exit $$?; done
+	mkdir -p "$(CLASSIC_TASK010_SCRATCH)/codex-scratch-task018-saves"
+	cd "$(CLASSIC_TASK010_SCRATCH)/codex-scratch-task018-saves" && "$(CURDIR)/build/classic-agy-save-slots-tests"
+	mkdir -p "$(CLASSIC_TASK010_SCRATCH)/classic-platform"
+	python3 engine/tests/run_classic_platform_integration.py --exe "$(CURDIR)/build/classic-agy-platform-integration-tests" --scratch-base "$(CLASSIC_TASK010_SCRATCH)/classic-platform"
 	./build/classic-penalty-session-tests
 	./build/classic-campaign-tests
+	./build/classic-original-password-tests
 	./build/classic-agy-tactics-tests
 	./build/classic-agy-password-tests
 	./build/classic-agy-match-stats-tests
@@ -558,6 +627,7 @@ check: build/pass-target-tests build/pass-distance-tests build/ai-action-candida
 	./build/goal-session-tests
 	./build/keeper-save-session-tests
 	./build/keeper-session-tests
+	./build/keeper-position-provenance-tests
 	./build/general-keeper-session-tests
 	./build/keeper-outcome-session-tests
 	./build/period-session-tests
@@ -581,6 +651,7 @@ check: build/pass-target-tests build/pass-distance-tests build/ai-action-candida
 	./build/staged-shot-tests
 	./build/session-shot-tests
 	./build/field-interruption-tests
+	./build/contact-prelude-tests
 	./build/field-comparison-content-tests
 	./build/complete-prepared-shot-tests
 	./build/prepared-keeper-tests
@@ -591,6 +662,7 @@ check: build/pass-target-tests build/pass-distance-tests build/ai-action-candida
 	./build/core-tests
 	./build/defender-tests
 	./build/shot-tests
+	./build/shot-content-tests
 	./build/energy-tests
 	./build/keeper-state-tests
 	./build/random-tests
@@ -610,6 +682,7 @@ check: build/pass-target-tests build/pass-distance-tests build/ai-action-candida
 	python3 tools/check_replica_sync.py
 	python3 tools/check_practice_replica_sync.py
 	python3 tools/check_reference_cartridge.py
+	python3 tools/test_reference_replay_capture.py
 	python3 tools/test_verify_player7_pass_end_to_end.py
 	python3 tools/test_compare_kickoff_formation_capture.py
 	python3 tools/test_verify_observed_world_round.py

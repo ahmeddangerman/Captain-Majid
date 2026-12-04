@@ -1,4 +1,5 @@
 #include "captain/keeper_outcome_session.hpp"
+#include "captain/match_save.hpp"
 #include "opponent_area_shot_session_tests.hpp"
 
 #include <string_view>
@@ -56,6 +57,223 @@ ShotContent outcome_content() {
     content.movement->profiles.speeds.resize(1);
     content.movement->geometry.direction_thresholds.fill(65535);
     return content;
+}
+void lifecycle_keeper_outcome_retains_full_inactive_defender_history() {
+    const auto content=outcome_content();
+    for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
+    for(const auto code:{std::uint8_t{2},std::uint8_t{3}})
+    for(const auto defense:{std::uint8_t{0},std::uint8_t{1}}) {
+        auto input=decision(side,code,defense);
+        input.lifecycle=ClassicMatchLifecycleContext{};
+        input.lifecycle->period27=std::uint8_t{0};input.lifecycle->opening44f=std::uint8_t{0};
+        input.lifecycle->opponent2b=std::uint8_t{3};
+        input.action->menu_route=side?4:0;input.recovery->attack_subtype=128;
+        input.scheduling->selected_ids={static_cast<std::uint8_t>(side^11u),1,2,77,88};
+        input.human_defense_choices=HumanDefenseChoices{};
+        input.human_defense_choices->actions={1,6,255,19,5};
+        input.human_defense_choices->subtypes={0,0,255,128,154};
+        validate_phase_session(input);roundtrip(input);
+        const auto before=bytes(input);
+        const auto result=resolve_session_keeper_outcome(input,*input.score,content);
+        const auto& output=result.state;
+        require(output.scheduling->selected_ids==input.scheduling->selected_ids,
+            "LIFE keeper outcome erased unread physical601 history while clearing600");
+        require(output.special_move_context && output.special_move_context->retained_area_counter61a==input.shot_flight->counter,
+            "LIFE keeper outcome lost physical61A when retiring the shot-flight owner");
+        require(output.human_defense_choices &&
+            output.human_defense_choices->actions==input.human_defense_choices->actions &&
+            output.human_defense_choices->subtypes==input.human_defense_choices->subtypes && bytes(input)==before,
+            "LIFE keeper outcome discarded inactive physical HDC, including its independent fifth action/subtype");
+        roundtrip(output);
+        MatchRuntimeState match{};match.session=output;match.mode=MatchTimingMode::original_backed;
+        match.random_values_known=true;match.retained_defense_action=defense;
+        match.ball_fraction=MatchBallFraction{91,179};const MatchContentIdentity identity{{90}};
+        std::ostringstream saved(std::ios::binary);write_match_save(saved,match,identity);
+        std::istringstream encoded(saved.str(),std::ios::binary);const auto loaded=load_match_save(encoded,identity);
+        std::ostringstream again(std::ios::binary);write_match_save(again,loaded,identity);
+        require(again.str()==saved.str() && loaded.session.human_defense_choices &&
+            loaded.session.human_defense_choices->actions==input.human_defense_choices->actions &&
+            loaded.session.human_defense_choices->subtypes==input.human_defense_choices->subtypes,
+            "Keeper outcome codecs lost known inactive HDC history");
+        if(output.phase==FieldSessionPhase::keeper_punch_recovery) {
+            const auto recovered=advance_session_keeper_recovery(output,content,0).recovery.state;
+            require(recovered.human_defense_choices &&
+                recovered.human_defense_choices->actions==input.human_defense_choices->actions &&
+                recovered.human_defense_choices->subtypes==input.human_defense_choices->subtypes,
+                "Keeper punch recovery discarded inactive physical HDC before the next area owner");
+            roundtrip(recovered);
+        }
+        rejects_unchanged(output,[&]{(void)resolve_session_keeper_outcome(output,*output.score,content);});
+    }
+}
+void lifecycle_home_area_shot_flight_retires_61a_without_duplicate_error() {
+    const auto content=outcome_content();
+    for(const std::uint8_t code:{std::uint8_t{1},std::uint8_t{2},std::uint8_t{3}}) {
+        auto input=decision(0,code,0);
+        input.lifecycle=ClassicMatchLifecycleContext{};
+        input.lifecycle->period27=std::uint8_t{0};input.lifecycle->opening44f=std::uint8_t{0};
+        input.lifecycle->opponent2b=std::uint8_t{4};
+        input.action->menu_route=0;
+        input.recovery->attack_subtype=code==1?std::uint8_t{3}:std::uint8_t{0};
+        input.recovery->ball_variant=1;
+        input.current.field.ball_owner=7;input.current.field.ball_x=204;input.current.field.ball_y=132;
+        input.current.field.ball_cell=234;input.current.clock.remaining=82;
+        input.ball_trajectory->y=static_cast<std::uint16_t>((132u<<8)|179u);
+        input.current.field.selected_defenders=1;
+        input.scheduling->selected_ids={11,12,77,88,99};
+        input.keeper_area=KeeperAreaContext{255};
+        input.shot_flight=ShotFlightContext{10,234,37,false};
+        input.human_defense_choices=HumanDefenseChoices{};
+        input.human_defense_choices->actions={2,255,255,255,6};
+        input.human_defense_choices->subtypes={0,0,7,8,9};
+        input.special_move_context=SpecialMoveSessionContext{};
+        input.special_move_context->flags448=std::uint8_t{0};
+        input.special_move_context->move_cost43f=std::uint16_t{20};
+        validate_phase_session(input);roundtrip(input);
+        auto non_life=input;non_life.lifecycle.reset();non_life.scheduling->selected_ids={11,0,0,0,0};
+        const auto non_life_out=resolve_session_keeper_outcome(non_life,*non_life.score,content).state;
+        require(!non_life_out.keeper_area && !non_life_out.shot_flight && !non_life_out.human_defense_choices &&
+            (!non_life_out.special_move_context || !non_life_out.special_move_context->retained_area_counter61a),
+            "Non-lifecycle shot retirement retained lifecycle 61A or HDC history");
+        const auto before=bytes(input);
+        const auto result=resolve_session_keeper_outcome(input,*input.score,content);
+        const auto& out=result.state;
+        require(!out.keeper_area && !out.shot_flight && out.special_move_context &&
+            out.special_move_context->retained_area_counter61a==37 &&
+            out.human_defense_choices &&
+            out.human_defense_choices->actions==input.human_defense_choices->actions &&
+            out.human_defense_choices->subtypes==input.human_defense_choices->subtypes &&
+            out.scheduling->selected_ids==input.scheduling->selected_ids &&
+            bytes(input)==before,
+            "Home-area shot retirement failed to transfer shot_flight->counter as sole 61A owner");
+        roundtrip(out);
+        if(out.phase==FieldSessionPhase::ball_recovery || out.phase==FieldSessionPhase::keeper_punch_recovery) {
+            const auto rec=advance_session_keeper_recovery(out,content,0).recovery.state;
+            require(rec.special_move_context && rec.special_move_context->retained_area_counter61a==37,
+                "Home-area recovery lost retired physical 61A byte");
+            roundtrip(rec);
+        }
+    }
+    auto goal_input=decision(0,0,0);
+    goal_input.lifecycle=ClassicMatchLifecycleContext{};
+    goal_input.lifecycle->period27=std::uint8_t{0};goal_input.lifecycle->opponent2b=std::uint8_t{4};
+    goal_input.action->menu_route=0;goal_input.recovery->attack_subtype=0;
+    goal_input.keeper_area=KeeperAreaContext{255};
+    goal_input.shot_flight=ShotFlightContext{10,233,42,false};
+    goal_input.human_defense_choices=HumanDefenseChoices{};
+    goal_input.special_move_context=SpecialMoveSessionContext{};
+    goal_input.special_move_context->flags448=std::uint8_t{0};
+    auto duplicate_61a=goal_input;duplicate_61a.special_move_context->retained_area_counter61a=std::uint8_t{5};
+    bool dup_rejected=false;
+    try{(void)resolve_session_keeper_outcome(duplicate_61a,*duplicate_61a.score,content);}
+    catch(const std::invalid_argument&){dup_rejected=true;}
+    require(dup_rejected,"Duplicate 61A owner alongside shot_flight was accepted");
+    auto with_special=content;with_special.special_moves=std::make_shared<SpecialMoveContent>();
+    const auto goal_pending=resolve_session_keeper_outcome(goal_input,*goal_input.score,with_special).state;
+    require(goal_pending.phase==FieldSessionPhase::goal_celebration_pending && !goal_pending.keeper_area &&
+        goal_pending.boundary_restart && goal_pending.boundary_restart->caller==BoundaryRestartCaller::scored_goal,
+        "Lifecycle home-area goal failed to clear keeper_area into scored_goal restart");
+    roundtrip(goal_pending);
+}
+PhaseSessionState initial_area_pass_catch() {
+    PhaseSessionState s{};s.phase=FieldSessionPhase::keeper_possession;
+    s.action=ActionContext{};s.action->action=1;s.action->menu_route=1;s.action->power=12;
+    s.recovery=RecoveryContext{};s.recovery->opposing_player=11;s.recovery->ball_variant=2;
+    s.control=ControlContext{};s.control->controlled_player=1;s.scheduling=SchedulingContext{};
+    s.scheduling->selected_ids={11,12,77,88,99};s.experience=ExperienceState{};s.score=MatchScoreContext{2,1,199};
+    s.lifecycle=ClassicMatchLifecycleContext{};s.lifecycle->period27=std::uint8_t{0};
+    s.lifecycle->opening44f=std::uint8_t{0};s.lifecycle->opponent2b=std::uint8_t{3};
+    s.keeper_area=KeeperAreaContext{255};s.area_ai_target=PhaseSessionState::AreaAiTarget{255,207,0};
+    s.area_contact=AreaContactContext{0,3,0,0,57,70,36,9,0,3,false};s.area_sequence_result=3;
+    s.human_defense_choices=HumanDefenseChoices{};s.human_defense_choices->actions={3,5,255,255,6};
+    s.human_defense_choices->subtypes={0,0,7,8,9};s.special_move_context=SpecialMoveSessionContext{};
+    s.special_move_context->story_stage2b=std::uint8_t{3};s.special_move_context->move_cost43f=std::uint16_t{70};
+    s.special_move_context->defense_subtype43e=std::uint8_t{0};s.special_move_context->defense_effect445=std::uint8_t{0};
+    auto& f=s.current.field;f.side=11;f.ball_owner=11;f.ball_x=196;f.ball_y=124;
+    f.ball_cell=field_cell_at(196,124);f.selected_defenders=1;f.random_first=5;f.random_second=143;
+    f.keepers[1].penalty_duration=196;for(auto& p:f.roster)p={2,0,100};
+    s.current.clock.remaining=149;validate_phase_session(s);return s;
+}
+void initial_pass_catch_enters_once_only_outlet_with_explicit_current_keeper_y() {
+    const auto s=initial_area_pass_catch();const auto before=bytes(s);
+    rejects_unchanged(s,[&]{(void)prepare_session_keeper_outlet(s);});
+    const auto result=prepare_session_keeper_outlet(s,std::uint8_t{117});const auto& out=result.state;
+    require(result.recipient==21 && out.phase==FieldSessionPhase::keeper_outlet_pending && out.boundary_restart &&
+        out.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet && out.boundary_restart->recipient5fc==21 &&
+        out.current.field.side==11 && out.current.field.ball_owner==11 && out.current.field.ball_x==196 &&
+        out.current.field.ball_y==117 && out.current.field.ball_cell==field_cell_at(196,117) &&
+        out.action->action==1 && !out.action->auxiliary && !out.recovery->attack_subtype && out.recovery->ball_variant==2 &&
+        out.area_contact->result==3 && out.area_sequence_result==3 && out.keeper_area->selection_counter==255 &&
+        out.human_defense_choices->actions==s.human_defense_choices->actions &&
+        out.human_defense_choices->subtypes==s.human_defense_choices->subtypes &&
+        out.scheduling->selected_ids==s.scheduling->selected_ids && out.current.clock.remaining==149 &&
+        out.experience->totals==s.experience->totals && bytes(s)==before,
+        "Initial43B1 pass catch was rejected or DDFD missed its explicit592/58 handoff and physical history");
+    roundtrip(out);
+    MatchRuntimeState match{};match.session=out;match.mode=MatchTimingMode::original_backed;
+    match.random_values_known=true;match.retained_defense_action=std::uint8_t{3};match.ball_fraction=MatchBallFraction{17,211};
+    const MatchContentIdentity identity{{29}};std::ostringstream saved(std::ios::binary);write_match_save(saved,match,identity);
+    std::istringstream input(saved.str(),std::ios::binary);const auto loaded=load_match_save(input,identity);
+    std::ostringstream again(std::ios::binary);write_match_save(again,loaded,identity);
+    require(saved.str()==again.str() && loaded.ball_fraction->x==17 && loaded.ball_fraction->y==211 &&
+        loaded.retained_defense_action==3,"Initial pass outlet codec lost its independent043D or fractional bytes");
+    rejects_unchanged(out,[&]{(void)prepare_session_keeper_outlet(out,std::uint8_t{117});});
+}
+PhaseSessionState opponent_area_catch_fixture(std::uint8_t action) {
+    PhaseSessionState s{};s.phase=FieldSessionPhase::keeper_possession;
+    s.action=ActionContext{};s.action->action=action;s.action->menu_route=1;s.action->cursor=2;
+    s.action->flash_counter=192;s.action->power=6;
+    if(action==5)s.action->auxiliary=9;
+    s.recovery=RecoveryContext{};s.recovery->opposing_player=0;s.recovery->ball_variant=2;
+    if(action==5)s.recovery->attack_subtype=3;
+    s.control=ControlContext{};s.control->controlled_player=1;s.control->last_carrier_cell=19;
+    s.scheduling=SchedulingContext{};s.scheduling->selected_ids={0,2,0,0,0};
+    s.experience=ExperienceState{};s.score=MatchScoreContext{1,1,199};
+    s.lifecycle=ClassicMatchLifecycleContext{};s.lifecycle->period27=std::uint8_t{0};
+    s.lifecycle->opening44f=std::uint8_t{0};s.lifecycle->opponent2b=std::uint8_t{3};
+    s.keeper_area=KeeperAreaContext{255};s.area_ai_target=PhaseSessionState::AreaAiTarget{0,0,0};
+    s.area_defense=KeeperAreaDefenseContext{};s.area_defense->actions={0,6,255,255};
+    s.area_contact=AreaContactContext{0,0,0,0,57,70,36,9,0,3,false};s.area_sequence_result=3;
+    s.human_defense_choices=HumanDefenseChoices{};s.human_defense_choices->actions={0,6,255,255,255};
+    s.special_move_context=SpecialMoveSessionContext{};
+    s.special_move_context->story_stage2b=std::uint8_t{3};s.special_move_context->move_cost43f=std::uint16_t{70};
+    s.special_move_context->defense_subtype43e=std::uint8_t{0};s.special_move_context->defense_effect445=std::uint8_t{0};
+    auto& f=s.current.field;f.side=0;f.ball_owner=0;f.ball_x=60;f.ball_y=140;
+    f.ball_cell=field_cell_at(60,140);f.selected_defenders=2;f.movement_region=133;
+    f.random_first=5;f.random_second=143;f.keepers[0].penalty_duration=60;
+    if(action==5)f.keepers[0].stun=1;
+    for(auto& p:f.roster)p={2,0,100};
+    s.current.clock.remaining=0;s.current.clock.extra_time=16;s.current.clock.flags=128;
+    validate_phase_session(s);return s;
+}
+void opponent_area_catch_enters_once_only_outlet_across_actions() {
+    for(const auto action:{std::uint8_t{0},std::uint8_t{1},std::uint8_t{4},std::uint8_t{5}}) {
+        const auto s=opponent_area_catch_fixture(action);const auto before=bytes(s);
+        rejects_unchanged(s,[&]{(void)prepare_session_keeper_outlet(s);});
+        const auto result=prepare_session_keeper_outlet(s,std::uint8_t{140});const auto& out=result.state;
+        require(result.recipient==10 && out.phase==FieldSessionPhase::keeper_outlet_pending && out.boundary_restart &&
+            out.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet && out.boundary_restart->recipient5fc==10 &&
+            out.current.field.side==0 && out.current.field.ball_owner==0 && out.current.field.ball_x==60 &&
+            out.current.field.ball_y==140 && out.current.field.ball_cell==field_cell_at(60,140) &&
+            !out.current.field.keepers[0].stun && out.action->action==1 && !out.action->auxiliary &&
+            !out.recovery->attack_subtype && out.recovery->ball_variant==2 && out.area_contact->result==3 &&
+            out.area_sequence_result==3 && out.keeper_area->selection_counter==255 && out.area_defense &&
+            bytes(s)==before,"Opponent area catch failed DDFD transition into keeper_outlet_pending");
+        roundtrip(out);
+        MatchRuntimeState match{};match.session=out;match.mode=MatchTimingMode::original_backed;
+        match.random_values_known=true;match.retained_defense_action=std::uint8_t{0};match.ball_fraction=MatchBallFraction{17,211};
+        const MatchContentIdentity identity{{29}};std::ostringstream saved(std::ios::binary);write_match_save(saved,match,identity);
+        std::istringstream input(saved.str(),std::ios::binary);const auto loaded=load_match_save(input,identity);
+        std::ostringstream again(std::ios::binary);write_match_save(again,loaded,identity);
+        require(saved.str()==again.str() && loaded.ball_fraction->x==17 && loaded.ball_fraction->y==211 &&
+            loaded.retained_defense_action==0,"Opponent area outlet codec lost independent043D or fractional bytes");
+        rejects_unchanged(out,[&]{(void)prepare_session_keeper_outlet(out,std::uint8_t{140});});
+    }
+    auto strict=opponent_area_catch_fixture(1);
+    strict.lifecycle.reset();strict.area_contact.reset();strict.area_sequence_result=1;
+    strict.area_defender_cursor=0;strict.current.field.selected_defenders=1;strict.scheduling->selected_ids.fill(0);
+    validate_phase_session(strict);
+    rejects_unchanged(strict,[&]{(void)prepare_session_keeper_outlet(strict,std::uint8_t{140});});
 }
 
 void goals() {
@@ -208,10 +426,10 @@ void restart_recovery_retains_inactive_caller() {
             input.boundary_restart = BoundaryRestartContext{};
             auto& caller = *input.boundary_restart;
             caller.caller = BoundaryRestartCaller::corner;
-            caller.cursor624 = 64;
-            caller.raw626 = 19;
-            caller.depth627 = 203;
-            caller.recipient5fc = 19;
+            caller.cursor624 = std::uint8_t{64};
+            caller.raw626 = std::uint8_t{19};
+            caller.depth627 = std::uint8_t{203};
+            caller.recipient5fc = std::uint8_t{19};
             input.kickoff_formation = KickoffFormationContext{{133, 107}};
             input.current.field.random_first = 0;
             input.current.field.random_second = side == 0 ? 129 : 1;
@@ -326,9 +544,14 @@ int main(int argc, char** argv) {
         restart_recovery_retains_inactive_caller();
         goals();
         saves_and_outlets();
+        initial_pass_catch_enters_once_only_outlet_with_explicit_current_keeper_y();
+        opponent_area_catch_enters_once_only_outlet_across_actions();
         rejected_decisions();
         recovery_and_boundary();
+        lifecycle_keeper_outcome_retains_full_inactive_defender_history();
+        lifecycle_home_area_shot_flight_retires_61a_without_duplicate_error();
         std::cout << "General keeper outcome checks passed\n";
+        return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

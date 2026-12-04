@@ -4,8 +4,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace captain {
+struct PhaseSessionState;
 
 enum class ClassicLanguage : std::uint8_t {
     english = 0,
@@ -109,5 +111,10 @@ std::wstring classic_restart_duel_text(std::uint8_t attack,std::uint8_t keeper,
                                       std::optional<std::uint8_t> result,ClassicLanguage language);
 std::wstring classic_defender_order_text(unsigned index_one_based, unsigned total, ClassicLanguage language);
 std::wstring classic_replay_step_text(std::uint64_t current_step, std::uint64_t total_steps, ClassicLanguage language);
+struct ClassicLifecycleText {
+    std::wstring title,help;
+    std::vector<std::wstring> rows;
+};
+std::optional<ClassicLifecycleText> classic_lifecycle_text(const PhaseSessionState&,ClassicLanguage);
 
 } // namespace captain

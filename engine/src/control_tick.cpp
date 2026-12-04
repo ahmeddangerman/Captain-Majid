@@ -7,6 +7,12 @@
 #include <utility>
 
 namespace captain {
+bool control_keeper_challenge_available(const FieldPhaseState& field) noexcept {
+    if(field.side!=0 && field.side!=11)return false;
+    const auto forward_x=field.side==0?field.ball_x:static_cast<std::uint8_t>(0u-field.ball_x);
+    return !field.keepers[field.side==0?1u:0u].stun && forward_x>=196 &&
+        field.ball_y>=116 && field.ball_y<140;
+}
 ControlTickResult resume_area_action4_added_time(const PhaseSessionState& input,
  const FieldPlayerProfiles& profiles,const GoalkeeperProfiles& keepers,const WorldStepContent& content) {
  validate_phase_session(input);
@@ -121,12 +127,10 @@ std::uint16_t maximum_stamina(const FieldPhaseState& field, std::uint8_t id,
 }
 bool begin_after_clock(PhaseSessionState& state) {
     auto& field = state.current.field;
-    const auto forward_x = field.side == 0 ? field.ball_x : static_cast<std::uint8_t>(0u - field.ball_x);
-    const auto& defending_keeper = field.keepers[field.side == 0 ? 1 : 0];
-    if (defending_keeper.stun == 0 && forward_x >= 196 && field.ball_y >= 116 && field.ball_y < 140) {
+    if (control_keeper_challenge_available(field)) {
         const bool observed_player8=field.side==0 && field.ball_owner==8 && field.ball_x==197 && field.ball_y==124 && state.current.clock.remaining==135;
         const bool observed_player17=field.side==11 && field.ball_owner==17 && field.ball_x==55 && field.ball_y==117 && state.current.clock.remaining==72;
-        if (state.kickoff_formation && !observed_player8 && !observed_player17)
+        if (state.kickoff_formation && !state.lifecycle && !observed_player8 && !observed_player17)
             throw std::invalid_argument("Kickoff keeper positions are not yet supported at goal-area action");
         state.current.clock.ball_mode = 0; state.current.clock.script_flags = 0;
         state.phase = FieldSessionPhase::goal_area_action;
@@ -213,7 +217,7 @@ static ControlTickResult begin_control_clock(const PhaseSessionState& input) {
     if (clock.continuation != ClockContinuation::ready) {
         const auto& field=state.current.field;
         const bool observed_added_player9_end=clock.continuation==ClockContinuation::period_end && field.side==0 && field.ball_owner==9 && field.ball_x==83 && field.ball_y==125 && !state.current.clock.remaining && !state.current.clock.extra_time;
-        if (state.kickoff_formation && !observed_added_player9_end)
+        if (state.kickoff_formation && !state.lifecycle && !observed_added_player9_end)
             throw std::invalid_argument("Kickoff keeper positions are not yet supported at clock presentation");
         state.phase = clock.continuation == ClockContinuation::period_end
             ? FieldSessionPhase::period_end : FieldSessionPhase::control_added_time;
@@ -744,7 +748,8 @@ static unsigned apply_field_round_slot(PhaseSessionState& state,unsigned slot,co
 static void finish_field_round(PhaseSessionState& state) {
     auto& field = state.current.field;
     field.selected_defenders = 0;
-    state.scheduling->selected_ids.fill(0);
+    // E49C clears only600. E4D7 overwrites the newly active601 prefix.
+    if(!state.lifecycle)state.scheduling->selected_ids.fill(0);
     if (state.scheduling->field_cycle >= 5) {
         state.scheduling->field_cycle = 0;
         DefenderSelectionInput selection{field.side, field.ball_x, field.ball_y, 7, {}};

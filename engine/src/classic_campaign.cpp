@@ -1,6 +1,7 @@
 #include "captain/classic_campaign.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 namespace captain {
 namespace {
@@ -215,6 +216,186 @@ ClassicCampaignState deserialize_classic_campaign(const std::vector<std::uint8_t
     }
     validate_classic_campaign_state(state, total_stages);
     return state;
+}
+
+ClassicOriginalPasswordEncodeInput make_classic_original_password_input(
+    const ClassicCampaignState& state,
+    const ClassicProgressionContent& progression,
+    std::uint8_t mode446,
+    std::uint8_t misugi44d,
+    std::optional<std::array<std::uint8_t, 2>> entropy_e1_e2) {
+    validate_classic_campaign_state(state);
+    if (state.completed) {
+        throw std::invalid_argument("Completed Classic campaign cannot produce an active original password");
+    }
+    validate_classic_progression_content(progression);
+    const std::uint8_t act = progression.campaign_by_stage[state.current_stage];
+    ClassicOriginalPasswordEncodeInput out{};
+    for (std::size_t slot = 0; slot < out.experience.size(); ++slot) {
+        out.experience[slot] = state.campaign_xp[act][slot];
+    }
+    out.stage26 = state.current_stage;
+    out.mode446 = mode446;
+    out.flags448 = static_cast<std::uint8_t>(state.retries & 1u);
+    out.misugi44d = misugi44d;
+    out.entropy_e1_e2 = entropy_e1_e2;
+    return out;
+}
+
+ClassicOriginalPasswordEncodeInput make_classic_original_password_input(
+    const ClassicOriginalCampaignContinueState& state,
+    const ClassicProgressionContent& progression,
+    std::optional<std::array<std::uint8_t, 2>> entropy_e1_e2) {
+    validate_classic_campaign_state(state.campaign);
+    if (state.campaign.completed) {
+        throw std::invalid_argument("Completed Classic campaign cannot produce an active original password");
+    }
+    validate_classic_progression_content(progression);
+    if (state.campaign_act != progression.campaign_by_stage[state.campaign.current_stage]) {
+        throw std::invalid_argument("Continue state campaign act disagrees with ClassicProgressionContent");
+    }
+    if (state.flags448 > 1u) {
+        throw std::invalid_argument("Continue state flags448 must be 1-bit losses parity (0 or 1)");
+    }
+    if ((state.campaign.retries & 1u) != state.flags448) {
+        throw std::invalid_argument("Continue state flags448 disagrees with campaign retries parity");
+    }
+    return make_classic_original_password_input(
+        state.campaign, progression, state.mode446, state.misugi44d, entropy_e1_e2);
+}
+
+ClassicOriginalPasswordSymbols encode_classic_campaign_original_password(
+    const ClassicCampaignState& state,
+    const ClassicProgressionContent& progression,
+    const ClassicOriginalPasswordContent& password_content,
+    std::array<std::uint8_t, 2> entropy_e1_e2,
+    std::uint8_t mode446,
+    std::uint8_t misugi44d) {
+    const auto input = make_classic_original_password_input(
+        state, progression, mode446, misugi44d, entropy_e1_e2);
+    return encode_classic_original_password(input, password_content);
+}
+
+ClassicOriginalPasswordSymbols encode_classic_campaign_original_password(
+    const ClassicOriginalCampaignContinueState& state,
+    const ClassicProgressionContent& progression,
+    const ClassicOriginalPasswordContent& password_content,
+    std::array<std::uint8_t, 2> entropy_e1_e2) {
+    const auto input = make_classic_original_password_input(
+        state, progression, entropy_e1_e2);
+    return encode_classic_original_password(input, password_content);
+}
+
+ClassicOriginalCampaignContinueState restore_classic_campaign_from_original_password(
+    const ClassicOriginalPasswordDecoded& decoded,
+    const ClassicProgressionContent& progression,
+    const ExperienceContent& xp_content,
+    const ClassicFixtureCatalog& fixture_catalog) {
+    if (decoded.stage26 >= 34u) {
+        throw std::invalid_argument("Decoded original password stage outside Classic campaign 0..33");
+    }
+    validate_classic_progression_content(progression);
+    validate_classic_fixture_catalog(fixture_catalog);
+
+    const std::uint8_t act = progression.campaign_by_stage[decoded.stage26];
+    const auto home_types = setup_classic_fixture_home_types(
+        ClassicFixtureHomeTypes{}, decoded.stage26, std::nullopt, fixture_catalog, true);
+
+    ClassicOriginalLevelPlayers players{};
+    for (std::size_t i = 0; i < 11u; ++i) {
+        players[i] = {home_types.main_types[i], 0u};
+    }
+    const unsigned active_count = decoded.stage26 < 16u ? 11u : 21u;
+    if (decoded.stage26 >= 16u) {
+        for (std::size_t i = 0; i < 10u; ++i) {
+            players[11u + i] = {home_types.reserve_types[i], 0u};
+        }
+    }
+
+    for (unsigned i = 0; i < active_count; ++i) {
+        const unsigned mapping_index =
+            unsigned(players[i].type) + unsigned(xp_content.campaign_offsets[act]);
+        if (mapping_index >= xp_content.player_mappings.size()) {
+            throw std::invalid_argument("Original continue experience mapping exceeds provider table");
+        }
+        const unsigned slot = xp_content.player_mappings[mapping_index] & 15u;
+        if (slot >= 10u) {
+            throw std::invalid_argument("Original continue XP source must reference password slots 0..9");
+        }
+    }
+
+    ExperienceState xp{};
+    xp.campaign = act;
+    xp.opponent_stage = decoded.stage26;
+    for (std::size_t slot = 0; slot < 10u; ++slot) {
+        xp.totals[slot] = decoded.experience[slot];
+    }
+
+    const auto progressed = apply_classic_original_roster_levels(
+        players, xp, xp_content, progression.levels, std::nullopt);
+
+    ClassicOriginalCampaignContinueState out{};
+    out.campaign_act = act;
+    out.opponent_team = static_cast<std::uint8_t>(decoded.stage26 + 3u);
+    out.home_formation = home_types.formation;
+    out.mode446 = decoded.mode446;
+    out.flags448 = static_cast<std::uint8_t>(decoded.flags448 & 1u);
+    out.misugi44d = static_cast<std::uint8_t>(decoded.misugi44d & 1u);
+
+    out.campaign.current_stage = decoded.stage26;
+    out.campaign.completed = false;
+    out.campaign.total_matches_played = 0u;
+    out.campaign.retries = out.flags448;
+    for (std::size_t slot = 0; slot < 10u; ++slot) {
+        out.campaign.campaign_xp[act][slot] = decoded.experience[slot];
+    }
+    for (std::size_t i = 0; i < 11u; ++i) {
+        out.home_players[i] = progressed.players[i];
+        out.campaign.player_levels[progressed.players[i].type] = progressed.players[i].level;
+    }
+    if (decoded.stage26 >= 16u) {
+        for (std::size_t i = 0; i < 10u; ++i) {
+            out.reserve_players[i] = progressed.players[11u + i];
+            out.campaign.player_levels[progressed.players[11u + i].type] =
+                progressed.players[11u + i].level;
+        }
+    }
+
+    validate_classic_campaign_state(out.campaign);
+    return out;
+}
+
+bool apply_classic_original_password(
+    ClassicOriginalCampaignContinueState& state,
+    const std::vector<std::uint8_t>& symbols,
+    const ClassicOriginalPasswordContent& password_content,
+    const ClassicProgressionContent& progression,
+    const ExperienceContent& xp_content,
+    const ClassicFixtureCatalog& fixture_catalog) {
+    const auto decoded = decode_classic_original_password(symbols, password_content);
+    if (!decoded) {
+        return false;
+    }
+    auto restored = restore_classic_campaign_from_original_password(
+        *decoded, progression, xp_content, fixture_catalog);
+    state = std::move(restored);
+    return true;
+}
+
+bool apply_classic_original_password(
+    ClassicOriginalCampaignContinueState& state,
+    const ClassicOriginalPasswordSymbols& symbols,
+    const ClassicOriginalPasswordContent& password_content,
+    const ClassicProgressionContent& progression,
+    const ExperienceContent& xp_content,
+    const ClassicFixtureCatalog& fixture_catalog) {
+    return apply_classic_original_password(
+        state,
+        std::vector<std::uint8_t>(symbols.begin(), symbols.end()),
+        password_content,
+        progression,
+        xp_content,
+        fixture_catalog);
 }
 
 } // namespace captain

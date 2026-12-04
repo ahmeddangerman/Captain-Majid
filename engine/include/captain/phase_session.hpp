@@ -1,9 +1,12 @@
 #pragma once
+#include "captain/classic_campaign_session_context.hpp"
 #include "captain/contact_prelude.hpp"
 #include "captain/terminal_flight_phase.hpp"
 #include "captain/experience.hpp"
 #include "captain/pass_target.hpp"
 #include "captain/special_move_session.hpp"
+#include "captain/classic_original_penalty_context.hpp"
+#include "captain/classic_match_lifecycle_context.hpp"
 #include <vector>
 
 namespace captain {
@@ -185,7 +188,19 @@ enum class FieldSessionPhase : std::uint16_t {
     keeper_outlet_pending = 592,
     keeper_outlet_entry = 593,
     flight_contact_pending = 594, flight_contact_result = 595,
-    flight_contact_added_time = 596
+    flight_contact_added_time = 596,
+    keeper_event_pending = 597, keeper_event_projected = 598,
+    keeper_event_projection_pending = 599,
+    keeper_event_contacts_ready = 600, keeper_event_contact_compared = 601,
+    keeper_event_contact_added_time = 602, keeper_event_contact_resolved = 603,
+    keeper_event_recovery_pending = 604, keeper_event_intercepted = 605,
+    keeper_event_race_timeout = 606, keeper_event_race_recovery_pending = 607,
+    keeper_event_field_pending = 608, keeper_event_race_pending = 609,
+    keeper_event_control_presentation = 610,
+    direct_keeper_entry = 611, direct_keeper_menu_pending = 612,
+    direct_keeper_attack_ready = 613, direct_keeper_result_pending = 614,
+    direct_keeper_dribble_result_pending = 615, direct_keeper_recovery_pending = 616,
+    direct_keeper_foul_pending = 617
 };
 // The actual owning caller determines delivery counters and the return operation.
 enum class BoundaryRestartCaller : std::uint8_t { throw_in, corner, goal_kick, field_foul, goal_foul, keeper_outlet, scored_goal };
@@ -282,7 +297,14 @@ struct SpecialMoveSessionContext {
     std::optional<std::uint8_t> story_stage2b{},flags448{},cursor622{},defense_effect445{},defense_subtype43e{};
     std::optional<std::uint16_t> move_cost43f{},prepared_strength32{};
     std::optional<SpecialMoveMenuState> menu{};
+    // Physical61A survives when the completed area menu retires at field AI.
+    // Kept separately so its known value cannot reactivate an area operation.
+    std::optional<std::uint8_t> retained_area_counter61a{};
 };
+inline bool has_special_move_context_data(const SpecialMoveSessionContext& c) noexcept {
+    return c.story_stage2b || c.flags448 || c.cursor622 || c.defense_effect445 || c.defense_subtype43e ||
+        c.move_cost43f || c.prepared_strength32 || c.menu || c.retained_area_counter61a;
+}
 struct PhaseSessionState {
     ContactPreludeState current;
     FieldSessionPhase phase = FieldSessionPhase::field;
@@ -328,6 +350,13 @@ struct PhaseSessionState {
     std::uint8_t area_defender_cursor=0;
     std::uint8_t area_sequence_result=255;
     std::uint8_t saved_ball_flight_flag=0;
+    std::optional<ClassicOriginalPenaltyContext> original_penalty{};
+    std::optional<ClassicMatchLifecycleContext> lifecycle{};
+    std::optional<ClassicCampaignSessionContext> campaign{};
+    // Independently known current062B. Logical flight/control retirement does
+    // not reset this byte; old snapshots leave it unknown until an owning
+    // store or explicit observation establishes a value, including zero.
+    std::optional<std::uint8_t> physical_ball_distance62b{};
 };
 struct PhaseSessionResult {
     PhaseSessionState state;
@@ -336,6 +365,12 @@ struct PhaseSessionResult {
     std::vector<ExperienceRewardResult> rewards{};
 };
 void validate_phase_session(const PhaseSessionState& state);
+// Metadata-only ownership check; never recurses into field/session validation.
+void validate_session_lifecycle(const PhaseSessionState& state);
+// An inactive area operation can retire without an original61A store.
+// Transfer its known byte; only a later owning counter write retires it.
+void retain_session_area_counter(PhaseSessionState& state);
+void retire_session_area_counter_history(PhaseSessionState& state) noexcept;
 // Ordinary field shot after its completed encounter, without staged contact data.
 bool is_field_shot_session_state(const PhaseSessionState& state) noexcept;
 // Raw043D is retained scratch until the next defender/keeper operation owns it.

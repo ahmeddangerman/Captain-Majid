@@ -1,6 +1,9 @@
 #include "captain/classic_localization.hpp"
+#include "captain/phase_session.hpp"
 
 #include <array>
+#include <algorithm>
+#include <utility>
 
 namespace captain {
 namespace {
@@ -241,6 +244,8 @@ std::wstring classic_action_label(ClassicActionMenuKind menu, std::uint8_t actio
         switch (action_code) {
         case 3: return std::wstring(pick(language, L"Charge Out", L"خروج الحارس", L"とびだす"));
         case 4: return std::wstring(pick(language, L"Stay in Goal", L"البقاء في المرمى", L"キーパー待機"));
+        case 5: return std::wstring(pick(language, L"Anticipate Dribble", L"توقّع المراوغة", L"ドリブルに備える"));
+        case 6: return std::wstring(pick(language, L"Anticipate Shot", L"توقّع التسديد", L"シュートに備える"));
         default: break;
         }
         break;
@@ -359,6 +364,71 @@ std::wstring classic_replay_step_text(std::uint64_t current_step, std::uint64_t 
     if (language == ClassicLanguage::arabic) return L"الخطوة " + cur + L" / " + tot;
     if (language == ClassicLanguage::japanese) return L"ステップ " + cur + L" / " + tot;
     return L"Step " + cur + L" / " + tot;
+}
+
+std::optional<ClassicLifecycleText> classic_lifecycle_text(const PhaseSessionState& s,ClassicLanguage language) {
+    const auto text=[&](std::wstring_view en,std::wstring_view ar,std::wstring_view ja) {
+        return std::wstring(pick(language,en,ar,ja));
+    };
+    const auto number=[&](unsigned n){return ltr_number(n,is_classic_rtl(language));};
+    ClassicLifecycleText out{};
+    if(s.lifecycle && s.phase==FieldSessionPhase::match_result_pending) {
+        const auto* record=s.campaign && s.campaign->last_result?&*s.campaign->last_result:nullptr;
+        const bool ending=record && record->stage==ClassicCompletedMatchStage::ending;
+        out.title=ending?text(L"Campaign complete",L"اكتملت البطولة",L"大会クリア"):
+            text(L"Match result",L"نتيجة المباراة",L"試合結果");
+        if(record) {
+            out.help=text(L"Final score  ",L"النتيجة النهائية  ",L"最終スコア  ")+
+                classic_score_text(record->goals[0],record->goals[1],language);
+            if(record->awarded_base)out.rows.push_back(text(L"XP +",L"الخبرة +",L"経験値 +")+number(*record->awarded_base));
+            if(!ending)out.rows.push_back(text(L"Z: next match",L"Z: المباراة التالية",L"Z: 次の試合"));
+        } else out.help=text(L"Preparing the result",L"تجهيز النتيجة",L"結果を表示中");
+        return out;
+    }
+    if(s.original_penalty) {
+        const auto& p=*s.original_penalty;using Stage=ClassicOriginalPenaltyStage;
+        out.title=text(L"Penalty shootout",L"ركلات الترجيح",L"PK戦");
+        out.help=text(L"Goals  ",L"الأهداف  ",L"ゴール  ")+classic_score_text(p.goals610[0],p.goals610[1],language);
+        if(p.stage==Stage::order_menu && p.count430 && p.cursor624) {
+            const auto count=std::min<unsigned>(*p.count430,5);std::array<bool,11> selected{};
+            auto order=text(L"Order: ",L"الترتيب: ",L"順番: ");
+            for(unsigned i=0;i<count;++i) {
+                const auto id=p.order431[i];if(id<1 || id>10 || !(p.order_known_mask&(1u<<i)))continue;
+                selected[id]=true;if(i)order+=L" ";order+=number(id);
+            }
+            out.rows.push_back(std::move(order));
+            if(count==5)out.rows.push_back(text(L"Z: confirm order",L"Z: تأكيد الترتيب",L"Z: 順番を決定"));
+            else {
+                std::vector<unsigned> available;for(unsigned id=1;id<=10;++id)if(!selected[id])available.push_back(id);
+                const auto cursor=unsigned(*p.cursor624);const auto first=cursor>1?cursor-1u:0u;
+                for(auto i=first;i<available.size() && i<first+3;++i)
+                    out.rows.push_back(std::wstring(i==cursor?L"> ":L"  ")+classic_player_slot_text(static_cast<std::uint8_t>(available[i]),language));
+                out.rows.push_back(text(L"Up/Down: choose",L"أعلى/أسفل: اختيار",L"上下: 選択"));
+                out.rows.push_back(text(L"Z: confirm  X: undo",L"Z: تأكيد  X: تراجع",L"Z: 決定  X: 戻る"));
+            }
+        } else if(p.stage==Stage::action_menu) {
+            out.title=s.current.field.side?text(L"Save the penalty",L"صد ركلة الترجيح",L"PKを止めよう"):
+                text(L"Take the penalty",L"نفذ ركلة الترجيح",L"PKを蹴ろう");
+            out.rows.push_back(text(L"Arrows: choose direction",L"الأسهم: اختيار الاتجاه",L"矢印: 方向を選択"));
+            if(s.action && (s.action->cursor&128u))out.rows.push_back(L"> "+
+                std::wstring(classic_direction_label(static_cast<ClassicDirectionSlot>(s.action->cursor&3u),language)));
+            out.rows.push_back(text(L"Z: confirm",L"Z: تأكيد",L"Z: 決定"));
+        } else if(p.stage==Stage::result_presentation || p.stage==Stage::credit_result || p.stage==Stage::decide_round) {
+            out.rows.push_back(s.area_sequence_result==0?text(L"Goal",L"هدف",L"ゴール"):
+                text(L"No goal",L"لم تسجل",L"ノーゴール"));
+        }
+        return out;
+    }
+    if(s.lifecycle && (s.phase==FieldSessionPhase::period_end ||
+        (s.phase>=FieldSessionPhase::observed_period_display && s.phase<=FieldSessionPhase::observed_interval_restart))) {
+        const auto period=s.lifecycle->period27;
+        out.title=period && (*period==1 || *period==3) && s.lifecycle->stage!=ClassicMatchLifecycleStage::interval?
+            text(L"Full time",L"نهاية الوقت",L"試合終了"):
+            period && *period>=2?text(L"Extra time",L"الوقت الإضافي",L"延長戦"):
+            text(L"Halftime",L"استراحة بين الشوطين",L"ハーフタイム");
+        out.help=text(L"Preparing the next period",L"تجهيز الشوط التالي",L"次のピリオドを準備中");return out;
+    }
+    return std::nullopt;
 }
 
 } // namespace captain

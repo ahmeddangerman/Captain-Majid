@@ -23,7 +23,8 @@ struct FieldEncounterObservation {
  std::optional<std::uint8_t> opening_blink{};
  std::optional<std::uint8_t> current_home_keeper_y{};
  std::optional<AreaShotFlightPosition> position{};
- // DFD9 does not write062B; strict one-two flight retains the supplied byte.
+ // Actual062B for DFD9 retained flight or a direct-GK comparison. A separately
+ // known current byte may supply it; neither consumer writes a default value.
  std::optional<std::uint8_t> retained_flight_distance{};
  // Actual532 after C606's unmodeled frame task, before script8 is requested.
  std::optional<std::uint8_t> movement_motion532{};

@@ -215,6 +215,10 @@ PhaseSessionState resolve_prepared_session_keeper(const PhaseSessionState& input
     if (field.side == 11) state.action->menu_route = 4;
     state.keeper_decision = KeeperDecisionContext{0, story.result_code, action,
         prepared.comparison.subtype, prepared.preparation.move_effect};
+    if(state.lifecycle){
+        state.area_sequence_result=story.result_code; // Actual852F/8590 owns612 before8596 resets616.
+        if(state.keeper_menu_action)state.keeper_menu_action=action;
+    }
     if(state.special_move_context) {
         auto& aliases=*state.special_move_context;aliases.move_cost43f=prepared.energy.cost;
         aliases.prepared_strength32=prepared.comparison.base;

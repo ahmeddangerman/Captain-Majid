@@ -1,6 +1,7 @@
 #pragma once
 #include "captain/defender_contact.hpp"
 #include <vector>
+#include <optional>
 namespace captain {
 struct FieldComparisonContent {
     std::array<std::uint8_t,5> attack_groups, defense_groups;
@@ -39,8 +40,8 @@ FieldComparisonSelection select_area_comparison(std::uint8_t attack_action,
     const std::vector<std::uint8_t>& eligibility);
 FieldComparisonSelection select_field_comparison(std::uint8_t attack_action,
     std::uint8_t defense_action, std::uint8_t defender_id,
-    const FieldComparisonContent& content);
+    const FieldComparisonContent& content,std::optional<std::uint8_t> owning_attack_group={});
 DefenderContactInput configure_field_comparison(DefenderContactInput input,
     std::uint8_t attack_action, std::uint8_t defense_action,
-    std::uint8_t defender_id, const FieldComparisonContent& content);
+    std::uint8_t defender_id, const FieldComparisonContent& content,std::optional<std::uint8_t> owning_attack_group={});
 }

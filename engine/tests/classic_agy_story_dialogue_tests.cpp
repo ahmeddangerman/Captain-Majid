@@ -1,0 +1,800 @@
+#include "captain/classic_agy_story_dialogue.hpp"
+
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+int g_assertions = 0;
+int g_failures = 0;
+
+void fail_at(const char* expr, int line, const std::string& detail = {}) {
+    ++g_failures;
+    std::cerr << "FAIL [line " << line << "]: " << expr;
+    if (!detail.empty()) {
+        std::cerr << " (" << detail << ")";
+    }
+    std::cerr << '\n';
+}
+
+#define CHECK(expr)                                                     \
+    do {                                                                \
+        ++g_assertions;                                                 \
+        if (!(expr)) {                                                  \
+            fail_at(#expr, __LINE__);                                   \
+        }                                                               \
+    } while (false)
+
+#define CHECK_THROWS(expr)                                              \
+    do {                                                                \
+        ++g_assertions;                                                 \
+        bool threw = false;                                             \
+        try {                                                           \
+            (void)(expr);                                               \
+        } catch (const std::invalid_argument&) {                        \
+            threw = true;                                               \
+        } catch (const std::exception& ex) {                            \
+            fail_at(#expr, __LINE__, std::string("wrong exception: ") + ex.what()); \
+            threw = true;                                               \
+        }                                                               \
+        if (!threw) {                                                   \
+            fail_at(#expr, __LINE__, "expected std::invalid_argument"); \
+        }                                                               \
+    } while (false)
+
+captain::ClassicStoryScript make_sample_script() {
+    captain::ClassicStoryScript script{};
+    script.format_version = 1;
+    script.script_id = "demo_story_01";
+    script.entry_scene_id = "intro";
+
+    captain::ClassicStoryScene intro{};
+    intro.scene_id = "intro";
+    intro.background_key = "stadium_tunnel";
+    intro.default_bgm_cue = "bgm_prematch";
+    intro.provenance = captain::ClassicStoryProvenance::original_backed;
+    intro.skippable = true;
+    intro.next_scene_id = "branch_a";
+
+    captain::ClassicDialogueLine line0{};
+    line0.left_portrait = {"tsubasa", "determined", false};
+    line0.right_portrait = {"roberto", "smile", true};
+    line0.active_slot = captain::ClassicPortraitSlot::left;
+    line0.sfx_cue = "sfx_whistle";
+    line0.screen_flash = true;
+    line0.shake_frames = 12;
+    line0.speaker = {"Tsubasa", "\xD9\x85\xD8\xA7\xD8\xAC\xD8\xAF", "\xE7\xBF\xBC"};
+    line0.body = {
+        "Kickoff is almost here! Let us win 2-1.\fSecond page ready.",
+        "\xD8\xA7\xD9\x84\xD9\x85\xD8\xA8\xD8\xA7\xD8\xB1\xD8\xA7\xD8\xA9 \xD8\xAA\xD8\xA8\xD8\xAF\xD8\xA3 2-1.\f\xD8\xA7\xD9\x84\xD8\xB5\xD9\x81\xD8\xAD\xD8\xA9 \xD8\xA7\xD9\x84\xD8\xAB\xD8\xA7\xD9\x86\xD9\x8A\xD8\xA9.",
+        "\xE3\x82\xAD\xE3\x83\x83\xE3\x82\xAF\xE3\x82\xAA\xE3\x83\x95\xE3\x81\xBE\xE3\x81\xA7\xE3\x82\x82\xE3\x81\x86\xE3\x81\x99\xE3\x81\x90\xE3\x81\xA0\xE3\x80\x82\f\xE6\xAC\xA1\xE3\x81\xAE\xE3\x83\x9A\xE3\x83\xBC\xE3\x82\xB8\xE3\x80\x82"
+    };
+    intro.lines.push_back(std::move(line0));
+
+    captain::ClassicDialogueLine line1{};
+    line1.background_key = "pitch_center";
+    line1.bgm_cue = "bgm_decision";
+    line1.active_slot = captain::ClassicPortraitSlot::right;
+    line1.speaker = {"Roberto", "", ""}; // Tests EN fallback when AR/JA are empty.
+    line1.body = {
+        "Choose your tactic.",
+        "\xD8\xA7\xD8\xAE\xD8\xAA\xD8\xB1 \xD8\xAE\xD8\xB7\xD8\xAA\xD9\x83.",
+        "\xE4\xBD\x9C\xE6\x88\xA6\xE3\x82\x92\xE9\x81\xB8\xE3\x81\xB9\xE3\x80\x82"
+    };
+    line1.choices = {
+        {
+            "attack",
+            {"Attack!", "\xD9\x87\xD8\xAC\xD9\x88\xD9\x85!", "\xE6\x94\xBB\xE6\x92\x83\xEF\xBC\x81"},
+            "branch_a"
+        },
+        {
+            "defend",
+            {"Defend!", "\xD8\xAF\xD9\x81\xD8\xA7\xD8\xB9!", "\xE5\xAE\x88\xE5\x82\x99\xEF\xBC\x81"},
+            "branch_b"
+        }
+    };
+    intro.lines.push_back(std::move(line1));
+    script.scenes.push_back(std::move(intro));
+
+    captain::ClassicStoryScene branch_a{};
+    branch_a.scene_id = "branch_a";
+    branch_a.background_key = "pitch_attack";
+    branch_a.default_bgm_cue = "bgm_attack";
+    branch_a.provenance = captain::ClassicStoryProvenance::provisional_demo;
+    branch_a.skippable = false;
+    branch_a.next_scene_id = "finale";
+    captain::ClassicDialogueLine ba_line{};
+    ba_line.speaker = {"Misaki", "\xD9\x8A\xD8\xA7\xD8\xB3\xD9\x8A\xD9\x86", "\xE5\xB2\xAC"};
+    ba_line.body = {"Drive forward!", "\xD8\xAA\xD9\x82\xD8\xAF\xD9\x85 \xD9\x84\xD9\x84\xD8\xA3\xD9\x85\xD8\xA7\xD9\x85!", "\xE5\x89\x8D\xE3\x81\xB8\xE9\x80\xB2\xE3\x82\x82\xE3\x81\x86\xEF\xBC\x81"};
+    branch_a.lines.push_back(std::move(ba_line));
+    script.scenes.push_back(std::move(branch_a));
+
+    captain::ClassicStoryScene branch_b{};
+    branch_b.scene_id = "branch_b";
+    branch_b.background_key = "pitch_defense";
+    branch_b.default_bgm_cue = "bgm_defense";
+    branch_b.provenance = captain::ClassicStoryProvenance::custom_script;
+    branch_b.skippable = true;
+    branch_b.next_scene_id = "";
+    captain::ClassicDialogueLine bb_line{};
+    bb_line.speaker = {"Wakabayashi", "\xD9\x88\xD9\x84\xD9\x8A\xD8\xAF", "\xE8\x8B\xA5\xE6\x9E\x97"};
+    bb_line.body = {"Hold the line!", "\xD8\xAD\xD8\xA7\xD9\x81\xD8\xB8 \xD8\xB9\xD9\x84\xD9\x89 \xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xA7\xD8\xB9!", "\xE5\xAE\x88\xE3\x82\x8A\xE3\x82\x92\xE5\x9B\xBA\xE3\x82\x81\xE3\x82\x8D\xEF\xBC\x81"};
+    branch_b.lines.push_back(std::move(bb_line));
+    script.scenes.push_back(std::move(branch_b));
+
+    captain::ClassicStoryScene finale{};
+    finale.scene_id = "finale";
+    finale.background_key = "scoreboard";
+    finale.default_bgm_cue = "bgm_victory";
+    finale.provenance = captain::ClassicStoryProvenance::original_backed;
+    finale.skippable = true;
+    finale.next_scene_id = "";
+    captain::ClassicDialogueLine fin_line{};
+    fin_line.speaker = {"Narrator", "\xD8\xA7\xD9\x84\xD8\xB1\xD8\xA7\xD9\x88\xD9\x8A", "\xE3\x83\x8A\xE3\x83\xAC\xE3\x83\xBC\xE3\x82\xBF\xE3\x83\xBC"};
+    fin_line.body = {"Match begins!", "\xD8\xA8\xD8\xAF\xD8\xA3\xD8\xAA \xD8\xA7\xD9\x84\xD9\x85\xD8\xA8\xD8\xA7\xD8\xB1\xD8\xA7\xD8\xA9!", "\xE8\xA9\xA6\xE5\x90\x88\xE9\x96\x8B\xE5\xA7\x8B\xEF\xBC\x81"};
+    finale.lines.push_back(std::move(fin_line));
+    script.scenes.push_back(std::move(finale));
+
+    return script;
+}
+
+void test_utf8_helpers() {
+    CHECK(captain::is_valid_utf8(""));
+    CHECK(captain::is_valid_utf8("Hello 123"));
+    // Arabic 2-byte + Japanese 3-byte + Emoji 4-byte (U+1F600 = F0 9F 98 80)
+    const std::string mixed = "A\xD9\x85\xE7\xBF\xBC\xF0\x9F\x98\x80";
+    CHECK(captain::is_valid_utf8(mixed));
+    const auto scalars = captain::decode_utf8_scalars(mixed);
+    CHECK(scalars.size() == 4u);
+    CHECK(scalars[0] == U'A');
+    CHECK(scalars[1] == 0x0645u);
+    CHECK(scalars[2] == 0x7FFCu);
+    CHECK(scalars[3] == 0x1F600u);
+    CHECK(captain::encode_utf8_scalars(scalars) == mixed);
+
+    // Malformed UTF-8 sequences
+    const std::string overlong_2 = "\xC0\xAF";
+    const std::string overlong_3 = "\xE0\x80\xAF";
+    const std::string overlong_4 = "\xF0\x80\x80\xAF";
+    const std::string truncated = "\xE3\x82";
+    const std::string bad_cont = "\xC2\x20";
+    const std::string stray_cont = "\x80";
+    const std::string surrogate = "\xED\xA0\x80";
+    const std::string above_max = "\xF4\x90\x80\x80";
+
+    CHECK(!captain::is_valid_utf8(overlong_2));
+    CHECK(!captain::is_valid_utf8(overlong_3));
+    CHECK(!captain::is_valid_utf8(overlong_4));
+    CHECK(!captain::is_valid_utf8(truncated));
+    CHECK(!captain::is_valid_utf8(bad_cont));
+    CHECK(!captain::is_valid_utf8(stray_cont));
+    CHECK(!captain::is_valid_utf8(surrogate));
+    CHECK(!captain::is_valid_utf8(above_max));
+
+    CHECK_THROWS(captain::decode_utf8_scalars(overlong_2));
+    CHECK_THROWS(captain::decode_utf8_scalars(truncated));
+    CHECK_THROWS(captain::decode_utf8_scalars(surrogate));
+    CHECK_THROWS(captain::decode_utf8_scalars(above_max));
+
+    CHECK_THROWS(captain::encode_utf8_scalars({0xD800u}));
+    CHECK_THROWS(captain::encode_utf8_scalars({0xDFFFu}));
+    CHECK_THROWS(captain::encode_utf8_scalars({0x110000u}));
+}
+
+void test_arabic_shaping_and_ligatures() {
+    // Dual-joining word: "كتب" (U+0643, U+062A, U+0628) -> initial, medial, final
+    const std::string ktb = captain::encode_utf8_scalars({0x0643u, 0x062Au, 0x0628u});
+    const auto ktb_shaped = captain::decode_utf8_scalars(captain::shape_arabic_utf8(ktb));
+    CHECK(ktb_shaped.size() == 3u);
+    CHECK(ktb_shaped[0] == 0xFEDBu); // ك initial
+    CHECK(ktb_shaped[1] == 0xFE98u); // ت medial
+    CHECK(ktb_shaped[2] == 0xFE90u); // ب final
+
+    // Right-joining break: "ماجد" (م ا ج د) -> م initial, ا final, ج initial, د final
+    const std::string majid = captain::encode_utf8_scalars({0x0645u, 0x0627u, 0x062Cu, 0x062Fu});
+    const auto majid_shaped = captain::decode_utf8_scalars(captain::shape_arabic_utf8(majid));
+    CHECK(majid_shaped.size() == 4u);
+    CHECK(majid_shaped[0] == 0xFEE3u); // م initial
+    CHECK(majid_shaped[1] == 0xFE8Eu); // ا final
+    CHECK(majid_shaped[2] == 0xFE9Fu); // ج initial
+    CHECK(majid_shaped[3] == 0xFEAAu); // د final
+
+    // Tatweel join-causing: ب + ـ + ت
+    const std::string tatweel = captain::encode_utf8_scalars({0x0628u, 0x0640u, 0x062Au});
+    const auto tatweel_shaped = captain::decode_utf8_scalars(captain::shape_arabic_utf8(tatweel));
+    CHECK(tatweel_shaped.size() == 3u);
+    CHECK(tatweel_shaped[0] == 0xFE91u); // ب initial
+    CHECK(tatweel_shaped[1] == 0x0640u); // tatweel preserved
+    CHECK(tatweel_shaped[2] == 0xFE96u); // ت final
+
+    // Mandatory Lam-Alef ligatures (isolated & final)
+    const auto la_iso = captain::decode_utf8_scalars(
+        captain::shape_arabic_utf8(captain::encode_utf8_scalars({0x0644u, 0x0627u})));
+    CHECK(la_iso.size() == 1u);
+    CHECK(la_iso[0] == 0xFEFBu);
+
+    const auto bla_fin = captain::decode_utf8_scalars(
+        captain::shape_arabic_utf8(captain::encode_utf8_scalars({0x0628u, 0x0644u, 0x0627u})));
+    CHECK(bla_fin.size() == 2u);
+    CHECK(bla_fin[0] == 0xFE91u);
+    CHECK(bla_fin[1] == 0xFEFCu);
+
+    const auto la_madda = captain::decode_utf8_scalars(
+        captain::shape_arabic_utf8(captain::encode_utf8_scalars({0x0644u, 0x0622u})));
+    CHECK(la_madda.size() == 1u && la_madda[0] == 0xFEF5u);
+
+    const auto la_hamza_above = captain::decode_utf8_scalars(
+        captain::shape_arabic_utf8(captain::encode_utf8_scalars({0x0628u, 0x0644u, 0x0623u})));
+    CHECK(la_hamza_above.size() == 2u && la_hamza_above[1] == 0xFEF8u);
+
+    const auto la_hamza_below = captain::decode_utf8_scalars(
+        captain::shape_arabic_utf8(captain::encode_utf8_scalars({0x0644u, 0x0625u})));
+    CHECK(la_hamza_below.size() == 1u && la_hamza_below[0] == 0xFEF9u);
+
+    // Transparent diacritic (fatha U+064E) between Lam and Alef still forms ligature & preserves mark
+    const auto la_diac = captain::decode_utf8_scalars(
+        captain::shape_arabic_utf8(captain::encode_utf8_scalars({0x0644u, 0x064Eu, 0x0627u})));
+    CHECK(la_diac.size() == 2u);
+    CHECK(la_diac[0] == 0xFEFBu);
+    CHECK(la_diac[1] == 0x064Eu);
+
+    // Latin, Japanese, and ASCII digits untouched
+    const std::string non_ar = "Tsubasa 10 \xE7\xBF\xBC";
+    CHECK(captain::shape_arabic_utf8(non_ar) == non_ar);
+
+    // Malformed UTF-8 rejected
+    CHECK_THROWS(captain::shape_arabic_utf8("\xFF\xFE"));
+}
+
+void test_bidi_visual_reordering() {
+    // LTR lines unchanged
+    CHECK(captain::reorder_bidi_visual_line_utf8("Tsubasa 2-1", false) == "Tsubasa 2-1");
+    CHECK(captain::reorder_bidi_visual_line_utf8("\xE7\xBF\xBC 10", false) == "\xE7\xBF\xBC 10");
+
+    // Pure Arabic RTL reverses shaped scalars visually
+    const std::string majid = captain::encode_utf8_scalars({0x0645u, 0x0627u, 0x062Cu, 0x062Fu});
+    const auto vis_majid = captain::decode_utf8_scalars(captain::reorder_bidi_visual_line_utf8(majid, true));
+    CHECK(vis_majid.size() == 4u);
+    CHECK(vis_majid[0] == 0xFEAAu); // د final (leftmost visually)
+    CHECK(vis_majid[1] == 0xFE9Fu); // ج initial
+    CHECK(vis_majid[2] == 0xFE8Eu); // ا final
+    CHECK(vis_majid[3] == 0xFEE3u); // م initial (rightmost visually)
+
+    // Mixed Arabic + embedded score "2-1": "2-1" stays LTR visually on the left of Arabic text
+    const std::string ar_score = majid + " 2-1";
+    const std::string vis_score = captain::reorder_bidi_visual_line_utf8(ar_score, true);
+    CHECK(vis_score.rfind("2-1 ", 0) == 0u);
+
+    // Mixed Arabic + English + number: "Tsubasa 113" stays contiguous LTR inside RTL line
+    const std::string ar_mixed = majid + " Tsubasa 113 " + majid;
+    const std::string vis_mixed = captain::reorder_bidi_visual_line_utf8(ar_mixed, true);
+    CHECK(vis_mixed.find("Tsubasa 113") != std::string::npos);
+
+    // Paired brackets in RTL mirror properly
+    const std::string ar_parens = "(" + majid + ")";
+    const auto vis_parens = captain::decode_utf8_scalars(captain::reorder_bidi_visual_line_utf8(ar_parens, true));
+    CHECK(vis_parens.size() == 6u);
+    CHECK(vis_parens.front() == U'(');
+    CHECK(vis_parens.back() == U')');
+
+    // Invisible BiDi controls (U+200F RLM, U+200E LRM) stripped from visual output
+    const std::string with_rlm = captain::encode_utf8_scalars({0x200Fu, 0x0645u, 0x200Eu});
+    const auto vis_stripped = captain::decode_utf8_scalars(captain::reorder_bidi_visual_line_utf8(with_rlm, true));
+    CHECK(vis_stripped.size() == 1u);
+    CHECK(vis_stripped[0] == 0xFEE1u);
+
+    CHECK_THROWS(captain::reorder_bidi_visual_line_utf8("\xC0\xAF", true));
+}
+
+void test_trilingual_lookup() {
+    captain::ClassicTrilingualText full{"Hello", "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7", "\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81\xAF"};
+    CHECK(captain::text_for_language(full, captain::ClassicLanguage::english) == "Hello");
+    CHECK(captain::text_for_language(full, captain::ClassicLanguage::arabic) == full.ar);
+    CHECK(captain::text_for_language(full, captain::ClassicLanguage::japanese) == full.ja);
+
+    captain::ClassicTrilingualText en_only{"Only English", "", ""};
+    CHECK(captain::text_for_language(en_only, captain::ClassicLanguage::arabic, true) == "Only English");
+    CHECK(captain::text_for_language(en_only, captain::ClassicLanguage::japanese, true) == "Only English");
+    CHECK(captain::text_for_language(en_only, captain::ClassicLanguage::arabic, false).empty());
+    CHECK(captain::text_for_language(en_only, captain::ClassicLanguage::japanese, false).empty());
+}
+
+void test_pagination_and_typewriter_reveal() {
+    // Arbitrary-length text > 255 bytes paginates cleanly
+    std::string long_en;
+    for (int i = 0; i < 15; ++i) {
+        if (i > 0) long_en += ' ';
+        long_en += "CaptainTsubasaSuperStriker";
+    }
+    CHECK(long_en.size() > 255u);
+    captain::ClassicDialogueLayoutConfig cfg{};
+    cfg.max_columns = 28;
+    cfg.max_lines_per_page = 2;
+    const auto pages = captain::paginate_dialogue_text(long_en, captain::ClassicLanguage::english, cfg);
+    CHECK(pages.size() > 1u);
+    for (const auto& p : pages) {
+        CHECK(p.lines.size() <= cfg.max_lines_per_page);
+        for (const auto& l : p.lines) {
+            CHECK(l.display_columns <= cfg.max_columns);
+            CHECK(!l.right_to_left);
+        }
+    }
+
+    // Explicit form-feed '\f' forces page break; '\r\n' preserves paragraph break
+    const auto ff_pages = captain::paginate_dialogue_text(
+        "Line 1\r\nLine 2\fPage 2",
+        captain::ClassicLanguage::english,
+        {36, 3, false});
+    CHECK(ff_pages.size() == 2u);
+    CHECK(ff_pages[0].lines.size() == 2u);
+    CHECK(ff_pages[0].lines[0].logical_text == "Line 1");
+    CHECK(ff_pages[0].lines[1].logical_text == "Line 2");
+    CHECK(ff_pages[1].lines.size() == 1u);
+    CHECK(ff_pages[1].lines[0].logical_text == "Page 2");
+
+    // Overlong single word hard-splits cleanly to uphold max_columns
+    const auto split_pages = captain::paginate_dialogue_text(
+        "ABCDEFGHIJ",
+        captain::ClassicLanguage::english,
+        {4, 3, false});
+    CHECK(split_pages.size() == 1u);
+    CHECK(split_pages[0].lines.size() == 3u);
+    CHECK(split_pages[0].lines[0].logical_text == "ABCD");
+    CHECK(split_pages[0].lines[1].logical_text == "EFGH");
+    CHECK(split_pages[0].lines[2].logical_text == "IJ");
+
+    // Japanese double-width CJK measurement
+    const std::string jp_text = "\xE7\xBF\xBC\xE3\x81\xA8\xE5\xB2\xAC\xE3\x80\x82"; // 翼と岬。 (4 CJK chars)
+    const auto jp_double = captain::paginate_dialogue_text(jp_text, captain::ClassicLanguage::japanese, {6, 3, true});
+    CHECK(jp_double.size() == 1u);
+    CHECK(jp_double[0].lines.size() == 2u);
+    for (const auto& l : jp_double[0].lines) {
+        CHECK(l.display_columns <= 6u);
+    }
+
+    // Arabic RTL pagination & partial reveal preserving shaped forms + Lam-Alef
+    const std::string ar_word = captain::encode_utf8_scalars({0x0628u, 0x0644u, 0x0627u}); // بلا -> 2 shaped glyphs (ب initial + لا final)
+    const auto ar_pages = captain::paginate_dialogue_text(ar_word, captain::ClassicLanguage::arabic, {20, 2, false});
+    CHECK(ar_pages.size() == 1u);
+    CHECK(ar_pages[0].lines.size() == 1u);
+    CHECK(ar_pages[0].lines[0].right_to_left);
+    CHECK(ar_pages[0].total_glyphs == 2u);
+
+    CHECK(captain::revealed_page_visual_lines(ar_pages[0], 0).empty());
+    CHECK(captain::revealed_page_logical_text(ar_pages[0], 0).empty());
+
+    // Reveal 1 glyph: visual should be initial ب (U+FE91), preserving contextual shape!
+    const auto rev1_vis = captain::revealed_page_visual_lines(ar_pages[0], 1);
+    CHECK(rev1_vis.size() == 1u);
+    const auto rev1_scalars = captain::decode_utf8_scalars(rev1_vis[0]);
+    CHECK(rev1_scalars.size() == 1u && rev1_scalars[0] == 0xFE91u);
+
+    // Reveal full 2 glyphs: logical text matches original full word including Lam-Alef
+    CHECK(captain::revealed_page_logical_text(ar_pages[0], 2) == ar_word);
+    const auto rev2_vis = captain::revealed_page_visual_lines(ar_pages[0], 2);
+    CHECK(rev2_vis.size() == 1u && rev2_vis[0] == ar_pages[0].lines[0].visual_text);
+
+    // Invalid layout configs rejected
+    CHECK_THROWS(captain::paginate_dialogue_text("Hello", captain::ClassicLanguage::english, {0, 3, false}));
+    CHECK_THROWS(captain::paginate_dialogue_text("Hello", captain::ClassicLanguage::english, {36, 0, false}));
+}
+
+void test_script_validation_and_json_roundtrip() {
+    const auto script = make_sample_script();
+    captain::validate_classic_story_script(script);
+    CHECK(captain::find_story_scene(script, "intro") != nullptr);
+    CHECK(captain::find_story_scene(script, "branch_b") != nullptr);
+    CHECK(captain::find_story_scene(script, "missing") == nullptr);
+
+    const std::string json = captain::serialize_classic_story_script_json(script);
+    const auto parsed = captain::parse_classic_story_script_json(json);
+
+    CHECK(parsed.format_version == script.format_version);
+    CHECK(parsed.script_id == script.script_id);
+    CHECK(parsed.entry_scene_id == script.entry_scene_id);
+    CHECK(parsed.scenes.size() == script.scenes.size());
+    CHECK(parsed.scenes[0].provenance == captain::ClassicStoryProvenance::original_backed);
+    CHECK(parsed.scenes[0].lines[0].screen_flash == true);
+    CHECK(parsed.scenes[0].lines[0].shake_frames == 12u);
+    CHECK(parsed.scenes[0].lines[0].left_portrait.portrait_id == "tsubasa");
+    CHECK(parsed.scenes[0].lines[0].right_portrait.mirror_horizontal == true);
+    CHECK(parsed.scenes[0].lines[0].active_slot == captain::ClassicPortraitSlot::left);
+    CHECK(parsed.scenes[0].lines[0].body.en == script.scenes[0].lines[0].body.en);
+    CHECK(parsed.scenes[0].lines[0].body.ar == script.scenes[0].lines[0].body.ar);
+    CHECK(parsed.scenes[0].lines[0].body.ja == script.scenes[0].lines[0].body.ja);
+    CHECK(parsed.scenes[0].lines[1].choices.size() == 2u);
+    CHECK(parsed.scenes[1].skippable == false);
+    CHECK(parsed.scenes[2].provenance == captain::ClassicStoryProvenance::custom_script);
+
+    // JSON unicode escape including UTF-16 surrogate pair (\uD83D\uDE00 -> U+1F600)
+    const std::string esc_json =
+        "{\"entry_scene_id\":\"s1\",\"scenes\":[{\"scene_id\":\"s1\",\"lines\":[{\"body\":{\"en\":\"Hi \\uD83D\\uDE00 \\u0645\"}}]}]}";
+    const auto esc_parsed = captain::parse_classic_story_script_json(esc_json);
+    CHECK(esc_parsed.scenes[0].lines[0].body.en == "Hi \xF0\x9F\x98\x80 \xD9\x85");
+
+    // Validation rejections
+    {
+        auto bad = script;
+        bad.format_version = 0;
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.entry_scene_id.clear();
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.entry_scene_id = "nonexistent";
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.scenes.clear();
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.scenes[0].scene_id.clear();
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.scenes[1].scene_id = bad.scenes[0].scene_id;
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.scenes[0].lines.clear();
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.scenes[0].next_scene_id = "ghost_scene";
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.scenes[0].lines[1].choices[0].next_scene_id = "ghost_choice";
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+    {
+        auto bad = script;
+        bad.scenes[0].lines[0].body.ar = "\xFF\xFE";
+        CHECK_THROWS(captain::validate_classic_story_script(bad));
+    }
+
+    // Malformed JSON rejections
+    CHECK_THROWS(captain::parse_classic_story_script_json(""));
+    CHECK_THROWS(captain::parse_classic_story_script_json("[]"));
+    CHECK_THROWS(captain::parse_classic_story_script_json("{} extra"));
+    CHECK_THROWS(captain::parse_classic_story_script_json("{\"a\":1,\"a\":2}"));
+    CHECK_THROWS(captain::parse_classic_story_script_json("{\"entry_scene_id\":\"s1\n\"}"));
+    CHECK_THROWS(captain::parse_classic_story_script_json("{\"entry_scene_id\":\"\\uD800\"}"));
+    CHECK_THROWS(captain::parse_classic_story_script_json("{\"format_version\":1.5,\"entry_scene_id\":\"s1\",\"scenes\":[]}"));
+    CHECK_THROWS(captain::parse_classic_story_script_json(
+        "{\"entry_scene_id\":\"s1\",\"scenes\":[{\"scene_id\":\"s1\",\"provenance\":\"bogus\",\"lines\":[{\"body\":{\"en\":\"x\"}}]}]}"));
+    CHECK_THROWS(captain::parse_classic_story_script_json(
+        "{\"entry_scene_id\":\"s1\",\"scenes\":[{\"scene_id\":\"s1\",\"lines\":[{\"active_slot\":\"top\",\"body\":{\"en\":\"x\"}}]}]}"));
+    CHECK_THROWS(captain::parse_classic_story_script_json(
+        "{\"entry_scene_id\":\"s1\",\"scenes\":[{\"scene_id\":\"s1\",\"lines\":[{\"shake_frames\":70000,\"body\":{\"en\":\"x\"}}]}]}"));
+
+    // Deep nesting rejection (> 32)
+    std::string deep;
+    for (int i = 0; i < 40; ++i) deep += "[";
+    for (int i = 0; i < 40; ++i) deep += "]";
+    CHECK_THROWS(captain::parse_classic_story_script_json(deep));
+}
+
+void test_cutscene_runner_playback_and_choices() {
+    const auto script = make_sample_script();
+    captain::ClassicDialogueLayoutConfig layout{36, 3, false};
+    captain::ClassicTypewriterConfig tw{};
+    tw.chars_per_tick = 2;
+    tw.fast_forward_multiplier = 4;
+    tw.skip_policy = captain::ClassicSkipPolicy::allow_if_scene_skippable;
+
+    captain::ClassicCutsceneRunner runner(script, captain::ClassicLanguage::english, layout, tw);
+    auto view = runner.current_view();
+    CHECK(!view.finished);
+    CHECK(!view.skipped);
+    CHECK(!view.right_to_left);
+    CHECK(view.scene_id == "intro");
+    CHECK(view.background_key == "stadium_tunnel");
+    CHECK(view.bgm_cue == "bgm_prematch");
+    CHECK(view.sfx_cue == "sfx_whistle");
+    CHECK(view.screen_flash == true);
+    CHECK(view.shake_frames == 12u);
+    CHECK(view.speaker_logical == "Tsubasa");
+    CHECK(view.page_count == 2u);
+    CHECK(view.page_index == 0u);
+    CHECK(!view.page_fully_revealed);
+    CHECK(!view.waiting_for_choice);
+
+    // Selecting/moving choice on non-choice line throws
+    CHECK_THROWS(runner.select_choice(0));
+    CHECK_THROWS(runner.move_choice(1));
+
+    // Normal tick advances by 2 glyphs
+    runner.tick(false);
+    CHECK(runner.state().revealed_glyphs == 2u);
+    CHECK(runner.state().elapsed_ticks == 1u);
+
+    // Fast-forward held advances by 2 * 4 = 8 glyphs
+    runner.tick(true);
+    CHECK(runner.state().revealed_glyphs == 10u);
+
+    // Persistent fast_forward flag also multiplies step
+    runner.set_fast_forward(true);
+    runner.tick(false);
+    CHECK(runner.state().revealed_glyphs == 18u);
+    runner.set_fast_forward(false);
+
+    // Confirm mid-page completes page 0 reveal without changing page
+    runner.confirm();
+    view = runner.current_view();
+    CHECK(view.page_index == 0u);
+    CHECK(view.page_fully_revealed);
+
+    // Confirm on fully revealed page 0 advances to page 1 with 0 revealed glyphs
+    runner.confirm();
+    view = runner.current_view();
+    CHECK(view.page_index == 1u);
+    CHECK(runner.state().revealed_glyphs == 0u);
+
+    // Live language switch to Arabic while on page 1
+    runner.set_language(captain::ClassicLanguage::arabic);
+    view = runner.current_view();
+    CHECK(view.right_to_left);
+    CHECK(view.speaker_logical == "\xD9\x85\xD8\xA7\xD8\xAC\xD8\xAF");
+    CHECK(!view.speaker_visual.empty());
+
+    // Confirm reveals page 1, then next confirm moves to line 1 (choice prompt)
+    runner.confirm();
+    runner.confirm();
+    view = runner.current_view();
+    CHECK(runner.state().line_index == 1u);
+    CHECK(view.background_key == "pitch_center"); // Per-line override
+    CHECK(view.bgm_cue == "bgm_decision");        // Per-line override
+    CHECK(view.speaker_logical == "Roberto");     // Fallback to English when AR is empty
+    CHECK(!view.waiting_for_choice);              // Not yet fully revealed
+
+    // Complete reveal -> waiting_for_choice becomes true
+    runner.confirm();
+    view = runner.current_view();
+    CHECK(view.waiting_for_choice);
+    CHECK(view.choice_logical_labels.size() == 2u);
+    CHECK(view.choice_visual_labels.size() == 2u);
+    CHECK(view.selected_choice_index == 0u);
+
+    // Choice navigation and bounds checks
+    CHECK_THROWS(runner.select_choice(2));
+    runner.move_choice(-1); // wraps 0 -> 1
+    CHECK(runner.state().selected_choice_index == 1u);
+    runner.move_choice(1); // wraps 1 -> 0
+    CHECK(runner.state().selected_choice_index == 0u);
+    runner.select_choice(1); // choose "branch_b"
+    CHECK(runner.state().selected_choice_index == 1u);
+
+    // Confirm jumps to branch_b
+    runner.confirm();
+    view = runner.current_view();
+    CHECK(view.scene_id == "branch_b");
+    CHECK(view.provenance == captain::ClassicStoryProvenance::custom_script);
+
+    // Finish branch_b (no next_scene_id -> finished)
+    runner.confirm(); // reveal
+    runner.confirm(); // advance -> finished
+    CHECK(runner.state().finished);
+    CHECK(runner.current_view().finished);
+
+    // Safe no-ops after finished
+    const auto ticks_before = runner.state().elapsed_ticks;
+    runner.tick();
+    runner.confirm();
+    CHECK(runner.state().elapsed_ticks == ticks_before);
+    CHECK(runner.state().finished);
+
+    // Reset to specific scene and invalid scene rejection
+    CHECK_THROWS(runner.reset("does_not_exist"));
+    CHECK(runner.state().finished); // State preserved on failed reset
+    runner.reset("branch_a");
+    CHECK(!runner.state().finished);
+    CHECK(runner.state().current_scene_id == "branch_a");
+
+    // Instant reveal mode (chars_per_tick == 0)
+    captain::ClassicTypewriterConfig instant_tw{};
+    instant_tw.chars_per_tick = 0;
+    captain::ClassicCutsceneRunner instant_runner(script, captain::ClassicLanguage::japanese, layout, instant_tw);
+    CHECK(instant_runner.current_view().page_fully_revealed);
+}
+
+void test_skip_policies() {
+    const auto script = make_sample_script();
+    captain::ClassicDialogueLayoutConfig layout{36, 3, false};
+
+    // Policy: never
+    {
+        captain::ClassicTypewriterConfig tw{1, 4, captain::ClassicSkipPolicy::never};
+        captain::ClassicCutsceneRunner runner(script, captain::ClassicLanguage::english, layout, tw);
+        const auto before = runner.state();
+        CHECK(!runner.skip_scene());
+        CHECK(!runner.skip_all());
+        CHECK(runner.state().current_scene_id == before.current_scene_id);
+        CHECK(!runner.state().skipped);
+        CHECK(!runner.state().finished);
+    }
+
+    // Policy: allow_if_scene_skippable
+    {
+        captain::ClassicTypewriterConfig tw{1, 4, captain::ClassicSkipPolicy::allow_if_scene_skippable};
+        captain::ClassicCutsceneRunner runner(script, captain::ClassicLanguage::english, layout, tw);
+        // intro is skippable -> advances to branch_a
+        CHECK(runner.skip_scene());
+        CHECK(runner.state().skipped);
+        CHECK(!runner.state().finished);
+        CHECK(runner.state().current_scene_id == "branch_a");
+
+        // branch_a has skippable == false -> both skip_scene and skip_all return false & keep state unchanged
+        CHECK(!runner.skip_scene());
+        CHECK(!runner.skip_all());
+        CHECK(runner.state().current_scene_id == "branch_a");
+        CHECK(!runner.state().finished);
+    }
+
+    // Policy: always_allow
+    {
+        captain::ClassicTypewriterConfig tw{1, 4, captain::ClassicSkipPolicy::always_allow};
+        captain::ClassicCutsceneRunner runner(script, captain::ClassicLanguage::english, layout, tw);
+        runner.reset("branch_a"); // skippable == false, but policy is always_allow
+        CHECK(runner.skip_scene());
+        CHECK(runner.state().current_scene_id == "finale");
+        CHECK(runner.skip_all());
+        CHECK(runner.state().finished);
+        CHECK(runner.state().skipped);
+        // Already finished -> returns false
+        CHECK(!runner.skip_scene());
+        CHECK(!runner.skip_all());
+    }
+}
+
+void test_binary_save_restore_and_atomic_errors() {
+    // Standalone roundtrip
+    captain::ClassicCutsceneState st{};
+    st.current_scene_id = "intro";
+    st.line_index = 1;
+    st.page_index = 0;
+    st.revealed_glyphs = 5;
+    st.selected_choice_index = 1;
+    st.elapsed_ticks = 42;
+    st.fast_forward = true;
+    st.finished = false;
+    st.skipped = true;
+    st.provenance = captain::ClassicStoryProvenance::custom_script;
+
+    const auto bytes = captain::serialize_classic_cutscene_state(st);
+    const auto decoded = captain::deserialize_classic_cutscene_state(bytes);
+    CHECK(decoded.current_scene_id == st.current_scene_id);
+    CHECK(decoded.line_index == st.line_index);
+    CHECK(decoded.page_index == st.page_index);
+    CHECK(decoded.revealed_glyphs == st.revealed_glyphs);
+    CHECK(decoded.selected_choice_index == st.selected_choice_index);
+    CHECK(decoded.elapsed_ticks == st.elapsed_ticks);
+    CHECK(decoded.fast_forward == st.fast_forward);
+    CHECK(decoded.finished == st.finished);
+    CHECK(decoded.skipped == st.skipped);
+    CHECK(decoded.provenance == st.provenance);
+
+    // Corruption rejections
+    CHECK_THROWS(captain::deserialize_classic_cutscene_state({}));
+    {
+        auto bad_magic = bytes;
+        bad_magic[0] = 'X';
+        CHECK_THROWS(captain::deserialize_classic_cutscene_state(bad_magic));
+    }
+    {
+        auto bad_ver = bytes;
+        bad_ver[8] = 99;
+        CHECK_THROWS(captain::deserialize_classic_cutscene_state(bad_ver));
+    }
+    {
+        auto bad_len = bytes;
+        bad_len.push_back(0);
+        CHECK_THROWS(captain::deserialize_classic_cutscene_state(bad_len));
+    }
+    {
+        auto bad_crc = bytes;
+        bad_crc[bad_crc.size() - 1] ^= 0xFFu;
+        CHECK_THROWS(captain::deserialize_classic_cutscene_state(bad_crc));
+    }
+
+    // Runner checkpoint save/restore + atomic failure preservation
+    const auto script = make_sample_script();
+    captain::ClassicCutsceneRunner runner(script, captain::ClassicLanguage::english);
+    runner.tick();
+    runner.tick();
+    const auto checkpoint = runner.save_binary_state();
+    const auto saved_state = runner.state();
+
+    runner.confirm();
+    runner.confirm();
+    CHECK(runner.state().page_index == 1u);
+
+    runner.restore_binary_state(checkpoint);
+    CHECK(runner.state().current_scene_id == saved_state.current_scene_id);
+    CHECK(runner.state().line_index == saved_state.line_index);
+    CHECK(runner.state().page_index == saved_state.page_index);
+    CHECK(runner.state().revealed_glyphs == saved_state.revealed_glyphs);
+    CHECK(runner.state().elapsed_ticks == saved_state.elapsed_ticks);
+
+    // Attempt invalid restores -> must throw and leave runner state unchanged
+    auto try_bad_restore = [&](captain::ClassicCutsceneState bad_st) {
+        const auto bad_bytes = captain::serialize_classic_cutscene_state(bad_st);
+        CHECK_THROWS(runner.restore_binary_state(bad_bytes));
+        CHECK(runner.state().current_scene_id == saved_state.current_scene_id);
+        CHECK(runner.state().line_index == saved_state.line_index);
+        CHECK(runner.state().page_index == saved_state.page_index);
+        CHECK(runner.state().revealed_glyphs == saved_state.revealed_glyphs);
+    };
+
+    {
+        auto s = saved_state;
+        s.current_scene_id = "missing_scene";
+        try_bad_restore(s);
+    }
+    {
+        auto s = saved_state;
+        s.line_index = 99;
+        try_bad_restore(s);
+    }
+    {
+        auto s = saved_state;
+        s.page_index = 99;
+        try_bad_restore(s);
+    }
+    {
+        auto s = saved_state;
+        s.revealed_glyphs = 9999;
+        try_bad_restore(s);
+    }
+    {
+        auto s = saved_state;
+        s.selected_choice_index = 1; // line 0 has no choices
+        try_bad_restore(s);
+    }
+    {
+        auto s = saved_state;
+        s.line_index = 1;
+        s.page_index = 0;
+        s.revealed_glyphs = 0;
+        s.selected_choice_index = 5; // line 1 has only 2 choices
+        try_bad_restore(s);
+    }
+}
+
+} // namespace
+
+int main() {
+    test_utf8_helpers();
+    test_arabic_shaping_and_ligatures();
+    test_bidi_visual_reordering();
+    test_trilingual_lookup();
+    test_pagination_and_typewriter_reveal();
+    test_script_validation_and_json_roundtrip();
+    test_cutscene_runner_playback_and_choices();
+    test_skip_policies();
+    test_binary_save_restore_and_atomic_errors();
+
+    if (g_failures > 0) {
+        std::cerr << "classic_agy_story_dialogue_tests: " << g_failures
+                  << " failure(s) out of " << g_assertions << " assertions.\n";
+        return 1;
+    }
+    std::cout << "classic_agy_story_dialogue_tests: all " << g_assertions
+              << " assertions passed across 9 test groups.\n";
+    return 0;
+}

@@ -1,8 +1,15 @@
 #include "captain/ball_flight_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/action_strength.hpp"
+#include "captain/home_area_shot_session.hpp"
 #include <stdexcept>
 namespace captain {
+namespace {
+bool is_saved_classic_shot(const PhaseSessionState& input) noexcept {
+ return input.lifecycle &&
+  (is_field_shot_session_state(input) || is_home_area_shot_continuation_state(input));
+}
+}
 PhaseSessionState begin_player2_opponent_pass_flight(const PhaseSessionState& input,std::uint8_t x_fraction,std::uint8_t y_fraction,
  const MovementGeometryContent& geometry,const BallVelocityContent& velocity) {
  validate_phase_session(input);
@@ -94,7 +101,7 @@ PhaseSessionState begin_postgoal_opponent_first_flight(const PhaseSessionState& 
  if(destination!=148 || field.ball_cell==destination)
   throw std::invalid_argument("Unobserved post-goal first flight target");
  auto state=input;state.area_ai_target->cell=destination;
- state.shot_flight=ShotFlightContext{captured_distance,destination,255,false};
+ retire_session_area_counter_history(state);state.shot_flight=ShotFlightContext{captured_distance,destination,255,false};
  BallTrajectoryContext trajectory{static_cast<std::uint16_t>((unsigned(field.ball_x)<<8)|x_fraction),
   static_cast<std::uint16_t>((unsigned(field.ball_y)<<8)|y_fraction),0,0,0,1};
  trajectory.direction=calculate_player_direction({trajectory.x,trajectory.y,destination,0},field.ball_cell,geometry);
@@ -306,7 +313,15 @@ PhaseSessionState resume_area_pass_added_time(const PhaseSessionState& input) {
  else if(input.phase==FieldSessionPhase::area_pass_terminal_added_time)state.phase=FieldSessionPhase::area_pass_terminal_clock_done;
  else if(input.phase==FieldSessionPhase::shot_pass_added_time)state.phase=FieldSessionPhase::shot_pass_nonterminal_done;
  else throw std::invalid_argument("No area pass added-time wait to resume");
- if(state.current.clock.script_flags&128u)throw std::invalid_argument("Area pass active-control added-time resume is not yet supported");
+ if(state.current.clock.script_flags&128u) {
+  if(!state.lifecycle)throw std::invalid_argument("Area pass active-control added-time resume is not yet supported");
+  // $1E:D217 (BIT $0615) -> $1F:E233 sets active control flags and resets
+  // travel/display/motion scratch alongside the $0469 display high byte.
+  state.current.clock.script_flags=128;state.current.clock.ball_mode=128;
+  state.control->travel_accumulator=0;state.control->display_parameter=2;
+  state.control->motion_requested=0;
+  state.experience->totals[10]=static_cast<std::uint16_t>((state.experience->totals[10]&255u)|256u);
+ }
  validate_phase_session(state);return state;
 }
 PhaseSessionState continue_area_pass_capture(const PhaseSessionState& input,const PlayerProfileMappings& profiles,const FieldPhaseContent& movement,
@@ -595,6 +610,7 @@ PhaseSessionState begin_prepared_area_action_flight(const PhaseSessionState& inp
  const auto& recipient=f.motion[field_motion_index(input.area_ai_target->recipient)];
  const auto destination=field_cell_at(recipient.x>>8,recipient.y>>8);
  state.area_ai_target->cell=destination;
+ retire_session_area_counter_history(state);
  state.shot_flight=ShotFlightContext{ack.distance,destination,static_cast<std::uint8_t>((input.action->auxiliary&128u)?38:255),false};
  BallTrajectoryContext t{static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|ack.x_fraction),
   static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|ack.y_fraction),ack.prior_vx,ack.prior_vy,input.recovery->x_jitter_control,1};
@@ -690,9 +706,10 @@ PhaseSessionState begin_prepared_session_ball_flight(const PhaseSessionState& in
  if(score23 && (low_x!=(score35 ? 66 : player17 ? 116 : 44) || low_y!=(score35 ? 124 : player17 ? 105 : 73)))
   throw std::invalid_argument("Sampled opponent shot flight requires its observed fractional position");
  const auto& f=input.current.field;
+ const bool saved_classic_shot=is_saved_classic_shot(input);
  // The observed rebound retains cell5 while its displayed coordinates move.
  const bool rebound_same_cell=f.side==11 && f.ball_owner==19 && f.ball_x==60 && f.ball_y==140 && f.ball_cell==5 && input.current.clock.remaining==153 && input.shot_flight->destination==5 && input.action && input.action->action==0 && input.action->power==7;
- if((field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell && !rebound_same_cell) || (returned && f.ball_cell==input.shot_flight->destination))
+ if((field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell && !rebound_same_cell && !saved_classic_shot) || (returned && f.ball_cell==input.shot_flight->destination))
   throw std::invalid_argument("Flight requires coherent current ball coordinates/cell and supported destination");
  auto state=input;
  // The observed 1-1 restart shot runs DD08's zero write before the flight entry.
@@ -703,11 +720,11 @@ PhaseSessionState begin_prepared_session_ball_flight(const PhaseSessionState& in
   input.action->action==0 && input.action->power==22 && input.recovery->attack_subtype==128 &&
   input.shot_flight->destination==233 && input.shot_flight->distance==108 && !input.shot_flight->loose_ball;
  const bool player6_area_shot=input.saved_ball_flight_flag && f.side==0 && f.ball_owner==6 && f.ball_x==180 && f.ball_y==156 && input.current.clock.remaining==99 && input.shot_flight->destination==233 && input.shot_flight->distance==27 && input.action->power==9 && input.recovery->attack_subtype==2;
- if(sampled_restart_shot || sampled_home_shot || score23 || player7 || returned || player6_area_shot)state.saved_ball_flight_flag=0;
+ if(saved_classic_shot || sampled_restart_shot || sampled_home_shot || score23 || player7 || returned || player6_area_shot)state.saved_ball_flight_flag=0;
  if(returned)state.area_contact.reset();
  BallTrajectoryContext t{static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|low_x),
   static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|low_y),0,0,input.recovery->x_jitter_control,state.saved_ball_flight_flag};
- state.current.field.selected_defenders=0;state.scheduling->selected_ids.fill(0);
+ state.current.field.selected_defenders=0;if(!saved_classic_shot)state.scheduling->selected_ids.fill(0);
  state.current.field.elapsed=0;state.shot_progress.reset();
  if(sampled_home_shot){state.area_defense.reset();state.area_defender_cursor=0;}
  if(f.ball_cell==input.shot_flight->destination)state.phase=FieldSessionPhase::ball_already_arrived;
@@ -784,7 +801,8 @@ PhaseSessionState continue_session_unopposed_arrival(const PhaseSessionState& in
   state.phase=input.shot_flight->loose_ball ? FieldSessionPhase::shot_loose_recovery : FieldSessionPhase::shot_keeper_entry;
   validate_phase_session(state);return state;
  }
- if(input.phase==FieldSessionPhase::ball_arrival_callback && (input.saved_ball_flight_flag || input.shot_flight->loose_ball) &&
+ if(input.phase==FieldSessionPhase::ball_arrival_callback &&
+    (input.saved_ball_flight_flag || (!input.lifecycle && input.shot_flight->loose_ball)) &&
     input.current.field.side==0 && input.current.field.selected_defenders) {
   auto state=input;state.area_defender_cursor=0;state.phase=FieldSessionPhase::shot_pass_defenders_pending;
   validate_phase_session(state);return state;
@@ -899,10 +917,12 @@ SessionBallStepResult advance_ordinary_pass_ball_cell(const PhaseSessionState& i
  if(input.phase!=FieldSessionPhase::ordinary_pass_flight_ready)
   throw std::invalid_argument("Ordinary ball step requires a flight boundary");
  auto state=input;auto& t=*state.ball_trajectory;
- const auto step=advance_ball_to_next_cell({t.x,t.y,{t.vx,t.vy},state.current.field.ball_cell,state.shot_flight->destination});
- if(step.event!=BallStepEvent::cell_changed && state.area_ai_target->recipient==255 && !state.current.field.selected_defenders)
+ const auto origin=input.lifecycle?BallStepOrigin::retained_classic_flight:BallStepOrigin::field;
+ const auto step=advance_ball_to_next_cell({t.x,t.y,{t.vx,t.vy},state.current.field.ball_cell,state.shot_flight->destination},origin);
+ if(!state.lifecycle && step.event!=BallStepEvent::cell_changed && state.area_ai_target->recipient==255 && !state.current.field.selected_defenders)
   throw std::invalid_argument("Free-ball pass arrival needs original contest handling");
- if(step.event!=BallStepEvent::cell_changed && state.area_ai_target->recipient==255)state.area_defender_cursor=0;
+ // Numeric E7AC/CDC9 arrival precedes800C's contact cursor initializer.
+ if(!state.lifecycle && step.event!=BallStepEvent::cell_changed && state.area_ai_target->recipient==255)state.area_defender_cursor=0;
  t.x=step.x;t.y=step.y;state.current.field.ball_x=step.x>>8;state.current.field.ball_y=step.y>>8;
  state.current.field.ball_cell=step.cell;
  state.phase=step.event==BallStepEvent::cell_changed ? FieldSessionPhase::ordinary_pass_flight_callback : FieldSessionPhase::ordinary_pass_flight_arrival;
@@ -954,7 +974,8 @@ SessionBallStepResult advance_prepared_session_ball_cell(const PhaseSessionState
  if(input.phase!=FieldSessionPhase::ball_advance_ready && !score23 && !player7 && !returned)
   throw std::invalid_argument("Ball step requires acknowledged frame and pending numeric flight");
  auto state=input;auto& t=*state.ball_trajectory;
- const auto step=advance_ball_to_next_cell({t.x,t.y,{t.vx,t.vy},state.current.field.ball_cell,state.shot_flight->destination});
+ const auto origin=is_saved_classic_shot(input)?BallStepOrigin::retained_classic_flight:BallStepOrigin::field;
+ const auto step=advance_ball_to_next_cell({t.x,t.y,{t.vx,t.vy},state.current.field.ball_cell,state.shot_flight->destination},origin);
  t.x=step.x;t.y=step.y;state.current.field.ball_x=step.x>>8;state.current.field.ball_y=step.y>>8;
  state.current.field.ball_cell=step.cell;
  state.phase=returned ? (step.event==BallStepEvent::cell_changed ? FieldSessionPhase::ordinary_return_shot_flight_callback : FieldSessionPhase::ordinary_return_shot_flight_arrival) :

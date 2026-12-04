@@ -1,12 +1,14 @@
 #include "captain/restart_route.hpp"
 #include "captain/opponent_area_shot_session.hpp"
+#include "captain/home_area_shot_session.hpp"
 #include <stdexcept>
 #include <utility>
 namespace captain {
 SelectedRestartRouteResult route_session_selected_restart(const PhaseSessionState& input) {
     validate_phase_session(input);
     if(input.phase==FieldSessionPhase::field_restart_pending) {
-        const bool area=is_opponent_area_shot_session_continuation(input);
+        const bool area=is_opponent_area_shot_session_continuation(input) ||
+            (input.lifecycle && is_home_area_shot_continuation_state(input));
         if(area && !input.human_defense_choices)
             throw std::invalid_argument("Area foul handoff requires complete captured physical choice history");
         const auto& f=input.current.field;const auto& contact=*input.area_contact;

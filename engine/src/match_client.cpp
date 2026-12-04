@@ -1,6 +1,14 @@
 #include "captain/match_client.hpp"
+#include "captain/period_session.hpp"
 #include "captain/home_area_shot_session.hpp"
 #include "captain/opponent_area_shot_session.hpp"
+#include "captain/classic_keeper_event_tail.hpp"
+#include "captain/classic_keeper_event_recovery.hpp"
+#include "captain/classic_keeper_control_session.hpp"
+#include "captain/classic_direct_keeper_session.hpp"
+#include "captain/classic_direct_keeper_result.hpp"
+#include "captain/keeper_outcome_session.hpp"
+#include "captain/defender_selection.hpp"
 #include "captain/special_flight_session.hpp"
 #include "captain/field_encounter_session.hpp"
 #include "captain/boundary_restart_session.hpp"
@@ -8,6 +16,64 @@
 #include <stdexcept>
 
 namespace captain {
+namespace {
+bool is_saved_home_area_opening_pending(const PhaseSessionState& state) noexcept {
+ return state.lifecycle && !state.boundary_restart &&
+  state.phase==FieldSessionPhase::keeper_area_prepared &&
+  !state.current.field.side && state.action &&
+  (state.action->menu_route==1 || state.action->menu_route==2);
+}
+bool is_action6_area_sequence_pending(const PhaseSessionState& state) noexcept {
+ const auto phase=state.phase;
+ return !state.boundary_restart && state.action && state.action->action==6 &&
+  state.action->menu_route==2 && state.area_ai_target &&
+  phase>=FieldSessionPhase::keeper_area_ai_chosen &&
+  phase<=FieldSessionPhase::keeper_area_recovery_ready;
+}
+bool is_action6_area_acknowledgement_phase(FieldSessionPhase phase) noexcept {
+ return phase==FieldSessionPhase::keeper_area_defense_entry ||
+  phase==FieldSessionPhase::keeper_area_contact_clock_done ||
+  phase==FieldSessionPhase::keeper_area_contact_added_time ||
+  phase==FieldSessionPhase::keeper_area_prefix_added_time ||
+  phase==FieldSessionPhase::keeper_area_attack_continuation;
+}
+bool is_area_action6_sequence_pending(const PhaseSessionState& state) noexcept {
+ const auto phase=state.phase;
+ return !state.boundary_restart && state.action && state.action->action==6 &&
+  state.action->menu_route==2 && state.area_ai_target &&
+  (phase==FieldSessionPhase::area_action6_destination_pending ||
+   phase==FieldSessionPhase::area_action6_race_winner ||
+   phase==FieldSessionPhase::area_action6_race_timeout ||
+   phase==FieldSessionPhase::area_action6_control_pending ||
+   phase==FieldSessionPhase::area_action6_recovered_owner ||
+   phase==FieldSessionPhase::area_action6_recovered_control ||
+   phase==FieldSessionPhase::area_action6_control_ready);
+}
+bool is_area_action6_acknowledgement_phase(FieldSessionPhase phase) noexcept {
+ return phase==FieldSessionPhase::area_action6_race_winner ||
+  phase==FieldSessionPhase::area_action6_race_timeout ||
+  phase==FieldSessionPhase::area_action6_recovered_owner;
+}
+}
+std::optional<MatchActionMenuView> match_action_menu_view(const PhaseSessionState& s,const ShotContent& content) {
+ const auto phase=s.phase;
+ if(!s.action || (phase!=FieldSessionPhase::human_action_menu && phase!=FieldSessionPhase::restart_action_poll &&
+    phase!=FieldSessionPhase::restart_goal_foul_choice))return std::nullopt;
+ if(is_saved_classic_direct_keeper(s) && s.current.field.side) {
+  if(!content.direct_keeper_flow || !content.direct_keeper_flow->human_keeper_directions)return std::nullopt;
+  return MatchActionMenuView{*content.direct_keeper_flow->human_keeper_directions,ClassicActionMenuKind::area_keeper_defense};
+ }
+ if(!content.action_menu || s.action->menu_route>=content.action_menu->directions.size())return std::nullopt;
+ return MatchActionMenuView{content.action_menu->directions[s.action->menu_route],
+  phase==FieldSessionPhase::restart_goal_foul_choice && s.current.field.side?
+   ClassicActionMenuKind::keeper_save:ClassicActionMenuKind::attack};
+}
+bool classic_host_can_step(const PhaseSessionState& s,std::uint8_t pressed) noexcept {
+ if(!s.lifecycle)return true;
+ if(s.lifecycle->stage==ClassicMatchLifecycleStage::ending)return false;
+ return s.phase!=FieldSessionPhase::match_result_pending || !s.campaign || !s.campaign->last_result ||
+  s.campaign->last_result->stage!=ClassicCompletedMatchStage::summary || (pressed&128u)!=0;
+}
 void ClientButtons::press(std::uint8_t mask) {
  pressed_=static_cast<std::uint8_t>(pressed_ | (mask & ~held_));
  held_=static_cast<std::uint8_t>(held_ | mask);
@@ -66,10 +132,142 @@ bool is_placeholder_presentation_pending(FieldSessionPhase phase) {
  return phase==FieldSessionPhase::route1_shot_presentation_pending || phase==FieldSessionPhase::route1_defender_presentation_pending ||
   phase==FieldSessionPhase::restart_contact_prepared || phase==FieldSessionPhase::restart_contact_result;
 }
+bool is_placeholder_presentation_pending(const PhaseSessionState& state) {
+ if(is_saved_classic_direct_keeper(state)) {
+   if(state.phase==FieldSessionPhase::direct_keeper_menu_pending ||
+      state.phase==FieldSessionPhase::direct_keeper_result_pending)return true;
+  if(state.phase!=FieldSessionPhase::attack_choice_pending)return false;
+  if(state.current.field.side)return true;
+  const auto* menu=state.special_move_context && state.special_move_context->menu?&*state.special_move_context->menu:nullptr;
+  return menu && ((state.action->action==0 && menu->stage==SpecialMoveMenuStage::normalized) ||
+   (state.action->action==2 && menu->stage==SpecialMoveMenuStage::inspected));
+ }
+ if(is_classic_direct_keeper_result(state)) {
+  const auto p=state.phase;
+  return p==FieldSessionPhase::stunned_keeper_decided ||
+   p==FieldSessionPhase::direct_keeper_dribble_result_pending ||
+   p==FieldSessionPhase::goal_celebration_pending ||
+   p==FieldSessionPhase::keeper_outlet_pending;
+ }
+ if(state.lifecycle && state.boundary_restart && state.phase==FieldSessionPhase::keeper_area_prepared)return false;
+ if(is_classic_keeper_control(state))return true;
+ if(state.lifecycle && (state.phase==FieldSessionPhase::area_action4_control_pending ||
+    state.phase==FieldSessionPhase::area_action4_encounters_pending) &&
+    is_opponent_area_shot_session_continuation(state))return true;
+ if(is_classic_keeper_event_recovery(state))return state.phase==FieldSessionPhase::keeper_event_race_timeout;
+ if(is_classic_keeper_event_tail(state))return state.phase==FieldSessionPhase::keeper_event_contact_compared ||
+  state.phase==FieldSessionPhase::keeper_event_contact_added_time;
+ if(is_saved_classic_away_area_menu(state) && state.phase==FieldSessionPhase::keeper_area_prepared)return true;
+ if(is_saved_home_area_opening_pending(state))
+  return true;
+ if(is_action6_area_sequence_pending(state))
+  return is_action6_area_acknowledgement_phase(state.phase);
+ if(is_area_action6_sequence_pending(state))
+  return is_area_action6_acknowledgement_phase(state.phase);
+ if(state.lifecycle && state.phase==FieldSessionPhase::recovered_owner && !state.ball_trajectory &&
+    !state.boundary_restart && state.action && state.action->menu_route==3 && state.keeper_menu_action &&
+    (*state.keeper_menu_action==5 || *state.keeper_menu_action==6) &&
+    !in_field_goal_area(state.current.field.ball_x,state.current.field.ball_y))return true;
+ if(state.lifecycle && state.phase==FieldSessionPhase::match_result_pending)
+  return state.campaign && state.campaign->last_result && state.campaign->last_result->stage==ClassicCompletedMatchStage::summary;
+ if(state.lifecycle && !state.boundary_restart && state.phase==FieldSessionPhase::kickoff_ball_placed)return true;
+ if(state.original_penalty)return classic_original_penalty_needs_acknowledgement(state);
+ if(state.lifecycle && is_classic_period_session_phase(state.phase) &&
+    state.phase!=FieldSessionPhase::penalty_shootout_pending)return true;
+ return is_placeholder_presentation_pending(state.phase);
+}
 MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::uint8_t pressed,bool acknowledge_placeholder) {
  if(state.last_sequence==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("Input sequence exhausted");
  MatchInput input{MatchInputKind::tick,state.last_sequence+1,held,pressed};
  const auto phase=state.session.phase;
+ if(state.session.lifecycle && phase==FieldSessionPhase::goal_area_action) {
+  input.held=input.pressed=0;return input;
+ }
+ if(is_saved_classic_direct_keeper(state.session)) {
+  const bool choosing=phase==FieldSessionPhase::attack_choice_pending && state.session.special_move_context &&
+   state.session.special_move_context->menu && state.session.special_move_context->menu->stage==SpecialMoveMenuStage::choosing;
+  if(phase!=FieldSessionPhase::human_action_menu && phase!=FieldSessionPhase::ordinary_human_pass_target && !choosing)input.held=input.pressed=0;
+  if(is_placeholder_presentation_pending(state.session) && acknowledge_placeholder)
+   input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_classic_direct_keeper_result(state.session)) {
+  input.held=input.pressed=0;
+  if(is_placeholder_presentation_pending(state.session) && acknowledge_placeholder)
+   input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(state.session.lifecycle && phase==FieldSessionPhase::recovered_owner &&
+    is_session_keeper_outcome_handoff(state.session) &&
+    in_field_goal_area(state.session.current.field.ball_x,state.session.current.field.ball_y)) {
+  input.held=input.pressed=0;return input;
+ }
+ if(state.session.lifecycle && phase==FieldSessionPhase::recovered_owner && !state.session.ball_trajectory &&
+    !state.session.boundary_restart && state.session.action && state.session.action->menu_route==3 &&
+    state.session.keeper_menu_action && (*state.session.keeper_menu_action==5 || *state.session.keeper_menu_action==6) &&
+    !in_field_goal_area(state.session.current.field.ball_x,state.session.current.field.ball_y)) {
+  input.held=input.pressed=0;
+  if(acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(state.session.lifecycle && state.session.boundary_restart && phase==FieldSessionPhase::keeper_area_prepared) {
+  input.held=input.pressed=0;return input;
+ }
+ if(state.session.lifecycle && phase==FieldSessionPhase::keeper_interaction) {
+  input.held=input.pressed=0;return input;
+ }
+ if(is_saved_home_area_opening_pending(state.session))
+ {
+  input.held=input.pressed=0;
+  if(acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(state.session.lifecycle && phase==FieldSessionPhase::match_result_pending) {
+  input.held=input.pressed=0;
+  if(is_placeholder_presentation_pending(state.session) && acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_saved_classic_away_area_menu(state.session)) {
+  if(phase==FieldSessionPhase::keeper_area_prepared) {
+   input.held=input.pressed=0;
+   if(acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
+  } else if(phase!=FieldSessionPhase::keeper_area_defense_ready && phase!=FieldSessionPhase::keeper_area_defense_poll)
+   input.held=input.pressed=0;
+  return input;
+ }
+ if(state.session.lifecycle && !state.session.boundary_restart && phase>=FieldSessionPhase::goal_kickoff_pending &&
+    phase<=FieldSessionPhase::kickoff_control_pending) {
+  input.held=input.pressed=0;
+  if(phase==FieldSessionPhase::kickoff_ball_placed && acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(state.session.original_penalty) {
+  if(classic_original_penalty_needs_buttons(state.session))return input;
+  input.held=input.pressed=0;
+  if(classic_original_penalty_needs_acknowledgement(state.session) && acknowledge_placeholder)
+   input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(phase==FieldSessionPhase::penalty_shootout_pending) {input.held=input.pressed=0;return input;}
+ const bool period_end=is_classic_period_end_phase(phase);
+ if(state.session.lifecycle && (period_end || is_classic_period_session_phase(phase))) {
+  input.held=input.pressed=0;
+  if(!period_end && acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_classic_keeper_event_tail(state.session) || is_classic_keeper_event_recovery(state.session) || is_classic_keeper_control(state.session)) {
+  input.held=input.pressed=0;
+  if(acknowledge_placeholder && (phase==FieldSessionPhase::keeper_event_contact_compared ||
+      phase==FieldSessionPhase::keeper_event_contact_added_time || phase==FieldSessionPhase::keeper_event_race_timeout ||
+      phase==FieldSessionPhase::keeper_event_control_presentation))input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(state.session.lifecycle && phase==FieldSessionPhase::area_action4_control_pending &&
+    is_opponent_area_shot_session_continuation(state.session)) {
+  input.held=input.pressed=0;
+  if(acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
  if(is_opponent_area_shot_session_state(state.session) ||
     (is_opponent_area_shot_session_continuation(state.session) &&
      phase!=FieldSessionPhase::control_ready && phase!=FieldSessionPhase::keeper_area_prepared &&
@@ -92,7 +290,7 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
     (home_area_shot_needs_acknowledgement(state.session) || phase==FieldSessionPhase::ball_recovery ||
      phase==FieldSessionPhase::player_control || phase==FieldSessionPhase::capture_clearance_flight ||
      phase==FieldSessionPhase::clearance_recovery_ready || phase==FieldSessionPhase::restart_area_entry ||
-     phase==FieldSessionPhase::restart_control_entry)) {
+     phase==FieldSessionPhase::restart_control_entry || phase==FieldSessionPhase::ordinary_pass_flight_target)) {
   input.held=input.pressed=0;
   if(home_area_shot_needs_acknowledgement(state.session))input.kind=MatchInputKind::presentation_complete;
   return input;
@@ -100,6 +298,18 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
  if(is_home_area_shot_session_state(state.session)) {
   input.held=input.pressed=0;
   if(home_area_shot_needs_acknowledgement(state.session))input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_action6_area_sequence_pending(state.session)) {
+  input.held=input.pressed=0;
+  if(acknowledge_placeholder && is_action6_area_acknowledgement_phase(phase))
+   input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_area_action6_sequence_pending(state.session)) {
+  if(phase!=FieldSessionPhase::area_action6_control_ready)input.held=input.pressed=0;
+  if(acknowledge_placeholder && is_area_action6_acknowledgement_phase(phase))
+   input.kind=MatchInputKind::presentation_complete;
   return input;
  }
  if(state.session.special_move_context && state.session.special_move_context->menu) {
@@ -114,6 +324,11 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
  }
  if(state.session.boundary_restart &&
     (phase==FieldSessionPhase::ball_recovery || phase==FieldSessionPhase::keeper_punch_recovery))return input;
+ if(is_session_keeper_outcome_handoff(state.session) &&
+    (phase==FieldSessionPhase::ball_recovery ||
+     (state.mode==MatchTimingMode::original_backed && phase==FieldSessionPhase::keeper_punch_recovery))) {
+  input.held=input.pressed=0;return input;
+ }
  if(state.session.boundary_restart && phase==FieldSessionPhase::keeper_presentation_pending &&
     !state.session.current.field.side)return input;
  if(state.mode==MatchTimingMode::provisional_demo && field_encounter_needs_acknowledgement(phase)) {
@@ -122,7 +337,12 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
  if(is_placeholder_presentation_pending(phase) && acknowledge_placeholder){input.kind=MatchInputKind::presentation_complete;input.held=input.pressed=0;return input;}
  if(phase==FieldSessionPhase::ordinary_pass_defender_compared && state.session.area_sequence_result==4)return input;
  if(phase==FieldSessionPhase::keeper_presentation_pending && state.session.current.field.side==11 && state.session.action && state.session.action->menu_route==4)return input;
- if(phase==FieldSessionPhase::attack_choice_pending && state.session.current.field.side==0 && state.session.action && state.session.action->menu_route==0) {
+ if(phase==FieldSessionPhase::attack_choice_pending && !state.session.current.field.side && state.session.action &&
+    (state.session.action->menu_route==0 ||
+     (state.session.lifecycle && (state.session.action->menu_route==1 || state.session.action->menu_route==2)))) {
+  if(state.session.lifecycle && state.session.action->action>1){
+   input.held=input.pressed=0;return input;
+  }
   if(state.session.action->action==0 || state.session.action->action==1){
    input.kind=MatchInputKind::action;input.action=state.session.action->action==0 ? MatchAction::shot : MatchAction::pass;
    input.held=input.pressed=0;return input;
@@ -139,9 +359,10 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
   phase==FieldSessionPhase::ball_arrival_callback || phase==FieldSessionPhase::ball_already_arrived || phase==FieldSessionPhase::keeper_presentation_pending ||
   phase==FieldSessionPhase::keeper_decided || (state.session.special_move_context && phase==FieldSessionPhase::stunned_keeper_decided) || phase==FieldSessionPhase::goal_celebration_pending ||
   phase==FieldSessionPhase::ball_recovery || phase==FieldSessionPhase::keeper_punch_recovery ||
-  phase==FieldSessionPhase::recovered_owner || phase==FieldSessionPhase::kickoff_ball_placed;
+  phase==FieldSessionPhase::recovered_owner || phase==FieldSessionPhase::kickoff_ball_placed ||
+  phase==FieldSessionPhase::shot_pass_defenders_pending || phase==FieldSessionPhase::shot_pass_variant_restored;
  if(state.mode==MatchTimingMode::provisional_demo &&
-    (phase==FieldSessionPhase::pass_contact_added_time || boundary_restart_needs_acknowledgement(phase)))acknowledge=true;
+    (phase==FieldSessionPhase::pass_contact_added_time || phase==FieldSessionPhase::shot_pass_added_time || boundary_restart_needs_acknowledgement(phase)))acknowledge=true;
  if(state.mode==MatchTimingMode::provisional_demo && (phase==FieldSessionPhase::ordinary_pass_defender_compared || phase==FieldSessionPhase::ordinary_pass_next_defender_compared ||
     phase==FieldSessionPhase::ordinary_pass_dispatch_clock || phase==FieldSessionPhase::ordinary_pass_flight_arrival ||
     phase==FieldSessionPhase::ordinary_pass_recipient_positioned || phase==FieldSessionPhase::ordinary_free_pass_contest_winner))acknowledge=true;

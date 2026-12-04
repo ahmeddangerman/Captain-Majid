@@ -85,11 +85,18 @@ class RecordingContent(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Invalid recording header', result.stderr)
 
-    def test_rejects_unsupported_version(self):
-        self.save(self.new, version=255)
+    def test_accepts_version_21(self):
+        self.save(self.new, version=21)
         result = self.run_resolver()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Invalid recording header', result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(Path(result.stdout.strip()).samefile(self.new_path))
+
+    def test_rejects_unsupported_version(self):
+        for version in (22, 255):
+            self.save(self.new, version=version)
+            result = self.run_resolver()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Invalid recording header', result.stderr)
 
 
 if __name__ == '__main__':

@@ -20,9 +20,10 @@ std::uint16_t special_word(std::istream& input) {
 void special_word(std::ostream& output,std::uint16_t value) {
     byte(output,static_cast<std::uint8_t>(value));byte(output,static_cast<std::uint8_t>(value>>8u));
 }
-SpecialMoveSessionContext read_special_context(std::istream& input) {
-    SpecialMoveSessionContext context{};const auto flags=byte(input);
-    if(!flags)throw std::invalid_argument("Invalid special context presence flags");
+SpecialMoveSessionContext read_special_context(std::istream& input,bool retained_counter) {
+    SpecialMoveSessionContext context{};const unsigned flags=retained_counter?special_word(input):byte(input);
+    if(!flags || (retained_counter && (!(flags&256u) || (flags&~511u))))
+        throw std::invalid_argument("Invalid special context presence flags");
     if(flags&1u)context.story_stage2b=byte(input);
     if(flags&2u)context.flags448=byte(input);
     if(flags&4u)context.cursor622=byte(input);
@@ -50,13 +51,15 @@ SpecialMoveSessionContext read_special_context(std::istream& input) {
         if(present&8u)menu.normalized_subtype=byte(input);
         validate_special_move_menu_state(menu);context.menu=std::move(menu);
     }
+    if(flags&256u)context.retained_area_counter61a=byte(input);
     return context;
 }
 void write_special_context(std::ostream& output,const SpecialMoveSessionContext& context) {
     const unsigned flags=(context.story_stage2b?1u:0u)|(context.flags448?2u:0u)|(context.cursor622?4u:0u)|
         (context.defense_effect445?8u:0u)|(context.move_cost43f?16u:0u)|(context.prepared_strength32?32u:0u)|
-        (context.menu?64u:0u)|(context.defense_subtype43e?128u:0u);
-    byte(output,static_cast<std::uint8_t>(flags));
+        (context.menu?64u:0u)|(context.defense_subtype43e?128u:0u)|(context.retained_area_counter61a?256u:0u);
+    if(context.retained_area_counter61a)special_word(output,static_cast<std::uint16_t>(flags));
+    else byte(output,static_cast<std::uint8_t>(flags));
     if(context.story_stage2b)byte(output,*context.story_stage2b);
     if(context.flags448)byte(output,*context.flags448);
     if(context.cursor622)byte(output,*context.cursor622);
@@ -81,30 +84,265 @@ void write_special_context(std::ostream& output,const SpecialMoveSessionContext&
         }
         if(menu.normalized_subtype)byte(output,*menu.normalized_subtype);
     }
+    if(context.retained_area_counter61a)byte(output,*context.retained_area_counter61a);
+}
+ClassicOriginalPenaltyContext read_penalty_context(std::istream& input) {
+    ClassicOriginalPenaltyContext context{};
+    const auto stage=byte(input),flags=byte(input);
+    if(stage>static_cast<unsigned>(ClassicOriginalPenaltyStage::complete) || (flags&~15u))
+        throw std::invalid_argument("Invalid original penalty stage or presence flags");
+    context.stage=static_cast<ClassicOriginalPenaltyStage>(stage);
+    context.order_known_mask=special_word(input);
+    if(context.order_known_mask&~1023u)throw std::invalid_argument("Invalid original penalty order mask");
+    for(auto& id:context.order431)id=byte(input);
+    for(auto& goal:context.goals610)goal=byte(input);
+    for(auto& goal:context.regulation_goals)goal=byte(input);
+    if(flags&1u)context.count430=byte(input);
+    if(flags&2u)context.cursor624=byte(input);
+    if(flags&4u)context.first_side619=byte(input);
+    if(flags&8u)context.retained_distance62b=byte(input);
+    return context;
+}
+void write_penalty_context(std::ostream& output,const ClassicOriginalPenaltyContext& context) {
+    byte(output,static_cast<std::uint8_t>(context.stage));
+    byte(output,static_cast<std::uint8_t>((context.count430?1u:0u)|
+        (context.cursor624?2u:0u)|(context.first_side619?4u:0u)|(context.retained_distance62b?8u:0u)));
+    special_word(output,context.order_known_mask);
+    for(const auto id:context.order431)byte(output,id);
+    for(const auto goal:context.goals610)byte(output,goal);
+    for(const auto goal:context.regulation_goals)byte(output,goal);
+    if(context.count430)byte(output,*context.count430);
+    if(context.cursor624)byte(output,*context.cursor624);
+    if(context.first_side619)byte(output,*context.first_side619);
+    if(context.retained_distance62b)byte(output,*context.retained_distance62b);
+}
+ClassicMatchLifecycleContext read_lifecycle_context(std::istream& input) {
+    ClassicMatchLifecycleContext context{};const auto stage=byte(input),flags=byte(input);
+    if(stage>static_cast<unsigned>(ClassicMatchLifecycleStage::ending) || !flags || (flags&~15u))
+        throw std::invalid_argument("Invalid lifecycle stage or presence flags");
+    context.stage=static_cast<ClassicMatchLifecycleStage>(stage);
+    if(flags&1u)context.period27=byte(input);
+    if(flags&2u)context.opening44f=byte(input);
+    if(flags&4u)context.opponent2b=byte(input);
+    if(flags&8u) {
+        ClassicPeriodDispatchContext source{};source.finished_period27=byte(input);source.stage26=byte(input);
+        source.opponent2b=byte(input);source.opening44f=byte(input);
+        for(auto& goal:source.goals)goal=byte(input);context.dispatch=source;
+    }
+    return context;
+}
+void write_lifecycle_context(std::ostream& output,const ClassicMatchLifecycleContext& context) {
+    byte(output,static_cast<std::uint8_t>(context.stage));
+    byte(output,static_cast<std::uint8_t>((context.period27?1u:0u)|(context.opening44f?2u:0u)|
+        (context.opponent2b?4u:0u)|(context.dispatch?8u:0u)));
+    if(context.period27)byte(output,*context.period27);
+    if(context.opening44f)byte(output,*context.opening44f);
+    if(context.opponent2b)byte(output,*context.opponent2b);
+    if(context.dispatch) {
+        const auto& source=*context.dispatch;
+        for(const auto value:{source.finished_period27,source.stage26,source.opponent2b,source.opening44f})byte(output,value);
+        for(const auto goal:source.goals)byte(output,goal);
+    }
+}
+ClassicCampaignSessionContext read_campaign_context(std::istream& input) {
+    ClassicCampaignSessionContext context{};const auto flags=byte(input);
+    if(!flags || (flags&~7u))throw std::invalid_argument("Invalid campaign context presence flags");
+    if(flags&1u) {
+        context.reserves=std::array<FieldPlayerState,10>{};
+        for(auto& player:*context.reserves) {
+            player.type=byte(input);player.stamina=special_word(input);player.level=byte(input);
+        }
+    }
+    if(flags&2u)context.misugi44d=byte(input);
+    if(flags&4u) {
+        ClassicCompletedMatchRecord record{};const auto stage=byte(input);
+        if(stage>static_cast<unsigned>(ClassicCompletedMatchStage::ending))
+            throw std::invalid_argument("Invalid completed result stage");
+        record.stage=static_cast<ClassicCompletedMatchStage>(stage);
+        record.finished_stage26=byte(input);record.finished_period27=byte(input);
+        const auto route=byte(input);
+        if(route>static_cast<unsigned>(ClassicResultRoute::advance_after_draw))
+            throw std::invalid_argument("Invalid completed result route");
+        record.route=static_cast<ClassicResultRoute>(route);for(auto& goal:record.goals)goal=byte(input);
+        const auto result_flags=byte(input);
+        if(result_flags&~7u)throw std::invalid_argument("Invalid completed result presence flags");
+        if(result_flags&1u) {
+            ClassicOriginalPenaltySummary summary{};
+            for(auto& goal:summary.regulation_goals)goal=byte(input);
+            for(auto& goal:summary.goals610)goal=byte(input);
+            summary.counter616=byte(input);summary.pair617=byte(input);summary.first_side619=byte(input);
+            record.penalties=summary;
+        }
+        if(result_flags&2u)record.resumed_stage26=byte(input);
+        if(result_flags&4u)record.awarded_base=special_word(input);
+        const auto count=byte(input);
+        if(count>21)throw std::invalid_argument("Too many completed level assignments");
+        for(unsigned i=0;i<count;++i)record.changed_types.push_back(byte(input));
+        context.last_result=std::move(record);
+    }
+    return context;
+}
+void write_campaign_context(std::ostream& output,const ClassicCampaignSessionContext& context) {
+    byte(output,static_cast<std::uint8_t>((context.reserves?1u:0u)|(context.misugi44d?2u:0u)|(context.last_result?4u:0u)));
+    if(context.reserves)for(const auto& player:*context.reserves) {
+        byte(output,player.type);special_word(output,player.stamina);byte(output,player.level);
+    }
+    if(context.misugi44d)byte(output,*context.misugi44d);
+    if(context.last_result) {
+        const auto& record=*context.last_result;byte(output,static_cast<std::uint8_t>(record.stage));
+        byte(output,record.finished_stage26);byte(output,record.finished_period27);byte(output,static_cast<std::uint8_t>(record.route));
+        for(const auto goal:record.goals)byte(output,goal);
+        byte(output,static_cast<std::uint8_t>((record.penalties?1u:0u)|(record.resumed_stage26?2u:0u)|(record.awarded_base?4u:0u)));
+        if(record.penalties) {
+            const auto& pk=*record.penalties;
+            for(const auto goal:pk.regulation_goals)byte(output,goal);for(const auto goal:pk.goals610)byte(output,goal);
+            byte(output,pk.counter616);byte(output,pk.pair617);byte(output,pk.first_side619);
+        }
+        if(record.resumed_stage26)byte(output,*record.resumed_stage26);
+        if(record.awarded_base)special_word(output,*record.awarded_base);
+        byte(output,static_cast<std::uint8_t>(record.changed_types.size()));for(const auto type:record.changed_types)byte(output,type);
+    }
 }
 }
 
-static PhaseSessionState load_phase_session_encoded(std::istream& input,bool deferred=false,bool envelope_choices=false,bool special_envelope=false,bool explicit_choices=false) {
+static PhaseSessionState load_phase_session_encoded(std::istream& input,bool deferred=false,bool envelope_choices=false,bool special_envelope=false,bool explicit_choices=false,bool penalty_envelope=false,const ClassicMatchLifecycleContext* lifecycle=nullptr,const ClassicCampaignSessionContext* campaign=nullptr,std::optional<std::uint8_t> physical_distance={},bool history_envelope=false) {
     for (std::size_t i = 0; i < sizeof(magic) - 1; ++i)
         if (byte(input) != static_cast<std::uint8_t>(magic[i]))
             throw std::invalid_argument("Unsupported phase session format/version");
     const auto version = byte(input);
-    if(version==155 || version==156) {
+    if(version==162) {
+        // Current physical ball history is an outer owner. Its old-format
+        // payload retains all existing lifecycle/campaign/history envelopes.
+        if(deferred || envelope_choices || special_envelope || explicit_choices ||
+           penalty_envelope || lifecycle || campaign || physical_distance || history_envelope)
+            throw std::invalid_argument("Physical ball history must be the outermost session envelope");
+        const auto distance=byte(input);
+        std::uint32_t length=0;for(unsigned i=0;i<4;++i)length|=std::uint32_t(byte(input))<<(8u*i);
+        if(!length || length>1024u*1024u)
+            throw std::invalid_argument("Invalid physical ball-history payload length");
+        std::string encoded(length,'\0');input.read(encoded.data(),static_cast<std::streamsize>(encoded.size()));
+        if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))
+            throw std::invalid_argument("Truncated physical ball-history payload");
+        if(encoded.size()<=sizeof(magic)-1 ||
+           encoded.compare(0,sizeof(magic)-1,magic)!=0 ||
+           static_cast<std::uint8_t>(encoded[sizeof(magic)-1])==162)
+            throw std::invalid_argument("Invalid or nested physical ball-history payload");
+        // The outer physical owner must be available when the nested operation
+        // is validated, including stages that have already consumed this byte.
+        std::istringstream base(encoded,std::ios::binary);
+        auto state=load_phase_session_encoded(base,false,false,false,false,false,nullptr,nullptr,distance);
+        if(state.physical_ball_distance62b!=distance)
+            throw std::invalid_argument("Physical ball history disagrees with its outer owner");
+        if(input.peek()!=std::char_traits<char>::eof() || input.bad())
+            throw std::invalid_argument("Trailing or unreadable physical ball-history data");
+        validate_phase_session(state);return state;
+    }
+    if(version==160) {
+        // Choice history is independent of a special-move or PK operation.
+        // Its owning lifecycle prefix has already been decoded before here.
+        if(!lifecycle || deferred || special_envelope || penalty_envelope || envelope_choices || explicit_choices || history_envelope)
+            throw std::invalid_argument("Invalid or nested physical choice-history envelope");
+        const auto history=byte(input);
+        if(history<1 || history>3)throw std::invalid_argument("Invalid physical choice-history presence flag");
+        std::uint32_t length=0;for(unsigned i=0;i<4;++i)length|=std::uint32_t(byte(input))<<(8u*i);
+        if(!length || length>1024u*1024u)throw std::invalid_argument("Invalid physical choice-history length");
+        std::string encoded(length,'\0');input.read(encoded.data(),encoded.size());
+        if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))
+            throw std::invalid_argument("Truncated physical choice-history payload");
+        std::istringstream base(encoded,std::ios::binary);
+        auto state=load_phase_session_encoded(base,false,(history&1u)!=0,false,true,false,lifecycle,campaign,physical_distance,true);
+        if(bool(state.human_defense_choices)!=bool(history&1u))
+            throw std::invalid_argument("Physical choice-history payload disagrees with its owner");
+        if(history&2u) {
+            if(state.keeper_menu_action)
+                throw std::invalid_argument("Physical keeper history has duplicate owners");
+            state.keeper_menu_action=byte(input);
+        } else if(state.special_move_context || state.original_penalty)
+            throw std::invalid_argument("Physical defender history has an unrelated envelope owner");
+        if(input.peek()!=std::char_traits<char>::eof() || input.bad())
+            throw std::invalid_argument("Trailing or unreadable physical choice-history data");
+        validate_phase_session(state);return state;
+    }
+    if(version==159) {
+        if(campaign || lifecycle || deferred || special_envelope || penalty_envelope || envelope_choices || explicit_choices || history_envelope)
+            throw std::invalid_argument("Nested campaign envelopes are not supported");
+        const auto length=[&]() {
+            std::uint32_t value=0;for(unsigned i=0;i<4;++i)value|=std::uint32_t(byte(input))<<(8u*i);return value;
+        };
+        const auto context_length=length();
+        if(!context_length || context_length>4096)throw std::invalid_argument("Invalid campaign context length");
+        std::string context_bytes(context_length,'\0');input.read(context_bytes.data(),context_bytes.size());
+        if(input.gcount()!=static_cast<std::streamsize>(context_bytes.size()))throw std::invalid_argument("Truncated campaign context");
+        std::istringstream context_input(context_bytes,std::ios::binary);const auto context=read_campaign_context(context_input);
+        if(context_input.peek()!=std::char_traits<char>::eof() || context_input.bad())
+            throw std::invalid_argument("Trailing or unreadable campaign context");
+        const auto base_length=length();
+        if(!base_length || base_length>1024u*1024u)throw std::invalid_argument("Invalid campaign base length");
+        std::string encoded(base_length,'\0');input.read(encoded.data(),encoded.size());
+        if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))throw std::invalid_argument("Truncated campaign base");
+        std::istringstream base(encoded,std::ios::binary);
+        auto state=load_phase_session_encoded(base,false,false,false,false,false,nullptr,&context,physical_distance);
+        if(input.peek()!=std::char_traits<char>::eof() || input.bad())throw std::invalid_argument("Trailing or unreadable campaign session");
+        validate_phase_session(state);return state;
+    }
+    if(version==158) {
+        if(lifecycle || deferred || special_envelope || penalty_envelope || history_envelope)
+            throw std::invalid_argument("Nested lifecycle envelopes are not supported");
+        const auto length=[&]() {
+            std::uint32_t value=0;for(unsigned i=0;i<4;++i)value|=std::uint32_t(byte(input))<<(8u*i);return value;
+        };
+        const auto context_length=length();
+        if(!context_length || context_length>4096)throw std::invalid_argument("Invalid lifecycle context length");
+        std::string context_bytes(context_length,'\0');input.read(context_bytes.data(),context_bytes.size());
+        if(input.gcount()!=static_cast<std::streamsize>(context_bytes.size()))throw std::invalid_argument("Truncated lifecycle context");
+        std::istringstream context_input(context_bytes,std::ios::binary);const auto context=read_lifecycle_context(context_input);
+        if(context_input.peek()!=std::char_traits<char>::eof() || context_input.bad())
+            throw std::invalid_argument("Trailing or unreadable lifecycle context");
+        const auto base_length=length();
+        if(!base_length || base_length>1024u*1024u)throw std::invalid_argument("Invalid lifecycle base length");
+        std::string encoded(base_length,'\0');input.read(encoded.data(),encoded.size());
+        if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))throw std::invalid_argument("Truncated lifecycle base");
+        std::istringstream base(encoded,std::ios::binary);
+        auto state=load_phase_session_encoded(base,false,false,false,false,false,&context,campaign,physical_distance);
+        if(input.peek()!=std::char_traits<char>::eof() || input.bad())throw std::invalid_argument("Trailing or unreadable lifecycle session");
+        validate_phase_session(state);return state;
+    }
+    if(version==157) {
+        if(deferred || special_envelope || penalty_envelope || history_envelope)
+            throw std::invalid_argument("Nested original penalty envelopes are not supported");
+        const auto choices=byte(input);
+        if(choices>1)throw std::invalid_argument("Invalid original penalty history presence flag");
+        std::uint32_t length=0;for(unsigned i=0;i<4;++i)length|=std::uint32_t(byte(input))<<(8u*i);
+        if(!length || length>1024u*1024u)throw std::invalid_argument("Invalid original penalty envelope length");
+        std::string encoded(length,'\0');input.read(encoded.data(),encoded.size());
+        if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))
+            throw std::invalid_argument("Truncated original penalty session envelope");
+        std::istringstream base(encoded,std::ios::binary);
+        auto state=load_phase_session_encoded(base,false,choices!=0,false,true,true,lifecycle,campaign,physical_distance);
+        if(bool(state.human_defense_choices)!=(choices!=0))
+            throw std::invalid_argument("Original penalty history disagrees with its payload");
+        state.original_penalty=read_penalty_context(input);
+        if(input.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("Trailing original penalty session data");
+        if(input.bad())throw std::invalid_argument("Unable to read original penalty session");
+        validate_phase_session(state);return state;
+    }
+    if(version==155 || version==156 || version==161) {
         if(deferred || special_envelope)throw std::invalid_argument("Nested special session envelopes are not supported");
-        const auto choices=version==156?byte(input):std::uint8_t{0};
+        const bool has_explicit_choices=version!=155;
+        const auto choices=has_explicit_choices?byte(input):std::uint8_t{0};
         if(choices>1)throw std::invalid_argument("Invalid special envelope choice flag");
         std::uint32_t length=0;for(unsigned i=0;i<4;++i)length|=std::uint32_t(byte(input))<<(8u*i);
         if(!length || length>1024u*1024u)throw std::invalid_argument("Invalid special session envelope length");
         std::string encoded(length,'\0');input.read(encoded.data(),encoded.size());
         if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))throw std::invalid_argument("Truncated special session envelope");
         std::istringstream base(encoded,std::ios::binary);
-        auto state=load_phase_session_encoded(base,false,choices!=0,true,version==156);
-        if(version==156 && bool(state.human_defense_choices)!=(choices!=0))
+        auto state=load_phase_session_encoded(base,false,choices!=0,true,has_explicit_choices,penalty_envelope,lifecycle,campaign,physical_distance,history_envelope);
+        if(has_explicit_choices && bool(state.human_defense_choices)!=(choices!=0))
             throw std::invalid_argument("Special envelope choices disagree with its payload");
-        state.special_move_context=read_special_context(input);
+        state.special_move_context=read_special_context(input,version==161);
         if(input.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("Trailing special session data");
         if(input.bad())throw std::invalid_argument("Unable to read special session");
-        validate_phase_session(state);return state;
+        if(!penalty_envelope && !history_envelope)validate_phase_session(state);return state;
     }
     if(version==152 || version==153 || version==154) {
         if(deferred)throw std::invalid_argument("Nested restart session envelopes are not supported");
@@ -113,7 +351,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         if(!length || length>1024u*1024u)throw std::invalid_argument("Invalid restart envelope length");
         std::string encoded(length,'\0');input.read(encoded.data(),encoded.size());
         if(input.gcount()!=static_cast<std::streamsize>(encoded.size()))throw std::invalid_argument("Truncated restart envelope");
-        std::istringstream base(encoded,std::ios::binary);auto state=load_phase_session_encoded(base,true,choices!=0,special_envelope,explicit_choices);
+        std::istringstream base(encoded,std::ios::binary);auto state=load_phase_session_encoded(base,true,choices!=0,special_envelope,explicit_choices,penalty_envelope,lifecycle,campaign,physical_distance,history_envelope);
         if(bool(state.human_defense_choices)!=(choices!=0))throw std::invalid_argument("Restart envelope choices disagree with its payload");
         const auto caller=byte(input);unsigned flags=byte(input);
         if(version>=153)flags|=unsigned(byte(input))<<8u;
@@ -134,7 +372,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         state.boundary_restart=context;
         if(input.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("Trailing restart session data");
         if(input.bad())throw std::invalid_argument("Unable to read restart session");
-        if(!special_envelope)validate_phase_session(state);return state;
+        if(!special_envelope && !penalty_envelope && !history_envelope)validate_phase_session(state);return state;
     }
     if ((version < '1' || version > '9') && (version < 'A' || version > 'Z') && (version<'a' || version>'z') && version!=128 && version!=129 && version!=130 && version!=131 && version!=132 && version!=133 && version!=134 && version!=135 && version!=136 && version!=137 && version!=138 && version!=139 && version!=140 && version!=141 && version!=142 && version!=143 && version!=144 && version!=145 && version!=146 && version!=147 && version!=148 && version!=149 && version!=150 && version!=151)
         throw std::invalid_argument("Unsupported phase session format/version");
@@ -144,6 +382,9 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         throw std::invalid_argument("Truncated phase session field section");
     std::istringstream field_input(std::string(field_bytes.data(), field_bytes.size()), std::ios::in | std::ios::binary);
     PhaseSessionState state{};
+    state.physical_ball_distance62b=physical_distance;
+    if(lifecycle)state.lifecycle=*lifecycle;
+    if(campaign)state.campaign=*campaign;
     state.current.field = load_field_state(field_input);
     const auto low = byte(input);
     state.current.clock.remaining = static_cast<std::uint16_t>(unsigned(low) | (unsigned(byte(input)) << 8));
@@ -153,14 +394,15 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
     const auto phase_low=byte(input);
     const auto phase_high=version==143 || version==144 || version==145 || version==146 || version==147 || version==148 || version==149 || version==150 || version==151 ? byte(input) : 0;
     state.phase = static_cast<FieldSessionPhase>(unsigned(phase_low) | (unsigned(phase_high)<<8));
-    if((version==143 || version==144 || version==145 || version==146 || version==147 || version==148 || version==149 || version==150 || version==151) && static_cast<unsigned>(state.phase)<256)
+    if((version==143 || version==144 || version==145 || version==146 || version==147 || version==148 || version==149 || version==150 || version==151) && static_cast<unsigned>(state.phase)<256 &&
+       !(version==145 && lifecycle && envelope_choices && (explicit_choices || deferred)))
         throw std::invalid_argument("Extended session version requires a two-byte phase");
     if((version==144)!=(state.phase==FieldSessionPhase::sampled_player14_pass_target || state.phase==FieldSessionPhase::direct_keeper_outlet_target || state.phase==FieldSessionPhase::direct_keeper_outlet_flight || state.phase==FieldSessionPhase::direct_keeper_outlet_received || state.phase==FieldSessionPhase::direct_keeper_outlet_control_entry))
         throw std::invalid_argument("Extended pass target requires session version144");
     // Restart envelopes validate the owning caller after reading their payload.
     // Its actual goal-foul keeper choice uses the existing byte layout at145.
     if((version==145)!=((static_cast<unsigned>(state.phase)>=269 && static_cast<unsigned>(state.phase)<=275) ||
-       (static_cast<unsigned>(state.phase)>=296 && static_cast<unsigned>(state.phase)<=302)) && !(deferred && version==145))
+       (static_cast<unsigned>(state.phase)>=296 && static_cast<unsigned>(state.phase)<=302)) && !((deferred || penalty_envelope || lifecycle) && version==145))
         throw std::invalid_argument("Extended goalkeeper choice requires session version145");
     if((version==146)!=((static_cast<unsigned>(state.phase)>=276 && static_cast<unsigned>(state.phase)<=284) ||
        (static_cast<unsigned>(state.phase)>=310 && static_cast<unsigned>(state.phase)<=325) || (state.phase==FieldSessionPhase::ordinary_human_pass_target && version!=148)))
@@ -172,9 +414,11 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         throw std::invalid_argument("Confirmed ordinary pass requires session version149");
     if((version==150)!=((state.phase==FieldSessionPhase::pass_contact_added_time && version==150) || state.phase==FieldSessionPhase::ordinary_pass_defense_selection || state.phase==FieldSessionPhase::ordinary_pass_defenses_recorded || state.phase==FieldSessionPhase::ordinary_pass_prepared || state.phase==FieldSessionPhase::ordinary_pass_defender_prepared || state.phase==FieldSessionPhase::ordinary_pass_defender_compared || state.phase==FieldSessionPhase::ordinary_pass_first_contact_clock || state.phase==FieldSessionPhase::ordinary_pass_next_defender_prepared || state.phase==FieldSessionPhase::ordinary_pass_next_defender_compared || state.phase==FieldSessionPhase::ordinary_pass_next_contact_clock || state.phase==FieldSessionPhase::ordinary_pass_dispatch_clock || state.phase==FieldSessionPhase::ordinary_pass_field_moved))
         throw std::invalid_argument("Ordinary pass defense choices require session version150");
-    if ((version==151)!=(state.phase==FieldSessionPhase::ordinary_pass_flight_target)) throw std::invalid_argument("Ordinary pass target requires version151");
+    if ((version==151)!=(state.phase==FieldSessionPhase::ordinary_pass_flight_target) &&
+        !(lifecycle && state.phase==FieldSessionPhase::ordinary_pass_flight_target && (version==143 || version==145)))
+        throw std::invalid_argument("Ordinary pass target requires version151");
     if(version<133 && (static_cast<unsigned>(state.phase)==188 || static_cast<unsigned>(state.phase)==189))throw std::invalid_argument("Prepared sampled loose defender requires session version67");
-    if((version==139)!=(static_cast<unsigned>(state.phase)==220 || static_cast<unsigned>(state.phase)==221 || static_cast<unsigned>(state.phase)==222 || static_cast<unsigned>(state.phase)==223 || static_cast<unsigned>(state.phase)==224 || static_cast<unsigned>(state.phase)==225 || static_cast<unsigned>(state.phase)==226) && !(deferred && version==139))
+    if((version==139)!=(static_cast<unsigned>(state.phase)==220 || static_cast<unsigned>(state.phase)==221 || static_cast<unsigned>(state.phase)==222 || static_cast<unsigned>(state.phase)==223 || static_cast<unsigned>(state.phase)==224 || static_cast<unsigned>(state.phase)==225 || static_cast<unsigned>(state.phase)==226) && !(deferred && version==139) && !(lifecycle && version==139))
         throw std::invalid_argument("Keeper menu selection requires session version73");
     if((version==138)!=(static_cast<unsigned>(state.phase)==200))
         throw std::invalid_argument("Sampled field pass target requires session version72");
@@ -183,7 +427,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
     if(version==142 && state.phase!=FieldSessionPhase::attack_choice_pending && state.phase!=FieldSessionPhase::attack_prepared &&
        state.phase!=FieldSessionPhase::field_contact_pending && state.phase!=FieldSessionPhase::goal_celebration_pending &&
        !(state.phase>=FieldSessionPhase::shot_approach_ready && state.phase<=FieldSessionPhase::keeper_decided) &&
-       !(deferred && envelope_choices) && !special_envelope)
+       !(deferred && envelope_choices) && !special_envelope && !lifecycle)
         throw std::invalid_argument("Five human defender choices require their supported phases");
     if(version<137 && static_cast<unsigned>(state.phase)==186)
         throw std::invalid_argument("Prepared area restart pass requires session version71");
@@ -570,7 +814,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
     if (input.peek() != std::char_traits<char>::eof())
         throw std::invalid_argument("Trailing phase session data");
     if (input.bad()) throw std::invalid_argument("Unable to read phase session");
-    if(!deferred && !special_envelope)validate_phase_session(state);
+    if(!deferred && !special_envelope && !penalty_envelope && !history_envelope)validate_phase_session(state);
     if(version<131 && state.phase==FieldSessionPhase::keeper_area_attack_continuation && state.area_defense)
         throw std::invalid_argument("Retained area choices require session version65");
     if(version<'t' && state.area_defense && std::any_of(state.area_defense->subtypes.begin(),state.area_defense->subtypes.end(),[](auto v){return v!=0;}))
@@ -583,7 +827,8 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
 
 static void write_phase_session_encoded(std::ostream& output, const PhaseSessionState& state) {
     output.write(magic, sizeof(magic) - 1);
-    const bool extended=static_cast<unsigned>(state.phase)>=256;
+    const bool extended=static_cast<unsigned>(state.phase)>=256 ||
+        (state.lifecycle && state.human_defense_choices && state.keeper_menu_action);
     const bool action4_continuation=(static_cast<unsigned>(state.phase)>=160 && static_cast<unsigned>(state.phase)<=187) || static_cast<unsigned>(state.phase)==190 || static_cast<unsigned>(state.phase)==191 || static_cast<unsigned>(state.phase)==192 || static_cast<unsigned>(state.phase)==193;
     byte(output, extended ? (state.ordinary_pass_defenses ? (state.sampled_field_pass ? 151 : 150) : state.ordinary_pass_recipient ? 149 : state.ordinary_pass_candidates ? 148 : state.human_pass_cursor && state.sampled_field_pass ? 147 : state.human_pass_cursor ? 146 : state.keeper_menu_action ? 145 : state.sampled_field_pass ? 144 : 143) : state.boundary_restart && state.keeper_menu_action ? 139 : state.human_defense_choices ? 142 : state.human_pass_cursor ? 141 : state.keeper_menu_action ? 139 : (state.phase==FieldSessionPhase::sampled_mixed_result4_target || state.phase==FieldSessionPhase::sampled_player12_pass_target) ? 140 : state.sampled_field_pass ? 138 : state.area_action4_restart_pass_counter ? 137 : state.area_action4_restart_power ? 136 : state.area_action4_restart ? 135 : action4_continuation ? 134 : (state.saved_ball_flight_flag || state.phase==FieldSessionPhase::shot_pass_defenders_pending || state.phase==FieldSessionPhase::shot_pass_defender_announced || (state.phase==FieldSessionPhase::sampled_loose_shot_defender_prepared || state.phase==FieldSessionPhase::sampled_loose_shot_defender_compared)) ? 133 : state.area_pass_contact ? 132 : (static_cast<unsigned>(state.phase)>=96 || (state.phase==FieldSessionPhase::keeper_area_attack_continuation && state.area_defense)) ? 131 : 130);
     write_field_state(output, state.current.field);
@@ -725,7 +970,25 @@ static void write_phase_session_encoded(std::ostream& output, const PhaseSession
 }
 PhaseSessionState load_phase_session(std::istream& input) {return load_phase_session_encoded(input);}
 static void write_phase_session_legacy(std::ostream& output,const PhaseSessionState& state) {
-    if(!state.boundary_restart){write_phase_session_encoded(output,state);return;}
+    if(!state.boundary_restart) {
+        const bool bare_extended_choices=static_cast<unsigned>(state.phase)>=256 &&
+            !is_field_encounter_session_phase(state.phase) &&
+            !state.ordinary_pass_candidates && !state.ordinary_pass_recipient;
+        if(state.lifecycle && state.human_defense_choices && (state.keeper_menu_action || bare_extended_choices) &&
+            !state.special_move_context && !state.original_penalty) {
+            //143 has no implicit HDC suffix outside the encounter phases.
+            //Carry known raw history explicitly, including plain pass flight
+            //without a special-move owner. Target layouts use the outer160.
+            std::ostringstream base(std::ios::binary);write_phase_session_encoded(base,state);const auto encoded=base.str();
+            if(encoded.empty() || encoded.size()>1024u*1024u)
+                throw std::invalid_argument("Invalid physical choice-history envelope size");
+            output.write(magic,sizeof(magic)-1);byte(output,160);byte(output,1);
+            for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(encoded.size()>>(8u*i)));
+            output.write(encoded.data(),encoded.size());
+            if(!output)throw std::invalid_argument("Unable to write physical choice history");
+        } else write_phase_session_encoded(output,state);
+        return;
+    }
     std::ostringstream base(std::ios::binary);write_phase_session_encoded(base,state);const auto encoded=base.str();
     if(encoded.empty() || encoded.size()>1024u*1024u)throw std::invalid_argument("Invalid restart envelope size");
     const auto& context=*state.boundary_restart;
@@ -750,8 +1013,7 @@ static void write_phase_session_legacy(std::ostream& output,const PhaseSessionSt
     if(!output)throw std::invalid_argument("Unable to write restart session");
 }
 
-void write_phase_session(std::ostream& output,const PhaseSessionState& state) {
-    validate_phase_session(state);
+static void write_phase_session_special(std::ostream& output,const PhaseSessionState& state) {
     if(!state.special_move_context){write_phase_session_legacy(output,state);return;}
     std::ostringstream base(std::ios::binary);write_phase_session_legacy(base,state);const auto encoded=base.str();
     if(encoded.empty() || encoded.size()>1024u*1024u)throw std::invalid_argument("Invalid special session envelope size");
@@ -759,13 +1021,84 @@ void write_phase_session(std::ostream& output,const PhaseSessionState& state) {
     const bool implicit_choices=base_version==142 ||
         (base_version==143 && is_field_encounter_session_phase(state.phase)) ||
         (base_version>=152 && base_version<=154);
-    const bool explicit_choices=(state.human_defense_choices && !implicit_choices) ||
+    const bool retained_counter=state.special_move_context->retained_area_counter61a.has_value();
+    const bool explicit_choices=retained_counter || (state.human_defense_choices && !implicit_choices) ||
         (!state.human_defense_choices && base_version==143 && is_field_encounter_session_phase(state.phase));
-    output.write(magic,sizeof(magic)-1);byte(output,explicit_choices?156:155);
+    output.write(magic,sizeof(magic)-1);byte(output,retained_counter?161:explicit_choices?156:155);
     if(explicit_choices)byte(output,state.human_defense_choices?1:0);
     for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(encoded.size()>>(8u*i)));
     output.write(encoded.data(),encoded.size());write_special_context(output,*state.special_move_context);
     if(!output)throw std::invalid_argument("Unable to write special session");
+}
+
+static void write_phase_session_penalty(std::ostream& output,const PhaseSessionState& state) {
+    if(!state.original_penalty) {write_phase_session_special(output,state);return;}
+    std::ostringstream base(std::ios::binary);write_phase_session_special(base,state);const auto encoded=base.str();
+    if(encoded.empty() || encoded.size()>1024u*1024u)throw std::invalid_argument("Invalid original penalty envelope size");
+    output.write(magic,sizeof(magic)-1);byte(output,157);byte(output,state.human_defense_choices?1:0);
+    for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(encoded.size()>>(8u*i)));
+    output.write(encoded.data(),encoded.size());write_penalty_context(output,*state.original_penalty);
+    if(!output)throw std::invalid_argument("Unable to write original penalty session");
+}
+
+static void write_phase_session_lifecycle(std::ostream& output,const PhaseSessionState& state) {
+    validate_phase_session(state);
+    if(!state.lifecycle){write_phase_session_penalty(output,state);return;}
+    std::ostringstream context(std::ios::binary);write_lifecycle_context(context,*state.lifecycle);
+    const auto context_bytes=context.str();
+    std::ostringstream base(std::ios::binary);
+    if((state.ordinary_pass_candidates || state.ordinary_pass_recipient) &&
+       (state.keeper_menu_action || (state.human_defense_choices && !state.special_move_context))) {
+        // The target layout already uses148/149 for cursor/candidates. Carry
+        // independent043D history outside it instead of appending an unknown
+        // byte to that legacy layout. Flags2/3 declare absent/present HDC;
+        // flag1 also carries bare HDC when no keeper byte is known.
+        auto target=state;target.keeper_menu_action.reset();
+        std::ostringstream payload(std::ios::binary);write_phase_session_penalty(payload,target);
+        const auto bytes=payload.str();
+        if(bytes.empty() || bytes.size()>1024u*1024u)
+            throw std::invalid_argument("Invalid physical target-history payload size");
+        base.write(magic,sizeof(magic)-1);byte(base,160);
+        byte(base,static_cast<std::uint8_t>((state.human_defense_choices?1u:0u)|(state.keeper_menu_action?2u:0u)));
+        for(unsigned i=0;i<4;++i)byte(base,static_cast<std::uint8_t>(bytes.size()>>(8u*i)));
+        base.write(bytes.data(),bytes.size());if(state.keeper_menu_action)byte(base,*state.keeper_menu_action);
+    } else write_phase_session_penalty(base,state);
+    const auto encoded=base.str();
+    if(context_bytes.empty() || context_bytes.size()>4096 || encoded.empty() || encoded.size()>1024u*1024u)
+        throw std::invalid_argument("Invalid lifecycle session envelope size");
+    output.write(magic,sizeof(magic)-1);byte(output,158);
+    const auto length=[&](std::size_t size) {for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(size>>(8u*i)));};
+    length(context_bytes.size());output.write(context_bytes.data(),context_bytes.size());
+    length(encoded.size());output.write(encoded.data(),encoded.size());
+    if(!output)throw std::invalid_argument("Unable to write lifecycle session");
+}
+
+static void write_phase_session_campaign(std::ostream& output,const PhaseSessionState& state) {
+    if(!state.campaign){write_phase_session_lifecycle(output,state);return;}
+    std::ostringstream context(std::ios::binary);write_campaign_context(context,*state.campaign);const auto context_bytes=context.str();
+    std::ostringstream base(std::ios::binary);write_phase_session_lifecycle(base,state);const auto encoded=base.str();
+    if(context_bytes.empty() || context_bytes.size()>4096 || encoded.empty() || encoded.size()>1024u*1024u)
+        throw std::invalid_argument("Invalid campaign session envelope size");
+    output.write(magic,sizeof(magic)-1);byte(output,159);
+    const auto length=[&](std::size_t size) {for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(size>>(8u*i)));};
+    length(context_bytes.size());output.write(context_bytes.data(),context_bytes.size());
+    length(encoded.size());output.write(encoded.data(),encoded.size());
+    if(!output)throw std::invalid_argument("Unable to write campaign session");
+}
+
+void write_phase_session(std::ostream& output,const PhaseSessionState& state) {
+    validate_phase_session(state);
+    if(!state.physical_ball_distance62b){write_phase_session_campaign(output,state);return;}
+    // Older encoders ignore this outer field. Keep the fact available to their
+    // validators rather than manufacturing an invalid postcomparison view.
+    std::ostringstream payload(std::ios::binary);write_phase_session_campaign(payload,state);
+    const auto encoded=payload.str();
+    if(encoded.empty() || encoded.size()>1024u*1024u)
+        throw std::invalid_argument("Invalid physical ball-history payload size");
+    output.write(magic,sizeof(magic)-1);byte(output,162);byte(output,*state.physical_ball_distance62b);
+    for(unsigned i=0;i<4;++i)byte(output,static_cast<std::uint8_t>(encoded.size()>>(8u*i)));
+    output.write(encoded.data(),static_cast<std::streamsize>(encoded.size()));
+    if(!output)throw std::invalid_argument("Unable to write physical ball history");
 }
 
 }

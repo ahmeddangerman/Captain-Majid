@@ -200,6 +200,17 @@ void empty_attack_catalog_preserves_unwritten_cursor_knownness() {
     auto defense=state(true);rules->types[2].slots[5].clear();
     rejects([&]{(void)begin_session_special_move_menu(defense,5,SpecialMoveNamespace::field_defense,1,c);});
 }
+void lifecycle_field_menu_keeps_inactive_selected_id_tails() {
+    auto s=state();s.recovery->game_mode=0;s.lifecycle=ClassicMatchLifecycleContext{};
+    s.lifecycle->period27=std::uint8_t{0};s.lifecycle->opening44f=std::uint8_t{0};s.lifecycle->opponent2b=std::uint8_t{3};
+    s.current.field.selected_defenders=2;s.scheduling->selected_ids={12,13,77,88,99};
+    const auto restored=roundtrip(s);
+    require(restored.scheduling->selected_ids==s.scheduling->selected_ids,"Inactive601 tails changed before special field selection");
+    const auto opened=roundtrip(begin_session_special_move_menu(restored,6,SpecialMoveNamespace::field_attack,0,content()));
+    require(opened.scheduling->selected_ids==s.scheduling->selected_ids,"Special menu erased unconsumed raw601 tails");
+    auto legacy=s;legacy.lifecycle.reset();rejects([&]{validate_phase_session(legacy);});
+    auto invalid=s;invalid.scheduling->selected_ids[0]=11;rejects([&]{validate_phase_session(invalid);});
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -209,7 +220,8 @@ int main() {
         {"attack_loader",attack_loader_writes_once_without_energy_or_clock},
         {"defense_loader",defense_loader_preserves_attack_scratch_and_canonical_choices},
         {"empty_catalog",empty_attack_catalog_preserves_unwritten_cursor_knownness},
-        {"malformed",malformed_roles_and_missing_content_reject_atomically}};
+        {"malformed",malformed_roles_and_missing_content_reject_atomically},
+        {"lifecycle_id_history",lifecycle_field_menu_keeps_inactive_selected_id_tails}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

@@ -350,12 +350,12 @@ PhaseSessionState capture_sampled_player3_pass_target(const PhaseSessionState& i
  if(input.phase==FieldSessionPhase::sampled_score25_pass_handoff) {
   if(recipient!=7 || destination!=103 || counter!=255 || distance!=3 || destination!=*input.human_pass_cursor)
    throw std::invalid_argument("Unsupported sampled player7 pass target");
-  auto state=input;state.sampled_field_pass=SampledFieldPassContext{recipient,destination,counter,distance};
+  auto state=input;retire_session_area_counter_history(state);state.sampled_field_pass=SampledFieldPassContext{recipient,destination,counter,distance};
   state.phase=FieldSessionPhase::sampled_score25_pass_target_captured;validate_phase_session(state);return state;
  }
  if(input.phase!=FieldSessionPhase::sampled_player3_pass_handoff || recipient!=255 || destination!=87 || counter!=255 || distance!=2 || destination!=*input.human_pass_cursor)
   throw std::invalid_argument("Unsupported sampled player3 pass target");
- auto state=input;state.sampled_field_pass=SampledFieldPassContext{recipient,destination,counter,distance};
+ auto state=input;retire_session_area_counter_history(state);state.sampled_field_pass=SampledFieldPassContext{recipient,destination,counter,distance};
  state.phase=FieldSessionPhase::sampled_player3_empty_pass_destination;validate_phase_session(state);return state;
 }
 PhaseSessionState capture_sampled_home_shot_defender(const PhaseSessionState& input, std::uint8_t action, std::uint8_t subtype) {
@@ -442,7 +442,7 @@ PhaseSessionState prepare_sampled_home_shot_target(const PhaseSessionState& inpu
  if(target.distance_adjustment!=108 || target.destination_cell!=233 || target.random_first!=0 || target.loose_ball)
   throw std::invalid_argument("Unverified sampled home shot target");
  auto state=input;state.current.field.random_first=target.random_first;
- state.shot_flight=ShotFlightContext{target.distance_adjustment,target.destination_cell,255,target.loose_ball};
+ retire_session_area_counter_history(state);state.shot_flight=ShotFlightContext{target.distance_adjustment,target.destination_cell,255,target.loose_ball};
  state.phase=FieldSessionPhase::sampled_home_shot_target;validate_phase_session(state);return state;
 }
 PhaseSessionState capture_postgoal_opponent_choice(const PhaseSessionState& input, std::uint8_t action,
@@ -1072,7 +1072,7 @@ PhaseSessionState capture_sampled_field_pass_target(const PhaseSessionState& inp
  const auto& target=input.current.field.motion[field_motion_index(recipient)];
  if(field_cell_at(static_cast<std::uint8_t>(target.x>>8),static_cast<std::uint8_t>(target.y>>8))!=destination)
   throw std::invalid_argument("Captured pass destination disagrees with receiver position");
- auto state=input;state.sampled_field_pass=SampledFieldPassContext{recipient,destination,counter,distance};
+ auto state=input;retire_session_area_counter_history(state);state.sampled_field_pass=SampledFieldPassContext{recipient,destination,counter,distance};
  state.phase=player14 ? FieldSessionPhase::sampled_player14_pass_target : player12 ? FieldSessionPhase::sampled_player12_pass_target : mixed ? FieldSessionPhase::sampled_mixed_result4_target : FieldSessionPhase::sampled_field_ai_pass_target;validate_phase_session(state);return state;
 }
 PhaseSessionState acknowledge_sampled_opponent_contact_presentation(const PhaseSessionState& input) {

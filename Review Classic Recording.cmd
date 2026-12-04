@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "CAPTAIN_REVIEW_GAME=%~dp0build\task009-msvc-final4\captain-match-window.exe"
+set "CAPTAIN_REVIEW_GAME=%~dp0build\task011-msvc-final\captain-match-window.exe"
 set "CAPTAIN_REVIEW_CONTENT=%~dp0..\Captain-Majid-analysis"
 set "CAPTAIN_REVIEW_RESTART_PROVIDER=%CAPTAIN_REVIEW_CONTENT%\field-ai-n-20261201.cmjpack"
 set "CAPTAIN_REVIEW_SELECTION=%~1"

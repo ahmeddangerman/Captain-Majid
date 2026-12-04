@@ -1,5 +1,9 @@
 #pragma once
 
+#include "captain/classic_fixture_catalog.hpp"
+#include "captain/classic_original_password.hpp"
+#include "captain/classic_original_roster_progression.hpp"
+#include "captain/classic_progression_content.hpp"
 #include "captain/classic_result.hpp"
 #include "captain/classic_roster_setup.hpp"
 
@@ -66,5 +70,77 @@ ClassicCampaignAdvanceResult apply_classic_campaign_match_outcome(
 // Deterministic binary serialization ("CMJCAMP1", 90 bytes) with atomic corruption/bounds validation.
 std::vector<std::uint8_t> serialize_classic_campaign(const ClassicCampaignState& state);
 ClassicCampaignState deserialize_classic_campaign(const std::vector<std::uint8_t>& bytes, std::uint8_t total_stages = 34u);
+
+// Restored original continue state produced by the NES ROM sequence:
+// 00:826A -> 01:A003 -> 00:8277 -> 02:A86E -> 00:827F -> 01:A39B.
+struct ClassicOriginalCampaignContinueState {
+    ClassicCampaignState campaign{};
+    std::uint8_t campaign_act = 0;    // $002A (0..2 from ClassicProgressionContent::campaign_by_stage)
+    std::uint8_t opponent_team = 3;   // $002B (stage + 3)
+    std::uint8_t home_formation = 0;  // $002C (0..3 from 02:A86E home seeds)
+    std::uint8_t mode446 = 0;         // $0446 (0 or restored_mode)
+    std::uint8_t flags448 = 0;        // $0448 bit 0 (losses & 1)
+    std::uint8_t misugi44d = 0;       // $044D (0 or 1; zeros type 32 initial stamina in 1E:DB62 when nonzero)
+    std::array<ClassicOriginalLevelPlayer, 11> home_players{};    // active 0..10
+    std::array<ClassicOriginalLevelPlayer, 10> reserve_players{}; // bench 22..31 ({0,0} when stage < 16)
+};
+
+// Builds an original password encoder input from ClassicCampaignState using
+// ClassicProgressionContent::campaign_by_stage[state.current_stage] for the 10 persistent
+// XP words ($0454..$0467; slot 10 display alias is omitted) and (retries & 1) for flags448.
+ClassicOriginalPasswordEncodeInput make_classic_original_password_input(
+    const ClassicCampaignState& state,
+    const ClassicProgressionContent& progression,
+    std::uint8_t mode446 = 0u,
+    std::uint8_t misugi44d = 0u,
+    std::optional<std::array<std::uint8_t, 2>> entropy_e1_e2 = std::nullopt);
+
+ClassicOriginalPasswordEncodeInput make_classic_original_password_input(
+    const ClassicOriginalCampaignContinueState& state,
+    const ClassicProgressionContent& progression,
+    std::optional<std::array<std::uint8_t, 2>> entropy_e1_e2 = std::nullopt);
+
+// Encodes ClassicCampaignState (or ClassicOriginalCampaignContinueState) directly into 18
+// original password symbols using ClassicProgressionContent and CMJPWD01 content.
+ClassicOriginalPasswordSymbols encode_classic_campaign_original_password(
+    const ClassicCampaignState& state,
+    const ClassicProgressionContent& progression,
+    const ClassicOriginalPasswordContent& password_content,
+    std::array<std::uint8_t, 2> entropy_e1_e2,
+    std::uint8_t mode446 = 0u,
+    std::uint8_t misugi44d = 0u);
+
+ClassicOriginalPasswordSymbols encode_classic_campaign_original_password(
+    const ClassicOriginalCampaignContinueState& state,
+    const ClassicProgressionContent& progression,
+    const ClassicOriginalPasswordContent& password_content,
+    std::array<std::uint8_t, 2> entropy_e1_e2);
+
+// Reconstructs active campaign state, 02:A86E home/reserve lineup (11 active when stage < 16;
+// +10 reserves when stage >= 16), and 01:A39B levels from a decoded original password.
+ClassicOriginalCampaignContinueState restore_classic_campaign_from_original_password(
+    const ClassicOriginalPasswordDecoded& decoded,
+    const ClassicProgressionContent& progression,
+    const ExperienceContent& xp_content,
+    const ClassicFixtureCatalog& fixture_catalog);
+
+// Full atomic original continue flow (00:826A -> 01:A003 -> 01:A276 -> 02:A86E -> 01:A39B):
+// - Checksum mismatch returns false (01:A276 -> 01:A2BB) and leaves `state` unchanged byte-for-byte.
+// - Malformed symbols/providers or decoded stage >= 34 throw std::invalid_argument without mutating `state`.
+bool apply_classic_original_password(
+    ClassicOriginalCampaignContinueState& state,
+    const std::vector<std::uint8_t>& symbols,
+    const ClassicOriginalPasswordContent& password_content,
+    const ClassicProgressionContent& progression,
+    const ExperienceContent& xp_content,
+    const ClassicFixtureCatalog& fixture_catalog);
+
+bool apply_classic_original_password(
+    ClassicOriginalCampaignContinueState& state,
+    const ClassicOriginalPasswordSymbols& symbols,
+    const ClassicOriginalPasswordContent& password_content,
+    const ClassicProgressionContent& progression,
+    const ExperienceContent& xp_content,
+    const ClassicFixtureCatalog& fixture_catalog);
 
 } // namespace captain

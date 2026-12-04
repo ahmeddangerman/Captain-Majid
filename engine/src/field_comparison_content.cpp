@@ -36,10 +36,12 @@ FieldComparisonSelection select_area_comparison(std::uint8_t attack,
 }
 FieldComparisonSelection select_field_comparison(std::uint8_t attack_action,
     std::uint8_t defense_action, std::uint8_t defender_id,
-    const FieldComparisonContent& content) {
-    if (attack_action >= 5 || defense_action >= 5 || defender_id > 21)
+    const FieldComparisonContent& content,std::optional<std::uint8_t> owning_attack_group) {
+    if ((!owning_attack_group && attack_action >= 5) || defense_action >= 5 || defender_id > 21 ||
+        (owning_attack_group && *owning_attack_group>3))
         throw std::invalid_argument("Unsupported field comparison actions or slot");
-    const auto group = static_cast<std::uint8_t>(unsigned(content.attack_groups[attack_action]) * 4);
+    const auto attack_group=owning_attack_group?*owning_attack_group:content.attack_groups[attack_action];
+    const auto group = static_cast<std::uint8_t>(unsigned(attack_group) * 4);
     const auto defense = defender_id == 0 || defender_id == 11
         ? 2u : unsigned(content.defense_groups[defense_action]);
     const auto index = static_cast<std::uint8_t>(group + defense);
@@ -52,8 +54,8 @@ FieldComparisonSelection select_field_comparison(std::uint8_t attack_action,
 }
 DefenderContactInput configure_field_comparison(DefenderContactInput input,
     std::uint8_t attack_action, std::uint8_t defense_action,
-    std::uint8_t defender_id, const FieldComparisonContent& content) {
-    const auto selected = select_field_comparison(attack_action,defense_action,defender_id,content);
+    std::uint8_t defender_id, const FieldComparisonContent& content,std::optional<std::uint8_t> owning_attack_group) {
+    const auto selected = select_field_comparison(attack_action,defense_action,defender_id,content,owning_attack_group);
     input.range = selected.range;
     input.offset = selected.offset;
     input.eligible = selected.eligible;

@@ -1,6 +1,9 @@
 #pragma once
 #include "captain/field_phase.hpp"
 #include "captain/match_clock.hpp"
+#include <array>
+#include <cstdint>
+#include <optional>
 
 namespace captain {
 struct ContactPreludeContent {
@@ -25,5 +28,6 @@ struct ContactPreludeResult {
 // Original9095 carry/status selection and D193 recovery/clock effects under
 // staged interrupt-free inputs; experience and prior scripts are not inferred.
 ContactPreludeResult apply_contact_prelude(const ContactPreludeInput& input,
-                                         const ContactPreludeContent& content);
+                                         const ContactPreludeContent& content,
+                                         std::optional<std::array<std::uint8_t, 6>> empty_elapsed = std::nullopt);
 }

@@ -1,0 +1,624 @@
+#include "captain/classic_agy_shader_presets.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+int g_assertions = 0;
+int g_groups = 0;
+
+void check_true(bool cond, const char* expr, int line) {
+    ++g_assertions;
+    if (!cond) {
+        std::cerr << "FAIL (line " << line << "): " << expr << "\n";
+        std::exit(1);
+    }
+}
+
+void check_near(float actual, float expected, float eps, const char* expr, int line) {
+    ++g_assertions;
+    if (!std::isfinite(actual) || std::fabs(actual - expected) > eps) {
+        std::cerr << "FAIL (line " << line << "): " << expr
+                  << " (actual=" << actual << ", expected=" << expected << ")\n";
+        std::exit(1);
+    }
+}
+
+template <typename Fn>
+void check_throws_invalid_arg(Fn&& fn, const char* label, int line) {
+    ++g_assertions;
+    try {
+        fn();
+    } catch (const std::invalid_argument&) {
+        return;
+    } catch (const std::exception& ex) {
+        std::cerr << "FAIL (line " << line << "): " << label
+                  << " threw unexpected exception: " << ex.what() << "\n";
+        std::exit(1);
+    } catch (...) {
+        std::cerr << "FAIL (line " << line << "): " << label
+                  << " threw unknown exception\n";
+        std::exit(1);
+    }
+    std::cerr << "FAIL (line " << line << "): " << label
+              << " did not throw std::invalid_argument\n";
+    std::exit(1);
+}
+
+#define CHECK(expr) check_true((expr), #expr, __LINE__)
+#define CHECK_NEAR(a, b, eps) check_near((a), (b), (eps), #a " ~= " #b, __LINE__)
+#define CHECK_THROWS(fn) check_throws_invalid_arg([&]() { fn; }, #fn, __LINE__)
+
+void test_aspect_mode_and_viewport() {
+    ++g_groups;
+
+    CHECK(captain::parse_classic_aspect_mode("4:3") == captain::ClassicAspectMode::aspect_4_3);
+    CHECK(captain::parse_classic_aspect_mode("4_3") == captain::ClassicAspectMode::aspect_4_3);
+    CHECK(captain::parse_classic_aspect_mode("STANDARD") == captain::ClassicAspectMode::aspect_4_3);
+    CHECK(captain::parse_classic_aspect_mode("16:9") == captain::ClassicAspectMode::aspect_16_9);
+    CHECK(captain::parse_classic_aspect_mode("16_9") == captain::ClassicAspectMode::aspect_16_9);
+    CHECK(captain::parse_classic_aspect_mode("Wide") == captain::ClassicAspectMode::aspect_16_9);
+    CHECK(captain::classic_aspect_mode_name(captain::ClassicAspectMode::aspect_4_3) == "4:3");
+    CHECK(captain::classic_aspect_mode_name(captain::ClassicAspectMode::aspect_16_9) == "16:9");
+
+    CHECK_THROWS(captain::parse_classic_aspect_mode(""));
+    CHECK_THROWS(captain::parse_classic_aspect_mode("21:9"));
+    CHECK_THROWS(captain::parse_classic_aspect_mode("4:3 "));
+
+    // 720p widescreen window with 16:9 aspect -> exact 2x integer scale
+    {
+        const auto vp = captain::compute_present_viewport(
+            1280, 720, captain::ClassicAspectMode::aspect_16_9, false);
+        CHECK(vp.window_width == 1280 && vp.window_height == 720);
+        CHECK(vp.logical_width == 640 && vp.logical_height == 360);
+        CHECK(vp.content_x == 0 && vp.content_y == 0);
+        CHECK(vp.content_width == 1280 && vp.content_height == 720);
+        CHECK(vp.integer_scale == 2 && vp.integer_scaled);
+        CHECK(!vp.letterboxed && !vp.pillarboxed);
+    }
+
+    // 720p widescreen window with 4:3 aspect -> pillarboxed 960x720 (3x integer scale)
+    {
+        const auto vp = captain::compute_present_viewport(
+            1280, 720, captain::ClassicAspectMode::aspect_4_3, false);
+        CHECK(vp.logical_width == 320 && vp.logical_height == 240);
+        CHECK(vp.content_width == 960 && vp.content_height == 720);
+        CHECK(vp.content_x == 160 && vp.content_y == 0);
+        CHECK(vp.integer_scale == 3 && vp.integer_scaled);
+        CHECK(vp.pillarboxed && !vp.letterboxed);
+    }
+
+    // Square window with 4:3 aspect -> letterboxed 800x600
+    {
+        const auto vp = captain::compute_present_viewport(
+            800, 800, captain::ClassicAspectMode::aspect_4_3, false);
+        CHECK(vp.content_width == 800 && vp.content_height == 600);
+        CHECK(vp.content_x == 0 && vp.content_y == 100);
+        CHECK(vp.letterboxed && !vp.pillarboxed);
+        CHECK(!vp.integer_scaled && vp.integer_scale == 0);
+    }
+
+    // Integer-scale-only inside 1000x800 for 320x240 -> 3x = 960x720 with both bars
+    {
+        const auto vp = captain::compute_present_viewport(
+            1000, 800, captain::ClassicAspectMode::aspect_4_3, true);
+        CHECK(vp.content_width == 960 && vp.content_height == 720);
+        CHECK(vp.content_x == 20 && vp.content_y == 40);
+        CHECK(vp.integer_scale == 3 && vp.integer_scaled);
+        CHECK(vp.pillarboxed && vp.letterboxed);
+    }
+
+    // Integer-scale-only when window smaller than logical size -> graceful aspect-preserving fallback
+    {
+        const auto vp = captain::compute_present_viewport(
+            200, 200, captain::ClassicAspectMode::aspect_4_3, true);
+        CHECK(vp.content_width == 200 && vp.content_height == 150);
+        CHECK(vp.content_x == 0 && vp.content_y == 25);
+        CHECK(!vp.integer_scaled && vp.integer_scale == 0);
+        CHECK(vp.letterboxed && !vp.pillarboxed);
+    }
+
+    // Custom source dimensions (e.g., NES 256x240)
+    {
+        const auto vp = captain::compute_present_viewport(
+            512, 480, captain::ClassicAspectMode::aspect_4_3, true, 256, 240);
+        CHECK(vp.logical_width == 256 && vp.logical_height == 240);
+        CHECK(vp.content_width == 512 && vp.content_height == 480);
+        CHECK(vp.integer_scale == 2 && vp.integer_scaled);
+    }
+
+    // Invalid viewport arguments
+    CHECK_THROWS(captain::compute_present_viewport(0, 720, captain::ClassicAspectMode::aspect_4_3));
+    CHECK_THROWS(captain::compute_present_viewport(1280, -1, captain::ClassicAspectMode::aspect_4_3));
+    CHECK_THROWS(captain::compute_present_viewport(1280, 720, captain::ClassicAspectMode::aspect_4_3, false, 320, 0));
+    CHECK_THROWS(captain::compute_present_viewport(1280, 720, captain::ClassicAspectMode::aspect_4_3, false, 0, 240));
+    CHECK_THROWS(captain::compute_present_viewport(1280, 720, captain::ClassicAspectMode::aspect_4_3, false, -320, 240));
+}
+
+void test_builtin_presets() {
+    ++g_groups;
+
+    // ID parsing & name round-trip
+    const captain::ClassicShaderPresetId all_ids[] = {
+        captain::ClassicShaderPresetId::crisp_pixel,
+        captain::ClassicShaderPresetId::crt_scanlines,
+        captain::ClassicShaderPresetId::crt_aperture_grille,
+        captain::ClassicShaderPresetId::ntsc_warm,
+        captain::ClassicShaderPresetId::lcd_handheld,
+        captain::ClassicShaderPresetId::custom_external
+    };
+    for (const auto id : all_ids) {
+        const auto name = captain::classic_shader_preset_id_name(id);
+        const auto parsed = captain::parse_classic_shader_preset_id(name);
+        CHECK(parsed.has_value() && *parsed == id);
+    }
+    CHECK(captain::parse_classic_shader_preset_id("CRT_SCANLINES") == captain::ClassicShaderPresetId::crt_scanlines);
+    CHECK(!captain::parse_classic_shader_preset_id("unknown_preset").has_value());
+    CHECK(!captain::parse_classic_shader_preset_id("").has_value());
+
+    // list_builtin_classic_shader_presets returns the 5 built-in presets (excludes custom_external)
+    const auto builtins = captain::list_builtin_classic_shader_presets();
+    CHECK(builtins.size() == 5u);
+    for (const auto& p : builtins) {
+        CHECK(p.id != captain::ClassicShaderPresetId::custom_external);
+        CHECK(p.external_shader_path.empty());
+        captain::validate_classic_shader_preset(p);
+    }
+
+    // Spot-check built-in values
+    const auto crisp = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+    CHECK(crisp.name == "crisp_pixel");
+    CHECK_NEAR(crisp.scanline_strength, 0.0f, 1e-6f);
+    CHECK_NEAR(crisp.gamma, 2.2f, 1e-6f);
+    CHECK_NEAR(crisp.saturation, 1.0f, 1e-6f);
+
+    const auto crt = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crt_scanlines);
+    CHECK(crt.scanline_strength > 0.0f && crt.curvature > 0.0f);
+
+    const auto grille = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crt_aperture_grille);
+    CHECK(grille.mask_strength > crt.mask_strength);
+
+    const auto ntsc = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::ntsc_warm);
+    CHECK(ntsc.warmth > 0.2f);
+
+    const auto lcd = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::lcd_handheld);
+    CHECK_NEAR(lcd.curvature, 0.0f, 1e-6f);
+    CHECK(lcd.saturation < 1.0f);
+
+    // custom_external default has empty path and therefore fails validation until a path is assigned
+    const auto ext = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::custom_external);
+    CHECK(ext.id == captain::ClassicShaderPresetId::custom_external);
+    CHECK_THROWS(captain::validate_classic_shader_preset(ext));
+}
+
+void test_parameter_validation_and_bounds() {
+    ++g_groups;
+
+    // Exact inclusive boundary values must pass
+    {
+        auto p = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+        p.scanline_strength = 0.0f;
+        p.mask_strength = 0.0f;
+        p.curvature = 0.0f;
+        p.bloom_strength = 0.0f;
+        p.gamma = 1.0f;
+        p.saturation = 0.0f;
+        p.warmth = -1.0f;
+        p.vignette_strength = 0.0f;
+        captain::validate_classic_shader_preset(p);
+
+        p.scanline_strength = 1.0f;
+        p.mask_strength = 1.0f;
+        p.curvature = 0.5f;
+        p.bloom_strength = 1.0f;
+        p.gamma = 3.2f;
+        p.saturation = 2.0f;
+        p.warmth = 1.0f;
+        p.vignette_strength = 1.0f;
+        captain::validate_classic_shader_preset(p);
+    }
+
+    // Out-of-range and non-finite checks for every parameter
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    auto check_bad_field = [&](auto mutator) {
+        auto p = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+        mutator(p);
+        CHECK_THROWS(captain::validate_classic_shader_preset(p));
+    };
+
+    check_bad_field([](auto& p) { p.scanline_strength = -0.01f; });
+    check_bad_field([](auto& p) { p.scanline_strength = 1.01f; });
+    check_bad_field([&](auto& p) { p.scanline_strength = qnan; });
+    check_bad_field([&](auto& p) { p.scanline_strength = inf; });
+
+    check_bad_field([](auto& p) { p.mask_strength = -0.01f; });
+    check_bad_field([](auto& p) { p.mask_strength = 1.01f; });
+
+    check_bad_field([](auto& p) { p.curvature = -0.01f; });
+    check_bad_field([](auto& p) { p.curvature = 0.51f; });
+
+    check_bad_field([](auto& p) { p.bloom_strength = -0.01f; });
+    check_bad_field([](auto& p) { p.bloom_strength = 1.01f; });
+
+    check_bad_field([](auto& p) { p.gamma = 0.99f; });
+    check_bad_field([](auto& p) { p.gamma = 3.21f; });
+    check_bad_field([&](auto& p) { p.gamma = -inf; });
+
+    check_bad_field([](auto& p) { p.saturation = -0.01f; });
+    check_bad_field([](auto& p) { p.saturation = 2.01f; });
+
+    check_bad_field([](auto& p) { p.warmth = -1.01f; });
+    check_bad_field([](auto& p) { p.warmth = 1.01f; });
+
+    check_bad_field([](auto& p) { p.vignette_strength = -0.01f; });
+    check_bad_field([](auto& p) { p.vignette_strength = 1.01f; });
+
+    // Name validation: empty, control chars, invalid UTF-8 rejected; valid Arabic/Japanese UTF-8 accepted
+    check_bad_field([](auto& p) { p.name.clear(); });
+    check_bad_field([](auto& p) { p.name = "bad\nname"; });
+    check_bad_field([](auto& p) { p.name = std::string("bad\x7f", 4); });
+    check_bad_field([](auto& p) { p.name = std::string("\xC0\xAF", 2); }); // overlong
+    check_bad_field([](auto& p) { p.name = std::string("\xED\xA0\x80", 3); }); // UTF-16 surrogate
+    check_bad_field([](auto& p) { p.name = std::string("\xE2\x82", 2); }); // truncated
+
+    {
+        auto p = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+        p.name = "كلاسيكي クラシック";
+        captain::validate_classic_shader_preset(p);
+    }
+
+    // Built-in preset cannot carry external_shader_path
+    check_bad_field([](auto& p) { p.external_shader_path = "shaders/custom.glsl"; });
+}
+
+void test_external_shader_path_security() {
+    ++g_groups;
+
+    // Valid relative paths
+    captain::validate_external_shader_path("crt.glsl");
+    captain::validate_external_shader_path("shaders/crt_royal.glsl");
+    captain::validate_external_shader_path("shaders\\hlsl\\retro_v2.HLSL");
+    captain::validate_external_shader_path("packs/v1/my.shader.glsl");
+
+    // Empty / oversized
+    CHECK_THROWS(captain::validate_external_shader_path(""));
+    CHECK_THROWS(captain::validate_external_shader_path(std::string(260, 'a') + ".glsl"));
+
+    // Directory traversal & dot segments
+    CHECK_THROWS(captain::validate_external_shader_path("../evil.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("shaders/../evil.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("shaders\\..\\evil.hlsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("./evil.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("shaders/./evil.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("shaders//evil.glsl"));
+
+    // Absolute, UNC, drive letters, URI schemes, percent-encoding
+    CHECK_THROWS(captain::validate_external_shader_path("/etc/passwd.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("\\windows\\system.hlsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("\\\\server\\share\\a.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("C:\\shaders\\a.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("C:a.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("file:///a.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("%2e%2e/a.glsl"));
+
+    // Forbidden characters & control characters
+    CHECK_THROWS(captain::validate_external_shader_path("a?b.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("a*b.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("a\"b.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("a<b.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("a>b.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("a|b.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path(std::string("a\0b.glsl", 8)));
+    CHECK_THROWS(captain::validate_external_shader_path("a\nb.glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("a\x7f" "b.glsl"));
+
+    // Bad extensions & dot-only stems
+    CHECK_THROWS(captain::validate_external_shader_path("shaders/crt.frag"));
+    CHECK_THROWS(captain::validate_external_shader_path("shaders/crt.glsl.txt"));
+    CHECK_THROWS(captain::validate_external_shader_path(".glsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("shaders/.hlsl"));
+    CHECK_THROWS(captain::validate_external_shader_path("shaders/.hidden.glsl"));
+}
+
+void test_json_serialization_and_parsing() {
+    ++g_groups;
+
+    // Round-trip every built-in preset
+    for (const auto& orig : captain::list_builtin_classic_shader_presets()) {
+        const std::string json = captain::serialize_classic_shader_preset_json(orig);
+        const auto parsed = captain::parse_classic_shader_preset_json(json);
+        CHECK(parsed.id == orig.id);
+        CHECK(parsed.name == orig.name);
+        CHECK_NEAR(parsed.scanline_strength, orig.scanline_strength, 1e-4f);
+        CHECK_NEAR(parsed.mask_strength, orig.mask_strength, 1e-4f);
+        CHECK_NEAR(parsed.curvature, orig.curvature, 1e-4f);
+        CHECK_NEAR(parsed.bloom_strength, orig.bloom_strength, 1e-4f);
+        CHECK_NEAR(parsed.gamma, orig.gamma, 1e-4f);
+        CHECK_NEAR(parsed.saturation, orig.saturation, 1e-4f);
+        CHECK_NEAR(parsed.warmth, orig.warmth, 1e-4f);
+        CHECK_NEAR(parsed.vignette_strength, orig.vignette_strength, 1e-4f);
+        CHECK(parsed.shader_language == orig.shader_language);
+        CHECK(parsed.external_shader_path == orig.external_shader_path);
+    }
+
+    // Round-trip custom_external preset with HLSL + escaped name
+    {
+        captain::ClassicShaderPreset custom =
+            captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::custom_external);
+        custom.name = "My \"CRT\" \\ Pack";
+        custom.scanline_strength = 0.25f;
+        custom.warmth = -0.0f; // should normalize to 0.0
+        custom.shader_language = captain::ClassicShaderLanguage::hlsl_sm4;
+        custom.external_shader_path = "shaders/custom_crt.hlsl";
+
+        const std::string json = captain::serialize_classic_shader_preset_json(custom);
+        CHECK(json.find("-0.0") == std::string::npos);
+        const auto parsed = captain::parse_classic_shader_preset_json(json);
+        CHECK(parsed.id == captain::ClassicShaderPresetId::custom_external);
+        CHECK(parsed.name == custom.name);
+        CHECK(parsed.shader_language == captain::ClassicShaderLanguage::hlsl_sm4);
+        CHECK(parsed.external_shader_path == "shaders/custom_crt.hlsl");
+        CHECK_NEAR(parsed.scanline_strength, 0.25f, 1e-4f);
+        CHECK_NEAR(parsed.warmth, 0.0f, 1e-6f);
+    }
+
+    // Partial JSON inherits built-in defaults & supports language aliases + unicode escapes
+    {
+        const std::string partial = R"({
+            "id": "crt_scanlines",
+            "name": "Retro \u0645\u0627\u062c\u062f \uD83D\uDCFA",
+            "shader_language": "hlsl",
+            "warmth": 0.5e0
+        })";
+        const auto parsed = captain::parse_classic_shader_preset_json(partial);
+        const auto def = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crt_scanlines);
+        CHECK(parsed.id == captain::ClassicShaderPresetId::crt_scanlines);
+        CHECK(parsed.shader_language == captain::ClassicShaderLanguage::hlsl_sm4);
+        CHECK_NEAR(parsed.scanline_strength, def.scanline_strength, 1e-4f);
+        CHECK_NEAR(parsed.warmth, 0.5f, 1e-4f);
+        CHECK(!parsed.name.empty());
+    }
+
+    // Manifest round-trip
+    {
+        captain::ClassicShaderManifest manifest;
+        manifest.format_version = 2;
+        manifest.aspect_mode = captain::ClassicAspectMode::aspect_16_9;
+        manifest.integer_scale_only = true;
+        manifest.presets = captain::list_builtin_classic_shader_presets();
+        captain::ClassicShaderPreset ext =
+            captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::custom_external);
+        ext.name = "custom_crt";
+        ext.external_shader_path = "shaders/custom.glsl";
+        manifest.presets.push_back(ext);
+        manifest.active_preset = "custom_crt";
+
+        const std::string json = captain::serialize_classic_shader_manifest_json(manifest);
+        const auto parsed = captain::parse_classic_shader_manifest_json(json);
+        CHECK(parsed.format_version == 2u);
+        CHECK(parsed.active_preset == "custom_crt");
+        CHECK(parsed.aspect_mode == captain::ClassicAspectMode::aspect_16_9);
+        CHECK(parsed.integer_scale_only);
+        CHECK(parsed.presets.size() == 6u);
+        CHECK(parsed.presets.back().external_shader_path == "shaders/custom.glsl");
+    }
+
+    // Manifest defaults active_preset to first preset when omitted
+    {
+        const std::string json = R"({
+            "presets": [
+                { "id": "ntsc_warm" }
+            ]
+        })";
+        const auto parsed = captain::parse_classic_shader_manifest_json(json);
+        CHECK(parsed.format_version == 1u);
+        CHECK(parsed.active_preset == "ntsc_warm");
+        CHECK(parsed.aspect_mode == captain::ClassicAspectMode::aspect_4_3);
+        CHECK(!parsed.integer_scale_only);
+    }
+}
+
+void test_malformed_json_and_manifest_rejection() {
+    ++g_groups;
+
+    // Syntax & structural errors
+    CHECK_THROWS(captain::parse_classic_shader_preset_json(""));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("   "));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("[]"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("123"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\"} trailing"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\""));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"id\":\"ntsc_warm\"}"));
+
+    // Invalid numbers & escapes
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"warmth\":01}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"warmth\":1.}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"warmth\":1e+}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"warmth\":1e999}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"name\":\"\\x41\"}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"name\":\"\\uD800\"}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"name\":\"\\uDC00\"}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"name\":\"a\nb\"}"));
+
+    // Excessive nesting depth (>24)
+    {
+        std::string deep;
+        for (int i = 0; i < 30; ++i) deep += "{\"a\":";
+        deep += "1";
+        for (int i = 0; i < 30; ++i) deep += "}";
+        CHECK_THROWS(captain::parse_classic_shader_preset_json(deep));
+    }
+
+    // Missing/unknown fields & wrong types
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":123}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"nonexistent\"}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"gamma\":\"2.2\"}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"name\":42}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"shader_language\":\"metal\"}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json("{\"id\":\"crisp_pixel\",\"gamma\":9.9}"));
+    CHECK_THROWS(captain::parse_classic_shader_preset_json(
+        "{\"id\":\"custom_external\",\"external_shader_path\":\"../escape.glsl\"}"));
+
+    // Manifest validation errors
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json("[]"));
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json("{}"));
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json("{\"presets\":[]}"));
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json(
+        "{\"format_version\":0,\"presets\":[{\"id\":\"crisp_pixel\"}]}"));
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json(
+        "{\"format_version\":1.5,\"presets\":[{\"id\":\"crisp_pixel\"}]}"));
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json(
+        "{\"integer_scale_only\":\"yes\",\"presets\":[{\"id\":\"crisp_pixel\"}]}"));
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json(
+        "{\"active_preset\":\"missing\",\"presets\":[{\"id\":\"crisp_pixel\"}]}"));
+    CHECK_THROWS(captain::parse_classic_shader_manifest_json(
+        "{\"presets\":[{\"id\":\"crisp_pixel\",\"name\":\"dup\"},{\"id\":\"ntsc_warm\",\"name\":\"dup\"}]}"));
+
+    // Direct validate_classic_shader_manifest rejections
+    {
+        captain::ClassicShaderManifest bad;
+        bad.format_version = 0;
+        bad.presets.push_back(captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel));
+        CHECK_THROWS(captain::validate_classic_shader_manifest(bad));
+    }
+    {
+        captain::ClassicShaderManifest bad;
+        bad.presets.clear();
+        CHECK_THROWS(captain::validate_classic_shader_manifest(bad));
+    }
+}
+
+void test_shader_source_emitters() {
+    ++g_groups;
+
+    const std::string glsl_vs = captain::emit_glsl_330_vertex_shader();
+    CHECK(glsl_vs.find("#version 330 core") != std::string::npos);
+    CHECK(glsl_vs.find("gl_Position") != std::string::npos);
+
+    const std::string hlsl_vs = captain::emit_hlsl_sm4_vertex_shader();
+    CHECK(hlsl_vs.find("SV_Position") != std::string::npos);
+    CHECK(hlsl_vs.find("VSOutput main") != std::string::npos);
+
+    const auto crt = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crt_scanlines);
+    const std::string glsl_fs = captain::emit_glsl_330_fragment_shader(crt);
+    CHECK(glsl_fs.find("#version 330 core") != std::string::npos);
+    CHECK(glsl_fs.find("crt_scanlines") != std::string::npos);
+    CHECK(glsl_fs.find("uScanlineStrength = 0.38") != std::string::npos);
+
+    const std::string hlsl_ps = captain::emit_hlsl_sm4_pixel_shader(crt);
+    CHECK(hlsl_ps.find("cbuffer ShaderParams") != std::string::npos);
+    CHECK(hlsl_ps.find("SV_Target") != std::string::npos);
+    CHECK(hlsl_ps.find("crt_scanlines") != std::string::npos);
+
+    // Invalid preset rejected by emitters
+    auto bad = crt;
+    bad.curvature = 0.99f;
+    CHECK_THROWS(captain::emit_glsl_330_fragment_shader(bad));
+    CHECK_THROWS(captain::emit_hlsl_sm4_pixel_shader(bad));
+}
+
+void test_software_postprocess_and_present_frame() {
+    ++g_groups;
+
+    // 2x2 source with distinct RGBA pixels
+    const std::vector<std::uint8_t> src = {
+        200, 40,  20, 255,   20, 200,  40, 128,
+         40, 20, 200, 200,  220, 220, 220, 255
+    };
+
+    // Identity preset (crisp_pixel) 2x2 -> 4x4 exact nearest-neighbor copy
+    {
+        const auto crisp = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+        const auto out = captain::apply_software_postprocess_rgba(src, 2, 2, 4, 4, crisp);
+        CHECK(out.size() == 4u * 4u * 4u);
+        // Top-left 2x2 block should match pixel (0,0) = (200,40,20,255)
+        CHECK(out[0] == 200 && out[1] == 40 && out[2] == 20 && out[3] == 255);
+        CHECK(out[4] == 200 && out[5] == 40 && out[6] == 20 && out[7] == 255);
+        // Top-right pixel (2,0) should match pixel (1,0) = (20,200,40,128)
+        CHECK(out[8] == 20 && out[9] == 200 && out[10] == 40 && out[11] == 128);
+    }
+
+    // Non-identity CRT preset modifies pixels deterministically and stays in valid bounds
+    {
+        const auto crt = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crt_scanlines);
+        const auto out1 = captain::apply_software_postprocess_rgba(src, 2, 2, 8, 8, crt);
+        const auto out2 = captain::apply_software_postprocess_rgba(src, 2, 2, 8, 8, crt);
+        CHECK(out1.size() == 8u * 8u * 4u);
+        CHECK(out1 == out2);
+        const auto crisp_out = captain::apply_software_postprocess_rgba(
+            src, 2, 2, 8, 8, captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel));
+        CHECK(out1 != crisp_out);
+    }
+
+    // High curvature pushes corner UV out of [0,1) -> opaque black border pixel
+    {
+        auto curved = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+        curved.curvature = 0.5f;
+        const std::vector<std::uint8_t> white(4u * 4u * 4u, 255u);
+        const auto out = captain::apply_software_postprocess_rgba(white, 4, 4, 16, 16, curved);
+        CHECK(out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 255);
+        // Center pixel stays white
+        const std::size_t center = (8u * 16u + 8u) * 4u;
+        CHECK(out[center] == 255 && out[center + 1u] == 255 && out[center + 2u] == 255 && out[center + 3u] == 255);
+    }
+
+    // render_software_present_frame_rgba fills pillarbox margins with opaque black
+    {
+        const auto crisp = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+        const std::vector<std::uint8_t> red(4u * 3u * 4u, 0u);
+        std::vector<std::uint8_t> solid_red = red;
+        for (std::size_t i = 0; i < solid_red.size(); i += 4u) {
+            solid_red[i] = 240u;
+            solid_red[i + 3u] = 255u;
+        }
+        // 16x9 window with 4:3 aspect -> content 12x9 at x=2, y=0; columns 0,1 and 14,15 are black bars
+        const auto frame = captain::render_software_present_frame_rgba(
+            solid_red, 4, 3, 16, 9, captain::ClassicAspectMode::aspect_4_3, false, crisp);
+        CHECK(frame.size() == 16u * 9u * 4u);
+        // Left pillarbox pixel (0,0)
+        CHECK(frame[0] == 0 && frame[1] == 0 && frame[2] == 0 && frame[3] == 255);
+        // Inside content pixel (2,0)
+        const std::size_t inside = 2u * 4u;
+        CHECK(frame[inside] == 240 && frame[inside + 1u] == 0 && frame[inside + 2u] == 0 && frame[inside + 3u] == 255);
+        // Right pillarbox pixel (15,0)
+        const std::size_t right_bar = 15u * 4u;
+        CHECK(frame[right_bar] == 0 && frame[right_bar + 1u] == 0 && frame[right_bar + 2u] == 0 && frame[right_bar + 3u] == 255);
+    }
+
+    // Error handling for bad buffer / dimensions
+    const auto crisp = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+    CHECK_THROWS(captain::apply_software_postprocess_rgba(src, 0, 2, 4, 4, crisp));
+    CHECK_THROWS(captain::apply_software_postprocess_rgba(src, 2, 2, 0, 4, crisp));
+    CHECK_THROWS(captain::apply_software_postprocess_rgba(src, 3, 2, 4, 4, crisp)); // size mismatch
+    CHECK_THROWS(captain::apply_software_postprocess_rgba(src, 9000, 1, 4, 4, crisp)); // exceeds max
+}
+
+} // namespace
+
+int main() {
+    test_aspect_mode_and_viewport();
+    test_builtin_presets();
+    test_parameter_validation_and_bounds();
+    test_external_shader_path_security();
+    test_json_serialization_and_parsing();
+    test_malformed_json_and_manifest_rejection();
+    test_shader_source_emitters();
+    test_software_postprocess_and_present_frame();
+
+    std::cout << "classic_agy_shader_presets_tests: PASS ("
+              << g_groups << " test groups, "
+              << g_assertions << " assertions)\n";
+    return 0;
+}

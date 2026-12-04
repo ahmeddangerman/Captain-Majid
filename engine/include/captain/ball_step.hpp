@@ -15,6 +15,6 @@ struct BallStepResult {
  bool forced_destination;
 };
 // Prepared originalE778 numeric loop. Caller owns frame/cell/arrival callbacks.
-enum class BallStepOrigin { field, home_keeper_outlet, boundary_keeper_release };
+enum class BallStepOrigin { field, home_keeper_outlet, boundary_keeper_release, retained_classic_flight };
 BallStepResult advance_ball_to_next_cell(const BallStepInput& input,BallStepOrigin origin=BallStepOrigin::field);
 }

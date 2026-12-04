@@ -71,7 +71,8 @@ PhaseSessionState continue_prepared_goal_restart(const PhaseSessionState& input)
   input.phase==FieldSessionPhase::restart_options_done && input.boundary_restart->foul_formation==5 &&
   input.area_sequence_result==0 && input.area_defender_cursor==1;
  const bool restart_goal=input.boundary_restart && input.boundary_restart->scored_goal && input.phase==FieldSessionPhase::restart_options_done;
- if((input.phase!=FieldSessionPhase::goal_celebration_pending && !returned && !player3 && !goal_foul && !restart_goal) || input.current.clock.ball_mode!=0 ||
+ const bool legacy_goal=input.phase==FieldSessionPhase::goal_celebration_pending && !input.lifecycle;
+ if((!legacy_goal && !returned && !player3 && !goal_foul && !restart_goal) || input.current.clock.ball_mode!=0 ||
     (returned && (input.control->motion_requested!=0 || input.control->facing!=0)))
   throw std::invalid_argument("Post-goal restart requires acknowledged presentations/menu and ball mode zero");
  auto state=input;state.current.field.side=static_cast<std::uint8_t>(input.current.field.side^11u);

@@ -6,6 +6,9 @@
 
 namespace captain {
 enum class BoundaryRestartKind : std::uint8_t;
+struct AreaShotFlightPosition;
+struct MovementGeometryContent;
+struct BallVelocityContent;
 struct HomeAreaShotPresentation {
     std::uint8_t facing{},motion{};
     std::optional<std::uint8_t> display_flags{}; // physical0469, not an inferred8E write
@@ -47,6 +50,11 @@ HomeAreaShotAdvance dispatch_home_area_shot(const PhaseSessionState&,const ShotC
 HomeAreaShotAdvance acknowledge_home_area_shot_attack(const PhaseSessionState&,const HomeAreaShotPresentation&,
     const ShotContent&,std::optional<std::uint8_t> unopposed_defense_action={});
 HomeAreaShotAdvance resume_home_area_shot_attack_clock(const PhaseSessionState&);
+// Actual home action1 C612/DE5E handoff. The confirmed D7E8 target is
+// retained; no shot approach, target chooser, energy debit or RNG is invented.
+PhaseSessionState begin_home_area_pass_flight(const PhaseSessionState&,
+    const AreaShotFlightPosition&,std::uint8_t distance,
+    const MovementGeometryContent&,const BallVelocityContent&);
 ControlSetupResult prepare_home_area_shot_control(const PhaseSessionState&);
 struct HomeAreaShotRecovery {
     PhaseSessionState state;

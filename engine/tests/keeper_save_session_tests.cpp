@@ -7,16 +7,1113 @@
 #include "captain/defender_selection.hpp"
 #include "captain/clearance_race.hpp"
 #include "captain/control_session.hpp"
+#include "captain/control_tick.hpp"
 #include "captain/kickoff_session.hpp"
+#include "captain/keeper_session.hpp"
+#include "captain/keeper_outcome_session.hpp"
+#include "captain/opponent_area_shot_session.hpp"
+#include "captain/field_encounter_session.hpp"
+#include "captain/period_session.hpp"
+#include "captain/match_save.hpp"
+#include "captain/goal_session.hpp"
+#include "captain/restart_options.hpp"
+#include "captain/boundary_restart_session.hpp"
 #include <sstream>
 #include <iostream>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 namespace {
 void check(bool v,const char*m){if(!v){std::cerr<<m<<'\n';std::exit(1);}}
 template<class F>void reject_test(F f,int line){bool v=false;try{f();}catch(const std::invalid_argument&){v=true;}if(!v){std::cerr<<"Expected invalid state rejection at test line "<<line<<'\n';std::exit(1);}}
 #define rejects(f) reject_test(f,__LINE__)
 std::string bytes(const captain::PhaseSessionState&s){std::ostringstream o;captain::write_phase_session(o,s);return o.str();}
+void check_match_save_roundtrip(const captain::MatchRuntimeState& runtime,
+    const captain::MatchContentIdentity& id,const char* message) {
+ using namespace captain;
+ std::ostringstream out(std::ios::binary);write_match_save(out,runtime,id);
+ std::istringstream in(out.str(),std::ios::binary);
+ const auto loaded=std::make_unique<MatchRuntimeState>(load_match_save(in,id));
+ std::ostringstream again(std::ios::binary);write_match_save(again,*loaded,id);
+ check(out.str()==again.str(),message);
+}
+void run_lifecycle_keeper_flight_checks(
+    const captain::ClassicMatchLifecycleContext& timed_lifecycle,
+    const captain::MatchContentIdentity& id,
+    const captain::ShotContent& gk_content) {
+ using namespace captain;
+ MovementGeometryContent geometry{};geometry.direction_thresholds.fill(65535);
+ BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+ PhaseSessionState flight_in{};
+ flight_in.phase=FieldSessionPhase::shot_flight_pending;
+ flight_in.lifecycle=timed_lifecycle;
+ flight_in.experience=ExperienceState{};
+ flight_in.recovery=RecoveryContext{1,1,0,1,1,0};
+ flight_in.control=ControlContext{0,0,1,0,0,0,0};
+ flight_in.scheduling=SchedulingContext{};flight_in.scheduling->selected_ids={0,1,0,0,0};
+ flight_in.action=ActionContext{0,0,2,0,0,0,0,8};
+ flight_in.current.field.side=11;flight_in.current.field.ball_owner=12;
+ flight_in.current.field.ball_x=53;flight_in.current.field.ball_y=132;
+ flight_in.current.field.ball_cell=field_cell_at(53,132);
+ flight_in.current.field.selected_defenders=2;
+ flight_in.current.clock.remaining=177;
+ for(auto& player:flight_in.current.field.roster)player={4,0,400};
+ flight_in.keeper_area=KeeperAreaContext{255};
+ flight_in.area_defense=KeeperAreaDefenseContext{};
+ flight_in.area_defense->actions={4,3,255,255};
+ flight_in.human_defense_choices=HumanDefenseChoices{{4,3,255,255,0},{0,0,0,0,0}};
+ flight_in.special_move_context=SpecialMoveSessionContext{};
+ flight_in.special_move_context->flags448=std::uint8_t{0};
+ flight_in.keeper_menu_action=std::uint8_t{5};
+ flight_in.saved_ball_flight_flag=1;
+ flight_in.area_defender_cursor=2;
+ flight_in.area_sequence_result=0;
+ flight_in.shot_flight=ShotFlightContext{18,5,255,false};
+ validate_phase_session(flight_in);
+
+ const auto flight_out=begin_opponent_area_shot_flight(flight_in,{17,211,0,0},geometry,velocity);
+ check(flight_out.phase==FieldSessionPhase::ball_advance_ready && !flight_out.keeper_area &&
+       !flight_out.area_defense && !flight_out.area_ai_target && flight_out.keeper_menu_action==std::uint8_t{5},
+       "Lifecycle begin_opponent_area_shot_flight dropped or rejected retained 043D");
+ const auto encoded_flight=bytes(flight_out);
+ std::istringstream flight_stream(encoded_flight,std::ios::binary);
+ check(bytes(load_phase_session(flight_stream))==encoded_flight,"Lifecycle flight with retained 043D failed phase roundtrip");
+ {
+  MatchRuntimeState flight_runtime{};flight_runtime.session=flight_out;
+  flight_runtime.retained_defense_action=std::uint8_t{5};
+  flight_runtime.ball_fraction=MatchBallFraction{17,211};
+  check_match_save_roundtrip(flight_runtime,id,"Lifecycle flight with retained 043D failed match roundtrip");
+ }
+ auto no_lifecycle_flight=flight_out;no_lifecycle_flight.lifecycle.reset();
+ rejects([&]{validate_phase_session(no_lifecycle_flight);});
+
+ for(const std::uint8_t side:{std::uint8_t{0},std::uint8_t{11}}) {
+  for(const bool has_stale_action:{false,true}) {
+   for(const std::uint8_t choice:{std::uint8_t{0},std::uint8_t{1}}) {
+    PhaseSessionState ready{};
+    ready.phase=FieldSessionPhase::keeper_presentation_pending;
+    ready.lifecycle=timed_lifecycle;
+    ready.experience=ExperienceState{};
+    ready.score=MatchScoreContext{0,0,0};
+    ready.recovery=RecoveryContext{static_cast<std::uint8_t>(side^11u),0,0,2,0,0};
+    ready.control=ControlContext{0,0,1,0,0,0,0};
+    ready.scheduling=SchedulingContext{};
+    ready.scheduling->selected_ids={static_cast<std::uint8_t>(side^11u),0,0,0,0};
+    ready.action=ActionContext{0,static_cast<std::uint8_t>(side?4:0),static_cast<std::uint8_t>(side?128:0),0,0,0,0,18};
+    ready.current.field.side=side;
+    ready.current.field.ball_owner=static_cast<std::uint8_t>(side+2u);
+    ready.current.field.ball_x=side?52:204;ready.current.field.ball_y=124;
+    ready.current.field.ball_cell=field_cell_at(ready.current.field.ball_x,ready.current.field.ball_y);
+    ready.current.field.selected_defenders=1;
+    ready.current.field.random_first=64;ready.current.field.random_second=64;
+    ready.current.clock.remaining=448;
+    for(auto& player:ready.current.field.roster)player={1,0,123};
+    ready.human_defense_choices=HumanDefenseChoices{{4,3,255,255,0},{0,0,0,0,0}};
+    ready.special_move_context=SpecialMoveSessionContext{};
+    ready.special_move_context->flags448=std::uint8_t{0};
+    ready.shot_flight=ShotFlightContext{18,ready.current.field.ball_cell,255,false};
+    ready.ball_trajectory=BallTrajectoryContext{
+     static_cast<std::uint16_t>((unsigned(ready.current.field.ball_x)<<8u)|17u),
+     static_cast<std::uint16_t>((unsigned(ready.current.field.ball_y)<<8u)|211u),0,0,0,0};
+    if(has_stale_action)ready.keeper_menu_action=std::uint8_t{5};
+    validate_phase_session(ready);
+
+    if(side==11) {
+     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+      auto opened=ready;opened.action->cursor=0;
+      check(is_retained_defense_action_inactive(opened),
+            "Opened human keeper prompt before cursor bit 128 must keep pre-shot 043D inactive");
+      MatchRuntimeState opened_runtime{};opened_runtime.session=opened;opened_runtime.mode=mode;
+      opened_runtime.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+      opened_runtime.retained_defense_action=std::uint8_t{5};
+      opened_runtime.ball_fraction=MatchBallFraction{17,211};
+      check_match_save_roundtrip(opened_runtime,id,"Opened human keeper prompt with pre-shot 043D=5 failed match roundtrip");
+      if(has_stale_action) {
+       auto mismatch=opened_runtime;mismatch.retained_defense_action=std::uint8_t{3};
+       rejects([&]{validate_match_runtime(mismatch);});
+       auto high_open=opened_runtime;high_open.session.keeper_menu_action=std::uint8_t{8};
+       high_open.retained_defense_action=std::uint8_t{8};
+       validate_match_runtime(high_open);
+      }
+      auto polled=opened_runtime;polled.session.action->cursor=128;
+      check(!is_retained_defense_action_inactive(polled.session),
+            "Confirmed human keeper direction must make retained_defense_action active");
+      auto invalid_choice=polled;invalid_choice.retained_defense_action=std::uint8_t{5};
+      rejects([&]{validate_match_runtime(invalid_choice);});
+      polled.retained_defense_action=choice;
+      check_match_save_roundtrip(polled,id,"Selected human keeper direction failed match roundtrip");
+     }
+     auto legacy_open=ready;legacy_open.lifecycle.reset();legacy_open.keeper_menu_action.reset();
+     legacy_open.action->cursor=0;
+     MatchRuntimeState legacy_runtime{};legacy_runtime.session=legacy_open;
+     legacy_runtime.retained_defense_action=std::uint8_t{5};
+     legacy_runtime.ball_fraction=MatchBallFraction{17,211};
+     validate_match_runtime(legacy_runtime);
+     legacy_runtime.session.action->cursor=128;
+     rejects([&]{validate_match_runtime(legacy_runtime);});
+    }
+
+    const auto compared=resolve_prepared_session_keeper(ready,choice,0,3,gk_content);
+    check(compared.phase==FieldSessionPhase::keeper_decided && compared.keeper_decision &&
+          compared.keeper_decision->defense_action==choice,
+          "Lifecycle keeper comparison did not enter keeper_decided");
+    check(compared.keeper_menu_action==(has_stale_action?std::optional<std::uint8_t>{choice}:std::nullopt),
+          "Lifecycle keeper comparison kept stale 043D or fabricated an absent keeper_menu_action");
+    check(!is_retained_defense_action_inactive(compared),
+          "keeper_decided must not report retained_defense_action inactive");
+    auto decided_without_decision=compared;
+    decided_without_decision.keeper_decision.reset();decided_without_decision.keeper_menu_action.reset();
+    check(!is_retained_defense_action_inactive(decided_without_decision),
+          "is_retained_defense_action_inactive must exclude keeper_decided directly");
+    {
+     MatchRuntimeState decided_runtime{};decided_runtime.session=compared;
+     decided_runtime.retained_defense_action=choice;
+     decided_runtime.ball_fraction=MatchBallFraction{17,211};
+     check_match_save_roundtrip(decided_runtime,id,"Lifecycle keeper_decided match roundtrip failed");
+    }
+
+    auto goal_in=compared;goal_in.keeper_decision->result_code=0;
+    const auto goal=resolve_session_keeper_outcome(goal_in,*goal_in.score,gk_content);
+    check(goal.state.phase==FieldSessionPhase::goal_celebration_pending &&
+          goal.state.boundary_restart && goal.state.boundary_restart->caller==BoundaryRestartCaller::scored_goal &&
+          is_retained_defense_action_inactive(goal.state) &&
+          goal.state.keeper_menu_action==(has_stale_action?std::optional<std::uint8_t>{choice}:std::nullopt),
+          "Lifecycle keeper goal lost matching 043D across scored_goal celebration");
+    {
+     MatchRuntimeState goal_runtime{};goal_runtime.session=goal.state;
+     goal_runtime.retained_defense_action=choice;
+     goal_runtime.ball_fraction=MatchBallFraction{17,211};
+     check_match_save_roundtrip(goal_runtime,id,"Lifecycle keeper goal celebration failed match save validation");
+    }
+    const auto goal_options=poll_prepared_restart_options(open_prepared_restart_options(goal.state).state,128,0).state;
+    const auto goal_kickoff=continue_prepared_goal_restart(goal_options);
+    check(goal_kickoff.phase==FieldSessionPhase::goal_kickoff_pending &&
+          goal_kickoff.keeper_menu_action==(has_stale_action?std::optional<std::uint8_t>{choice}:std::nullopt),
+          "Scored-goal kickoff did not preserve matching keeper_menu_action");
+    {
+     MatchRuntimeState kickoff_runtime{};kickoff_runtime.session=goal_kickoff;
+     kickoff_runtime.retained_defense_action=choice;
+     kickoff_runtime.ball_fraction=MatchBallFraction{17,211};
+     check_match_save_roundtrip(kickoff_runtime,id,"Lifecycle scored-goal kickoff failed match save validation");
+    }
+
+    auto save_in=compared;save_in.keeper_decision->result_code=3;
+    const auto saved=resolve_session_keeper_outcome(save_in,*save_in.score,gk_content);
+    check(!saved.state.keeper_menu_action,"Lifecycle keeper save did not clear retired keeper_menu_action");
+   }
+  }
+ }
+}
+void run_lifecycle_action6_checks(
+    const captain::ClassicMatchLifecycleContext& timed_lifecycle,
+    const captain::MatchContentIdentity& id,
+    const captain::ShotContent& gk_content) {
+ using namespace captain;
+ AreaAction6DestinationContent area6_dest{};
+ for(auto& pos:area6_dest.positions)pos={92,124};
+ FieldPhaseContent area6_mv{};area6_mv.profiles.speeds.resize(1);
+ area6_mv.geometry.direction_thresholds.fill(65535);
+ PlayerProfileMappings area6_prof{};ClearanceRaceContent area6_race_rules{};
+ const auto& gk_exp=*gk_content.experience;
+
+ auto make_action6_base=[&](std::uint8_t side,std::uint8_t def_count) {
+  PhaseSessionState st{};
+  st.phase=FieldSessionPhase::keeper_area_attack_prepared;
+  st.lifecycle=timed_lifecycle;
+  st.experience=ExperienceState{};
+  st.score=MatchScoreContext{0,0,4};
+  st.recovery=RecoveryContext{0,0,0,1,0,0};
+  st.control=ControlContext{static_cast<std::uint8_t>(side?10:1),0,4,0,0,0,0};
+  st.scheduling=SchedulingContext{};
+  st.action=ActionContext{6,2,def_count,0,0,0,0,0};
+  st.keeper_area=KeeperAreaContext{255};
+  st.current.clock={120,0,0,0,0};
+  auto& f=st.current.field;
+  f.side=side;
+  f.ball_owner=static_cast<std::uint8_t>(side?12:3);
+  f.ball_x=static_cast<std::uint8_t>(side?188:68);
+  f.ball_y=124;
+  f.ball_cell=field_cell_at(f.ball_x,f.ball_y);
+  f.selected_defenders=def_count;
+  for(auto& p:f.roster)p={2,0,300};
+  for(auto& m:f.motion){m.x=100u<<8;m.y=120u<<8;m.status=0;}
+  f.motion[field_motion_index(f.ball_owner)]={
+   static_cast<std::uint16_t>(unsigned(f.ball_x)<<8),static_cast<std::uint16_t>(unsigned(f.ball_y)<<8),0};
+  st.area_ai_target=PhaseSessionState::AreaAiTarget{0,f.ball_cell,20};
+  return st;
+ };
+
+ for(const std::uint8_t side:{std::uint8_t{0},std::uint8_t{11}}) {
+  for(const bool keep_empty_area_defense:{false,true}) {
+   auto s79=make_action6_base(side,0);
+   if(keep_empty_area_defense)s79.area_defense=KeeperAreaDefenseContext{};
+   validate_phase_session(s79);
+   auto s80=begin_prepared_area_defense(s79).state;
+   check(s80.phase==FieldSessionPhase::keeper_area_defense_entry,"action6 0-def entry failed");
+   auto s88=s80;s88.phase=FieldSessionPhase::keeper_area_prefix_done;
+   s88.area_sequence_result=0;s88.control->motion_requested=0;
+   validate_phase_session(s88);
+   auto s90=advance_session_area_prefix_clock(s88,1).state;
+   check(s90.phase==FieldSessionPhase::keeper_area_prefix_clock_done,"action6 0-def clock failed");
+   auto s93=s90;s93.phase=FieldSessionPhase::keeper_area_attack_continuation;
+   validate_phase_session(s93);
+   auto s104=continue_session_area_action6(s93,0,0,area6_dest,&gk_exp);
+   check(s104.phase==FieldSessionPhase::area_action6_destination_pending && s104.physical_ball_distance62b==std::uint8_t{4},
+         "action6 0-def failed to reach 104");
+
+   for(const auto pcheck:{&s79,&s80,&s88,&s90,&s93,&s104}) {
+    check(is_retained_defense_action_inactive(*pcheck),
+          "Lifecycle route2 action6 without area_contact must mark $043D inactive");
+    for(const std::uint8_t retained:{std::uint8_t{1},std::uint8_t{8}}) {
+     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+      MatchRuntimeState mr{};mr.session=*pcheck;mr.mode=mode;
+      mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+      mr.retained_defense_action=retained;
+      check_match_save_roundtrip(mr,id,"Lifecycle route2 action6 0-def match roundtrip failed");
+     }
+    }
+   }
+   auto no_lc=s104;no_lc.lifecycle.reset();no_lc.physical_ball_distance62b.reset();
+   check(!is_retained_defense_action_inactive(no_lc),"!lifecycle action6 must not claim inactive $043D");
+   {
+    MatchRuntimeState strict_legacy{};strict_legacy.session=no_lc;strict_legacy.mode=MatchTimingMode::original_backed;
+    strict_legacy.retained_defense_action=std::uint8_t{1};
+    rejects([&]{validate_match_runtime(strict_legacy);});
+   }
+
+   auto s107=resolve_session_area_action6_race(s104,area6_prof,area6_mv,area6_race_rules).state;
+   check(s107.phase==FieldSessionPhase::area_action6_race_timeout,"action6 0-def timeout expected at 107");
+   auto s109=advance_session_area_action6_recovery(s107,area6_prof,area6_mv).state;
+   check(s109.phase==FieldSessionPhase::area_action6_recovered_owner,"action6 0-def recovery failed at 109");
+   auto s110=continue_session_area_action6_recovery(s109,64,0);
+   check(s110.phase==FieldSessionPhase::area_action6_recovered_control,"action6 0-def control pending failed at 110");
+   auto s113=prepare_session_area_action6_control(s110).state;
+   check(s113.phase==FieldSessionPhase::area_action6_control_ready,"action6 0-def control ready failed at 113");
+   for(const auto pcheck:{&s107,&s109,&s110,&s113}) {
+    check(is_retained_defense_action_inactive(*pcheck),"Post-timeout action6 phases must preserve inactive $043D");
+    MatchRuntimeState mr{};mr.session=*pcheck;mr.mode=MatchTimingMode::original_backed;
+    mr.retained_defense_action=std::uint8_t{1};
+    check_match_save_roundtrip(mr,id,"Lifecycle route2 action6 timeout recovery match roundtrip failed");
+   }
+
+   auto win_in=s104;
+   const std::uint8_t expect_active=static_cast<std::uint8_t>(side?13:4);
+   const std::uint8_t expect_opp=static_cast<std::uint8_t>(side?2:14);
+   win_in.recovery->opposing_player=0;
+   win_in.current.field.motion[field_motion_index(expect_active)]={
+    static_cast<std::uint16_t>(unsigned(win_in.current.field.ball_x)<<8),
+    static_cast<std::uint16_t>(unsigned(win_in.current.field.ball_y)<<8),0};
+   win_in.current.field.motion[field_motion_index(expect_opp)]={
+    static_cast<std::uint16_t>(unsigned(win_in.current.field.ball_x)<<8),
+    static_cast<std::uint16_t>(unsigned(win_in.current.field.ball_y)<<8),0};
+   auto s106=resolve_session_area_action6_race(win_in,area6_prof,area6_mv,area6_race_rules).state;
+   check(s106.phase==FieldSessionPhase::area_action6_race_winner &&
+         s106.clearance_race && s106.clearance_race->active_candidate==expect_active &&
+         s106.clearance_race->opposing_candidate==expect_opp,
+         "action6 winner failed candidate setup");
+   auto s108=continue_session_area_action6_winner(s106,64,0);
+   check(s108.phase==FieldSessionPhase::area_action6_control_pending,"action6 winner->108 failed");
+   auto s113w=prepare_session_area_action6_control(s108).state;
+   check(s113w.phase==FieldSessionPhase::area_action6_control_ready,"action6 108->113 failed");
+   for(const auto pcheck:{&s106,&s108,&s113w}) {
+    MatchRuntimeState mr{};mr.session=*pcheck;mr.mode=MatchTimingMode::original_backed;
+    mr.retained_defense_action=std::uint8_t{1};
+    if(side==11) {
+     mr.session.keeper_menu_action=std::uint8_t{8};
+     mr.retained_defense_action=std::uint8_t{8};
+     check_match_save_roundtrip(mr,id,"Side-11 route2 action6 winner with keeper_menu_action=8 failed roundtrip");
+     auto bad_kma=mr;bad_kma.retained_defense_action=std::uint8_t{1};
+     rejects([&]{validate_match_runtime(bad_kma);});
+    } else {
+     check_match_save_roundtrip(mr,id,"Side-0 route2 action6 winner match roundtrip failed");
+    }
+   }
+  }
+ }
+
+ {
+  auto d2=make_action6_base(0,2);
+  d2.scheduling->selected_ids={14,17,0,0,0};
+  d2.recovery->opposing_player=17;
+  d2.area_defense=KeeperAreaDefenseContext{{4,6,255,255},{1,0,0,0},0,0};
+  validate_phase_session(d2);
+  auto d2_entry=begin_prepared_area_defense(d2).state;
+  auto d2_ann=announce_prepared_area_defenders(d2_entry,64).state;
+  check(d2_ann.phase==FieldSessionPhase::keeper_area_defenders_announced,"Side-0 action6 (4,1) announce failed");
+  auto d2_cmp=d2_ann;
+  d2_cmp.phase=FieldSessionPhase::keeper_area_defender_compared;
+  d2_cmp.recovery->opposing_player=14;
+  d2_cmp.area_contact=AreaContactContext{0,4,129,0,10,50,5,1,120,0,false};
+  d2_cmp.area_sequence_result=0;
+  validate_phase_session(d2_cmp);
+  check(!is_retained_defense_action_inactive(d2_cmp),"Active side-0 action6 contact must mark $043D active");
+  {
+   MatchRuntimeState contact_rt{};contact_rt.session=d2_cmp;contact_rt.mode=MatchTimingMode::original_backed;
+   contact_rt.retained_defense_action=std::uint8_t{4};
+   check_match_save_roundtrip(contact_rt,id,"Side-0 action6 active contact match roundtrip failed");
+   auto wrong_43d=contact_rt;wrong_43d.retained_defense_action=std::uint8_t{1};
+   rejects([&]{validate_match_runtime(wrong_43d);});
+  }
+  auto bad_ai=d2;bad_ai.action->action=1;bad_ai.area_ai_target->recipient=2;
+  bad_ai.current.field.motion[field_motion_index(2)]={100u<<8,120u<<8,0};
+  bad_ai.area_ai_target->cell=field_cell_at(100,120);
+  rejects([&]{validate_phase_session(bad_ai);});
+  auto bad_side11=make_action6_base(11,2);
+  bad_side11.scheduling->selected_ids={2,3,0,0,0};
+  bad_side11.recovery->opposing_player=3;
+  bad_side11.area_defense=KeeperAreaDefenseContext{{4,6,255,255},{1,0,0,0},0,0};
+  rejects([&]{validate_phase_session(bad_side11);});
+ }
+
+ {
+  auto d5=make_action6_base(0,5);
+  d5.scheduling->selected_ids={12,13,14,15,16};
+  d5.recovery->opposing_player=16;
+  d5.area_defense=KeeperAreaDefenseContext{{4,6,2,5},{1,0,0,0},0,0};
+  validate_phase_session(d5);
+  auto d5_80=begin_prepared_area_defense(d5).state;
+  validate_phase_session(d5_80);
+  auto d5_93=d5_80;d5_93.phase=FieldSessionPhase::keeper_area_attack_continuation;
+  d5_93.control->motion_requested=16;d5_93.area_sequence_result=0;d5_93.area_defender_cursor=5;
+  validate_phase_session(d5_93);
+  auto d5_104=continue_session_area_action6(d5_93,64,0,area6_dest,&gk_exp);
+  check(d5_104.phase==FieldSessionPhase::area_action6_destination_pending && d5_104.current.field.selected_defenders==5,
+        "5-defender side-0 action6 failed to validate at 104");
+  auto d5_107=d5_104;d5_107.phase=FieldSessionPhase::area_action6_race_timeout;
+  d5_107.current.field.elapsed=1;
+  d5_107.clearance_flight=ClearanceFlightContext{4};
+  d5_107.clearance_race=ClearanceRaceContext{0,3,13};
+  validate_phase_session(d5_107);
+  rejects([&]{advance_session_area_action6_recovery(d5_107,area6_prof,area6_mv);});
+  auto d5_106_flip=d5_104;d5_106_flip.phase=FieldSessionPhase::area_action6_race_winner;
+  d5_106_flip.current.field.elapsed=1;d5_106_flip.current.field.side=11;d5_106_flip.current.field.ball_owner=13;
+  d5_106_flip.current.field.motion[field_motion_index(13)]={
+   static_cast<std::uint16_t>(unsigned(d5_106_flip.current.field.ball_x)<<8),
+   static_cast<std::uint16_t>(unsigned(d5_106_flip.current.field.ball_y)<<8),0};
+  d5_106_flip.clearance_flight=ClearanceFlightContext{4};
+  d5_106_flip.clearance_race=ClearanceRaceContext{3,3,13};
+  validate_phase_session(d5_106_flip);
+  auto d5_108=continue_session_area_action6_winner(d5_106_flip,64,0);
+  check(d5_108.phase==FieldSessionPhase::area_action6_control_pending,"5-defender side-0 winner failed at 108");
+  auto d5_113=prepare_session_area_action6_control(d5_108).state;
+  check(d5_113.phase==FieldSessionPhase::area_action6_control_ready,"5-defender side-0 winner failed at 113");
+
+  auto d6=d5;d6.current.field.selected_defenders=6;
+  rejects([&]{validate_phase_session(d6);});
+  auto s11_d5=make_action6_base(11,5);
+  s11_d5.scheduling->selected_ids={1,2,3,4,5};
+  s11_d5.recovery->opposing_player=5;
+  s11_d5.area_defense=KeeperAreaDefenseContext{{2,2,2,2},{0,0,0,0},0,0};
+  rejects([&]{validate_phase_session(s11_d5);});
+  auto s11_106_d5=d5_106_flip;
+  s11_106_d5.current.field.side=0;s11_106_d5.current.field.ball_owner=2;
+  s11_106_d5.clearance_race=ClearanceRaceContext{3,13,2};
+  rejects([&]{validate_phase_session(s11_106_d5);});
+  auto bad_race_route=d5_106_flip;bad_race_route.action->menu_route=1;
+  rejects([&]{validate_phase_session(bad_race_route);});
+  auto bad_107_cand=d5_107;bad_107_cand.clearance_race=ClearanceRaceContext{0,13,3};
+  rejects([&]{validate_phase_session(bad_107_cand);});
+ }
+
+ {
+  auto r94=make_action6_base(0,2);
+  r94.phase=FieldSessionPhase::keeper_area_recovery_ready;
+  r94.scheduling->selected_ids={14,17,0,0,0};
+  r94.recovery->opposing_player=14;
+  r94.control->motion_requested=0;
+  r94.area_defense=KeeperAreaDefenseContext{{4,6,255,255},{1,0,0,0},0,0};
+  r94.area_defender_cursor=0;
+  r94.area_sequence_result=3;
+  r94.area_contact=AreaContactContext{0,4,129,0,10,50,5,1,120,3,false};
+  validate_phase_session(r94);
+  auto r95=advance_session_area_result_recovery(r94,area6_prof,area6_mv).state;
+  check(r95.phase==FieldSessionPhase::keeper_area_recovered_owner &&
+        !r95.action->action && !r95.action->menu_route &&
+        is_retained_defense_action_inactive(r95),
+        "Lifecycle 94->95 keeper_area_recovered_owner must mark $043D inactive");
+  for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+   MatchRuntimeState mr{};mr.session=r95;mr.mode=mode;
+   mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+   mr.retained_defense_action=std::uint8_t{4};
+   check_match_save_roundtrip(mr,id,"Lifecycle 94->95 keeper_area_recovered_owner match roundtrip failed");
+  }
+  auto r95_hdc=r95;
+  r95_hdc.human_defense_choices=HumanDefenseChoices{{4,6,255,255,0},{1,0,0,0,0}};
+  r95_hdc.keeper_menu_action=std::uint8_t{4};
+  validate_phase_session(r95_hdc);
+  check(is_retained_defense_action_inactive(r95_hdc),
+        "Lifecycle 95 with retained HDC and keeper_menu_action must mark $043D inactive");
+  {
+   MatchRuntimeState mr{};mr.session=r95_hdc;mr.mode=MatchTimingMode::original_backed;
+   mr.retained_defense_action=std::uint8_t{4};
+   check_match_save_roundtrip(mr,id,"Lifecycle 95 with HDC/keeper_menu_action failed match roundtrip");
+   mr.retained_defense_action=std::uint8_t{1};
+   rejects([&]{validate_match_runtime(mr);});
+  }
+  auto r95_noleg=r95;r95_noleg.lifecycle.reset();
+  check(!is_retained_defense_action_inactive(r95_noleg),"!lifecycle 95 must remain strict");
+ }
+
+ {
+  PhaseSessionState h79{};
+  h79.phase=FieldSessionPhase::keeper_area_attack_prepared;
+  h79.lifecycle=timed_lifecycle;
+  h79.experience=ExperienceState{};
+  h79.score=MatchScoreContext{0,0,4};
+  h79.recovery=RecoveryContext{0,0,0,1,0,0};
+  h79.control=ControlContext{0,0,1,0,0,0,0};
+  h79.scheduling=SchedulingContext{};
+  h79.action=ActionContext{0,1,0,0,0,0,0,10};
+  h79.keeper_area=KeeperAreaContext{255};
+  h79.human_defense_choices=HumanDefenseChoices{{255,255,255,255,0},{0,0,0,0,0}};
+  h79.area_ai_target=PhaseSessionState::AreaAiTarget{0,0,0};
+  h79.special_move_context=SpecialMoveSessionContext{};
+  h79.special_move_context->story_stage2b=std::uint8_t{3};
+  h79.special_move_context->move_cost43f=std::uint16_t{20};
+  h79.current.clock={120,0,0,0,0};
+  auto& f=h79.current.field;
+  f.side=0;f.ball_owner=3;f.ball_x=188;f.ball_y=124;f.ball_cell=field_cell_at(188,124);
+  for(auto& p:f.roster)p={2,0,300};
+  for(const std::optional<std::uint8_t> kma:{std::optional<std::uint8_t>{},std::optional<std::uint8_t>{std::uint8_t{9}}}) {
+   auto st=h79;st.keeper_menu_action=kma;
+   validate_phase_session(st);
+   check(is_retained_defense_action_inactive(st),
+         "Lifecycle home route1 phase 79 with stale $043D=9 must be inactive");
+   for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+    MatchRuntimeState mr{};mr.session=st;mr.mode=mode;
+    mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+    mr.retained_defense_action=std::uint8_t{9};
+    check_match_save_roundtrip(mr,id,"Lifecycle home route1 phase 79 with retained43D=9 failed roundtrip");
+   }
+  }
+  auto mismatch=h79;mismatch.keeper_menu_action=std::uint8_t{9};
+  MatchRuntimeState bad_rt{};bad_rt.session=mismatch;bad_rt.mode=MatchTimingMode::original_backed;
+  bad_rt.retained_defense_action=std::uint8_t{5};
+  rejects([&]{validate_match_runtime(bad_rt);});
+  auto bad_noleg=mismatch;bad_noleg.lifecycle.reset();
+  check(!is_retained_defense_action_inactive(bad_noleg),
+        "!lifecycle home phase 79 with keeper_menu_action must remain active");
+  MatchRuntimeState bad_noleg_rt{};bad_noleg_rt.session=bad_noleg;bad_noleg_rt.mode=MatchTimingMode::original_backed;
+  bad_noleg_rt.retained_defense_action=std::uint8_t{9};
+  rejects([&]{validate_match_runtime(bad_noleg_rt);});
+ }
+
+ {
+  auto o104=make_action6_base(11,1);
+  o104.phase=FieldSessionPhase::area_action6_destination_pending;
+  o104.keeper_area.reset();
+  o104.physical_ball_distance62b=std::uint8_t{4};
+  o104.scheduling->selected_ids={2,0,0,0,0};
+  o104.recovery->opposing_player=2;
+  o104.action->cursor=1;
+  o104.area_defender_cursor=1;
+  o104.area_sequence_result=0;
+  o104.area_defense=KeeperAreaDefenseContext{{6,255,255,255},{0,0,0,0},0,0};
+  o104.human_defense_choices=HumanDefenseChoices{{6,255,255,255,0},{0,0,0,0,0}};
+  o104.keeper_menu_action=std::uint8_t{6};
+  o104.special_move_context=SpecialMoveSessionContext{};
+  o104.special_move_context->story_stage2b=std::uint8_t{3};
+  o104.current.field.ball_x=92;o104.current.field.ball_y=124;
+  o104.current.field.ball_cell=field_cell_at(92,124);
+  o104.area_ai_target->cell=o104.current.field.ball_cell;
+  validate_phase_session(o104);
+  auto o107=resolve_session_area_action6_race(o104,area6_prof,area6_mv,area6_race_rules).state;
+  check(o107.phase==FieldSessionPhase::area_action6_race_timeout && o107.human_defense_choices,
+        "Side-11 route2 action6 with HDC failed 104->107 timeout");
+  auto o109=advance_session_area_action6_recovery(o107,area6_prof,area6_mv).state;
+  check(o109.phase==FieldSessionPhase::area_action6_recovered_owner && o109.human_defense_choices,
+        "Side-11 route2 action6 with HDC failed 107->109 recovery");
+  auto o110=continue_session_area_action6_recovery(o109,64,0);
+  check(o110.phase==FieldSessionPhase::area_action6_recovered_control && o110.human_defense_choices,
+        "Side-11 route2 action6 with HDC failed 109->110");
+  auto o113=prepare_session_area_action6_control(o110).state;
+  check(o113.phase==FieldSessionPhase::area_action6_control_ready && o113.human_defense_choices,
+        "Side-11 route2 action6 with HDC failed 110->113");
+  for(const auto pcheck:{&o107,&o109,&o110,&o113}) {
+   MatchRuntimeState mr{};mr.session=*pcheck;mr.mode=MatchTimingMode::original_backed;
+   mr.retained_defense_action=std::uint8_t{6};
+   check_match_save_roundtrip(mr,id,"Side-11 route2 action6 with HDC match roundtrip failed");
+  }
+  auto bad_hdc=o107;bad_hdc.human_defense_choices->actions[0]=2;
+  rejects([&]{validate_phase_session(bad_hdc);});
+ }
+}
+void run_field_shot_and_boundary_lifecycle_checks(
+    const captain::ClassicMatchLifecycleContext& timed_lifecycle,
+    const captain::MatchContentIdentity& id) {
+ using namespace captain;
+ // seed=2 step 2055->2056: phase 45 (shot_approach_ready) and field-shot continuation
+ // 45..52 retain stale pre-shot $043D=9 under lifecycle while rejecting !lifecycle.
+ {
+  PhaseSessionState h45{};
+  h45.phase=FieldSessionPhase::shot_approach_ready;
+  h45.lifecycle=timed_lifecycle;
+  h45.experience=ExperienceState{};
+  h45.score=MatchScoreContext{0,0,4};
+  h45.recovery=RecoveryContext{0,0,0,1,0,0};
+  h45.control=ControlContext{0,0,1,0,0,0,0};
+  h45.scheduling=SchedulingContext{};
+  h45.action=ActionContext{0,0,0,0,0,0,0,10};
+  h45.keeper_area=KeeperAreaContext{255};
+  h45.human_defense_choices=HumanDefenseChoices{{255,255,255,255,0},{0,0,0,0,0}};
+  h45.area_sequence_result=0;
+  h45.special_move_context=SpecialMoveSessionContext{};
+  h45.special_move_context->story_stage2b=std::uint8_t{3};
+  h45.special_move_context->move_cost43f=std::uint16_t{20};
+  h45.current.clock={120,0,0,0,0};
+  auto& f=h45.current.field;
+  f.side=0;f.ball_owner=3;f.ball_x=188;f.ball_y=124;f.ball_cell=field_cell_at(188,124);
+  for(auto& p:f.roster)p={2,0,300};
+  for(const std::optional<std::uint8_t> kma:{std::optional<std::uint8_t>{},std::optional<std::uint8_t>{std::uint8_t{9}}}) {
+   auto st=h45;st.keeper_menu_action=kma;
+   validate_phase_session(st);
+   check(is_retained_defense_action_inactive(st),
+         "Lifecycle shot_approach_ready (45) with stale $043D=9 must be inactive");
+   for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+    MatchRuntimeState mr{};mr.session=st;mr.mode=mode;
+    mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+    mr.retained_defense_action=std::uint8_t{9};
+    check_match_save_roundtrip(mr,id,"Lifecycle shot_approach_ready (45) with retained43D=9 failed roundtrip");
+   }
+  }
+  // Same phase 45 / 47..52 under is_field_shot_session_state (without keeper_area) must also accept retained43D=9.
+  auto fs45=h45;fs45.keeper_area.reset();fs45.keeper_menu_action=std::uint8_t{9};
+  validate_phase_session(fs45);
+  check(is_retained_defense_action_inactive(fs45),"Lifecycle field-shot phase 45 must mark $043D inactive");
+  {
+   MatchRuntimeState mr{};mr.session=fs45;mr.mode=MatchTimingMode::original_backed;
+   mr.retained_defense_action=std::uint8_t{9};
+   check_match_save_roundtrip(mr,id,"Lifecycle field-shot phase 45 with retained43D=9 failed roundtrip");
+  }
+  auto fs52=fs45;fs52.phase=FieldSessionPhase::shot_keeper_entry;
+  fs52.recovery->opposing_player=11;fs52.current.field.selected_defenders=0;
+  fs52.shot_flight=ShotFlightContext{18,233,255,false};
+  fs52.current.field.ball_cell=233;
+  fs52.ball_trajectory=BallTrajectoryContext{static_cast<std::uint16_t>(188u<<8),static_cast<std::uint16_t>(124u<<8),0,0,0,0};
+  validate_phase_session(fs52);
+  check(is_retained_defense_action_inactive(fs52),"Lifecycle field-shot phase 52 must mark $043D inactive");
+  {
+   MatchRuntimeState mr{};mr.session=fs52;mr.mode=MatchTimingMode::original_backed;
+   mr.retained_defense_action=std::uint8_t{9};
+   check_match_save_roundtrip(mr,id,"Lifecycle field-shot phase 52 with retained43D=9 failed roundtrip");
+   auto bad_noleg=h45;bad_noleg.lifecycle.reset();
+   check(!is_retained_defense_action_inactive(bad_noleg),"!lifecycle phase 45 must not mark $043D inactive");
+   MatchRuntimeState bad_noleg_rt{};bad_noleg_rt.session=bad_noleg;bad_noleg_rt.mode=MatchTimingMode::original_backed;
+   bad_noleg_rt.retained_defense_action=std::uint8_t{9};
+   rejects([&]{validate_match_runtime(bad_noleg_rt);});
+   auto mismatch45=h45;mismatch45.keeper_menu_action=std::uint8_t{9};
+   MatchRuntimeState bad_kma45{};bad_kma45.session=mismatch45;bad_kma45.mode=MatchTimingMode::original_backed;
+   bad_kma45.retained_defense_action=std::uint8_t{5};
+   rejects([&]{validate_match_runtime(bad_kma45);});
+  }
+  // Check keeper_decided still accepts its matching defense_action and rejects retained43D=9 cleanly.
+  auto kd=fs52;kd.phase=FieldSessionPhase::keeper_decided;
+  kd.current.field.selected_defenders=1;kd.scheduling->selected_ids[0]=11;
+  kd.keeper_decision=KeeperDecisionContext{0,2,0,0,0};
+  validate_phase_session(kd);
+  MatchRuntimeState bad_kd{};bad_kd.session=kd;bad_kd.mode=MatchTimingMode::original_backed;
+  bad_kd.retained_defense_action=std::uint8_t{9};
+  rejects([&]{validate_match_runtime(bad_kd);});
+ }
+ // seed=3 step 2140: phase 530 (field_contact_result) reaching period_end (4) preserves physical $0606..$060F HDC under lifecycle.
+ {
+  PhaseSessionState s530{};
+  s530.phase=FieldSessionPhase::field_contact_result;
+  s530.lifecycle=timed_lifecycle;
+  s530.experience=ExperienceState{};
+  s530.score=MatchScoreContext{2,1,4};
+  s530.recovery=RecoveryContext{20,128,0,2,0,0};
+  s530.control=ControlContext{0,64,10,128,0,0,0};
+  s530.scheduling=SchedulingContext{};
+  s530.scheduling->selected_ids={19,20,0,0,0};
+  s530.action=ActionContext{1,0,225,12,0,0,0,10};
+  s530.human_defense_choices=HumanDefenseChoices{{1,1,6,0,0},{0,0,0,0,0}};
+  s530.area_sequence_result=1;
+  s530.area_defender_cursor=1;
+  s530.saved_ball_flight_flag=1;
+  s530.area_contact=AreaContactContext{1,1,0,0,16,7,4,1,96,1,false};
+  s530.area_ai_target=PhaseSessionState::AreaAiTarget{4,field_cell_at(116,124),0};
+  s530.current.clock={0,0,128,0,0};
+  auto& f=s530.current.field;
+  f.side=0;f.ball_owner=7;f.ball_x=100;f.ball_y=124;f.ball_cell=field_cell_at(100,124);
+  f.selected_defenders=2;f.elapsed=1;
+  for(auto& p:f.roster)p={2,0,300};
+  for(auto& m:f.motion){m.x=100u<<8;m.y=124u<<8;}
+  ShotContent enc_content{};enc_content.experience=ExperienceContent{};enc_content.experience->reward_factors.fill(64);
+  enc_content.experience->stage_bases.fill(100);enc_content.contact=ContactPreludeContent{};
+  enc_content.contact->field_elapsed.fill(1);enc_content.contact->keeper_elapsed.fill(1);
+  validate_phase_session(s530);
+  const auto advanced=acknowledge_field_encounter_result(s530,FieldEncounterPresentation{64,0,std::nullopt},enc_content);
+  check(advanced.state.phase==FieldSessionPhase::period_end,"phase 530 clock-zero contact must transition to period_end (4)");
+  check(advanced.boundary==FieldEncounterBoundary::period_end && advanced.clock==ClockContinuation::period_end,
+        "phase 530 clock-zero must report period_end boundary/clock continuation");
+  check(!advanced.state.current.clock.remaining && advanced.state.current.clock.flags==128u,
+        "phase 530->4 must record clock [0,0,128,0,0]");
+  check(!advanced.state.area_contact && !advanced.state.area_ai_target && advanced.state.human_defense_choices,
+        "lifecycle phase 530->4 must clear active contact/target while preserving physical HDC");
+  validate_phase_session(advanced.state);
+  for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+   MatchRuntimeState mr{};mr.session=advanced.state;mr.mode=mode;
+   mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+   mr.retained_defense_action=std::uint8_t{1};
+   check_match_save_roundtrip(mr,id,"Lifecycle phase 530->4 period_end with retained HDC failed CMJMATCH roundtrip");
+  }
+  const auto disp=transition_classic_period_session(advanced.state,ClassicPeriodEvent::tick,{},
+                                                    enc_content.field_players,enc_content.goalkeepers,nullptr);
+  check(disp.state.phase==FieldSessionPhase::observed_period_display && disp.state.human_defense_choices,
+        "period_end->observed_period_display must continue cleanly while preserving physical HDC");
+  auto bad_noleg4=advanced.state;bad_noleg4.lifecycle.reset();
+  rejects([&]{validate_phase_session(bad_noleg4);});
+  MatchRuntimeState bad_noleg4_rt{};bad_noleg4_rt.session=bad_noleg4;bad_noleg4_rt.mode=MatchTimingMode::original_backed;
+  bad_noleg4_rt.retained_defense_action=std::uint8_t{1};
+  rejects([&]{validate_match_runtime(bad_noleg4_rt);});
+ }
+ // boundary_restart + control_added_time (14): lifecycle and !lifecycle strict checks.
+ {
+  PhaseSessionState br10{};
+  br10.phase=FieldSessionPhase::control_clock_pending;
+  br10.lifecycle=timed_lifecycle;
+  br10.experience=ExperienceState{};
+  br10.score=MatchScoreContext{1,0,4};
+  br10.recovery=RecoveryContext{0,0,0,0,0,0};
+  br10.control=ControlContext{0,64,7,0,0,0,0};
+  br10.scheduling=SchedulingContext{};
+  br10.action=ActionContext{0,0,0,0,0,0,0,0};
+  br10.boundary_restart=BoundaryRestartContext{};
+  br10.boundary_restart->caller=BoundaryRestartCaller::throw_in;
+  br10.current.clock={1,0,0,0,0};
+  auto& f=br10.current.field;
+  f.side=0;f.ball_owner=7;f.ball_x=100;f.ball_y=124;f.ball_cell=field_cell_at(100,124);
+  f.random_first=128;
+  for(auto& p:f.roster)p={2,0,300};
+  for(auto& m:f.motion){m.x=100u<<8;m.y=124u<<8;}
+  WorldStepContent wsc{};
+  FieldPlayerProfiles fp{};fp.skills.resize(32);
+  GoalkeeperProfiles gp{};gp.skills.resize(32);
+  const auto ticked=advance_control_tick(br10,fp,gp,wsc);
+  check(ticked.state.phase==FieldSessionPhase::control_added_time && ticked.state.boundary_restart,
+        "boundary_restart control_clock_pending->control_added_time must retain boundary_restart");
+  validate_phase_session(ticked.state);
+  {
+   MatchRuntimeState mr{};mr.session=ticked.state;mr.mode=MatchTimingMode::provisional_demo;mr.demo_rng=1u;
+   mr.retained_defense_action=std::uint8_t{2};
+   check_match_save_roundtrip(mr,id,"Lifecycle boundary_restart + control_added_time (14) failed roundtrip");
+  }
+  const auto resumed14=resume_control_added_time(ticked.state,fp,gp,wsc);
+  check(resumed14.state.phase==FieldSessionPhase::field_round_pending && resumed14.state.boundary_restart,
+        "boundary_restart control_added_time->field_round_pending must resume cleanly");
+  auto bad_def=ticked.state;bad_def.current.field.selected_defenders=1;bad_def.scheduling->selected_ids[0]=15;
+  rejects([&]{validate_phase_session(bad_def);});
+  auto ok_noleg=ticked.state;ok_noleg.lifecycle.reset();
+  validate_phase_session(ok_noleg);
+  auto bad_noleg_slot=ok_noleg;bad_noleg_slot.scheduling->selected_ids[0]=15;
+  rejects([&]{validate_phase_session(bad_noleg_slot);});
+ }
+}
+void run_period_restart_and_action6_cursor_checks(
+    const captain::ClassicMatchLifecycleContext& timed_lifecycle,
+    const captain::MatchContentIdentity& id) {
+ using namespace captain;
+ // seed=2 v6-r18 step 2240->2241: control_clock_pending (10) -> period_end (4) retaining retired BoundaryRestartCaller::scored_goal (!scored_goal).
+ {
+  PhaseSessionState sg10{};
+  sg10.phase=FieldSessionPhase::control_clock_pending;
+  sg10.lifecycle=timed_lifecycle;
+  sg10.experience=ExperienceState{};
+  sg10.score=MatchScoreContext{1,2,4};
+  sg10.recovery=RecoveryContext{0,1,0,0,0,0};
+  sg10.control=ControlContext{10,64,1,0,0,2,1};
+  sg10.scheduling=SchedulingContext{};
+  sg10.action=ActionContext{0,4,227,12,0,0,0,9};
+  sg10.boundary_restart=BoundaryRestartContext{};
+  sg10.boundary_restart->caller=BoundaryRestartCaller::scored_goal;
+  sg10.boundary_restart->scored_goal=false;
+  sg10.current.clock={0,0,128,128,128};
+  auto& f=sg10.current.field;
+  f.side=0;f.ball_owner=7;f.ball_x=115;f.ball_y=148;f.ball_cell=field_cell_at(115,148);
+  f.movement_region=140;
+  for(auto& p:f.roster)p={2,0,300};
+  for(auto& m:f.motion){m.x=115u<<8;m.y=148u<<8;}
+  validate_phase_session(sg10);
+  WorldStepContent wsc{};
+  FieldPlayerProfiles fp{};fp.skills.resize(32);
+  GoalkeeperProfiles gp{};gp.skills.resize(32);
+  const auto ended=advance_control_tick(sg10,fp,gp,wsc);
+  check(ended.state.phase==FieldSessionPhase::period_end && ended.clock && ended.clock->continuation==ClockContinuation::period_end,
+        "seed=2 step 2240->2241 control_clock_pending must reach period_end (4)");
+  check(ended.state.boundary_restart && ended.state.boundary_restart->caller==BoundaryRestartCaller::scored_goal &&
+        !ended.state.boundary_restart->scored_goal,
+        "seed=2 step 2241 must retain BoundaryRestartCaller::scored_goal without mutating caller");
+  validate_phase_session(ended.state);
+  for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+   MatchRuntimeState mr{};mr.session=ended.state;mr.mode=mode;
+   mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+   mr.retained_defense_action=std::uint8_t{1};
+   check_match_save_roundtrip(mr,id,"seed=2 step 2241 lifecycle period_end with scored_goal failed CMJMATCH roundtrip");
+  }
+  const auto disp2=transition_classic_period_session(ended.state,ClassicPeriodEvent::tick,{},fp,gp,nullptr);
+  check(disp2.state.phase==FieldSessionPhase::observed_period_display && !disp2.state.boundary_restart,
+        "period_end->observed_period_display must retire retained scored_goal caller");
+  auto bad_noleg_sg=ended.state;bad_noleg_sg.lifecycle.reset();
+  rejects([&]{validate_phase_session(bad_noleg_sg);});
+  // Also check retired throw_in caller at control_clock_pending -> period_end under lifecycle, while invalid active throw_in still rejects.
+  auto ti10=sg10;ti10.boundary_restart->caller=BoundaryRestartCaller::throw_in;
+  const auto ti4=advance_control_tick(ti10,fp,gp,wsc).state;
+  check(ti4.phase==FieldSessionPhase::period_end && ti4.boundary_restart &&
+        ti4.boundary_restart->caller==BoundaryRestartCaller::throw_in,"throw_in control_clock_pending->period_end");
+  validate_phase_session(ti4);
+  auto bad_ti_active=ti4;bad_ti_active.current.field.elapsed=18;
+  rejects([&]{validate_phase_session(bad_ti_active);});
+  // seed=2 v6-r19 step 2240->2241: control_clock_pending -> period_end also strips retired shot_flight / ball_trajectory / keeper_decision / area residue.
+  auto sg10_shot=sg10;
+  sg10_shot.shot_flight=ShotFlightContext{5,5,255,false};
+  sg10_shot.ball_trajectory=BallTrajectoryContext{115u<<8,148u<<8,0,0,133,0};
+  sg10_shot.keeper_decision=KeeperDecisionContext{0,1,0,0,0};
+  sg10_shot.area_ai_target=PhaseSessionState::AreaAiTarget{0,field_cell_at(115,148),10};
+  sg10_shot.area_defender_cursor=1;
+  sg10_shot.area_sequence_result=1;
+  sg10_shot.keeper_menu_action=std::uint8_t{1};
+  validate_phase_session(sg10_shot);
+  const auto ended_shot=advance_control_tick(sg10_shot,fp,gp,wsc);
+  check(ended_shot.state.phase==FieldSessionPhase::period_end && ended_shot.clock &&
+        ended_shot.clock->continuation==ClockContinuation::period_end,
+        "seed=2 v6-r19 retired shot context must reach period_end cleanly");
+  check(ended_shot.state.boundary_restart &&
+        ended_shot.state.boundary_restart->caller==BoundaryRestartCaller::scored_goal &&
+        !ended_shot.state.boundary_restart->scored_goal && ended_shot.state.shot_flight &&
+        ended_shot.state.ball_trajectory && ended_shot.state.keeper_decision,
+        "seed=2 v6-r19 period_end must preserve retired bytes atomically without mutation");
+  validate_phase_session(ended_shot.state);
+  for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+   MatchRuntimeState mr{};mr.session=ended_shot.state;mr.mode=mode;
+   mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+   mr.retained_defense_action=std::uint8_t{1};
+   check_match_save_roundtrip(mr,id,"seed=2 v6-r19 period_end with retired shot_flight failed CMJMATCH roundtrip");
+  }
+  auto ti10_shot=sg10_shot;ti10_shot.boundary_restart->caller=BoundaryRestartCaller::throw_in;
+  const auto ti4_shot=advance_control_tick(ti10_shot,fp,gp,wsc).state;
+  validate_phase_session(ti4_shot);
+  auto bad_traj=ended_shot.state;bad_traj.ball_trajectory->x=0;
+  rejects([&]{validate_phase_session(bad_traj);});
+  auto bad_shot_noleg=ended_shot.state;bad_shot_noleg.lifecycle.reset();
+  rejects([&]{validate_phase_session(bad_shot_noleg);});
+  // Active goal_foul period_end with incomplete goal-foul keeper state must NOT be stripped as retired post-control.
+  auto bad_gf=ended_shot.state;
+  bad_gf.boundary_restart->caller=BoundaryRestartCaller::goal_foul;
+  bad_gf.boundary_restart->foul_formation=std::uint8_t{5};
+  bad_gf.area_contact=AreaContactContext{0,7,0,0,10,50,5,1,120,0,false};
+  bad_gf.action->menu_route=5;bad_gf.action->action=7;bad_gf.keeper_menu_action.reset();
+  rejects([&]{validate_phase_session(bad_gf);});
+ }
+ // seed=3 v6-r19 step 3584 (phase 19 -> 79): own-area action==6 clearance with empty prefix and retained ground-contact cursor (saved_ball_flight_flag == 0).
+ {
+  PhaseSessionState s79{};
+  s79.phase=FieldSessionPhase::keeper_area_attack_prepared;
+  s79.lifecycle=timed_lifecycle;
+  s79.experience=ExperienceState{};
+  s79.score=MatchScoreContext{3,1,4};
+  s79.recovery=RecoveryContext{9,0,0,2,0,0};
+  s79.control=ControlContext{10,0,2,129,0,0,0};
+  s79.scheduling=SchedulingContext{};
+  s79.action=ActionContext{6,2,224,12,0,0,0,7};
+  s79.keeper_area=KeeperAreaContext{255};
+  s79.area_defense=KeeperAreaDefenseContext{{255,255,255,255},{0,0,0,0},0,0};
+  s79.area_ai_target=PhaseSessionState::AreaAiTarget{0,field_cell_at(69,152),40};
+  s79.saved_ball_flight_flag=0;
+  s79.area_defender_cursor=2;
+  s79.area_sequence_result=2;
+  s79.current.clock={89,0,0,0,0};
+  auto& f=s79.current.field;
+  f.side=0;f.ball_owner=2;f.ball_x=69;f.ball_y=152;f.ball_cell=field_cell_at(69,152);
+  f.movement_region=138;
+  for(auto& p:f.roster)p={2,0,300};
+  for(auto& m:f.motion){m.x=69u<<8;m.y=152u<<8;}
+  validate_phase_session(s79);
+  for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+   MatchRuntimeState mr{};mr.session=s79;mr.mode=mode;
+   mr.demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+   mr.retained_defense_action=std::uint8_t{1};
+   check_match_save_roundtrip(mr,id,"seed=3 step 3584 own-area action6 phase 79 cursor failed CMJMATCH roundtrip");
+  }
+  const auto d80=begin_prepared_area_defense(s79);
+  check(d80.state.phase==FieldSessionPhase::keeper_area_defense_entry &&
+        !d80.state.area_defender_cursor && !d80.state.area_sequence_result,
+        "seed=3 action6 phase 79 -> 80 must clear incoming cursor and sequence result cleanly");
+  auto s79_flight1=s79;s79_flight1.saved_ball_flight_flag=1;
+  validate_phase_session(s79_flight1);
+  auto s79_away=s79;s79_away.current.field.side=11;s79_away.current.field.ball_owner=15;
+  s79_away.current.field.ball_x=180;s79_away.current.field.ball_cell=field_cell_at(180,152);
+  s79_away.area_ai_target->cell=s79_away.current.field.ball_cell;
+  validate_phase_session(s79_away);
+  auto s80_cursor=s79;s80_cursor.phase=FieldSessionPhase::keeper_area_defense_entry;
+  validate_phase_session(s80_cursor);
+  auto s88_cursor=s79;s88_cursor.phase=FieldSessionPhase::keeper_area_prefix_done;s88_cursor.area_sequence_result=0;
+  validate_phase_session(s88_cursor);
+  auto bad_cursor_noleg=s79;bad_cursor_noleg.lifecycle.reset();
+  rejects([&]{validate_phase_session(bad_cursor_noleg);});
+  auto bad_cursor_range=s79;bad_cursor_range.area_defender_cursor=6;
+  rejects([&]{validate_phase_session(bad_cursor_range);});
+  auto bad_cursor_act1=s79;bad_cursor_act1.action->action=1;bad_cursor_act1.area_ai_target->recipient=5;
+  rejects([&]{validate_phase_session(bad_cursor_act1);});
+  auto bad_cursor_route1=s79;bad_cursor_route1.action->menu_route=1;
+  rejects([&]{validate_phase_session(bad_cursor_route1);});
+ }
+}
+void run_loose_shot_defenders_lifecycle_checks(
+    const captain::ClassicMatchLifecycleContext& timed_lifecycle,
+    const captain::MatchContentIdentity& id) {
+ using namespace captain;
+ const auto check_session_roundtrip=[&](PhaseSessionState st,const char* label) {
+  validate_phase_session(st);
+  const auto raw=bytes(st);
+  std::istringstream in(raw);
+  check(bytes(load_phase_session(in))==raw,label);
+  return st;
+ };
+ const auto check_match_both=[&](const PhaseSessionState& st,
+     std::optional<std::uint8_t> retained,const char* label) {
+  auto mr=std::make_unique<MatchRuntimeState>();
+  for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
+   *mr=MatchRuntimeState{};
+   mr->session=st;
+   mr->mode=mode;
+   mr->demo_rng=mode==MatchTimingMode::provisional_demo?1u:0u;
+   mr->retained_defense_action=retained;
+   check_match_save_roundtrip(*mr,id,label);
+  }
+ };
+ std::vector<PhaseSessionState> captured;
+ captured.reserve(12);
+ auto tmp=std::make_unique<PhaseSessionState>();
+ // seed=1 v6-r20 step 4364 (phase 49 -> 51): ball_arrival_callback (49) accepts queued flight defenders [12, 13],
+ // whereas shot_loose_recovery (51) and shot_keeper_entry (52) strictly reject unresolved flight defenders.
+ auto s49=std::make_unique<PhaseSessionState>();
+ s49->phase=FieldSessionPhase::ball_arrival_callback;
+ s49->lifecycle=timed_lifecycle;
+ s49->experience=ExperienceState{};
+ s49->score=MatchScoreContext{2,1,4};
+ s49->recovery=RecoveryContext{16,0,0,2,0,0};
+ s49->control=ControlContext{10,0,1,128,0,0,0};
+ s49->scheduling=SchedulingContext{};
+ s49->scheduling->selected_ids={12,13,0,0,0};
+ s49->action=ActionContext{0,0,224,12,0,0,0,9};
+ s49->human_defense_choices=HumanDefenseChoices{{6,255,255,255,0},{0,0,0,0,0}};
+ s49->shot_flight=ShotFlightContext{99,221,255,true};
+ s49->ball_trajectory=BallTrajectoryContext{196u<<8,124u<<8,0,0,0,0};
+ s49->area_defender_cursor=1;
+ s49->area_sequence_result=0;
+ s49->current.clock={12,3,128,0,0};
+ auto& f=s49->current.field;
+ f.side=0;f.ball_owner=7;f.ball_x=196;f.ball_y=124;f.ball_cell=field_cell_at(196,124);
+ f.selected_defenders=2;f.movement_region=135;
+ for(auto& p:f.roster)p={2,0,300};
+ for(auto& m:f.motion){m.x=196u<<8;m.y=124u<<8;}
+ validate_phase_session(*s49);
+ check_match_both(*s49,std::uint8_t{2},"seed=1 step 4364 phase 49 loose arrival with [12, 13] failed CMJMATCH roundtrip");
+ *tmp=*s49;tmp->phase=FieldSessionPhase::shot_loose_recovery;
+ rejects([&]{validate_phase_session(*tmp);});
+ *tmp=*s49;tmp->phase=FieldSessionPhase::shot_keeper_entry;
+ tmp->shot_flight->destination=233;tmp->shot_flight->loose_ball=false;
+ tmp->current.field.ball_x=204;tmp->current.field.ball_cell=233;
+ tmp->ball_trajectory->x=204u<<8;
+ rejects([&]{validate_phase_session(*tmp);});
+ // Generalize 150..159 for lifecycle && shot_flight->loose_ball && !saved_ball_flight_flag (150 -> ... -> 157 -> 51),
+ // preserving !lifecycle rejection, human_defense_choices history, and strict area_contact boundaries.
+ s49->area_sequence_result=255;
+ s49->recovery->ball_variant=0;
+ rejects([&]{(void)continue_session_unopposed_arrival(*s49);});
+ *tmp=*s49;
+ tmp->phase=FieldSessionPhase::shot_pass_defenders_pending;
+ tmp->area_defender_cursor=0;
+ captured.push_back(check_session_roundtrip(*tmp,
+  "lifecycle loose shot 150 CMJSESSION roundtrip failed"));
+ const auto& s150=captured.back();
+ check(s150.phase==FieldSessionPhase::shot_pass_defenders_pending && !s150.saved_ball_flight_flag &&
+       s150.area_defender_cursor==0 && s150.human_defense_choices &&
+       is_retained_defense_action_inactive(s150),
+       "lifecycle loose shot 150 state mismatch");
+ check_match_both(s150,std::uint8_t{2},"lifecycle loose shot 150 (retained=2) CMJMATCH roundtrip failed");
+ check_match_both(s150,std::uint8_t{9},"lifecycle loose shot 150 (retained=9) CMJMATCH roundtrip failed");
+ captured.push_back(check_session_roundtrip(acknowledge_area_pass_defender_announcement(s150),
+  "lifecycle loose shot 150 -> 151 CMJSESSION roundtrip failed"));
+ const auto& s151=captured.back();
+ check(s151.phase==FieldSessionPhase::shot_pass_defender_announced && is_retained_defense_action_inactive(s151),
+  "lifecycle loose shot 151 state mismatch");
+ check_match_both(s151,std::uint8_t{6},"lifecycle loose shot 151 CMJMATCH roundtrip failed");
+ *tmp=s151;
+ tmp->phase=FieldSessionPhase::shot_pass_defender_prepared;
+ tmp->area_pass_contact=AreaPassContactContext{0,50};
+ tmp->recovery->opposing_player=12;
+ captured.push_back(check_session_roundtrip(*tmp,"lifecycle loose shot 152 CMJSESSION roundtrip failed"));
+ const auto& s152=captured.back();
+ check(is_retained_defense_action_inactive(s152),"lifecycle loose shot 152 must keep inactive $043D");
+ check_match_both(s152,std::uint8_t{2},"lifecycle loose shot 152 CMJMATCH roundtrip failed");
+ *tmp=s152;tmp->current.field.random_first=0;tmp->current.field.random_second=0;
+ const AreaPassComparisonContent zero_range{0,0,0,{192,128,64,0}};
+ captured.push_back(check_session_roundtrip(compare_area_pass_defender(*tmp,32,0,zero_range),
+  "lifecycle loose shot 152 -> 153 CMJSESSION roundtrip failed"));
+ const auto& s153=captured.back();
+ check(s153.phase==FieldSessionPhase::shot_pass_defender_compared && !is_retained_defense_action_inactive(s153),
+  "lifecycle loose shot 153 must mark active area_contact as active $043D");
+ check_match_both(s153,std::nullopt,"lifecycle loose shot 153 CMJMATCH roundtrip failed");
+ captured.push_back(check_session_roundtrip(restore_area_pass_ball_variant(s153),
+  "lifecycle loose shot 153 -> 154 CMJSESSION roundtrip failed"));
+ const auto& s154=captured.back();
+ check(!is_retained_defense_action_inactive(s154),"lifecycle loose shot 154 must remain active $043D");
+ check_match_both(s154,std::nullopt,"lifecycle loose shot 154 CMJMATCH roundtrip failed");
+ captured.push_back(check_session_roundtrip(acknowledge_area_pass_result(s154,64,0),
+  "lifecycle loose shot 154 -> 155 CMJSESSION roundtrip failed"));
+ const auto& s155=captured.back();
+ check(!is_retained_defense_action_inactive(s155),"lifecycle loose shot 155 must remain active $043D");
+ check_match_both(s155,std::nullopt,"lifecycle loose shot 155 CMJMATCH roundtrip failed");
+ ContactPreludeContent sp_clock{};sp_clock.field_elapsed[5]=1;sp_clock.defender_status[2]=6;
+ ExperienceContent sp_exp{};sp_exp.stage_bases[0]=4;sp_exp.reward_factors[1]=64;
+ captured.push_back(check_session_roundtrip(advance_area_pass_nonterminal(s155,sp_clock,sp_exp),
+  "lifecycle loose shot 155 -> 156 CMJSESSION roundtrip failed"));
+ const auto& s156=captured.back();
+ check(s156.phase==FieldSessionPhase::shot_pass_nonterminal_done && !is_retained_defense_action_inactive(s156),
+  "lifecycle loose shot 156 must remain active $043D");
+ check_match_both(s156,std::nullopt,"lifecycle loose shot 156 CMJMATCH roundtrip failed");
+ *tmp=s155;tmp->current.clock.remaining=1;tmp->current.clock.extra_time=5;
+ tmp->current.clock.script_flags=0;tmp->current.clock.ball_mode=0;
+ captured.push_back(check_session_roundtrip(advance_area_pass_nonterminal(*tmp,sp_clock,sp_exp),
+  "lifecycle loose shot 155 -> 158 CMJSESSION roundtrip failed"));
+ const auto& s158=captured.back();
+ check(s158.phase==FieldSessionPhase::shot_pass_added_time && !is_retained_defense_action_inactive(s158),
+  "lifecycle loose shot 158 must remain active $043D");
+ check_match_both(s158,std::nullopt,"lifecycle loose shot 158 CMJMATCH roundtrip failed");
+ check(resume_area_pass_added_time(s158).phase==FieldSessionPhase::shot_pass_nonterminal_done,
+  "lifecycle loose shot 158 -> 156 resume failed");
+ *tmp=s155;tmp->current.clock.remaining=0;tmp->current.clock.extra_time=0;
+ captured.push_back(check_session_roundtrip(advance_area_pass_nonterminal(*tmp,sp_clock,sp_exp),
+  "lifecycle loose shot 155 -> 159 CMJSESSION roundtrip failed"));
+ const auto& s159=captured.back();
+ check(s159.phase==FieldSessionPhase::shot_pass_period_end && !is_retained_defense_action_inactive(s159),
+  "lifecycle loose shot 159 must remain active $043D");
+ check_match_both(s159,std::nullopt,"lifecycle loose shot 159 CMJMATCH roundtrip failed");
+ *tmp=check_session_roundtrip(advance_area_pass_defender(s156),
+  "lifecycle loose shot 156 -> 150 next defender CMJSESSION roundtrip failed");
+ check(tmp->phase==FieldSessionPhase::shot_pass_defenders_pending && tmp->area_defender_cursor==1,
+  "lifecycle loose shot 156 must advance cursor cleanly");
+ *tmp=s156;
+ tmp->current.field.selected_defenders=1;
+ tmp->scheduling->selected_ids={12,0,0,0,0};
+ captured.push_back(check_session_roundtrip(advance_area_pass_defender(*tmp),
+  "lifecycle loose shot 156 -> 157 CMJSESSION roundtrip failed"));
+ const auto& s157=captured.back();
+ check(s157.phase==FieldSessionPhase::shot_pass_defenders_done && !s157.saved_ball_flight_flag &&
+       !s157.current.field.selected_defenders && !s157.current.field.elapsed &&
+       s157.area_defender_cursor==1 && s157.human_defense_choices &&
+       is_retained_defense_action_inactive(s157),
+       "lifecycle loose shot 157 state mismatch");
+ check_match_both(s157,std::uint8_t{2},"lifecycle loose shot 157 CMJMATCH roundtrip failed");
+ *tmp=check_session_roundtrip(continue_session_unopposed_arrival(s157),
+  "lifecycle loose shot 157 -> 51 CMJSESSION roundtrip failed");
+ check(tmp->phase==FieldSessionPhase::shot_loose_recovery && !tmp->saved_ball_flight_flag &&
+       !tmp->area_defender_cursor && tmp->human_defense_choices && is_retained_defense_action_inactive(*tmp),
+       "lifecycle loose shot 51 return mismatch");
+ check_match_both(*tmp,std::uint8_t{2},"lifecycle loose shot 51 CMJMATCH roundtrip failed");
+ // Also check special_move_context + retained keeper_menu_action across 150 -> 153 -> 157 -> 51.
+ for(const PhaseSessionState* src:std::array<const PhaseSessionState*,3>{&s150,&s153,&s157}) {
+  *tmp=*src;
+  tmp->human_defense_choices.reset();
+  tmp->special_move_context=SpecialMoveSessionContext{};
+  tmp->special_move_context->story_stage2b=std::uint8_t{3};
+  tmp->keeper_menu_action=std::uint8_t{2};
+  (void)check_session_roundtrip(*tmp,"special_move + kma loose shot CMJSESSION roundtrip failed");
+  if(tmp->phase!=FieldSessionPhase::shot_pass_defender_compared)
+   check_match_both(*tmp,std::uint8_t{2},"special_move + kma loose shot CMJMATCH roundtrip failed");
+  if(tmp->phase==FieldSessionPhase::shot_pass_defenders_done)
+   check(continue_session_unopposed_arrival(*tmp).phase==FieldSessionPhase::shot_loose_recovery,
+    "special_move + kma 157 -> 51 return failed");
+ }
+ // Strict !lifecycle and !loose_ball rejections across 150..159.
+ for(const auto& st:captured) {
+  *tmp=st;tmp->lifecycle.reset();
+  check(!is_retained_defense_action_inactive(*tmp),"!lifecycle 150..159 must never mark $043D inactive");
+  rejects([&]{validate_phase_session(*tmp);});
+  tmp->human_defense_choices.reset();
+  rejects([&]{validate_phase_session(*tmp);});
+ }
+ for(const PhaseSessionState* st:std::array<const PhaseSessionState*,2>{&s150,&s157}) {
+  *tmp=*st;tmp->shot_flight->loose_ball=false;
+  tmp->shot_flight->destination=233;
+  tmp->current.field.ball_x=204;tmp->current.field.ball_cell=233;
+  tmp->ball_trajectory->x=204u<<8;
+  rejects([&]{validate_phase_session(*tmp);});
+ }
+ // Regression: lifecycle numeric pass_contact_added_time (523) accepts inactive human_defense_choices,
+ // while !lifecycle and non-numeric ordinary passes strictly reject it.
+ {
+  *tmp=PhaseSessionState{};
+  tmp->phase=FieldSessionPhase::pass_contact_added_time;
+  tmp->lifecycle=timed_lifecycle;
+  tmp->experience=ExperienceState{};
+  tmp->score=MatchScoreContext{1,1,4};
+  tmp->recovery=RecoveryContext{12,0,0,1,0,0};
+  tmp->control=ControlContext{10,0,1,128,0,0,0};
+  tmp->scheduling=SchedulingContext{};
+  tmp->scheduling->selected_ids={12,0,0,0,0};
+  tmp->action=ActionContext{1,1,0,0,0,0,0,12};
+  tmp->saved_ball_flight_flag=1;
+  tmp->area_defender_cursor=0;
+  tmp->area_sequence_result=0;
+  tmp->current.clock={0,5,0,0,0};
+  auto& pf=tmp->current.field;
+  pf.side=0;pf.ball_owner=5;pf.ball_x=160;pf.ball_y=124;pf.ball_cell=field_cell_at(160,124);
+  pf.selected_defenders=1;pf.elapsed=1;
+  for(auto& p:pf.roster)p={2,0,300};
+  for(auto& m:pf.motion){m.x=160u<<8;m.y=124u<<8;}
+  const auto target_cell=field_cell_at(160,124);
+  tmp->area_ai_target=PhaseSessionState::AreaAiTarget{7,target_cell,0};
+  tmp->shot_flight=ShotFlightContext{10,target_cell,255,false};
+  tmp->ball_trajectory=BallTrajectoryContext{160u<<8,124u<<8,0,0,0,1};
+  tmp->human_defense_choices=HumanDefenseChoices{{6,255,255,255,0},{0,0,0,0,0}};
+  (void)check_session_roundtrip(*tmp,"lifecycle numeric 523 + HDC CMJSESSION roundtrip failed");
+  check_match_both(*tmp,std::uint8_t{2},"lifecycle numeric 523 + HDC CMJMATCH roundtrip failed");
+  auto no_life=std::make_unique<PhaseSessionState>(*tmp);
+  no_life->lifecycle.reset();
+  rejects([&]{validate_phase_session(*no_life);});
+  auto ord=std::make_unique<PhaseSessionState>(*tmp);
+  ord->area_ai_target.reset();ord->shot_flight.reset();ord->ball_trajectory.reset();
+  ord->human_pass_cursor=std::uint8_t{0};
+  ord->ordinary_pass_recipient=std::uint8_t{7};
+  ord->ordinary_pass_candidates=OrdinaryPassCandidateContext{true,OrdinaryPassCandidates{{7,0,0,0},1,1}};
+  ord->ordinary_pass_defenses=OrdinaryPassDefenseContext{1,{2,0,0,0,0},{}};
+  rejects([&]{validate_phase_session(*ord);});
+  ord->human_defense_choices.reset();
+  (void)check_session_roundtrip(*ord,"lifecycle ordinary 523 without HDC CMJSESSION roundtrip failed");
+ }
+ // Regression: lifecycle handoffs into keeper_interaction (7) and story_transition (8) allow inactive
+ // human_defense_choices, while !lifecycle rejects it.
+ for(const auto return_phase:{FieldSessionPhase::keeper_interaction,FieldSessionPhase::story_transition}) {
+  *tmp=PhaseSessionState{};
+  tmp->phase=return_phase;
+  tmp->lifecycle=timed_lifecycle;
+  tmp->experience=ExperienceState{};
+  tmp->score=MatchScoreContext{1,1,4};
+  tmp->recovery=RecoveryContext{0,0,0,0,0,0};
+  tmp->control=ControlContext{10,0,1,128,0,0,0};
+  tmp->scheduling=SchedulingContext{};
+  tmp->action=ActionContext{3,0,0,0,0,0,0,0};
+  tmp->human_defense_choices=HumanDefenseChoices{{6,255,255,255,0},{0,0,0,0,0}};
+  tmp->current.clock={100,0,0,0,0};
+  auto& rf=tmp->current.field;
+  const std::uint8_t rx=return_phase==FieldSessionPhase::keeper_interaction?std::uint8_t{180}:std::uint8_t{120};
+  rf.side=0;rf.ball_owner=5;rf.ball_x=rx;rf.ball_y=124;rf.ball_cell=field_cell_at(rx,124);
+  for(auto& p:rf.roster)p={2,0,300};
+  for(auto& m:rf.motion){m.x=unsigned(rx)<<8;m.y=124u<<8;}
+  check(is_retained_defense_action_inactive(*tmp),"lifecycle return 7/8 with HDC must keep inactive $043D");
+  (void)check_session_roundtrip(*tmp,"lifecycle return 7/8 + HDC CMJSESSION roundtrip failed");
+  check_match_both(*tmp,std::nullopt,"lifecycle return 7/8 + HDC (no retained) CMJMATCH roundtrip failed");
+  check_match_both(*tmp,std::uint8_t{2},"lifecycle return 7/8 + HDC (retained=2) CMJMATCH roundtrip failed");
+  check_match_both(*tmp,std::uint8_t{9},"lifecycle return 7/8 + HDC (retained=9) CMJMATCH roundtrip failed");
+  auto no_life=std::make_unique<PhaseSessionState>(*tmp);
+  no_life->lifecycle.reset();
+  check(!is_retained_defense_action_inactive(*no_life),"!lifecycle return 7/8 with HDC must reject inactive $043D");
+  rejects([&]{validate_phase_session(*no_life);});
+ }
+}
 }
 int main(){try{
  using namespace captain;PhaseSessionState s{};s.phase=FieldSessionPhase::keeper_decided;
@@ -1175,6 +2272,16 @@ int main(){try{
  check(static_cast<unsigned>(pass_recovery_ready.state.phase)==138 && pass_recovery_ready.state.current.field.ball_owner==pass_recovery_control.current.field.ball_owner &&
        pass_recovery_ready.state.control->decision_timer==10 && pass_recovery_ready.state.area_pass_contact,
        "Blocked pass recovered owner reaches prepared player control");
+ {
+  auto life_pass_control=pass_recovery_control;
+  life_pass_control.lifecycle=ClassicMatchLifecycleContext{};
+  life_pass_control.lifecycle->period27=std::uint8_t{0};
+  life_pass_control.scheduling->selected_ids={0,14,17,0,19};
+  const auto life_pass_ready=prepare_session_area_pass_blocked_control(life_pass_control);
+  check(life_pass_ready.state.current.field.selected_defenders==0 &&
+        life_pass_ready.state.scheduling->selected_ids==std::array<std::uint8_t,5>{0,14,17,0,19},
+        "Lifecycle area pass control setup preserves inactive 0601 tails");
+ }
  const auto pass_recovery_ready_bytes=bytes(pass_recovery_ready.state);std::istringstream pass_recovery_ready_stream(pass_recovery_ready_bytes);
  check(bytes(load_phase_session(pass_recovery_ready_stream))==pass_recovery_ready_bytes,"Blocked pass prepared control snapshot roundtrips");
  rejects([&]{prepare_session_area_pass_blocked_control(pass_recovery_ready.state);});
@@ -1408,6 +2515,30 @@ int main(){try{
  check(boundary_recovery.state.phase==FieldSessionPhase::boundary_restart &&
        boundary_recovery.state.current.field.selected_defenders==0 && !boundary_recovery.recipient,
        "Area recovery clears its selected prefix when jitter takes the ball out of bounds");
+ {
+  auto boundary_life=boundary_area;
+  boundary_life.lifecycle=ClassicMatchLifecycleContext{};
+  boundary_life.lifecycle->period27=std::uint8_t{0};
+  boundary_life.scheduling->selected_ids[4]=19;
+  const auto expected_ids=boundary_life.scheduling->selected_ids;
+  const auto life_boundary=advance_session_area_result_recovery(boundary_life,area_recovery_profiles,area_recovery_movement);
+  check(life_boundary.state.phase==FieldSessionPhase::boundary_restart &&
+        life_boundary.state.current.field.selected_defenders==0 &&
+        life_boundary.state.scheduling->selected_ids==expected_ids &&
+        !life_boundary.state.keeper_area && life_boundary.state.special_move_context &&
+        life_boundary.state.special_move_context->retained_area_counter61a==std::uint8_t{255},
+        "Lifecycle boundary area recovery retains inactive 0601 tails and 061A");
+  auto interior_life=recover_area;
+  interior_life.lifecycle=ClassicMatchLifecycleContext{};
+  interior_life.lifecycle->period27=std::uint8_t{0};
+  const auto life_interior=advance_session_area_result_recovery(interior_life,area_recovery_profiles,area_recovery_movement);
+  check(life_interior.state.phase==FieldSessionPhase::keeper_area_recovered_owner &&
+        !life_interior.state.keeper_area && life_interior.state.special_move_context &&
+        life_interior.state.special_move_context->retained_area_counter61a==std::uint8_t{255},
+        "Lifecycle interior area recovery retains 061A");
+  check(!boundary_recovery.state.keeper_area && !boundary_recovery.state.special_move_context,
+        "Non-lifecycle area recovery drops keeper_area without inventing 061A");
+ }
  auto no_area_reward=loose_area;auto missing_reward=dispatch_data;missing_reward.experience.reset();
  const auto no_reward_before=bytes(no_area_reward);
  rejects([&]{advance_session_area_result_dispatch(no_area_reward,missing_reward);});
@@ -1745,6 +2876,91 @@ int main(){try{
  invalid=punched.state;invalid.current.field.elapsed=0;rejects([&]{validate_phase_session(invalid);});
  auto missing=content;missing.experience.reset();rejects([&]{resolve_session_keeper_save(s,missing);});
  s.keeper_decision->result_code=0;rejects([&]{resolve_session_keeper_save(s,content);});
+ {
+  const captain::MatchContentIdentity id=captain::match_content_identity("synthetic-lifecycle-keeper-43d",{},{});
+  captain::ClassicMatchLifecycleContext timed_lifecycle{};
+  timed_lifecycle.period27=std::uint8_t{0};
+  timed_lifecycle.opening44f=std::uint8_t{0};
+  timed_lifecycle.opponent2b=std::uint8_t{3};
+  auto gk_content=std::make_unique<captain::ShotContent>(content);
+  gk_content->goalkeepers.skills.resize(1);gk_content->goalkeepers.skills[0].fill(20);
+  gk_content->keeper.skill_selectors={25,26,25,28};gk_content->keeper.strength_curve.fill(240);
+  for(auto& moves:gk_content->keeper.moves)moves={{0,0,10,0}};
+  gk_content->keeper_range=255;gk_content->keeper_offset=128;gk_content->keeper_thresholds={200,180,100,0};
+  gk_content->special_moves=std::make_shared<captain::SpecialMoveContent>();
+  run_lifecycle_keeper_flight_checks(timed_lifecycle,id,*gk_content);
+  run_lifecycle_action6_checks(timed_lifecycle,id,*gk_content);
+  run_field_shot_and_boundary_lifecycle_checks(timed_lifecycle,id);
+  run_period_restart_and_action6_cursor_checks(timed_lifecycle,id);
+  run_loose_shot_defenders_lifecycle_checks(timed_lifecycle,id);
+  {
+   auto make_restart_added=[&](BoundaryRestartCaller caller) {
+    PhaseSessionState rs{};
+    rs.phase=FieldSessionPhase::restart_clock_added_time;
+    rs.lifecycle=timed_lifecycle;
+    rs.experience=ExperienceState{};
+    rs.score=MatchScoreContext{1,1,0};
+    rs.recovery=RecoveryContext{12,0,0,0,0,0};
+    rs.control=ControlContext{0,0,1,0,0,0,0};
+    rs.scheduling=SchedulingContext{};
+    rs.current.clock={0,12,0,128,0};
+    auto& f=rs.current.field;
+    f.side=0;f.ball_owner=9;
+    for(auto& p:f.roster)p={2,0,300};
+    rs.boundary_restart=BoundaryRestartContext{};
+    rs.boundary_restart->caller=caller;
+    if(caller==BoundaryRestartCaller::throw_in) {
+     f.ball_x=100;f.ball_y=76;f.ball_cell=field_cell_at(100,84);
+     rs.action=ActionContext{1,4,f.ball_cell,0,0,0,0,0};
+     rs.boundary_restart->cursor624=f.ball_cell;
+     rs.boundary_restart->raw626=std::uint8_t{0};
+     rs.boundary_restart->depth627=std::uint8_t{0};
+     rs.boundary_restart->recipient5fc=std::uint8_t{10};
+     rs.area_ai_target=PhaseSessionState::AreaAiTarget{10,f.ball_cell,0};
+    } else if(caller==BoundaryRestartCaller::field_foul) {
+     f.ball_x=100;f.ball_y=100;f.ball_cell=field_cell_at(100,100);
+     rs.action=ActionContext{1,4,0,0,0,0,0,0};
+     rs.boundary_restart->cursor624=f.ball_cell;
+     rs.boundary_restart->recipient5fc=std::uint8_t{10};
+    } else {
+     f.ball_x=176;f.ball_y=128;f.ball_cell=field_cell_at(176,128);
+     rs.action=ActionContext{7,5,0,0,0,0,0,10};
+     rs.keeper_menu_action=std::uint8_t{8};
+     rs.area_contact=AreaContactContext{0,8,0,0,10,0,5,1,20,0,false};
+     rs.area_sequence_result=0;
+     rs.boundary_restart->foul_formation=std::uint8_t{5};
+     rs.boundary_restart->cursor624=std::uint8_t{5};
+     rs.boundary_restart->retained_distance62b=std::uint8_t{20};
+    }
+    validate_phase_session(rs);
+    return rs;
+   };
+   for(const auto caller:{BoundaryRestartCaller::throw_in,BoundaryRestartCaller::field_foul,BoundaryRestartCaller::goal_foul}) {
+    const auto added=make_restart_added(caller);
+    auto bad_added=added;bad_added.current.clock.ball_mode=128;
+    rejects([&]{validate_phase_session(bad_added);});
+    auto legacy_added=added;legacy_added.lifecycle.reset();
+    rejects([&]{advance_boundary_restart(legacy_added,BoundaryRestartObservation{},ShotContent{},nullptr);});
+
+    const auto advanced=advance_boundary_restart(added,BoundaryRestartObservation{},ShotContent{},nullptr);
+    const auto& delivery=advanced.state;
+    check(delivery.phase==FieldSessionPhase::restart_delivery_ready &&
+          delivery.current.clock.ball_mode==128 && delivery.current.clock.script_flags==128,
+          "restart_clock_added_time->restart_delivery_ready must retain $1F:E233 ball_mode 128 under lifecycle");
+    validate_phase_session(delivery);
+    MatchRuntimeState mr{};mr.session=delivery;mr.mode=MatchTimingMode::provisional_demo;mr.demo_rng=1u;
+    mr.retained_defense_action=delivery.keeper_menu_action;
+    check_match_save_roundtrip(mr,id,"restart_delivery_ready with $1F:E233 ball_mode 128 failed CMJMATCH roundtrip");
+
+    auto no_lifecycle=delivery;no_lifecycle.lifecycle.reset();
+    rejects([&]{validate_phase_session(no_lifecycle);});
+    auto no_script_flag=delivery;no_script_flag.current.clock.script_flags=0;
+    rejects([&]{validate_phase_session(no_script_flag);});
+    auto wrong_mode=delivery;wrong_mode.current.clock.ball_mode=129;
+    rejects([&]{validate_phase_session(wrong_mode);});
+   }
+  }
+ }
  std::cout<<"Keeper save handoff checks passed\n";
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 

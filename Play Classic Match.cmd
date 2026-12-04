@@ -1,8 +1,8 @@
 @echo off
 setlocal
-set "game=%~dp0build\task009-msvc-final4\captain-match-window.exe"
+set "game=%~dp0build\task011-msvc-final\captain-match-window.exe"
 set "content=%~dp0..\Captain-Majid-analysis"
-set "pack=%content%\field-ai-u-20261202.cmjpack"
+set "pack=%content%\field-ai-brace-20261204.cmjpack"
 set "distance=%content%\pass-distance-20261109.cmjpdist"
 set "velocity=%content%\shot-velocity-20261111.cmjball"
 

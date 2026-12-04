@@ -1,4 +1,13 @@
+#include "captain/classic_agy_match_flow.hpp"
+#include "captain/classic_agy_match_stats.hpp"
+#include "captain/classic_agy_password.hpp"
+#include "captain/classic_agy_tactics.hpp"
+#include "captain/classic_campaign.hpp"
+#include "captain/classic_fixture_content.hpp"
+#include "captain/classic_fixture_roster.hpp"
 #include "captain/classic_localization.hpp"
+#include "captain/classic_original_password.hpp"
+#include "captain/classic_result.hpp"
 #include "captain/match_client.hpp"
 #include "captain/match_save.hpp"
 #include "captain/phase_session_io.hpp"
@@ -19,10 +28,13 @@
 #include "practice_input_win32.hpp"
 #include "practice_loopback.hpp"
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -92,10 +104,38 @@ struct ClassicRecordedStop {
  std::string detail;
  bool diagnostic=false,image=false,checkpoint=false;
 };
+enum class ClassicTacticsSubMode : std::uint8_t { menu,swap,bench_active,bench_reserve };
+struct ClassicTacticsUiState {
+ ClassicTacticsSubMode mode=ClassicTacticsSubMode::menu;
+ std::uint8_t menu_cursor=0;
+ std::uint8_t swap_cursor=1;
+ std::optional<std::uint8_t> swap_first_slot{};
+ std::uint8_t sub_active_slot=1;
+ std::size_t sub_bench_index=0;
+ FieldTeamShape saved_shape{};
+ bool initialized_for_restart=false;
+ std::wstring feedback{};
+};
+struct ClassicPasswordUiState {
+ bool active=false;
+ bool prior_paused=true;
+ bool ignore_next_char=false;
+ std::wstring input_text{};
+ std::wstring error{};
+ std::wstring info{};
+};
 struct App {
  MatchContent content{};
  MatchRuntimeState state{};
  ClassicLanguage classic_language=ClassicLanguage::english;
+ ClassicMatchFlowState classic_flow{};
+ ClassicMatchStats classic_stats{};
+ ClassicBenchState classic_bench{};
+ std::optional<ClassicOriginalCampaignContinueState> classic_continue_state{};
+ std::optional<ClassicOriginalPasswordContent> original_password_content{};
+ ClassicTacticsUiState tactics_ui{};
+ ClassicPasswordUiState password_ui{};
+ bool interval_confirmed=false;
  // Deterministic native-window QA can supply WM_TIMER explicitly.
  bool manual_classic_ticks=false;
  std::optional<ClassicMatchPlayback> classic_playback;
@@ -230,6 +270,9 @@ ClassicBannerKind classic_phase_banner(const MatchRuntimeState& s) {
   return stage==SpecialMoveMenuStage::denied?Banner::insufficient_stamina:
    stage==SpecialMoveMenuStage::choosing?Banner::choose_move:Banner::play_in_progress;
  }
+ if(phase==FieldSessionPhase::human_action_menu && s.session.lifecycle &&
+    s.session.current.field.side==11 && s.session.action && s.session.action->menu_route==3)
+  return Banner::choose_keeper_action;
  if(phase==FieldSessionPhase::human_action_menu || phase==FieldSessionPhase::restart_action_poll ||
     phase==FieldSessionPhase::restart_foul_style_poll)return Banner::choose_action;
  if(phase==FieldSessionPhase::restart_goal_foul_choice)
@@ -276,6 +319,798 @@ PracticeLanguage classic_pass_notice_language(ClassicLanguage language) {
  case ClassicLanguage::japanese:return PracticeLanguage::japanese;
  default:return PracticeLanguage::english;
  }
+}
+std::wstring_view classic_pick(ClassicLanguage language,std::wstring_view en,std::wstring_view ar,std::wstring_view ja) noexcept {
+ switch(language) {
+ case ClassicLanguage::arabic:return ar;
+ case ClassicLanguage::japanese:return ja;
+ default:return en;
+ }
+}
+std::wstring classic_ltr(std::wstring_view text,bool rtl) {
+ if(!rtl || text.empty())return std::wstring(text);
+ std::wstring out(1,L'\u200e');
+ out.append(text);
+ out.push_back(L'\u200e');
+ return out;
+}
+std::wstring classic_ltr_num(std::uint64_t value,bool rtl) {
+ return classic_ltr(std::to_wstring(value),rtl);
+}
+std::string narrow_ascii(std::wstring_view text) {
+ std::string out;
+ out.reserve(text.size());
+ for(wchar_t ch:text) {
+  if(ch<0x20 || ch>0x7e)throw std::invalid_argument("Expected ASCII characters only");
+  out.push_back(static_cast<char>(ch));
+ }
+ return out;
+}
+constexpr std::string_view kOriginalPasswordAlphabet=
+ "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/";
+std::string format_original_password_symbols(const ClassicOriginalPasswordSymbols& symbols) {
+ std::string out;
+ out.reserve(20);
+ for(std::size_t i=0;i<symbols.size();++i) {
+  if(i && (i%6u)==0u)out.push_back(' ');
+  const std::uint8_t idx=symbols[i];
+  out.push_back(idx<64u ? kOriginalPasswordAlphabet[idx] : '?');
+ }
+ return out;
+}
+std::vector<std::uint8_t> parse_original_password_symbols(std::string_view raw) {
+ while(!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front())))raw.remove_prefix(1);
+ while(!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back())))raw.remove_suffix(1);
+ if(raw.empty())throw std::invalid_argument("empty");
+
+ // Accept either 18 decimal symbol indices ("00..63") separated by spaces/commas/semicolons
+ // or an 18-character Base64-like string from kOriginalPasswordAlphabet (with optional spaces/'-').
+ std::vector<std::string_view> tokens;
+ std::size_t pos=0;
+ while(pos<raw.size()) {
+  while(pos<raw.size() && (std::isspace(static_cast<unsigned char>(raw[pos])) || raw[pos]==',' || raw[pos]==';'))++pos;
+  if(pos>=raw.size())break;
+  const std::size_t start=pos;
+  while(pos<raw.size() && !std::isspace(static_cast<unsigned char>(raw[pos])) && raw[pos]!=',' && raw[pos]!=';')++pos;
+  tokens.push_back(raw.substr(start,pos-start));
+ }
+ const bool all_decimal_tokens=tokens.size()==18u && std::all_of(tokens.begin(),tokens.end(),[](std::string_view tok){
+  return !tok.empty() && tok.size()<=2u && std::all_of(tok.begin(),tok.end(),[](char c){return c>='0' && c<='9';});
+ });
+ if(all_decimal_tokens) {
+  std::vector<std::uint8_t> symbols;
+  symbols.reserve(18);
+  for(const auto tok:tokens) {
+   unsigned val=0;
+   for(char c:tok)val=val*10u+static_cast<unsigned>(c-'0');
+   if(val>=64u)throw std::invalid_argument("range");
+   symbols.push_back(static_cast<std::uint8_t>(val));
+  }
+  return symbols;
+ }
+
+ std::string compact;
+ compact.reserve(18);
+ for(char c:raw) {
+  if(std::isspace(static_cast<unsigned char>(c)) || c=='-')continue;
+  compact.push_back(c);
+ }
+ if(compact.size()!=18u)throw std::invalid_argument("length");
+ std::vector<std::uint8_t> symbols;
+ symbols.reserve(18);
+ for(char c:compact) {
+  const auto found=kOriginalPasswordAlphabet.find(c);
+  if(found==std::string_view::npos)throw std::invalid_argument("symbol");
+  symbols.push_back(static_cast<std::uint8_t>(found));
+ }
+ return symbols;
+}
+void refresh_classic_flow(App& app,const MatchRuntimeState& runtime) {
+ try {
+  sync_classic_match_flow(runtime,app.classic_flow);
+ } catch(const std::exception&) {}
+}
+bool is_classic_halftime_interval(const PhaseSessionState& s) noexcept {
+ return s.lifecycle && s.lifecycle->stage==ClassicMatchLifecycleStage::interval &&
+  (s.phase==FieldSessionPhase::observed_interval_stamina || s.phase==FieldSessionPhase::observed_interval_restart);
+}
+bool is_classic_tactics_active(const App& app) noexcept {
+ if(app.practice || app.practice_setup || app.classic_playback || app.playback || app.password_ui.active)return false;
+ if(app.state.session.phase==FieldSessionPhase::restart_tactics)return true;
+ return is_classic_halftime_interval(app.state.session) && !app.interval_confirmed;
+}
+bool is_classic_result_overlay_active(const App& app,const MatchRuntimeState& state) noexcept {
+ if(app.practice || app.practice_setup || app.password_ui.active)return false;
+ if(state.session.phase==FieldSessionPhase::match_result_pending)return true;
+ if(app.classic_flow.stage==ClassicMatchFlowStage::finished)return true;
+ return state.session.lifecycle &&
+  (state.session.lifecycle->stage==ClassicMatchLifecycleStage::result_pending ||
+   state.session.lifecycle->stage==ClassicMatchLifecycleStage::ending);
+}
+void sync_bench_slots_from_state(App& app,bool reset_history) {
+ const auto& s=app.state.session;
+ std::uint8_t campaign=0;
+ if(s.experience)campaign=s.experience->campaign;
+ else if(app.classic_continue_state)campaign=app.classic_continue_state->campaign_act;
+ else if(app.content.data && app.content.data->classic_progression && app.classic_flow.original.stage<34u)
+  campaign=app.content.data->classic_progression->campaign_by_stage[app.classic_flow.original.stage];
+ else if(app.classic_flow.original.stage<34u)
+  campaign=default_classic_campaign_for_stage(app.classic_flow.original.stage);
+ if(campaign>=3u)campaign=2u;
+ app.classic_bench.campaign=campaign;
+ app.classic_bench.max_substitutions=kClassicMaxSubstitutions;
+ if(reset_history) {
+  app.classic_bench.subbed_out_types.clear();
+  app.classic_bench.substitutions_used=0;
+ }
+ app.classic_bench.slots.fill(ClassicBenchEntry{});
+ if(s.campaign && s.campaign->reserves) {
+  for(std::size_t i=0;i<kClassicBenchSlotCount;++i) {
+   const auto& r=(*s.campaign->reserves)[i];
+   app.classic_bench.slots[i]=ClassicBenchEntry{r.type,r.level,r.stamina};
+  }
+ } else if(app.classic_continue_state && app.classic_continue_state->campaign.current_stage>=16u) {
+  for(std::size_t i=0;i<kClassicBenchSlotCount;++i) {
+   const auto& r=app.classic_continue_state->reserve_players[i];
+   app.classic_bench.slots[i]=ClassicBenchEntry{r.type,r.level,0};
+  }
+ }
+}
+std::optional<std::string> build_current_original_password_string(const App& app,const MatchRuntimeState& runtime) {
+ if(!app.original_password_content || !app.content.data || !app.content.data->classic_progression)return std::nullopt;
+ const auto& s=runtime.session;
+ const auto& prog=*app.content.data->classic_progression;
+ const auto& pwd=*app.original_password_content;
+ if(s.lifecycle && s.lifecycle->stage==ClassicMatchLifecycleStage::ending)return std::nullopt;
+ if(s.campaign && s.campaign->last_result && s.campaign->last_result->stage==ClassicCompletedMatchStage::ending)return std::nullopt;
+ const std::array<std::uint8_t,2> entropy={
+  runtime.random_memory.known[0xe1] ? runtime.random_memory.bytes[0xe1] : static_cast<std::uint8_t>(runtime.demo_rng&0xffu),
+  runtime.random_memory.known[0xe2] ? runtime.random_memory.bytes[0xe2] : static_cast<std::uint8_t>((runtime.demo_rng>>8u)&0xffu)
+ };
+ try {
+  if(app.classic_continue_state && !app.classic_continue_state->campaign.completed) {
+   const auto& cont=*app.classic_continue_state;
+   if(!s.experience ||
+      (s.experience->opponent_stage==cont.campaign.current_stage && s.experience->campaign==cont.campaign_act)) {
+    const auto symbols=encode_classic_campaign_original_password(cont,prog,pwd,entropy);
+    return format_original_password_symbols(symbols);
+   }
+  }
+  ClassicCampaignState camp{};
+  if(s.experience) {
+   if(s.experience->opponent_stage>=34u || s.experience->campaign>=3u)return std::nullopt;
+   camp.current_stage=s.experience->opponent_stage;
+   for(std::size_t i=0;i<10u;++i)camp.campaign_xp[s.experience->campaign][i]=s.experience->totals[i];
+  } else {
+   if(app.classic_flow.original.stage>=34u)return std::nullopt;
+   camp.current_stage=app.classic_flow.original.stage;
+  }
+  const std::uint8_t flags448=(s.special_move_context && s.special_move_context->flags448)
+   ? static_cast<std::uint8_t>(*s.special_move_context->flags448&1u) : std::uint8_t{0};
+  camp.retries=flags448;
+  for(std::size_t i=0;i<11u;++i) {
+   const auto& p=s.current.field.roster[i];
+   if(p.type>=1u && p.type<35u && p.level<=127u)camp.player_levels[p.type]=p.level;
+  }
+  if(s.campaign && s.campaign->reserves) {
+   for(const auto& r:*s.campaign->reserves)
+    if(r.type>=1u && r.type<35u && r.level<=127u)camp.player_levels[r.type]=r.level;
+  }
+  const std::uint8_t mode446=s.recovery ? s.recovery->game_mode : std::uint8_t{0};
+  const std::uint8_t misugi44d=(s.campaign && s.campaign->misugi44d) ? static_cast<std::uint8_t>(*s.campaign->misugi44d&1u) : std::uint8_t{0};
+  const auto symbols=encode_classic_campaign_original_password(camp,prog,pwd,entropy,mode446,misugi44d);
+  return format_original_password_symbols(symbols);
+ } catch(const std::exception&) {
+  return std::nullopt;
+ }
+}
+bool submit_original_password(App& app,std::wstring_view raw_input) {
+ const auto lang=app.classic_language;
+ const auto rtl=is_classic_rtl(lang);
+ app.password_ui.error.clear();
+ app.password_ui.info.clear();
+ if(app.classic_playback || app.recording) {
+  app.password_ui.error=classic_pick(lang,
+   L"Cannot restore a campaign while recording or replaying.",
+   L"لا يمكن استئناف بطولة أثناء التسجيل أو إعادة التشغيل.",
+   L"録画・再生中はパスワードによる再開ができません。");
+  return false;
+ }
+ if(!app.original_password_content || !app.content.data || !app.content.data->classic_progression ||
+    !app.content.data->experience || !app.content.data->classic_fixtures) {
+  app.password_ui.error=classic_pick(lang,
+   L"Missing CMJPWD01 (--password-provider) or campaign pack tables.",
+   L"يلزم توفر ملف CMJPWD01 (--password-provider) وجداول البطولة.",
+   L"CMJPWD01 (--password-provider) または大会データがありません。");
+  return false;
+ }
+ std::vector<std::uint8_t> symbols;
+ try {
+  const auto ascii=narrow_ascii(raw_input);
+  symbols=parse_original_password_symbols(ascii);
+ } catch(const std::exception&) {
+  app.password_ui.error=classic_pick(lang,
+   L"Enter 18 symbols (0-9 A-Z a-z + / or 18 numbers 00..63).",
+   L"أدخل 18 رمزًا (0-9 A-Z a-z + / أو 18 رقمًا 00..63).",
+   L"18文字 (0-9 A-Z a-z + / または 00..63 を18個) を入力してください。");
+  return false;
+ }
+ ClassicOriginalCampaignContinueState candidate=app.classic_continue_state.value_or(ClassicOriginalCampaignContinueState{});
+ try {
+  if(!apply_classic_original_password(
+      candidate,symbols,*app.original_password_content,
+      *app.content.data->classic_progression,*app.content.data->experience,
+      *app.content.data->classic_fixtures)) {
+   app.password_ui.error=classic_pick(lang,
+    L"Invalid password checksum. Current campaign state is unchanged.",
+    L"خطأ في التحقق من كلمة المرور. بقيت حالة البطولة دون تغيير.",
+    L"パスワードのチェックサムが一致しません。現在の状態は維持されます。");
+   return false;
+  }
+ } catch(const std::exception& error) {
+  app.password_ui.error=widen(error.what());
+  return false;
+ }
+
+ const auto& data=*app.content.data;
+ const bool can_launch_fixture=data.world_step && data.classic_fixture_restarts &&
+  data.ai_keeper_choice && data.boundary_restart && data.ai_field_choice && data.ai_area_choice;
+ if(can_launch_fixture) {
+  try {
+   const auto stage=candidate.campaign.current_stage;
+   const auto selected=select_classic_fixture_content(data,stage);
+   auto candidate_runtime=std::make_unique<MatchRuntimeState>();
+   candidate_runtime->last_sequence=app.state.last_sequence;
+   candidate_runtime->mode=MatchTimingMode::provisional_demo;
+   candidate_runtime->demo_rng=app.state.demo_rng ? app.state.demo_rng : 1u;
+   candidate_runtime->ball_fraction=MatchBallFraction{0,0};
+   candidate_runtime->retained_defense_action=std::uint8_t{0};
+
+   ClassicFixtureRosterState roster{};
+   roster.field=reset_classic_interval_field_scratch(app.state.session.current.field);
+   roster.field.teams[0].formation=candidate.home_formation;
+   roster.field.teams[0].defense_tactic=0;
+   for(std::size_t id=0;id<11u;++id) {
+    roster.field.roster[id].type=candidate.home_players[id].type;
+    roster.field.roster[id].level=candidate.home_players[id].level;
+   }
+   roster.reserves=std::array<FieldPlayerState,10>{};
+   if(stage>=16u) {
+    for(std::size_t i=0;i<10u;++i) {
+     (*roster.reserves)[i].type=candidate.reserve_players[i].type;
+     (*roster.reserves)[i].level=candidate.reserve_players[i].level;
+    }
+   }
+   roster.experience.campaign=candidate.campaign_act;
+   roster.experience.opponent_stage=stage;
+   for(std::size_t i=0;i<10u;++i)
+    roster.experience.totals[i]=candidate.campaign.campaign_xp[candidate.campaign_act][i];
+   roster.experience.totals[10]=256u;
+   roster.game_mode=candidate.mode446;
+
+   roster=setup_classic_original_fixture_roster(roster,selected,stage);
+   roster=apply_classic_original_fixture_levels(roster,selected);
+   roster=restore_classic_original_fixture_stamina(roster,selected,candidate.misugi44d);
+
+   PhaseSessionState session{};
+   session.current.field=reset_classic_interval_field_scratch(roster.field);
+   for(auto& player:session.current.field.motion)player.status=0;
+   for(auto& keeper:session.current.field.keepers){keeper.penalty=0;keeper.stun=0;}
+   const auto team=static_cast<std::uint8_t>(stage+3u);
+   session.current.clock={original_classic_regulation_half_clock(team),0,0,0,0};
+   session.experience=roster.experience;
+   session.recovery=RecoveryContext{};
+   session.recovery->game_mode=roster.game_mode;
+   session.action=ActionContext{};
+   session.control=ControlContext{};
+   session.scheduling=SchedulingContext{};
+   session.score=MatchScoreContext{};
+   session.keeper_menu_action=std::uint8_t{0};
+   session.human_defense_choices=HumanDefenseChoices{};
+   session.physical_ball_distance62b=std::uint8_t{0};
+   session.area_sequence_result=0;
+   session.saved_ball_flight_flag=0;
+   session.special_move_context=SpecialMoveSessionContext{};
+   session.special_move_context->story_stage2b=team;
+   session.special_move_context->flags448=candidate.flags448;
+   session.special_move_context->cursor622=std::uint8_t{0};
+   session.lifecycle=ClassicMatchLifecycleContext{};
+   session.lifecycle->stage=ClassicMatchLifecycleStage::opening_kickoff;
+   session.lifecycle->period27=std::uint8_t{0};
+   session.lifecycle->opponent2b=team;
+   session.campaign=ClassicCampaignSessionContext{};
+   session.campaign->reserves=std::move(roster.reserves);
+   session.campaign->misugi44d=candidate.misugi44d;
+   session.phase=FieldSessionPhase::goal_kickoff_pending;
+
+   candidate_runtime->session=std::move(session);
+   candidate_runtime->random_memory.bytes[0xe4]=stage;
+   candidate_runtime->random_memory.known[0xe4]=true;
+   project_field_random_memory(candidate_runtime->session.current.field,candidate_runtime->random_memory);
+   validate_match_runtime(*candidate_runtime);
+
+   app.state=std::move(*candidate_runtime);
+   app.classic_continue_state=candidate;
+   app.classic_stats={};
+   app.classic_flow={};
+   refresh_classic_flow(app,app.state);
+   sync_bench_slots_from_state(app,true);
+   app.interval_confirmed=false;
+   app.tactics_ui={};
+   app.clear_buttons();
+   app.problem.clear();
+   app.checkpoint_message.clear();
+   app.password_ui.active=false;
+   app.paused=false;
+   app.password_ui.info=std::wstring(classic_pick(lang,
+    L"Campaign resumed at stage ",L"تم استئناف البطولة من المرحلة ",L"ステージ "))+
+    classic_ltr_num(unsigned(stage)+1u,rtl);
+   return true;
+  } catch(const std::exception& error) {
+   app.password_ui.error=widen(error.what());
+   return false;
+  }
+ }
+
+ app.classic_continue_state=candidate;
+ app.password_ui.info=std::wstring(classic_pick(lang,
+  L"Password verified: stage ",L"تم التحقق من كلمة المرور: المرحلة ",L"パスワード確認完了: ステージ "))+
+  classic_ltr_num(unsigned(candidate.campaign.current_stage)+1u,rtl)+
+  std::wstring(classic_pick(lang,
+   L" (full fixture pack needed to launch match)",
+   L" (يلزم حزمة المباريات الكاملة لبدء المباراة)",
+   L"（試合開始にはフルパックが必要です）"));
+ return true;
+}
+std::wstring classic_halftime_commentary_text(std::uint8_t stage,ClassicLanguage language) {
+ const auto rtl=is_classic_rtl(language);
+ const auto id=classic_halftime_commentary_id(stage);
+ if(id==73u)
+  return std::wstring(classic_pick(language,
+   L"Halftime Desk #",L"نشرة الاستراحة #",L"ハーフタイム解説 #"))+classic_ltr_num(id,rtl)+
+   std::wstring(classic_pick(language,
+    L": National High School Tournament report",
+    L": مستجدات بطولة المدارس الثانوية",
+    L": 全国高校大会レポート"));
+ if(id==75u)
+  return std::wstring(classic_pick(language,
+   L"Halftime Desk #",L"نشرة الاستراحة #",L"ハーフタイム解説 #"))+classic_ltr_num(id,rtl)+
+   std::wstring(classic_pick(language,
+    L": All-Japan Youth international briefing",
+    L": تقرير منتخب اليابان للشباب",
+    L": 全日本ユース海外遠征レポート"));
+ return std::wstring(classic_pick(language,
+  L"Halftime Commentary #",L"تعليق الاستراحة #",L"ハーフタイム実況 #"))+classic_ltr_num(id,rtl);
+}
+std::wstring classic_story_cutscene_text(std::uint8_t cutscene_id,ClassicLanguage language) {
+ const auto rtl=is_classic_rtl(language);
+ return std::wstring(classic_pick(language,
+  L"Story Cutscene #",L"المشهد القصصي #",L"ストーリーデモ #"))+classic_ltr_num(cutscene_id,rtl)+
+  std::wstring(classic_pick(language,
+   L" unlocked",L" متاح الآن",L" 発生"));
+}
+std::wstring classic_defense_tactic_label(std::uint8_t tactic,ClassicLanguage language) {
+ switch(tactic) {
+ case 0:return std::wstring(classic_pick(language,L"Normal",L"متوازن",L"ノーマル"));
+ case 1:return std::wstring(classic_pick(language,L"Press",L"ضغط عالٍ",L"プレス"));
+ case 2:return std::wstring(classic_pick(language,L"Retreat",L"تراجع دفاعي",L"リトリート"));
+ default:return std::wstring(classic_ltr_num(tactic,is_classic_rtl(language)));
+ }
+}
+void handle_classic_tactics_key(HWND window,App& app,WPARAM key) {
+ if(!is_classic_tactics_active(app))return;
+ const bool in_restart=app.state.session.phase==FieldSessionPhase::restart_tactics;
+ const auto lang=app.classic_language;
+ const auto rtl=is_classic_rtl(lang);
+ auto& ui=app.tactics_ui;
+ auto& field=app.state.session.current.field;
+
+ if(in_restart && !ui.initialized_for_restart) {
+  ui.mode=ClassicTacticsSubMode::menu;
+  ui.menu_cursor=0;
+  ui.swap_first_slot.reset();
+  ui.saved_shape=field.teams[0];
+  ui.initialized_for_restart=true;
+  ui.feedback.clear();
+  sync_bench_slots_from_state(app,false);
+ }
+
+ try {
+  if(ui.mode==ClassicTacticsSubMode::menu) {
+   if(key==VK_UP) {
+    ui.menu_cursor=ui.menu_cursor ? static_cast<std::uint8_t>(ui.menu_cursor-1u) : std::uint8_t{4};
+   } else if(key==VK_DOWN) {
+    ui.menu_cursor=static_cast<std::uint8_t>((ui.menu_cursor+1u)%5u);
+   } else if(key==VK_LEFT || key==VK_RIGHT) {
+    const bool inc=(key==VK_RIGHT);
+    if(ui.menu_cursor==0u) {
+     FieldTeamShape next=field.teams[0];
+     next.formation=static_cast<std::uint8_t>((next.formation+(inc?1u:3u))%4u);
+     field=apply_classic_team_tactics(field,0u,next);
+     ui.feedback.clear();
+    } else if(ui.menu_cursor==1u) {
+     FieldTeamShape next=field.teams[0];
+     next.defense_tactic=static_cast<std::uint8_t>((next.defense_tactic+(inc?1u:2u))%3u);
+     field=apply_classic_team_tactics(field,0u,next);
+     ui.feedback.clear();
+    }
+   } else if(key=='Z' || key==VK_RETURN) {
+    if(ui.menu_cursor==0u) {
+     FieldTeamShape next=field.teams[0];
+     next.formation=static_cast<std::uint8_t>((next.formation+1u)%4u);
+     field=apply_classic_team_tactics(field,0u,next);
+    } else if(ui.menu_cursor==1u) {
+     FieldTeamShape next=field.teams[0];
+     next.defense_tactic=static_cast<std::uint8_t>((next.defense_tactic+1u)%3u);
+     field=apply_classic_team_tactics(field,0u,next);
+    } else if(ui.menu_cursor==2u) {
+     ui.mode=ClassicTacticsSubMode::swap;
+     ui.swap_cursor=1;
+     ui.swap_first_slot.reset();
+     ui.feedback.clear();
+    } else if(ui.menu_cursor==3u) {
+     sync_bench_slots_from_state(app,false);
+     ui.mode=ClassicTacticsSubMode::bench_active;
+     ui.sub_active_slot=1;
+     ui.feedback.clear();
+    } else if(ui.menu_cursor==4u) {
+     if(in_restart) {
+      app.state.session=complete_classic_restart_tactics(app.state.session,field.teams[0],false);
+      ui.initialized_for_restart=false;
+      ui.feedback.clear();
+      app.clear_buttons();
+     } else {
+      app.interval_confirmed=true;
+      ui.feedback.clear();
+      app.clear_buttons();
+     }
+    }
+   } else if(key=='X') {
+    if(in_restart) {
+     field=apply_classic_team_tactics(field,0u,ui.saved_shape);
+     app.state.session=complete_classic_restart_tactics(app.state.session,ui.saved_shape,true);
+     ui.initialized_for_restart=false;
+     ui.feedback.clear();
+     app.clear_buttons();
+    } else {
+     ui.menu_cursor=4;
+    }
+   }
+  } else if(ui.mode==ClassicTacticsSubMode::swap) {
+   if(key==VK_UP || key==VK_LEFT) {
+    ui.swap_cursor=ui.swap_cursor<=1u ? std::uint8_t{10} : static_cast<std::uint8_t>(ui.swap_cursor-1u);
+   } else if(key==VK_DOWN || key==VK_RIGHT) {
+    ui.swap_cursor=ui.swap_cursor>=10u ? std::uint8_t{1} : static_cast<std::uint8_t>(ui.swap_cursor+1u);
+   } else if(key=='Z' || key==VK_RETURN) {
+    if(!ui.swap_first_slot) {
+     ui.swap_first_slot=ui.swap_cursor;
+     ui.feedback.clear();
+    } else if(*ui.swap_first_slot==ui.swap_cursor) {
+     ui.swap_first_slot.reset();
+     ui.feedback.clear();
+    } else {
+     const auto a=*ui.swap_first_slot,b=ui.swap_cursor;
+     field=swap_classic_active_outfield_slots(field,a,b,false);
+     ui.swap_first_slot.reset();
+     ui.feedback=std::wstring(classic_pick(lang,L"Swapped #",L"تم تبديل #",L"交代: #"))+
+      classic_ltr_num(a,rtl)+L" <-> #"+classic_ltr_num(b,rtl);
+    }
+   } else if(key=='X') {
+    ui.mode=ClassicTacticsSubMode::menu;
+    ui.swap_first_slot.reset();
+    ui.feedback.clear();
+   }
+  } else if(ui.mode==ClassicTacticsSubMode::bench_active) {
+   if(key==VK_UP || key==VK_LEFT) {
+    ui.sub_active_slot=ui.sub_active_slot==0u ? std::uint8_t{10} : static_cast<std::uint8_t>(ui.sub_active_slot-1u);
+   } else if(key==VK_DOWN || key==VK_RIGHT) {
+    ui.sub_active_slot=static_cast<std::uint8_t>((ui.sub_active_slot+1u)%11u);
+   } else if(key=='Z' || key==VK_RETURN) {
+    ui.mode=ClassicTacticsSubMode::bench_reserve;
+    ui.sub_bench_index=ui.sub_active_slot==0u ? kClassicOutfieldBenchCount : std::size_t{0};
+    ui.feedback.clear();
+   } else if(key=='X') {
+    ui.mode=ClassicTacticsSubMode::menu;
+    ui.feedback.clear();
+   }
+  } else if(ui.mode==ClassicTacticsSubMode::bench_reserve) {
+   if(key==VK_UP || key==VK_LEFT) {
+    ui.sub_bench_index=ui.sub_bench_index==0u ? (kClassicBenchSlotCount-1u) : (ui.sub_bench_index-1u);
+   } else if(key==VK_DOWN || key==VK_RIGHT) {
+    ui.sub_bench_index=(ui.sub_bench_index+1u)%kClassicBenchSlotCount;
+   } else if(key=='Z' || key==VK_RETURN) {
+    const auto res=substitute_classic_bench_player(field,app.classic_bench,ui.sub_active_slot,ui.sub_bench_index);
+    field=res.field;
+    app.classic_bench=res.bench;
+    if(app.state.session.campaign && app.state.session.campaign->reserves) {
+     for(std::size_t i=0;i<kClassicBenchSlotCount;++i) {
+      auto& slot=(*app.state.session.campaign->reserves)[i];
+      slot.type=app.classic_bench.slots[i].type;
+      slot.level=app.classic_bench.slots[i].level;
+      slot.stamina=app.classic_bench.slots[i].stamina;
+     }
+    }
+    ui.mode=ClassicTacticsSubMode::bench_active;
+    ui.feedback=std::wstring(classic_pick(lang,L"Subbed on type ",L"تم إشراك اللاعب ",L"交代完了: タイプ "))+
+     classic_ltr_num(res.incoming_type,rtl);
+   } else if(key=='X') {
+    ui.mode=ClassicTacticsSubMode::bench_active;
+    ui.feedback.clear();
+   }
+  }
+ } catch(const std::exception& error) {
+  ui.feedback=widen(error.what());
+ }
+ InvalidateRect(window,nullptr,FALSE);
+}
+void paste_clipboard_into_password(App& app) {
+ if(!OpenClipboard(nullptr))return;
+ struct ClipboardCloser { ~ClipboardCloser(){CloseClipboard();} } close_guard{};
+ const HANDLE handle=GetClipboardData(CF_UNICODETEXT);
+ if(!handle)return;
+ const auto* text=static_cast<const wchar_t*>(GlobalLock(handle));
+ if(!text)return;
+ struct UnlockGuard { HANDLE h; ~UnlockGuard(){GlobalUnlock(h);} } unlock_guard{handle};
+ for(const wchar_t* p=text;*p && app.password_ui.input_text.size()<72u;++p) {
+  if(*p>=0x20 && *p<=0x7e)app.password_ui.input_text.push_back(*p);
+ }
+ app.password_ui.error.clear();
+ app.password_ui.info.clear();
+}
+void copy_password_to_clipboard(std::string_view text) {
+ if(text.empty() || !OpenClipboard(nullptr))return;
+ struct ClipboardCloser { ~ClipboardCloser(){CloseClipboard();} } close_guard{};
+ EmptyClipboard();
+ const auto wide=widen(text);
+ const std::size_t bytes=(wide.size()+1u)*sizeof(wchar_t);
+ const HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);
+ if(!mem)return;
+ void* dst=GlobalLock(mem);
+ if(!dst){GlobalFree(mem);return;}
+ std::memcpy(dst,wide.c_str(),bytes);
+ GlobalUnlock(mem);
+ if(!SetClipboardData(CF_UNICODETEXT,mem))GlobalFree(mem);
+}
+void render_classic_halftime_banner(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
+ const bool rtl=is_classic_rtl(language);
+ const int shift=rtl ? rtl_pitch_shift : 0;
+ const int box_x=pitch_x+shift+36,box_y=pitch_y+18,box_w=pitch_w-72,box_h=126;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT wrapped=aligned|DT_WORDBREAK;
+
+ fill(dc,box_x,box_y,box_w,box_h,ink);
+ outline(dc,box_x,box_y,box_w,box_h,gold,2);
+
+ const std::uint8_t stage=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
+ const std::uint8_t seen_story=state.random_memory.known[0xe4] ? state.random_memory.bytes[0xe4] : std::uint8_t{0};
+ std::wstring title=classic_halftime_commentary_text(stage,language);
+ label(dc,title,box_x+16,box_y+12,box_w-32,32,20,gold,true,aligned,true);
+
+ int body_y=box_y+46;
+ if(const auto cutscene=classic_halftime_story_cutscene_id(stage,seen_story)) {
+  label(dc,classic_story_cutscene_text(*cutscene,language),box_x+16,body_y,box_w-32,28,18,paper,true,aligned,true);
+  body_y+=30;
+ }
+ const auto hint=is_classic_tactics_active(app)
+  ? classic_pick(language,
+     L"Adjust formation, positions, or subs in the tactics panel, then select Continue.",
+     L"عدّل الخطة أو المراكز أو التبديلات في لوحة التكتيك، ثم اختر متابعة.",
+     L"右の戦術パネルでフォーメーション・配置・交代を設定し、「続ける」で再開します。")
+  : classic_pick(language,
+     L"Halftime broadcast active.",
+     L"نشرة الاستراحة قيد العرض.",
+     L"ハーフタイム演出を実行中です。");
+ label(dc,hint,box_x+16,body_y,box_w-32,48,16,RGB(197,220,206),false,wrapped);
+}
+void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,
+                                  int panel_x,UINT aligned) {
+ const bool rtl=is_classic_rtl(language);
+ const auto& ui=app.tactics_ui;
+ const auto& field=state.session.current.field;
+ const auto& shape=field.teams[0];
+ const COLORREF active_color=RGB(147,72,20);
+ const auto row_label=[&](int y,bool selected,std::wstring_view text,COLORREF color=0) {
+  const COLORREF fg=selected ? active_color : (color ? color : ink);
+  label(dc,std::wstring(selected ? L"> " : L"  ")+std::wstring(text),panel_x,y,285,24,16,fg,selected,aligned);
+ };
+
+ if(ui.mode==ClassicTacticsSubMode::menu) {
+  row_label(355,ui.menu_cursor==0,
+   std::wstring(classic_pick(language,L"Formation: #",L"الخطة: #",L"フォーメーション: #"))+
+   classic_ltr_num(unsigned(shape.formation)+1u,rtl));
+  row_label(383,ui.menu_cursor==1,
+   std::wstring(classic_pick(language,L"Defense: ",L"الدفاع: ",L"守備: "))+
+   classic_defense_tactic_label(shape.defense_tactic,language));
+  row_label(411,ui.menu_cursor==2,classic_pick(language,L"Swap positions (1..10)",L"تبديل المراكز (1..10)",L"ポジション変更 (1..10)"));
+  const auto subs_left=app.classic_bench.max_substitutions>app.classic_bench.substitutions_used
+   ? (app.classic_bench.max_substitutions-app.classic_bench.substitutions_used) : 0u;
+  row_label(439,ui.menu_cursor==3,
+   std::wstring(classic_pick(language,L"Substitutions (",L"التبديلات (",L"選手交代 (残"))+
+   classic_ltr_num(subs_left,rtl)+L")");
+  row_label(467,ui.menu_cursor==4,classic_pick(language,L"Continue match",L"متابعة المباراة",L"試合を再開"));
+ } else if(ui.mode==ClassicTacticsSubMode::swap) {
+  label(dc,classic_pick(language,L"Swap outfield slots (Z pick, X back)",L"اختر لاعبين للتبديل (Z اختيار، X رجوع)",L"交代する2選手を選択 (Z決定 / X戻る)"),
+        panel_x,350,285,24,15,ink,true,aligned);
+  const unsigned cursor=ui.swap_cursor>=1u ? ui.swap_cursor-1u : 0u;
+  const unsigned first=cursor>3u ? std::min<unsigned>(cursor-3u,4u) : 0u;
+  for(unsigned idx=first;idx<first+6u && idx<10u;++idx) {
+   const std::uint8_t slot=static_cast<std::uint8_t>(idx+1u);
+   const auto& p=field.roster[slot];
+   const bool picked=ui.swap_first_slot && *ui.swap_first_slot==slot;
+   std::wstring row=classic_player_slot_text(slot,language)+L" · T"+classic_ltr_num(p.type,rtl)+L" L"+classic_ltr_num(p.level,rtl);
+   if(picked)row+=L" [*]";
+   row_label(378+static_cast<int>(idx-first)*26,ui.swap_cursor==slot,row,picked ? home : 0);
+  }
+ } else if(ui.mode==ClassicTacticsSubMode::bench_active) {
+  label(dc,classic_pick(language,L"Pick active player to sub out",L"اختر اللاعب الخارج للتبديل",L"交代で下げる選手を選択"),
+        panel_x,350,285,24,15,ink,true,aligned);
+  const unsigned first=ui.sub_active_slot>3u ? std::min<unsigned>(ui.sub_active_slot-3u,5u) : 0u;
+  for(unsigned idx=first;idx<first+6u && idx<11u;++idx) {
+   const auto& p=field.roster[idx];
+   std::wstring row=classic_player_slot_text(static_cast<std::uint8_t>(idx),language)+
+    L" · T"+classic_ltr_num(p.type,rtl)+L" ("+classic_ltr_num(p.stamina,rtl)+L")";
+   row_label(378+static_cast<int>(idx-first)*26,ui.sub_active_slot==idx,row);
+  }
+ } else if(ui.mode==ClassicTacticsSubMode::bench_reserve) {
+  label(dc,
+   std::wstring(classic_pick(language,L"Replace ",L"بديل ",L"交代枠: "))+classic_player_slot_text(ui.sub_active_slot,language),
+   panel_x,350,285,24,15,ink,true,aligned);
+  const unsigned cursor=static_cast<unsigned>(ui.sub_bench_index);
+  const unsigned first=cursor>3u ? std::min<unsigned>(cursor-3u,4u) : 0u;
+  for(unsigned idx=first;idx<first+6u && idx<kClassicBenchSlotCount;++idx) {
+   const auto& b=app.classic_bench.slots[idx];
+   const bool eligible=is_classic_bench_slot_eligible(app.classic_bench,ui.sub_active_slot,idx);
+   const bool subbed_out=b.type!=0u &&
+    std::find(app.classic_bench.subbed_out_types.begin(),app.classic_bench.subbed_out_types.end(),b.type)!=app.classic_bench.subbed_out_types.end();
+   std::wstring row=std::wstring(idx>=kClassicOutfieldBenchCount ? L"[GK] " : L"[F] ")+
+    L"#"+classic_ltr_num(idx+1u,rtl)+L" ";
+   if(b.type==0u)row+=classic_pick(language,L"Empty",L"فارغ",L"空き");
+   else row+=L"T"+classic_ltr_num(b.type,rtl)+L" L"+classic_ltr_num(b.level,rtl)+L" ("+classic_ltr_num(b.stamina,rtl)+L")";
+   if(subbed_out)row+=classic_pick(language,L" [OUT]",L" [خرج]",L" [交代済]");
+   row_label(378+static_cast<int>(idx-first)*26,ui.sub_bench_index==idx,row,eligible ? 0 : RGB(120,128,124));
+  }
+ }
+ if(!ui.feedback.empty())
+  label(dc,ui.feedback,panel_x,542,285,28,15,RGB(147,72,20),true,aligned,true);
+}
+void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
+ const bool rtl=is_classic_rtl(language);
+ const int shift=rtl ? rtl_pitch_shift : 0;
+ const int box_x=pitch_x+shift+35,box_y=pitch_y+22,box_w=pitch_w-70,box_h=pitch_h-44;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+
+ fill(dc,box_x,box_y,box_w,box_h,ink);
+ outline(dc,box_x,box_y,box_w,box_h,gold,3);
+
+ const auto& flow=app.classic_flow;
+ const auto& stats=app.classic_stats;
+ const auto home_goals=state.session.score ? state.session.score->left_goals : flow.home_goals;
+ const auto away_goals=state.session.score ? state.session.score->right_goals : flow.away_goals;
+ const bool ending=state.session.lifecycle && state.session.lifecycle->stage==ClassicMatchLifecycleStage::ending;
+ const auto header=ending
+  ? classic_pick(language,L"CAMPAIGN COMPLETE",L"اكتملت البطولة",L"大会クリア！")
+  : classic_pick(language,L"FULL-TIME RESULT SUMMARY",L"ملخص نتيجة المباراة",L"試合結果サマリー");
+ label(dc,header,box_x+20,box_y+14,box_w-40,34,24,gold,true,centered);
+
+ std::wstring outcome_line=classic_score_text(home_goals,away_goals,language);
+ if(flow.summary) {
+  if(flow.summary->decided_by_penalties && flow.summary->penalties)
+   outcome_line+=std::wstring(classic_pick(language,L"  (PK ",L"  (ترجيح ",L"  (PK "))+
+    classic_score_text(flow.summary->penalties->home_scored,flow.summary->penalties->away_scored,language)+L")";
+  if(flow.summary->outcome==ClassicMatchOutcome::home_win)
+   outcome_line+=std::wstring(classic_pick(language,L"  -  Home Victory",L"  -  فوز فريقك",L"  -  勝利"));
+  else if(flow.summary->outcome==ClassicMatchOutcome::away_win)
+   outcome_line+=std::wstring(classic_pick(language,L"  -  Opponent Victory",L"  -  فوز الخصم",L"  -  敗戦"));
+  else
+   outcome_line+=std::wstring(classic_pick(language,L"  -  Draw",L"  -  تعادل",L"  -  引き分け"));
+ }
+ label(dc,outcome_line,box_x+20,box_y+52,box_w-40,32,20,paper,true,centered);
+
+ const int col_label_x=rtl ? box_x+box_w-260 : box_x+40;
+ const int col_home_x=rtl ? box_x+250 : box_x+350;
+ const int col_away_x=rtl ? box_x+80 : box_x+520;
+ label(dc,classic_pick(language,L"HOME",L"فريقك",L"味方"),col_home_x,box_y+96,120,24,16,home,true,centered);
+ label(dc,classic_pick(language,L"AWAY",L"الخصم",L"相手"),col_away_x,box_y+96,120,24,16,away,true,centered);
+ fill(dc,box_x+32,box_y+122,box_w-64,1,RGB(80,104,116));
+
+ const auto stat_row=[&](int row_idx,std::wstring_view name,std::wstring h_val,std::wstring a_val) {
+  const int y=box_y+130+row_idx*32;
+  label(dc,name,col_label_x,y,220,26,16,paper,false,aligned);
+  label(dc,h_val,col_home_x,y,120,26,17,paper,true,centered);
+  label(dc,a_val,col_away_x,y,120,26,17,paper,true,centered);
+ };
+ const auto& th=stats.teams[0];
+ const auto& ta=stats.teams[1];
+ stat_row(0,classic_pick(language,L"Possession",L"الاستحواذ",L"ボール支配率"),
+  classic_ltr_num(classic_possession_percent(stats,0u),rtl)+L"%",
+  classic_ltr_num(classic_possession_percent(stats,11u),rtl)+L"%");
+ stat_row(1,classic_pick(language,L"Shots",L"التسديدات",L"シュート"),
+  classic_ltr_num(th.shots,rtl),classic_ltr_num(ta.shots,rtl));
+ stat_row(2,classic_pick(language,L"Shots on Target",L"على المرمى",L"枠内シュート"),
+  classic_ltr_num(th.shots_on_target,rtl),classic_ltr_num(ta.shots_on_target,rtl));
+ stat_row(3,classic_pick(language,L"Keeper Saves",L"تصديات الحارس",L"セーブ数"),
+  classic_ltr_num(th.keeper_saves,rtl),classic_ltr_num(ta.keeper_saves,rtl));
+ const auto h_duels=unsigned(th.passes_completed)+unsigned(th.interceptions)+unsigned(th.special_moves);
+ const auto a_duels=unsigned(ta.passes_completed)+unsigned(ta.interceptions)+unsigned(ta.special_moves);
+ stat_row(4,classic_pick(language,L"Passes (Comp/Att)",L"التمريرات (ناجحة/كل)",L"パス (成功/試投)"),
+  classic_ltr(std::to_wstring(th.passes_completed)+L"/"+std::to_wstring(th.passes_attempted),rtl),
+  classic_ltr(std::to_wstring(ta.passes_completed)+L"/"+std::to_wstring(ta.passes_attempted),rtl));
+ stat_row(5,classic_pick(language,L"Duels / Int / Sp",L"مواجهات / قطع / مهارات",L"競合・カット・必殺技"),
+  classic_ltr(std::to_wstring(h_duels)+L" ("+std::to_wstring(th.interceptions)+L"/"+std::to_wstring(th.special_moves)+L")",rtl),
+  classic_ltr(std::to_wstring(a_duels)+L" ("+std::to_wstring(ta.interceptions)+L"/"+std::to_wstring(ta.special_moves)+L")",rtl));
+
+ if(const auto pwd_str=build_current_original_password_string(app,state)) {
+  const std::wstring line=std::wstring(classic_pick(language,L"Password: ",L"كلمة المرور: ",L"パスワード: "))+
+   classic_ltr(widen(*pwd_str),rtl);
+  label(dc,line,box_x+32,box_y+332,box_w-64,28,17,gold,true,centered);
+ } else {
+  label(dc,classic_pick(language,
+   L"P: Enter or verify original NES password",
+   L"P: إدخال أو فحص كلمة المرور الأصلية",
+   L"P: パスワード入力・確認"),box_x+32,box_y+332,box_w-64,28,16,RGB(187,212,198),false,centered);
+ }
+ const auto footer=ending
+  ? classic_pick(language,L"P: Original Password  |  Esc: Exit",L"P: كلمة المرور  |  Esc: خروج",L"P: パスワード  |  Esc: 終了")
+  : classic_pick(language,L"Z: Continue  |  P: Original Password",L"Z: متابعة  |  P: كلمة المرور",L"Z: 次へ  |  P: パスワード");
+ label(dc,footer,box_x+32,box_y+372,box_w-64,28,16,paper,false,centered);
+}
+void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage language) {
+ const bool rtl=is_classic_rtl(language);
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const int bx=180,by=180,bw=840,bh=400;
+ fill(dc,bx,by,bw,bh,ink);
+ outline(dc,bx,by,bw,bh,gold,3);
+
+ label(dc,classic_pick(language,
+  L"ORIGINAL NES PASSWORD (18 SYMBOLS)",
+  L"كلمة المرور الأصلية (18 رمزًا)",
+  L"オリジナル版パスワード (18文字)"),
+  bx+24,by+18,bw-48,34,23,gold,true,centered);
+
+ const auto& state=app.classic_playback ? app.classic_playback->state() : app.state;
+ if(const auto current=build_current_original_password_string(app,state)) {
+  label(dc,classic_pick(language,
+   L"Current Campaign Password (Ctrl+C to copy):",
+   L"كلمة مرور البطولة الحالية (Ctrl+C للنسخ):",
+   L"現在の大会パスワード (Ctrl+Cでコピー):"),
+   bx+32,by+64,bw-64,24,15,RGB(187,212,198),false,aligned);
+  fill(dc,bx+32,by+92,bw-64,42,RGB(26,50,66));
+  outline(dc,bx+32,by+92,bw-64,42,paper,1);
+  label(dc,classic_ltr(widen(*current),rtl),bx+44,by+101,bw-88,26,20,gold,true,centered);
+ } else {
+  label(dc,classic_pick(language,
+   L"Supply --password-provider CMJPWD01 to encode/decode 18-symbol passwords.",
+   L"أضف --password-provider CMJPWD01 لتفعيل كلمات المرور الأصلية (18 رمزًا).",
+   L"18文字パスワードを使うには --password-provider CMJPWD01 を指定してください。"),
+   bx+32,by+86,bw-64,40,16,RGB(187,212,198),false,centered);
+ }
+
+ label(dc,classic_pick(language,
+  L"Enter Original Password to Resume Campaign:",
+  L"أدخل كلمة المرور الأصلية لاستئناف البطولة:",
+  L"再開するパスワードを入力してください:"),
+  bx+32,by+152,bw-64,24,16,paper,true,aligned);
+
+ fill(dc,bx+32,by+182,bw-64,48,RGB(26,50,66));
+ outline(dc,bx+32,by+182,bw-64,48,gold,2);
+ const std::wstring shown=classic_ltr(app.password_ui.input_text+L"_",rtl);
+ label(dc,shown,bx+44,by+192,bw-88,28,20,paper,true,DT_LEFT|DT_TOP);
+
+ label(dc,classic_pick(language,
+  L"Type 18 symbols (0-9 A-Z a-z + / or 00..63), Backspace edit, Ctrl+V paste, Enter apply, Esc close.",
+  L"اكتب 18 رمزًا (0-9 A-Z a-z + / أو 00..63)، Backspace للحذف، Ctrl+V لصق، Enter تأكيد، Esc إغلاق.",
+  L"18文字 (0-9 A-Z a-z + / または 00..63) 入力 / Backspace / Ctrl+V 貼付 / Enter 確定 / Esc 閉じる"),
+  bx+32,by+244,bw-64,44,14,RGB(187,212,198),false,aligned|DT_WORDBREAK);
+
+ if(!app.password_ui.error.empty())
+  label(dc,app.password_ui.error,bx+32,by+298,bw-64,76,16,RGB(255,140,130),true,aligned|DT_WORDBREAK);
+ else if(!app.password_ui.info.empty())
+  label(dc,app.password_ui.info,bx+32,by+298,bw-64,76,16,RGB(165,232,180),true,aligned|DT_WORDBREAK);
 }
 void render_pass_notice(HDC dc,const App& app,PracticeLanguage language) {
  const auto outcome=app.playback ? app.playback->pass_outcome() :
@@ -324,6 +1159,7 @@ void render(HDC dc,const App& app) {
  }
  const auto controlled=open_play_player(state);
  const auto phase_banner=classic_phase_banner(state);
+ const auto lifecycle_text=classic_lifecycle_text(state.session,language);
  fill(dc,0,0,width,height,RGB(232,238,226));
  fill(dc,0,0,width,118,ink);
  label(dc,chrome.game_title,title_x,20,440,45,34,paper,true,aligned);
@@ -366,14 +1202,14 @@ void render(HDC dc,const App& app) {
  }
  const auto ball=match_ball_view(state);const int bx=player_x(ball.x),by=py(ball.y);
  if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
- if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session.phase)) {
+ if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
   const int banner_width=banner.right-banner.left;
   fill(dc,banner.left,banner.top,banner_width,banner.bottom-banner.top,ink);
-  label(dc,classic_banner_text(phase_banner,language),banner.left+10,banner.top+14,banner_width-20,36,24,paper,true,
+  label(dc,lifecycle_text?std::wstring_view(lifecycle_text->title):classic_banner_text(phase_banner,language),banner.left+10,banner.top+14,banner_width-20,36,24,paper,true,
         rtl ? aligned : centered);
  }
- const auto panel_title=keeper_outlet_pending ? classic_player_slot_text(field.ball_owner,language)+L" · "+classic_action_label(Menu::attack,1,language) :
+ const auto panel_title=lifecycle_text?lifecycle_text->title:keeper_outlet_pending ? classic_player_slot_text(field.ball_owner,language)+L" · "+classic_action_label(Menu::attack,1,language) :
                         editor_moving && editor_player ? classic_restart_editor_move_text(*editor_player,language) :
                         std::wstring(classic_banner_text(phase_banner,language));
  label(dc,panel_title,panel_x,152,285,52,23,ink,true,wrapped,true);
@@ -385,7 +1221,11 @@ void render(HDC dc,const App& app) {
  if(!app.classic_playback && keeper_outlet_pending)instructions=L"";
  if(!app.classic_playback && state.session.phase==FieldSessionPhase::goal_celebration_pending)instructions=L"";
  if(!app.classic_playback && restart_options)instructions=classic_restart_editor_help(Banner::restart_editor_options,language);
- if(!app.classic_playback && restart_tactics)instructions=L"";
+ if(!app.classic_playback && is_classic_tactics_active(app))
+  instructions=classic_pick(language,
+   L"Up / Down  Select option\nLeft / Right  Change tactic\nZ  Confirm / Edit\nX  Back\nSpace  Pause",
+   L"أعلى / أسفل  اختيار\nيمين / يسار  تغيير التكتيك\nZ  تأكيد / تعديل\nX  رجوع\nSpace  إيقاف مؤقت",
+   L"上下  項目選択\n左右  戦術変更\nZ  決定・編集\nX  戻る\nSpace  一時停止");
  if(!app.classic_playback && state.session.phase==FieldSessionPhase::restart_target_poll)
   instructions=chrome.pass_target_help.substr(0,chrome.pass_target_help.find(L'\n'));
  if(!app.classic_playback && (state.session.phase==FieldSessionPhase::restart_goal_foul_choice ||
@@ -396,6 +1236,7 @@ void render(HDC dc,const App& app) {
     state.session.phase==FieldSessionPhase::restart_contact_result))instructions=chrome.defenders_set_prompt;
  if(!app.classic_playback && (state.session.phase==FieldSessionPhase::restart_goal_foul_keeper_prepared ||
     state.session.phase==FieldSessionPhase::restart_foul_result_ready))instructions=L"";
+ if(lifecycle_text && !is_classic_tactics_active(app))instructions=lifecycle_text->help;
  label(dc,instructions,panel_x,205,285,140,18,ink,false,wrapped);
  if(controlled)
   label(dc,classic_controlled_player_text(*controlled,field.side==0,language),panel_x,355,280,60,19,ink,true,wrapped);
@@ -420,9 +1261,14 @@ void render(HDC dc,const App& app) {
   text+=classic_action_label(menu,action,language);
   label(dc,text,panel_x,y+static_cast<int>(i)*29,290,27,17,selected?RGB(147,72,20):ink,selected,aligned);
  };
- if(restart_tactics)
+ if(is_classic_tactics_active(app)) {
+  render_classic_tactics_panel(dc,app,state,language,panel_x,aligned);
+ } else if(lifecycle_text) {
+  for(std::size_t i=0;i<lifecycle_text->rows.size();++i)
+   label(dc,lifecycle_text->rows[i],panel_x,355+static_cast<int>(i)*29,280,28,18,ink,false,aligned);
+ } else if(restart_tactics) {
   label(dc,classic_restart_tactics_notice(language),panel_x,355,280,120,19,ink,false,wrapped);
- if(state.session.special_move_context && state.session.special_move_context->menu) {
+ } else if(state.session.special_move_context && state.session.special_move_context->menu) {
   const auto& menu=*state.session.special_move_context->menu;
   if(menu.stage==SpecialMoveMenuStage::choosing) {
    const unsigned first=menu.chooser.cursor>4?menu.chooser.cursor-4u:0u;
@@ -449,14 +1295,13 @@ void render(HDC dc,const App& app) {
    label(dc,std::wstring(i==selected?L">  ":L"   ")+classic_restart_style_text(i,language),
          panel_x,355+static_cast<int>(i)*34,280,30,19,i==selected?RGB(147,72,20):ink,i==selected,aligned);
  } else if((state.session.phase==FieldSessionPhase::human_action_menu || state.session.phase==FieldSessionPhase::restart_action_poll ||
-     state.session.phase==FieldSessionPhase::restart_goal_foul_choice) && state.session.action && app.content.data->action_menu){
-  const auto& action=*state.session.action;const auto route=action.menu_route;
-  if(route<app.content.data->action_menu->directions.size()){
-   const auto& choices=app.content.data->action_menu->directions[route];
+     state.session.phase==FieldSessionPhase::restart_goal_foul_choice) && state.session.action){
+  const auto& action=*state.session.action;
+  if(const auto view=match_action_menu_view(state.session,*app.content.data)){
+   const auto& choices=view->directions;
    for(unsigned i=0;i<4;++i){
     const bool selected=(action.cursor&128u) && (action.cursor&3u)==i;
-    const auto kind=state.session.phase==FieldSessionPhase::restart_goal_foul_choice && field.side?Menu::keeper_save:Menu::attack;
-    menu_row(i,choices[i],kind,selected,355);
+    menu_row(i,choices[i],view->kind,selected,355);
    }
   }
  } else if(state.session.phase==FieldSessionPhase::ordinary_human_pass_target || state.session.phase==FieldSessionPhase::field_one_two_partner ||
@@ -511,6 +1356,15 @@ void render(HDC dc,const App& app) {
    label(dc,chrome.confirm_each_choice_hint,panel_x,511,280,50,16,ink,false,wrapped);
   }
  }
+ if(!app.password_ui.active) {
+  const bool in_halftime_interval=app.classic_flow.stage==ClassicMatchFlowStage::interval ||
+   (state.session.phase>=FieldSessionPhase::observed_period_display &&
+    state.session.phase<=FieldSessionPhase::observed_interval_restart);
+  if(is_classic_result_overlay_active(app,state))
+   render_classic_result_overlay(dc,app,state,language);
+  else if(in_halftime_interval)
+   render_classic_halftime_banner(dc,app,state,language);
+ }
  label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
  label(dc,chrome.placeholder_Subline,pitch_left,688,780,24,16,RGB(71,94,82),false,aligned);
  if(app.recording)label(dc,chrome.checkpoint_hint,panel_x,627,290,28,17,ink,false,aligned);
@@ -533,6 +1387,7 @@ void render(HDC dc,const App& app) {
   if(message.empty())message=classic_pause_text(language).resume_help;
   label(dc,message,312,354,470,80,18,paper,false,wrapped);
  }
+ if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  render_pass_notice(dc,app,classic_pass_notice_language(language));
 }
 void render_practice_setup(HDC dc,const App& app) {
@@ -691,10 +1546,19 @@ void render_check(const App& app,const std::filesystem::path& destination) {
  if(!output)throw std::runtime_error("Cannot write render check image");
 }
 void advance_classic(App& app) {
- const bool awaiting_placeholder=is_placeholder_presentation_pending(app.state.session.phase);
+ if(app.state.session.phase!=FieldSessionPhase::restart_tactics)app.tactics_ui.initialized_for_restart=false;
+ if(app.state.session.phase<FieldSessionPhase::observed_period_display ||
+    app.state.session.phase>FieldSessionPhase::observed_interval_restart) {
+  app.interval_confirmed=false;
+ }
+ if(app.password_ui.active)return;
+ if(is_classic_halftime_interval(app.state.session) && !app.interval_confirmed)return;
+ if(app.state.session.phase==FieldSessionPhase::restart_tactics)return;
+ const bool awaiting_placeholder=is_placeholder_presentation_pending(app.state.session);
  const bool placeholder_shown=awaiting_placeholder && app.painted_placeholder_sequence==app.state.last_sequence;
  if(awaiting_placeholder && !placeholder_shown)return;
  const auto keys=app.buttons.take(app.state);
+ if(!classic_host_can_step(app.state.session,keys.pressed))return;
  std::string reason,detail;
  try {
   const auto input=client_input(app.state,keys.held,keys.pressed,placeholder_shown);
@@ -705,7 +1569,21 @@ void advance_classic(App& app) {
    detail=std::move(result->diagnostic);
   } else {
    if(app.recording)app.recording->accepted(keys,result->state);
+   auto previous=std::make_unique<MatchRuntimeState>(std::move(app.state));
    app.state=std::move(result->state);
+   try {
+    observe_classic_match_stats_step(*previous,app.state,app.classic_stats);
+    sync_classic_match_flow(app.state,app.classic_flow);
+   } catch(const std::exception&) {}
+   if(app.state.session.phase==FieldSessionPhase::goal_kickoff_pending &&
+      previous->session.phase==FieldSessionPhase::match_result_pending) {
+    sync_bench_slots_from_state(app,true);
+   }
+   if(app.state.session.phase!=FieldSessionPhase::restart_tactics)
+    app.tactics_ui.initialized_for_restart=false;
+   if(app.state.session.phase<FieldSessionPhase::observed_period_display ||
+      app.state.session.phase>FieldSessionPhase::observed_interval_restart)
+    app.interval_confirmed=false;
    if(result->pass_outcome)app.show_pass(*result->pass_outcome);
    return;
   }
@@ -866,8 +1744,47 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(app->classic_playback)app->classic_playback->pause();
   if(!app->practice_setup && !app->loopback)app->paused=true;
   InvalidateRect(window,nullptr,FALSE);return 0;
+ case WM_CHAR:{
+  if(!app->practice && !app->practice_setup && !app->classic_playback && !app->playback && app->password_ui.active) {
+   if(app->password_ui.ignore_next_char) {
+    app->password_ui.ignore_next_char=false;
+    return 0;
+   }
+   if(wparam>=0x20 && wparam<0x7f && app->password_ui.input_text.size()<72u) {
+    app->password_ui.input_text.push_back(static_cast<wchar_t>(wparam));
+    app->password_ui.error.clear();
+    app->password_ui.info.clear();
+    InvalidateRect(window,nullptr,FALSE);
+   }
+   return 0;
+  }
+  return 0;
+ }
  case WM_KEYDOWN:{
   const auto repeated=(lparam&(1LL<<30))!=0;
+  if(!app->practice && !app->practice_setup && !app->classic_playback && !app->playback && app->password_ui.active) {
+   if(wparam==VK_ESCAPE) {
+    app->password_ui.active=false;
+    app->paused=app->password_ui.prior_paused;
+    app->clear_buttons();
+    InvalidateRect(window,nullptr,FALSE);
+   } else if(wparam==VK_RETURN && !repeated) {
+    submit_original_password(*app,app->password_ui.input_text);
+    InvalidateRect(window,nullptr,FALSE);
+   } else if(wparam==VK_BACK) {
+    if(!app->password_ui.input_text.empty())app->password_ui.input_text.pop_back();
+    app->password_ui.error.clear();
+    app->password_ui.info.clear();
+    InvalidateRect(window,nullptr,FALSE);
+   } else if(wparam=='V' && !repeated && (GetKeyState(VK_CONTROL)&0x8000)!=0) {
+    paste_clipboard_into_password(*app);
+    InvalidateRect(window,nullptr,FALSE);
+   } else if(wparam=='C' && !repeated && (GetKeyState(VK_CONTROL)&0x8000)!=0) {
+    if(const auto current=build_current_original_password_string(*app,app->state))
+     copy_password_to_clipboard(*current);
+   }
+   return 0;
+  }
   if(wparam==VK_ESCAPE){DestroyWindow(window);return 0;}
   if(wparam==VK_F5 && app->recording && !repeated) {
    app->paused=true;
@@ -888,6 +1805,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     if(app->classic_playback) {
      try {app->classic_playback->control(*control);app->problem.clear();}
      catch(const std::exception& error){app->classic_playback->pause();app->problem=widen(error.what());}
+     refresh_classic_flow(*app,app->classic_playback->state());
     } else app->playback->control(*control);
     app->practice_timing.reset(PracticeTickSchedule::Clock::now());
     InvalidateRect(window,nullptr,FALSE);
@@ -899,8 +1817,24 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    if(!repeated && key)choose_practice_setup(window,*app,{key,key});
    return 0;
   }
+  if(!app->practice && wparam=='P' && !repeated) {
+   app->password_ui.prior_paused=app->paused;
+   app->password_ui.active=true;
+   app->password_ui.ignore_next_char=true;
+   app->password_ui.error.clear();
+   app->password_ui.info.clear();
+   app->paused=true;
+   app->clear_buttons();
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
   if(wparam==VK_SPACE && !repeated) {
    toggle_pause(window,*app);
+   return 0;
+  }
+  if(!app->paused && is_classic_tactics_active(*app)) {
+   if(!repeated || wparam==VK_UP || wparam==VK_DOWN || wparam==VK_LEFT || wparam==VK_RIGHT)
+    handle_classic_tactics_key(window,*app,wparam);
    return 0;
   }
   if(!app->paused && (!repeated || !app->practice)) {
@@ -970,6 +1904,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     if(count) {
      try {app->classic_playback->advance(count);}
      catch(const std::exception& error){app->classic_playback->pause();app->problem=widen(error.what());}
+     refresh_classic_flow(*app,app->classic_playback->state());
      InvalidateRect(window,nullptr,FALSE);
     }
    }
@@ -1009,7 +1944,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
  case WM_ERASEBKGND:return 1;
  case WM_PAINT:{
   const bool pending=!app->practice && !app->practice_setup && !app->classic_playback && !app->playback && !app->paused &&
-                     IsWindowVisible(window) && !IsIconic(window) && is_placeholder_presentation_pending(app->state.session.phase);
+                     IsWindowVisible(window) && !IsIconic(window) && is_placeholder_presentation_pending(app->state.session);
   const auto update=pending ? CreateRectRgn(0,0,0,0) : nullptr;
   const auto update_kind=update ? GetUpdateRgn(window,update,FALSE) : ERROR;
   PAINTSTRUCT paint{};const auto screen=BeginPaint(window,&paint);RECT client{};GetClientRect(window,&client);
@@ -1277,6 +2212,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const wchar_t* distance_path=nullptr;
   const wchar_t* velocity_path=nullptr;
   const wchar_t* restart_provider_path=nullptr;
+  const wchar_t* password_provider_path=nullptr;
+  std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
   std::optional<ClassicLanguage> language;
@@ -1284,6 +2221,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   for(int i=saved_start ? 4 : 3;i<argc;){const std::wstring option=argv[i++];
    if(option==L"--distance" && i<argc && !distance_path)distance_path=argv[i++];
    else if(option==L"--restart-provider" && i<argc && !restart_provider_path)restart_provider_path=argv[i++];
+   else if(option==L"--password-provider" && i<argc && !password_provider_path)password_provider_path=argv[i++];
+   else if(option==L"--original-password" && i<argc && !original_password_arg)original_password_arg=argv[i++];
    else if(option==L"--manual-ticks" && !app->manual_classic_ticks)app->manual_classic_ticks=true;
    else if(option==L"--record" && i<argc && !record_directory)record_directory=argv[i++];
    else if(watch && option==L"--at-sequence" && i<argc && !replay_sequence)
@@ -1330,15 +2269,28 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   app->content.data=load_shot_content(pack_input);
   if(restart_provider_path)
    app->content.restart_execution_provider=load_restart_execution_provider(pack_bytes,read_match_bytes(restart_provider_path));
+  if(password_provider_path) {
+   std::istringstream password_input(read_match_bytes(password_provider_path));
+   app->original_password_content=read_classic_original_password_content(password_input);
+  }
   if(distance_bytes){std::istringstream input(*distance_bytes);app->content.pass_distance=read_pass_distance_content(input);}
   if(velocity_bytes){std::istringstream input(*velocity_bytes);app->content.ball_velocity=read_ball_velocity_content(input);}
   if(watch) {
    app->classic_playback.emplace(std::filesystem::path(argv[3]),app->content,identity);
    if(replay_sequence)app->classic_playback->seek(*replay_sequence);
+   refresh_classic_flow(*app,app->classic_playback->state());
   } else if(!resume) {
    auto start=std::make_unique<MatchStepResult>(first_match ? create_first_match(config.seed,app->content) : create_match(config,app->content));
    if(start->unsupported)throw std::runtime_error(std::string("Cannot start: ")+capability_name(*start->unsupported));
    app->state=std::move(start->state);
+  }
+  if(!watch) {
+   refresh_classic_flow(*app,app->state);
+   sync_bench_slots_from_state(*app,true);
+   if(original_password_arg) {
+    if(!submit_original_password(*app,*original_password_arg))
+     throw std::runtime_error("Cannot apply --original-password");
+   }
   }
   if(record_directory)app->recording.emplace(*record_directory,app->state,identity);
   }

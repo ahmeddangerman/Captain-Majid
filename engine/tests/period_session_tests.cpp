@@ -1,4 +1,5 @@
 #include "captain/period_session.hpp"
+#include "captain/defender_selection.hpp"
 #include "captain/field_state_io.hpp"
 #include "captain/phase_session_io.hpp"
 #include "captain/shot_content.hpp"
@@ -345,6 +346,211 @@ void run_original_period_cases(const char* pack_name, const char* directory) {
     std::cout << "Produced native period comparisons for " << count << " inputs\n";
 }
 
+void check_submodule_period_ends(const Fixture& fixture) {
+    constexpr FieldSessionPhase period_ends[] = {
+        FieldSessionPhase::period_end,
+        FieldSessionPhase::keeper_area_contact_period_end,
+        FieldSessionPhase::keeper_area_prefix_period_end,
+        FieldSessionPhase::area_pass_nonterminal_period_end,
+        FieldSessionPhase::area_pass_terminal_period_end,
+        FieldSessionPhase::area_pass_capture_period_end,
+        FieldSessionPhase::area_pass_blocked_period_end,
+        FieldSessionPhase::shot_pass_period_end,
+        FieldSessionPhase::area_action4_period_end,
+        FieldSessionPhase::area_action4_restart_period_end
+    };
+    for (const auto p : period_ends) {
+        require(is_classic_period_end_phase(p), "is_classic_period_end_phase missed a period-end phase");
+        require(!is_classic_period_session_phase(p),
+                "Sub-module or generic period_end must remain separate from stopped post-display phases");
+    }
+    for (const auto p : {FieldSessionPhase::observed_period_display, FieldSessionPhase::control_ready,
+                         FieldSessionPhase::keeper_area_contact_added_time, FieldSessionPhase::shot_pass_added_time}) {
+        require(!is_classic_period_end_phase(p), "Non-period-end phase falsely classified as period_end");
+    }
+
+    auto make_lifecycle_base = [](std::uint8_t side, std::uint8_t owner) {
+        PhaseSessionState s{};
+        s.lifecycle = ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match, std::uint8_t{0}, std::uint8_t{11}, std::uint8_t{3}, std::nullopt};
+        s.current.clock = {0, 0, 0, 128, 129};
+        auto& f = s.current.field;
+        f.side = side; f.ball_owner = owner;
+        f.ball_x = side ? std::uint8_t{60} : std::uint8_t{180}; f.ball_y = 124;
+        f.ball_cell = field_cell_at(f.ball_x, f.ball_y);
+        f.elapsed = 1;
+        for (auto& player : f.roster) player = {2, 0, 400};
+        for (auto& m : f.motion) {
+            m.x = static_cast<std::uint16_t>((unsigned(f.ball_x) << 8) | 17u);
+            m.y = static_cast<std::uint16_t>((124u << 8) | 211u);
+        }
+        s.score = MatchScoreContext{1, 1, 0};
+        s.experience = ExperienceState{};
+        s.experience->totals[10] = 0x0100;
+        s.action = ActionContext{1, 1, 0, 0, 0, 0, 0, 5};
+        s.recovery = RecoveryContext{1, 0, 0, 1, 0, 3};
+        s.control = ControlContext{1, 64, 0, 0, 0, 0, 0};
+        s.scheduling = SchedulingContext{};
+        return s;
+    };
+
+    auto verify_retired = [&](const PhaseSessionState& s, const char* label,
+                              std::optional<std::uint8_t> expected_61a = std::nullopt) {
+        validate_phase_session(s);
+        const auto display = fixture.advance(roundtrip(s), {}, ClassicPeriodEvent::tick);
+        const auto& out = display.state;
+        require(out.phase == FieldSessionPhase::observed_period_display &&
+                !out.current.clock.ball_mode && !out.current.clock.script_flags &&
+                !out.pending && !out.shot_progress && !out.clearance_flight && !out.clearance_race &&
+                !out.restart_options && !out.boundary_restart && !out.shot_flight && !out.sampled_field_pass &&
+                !out.ball_trajectory && !out.keeper_decision && !out.kickoff_formation &&
+                !out.kickoff_receiver && !out.keeper_area && !out.area_defense && !out.area_ai_target &&
+                !out.area_contact && !out.area_action4_restart && !out.area_action4_restart_power &&
+                !out.area_action4_restart_pass_counter && !out.area_pass_contact &&
+                (!out.special_move_context || !out.special_move_context->menu),
+                label);
+        if (expected_61a) {
+            require(out.special_move_context && out.special_move_context->retained_area_counter61a == expected_61a,
+                    "keeper_area counter $061A was not transferred before retiring keeper_area");
+        }
+        (void)roundtrip(out);
+        const auto dispatch = fixture.advance(out, {});
+        require(dispatch.state.phase == FieldSessionPhase::observed_period_dispatch, label);
+        (void)roundtrip(dispatch.state);
+    };
+
+    // Generic period_end with kickoff_formation.
+    {
+        auto s = make_lifecycle_base(0, 6);
+        s.phase = FieldSessionPhase::period_end;
+        s.kickoff_formation = KickoffFormationContext{{124, 132}};
+        verify_retired(s, "Generic period_end with kickoff_formation did not retire cleanly");
+    }
+
+    // 1-2. keeper_area_contact_period_end (85) & keeper_area_prefix_period_end (92)
+    {
+        auto base85 = make_lifecycle_base(11, 17);
+        base85.phase = FieldSessionPhase::keeper_area_contact_period_end;
+        base85.action->action = 0; base85.action->menu_route = 1; base85.action->cursor = 1;
+        base85.current.field.selected_defenders = 1;
+        base85.scheduling->selected_ids = {1, 0, 0, 0, 0};
+        base85.recovery->opposing_player = 1;
+        base85.control->facing = 0; base85.control->motion_requested = 16;
+        base85.keeper_area = KeeperAreaContext{255};
+        base85.area_defense = KeeperAreaDefenseContext{{3, 255, 255, 255}, {0, 0, 0, 0}, 0, 0};
+        base85.area_ai_target = PhaseSessionState::AreaAiTarget{0, 0, 20};
+        base85.area_sequence_result = 1;
+        base85.area_contact = AreaContactContext{0, 3, 0, 0, 15, 20, 4, 1, 80, 1, false};
+        base85.special_move_context = SpecialMoveSessionContext{};
+        base85.special_move_context->prepared_strength32 = std::uint16_t{15};
+        base85.special_move_context->move_cost43f = std::uint16_t{20};
+        base85.special_move_context->defense_effect445 = std::uint8_t{0};
+        base85.special_move_context->defense_subtype43e = std::uint8_t{0};
+        base85.keeper_menu_action = std::uint8_t{3};
+        verify_retired(base85, "keeper_area_contact_period_end (85) failed retirement", std::uint8_t{255});
+
+        auto base92 = base85;
+        base92.phase = FieldSessionPhase::keeper_area_prefix_period_end;
+        base92.area_contact.reset();
+        base92.area_defender_cursor = 1;
+        base92.special_move_context->prepared_strength32.reset();
+        verify_retired(base92, "keeper_area_prefix_period_end (92) failed retirement", std::uint8_t{255});
+    }
+
+    // 3-6. area_pass_nonterminal_period_end (122), area_pass_terminal_period_end (127),
+    //      area_pass_capture_period_end (145), area_pass_blocked_period_end (149)
+    {
+        auto pass_base = make_lifecycle_base(11, 17);
+        pass_base.action->action = 1; pass_base.action->menu_route = 1;
+        pass_base.saved_ball_flight_flag = 1;
+        pass_base.area_ai_target = PhaseSessionState::AreaAiTarget{18, pass_base.current.field.ball_cell, 20};
+        pass_base.shot_flight = ShotFlightContext{4, pass_base.current.field.ball_cell, 255, false};
+        pass_base.ball_trajectory = BallTrajectoryContext{
+            static_cast<std::uint16_t>((unsigned(pass_base.current.field.ball_x) << 8) | 17u),
+            static_cast<std::uint16_t>((124u << 8) | 211u), 0, 0, 3, 1};
+        pass_base.current.field.selected_defenders = 1;
+        pass_base.scheduling->selected_ids = {1, 0, 0, 0, 0};
+        pass_base.recovery->opposing_player = 1;
+        pass_base.area_pass_contact = AreaPassContactContext{1, 30};
+
+        auto p122 = pass_base;
+        p122.phase = FieldSessionPhase::area_pass_nonterminal_period_end;
+        p122.area_sequence_result = 1;
+        p122.area_contact = AreaContactContext{0, 2, 0, 0, 12, 30, 3, 0, 80, 1, false};
+        verify_retired(p122, "area_pass_nonterminal_period_end (122) failed retirement");
+
+        auto p127 = pass_base;
+        p127.phase = FieldSessionPhase::area_pass_terminal_period_end;
+        p127.area_sequence_result = 2;
+        p127.area_contact = AreaContactContext{0, 2, 0, 0, 12, 30, 8, 2, 70, 2, false};
+        verify_retired(p127, "area_pass_terminal_period_end (127) failed retirement");
+
+        auto p145 = pass_base;
+        p145.phase = FieldSessionPhase::area_pass_capture_period_end;
+        p145.current.field.side = 0; p145.current.field.ball_owner = 1;
+        p145.current.field.selected_defenders = 0; p145.scheduling->selected_ids.fill(0);
+        p145.recovery->ball_variant = 0; p145.area_sequence_result = 3;
+        p145.area_contact = AreaContactContext{0, 2, 0, 0, 12, 30, 8, 2, 70, 3, false};
+        verify_retired(p145, "area_pass_capture_period_end (145) failed retirement");
+
+        auto p149 = p145;
+        p149.phase = FieldSessionPhase::area_pass_blocked_period_end;
+        p149.area_sequence_result = 2;
+        p149.area_contact->result = 2;
+        verify_retired(p149, "area_pass_blocked_period_end (149) failed retirement");
+    }
+
+    // 7. shot_pass_period_end (159)
+    {
+        auto p159 = make_lifecycle_base(0, 7);
+        p159.phase = FieldSessionPhase::shot_pass_period_end;
+        p159.action->action = 0; p159.action->menu_route = 0;
+        p159.saved_ball_flight_flag = 1;
+        p159.recovery->ball_variant = 0; p159.recovery->opposing_player = 12;
+        p159.current.field.selected_defenders = 1;
+        p159.scheduling->selected_ids = {12, 0, 0, 0, 0};
+        p159.human_defense_choices = HumanDefenseChoices{};
+        p159.human_defense_choices->actions = {2, 255, 255, 255, 255};
+        p159.shot_flight = ShotFlightContext{10, p159.current.field.ball_cell, 255, true};
+        p159.ball_trajectory = BallTrajectoryContext{
+            static_cast<std::uint16_t>((unsigned(p159.current.field.ball_x) << 8) | 17u),
+            static_cast<std::uint16_t>((124u << 8) | 211u), 0, 0, 3, 1};
+        p159.area_pass_contact = AreaPassContactContext{0, 32};
+        p159.area_sequence_result = 0;
+        p159.area_contact = AreaContactContext{0, 2, 0, 0, 16, 32, 0, 0, 255, 0, false};
+        verify_retired(p159, "shot_pass_period_end (159) failed retirement");
+    }
+
+    // 8-9. area_action4_period_end (168) & area_action4_restart_period_end (184)
+    {
+        auto p168 = make_lifecycle_base(11, 17);
+        p168.phase = FieldSessionPhase::area_action4_period_end;
+        p168.action->action = 4; p168.action->menu_route = 1;
+        p168.recovery->ball_variant = 0;
+        p168.area_defense = KeeperAreaDefenseContext{};
+        p168.area_ai_target = PhaseSessionState::AreaAiTarget{};
+        p168.area_sequence_result = 0;
+        p168.special_move_context = SpecialMoveSessionContext{};
+        p168.special_move_context->story_stage2b = std::uint8_t{3};
+        verify_retired(p168, "area_action4_period_end (168) failed retirement");
+
+        auto p184 = make_lifecycle_base(11, 14);
+        p184.phase = FieldSessionPhase::area_action4_restart_period_end;
+        p184.action->action = 4; p184.action->menu_route = 3;
+        p184.recovery->ball_variant = 0; p184.recovery->opposing_player = 0;
+        p184.current.field.elapsed = 19;
+        p184.current.field.selected_defenders = 1; p184.scheduling->selected_ids = {0, 0, 0, 0, 0};
+        p184.area_defense = KeeperAreaDefenseContext{};
+        p184.area_ai_target = PhaseSessionState::AreaAiTarget{};
+        p184.area_sequence_result = 1;
+        p184.area_contact = AreaContactContext{0, 6, 0, 0, 15, 20, 4, 1, 90, 1, false};
+        p184.area_action4_restart = AreaAction4RestartContext{1, 0, 6};
+        p184.area_action4_restart_power = AreaAction4RestartPowerContext{20, 21};
+        p184.special_move_context = SpecialMoveSessionContext{};
+        p184.special_move_context->story_stage2b = std::uint8_t{3};
+        verify_retired(p184, "area_action4_restart_period_end (184) failed retirement");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -364,6 +570,7 @@ int main(int argc, char** argv) {
         require(argc == 1, "usage: period-session-tests [--original PACK PRIVATE_CASE_DIRECTORY]");
         const Fixture fixture;
         check_special_flag_provenance();
+        check_submodule_period_ends(fixture);
         check_interval(fixture, ClassicMatchPeriod::first_half, 1, 180, 0, 250);
         check_interval(fixture, ClassicMatchPeriod::second_half, 2, 90, 11, 300);
         check_interval(fixture, ClassicMatchPeriod::extra_first_half, 3, 90, 0, 200);

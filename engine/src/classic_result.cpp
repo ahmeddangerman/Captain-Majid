@@ -114,6 +114,10 @@ ClassicPeriodResolution resolve_classic_period_end(
     throw std::invalid_argument("Unsupported Classic match period");
 }
 
+std::uint16_t original_classic_regulation_half_clock(std::uint8_t team) noexcept {
+    return team==14u || team==18u || team>=26u?210u:180u;
+}
+
 ClassicPeriodResolution resolve_original_classic_period_end(
     ClassicMatchPeriod finished_period,
     const MatchScoreContext& score,
@@ -122,9 +126,7 @@ ClassicPeriodResolution resolve_original_classic_period_end(
 
     ClassicPeriodConfig config{};
     // Bank30:$D155..$D193 uses the extended regulation row for these opponents.
-    if (original.opponent_team == 14u || original.opponent_team == 18u || original.opponent_team >= 26u) {
-        config.regulation_half_clock = 210u;
-    }
+    config.regulation_half_clock = original_classic_regulation_half_clock(original.opponent_team);
 
     // Bank0:$818B..$81D8 uses the campaign-stage policy table at $83BA.
     if (original.stage >= 6u && original.stage <= 10u) {

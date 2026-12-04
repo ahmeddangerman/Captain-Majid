@@ -8,6 +8,8 @@
 
 namespace captain {
 
+struct MatchRuntimeState;
+
 // Native match-statistics aggregator for result/summary screens. This is an
 // enhancement layer: the original cartridge does not display these totals, and
 // nothing here feeds back into Classic gameplay decisions.
@@ -67,5 +69,12 @@ std::uint8_t classic_possession_percent(const ClassicMatchStats& stats, std::uin
 
 // Confirms aggregate goals and goal records agree with the match score (left = home, right = away).
 void verify_classic_stats_against_score(const ClassicMatchStats& stats, const MatchScoreContext& score);
+
+// Non-invasive runtime step observer: derives stat events from an accepted
+// step_match transition (before -> after) and appends them to stats.
+void observe_classic_match_stats_step(
+    const MatchRuntimeState& before,
+    const MatchRuntimeState& after,
+    ClassicMatchStats& stats);
 
 } // namespace captain

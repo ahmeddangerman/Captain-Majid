@@ -1,9 +1,11 @@
 #include "captain/ai_action_candidate.hpp"
+#include "captain/defender_selection.hpp"
 #include "captain/shot_content.hpp"
 #include "captain/area_ai_session.hpp"
 #include <fstream>
 #include <iostream>
 #include <string>
+namespace { constexpr std::uint8_t u8(unsigned v) noexcept { return static_cast<std::uint8_t>(v); } }
 int main(int argc,char** argv) try {
  for (unsigned v : {0u,1u,2u,255u}) {
   if (captain::resolve_goal_area_action_subtype(0,0,static_cast<std::uint8_t>(v))!=v) return 1;
@@ -32,7 +34,7 @@ int main(int argc,char** argv) try {
   while(std::cin>>carrier>>x>>y) {
    if(carrier>255 || x>255 || y>255)return 2;
    for(auto& position:positions)for(auto& axis:position){unsigned value;if(!(std::cin>>value) || value>255)return 2;axis=static_cast<std::uint8_t>(value);}
-   auto result=captain::choose_ordinary_one_two_recipient(carrier,x,y,positions);
+   auto result=captain::choose_ordinary_one_two_recipient(u8(carrier),u8(x),u8(y),positions);
    std::cout<<(result ? int(*result) : -1)<<'\n';
   }
   return std::cin.eof()?0:2;
@@ -54,7 +56,7 @@ int main(int argc,char** argv) try {
   while(std::cin>>id>>flags>>alternate>>x>>y>>random>>variant){
    for(auto& t:teammates){unsigned value;if(!(std::cin>>value) || value>255)return 2;t=static_cast<std::uint8_t>(value);}
    if(id>255 || flags>255 || alternate>255 || x>255 || y>255 || random>255 || variant>255)return 2;
-   try{std::cout<<unsigned(captain::choose_generic_ai_pass_defense(id,flags,alternate,x,y,random,variant,teammates,content.field_players,*content.ai_pass_defense))<<'\n';}
+   try{std::cout<<unsigned(captain::choose_generic_ai_pass_defense(u8(id),u8(flags),u8(alternate),u8(x),u8(y),u8(random),u8(variant),teammates,content.field_players,*content.ai_pass_defense))<<'\n';}
    catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
   return std::cin.eof()?0:2;
@@ -65,7 +67,7 @@ int main(int argc,char** argv) try {
   unsigned id,flags,alternate,x,y,random;
   while(std::cin>>id>>flags>>alternate>>x>>y>>random){
    if(id>255 || flags>255 || alternate>255 || x>255 || y>255 || random>255)return 2;
-   try{std::cout<<unsigned(captain::choose_generic_ai_goal_area_pass_defense(id,flags,alternate,x,y,random,content.field_players,*content.ai_area_choice,*content.ai_pass_defense))<<'\n';}
+   try{std::cout<<unsigned(captain::choose_generic_ai_goal_area_pass_defense(u8(id),u8(flags),u8(alternate),u8(x),u8(y),u8(random),content.field_players,*content.ai_area_choice,*content.ai_pass_defense))<<'\n';}
    catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
   return std::cin.eof()?0:2;
@@ -76,7 +78,7 @@ int main(int argc,char** argv) try {
   while(std::cin>>type>>flags>>alternate>>x>>y>>random>>variant){
    for(auto& t:teammates){unsigned value;if(!(std::cin>>value) || value>255)return 2;t=static_cast<std::uint8_t>(value);}
    if(type>255 || flags>255 || alternate>255 || x>255 || y>255 || random>255 || variant>255)return 2;
-   try{std::cout<<unsigned(captain::choose_ordinary_ai_pass_defense(type,flags,alternate,x,y,random,variant,teammates,*content.ai_pass_defense))<<'\n';}
+   try{std::cout<<unsigned(captain::choose_ordinary_ai_pass_defense(u8(type),u8(flags),u8(alternate),u8(x),u8(y),u8(random),u8(variant),teammates,*content.ai_pass_defense))<<'\n';}
    catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
   return std::cin.eof()?0:2;
@@ -87,7 +89,7 @@ int main(int argc,char** argv) try {
   unsigned type,flags,alternate,x,y,random;
   while(std::cin>>type>>flags>>alternate>>x>>y>>random){
    if(type>255 || flags>255 || alternate>255 || x>255 || y>255 || random>255)return 2;
-   try{const auto result=captain::choose_ai_pass_defense_candidate(type,flags,alternate,x,y,random,*content.ai_pass_defense);std::cout<<unsigned(result.category)<<' '<<unsigned(result.row)<<' '<<unsigned(result.candidate)<<'\n';}
+   try{const auto result=captain::choose_ai_pass_defense_candidate(u8(type),u8(flags),u8(alternate),u8(x),u8(y),u8(random),*content.ai_pass_defense);std::cout<<unsigned(result.category)<<' '<<unsigned(result.row)<<' '<<unsigned(result.candidate)<<'\n';}
    catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
   return std::cin.eof()?0:2;
@@ -98,7 +100,7 @@ int main(int argc,char** argv) try {
   unsigned type,flags,alt,route,random;
   while(std::cin>>type>>flags>>alt>>route>>random){
    if(type>255 || flags>255 || alt>255 || route>255 || random>255)return 2;
-   try {const auto result=captain::choose_opponent_keeper_action({11,static_cast<std::uint8_t>(type),static_cast<std::uint8_t>(flags),static_cast<std::uint8_t>(alt),0},content.goalkeepers,route,random,*content.ai_keeper_choice);
+   try {const auto result=captain::choose_opponent_keeper_action({11,u8(type),u8(flags),u8(alt),0},content.goalkeepers,u8(route),u8(random),*content.ai_keeper_choice);
     std::cout<<unsigned(result.action)<<' '<<unsigned(result.subtype)<<'\n';
    } catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -109,11 +111,11 @@ int main(int argc,char** argv) try {
   unsigned flags,alt,carrier,x,y,first,second,variant;
   while(std::cin>>flags>>alt>>carrier>>x>>y>>first>>second>>variant) {
    std::array<std::array<std::uint8_t,2>,10> positions{};
-   for(auto& p:positions)for(auto& v:p){unsigned n;if(!(std::cin>>n)||n>255)return 2;v=n;}
+   for(auto& p:positions)for(auto& v:p){unsigned n;if(!(std::cin>>n)||n>255)return 2;v=u8(n);}
    if(flags>255||alt>255||carrier>255||x>255||y>255||first>255||second>255||variant>255)return 2;
-   try {const auto c=captain::choose_generic_goal_area_candidate(carrier,flags,alt,x,y,first,content.field_players,*content.ai_goal_area_choice,*content.ai_area_choice);
+   try {const auto c=captain::choose_generic_goal_area_candidate(u8(carrier),u8(flags),u8(alt),u8(x),u8(y),u8(first),content.field_players,*content.ai_goal_area_choice,*content.ai_area_choice);
     std::cout<<unsigned(c.category)<<' '<<unsigned(c.row)<<' '<<unsigned(c.candidate)<<' ';
-    try {const auto r=captain::plan_generic_goal_area_pass(carrier,flags,alt,x,y,first,second,variant,positions,content.field_players,*content.ai_goal_area_choice,*content.ai_area_choice);
+    try {const auto r=captain::plan_generic_goal_area_pass(u8(carrier),u8(flags),u8(alt),u8(x),u8(y),u8(first),u8(second),u8(variant),positions,content.field_players,*content.ai_goal_area_choice,*content.ai_area_choice);
      std::cout<<unsigned(r.action)<<' '<<unsigned(r.subtype)<<' '<<unsigned(r.random_first)<<' '<<(r.recipient?int(*r.recipient):-1)<<' '<<(r.cell?int(*r.cell):-1)<<'\n';}
     catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
@@ -126,13 +128,13 @@ int main(int argc,char** argv) try {
   unsigned flags,alt,carrier,x,y,first,second;
   while(std::cin>>flags>>alt>>carrier>>x>>y>>first>>second) {
    std::array<std::array<std::uint8_t,2>,10> positions{};
-   for(auto& p:positions)for(auto& v:p){unsigned n;if(!(std::cin>>n)||n>255)return 2;v=n;}
+   for(auto& p:positions)for(auto& v:p){unsigned n;if(!(std::cin>>n)||n>255)return 2;v=u8(n);}
    if(flags>255||alt>255||carrier>255||x>255||y>255||first>255||second>255)return 2;
-   try {const auto c=captain::choose_generic_ai_field_candidate(carrier,flags,alt,x,y,first,content.field_players,*content.ai_field_choice);
+   try {const auto c=captain::choose_generic_ai_field_candidate(u8(carrier),u8(flags),u8(alt),u8(x),u8(y),u8(first),content.field_players,*content.ai_field_choice);
     std::cout<<unsigned(c.category)<<' '<<unsigned(c.row)<<' '<<unsigned(c.candidate)<<' ';
     if(c.candidate==1 && content.ai_field_choice->no_variant_zero_shot_options && (*content.ai_field_choice->no_variant_zero_shot_options)[0]) {std::cout<<"0 0 "<<first<<" -1 -1\n";continue;}
     if(c.candidate==3 && content.ai_field_choice->empty_action2_options && (*content.ai_field_choice->empty_action2_options)[0]) {std::cout<<"2 0 "<<first<<" -1 -1\n";continue;}
-    try {const auto r=captain::plan_generic_ai_field_pass(carrier,flags,alt,x,y,first,second,positions,content.field_players,*content.ai_field_choice,*content.ai_area_choice);
+    try {const auto r=captain::plan_generic_ai_field_pass(u8(carrier),u8(flags),u8(alt),u8(x),u8(y),u8(first),u8(second),positions,content.field_players,*content.ai_field_choice,*content.ai_area_choice);
      std::cout<<unsigned(r.action)<<' '<<unsigned(r.subtype)<<' '<<unsigned(r.random_first)<<' '<<(r.recipient?int(*r.recipient):-1)<<' '<<(r.cell?int(*r.cell):-1)<<'\n';}
     catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
@@ -145,9 +147,9 @@ int main(int argc,char** argv) try {
   unsigned type,flags,alt,carrier,x,y,first,second;
   while(std::cin>>type>>flags>>alt>>carrier>>x>>y>>first>>second) {
    std::array<std::array<std::uint8_t,2>,10> positions{};
-   for(auto& p:positions)for(auto& v:p){unsigned n;if(!(std::cin>>n)||n>255)return 2;v=n;}
+   for(auto& p:positions)for(auto& v:p){unsigned n;if(!(std::cin>>n)||n>255)return 2;v=u8(n);}
    if(type>255||flags>255||alt>255||carrier>255||x>255||y>255||first>255||second>255)return 2;
-   try {const auto r=captain::plan_ai_field_pass_candidate(type,flags,alt,carrier,x,y,first,second,positions,*content.ai_field_choice,*content.ai_area_choice);
+   try {const auto r=captain::plan_ai_field_pass_candidate(u8(type),u8(flags),u8(alt),u8(carrier),u8(x),u8(y),u8(first),u8(second),positions,*content.ai_field_choice,*content.ai_area_choice);
     std::cout<<unsigned(r.action)<<' '<<unsigned(r.subtype)<<' '<<unsigned(r.random_first)<<' '<<(r.recipient?int(*r.recipient):-1)<<' '<<(r.cell?int(*r.cell):-1)<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -159,7 +161,7 @@ int main(int argc,char** argv) try {
   unsigned type,flags,alt,x,y,r;
   while(std::cin>>type>>flags>>alt>>x>>y>>r) {
    if(type>255 || flags>255 || alt>255 || x>255 || y>255 || r>255)return 2;
-   try {const auto result=captain::choose_ai_field_candidate(type,flags,alt,x,y,r,*content.ai_field_choice);
+   try {const auto result=captain::choose_ai_field_candidate(u8(type),u8(flags),u8(alt),u8(x),u8(y),u8(r),*content.ai_field_choice);
     std::cout<<unsigned(result.category)<<' '<<unsigned(result.row)<<' '<<unsigned(result.candidate)<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -181,7 +183,7 @@ int main(int argc,char** argv) try {
   unsigned id,type,flags,alt,level,attack,attack_subtype,variant,defense,subtype,incoming,first,second;
   while(std::cin>>id>>type>>flags>>alt>>level>>attack>>attack_subtype>>variant>>defense>>subtype>>incoming>>first>>second) {
    if(id>255||type>255||flags>255||alt>255||level>255||attack>255||attack_subtype>255||variant>255||defense>255||subtype>255||incoming>65535||first>255||second>255)return 2;
-   try {const auto r=captain::compare_area_defender({static_cast<std::uint8_t>(id),static_cast<std::uint8_t>(type),static_cast<std::uint8_t>(flags),static_cast<std::uint8_t>(alt),static_cast<std::uint8_t>(level)},attack,attack_subtype,variant,defense,subtype,incoming,first,second,content);
+   try {const auto r=captain::compare_area_defender({u8(id),u8(type),u8(flags),u8(alt),u8(level)},u8(attack),u8(attack_subtype),u8(variant),u8(defense),u8(subtype),static_cast<std::uint16_t>(incoming),u8(first),u8(second),content);
     const auto& c=r.comparison;std::cout<<r.defender.energy.stamina<<' '<<r.defender.energy.cost<<' '<<unsigned(r.defender.preparation.move_effect)<<' '<<c.defender_power<<' '<<unsigned(c.strength)<<' '<<unsigned(c.loss)<<' '<<unsigned(c.score)<<' '<<unsigned(c.result_code)<<' '<<unsigned(c.subtype)<<' '<<c.incoming_power<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -192,7 +194,7 @@ int main(int argc,char** argv) try {
   unsigned id,type,flags,alt,level,attack,attack_subtype,variant,defense,subtype;
   while(std::cin>>id>>type>>flags>>alt>>level>>attack>>attack_subtype>>variant>>defense>>subtype) {
    if(id>255||type>255||flags>255||alt>255||level>255||attack>255||attack_subtype>255||variant>255||defense>255||subtype>255)return 2;
-   try {const auto r=captain::prepare_area_defender({static_cast<std::uint8_t>(id),static_cast<std::uint8_t>(type),static_cast<std::uint8_t>(flags),static_cast<std::uint8_t>(alt),static_cast<std::uint8_t>(level)},attack,attack_subtype,variant,defense,subtype,content);
+   try {const auto r=captain::prepare_area_defender({u8(id),u8(type),u8(flags),u8(alt),u8(level)},u8(attack),u8(attack_subtype),u8(variant),u8(defense),u8(subtype),content);
     std::cout<<unsigned(r.preparation.base_strength)<<' '<<unsigned(r.preparation.move_effect)<<' '<<r.energy.cost<<' '<<r.energy.stamina<<' '<<r.energy.weakened<<' '<<r.energy.carry<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -203,7 +205,7 @@ int main(int argc,char** argv) try {
   unsigned id,type,flags,alt,level,action,variant,subtype,first,second;
   while(std::cin>>id>>type>>flags>>alt>>level>>action>>variant>>subtype>>first>>second) {
    if(id>255||type>255||flags>255||alt>255||level>255||action>255||variant>255||subtype>255||first>255||second>255)return 2;
-   try {auto r=captain::prepare_opponent_area_action({static_cast<std::uint8_t>(id),static_cast<std::uint8_t>(type),static_cast<std::uint8_t>(flags),static_cast<std::uint8_t>(alt),static_cast<std::uint8_t>(level)},action,variant,subtype,first,second,content);
+   try {auto r=captain::prepare_opponent_area_action({u8(id),u8(type),u8(flags),u8(alt),u8(level)},u8(action),u8(variant),u8(subtype),u8(first),u8(second),content);
     std::cout<<r.preparation.stamina_cost<<' '<<unsigned(r.preparation.move_effect)<<' '<<unsigned(r.move_flags)<<' '<<r.action_power.power<<' '<<unsigned(r.action_power.subtype)<<' '<<r.energy.stamina<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -215,9 +217,9 @@ int main(int argc,char** argv) try {
   unsigned type,flags,alt,carrier,x,y,r,s,variant;
   while(std::cin>>type>>flags>>alt>>carrier>>x>>y>>r>>s>>variant) {
    std::array<std::array<std::uint8_t,2>,10> positions{};
-   for(auto& position:positions)for(auto& value:position){unsigned n;if(!(std::cin>>n)||n>255)return 2;value=n;}
+   for(auto& position:positions)for(auto& value:position){unsigned n;if(!(std::cin>>n)||n>255)return 2;value=u8(n);}
    if(type>255||flags>255||alt>255||carrier>255||x>255||y>255||r>255||s>255||variant>255)return 2;
-   try {const auto result=captain::plan_ai_area_action(type,flags,alt,carrier,x,y,r,s,variant,positions,*content.ai_area_choice);
+   try {const auto result=captain::plan_ai_area_action(u8(type),u8(flags),u8(alt),u8(carrier),u8(x),u8(y),u8(r),u8(s),u8(variant),positions,*content.ai_area_choice);
     std::cout<<unsigned(result.action)<<' '<<unsigned(result.subtype)<<' '<<unsigned(result.random_first)<<' '<<(result.recipient?int(*result.recipient):-1)<<' '<<(result.cell?int(*result.cell):-1)<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -229,9 +231,9 @@ int main(int argc,char** argv) try {
   unsigned type,flags,alt,carrier,x,r,s;
   while(std::cin>>type>>flags>>alt>>carrier>>x>>r>>s) {
    std::array<std::array<std::uint8_t,2>,10> positions{};
-   for(auto& position:positions)for(auto& value:position){unsigned n;if(!(std::cin>>n)||n>255)return 2;value=n;}
+   for(auto& position:positions)for(auto& value:position){unsigned n;if(!(std::cin>>n)||n>255)return 2;value=u8(n);}
    if(type>255||flags>255||alt>255||carrier>255||x>255||r>255||s>255)return 2;
-   try {const auto result=captain::choose_profiled_ai_area_recipient(type,flags,alt,carrier,x,r,s,positions,*content.ai_area_choice);
+   try {const auto result=captain::choose_profiled_ai_area_recipient(u8(type),u8(flags),u8(alt),u8(carrier),u8(x),u8(r),u8(s),positions,*content.ai_area_choice);
     std::cout<<unsigned(result.action)<<' '<<unsigned(result.random_first)<<' '<<(result.recipient?int(*result.recipient):-1)<<' '<<(result.cell?int(*result.cell):-1)<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -241,9 +243,9 @@ int main(int argc,char** argv) try {
   unsigned entry,carrier,x,r,s;
   while(std::cin>>entry>>carrier>>x>>r>>s) {
    std::array<std::array<std::uint8_t,2>,10> positions{};
-   for(auto& position:positions)for(auto& value:position){unsigned n;if(!(std::cin>>n)||n>255)return 2;value=n;}
+   for(auto& position:positions)for(auto& value:position){unsigned n;if(!(std::cin>>n)||n>255)return 2;value=u8(n);}
    if(entry>255||carrier>255||x>255||r>255||s>255)return 2;
-   try {const auto result=captain::choose_ai_area_recipient(entry,carrier,x,r,s,positions);
+   try {const auto result=captain::choose_ai_area_recipient(u8(entry),u8(carrier),u8(x),u8(r),u8(s),positions);
     std::cout<<unsigned(result.action)<<' '<<unsigned(result.random_first)<<' '<<(result.recipient?int(*result.recipient):-1)<<' '<<(result.cell?int(*result.cell):-1)<<'\n';
    }catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
   }
@@ -257,10 +259,10 @@ int main(int argc,char** argv) try {
    if(type>255||flags>255||alt>255||x>255||y>255||r>255)return 2;
    try {
     if(std::string(argv[1])=="--action") {
-     const auto result=captain::choose_ai_area_action(type,flags,alt,x,y,r,*content.ai_area_choice);
+     const auto result=captain::choose_ai_area_action(u8(type),u8(flags),u8(alt),u8(x),u8(y),u8(r),*content.ai_area_choice);
      std::cout<<unsigned(result.action)<<' '<<unsigned(result.subtype)<<'\n';
     } else {
-     const auto result=captain::choose_ai_area_candidate(type,flags,alt,x,y,r,*content.ai_area_choice);
+     const auto result=captain::choose_ai_area_candidate(u8(type),u8(flags),u8(alt),u8(x),u8(y),u8(r),*content.ai_area_choice);
      std::cout<<unsigned(result.category)<<' '<<unsigned(result.row)<<' '<<unsigned(result.candidate)<<'\n';
     }
    } catch(const std::invalid_argument&){std::cout<<"unsupported\n";}
@@ -271,7 +273,7 @@ int main(int argc,char** argv) try {
   unsigned a,b,c,d,r;
   while(std::cin>>a>>b>>c>>d>>r) {
    if(a>255 || b>255 || c>255 || d>255 || r>255)return 2;
-   std::cout<<unsigned(captain::choose_ai_action_candidate({{static_cast<std::uint8_t>(a),static_cast<std::uint8_t>(b),static_cast<std::uint8_t>(c),static_cast<std::uint8_t>(d)}},r))<<'\n';
+   std::cout<<unsigned(captain::choose_ai_action_candidate({{u8(a),u8(b),u8(c),u8(d)}},u8(r)))<<'\n';
   }
   return std::cin.eof()?0:2;
  }
@@ -334,13 +336,13 @@ int main(int argc,char** argv) try {
  if(captain::choose_ordinary_ai_pass_defense(23,0,0,108,124,0,0,home_types,pass_defense)!=0)return 1;
  pass_defense.block_options[23]=captain::AiPassDefenseSpecial{1,{}};
  try {captain::choose_ordinary_ai_pass_defense(23,0,0,108,124,0,0,home_types,pass_defense);return 1;}catch(const std::invalid_argument&){}
- pass_defense.block_options[23]=captain::AiPassDefenseSpecial{2,24};
+ pass_defense.block_options[23]=captain::AiPassDefenseSpecial{2,std::uint8_t{24}};
  if(captain::choose_ordinary_ai_pass_defense(23,0,0,108,124,0,0,home_types,pass_defense)!=0)return 1;
  home_types[9]=24;
  try {captain::choose_ordinary_ai_pass_defense(23,0,0,108,124,0,0,home_types,pass_defense);return 1;}catch(const std::invalid_argument&){}
  if(captain::choose_ordinary_ai_pass_defense(23,0,0,108,124,0,1,home_types,pass_defense)!=0)return 1;
  for(unsigned r=0;r<256;++r)
-  if(captain::choose_ai_action_candidate(candidates,r)!=(r&7u))return 1;
+  if(captain::choose_ai_action_candidate(candidates,u8(r))!=(r&7u))return 1;
  const std::array<std::uint8_t,4> duplicates{{0x99,0x99,0x99,0x92}};
  if(captain::choose_ai_action_candidate(duplicates,6)!=9 || captain::choose_ai_action_candidate(duplicates,7)!=2)return 1;
  captain::AiAreaChoiceContent synthetic{};synthetic.profile_rows={0};synthetic.cells[0]={5,32};synthetic.rows.resize(1);
@@ -356,5 +358,30 @@ int main(int argc,char** argv) try {
  if(goal_candidate.category!=32 || goal_candidate.candidate!=2)return 1;
  const auto goal_pass=captain::plan_generic_goal_area_pass(16,0,0,51,124,0,0,1,teammates,generic_field,goal_ai,synthetic);
  if(goal_pass.action!=1 || goal_pass.recipient!=20 || goal_pass.subtype)return 1;
+ captain::AiAreaChoiceContent plan_area{};
+ plan_area.cells[0]={captain::field_cell_at(static_cast<std::uint8_t>(183u^255u),static_cast<std::uint8_t>(152u^255u)),0};
+ plan_area.profile_rows.assign(86,0);plan_area.recipient_profile_rows.assign(86,0);
+ plan_area.rows.resize(1);plan_area.rows[0][12]=0x21;plan_area.rows[0][13]=0x30;
+ plan_area.recipient_rows.resize(2);
+ plan_area.recipient_rows[0].fill(12); // Preferred slot 13, strategy 0.
+ plan_area.recipient_rows[1].fill(13); // Preferred slot 13, strategy 1 (mutates random on fallback).
+ for(const auto variant:{std::uint8_t{1},std::uint8_t{2}}) {
+  const auto pass119=captain::plan_ai_area_action(119,0,0,12,183,152,0,0,variant,teammates,plan_area);
+  if(pass119.action!=1 || pass119.subtype || pass119.recipient!=13 || pass119.cell!=captain::field_cell_at(teammates[1][0],teammates[1][1]))return 1;
+  const auto alt119=captain::plan_ai_area_action(35,128,119,12,183,152,0,0,variant,teammates,plan_area);
+  if(alt119.action!=1 || alt119.subtype || alt119.recipient!=13 || alt119.cell!=pass119.cell)return 1;
+  const auto clear119=captain::plan_ai_area_action(119,0,0,12,183,152,1,0,variant,teammates,plan_area);
+  if(clear119.action!=6 || clear119.subtype || clear119.recipient)return 1;
+  const auto sub119=captain::plan_ai_area_action(119,0,0,12,183,152,2,0,variant,teammates,plan_area);
+  if(sub119.action!=6 || sub119.subtype!=1 || sub119.recipient)return 1;
+ }
+ plan_area.recipient_profile_rows[120-35]=1;
+ std::array<std::array<std::uint8_t,2>,10> ahead_teammates{};ahead_teammates.fill({200,120});
+ const auto fallback120=captain::plan_ai_area_action(120,0,0,12,183,152,0,0,2,ahead_teammates,plan_area);
+ if(fallback120.action!=4 || fallback120.subtype || fallback120.random_first!=128 || fallback120.recipient)return 1;
+ try {captain::plan_ai_area_action(119,0,0,12,183,152,0,0,0,teammates,plan_area);return 1;}catch(const std::invalid_argument&){}
+ try {captain::plan_ai_area_action(121,0,0,12,183,152,0,0,1,teammates,plan_area);return 1;}catch(const std::invalid_argument&){}
+ plan_area.recipient_profile_rows.resize(84);
+ try {captain::plan_ai_area_action(119,0,0,12,183,152,0,0,1,teammates,plan_area);return 1;}catch(const std::invalid_argument&){}
  std::cout<<"AI candidate selection checks passed\n";
 } catch(const std::exception& e) { std::cerr << e.what() << "\n"; return 2; }

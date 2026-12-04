@@ -33,7 +33,7 @@ function Get-ContentIdentity([byte[]]$Pack, [byte[]]$DistancePart, [byte[]]$Velo
 $saved = [System.IO.File]::ReadAllBytes((Join-Path $Recording 'start.cmjmatch'))
 if ($saved.Length -lt 49 -or
     [System.Text.Encoding]::ASCII.GetString($saved, 0, 8) -cne 'CMJMATCH' -or
-    $saved[8] -lt 1 -or $saved[8] -gt 20 -or
+    $saved[8] -lt 1 -or $saved[8] -gt 21 -or
     ([uint64][BitConverter]::ToUInt32($saved, 9) + 17) -ne $saved.Length) {
     throw 'Invalid recording header.'
 }

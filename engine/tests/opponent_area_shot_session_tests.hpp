@@ -59,18 +59,18 @@ inline PhaseSessionState field_fixture() {
 inline void malformed_context_units() {
  using State=PhaseSessionState;
  const std::vector<void(*)(State&)> invalidators={
-  [](State& s){s.ordinary_pass_recipient=1;},[](State& s){s.human_pass_steps=1;},
+   [](State& s){s.ordinary_pass_recipient=std::uint8_t{1};},[](State& s){s.human_pass_steps=std::uint8_t{1};},
   [](State& s){s.restart_options=RestartOptionsContext{};},[](State& s){s.sampled_field_pass=SampledFieldPassContext{};},
-  [](State& s){s.human_pass_cursor=0;},[](State& s){s.keeper_menu_action=0;},
-  [](State& s){s.area_special_option=0;},[](State& s){s.area_special_cursor=1;},[](State& s){s.area_special_pressed=1;},
-  [](State& s){s.area_special_decision=State::SpecialDecision{};},[](State& s){s.kickoff_receiver=1;},
+   [](State& s){s.human_pass_cursor=std::uint8_t{0};},[](State& s){s.keeper_menu_action=std::uint8_t{0};},
+   [](State& s){s.area_special_option=std::uint8_t{0};},[](State& s){s.area_special_cursor=std::uint8_t{1};},[](State& s){s.area_special_pressed=std::uint8_t{1};},
+   [](State& s){s.area_special_decision=State::SpecialDecision{};},[](State& s){s.kickoff_receiver=std::uint8_t{1};},
   [](State& s){s.ordinary_pass_candidates=OrdinaryPassCandidateContext{};},
   [](State& s){s.ordinary_pass_defenses=OrdinaryPassDefenseContext{};},[](State& s){s.keeper_decision=KeeperDecisionContext{};},
   [](State& s){s.shot_flight=ShotFlightContext{};},[](State& s){s.clearance_flight=ClearanceFlightContext{};},
   [](State& s){s.clearance_race=ClearanceRaceContext{};},[](State& s){s.area_pass_contact=AreaPassContactContext{};},
   [](State& s){s.area_action4_restart=AreaAction4RestartContext{};},
   [](State& s){s.area_action4_restart_power=AreaAction4RestartPowerContext{};},
-  [](State& s){s.area_action4_restart_pass_counter=1;},[](State& s){s.keeper_area->selection_counter=0;},
+   [](State& s){s.area_action4_restart_pass_counter=std::uint8_t{1};},[](State& s){s.keeper_area->selection_counter=std::uint8_t{0};},
   [](State& s){s.current.field.teams[0].formation=4;},[](State& s){s.current.field.teams[1].defense_tactic=3;},
   [](State& s){s.area_defense->actions[3]=3;},[](State& s){s.area_defense->subtypes[3]=1;}
  };

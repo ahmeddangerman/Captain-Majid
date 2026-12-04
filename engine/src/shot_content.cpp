@@ -1,4 +1,7 @@
 #include "captain/shot_content.hpp"
+#include "captain/classic_fixture_content.hpp"
+#include <algorithm>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -63,7 +66,7 @@ ShotContent load_shot_content(std::istream& input) {
         if (reader.byte() != static_cast<std::uint8_t>(expected))
             throw std::invalid_argument("Unsupported shot content pack format/version");
     const auto version = reader.byte();
-    if ((version<'1' || version>'9') && (version<'A' || version>'Z') && (version<'a' || version>'u'))
+    if ((version<'1' || version>'9') && (version<'A' || version>'Z') && (version<'a' || version>'z') && version!='{')
         throw std::invalid_argument("Unsupported shot content pack format/version");
     ShotContent content{};
     reader.bytes(content.source_payload_sha256);
@@ -217,7 +220,7 @@ ShotContent load_shot_content(std::istream& input) {
         reader.bytes(area.attack_groups);reader.bytes(area.defense_groups);
         for(auto& pair:area.variation)reader.bytes(pair);
         reader.bytes(area.thresholds);
-        for(auto attack:{1,4,6})for(auto defense:{2,4})
+        for(std::uint8_t attack:std::array<std::uint8_t,3>{1,4,6})for(std::uint8_t defense:std::array<std::uint8_t,2>{2,4})
             select_area_comparison(attack,defense,area,content.field_comparison.eligibility);
     }
     if(version>='K') {content.area_prefix_elapsed=std::array<std::uint8_t,7>{};reader.bytes(*content.area_prefix_elapsed);}
@@ -492,6 +495,47 @@ ShotContent load_shot_content(std::istream& input) {
         reader.bytes(*content.stunned_keeper_thresholds);
         if((*content.stunned_keeper_thresholds)[1])
             throw std::invalid_argument("Stunned keeper thresholds must terminate at zero");
+    }
+    if(version>='v')content.classic_progression=std::make_shared<const ClassicProgressionContent>(
+        read_classic_progression_content(input));
+    if(version>='w') {
+        content.classic_fixtures=std::make_shared<const ClassicFixtureCatalog>(read_classic_fixture_catalog(input));
+        content.classic_result_routes=std::make_shared<const ClassicOriginalResultRoutes>(read_classic_original_result_routes(input));
+        content.classic_fixture_restarts=std::make_shared<const ClassicFixtureRestartRows>(read_classic_fixture_restart_rows(input));
+        if(!content.ai_keeper_choice || content.ai_keeper_choice->team_id<3)
+            throw std::invalid_argument("Fixture catalog needs the selected base team");
+        content=select_classic_fixture_content(content,static_cast<std::uint8_t>(content.ai_keeper_choice->team_id-3u));
+    }
+    if(version>='x') {
+        auto& initial=content.initial_area_actions.emplace();
+        reader.bytes(initial.attack_groups);reader.bytes(initial.empty_elapsed);
+        validate_initial_area_action_content(initial);
+        if(!content.field_encounter_flow ||
+            !std::equal(content.field_comparison.attack_groups.begin(),content.field_comparison.attack_groups.end(),initial.attack_groups.begin()) ||
+            !std::equal(content.field_encounter_flow->empty_elapsed.begin(),content.field_encounter_flow->empty_elapsed.end(),initial.empty_elapsed.begin()))
+            throw std::invalid_argument("Initial-area tables disagree with their existing owning prefixes");
+    }
+    if(version>='y') {
+        if(!content.direct_keeper_challenge)
+            throw std::invalid_argument("Direct-keeper flow requires its existing comparison thresholds");
+        if(version>'z') {
+            std::string flow_bytes(15,'\0');
+            for(auto& ch:flow_bytes)ch=static_cast<char>(reader.byte());
+            std::istringstream flow_stream(flow_bytes,std::ios::binary);
+            content.direct_keeper_flow=read_classic_direct_keeper_flow_content(flow_stream,
+                content.direct_keeper_challenge->shot_comparisons[0].thresholds,true);
+        } else {
+            content.direct_keeper_flow=read_classic_direct_keeper_flow_content(input,
+                content.direct_keeper_challenge->shot_comparisons[0].thresholds,version>='z');
+        }
+    }
+    if(version>='{') {
+        auto& script=content.direct_keeper_shot_script.emplace();
+        for(auto& row:script) {
+            reader.bytes(row);
+            if(row[4]!=0)
+                throw std::invalid_argument("Direct script12 table row must terminate with threshold 0");
+        }
     }
     reader.end();
     return content;

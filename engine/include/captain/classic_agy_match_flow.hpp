@@ -7,6 +7,8 @@
 
 namespace captain {
 
+struct MatchRuntimeState;
+
 // Pure match-progression sequencer that chains the original period-end rule
 // (resolve_original_classic_period_end), the penalty session and the result
 // summary. It does not run field play, timing or presentation; callers report
@@ -50,5 +52,20 @@ ClassicMatchFlowState record_classic_flow_penalty(
     ClassicPenaltyDirection kick_direction,
     ClassicPenaltyDirection keeper_direction,
     bool goal_scored);
+
+// Bank 01 $B3B5,X halftime commentary ID indexed by original stage $0026 (0..33):
+// stages 6..11 -> 73, stages 22..24 -> 75, all other stages -> 71.
+std::uint8_t classic_halftime_commentary_id(std::uint8_t stage);
+
+// Bank 00 $8170..$8188 & $83FE,X stage story cutscene gate: returns the
+// cutscene ID only when stage > seen_story and $83FE[stage] != 0
+// (stage 9 -> 10, stage 32 -> 33; otherwise std::nullopt).
+std::optional<std::uint8_t> classic_halftime_story_cutscene_id(
+    std::uint8_t stage,
+    std::uint8_t seen_story);
+
+// Synchronizes ClassicMatchFlowState from a live MatchRuntimeState snapshot so
+// Win32/SDL2 frontends can drive flow progression directly after step_match.
+void sync_classic_match_flow(const MatchRuntimeState& runtime, ClassicMatchFlowState& flow);
 
 } // namespace captain

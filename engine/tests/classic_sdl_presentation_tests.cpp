@@ -34,6 +34,391 @@ void check_deadlines() {
     advance_tick_deadline(next,origin+std::chrono::milliseconds(10054));
     require(next==origin+std::chrono::milliseconds(10100),"Timer did not resume its cadence after a stall");
 }
+bool any_pixel_color(SDL_Surface* surface,int x0,int y0,int x1,int y1,SDL_Color color) {
+    for(int y=y0;y<y1;++y)
+        for(int x=x0;x<x1;++x)
+            if(same_rgb(pixel(surface,x,y),color))return true;
+    return false;
+}
+
+std::pair<ClassicOriginalPasswordContent,ShotContent> make_bridge_pack_data(const ShotContent& base) {
+    ClassicOriginalPasswordContent pwd{};
+    for(unsigned i=0;i<64u;++i) {
+        pwd.level_thresholds[i]=static_cast<std::uint16_t>(100u*i);
+        pwd.permutation[i]=static_cast<std::uint8_t>((7u*i+3u)%64u);
+    }
+    pwd.encoder_adjacent_cap_word=6400u;
+    pwd.checksum_bias=0x555u;
+    pwd.mode_threshold=1u;
+    pwd.restored_mode=5u;
+    pwd.confirmation_marker=64u;
+    for(unsigned i=0;i<18u;++i) {
+        pwd.packed_offsets[i]=static_cast<std::uint8_t>((6u*i)/8u);
+        pwd.caret_positions[i]=static_cast<std::uint8_t>(10u*i);
+        pwd.output_positions[i]=static_cast<std::uint8_t>(200u-2u*i);
+    }
+    pwd.movement_raw.fill(1u);
+    pwd.movement_raw[0]=0u;
+
+    ShotContent shot=base;
+    auto prog=std::make_shared<ClassicProgressionContent>();
+    for(unsigned i=0;i<64u;++i)prog->levels.thresholds[i]=static_cast<std::uint16_t>(100u*i);
+    for(std::size_t row=0;row<3u;++row)
+        for(std::size_t s=0;s<10u;++s)
+            prog->xp_remaps.source_slots[row][s]=static_cast<std::uint8_t>(s);
+    for(std::uint8_t st=0;st<34u;++st)
+        prog->campaign_by_stage[st]=st>=16u ? std::uint8_t{2} : (st>=6u && st<12u ? std::uint8_t{1} : std::uint8_t{0});
+    shot.classic_progression=prog;
+
+    ExperienceContent xp{};
+    xp.campaign_offsets={0u,35u,35u};
+    xp.player_mappings.fill(0xFFu);
+    for(std::uint8_t type=1u;type<=34u;++type) {
+        xp.player_mappings[type]=static_cast<std::uint8_t>((type-1u)%10u);
+        xp.player_mappings[35u+type]=static_cast<std::uint8_t>((34u-type)%10u);
+    }
+    shot.experience=xp;
+
+    auto fixtures=std::make_shared<ClassicFixtureCatalog>();
+    const std::array<std::uint8_t,11> act0{2u,3u,4u,5u,6u,7u,8u,9u,10u,1u,11u};
+    const std::array<std::uint8_t,11> act1{15u,13u,14u,20u,16u,12u,19u,18u,21u,17u,22u};
+    const std::array<std::uint8_t,11> act2{34u,27u,28u,20u,29u,23u,24u,17u,26u,1u,21u};
+    const std::array<std::uint8_t,10> res2{25u,31u,16u,18u,19u,22u,30u,32u,33u,15u};
+    for(std::size_t i=0;i<11u;++i) {
+        fixtures->home_seeds[i]=act0[i];
+        fixtures->home_seeds[12u+i]=act1[i];
+        fixtures->home_seeds[24u+i]=act2[i];
+    }
+    fixtures->home_seeds[11]=0u;
+    fixtures->home_seeds[23]=2u;
+    fixtures->home_seeds[45]=1u;
+    for(std::size_t i=0;i<10u;++i)fixtures->home_seeds[35u+i]=res2[i];
+    fixtures->team_records[0]=std::vector<std::uint8_t>{0u,0u,0u,0u,0u,0u,0u,0u,0u,15u};
+    shot.classic_fixtures=fixtures;
+    return {pwd,shot};
+}
+
+bool contains_substr(const std::vector<std::string>& lines,std::string_view needle) {
+    for(const auto& line:lines)if(line.find(needle)!=std::string::npos)return true;
+    return false;
+}
+
+bool contains_wsubstr(const std::vector<std::wstring>& lines,std::wstring_view needle) {
+    for(const auto& line:lines)if(line.find(needle)!=std::wstring::npos)return true;
+    return false;
+}
+
+void check_match_flow_stats_and_localization(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    auto match=std::make_unique<Match>();
+    load(*match,options);
+
+    // Observe possession ticks + goal + keeper save + pass completion.
+    auto snap1=std::make_unique<MatchRuntimeState>(match->state);
+    auto snap2=std::make_unique<MatchRuntimeState>(match->state);
+    snap1->last_sequence=10u;
+    snap1->session.phase=FieldSessionPhase::control_ready;
+    snap1->session.current.field.side=0u;
+    snap1->session.current.field.ball_owner=9u;
+    snap1->session.current.clock.remaining=180u;
+    snap1->session.score=MatchScoreContext{0u,0u,0u};
+
+    *snap2=*snap1;
+    snap2->last_sequence=11u;
+    snap2->session.current.clock.remaining=170u;
+    snap2->session.score=MatchScoreContext{1u,0u,0u};
+    observe_classic_match_stats_step(*snap1,*snap2,match->stats);
+
+    snap1->last_sequence=12u;
+    snap1->session.phase=FieldSessionPhase::keeper_decided;
+    snap1->session.current.field.side=11u;
+    snap1->session.current.field.ball_owner=20u;
+    snap1->session.score=MatchScoreContext{1u,0u,0u};
+    *snap2=*snap1;
+    snap2->last_sequence=13u;
+    snap2->session.phase=FieldSessionPhase::keeper_possession;
+    snap2->session.current.field.side=0u;
+    snap2->session.current.field.ball_owner=0u;
+    observe_classic_match_stats_step(*snap1,*snap2,match->stats);
+
+    snap1->last_sequence=14u;
+    snap1->session.phase=FieldSessionPhase::ordinary_pass_flight_ready;
+    snap1->session.current.field.side=0u;
+    snap1->session.current.field.ball_owner=5u;
+    *snap2=*snap1;
+    snap2->last_sequence=15u;
+    snap2->session.phase=FieldSessionPhase::ordinary_pass_received;
+    observe_classic_match_stats_step(*snap1,*snap2,match->stats);
+
+    require(match->stats.teams[0].goals==1u && match->stats.teams[0].shots==1u &&
+            match->stats.teams[0].shots_on_target==1u && match->stats.teams[0].keeper_saves==1u &&
+            match->stats.teams[0].passes_completed==1u && match->stats.teams[1].shots_on_target==1u,
+            "Match stats did not observe live runtime events");
+
+    // Stage 9 halftime interval: commentary ID 73 & cutscene ID 10 across EN / AR(RTL) / JA.
+    auto& s=match->state.session;
+    s.phase=FieldSessionPhase::observed_period_display;
+    s.score=MatchScoreContext{1u,0u,0u};
+    ClassicMatchLifecycleContext lc{};
+    lc.stage=ClassicMatchLifecycleStage::interval;
+    lc.period27=std::uint8_t{0u};
+    lc.opponent2b=std::uint8_t{12u};
+    lc.opening44f=std::uint8_t{0u};
+    ClassicPeriodDispatchContext disp{};
+    disp.stage26=9u;
+    disp.finished_period27=0u;
+    disp.opponent2b=12u;
+    disp.opening44f=0u;
+    disp.goals={1u,0u};
+    lc.dispatch=disp;
+    s.lifecycle=lc;
+    sync_classic_match_flow(match->state,match->flow);
+    require(match->flow.stage==ClassicMatchFlowStage::interval,"Halftime interval flow sync mismatch");
+
+    match->language=ClassicLanguage::english;
+    const auto en_panel=panel_for(*match);
+    require(!en_panel.right_to_left &&
+            contains_substr(en_panel.ascii_lines,"Commentary ID 73") &&
+            contains_substr(en_panel.ascii_lines,"Cutscene ID 10") &&
+            contains_substr(en_panel.ascii_lines,"Poss 100% - 0%") &&
+            contains_substr(en_panel.ascii_lines,"Shots 1(1)-1(1)"),
+            "EN halftime panel missing commentary ID, cutscene ID, or broadcast stats");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,677,152,950,350,ink),"EN halftime panel did not draw in right sidebar");
+
+    match->language=ClassicLanguage::arabic;
+    const auto ar_panel=panel_for(*match);
+    require(ar_panel.right_to_left &&
+            contains_wsubstr(ar_panel.lines,L"\u0645\u0639\u0631\u0641 \u0627\u0644\u062a\u0639\u0644\u064a\u0642") &&
+            contains_wsubstr(ar_panel.lines,L"\u0645\u0634\u0647\u062f \u0627\u0644\u0642\u0635\u0629") &&
+            contains_wsubstr(ar_panel.lines,L"\u0627\u0644\u0627\u0633\u062a\u062d\u0648\u0627\u0630"),
+            "AR(RTL) halftime panel missing localized commentary, cutscene, or stats");
+    present(renderer,960,*match,false,{},false);
+    // In Arabic RTL layout, pitch shifts right into x>=359 and sidebar moves to left x=26.
+    require(any_pixel_color(surface,365,160,940,300,grass) &&
+            any_pixel_color(surface,26,152,320,350,ink),
+            "AR(RTL) halftime layout did not mirror pitch and sidebar");
+
+    match->language=ClassicLanguage::japanese;
+    const auto ja_panel=panel_for(*match);
+    require(!ja_panel.right_to_left &&
+            contains_wsubstr(ja_panel.lines,L"\u89e3\u8aacID") &&
+            contains_wsubstr(ja_panel.lines,L"\u30a4\u30d9\u30f3\u30c8ID") &&
+            contains_wsubstr(ja_panel.lines,L"\u652f\u914d\u7387"),
+            "JA halftime panel missing localized commentary, cutscene, or stats");
+
+    // Stage 22 halftime -> commentary 75 without cutscene; stage 32 seen gate clears cutscene.
+    match->language=ClassicLanguage::english;
+    s.lifecycle->dispatch->stage26=22u;
+    sync_classic_match_flow(match->state,match->flow);
+    const auto p22=panel_for(*match);
+    require(contains_substr(p22.ascii_lines,"Commentary ID 75") &&
+            !contains_substr(p22.ascii_lines,"Cutscene ID"),
+            "Stage 22 commentary/cutscene gate mismatch");
+    s.lifecycle->dispatch->stage26=32u;
+    sync_classic_match_flow(match->state,match->flow);
+    require(contains_substr(panel_for(*match).ascii_lines,"Cutscene ID 33"),
+            "Stage 32 unseen story cutscene missing");
+    match->seen_story_cutscene=32u;
+    require(!contains_substr(panel_for(*match).ascii_lines,"Cutscene ID"),
+            "Seen story cutscene was shown twice");
+
+    // Full-time finished state renders result and full-time broadcast stats.
+    s.phase=FieldSessionPhase::match_result_pending;
+    s.lifecycle->stage=ClassicMatchLifecycleStage::result_pending;
+    s.lifecycle->period27=std::uint8_t{1u};
+    s.lifecycle->dispatch->finished_period27=1u;
+    s.lifecycle->dispatch->goals={2u,1u};
+    s.score=MatchScoreContext{2u,1u,1u};
+    sync_classic_match_flow(match->state,match->flow);
+    require(match->flow.stage==ClassicMatchFlowStage::finished && match->flow.summary.has_value(),
+            "Full-time flow sync mismatch");
+    const auto ft_panel=panel_for(*match);
+    require(contains_substr(ft_panel.ascii_lines,"Match stats") &&
+            contains_substr(ft_panel.ascii_lines,"Saves 1 - 0"),
+            "Full-time panel missing broadcast stats");
+    present(renderer,960,*match,false,{},false);
+}
+
+void check_interactive_tactics(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    auto match=std::make_unique<Match>();
+    load(*match,options);
+
+    PhaseSessionState s{};
+    s.phase=FieldSessionPhase::restart_tactics;
+    s.restart_options=RestartOptionsContext{false,0u};
+    s.experience=ExperienceState{};
+    s.recovery=RecoveryContext{};
+    s.control=ControlContext{};
+    s.scheduling=SchedulingContext{};
+    s.scheduling->selected_ids={12u,0u,0u,0u,0u};
+    s.action=ActionContext{};
+    s.shot_progress=ShotContactProgress{1u,4u,12u,0u,0u};
+    auto& field=s.current.field;
+    field.side=0u;
+    field.ball_owner=3u;
+    field.ball_x=120u;
+    field.ball_y=124u;
+    field.ball_cell=100u;
+    field.selected_defenders=1u;
+    s.current.clock.remaining=140u;
+    field.teams[0]={0u,0u};
+    for(std::uint8_t slot=0;slot<=10u;++slot) {
+        field.roster[slot]={static_cast<std::uint8_t>(slot+1u),static_cast<std::uint8_t>(10u+slot),static_cast<std::uint16_t>(300u+slot*10u)};
+        if(slot>=1u)field.motion[field_motion_index(slot)]={static_cast<std::uint16_t>(1000u+slot*20u),static_cast<std::uint16_t>(2000u+slot*30u),static_cast<std::uint8_t>(slot+2u)};
+    }
+    match->state.session=std::move(s);
+    auto& active_field=match->state.session.current.field;
+    match->bench=ClassicBenchState{};
+    match->bench.campaign=2u;
+    match->bench.slots[0]={25u,8u,482u};
+    match->bench.slots[8]={33u,9u,610u};
+    sync_tactics_ui_from_session(*match);
+
+    // Tab 0: Formation 0 -> 2 (Down twice), Defense 0 -> 1 (Right once).
+    handle_classic_tactics_input(*match,4u);
+    handle_classic_tactics_input(*match,4u);
+    handle_classic_tactics_input(*match,1u);
+    require(active_field.teams[0].formation==2u && active_field.teams[0].defense_tactic==1u,
+            "Tactics controller failed formation/defense update");
+
+    // Tab 1: Swap outfield slots 1 and 6 with 4-byte payload ONLY (coordinates untouched!).
+    const auto m1_before=active_field.motion[field_motion_index(1u)];
+    const auto m6_before=active_field.motion[field_motion_index(6u)];
+    const auto r1_before=active_field.roster[1];
+    const auto r6_before=active_field.roster[6];
+    handle_classic_tactics_input(*match,32u); // -> outfield_swap (cursor_slot = 1)
+    handle_classic_tactics_input(*match,128u); // select first = 1
+    for(unsigned step=0;step<5u;++step)handle_classic_tactics_input(*match,4u); // cursor -> 6
+    handle_classic_tactics_input(*match,128u); // swap 1 <-> 6
+    require(active_field.roster[1].type==r6_before.type && active_field.roster[1].level==r6_before.level && active_field.roster[1].stamina==r6_before.stamina &&
+            active_field.roster[6].type==r1_before.type && active_field.roster[6].level==r1_before.level && active_field.roster[6].stamina==r1_before.stamina,
+            "4-byte outfield swap did not exchange roster records");
+    require(active_field.motion[field_motion_index(1u)].x==m1_before.x && active_field.motion[field_motion_index(1u)].y==m1_before.y &&
+            active_field.motion[field_motion_index(1u)].status==m1_before.status &&
+            active_field.motion[field_motion_index(6u)].x==m6_before.x && active_field.motion[field_motion_index(6u)].y==m6_before.y &&
+            active_field.motion[field_motion_index(6u)].status==m6_before.status,
+            "Outfield swap mutated slot coordinates or status");
+
+    // Tab 2: Bench substitutions (outfield bench 0 -> active 2; GK bench 8 -> active 0).
+    handle_classic_tactics_input(*match,32u); // -> substitution (bench_cursor = 0)
+    handle_classic_tactics_input(*match,128u); // pick bench 0 -> selecting active target
+    const auto m2_before=active_field.motion[field_motion_index(2u)];
+    const auto outgoing2=active_field.roster[2];
+    match->tactics_ui.cursor_slot=2u;
+    handle_classic_tactics_input(*match,128u); // substitute bench 0 into slot 2
+    require(active_field.roster[2].type==25u && active_field.roster[2].level==8u && active_field.roster[2].stamina==482u &&
+            match->bench.substitutions_used==1u && match->bench.slots[0].type==outgoing2.type &&
+            active_field.motion[field_motion_index(2u)].x==m2_before.x && active_field.motion[field_motion_index(2u)].status==m2_before.status,
+            "Outfield bench substitution failed 4-byte swap or stamina preservation");
+    // Re-entry of subbed-out player is blocked cleanly.
+    require(!perform_classic_tactics_bench_substitution(*match,3u,0u) && !match->tactics_ui.status_error.empty(),
+            "Subbed-out player re-entry was accepted");
+
+    // GK bench slot 8 locks target active slot strictly to 0 (1A:9A2D).
+    active_field.keepers[0]={7u,11u,5u,3u};
+    match->tactics_ui.bench_cursor=8u;
+    match->tactics_ui.selecting_bench=true;
+    handle_classic_tactics_input(*match,128u);
+    require(!match->tactics_ui.selecting_bench && match->tactics_ui.cursor_slot==0u,
+            "GK bench selection did not lock target active slot to 0");
+    handle_classic_tactics_input(*match,128u);
+    require(active_field.roster[0].type==33u && active_field.roster[0].stamina==610u && match->bench.substitutions_used==2u &&
+            active_field.keepers[0].timer==7u && active_field.keepers[0].penalty_duration==11u &&
+            active_field.keepers[0].penalty==5u && active_field.keepers[0].stun==3u,
+            "GK substitution did not preserve slot 0 keeper timers/stun");
+
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,677,152,950,350,ink),"Tactics panel did not draw");
+
+    handle_classic_tactics_input(*match,16u); // Start confirms restart_tactics -> restart_options_done
+    require(match->state.session.phase==FieldSessionPhase::restart_options_done &&
+            match->state.session.current.field.teams[0].formation==2u &&
+            match->state.session.current.field.teams[0].defense_tactic==1u,
+            "Tactics confirmation did not complete restart_tactics");
+}
+
+void check_original_password_display_and_resume(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    auto match=std::make_unique<Match>();
+    load(*match,options);
+    auto [pwd,shot]=make_bridge_pack_data(*match->content.data);
+    match->content.data=shot;
+    match->password_content=pwd;
+
+    // Encode stage 16 campaign continue state -> display overlay.
+    match->campaign_continue=ClassicOriginalCampaignContinueState{};
+    match->campaign_continue.campaign.current_stage=16u;
+    match->campaign_continue.campaign.retries=3u; // losses & 1 == 1
+    match->campaign_continue.campaign_act=2u;
+    match->campaign_continue.opponent_team=19u;
+    match->campaign_continue.home_formation=1u;
+    match->campaign_continue.mode446=5u;
+    match->campaign_continue.flags448=1u;
+    match->campaign_continue.misugi44d=1u;
+    for(std::size_t slot=0;slot<10u;++slot)
+        match->campaign_continue.campaign.campaign_xp[2][slot]=static_cast<std::uint16_t>((slot+1u)*500u+50u);
+
+    require(open_classic_password_display(*match,std::array<std::uint8_t,2>{0x20u,0x90u}),
+            "Failed to open password display overlay");
+    require(match->password_ui.has_encoded_password && match->password_ui.mode==ClassicPasswordOverlayMode::display,
+            "Password display UI state not active");
+    const auto disp_en=panel_for(*match);
+    require(disp_en.ascii_title=="Original Password" && contains_substr(disp_en.ascii_lines,"St 16 Act 2"),
+            "Password display panel missing stage/act summary");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,677,152,950,350,ink),"Password display panel did not draw");
+
+    const auto valid_symbols=match->password_ui.encoded_symbols;
+
+    // Check atomic no-op when checksum fails on entry overlay.
+    open_classic_password_entry(*match);
+    match->campaign_continue=ClassicOriginalCampaignContinueState{};
+    match->campaign_continue.campaign.current_stage=1u;
+    match->campaign_continue.campaign_act=2u;
+    match->campaign_continue.opponent_team=77u;
+    const auto canary_before=match->campaign_continue;
+
+    auto bad_symbols=valid_symbols;
+    bad_symbols[5]=static_cast<std::uint8_t>((bad_symbols[5]+1u)%64u);
+    match->password_ui.keyboard.symbols=bad_symbols;
+    handle_classic_password_input(*match,0u,16u); // Start validates keyboard
+    require(match->password_ui.last_apply_accepted==std::optional<bool>{false} &&
+            match->campaign_continue.campaign.current_stage==canary_before.campaign.current_stage &&
+            match->campaign_continue.opponent_team==canary_before.opponent_team,
+            "Bad checksum password mutated pre-existing continue state");
+    require(contains_substr(panel_for(*match).ascii_lines,"Invalid checksum"),
+            "Checksum rejection notice missing");
+
+    // Interactive typing + validation of valid stage-16 password resumes campaign & bench (Misugi stamina 0).
+    match->password_ui.keyboard.symbols=valid_symbols;
+    match->password_ui.keyboard.caret=0u;
+    match->password_ui.keyboard.character_cursor=valid_symbols[0];
+    handle_classic_password_input(*match,0u,128u); // type symbol 0 (matching valid_symbols[0])
+    handle_classic_password_input(*match,0u,16u);  // validate
+    require(match->password_ui.last_apply_accepted==std::optional<bool>{true} &&
+            match->campaign_continue.campaign.current_stage==16u &&
+            match->campaign_continue.campaign_act==2u &&
+            match->campaign_continue.flags448==1u &&
+            match->campaign_continue.misugi44d==1u &&
+            match->campaign_continue.reserve_players[kClassicMisugiBenchIndex].type==kClassicMisugiType &&
+            match->bench.campaign==2u &&
+            match->bench.slots[kClassicMisugiBenchIndex].stamina==0u,
+            "Valid stage-16 password resume did not restore campaign and Misugi 0 stamina");
+    present(renderer,960,*match,false,{},false);
+
+    // Stage < 16 resume via decoded password leaves all 10 reserves empty.
+    const auto decoded5=decode_classic_original_password(
+        std::vector<std::uint8_t>(valid_symbols.begin(),valid_symbols.end()),pwd);
+    require(decoded5.has_value(),"Valid symbols failed standalone decode");
+    auto d5=*decoded5;
+    d5.stage26=5u;
+    require(resume_classic_campaign_from_decoded(*match,d5),
+            "Stage 5 decoded resume failed");
+    require(match->campaign_continue.campaign_act==0u &&
+            match->campaign_continue.reserve_players[0].type==0u &&
+            match->bench.campaign==0u &&
+            match->bench.slots[kClassicMisugiBenchIndex].type==0u,
+            "Stage < 16 resume did not clear reserves");
+}
 }
 
 int main(int argc,char** argv) {
@@ -101,6 +486,9 @@ int main(int argc,char** argv) {
             match->state.session.phase=phase;
             require(!take_live_input(*match,input),"An ordinary field frame acknowledged a pending placeholder");
         }
+        check_match_flow_stats_and_localization(renderer.get(),surface.get(),options);
+        check_interactive_tactics(renderer.get(),surface.get(),options);
+        check_original_password_display_and_resume(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

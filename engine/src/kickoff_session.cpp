@@ -37,18 +37,18 @@ PhaseSessionState continue_prepared_session_kickoff(const PhaseSessionState& inp
  state.current.field.ball_owner=*state.kickoff_receiver;
  state.control->controlled_player=1;
  // Captured interval kickoff display leaves this travel scratch before control resumes.
- if(state.score && state.score->kickoff==1 && state.score->left_goals<=1 && !state.score->right_goals &&
+ if(!state.lifecycle && state.score && state.score->kickoff==1 && state.score->left_goals<=1 && !state.score->right_goals &&
     state.current.clock.remaining==180 && state.current.field.side==11 && *state.kickoff_receiver==18) {
   state.control->travel_accumulator=state.score->left_goals ? 0x1bff : 0x1aeb;state.control->facing=64;
  }
  // Captured first kickoff: the acknowledged original display sets facing64.
- if(state.score && state.score->kickoff==0 && !state.score->left_goals && !state.score->right_goals &&
+ if(!state.lifecycle && state.score && state.score->kickoff==0 && !state.score->left_goals && !state.score->right_goals &&
     state.current.clock.remaining==180 && state.current.field.side==0 &&
     (*state.kickoff_receiver==5 || *state.kickoff_receiver==6 || *state.kickoff_receiver==7 || *state.kickoff_receiver==9 || *state.kickoff_receiver==10) &&
     state.current.field.roster[9].type==1 && state.experience && state.experience->campaign==0 && state.experience->opponent_stage==0)
   state.control->facing=64;
  // The sampled 1-1 restart acknowledges the original kickoff display's facing write.
- if(state.score && state.score->kickoff==4 &&
+ if(!state.lifecycle && state.score && state.score->kickoff==4 &&
     ((state.score->left_goals==1 && state.score->right_goals==1 && ((state.current.clock.remaining==434 && state.current.clock.extra_time==5) || (state.current.clock.remaining==418 && state.current.clock.extra_time==9))) ||
      (state.score->left_goals==2 && state.score->right_goals==2 && state.current.clock.remaining==381 && state.current.clock.extra_time==13) ||
      (state.score->left_goals==2 && state.score->right_goals==3 && state.current.clock.remaining==360 && state.current.clock.extra_time==13) ||
@@ -118,6 +118,12 @@ PhaseSessionState prepare_session_kickoff_formation(const PhaseSessionState& inp
   validate_phase_session(state);return state;
  }
  auto state=place_kickoff_positions(input,selected_side,content);
+ if(state.lifecycle && state.lifecycle->stage==ClassicMatchLifecycleStage::opening_kickoff) {
+  if(state.lifecycle->opening44f && state.lifecycle->opening44f!=selected_side)
+   throw std::invalid_argument("Opening kickoff side contradicts known044F");
+  // DB5B stores the selected opening side, independently of possession.
+  state.lifecycle->opening44f=selected_side;state.lifecycle->stage=ClassicMatchLifecycleStage::timed_match;
+ }
  if(input.phase==FieldSessionPhase::goal_kickoff_pending)kickoff_special_cleanup(state);
  if(sampled_draw)state.keeper_menu_action.reset();
  if(input.phase==FieldSessionPhase::sampled_score24_goal_restart) {

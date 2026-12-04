@@ -12,7 +12,8 @@ PhaseSessionState acknowledge_session_area_action4_restart_pass(const PhaseSessi
  const bool observed=(clock.remaining==428 && clock.extra_time==1 && clock.flags==0) || (clock.remaining==0 && clock.extra_time==33 && clock.flags==0);
  if(input.phase!=FieldSessionPhase::area_action4_restart_action1_entry || !observed)
   throw std::invalid_argument("Untraced action4 restart pass entry");
- auto state=input;state.area_action4_restart_pass_counter=77;state.phase=FieldSessionPhase::area_action4_restart_pass_entry;
+ auto state=input;retire_session_area_counter_history(state);
+ state.area_action4_restart_pass_counter=77;state.phase=FieldSessionPhase::area_action4_restart_pass_entry;
  validate_phase_session(state);return state;
 }
 PhaseSessionState resume_session_area_action4_restart_added_time(const PhaseSessionState& input) {
@@ -367,6 +368,7 @@ PhaseSessionState continue_session_area_action6(const PhaseSessionState& input,s
  state.current.field.ball_x=x;state.current.field.ball_y=y;state.current.field.ball_cell=cell;
  state.area_ai_target->cell=cell;state.control->facing=facing;state.control->motion_requested=motion;
  state.keeper_area.reset();state.phase=FieldSessionPhase::area_action6_destination_pending;
+ if(state.lifecycle)state.physical_ball_distance62b=std::uint8_t{4};
  validate_phase_session(state);return state;
 }
 PhaseSessionState continue_session_area_action4(const PhaseSessionState& input,std::uint8_t facing,std::uint8_t motion,const ExperienceContent* experience) {
@@ -390,12 +392,15 @@ PhaseSessionState continue_session_area_action4(const PhaseSessionState& input,s
 PreparedAreaDefender prepare_area_defender(const FieldPlayerRecord& player,std::uint8_t attack,
  std::uint8_t attack_subtype,std::uint8_t variant,std::uint8_t defense,
  std::uint8_t defense_subtype,const ShotContent& content) {
- if(player.player_id<1 || player.player_id>10 || (attack!=1 && attack!=4 && attack!=6) ||
-    (variant!=1 && variant!=2) || (defense!=2 && defense!=4) ||
-    (defense==2 ? defense_subtype>1 : defense_subtype!=0))throw std::invalid_argument("Unsupported area defender preparation");
+ const bool away_defender=player.player_id>=12 && player.player_id<=21;
+ if(((player.player_id<1 || player.player_id>10) && !(attack==6 && away_defender)) ||
+    (attack!=1 && attack!=4 && attack!=6) || (variant!=1 && variant!=2) ||
+    (defense!=2 && defense!=4) || ((defense==2 || away_defender)?defense_subtype>1:defense_subtype!=0))
+  throw std::invalid_argument("Unsupported area defender preparation");
  const auto prepared=prepare_profiled_field_defender(player,content.field_players,defense,variant,defense_subtype,content.defense);
  const auto stamina=static_cast<std::uint16_t>(unsigned(player.flags)|(unsigned(player.alternate_type)<<8));
- const auto energy=calculate_energy({stamina,prepared.stamina_cost,player.type,11,attack,attack_subtype,true,false});
+ const auto side=static_cast<std::uint8_t>(away_defender?0:11);
+ const auto energy=calculate_energy({stamina,prepared.stamina_cost,player.type,side,attack,attack_subtype,true,false});
  return {prepared,energy};
 }
 PreparedAreaContact compare_area_defender(const FieldPlayerRecord& player,std::uint8_t attack,
@@ -626,7 +631,8 @@ PhaseSessionState prepare_session_area_attack(const PhaseSessionState& input,con
  if(input.phase!=FieldSessionPhase::keeper_area_ai_chosen)throw std::invalid_argument("Area attack requires a saved opponent choice");
  const auto id=input.current.field.ball_owner;const auto& p=input.current.field.roster[id];
  const auto result=prepare_opponent_area_action({id,p.type,static_cast<std::uint8_t>(p.stamina),static_cast<std::uint8_t>(p.stamina>>8),p.level},input.action->action,input.recovery->ball_variant,input.recovery->attack_subtype,input.current.field.random_first,input.current.field.random_second,content);
- auto state=input;state.action->power=result.action_power.power;state.action->move_effect=result.preparation.move_effect;
+ auto state=input;state.current.field.roster[id].stamina=result.energy.stamina;
+ state.action->power=result.action_power.power;state.action->move_effect=result.preparation.move_effect;
  state.action->move_flags=result.move_flags;state.recovery->attack_subtype=result.action_power.subtype;
  state.area_ai_target->cost=result.preparation.stamina_cost;state.phase=FieldSessionPhase::keeper_area_attack_prepared;
  validate_phase_session(state);return state;
@@ -634,15 +640,18 @@ PhaseSessionState prepare_session_area_attack(const PhaseSessionState& input,con
 PreparedAttackResult prepare_opponent_area_action(const FieldPlayerRecord& player,
  std::uint8_t action,std::uint8_t variant,std::uint8_t subtype,std::uint8_t first,
  std::uint8_t second,const ShotContent& content) {
- if(player.player_id<12 || player.player_id>21 || (variant!=1 && variant!=2) ||
-    (action!=1 && action!=4 && action!=5 && action!=6) || (action==6 ? subtype>1 : subtype!=0))
+ const bool home_clearance=action==6 && player.player_id>=1 && player.player_id<=10;
+ if((!home_clearance && (player.player_id<12 || player.player_id>21)) || (variant!=1 && variant!=2) ||
+    (action!=1 && action!=4 && action!=5 && action!=6) ||
+    (action==6 ? subtype>(home_clearance ? 0u : 1u) : subtype!=0))
   throw std::invalid_argument("Unsupported opponent area attack preparation");
  if(action==6 && !content.area_attack6)throw std::invalid_argument("Missing private area attack6 content");
  if(action==5 && !content.area_attack5)throw std::invalid_argument("Missing private area attack5 content");
  if(action==5 && variant!=1)throw std::invalid_argument("Unverified area attack5 ball variant");
  // Action6 uses its private selectors/moves in slot0 of the shared numeric loader.
  // Supported subtypes0/1 do not trigger the ordinary-shot subtype override.
- return prepare_attacking_action({player,static_cast<std::uint8_t>(action==5 || action==6?0:action),variant,subtype,11,0,first,second,false},
+ const auto side=static_cast<std::uint8_t>(home_clearance?0:11);
+ return prepare_attacking_action({player,static_cast<std::uint8_t>(action==5 || action==6?0:action),variant,subtype,side,0,first,second,false},
   content.field_players,action==5?*content.area_attack5:action==6?*content.area_attack6:content.attack);
 }
 PhaseSessionState choose_session_area_action(const PhaseSessionState& input,const AiAreaChoiceContent& content) {

@@ -3,6 +3,7 @@
 #include "captain/keeper_session.hpp"
 #include "captain/home_area_shot_session.hpp"
 #include "captain/opponent_area_shot_session.hpp"
+#include "captain/classic_direct_keeper_result.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -42,6 +43,12 @@ void update_trajectory_position(PhaseSessionState& state) {
 }
 
 void discard_attack_context(PhaseSessionState& state) {
+    if(state.lifecycle && state.shot_flight) {
+        if(state.special_move_context && state.special_move_context->retained_area_counter61a)
+            throw std::invalid_argument("Shot retirement has duplicate physical61A owners");
+        if(!state.special_move_context)state.special_move_context=SpecialMoveSessionContext{};
+        state.special_move_context->retained_area_counter61a=state.shot_flight->counter;
+    } else if(state.lifecycle && state.keeper_area)retain_session_area_counter(state);
     state.shot_flight.reset();
     state.keeper_decision.reset();
     state.keeper_menu_action.reset();
@@ -50,7 +57,8 @@ void discard_attack_context(PhaseSessionState& state) {
     state.area_defense.reset();
     state.area_ai_target.reset();
     state.area_contact.reset();
-    state.human_defense_choices.reset();
+    // C633/8BE5 retire the attempted shot, without writing606..60F.
+    if(!state.lifecycle)state.human_defense_choices.reset();
 }
 
 BoundaryRestartKind enter_boundary_restart(FieldPhaseState& field) {
@@ -69,6 +77,11 @@ bool scored_area_shot(const PhaseSessionState& state) {
     return state.phase == Phase::goal_celebration_pending &&
         (state.keeper_area || state.area_defense || state.area_ai_target || state.human_defense_choices);
 }
+
+bool is_direct_keeper_possession_handoff(const PhaseSessionState& state) noexcept {
+    return is_classic_direct_keeper_result(state) && state.phase == Phase::keeper_possession &&
+        !state.ball_trajectory && !state.shot_flight && !state.keeper_area && !state.keeper_decision;
+}
 }
 
 bool is_session_keeper_outcome_handoff(const PhaseSessionState& state) noexcept {
@@ -77,6 +90,7 @@ bool is_session_keeper_outcome_handoff(const PhaseSessionState& state) noexcept 
        (state.phase==Phase::keeper_possession || state.phase==Phase::keeper_outlet_entry))return true;
     if(is_home_area_shot_continuation_state(state) &&
        (state.phase==Phase::keeper_possession || state.phase==Phase::keeper_outlet_entry || state.phase==Phase::ball_recovery))return true;
+    if (is_direct_keeper_possession_handoff(state)) return true;
     if (!state.ball_trajectory || state.shot_flight) return false;
     switch (state.phase) {
     case Phase::keeper_possession:
@@ -102,6 +116,9 @@ void validate_session_keeper_outcome_handoff(const PhaseSessionState& state) {
        (state.phase==Phase::keeper_possession || state.phase==Phase::keeper_outlet_entry || state.phase==Phase::ball_recovery)) {
         validate_home_area_shot_continuation_state(state);return;
     }
+    if(is_direct_keeper_possession_handoff(state)) {
+        validate_classic_direct_keeper_result(state);return;
+    }
     if (scored_area_shot(state)) {
         if (!state.score || !state.keeper_decision || !state.recovery ||
             !scored(state.keeper_decision->result_code, state.recovery->attack_subtype) ||
@@ -116,7 +133,7 @@ void validate_session_keeper_outcome_handoff(const PhaseSessionState& state) {
         !state.recovery || !state.scheduling || state.keeper_decision || state.keeper_menu_action || state.pending ||
         state.shot_progress || state.area_contact || state.keeper_area || state.area_defense || state.area_ai_target ||
         state.clearance_flight || state.clearance_race || state.restart_options || state.sampled_field_pass ||
-        state.human_defense_choices || state.human_pass_cursor || state.human_pass_steps ||
+        (state.human_defense_choices && !state.lifecycle) || state.human_pass_cursor || state.human_pass_steps ||
         state.ordinary_pass_candidates || state.ordinary_pass_recipient || state.ordinary_pass_defenses ||
         state.kickoff_receiver || state.area_special_option || state.area_special_cursor>8 || state.area_special_pressed ||
         state.area_special_decision || state.area_action4_restart || state.area_action4_restart_power ||
@@ -134,7 +151,7 @@ void validate_session_keeper_outcome_handoff(const PhaseSessionState& state) {
         if (team.formation >= 4 || team.defense_tactic >= 3)
             throw std::invalid_argument("Invalid keeper outcome team context");
     for (std::size_t i = f.selected_defenders; i < state.scheduling->selected_ids.size(); ++i)
-        if (state.scheduling->selected_ids[i]) throw std::invalid_argument("Invalid unused keeper outcome slot");
+        if (!state.lifecycle && state.scheduling->selected_ids[i]) throw std::invalid_argument("Invalid unused keeper outcome slot");
 
     const auto& own_keeper = f.keepers[keeper_index(f.side)];
     const auto other_side = static_cast<std::uint8_t>(f.side ^ 11u);
@@ -265,7 +282,7 @@ KeeperSaveResult resolve_session_keeper_outcome(const PhaseSessionState& input,
     field.elapsed = save.ball_active;
     field.selected_defenders = save.defenders;
     keeper = {save.keeper_timer, save.keeper_penalty_duration, save.keeper_penalty, save.keeper_stun};
-    if (!field.selected_defenders) state.scheduling->selected_ids.fill(0);
+    if (!field.selected_defenders && !state.lifecycle) state.scheduling->selected_ids.fill(0);
     if(state.boundary_restart || state.special_move_context)state.area_sequence_result=decision.result_code;
     discard_attack_context(state);
     update_trajectory_position(state);
@@ -360,6 +377,12 @@ AreaShotRecoveryResult advance_session_keeper_recovery(const PhaseSessionState& 
     prepared.control->motion_requested = captured_motion;
     auto result = rebound ? advance_session_recovery(prepared, content.field_players, *content.movement) :
         advance_session_keeper_punch_recovery(prepared, content.field_players, *content.movement);
+    if(result.state.lifecycle && result.state.special_move_context) {
+        // The completed C606/CE08 has reused32/33 as pointer scratch.
+        // Its previous goalkeeper strength no longer represents that word.
+        auto& context=*result.state.special_move_context;context.prepared_strength32.reset();
+        if(!has_special_move_context_data(context))result.state.special_move_context.reset();
+    }
     result.state.boundary_restart = input.boundary_restart;
     result.state.ball_trajectory = input.ball_trajectory;
     result.state.kickoff_formation = input.kickoff_formation;
@@ -372,8 +395,12 @@ AreaShotRecoveryResult advance_session_keeper_recovery(const PhaseSessionState& 
 KeeperOutletResult prepare_session_keeper_outlet(const PhaseSessionState& input,
     std::optional<std::uint8_t> captured_keeper_y) {
     validate_phase_session(input);
+    const bool area_catch=input.lifecycle && input.phase==Phase::keeper_possession &&
+        input.area_contact && input.area_contact->result==3 &&
+        (is_home_area_shot_continuation_state(input) || is_opponent_area_shot_session_continuation(input));
+    const bool direct_catch=is_direct_keeper_possession_handoff(input);
     if ((input.phase != Phase::keeper_possession && input.phase!=Phase::keeper_outlet_entry) ||
-        !is_session_keeper_outcome_handoff(input) || input.action->action)
+        !is_session_keeper_outcome_handoff(input) || (input.action->action && !area_catch && !direct_catch))
         throw std::invalid_argument("Keeper outlet requires the saved catch handoff");
     const auto side = input.current.field.side;
     const auto index = keeper_index(side);
@@ -395,6 +422,13 @@ KeeperOutletResult prepare_session_keeper_outlet(const PhaseSessionState& input,
     state.recovery->attack_subtype = 0;
     state.phase=Phase::keeper_possession;
     update_trajectory_position(state);
+    if(state.lifecycle) {
+        // DDFD has completed,58 is now pending. A distinct saved operation
+        // prevents a second DDFD even when catch and outlet XY happen to match.
+        BoundaryRestartContext outlet{};outlet.caller=BoundaryRestartCaller::keeper_outlet;
+        outlet.recipient5fc=receiver;state.boundary_restart=outlet;
+        state.phase=Phase::keeper_outlet_pending;
+    }
     validate_phase_session(state);
     return {std::move(state), receiver};
 }

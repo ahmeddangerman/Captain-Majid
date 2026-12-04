@@ -33,6 +33,15 @@ struct GeneralPassContactAdvance {
  ClockContinuation clock=ClockContinuation::ready;
  GeneralPassContactRoute route=GeneralPassContactRoute::loop_complete;
 };
+struct GeneralFlightResultTail {
+ PhaseSessionState state;
+ ClockContinuation clock=ClockContinuation::ready;
+};
+// Shared88A8 result effects through its clock operation. Cursor/prefix routing
+// belongs to the caller. The defensive action is explicit: E616's defense2
+// does not derive from the retained0624 flight flag.
+GeneralFlightResultTail apply_general_flight_result_tail(const PhaseSessionState&,
+ const GeneralPassComparison&,std::uint8_t defense_action,const ShotContent&);
 // Original nonterminal8877..888A, result2 through81ED, result3 through88E5.
 // Source carries the active original selected prefix/cursor. No script or RNG step.
 GeneralPassContactAdvance finish_general_pass_contact(const PhaseSessionState&,
