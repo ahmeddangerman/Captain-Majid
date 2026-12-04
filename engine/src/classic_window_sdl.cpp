@@ -1,5 +1,6 @@
 #define SDL_MAIN_HANDLED
 #include "captain/chr_tile.hpp"
+#include "captain/classic_agy_audio_mixer.hpp"
 #include "captain/classic_agy_input_map.hpp"
 #include "captain/classic_agy_match_clock_view.hpp"
 #include "captain/classic_agy_match_flow.hpp"
@@ -12,6 +13,7 @@
 #include "captain/match_client.hpp"
 #include "captain/match_save.hpp"
 #include "captain/restart_execution_provider.hpp"
+#include "classic_host_audio.hpp"
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
 #include "match_display_aspect.hpp"
@@ -71,13 +73,14 @@ void advance_tick_deadline(Clock::time_point& next,Clock::time_point now) {
 struct Options {
     fs::path pack;
     std::optional<fs::path> resume,watch,distance,velocity,record,render,restart_provider,password_content;
-    std::optional<fs::path> sprite_pack,chr_rom;
+    std::optional<fs::path> sprite_pack,chr_rom,audio_pack;
     std::optional<std::uint64_t> replay_sequence;
     std::uint32_t seed=3;
     int width=960;
     ClassicLanguage language=ClassicLanguage::english;
     ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
     bool socd=false;
+    bool no_audio=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -86,7 +89,7 @@ Options parse(int argc,char** argv) {
         "       captain-classic-sdl PACK --resume SAVE [--distance FILE] [--velocity FILE]\n"
         "       captain-classic-sdl PACK --watch DIRECTORY [--at-sequence N] [--distance FILE] [--velocity FILE]\n"
         "       Optional: --aspect 4:3|16:9 --lang en|ar|ja --password-content FILE --record NEW_DIRECTORY --restart-provider PACK\n"
-        "                 --sprite-pack JSON --chr-rom FILE --camera fit|follow --socd");
+        "                 --sprite-pack JSON --chr-rom FILE --camera fit|follow --socd --audio-pack PATH --no-audio");
     Options result;
     result.pack=fs::u8path(argv[1]);
     int i=3;
@@ -101,6 +104,10 @@ Options parse(int argc,char** argv) {
             result.socd=true;
             continue;
         }
+        if(option=="--no-audio" && !result.no_audio) {
+            result.no_audio=true;
+            continue;
+        }
         if(i==argc)throw std::invalid_argument("Missing value for "+option);
         const std::string_view value=argv[i++];
         if(option=="--distance" && !result.distance)result.distance=fs::u8path(value);
@@ -109,6 +116,7 @@ Options parse(int argc,char** argv) {
         else if(option=="--password-content" && !result.password_content)result.password_content=fs::u8path(value);
         else if(option=="--sprite-pack" && !result.sprite_pack)result.sprite_pack=fs::u8path(value);
         else if(option=="--chr-rom" && !result.chr_rom)result.chr_rom=fs::u8path(value);
+        else if(option=="--audio-pack" && !result.audio_pack)result.audio_pack=fs::u8path(value);
         else if(option=="--record" && !result.record)result.record=fs::u8path(value);
         else if(option=="--render-check" && !result.render)result.render=fs::u8path(value);
         else if(option=="--camera" && !have_camera) {
@@ -212,6 +220,9 @@ struct Match {
     ClassicInputMap input_map{};
     bool socd=false;
     bool debug_overlay=false;
+    ClassicAudioMixer audio_mixer{};
+    ClassicAudioEventRouter audio_router{};
+    bool no_audio=false;
 
     const MatchRuntimeState& view_state() const { return playback ? playback->state() : state; }
 };
@@ -310,6 +321,12 @@ void load(Match& match,const Options& options) {
     match.input_map=rebind_classic_input(match.input_map,ClassicPadButton::a,'Z');
     match.input_map.neutralize_opposite_directions=options.socd;
     validate_classic_input_map(match.input_map);
+    match.no_audio=options.no_audio || options.render.has_value();
+    match.audio_mixer.set_headless_silent(match.no_audio);
+    if(options.audio_pack) {
+        if(fs::is_directory(*options.audio_pack))match.audio_mixer.load_audio_pack_from_directory(*options.audio_pack);
+        else match.audio_mixer.load_audio_pack(*options.audio_pack);
+    }
     match.sprite_renderer.reset();
     if(options.sprite_pack || options.chr_rom) {
         match.sprite_renderer.emplace();
@@ -1548,9 +1565,29 @@ int play(const Options& options,Match& match) {
     };
     open_first_controller();
     ClassicSdlRenderCache ui_cache{};
+    SDL_AudioDeviceID audio_device=0;
+    if(!match.no_audio && (SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)!=0) {
+        SDL_AudioSpec want{};
+        want.freq=static_cast<int>(match.audio_mixer.sample_rate());
+        want.format=AUDIO_S16SYS;
+        want.channels=2;
+        want.samples=1024;
+        SDL_AudioSpec have{};
+        audio_device=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
+        if(audio_device!=0) {
+            match.audio_router.observe(match.view_state(),std::nullopt,match.audio_mixer);
+            SDL_PauseAudioDevice(audio_device,0);
+        }
+    }
+    struct AudioCloser {
+        SDL_AudioDeviceID id;
+        ~AudioCloser(){if(id!=0)SDL_CloseAudioDevice(id);}
+    } audio_guard{audio_device};
+    std::vector<std::int16_t> audio_pcm{};
     bool stopped=false,redraw=true;
     std::string message;
-    auto next=Clock::now()+tick_period;
+    ClassicNmiFrameAccumulator nmi_timing{};
+    nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
     while(input.running) {
         SDL_Event event;
         input.begin_event_batch();
@@ -1569,7 +1606,7 @@ int play(const Options& options,Match& match) {
             const auto was_paused=input.paused;
             input.handle(event,!stopped && !replay);
             if(input.paused!=was_paused) {
-                next=Clock::now()+tick_period;
+                nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
                 if(!stopped)message.clear();
             }
             if(replay) {
@@ -1579,7 +1616,7 @@ int play(const Options& options,Match& match) {
                     if(command && !(event.key.repeat && *command==PlaybackControl::toggle)) {
                         replay->control(*command);
                         sync_classic_match_flow(match.view_state(),match.flow);
-                        next=Clock::now()+tick_period;
+                        nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
                     }
                 }
             } else if(event.type==SDL_KEYDOWN && !event.key.repeat && input.active()) {
@@ -1588,6 +1625,8 @@ int play(const Options& options,Match& match) {
                     match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
                 } else if(scancode==SDL_SCANCODE_F3) {
                     match.debug_overlay=!match.debug_overlay;
+                } else if(scancode==SDL_SCANCODE_M) {
+                    match.audio_mixer.set_muted(!match.audio_mixer.is_muted());
                 } else if((scancode==SDL_SCANCODE_T || scancode==SDL_SCANCODE_BACKSPACE) &&
                           match.flow.stage==ClassicMatchFlowStage::interval &&
                           match.password_ui.mode==ClassicPasswordOverlayMode::hidden) {
@@ -1625,45 +1664,61 @@ int play(const Options& options,Match& match) {
             redraw=true;
         }
         if(!input.running)break;
-        if(replay && replay->playing() && Clock::now()>=next) {
-            advance_tick_deadline(next,Clock::now());
-            replay->advance(1);
+        const auto paced=nmi_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+        if(replay && replay->playing() && paced.logic_steps>0u) {
+            replay->advance(paced.logic_steps);
             sync_classic_match_flow(match.view_state(),match.flow);
+            match.audio_router.observe(match.view_state(),replay->pass_outcome(),match.audio_mixer);
             redraw=true;
-        } else if(!replay && !input.paused && Clock::now()>=next) {
-            advance_tick_deadline(next,Clock::now());
-            if(tactics_active(match) || match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
-                (void)input.take(match.state);
-                redraw=true;
-            } else {
-                ClientButtonSample keys{};
-                bool attempted=false;
-                std::string detail;
-                try {
-                    if(const auto selected=take_live_input(match,input)) {
-                        keys=selected->keys;
-                        attempted=true;
-                        auto result=apply_live_step(match,selected->action);
-                        if(result.unsupported) {
-                            message=std::string("Play stopped: ")+capability_name(*result.unsupported);
-                            detail=std::move(result.diagnostic);
+        } else if(!replay && !input.paused && paced.logic_steps>0u) {
+            for(unsigned step=0;step<paced.logic_steps && !stopped;++step) {
+                if(tactics_active(match) || match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
+                    (void)input.take(match.state);
+                    redraw=true;
+                } else {
+                    ClientButtonSample keys{};
+                    bool attempted=false;
+                    std::string detail;
+                    try {
+                        if(const auto selected=take_live_input(match,input)) {
+                            keys=selected->keys;
+                            attempted=true;
+                            auto result=apply_live_step(match,selected->action);
+                            if(result.unsupported) {
+                                message=std::string("Play stopped: ")+capability_name(*result.unsupported);
+                                detail=std::move(result.diagnostic);
+                            } else {
+                                match.audio_router.observe(match.state,result.pass_outcome,match.audio_mixer);
+                            }
                         }
-                    }
-                } catch(const std::exception& e) {message=std::string("Play stopped: ")+e.what();}
-                if(!message.empty()) {
-                    stopped=input.paused=true;
-                    input.clear();
-                    std::cerr<<message<<" at sequence "<<match.state.last_sequence<<'\n';
-                    if(recording)recording->stopped(keys,match.state,detail.empty() ? message : message+'\n'+detail);
-                } else if(attempted && recording)recording->accepted(keys,match.state);
-                redraw=true;
+                    } catch(const std::exception& e) {message=std::string("Play stopped: ")+e.what();}
+                    if(!message.empty()) {
+                        stopped=input.paused=true;
+                        input.clear();
+                        std::cerr<<message<<" at sequence "<<match.state.last_sequence<<'\n';
+                        if(recording)recording->stopped(keys,match.state,detail.empty() ? message : message+'\n'+detail);
+                    } else if(attempted && recording)recording->accepted(keys,match.state);
+                    redraw=true;
+                }
+            }
+        }
+        if(audio_device!=0 && !match.audio_mixer.is_headless_silent() && !match.audio_mixer.is_muted()) {
+            const Uint32 target_bytes=4096u*2u*sizeof(std::int16_t);
+            const Uint32 queued=SDL_GetQueuedAudioSize(audio_device);
+            if(queued<target_bytes) {
+                const std::size_t need_frames=std::min<std::size_t>(2048u,(target_bytes-queued)/(2u*sizeof(std::int16_t)));
+                if(need_frames>=256u) {
+                    audio_pcm.resize(need_frames*2u);
+                    match.audio_mixer.render_frames(audio_pcm.data(),need_frames);
+                    SDL_QueueAudio(audio_device,audio_pcm.data(),static_cast<Uint32>(audio_pcm.size()*sizeof(std::int16_t)));
+                }
             }
         }
         if(redraw) {
             present(renderer.get(),options.width,match,input.paused,message,recording.has_value(),ui_cache);
             redraw=false;
         }
-        SDL_Delay(4);
+        SDL_Delay(2);
     }
     ui_cache.reset();
     if(recording)recording->save("end.cmjmatch",match.state);
@@ -1677,7 +1732,8 @@ int main(int argc,char** argv) {
         auto match=std::make_unique<Match>();
         load(*match,options);
         SDL_SetMainReady();
-        if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)!=0) {
+        const Uint32 init_flags=SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | (match->no_audio ? 0u : SDL_INIT_AUDIO);
+        if(SDL_Init(init_flags)!=0) {
             if(SDL_Init(SDL_INIT_VIDEO)!=0)throw std::runtime_error(SDL_GetError());
         }
         struct Quit {~Quit(){SDL_Quit();}} quit;

@@ -1,4 +1,5 @@
 #include "captain/classic_agy_audio_mixer.hpp"
+#include "../src/classic_host_audio.hpp"
 
 #include <algorithm>
 #include <array>
@@ -960,6 +961,51 @@ void test_external_audio_pack_and_atomicity() {
     CHECK(mixer.current_bgm() == ClassicAudioCue::title_theme);
 }
 
+// ============================================================================
+// Test Group 9: 60.0988 Hz NMI Accumulator & Classic Audio Event Router
+// ============================================================================
+void test_nmi_accumulator_and_audio_router() {
+    ClassicNmiFrameAccumulator nmi;
+    const auto t0 = ClassicNmiFrameAccumulator::Clock::time_point{};
+    nmi.reset(t0);
+
+    // 1 video frame (~16.64 ms) yields 1 NMI frame, 0 logic steps (1:3 divider).
+    const auto f1 = nmi.advance(t0 + ClassicNmiFrameAccumulator::frame_period);
+    CHECK(f1.nmi_frames == 1u && f1.logic_steps == 0u);
+
+    // Next 2 video frames yield 2 NMI frames and 1 logic step (~20.03 Hz cadence).
+    const auto f3 = nmi.advance(t0 + ClassicNmiFrameAccumulator::frame_period * 3);
+    CHECK(f3.nmi_frames == 2u && f3.logic_steps == 1u);
+
+    // Stall clamp limits catch-up to at most 4 NMI frames after long stalls.
+    const auto stall = nmi.advance(t0 + std::chrono::seconds(5));
+    CHECK(stall.nmi_frames == 4u && stall.logic_steps == 1u);
+
+    ClassicAudioMixer mixer;
+    ClassicAudioEventRouter router;
+    MatchRuntimeState state{};
+    state.last_sequence = 1u;
+    state.session.phase = FieldSessionPhase::human_action_menu;
+    state.session.current.field.side = 0u;
+    router.observe(state, std::nullopt, mixer);
+    CHECK(mixer.current_bgm() == ClassicAudioCue::home_possession_bgm);
+
+    state.last_sequence = 2u;
+    state.session.phase = FieldSessionPhase::goal_celebration_pending;
+    router.observe(state, std::nullopt, mixer);
+    CHECK(mixer.active_sfx_count() >= 1u);
+
+    state.last_sequence = 3u;
+    state.session.phase = FieldSessionPhase::match_result_pending;
+    state.session.score = MatchScoreContext{2u, 1u, 0u};
+    router.observe(state, std::nullopt, mixer);
+    CHECK(mixer.current_bgm() == ClassicAudioCue::victory_result_bgm);
+
+    state.last_sequence = 4u;
+    router.observe(state, PassOutcome{PassOutcomeKind::received, 10u, true}, mixer);
+    CHECK(mixer.active_sfx_count() >= 2u);
+}
+
 } // namespace
 
 int main() {
@@ -972,12 +1018,13 @@ int main() {
         test_wav_decoder();
         test_manifest_parser_and_path_security();
         test_external_audio_pack_and_atomicity();
+        test_nmi_accumulator_and_audio_router();
     } catch (const std::exception& ex) {
         std::cerr << "[FAIL] " << ex.what() << "\n";
         return 1;
     }
 
-    std::cout << "[PASS] classic_agy_audio_mixer_tests: 8 test groups, "
+    std::cout << "[PASS] classic_agy_audio_mixer_tests: 9 test groups, "
               << g_assertions << " assertions passed.\n";
     return 0;
 }

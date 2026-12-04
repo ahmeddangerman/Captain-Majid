@@ -1,4 +1,5 @@
 #include "captain/chr_tile.hpp"
+#include "captain/classic_agy_audio_mixer.hpp"
 #include "captain/classic_agy_input_map.hpp"
 #include "captain/classic_agy_match_clock_view.hpp"
 #include "captain/classic_agy_match_flow.hpp"
@@ -25,7 +26,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <mmsystem.h>
 #include <shellapi.h>
+#include "classic_host_audio.hpp"
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
 #include "match_display_aspect.hpp"
@@ -102,6 +105,103 @@ struct XInputLibrary {
   if(library)read=reinterpret_cast<PracticeWin32Input::ReadController>(GetProcAddress(library,"XInputGetState"));
  }
  ~XInputLibrary(){if(library)FreeLibrary(library);}
+};
+struct Win32WaveOutPlayer {
+ static constexpr std::size_t kBufferCount=4u;
+ static constexpr std::size_t kFramesPerBuffer=1024u;
+ using OpenFn=MMRESULT (WINAPI*)(LPHWAVEOUT,UINT,LPCWAVEFORMATEX,DWORD_PTR,DWORD_PTR,DWORD);
+ using PrepareFn=MMRESULT (WINAPI*)(HWAVEOUT,LPWAVEHDR,UINT);
+ using UnprepareFn=MMRESULT (WINAPI*)(HWAVEOUT,LPWAVEHDR,UINT);
+ using WriteFn=MMRESULT (WINAPI*)(HWAVEOUT,LPWAVEHDR,UINT);
+ using ResetFn=MMRESULT (WINAPI*)(HWAVEOUT);
+ using CloseFn=MMRESULT (WINAPI*)(HWAVEOUT);
+
+ HMODULE winmm=nullptr;
+ OpenFn wave_open=nullptr;
+ PrepareFn wave_prepare=nullptr;
+ UnprepareFn wave_unprepare=nullptr;
+ WriteFn wave_write=nullptr;
+ ResetFn wave_reset=nullptr;
+ CloseFn wave_close=nullptr;
+ HWAVEOUT device=nullptr;
+ std::array<std::vector<std::int16_t>,kBufferCount> buffers{};
+ std::array<WAVEHDR,kBufferCount> headers{};
+ std::array<bool,kBufferCount> active{};
+
+ ~Win32WaveOutPlayer(){close();}
+
+ void open(std::uint32_t sample_rate) {
+  if(device)return;
+  winmm=LoadLibraryExW(L"winmm.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if(!winmm)return;
+  wave_open=reinterpret_cast<OpenFn>(GetProcAddress(winmm,"waveOutOpen"));
+  wave_prepare=reinterpret_cast<PrepareFn>(GetProcAddress(winmm,"waveOutPrepareHeader"));
+  wave_unprepare=reinterpret_cast<UnprepareFn>(GetProcAddress(winmm,"waveOutUnprepareHeader"));
+  wave_write=reinterpret_cast<WriteFn>(GetProcAddress(winmm,"waveOutWrite"));
+  wave_reset=reinterpret_cast<ResetFn>(GetProcAddress(winmm,"waveOutReset"));
+  wave_close=reinterpret_cast<CloseFn>(GetProcAddress(winmm,"waveOutClose"));
+  if(!wave_open || !wave_prepare || !wave_unprepare || !wave_write || !wave_reset || !wave_close) {
+   close();
+   return;
+  }
+  WAVEFORMATEX fmt{};
+  fmt.wFormatTag=WAVE_FORMAT_PCM;
+  fmt.nChannels=2;
+  fmt.nSamplesPerSec=sample_rate;
+  fmt.wBitsPerSample=16;
+  fmt.nBlockAlign=static_cast<WORD>(fmt.nChannels*(fmt.wBitsPerSample/8u));
+  fmt.nAvgBytesPerSec=fmt.nSamplesPerSec*fmt.nBlockAlign;
+  if(wave_open(&device,WAVE_MAPPER,&fmt,0,0,0)!=MMSYSERR_NOERROR || !device) {
+   device=nullptr;
+   close();
+   return;
+  }
+  for(auto& buf:buffers)buf.assign(kFramesPerBuffer*2u,0);
+  headers={};
+  active={};
+ }
+
+ void pump(ClassicAudioMixer& mixer) {
+  if(!device || mixer.is_headless_silent() || mixer.is_muted())return;
+  for(std::size_t idx=0;idx<kBufferCount;++idx) {
+   if(active[idx]) {
+    if((headers[idx].dwFlags & WHDR_DONE)==0u)continue;
+    wave_unprepare(device,&headers[idx],sizeof(WAVEHDR));
+    active[idx]=false;
+   }
+   mixer.render_frames(buffers[idx].data(),kFramesPerBuffer);
+   headers[idx]={};
+   headers[idx].lpData=reinterpret_cast<LPSTR>(buffers[idx].data());
+   headers[idx].dwBufferLength=static_cast<DWORD>(buffers[idx].size()*sizeof(std::int16_t));
+   if(wave_prepare(device,&headers[idx],sizeof(WAVEHDR))==MMSYSERR_NOERROR) {
+    if(wave_write(device,&headers[idx],sizeof(WAVEHDR))==MMSYSERR_NOERROR) {
+     active[idx]=true;
+    } else {
+     wave_unprepare(device,&headers[idx],sizeof(WAVEHDR));
+    }
+   }
+  }
+ }
+
+ void close() {
+  if(device) {
+   if(wave_reset)wave_reset(device);
+   if(wave_unprepare) {
+    for(std::size_t idx=0;idx<kBufferCount;++idx) {
+     if(active[idx]) {
+      wave_unprepare(device,&headers[idx],sizeof(WAVEHDR));
+      active[idx]=false;
+     }
+    }
+   }
+   if(wave_close)wave_close(device);
+   device=nullptr;
+  }
+  if(winmm) {
+   FreeLibrary(winmm);
+   winmm=nullptr;
+  }
+ }
 };
 struct ClassicRecordedStop {
  std::uint64_t sequence;
@@ -285,6 +385,11 @@ struct App {
  std::uint8_t classic_xinput_stick=0;
  std::uint8_t classic_combined_held=0;
  Win32GdiCache backbuffer_cache{};
+ ClassicNmiFrameAccumulator classic_timing{};
+ ClassicAudioMixer audio_mixer{};
+ ClassicAudioEventRouter audio_router{};
+ Win32WaveOutPlayer wave_out{};
+ bool no_audio=false;
  PracticeWin32Input practice_input{};
  XInputLibrary xinput{};
  void clear_buttons() {
@@ -1858,9 +1963,10 @@ void advance_classic(App& app) {
    if(app.state.session.phase<FieldSessionPhase::observed_period_display ||
       app.state.session.phase>FieldSessionPhase::observed_interval_restart)
     app.interval_confirmed=false;
-   if(result->pass_outcome)app.show_pass(*result->pass_outcome);
-   ++app.sprite_anim_tick;
-   return;
+  if(result->pass_outcome)app.show_pass(*result->pass_outcome);
+  app.audio_router.observe(app.state,result->pass_outcome,app.audio_mixer);
+  ++app.sprite_anim_tick;
+  return;
   }
  } catch(const std::exception& error) {reason=std::string("Stopped: ")+error.what();}
  app.paused=true;
@@ -1997,6 +2103,7 @@ void toggle_pause(HWND window,App& app) {
   app.problem.clear();
   app.checkpoint_message.clear();
   app.practice_timing.reset(PracticeTickSchedule::Clock::now());
+  app.classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
  }
  InvalidateRect(window,nullptr,FALSE);
 }
@@ -2130,8 +2237,12 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(app->manual_classic_ticks)return 0;
   app->xinput.open();
   app->practice_timing.reset(PracticeTickSchedule::Clock::now());
-  const bool responsive=app->practice || app->practice_setup || app->playback || app->classic_playback;
-  return SetTimer(window,1,app->loopback ? 8 : responsive ? 16 : 50,nullptr) ? 0 : -1;
+  app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+  if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && !app->no_audio) {
+   app->wave_out.open(app->audio_mixer.sample_rate());
+   app->audio_router.observe(app->state,std::nullopt,app->audio_mixer);
+  }
+  return SetTimer(window,1,app->loopback ? 8 : 16,nullptr) ? 0 : -1;
  }
  case WM_SIZE:InvalidateRect(window,nullptr,FALSE);return 0;
  case WM_KILLFOCUS:
@@ -2139,6 +2250,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(app->playback)app->playback->pause();
   if(app->classic_playback)app->classic_playback->pause();
   if(!app->practice_setup && !app->loopback)app->paused=true;
+  app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
   InvalidateRect(window,nullptr,FALSE);return 0;
  case WM_CHAR:{
   if(!app->practice && !app->practice_setup && !app->classic_playback && !app->playback && app->password_ui.active) {
@@ -2188,6 +2300,11 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   }
   if(wparam==VK_F3 && !repeated && !app->practice && !app->practice_setup && !app->playback) {
    app->debug_overlay=!app->debug_overlay;
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(wparam=='M' && !repeated && !app->practice && !app->practice_setup && !app->playback) {
+   app->audio_mixer.set_muted(!app->audio_mixer.is_muted());
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -2355,8 +2472,17 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
        catch(...) {app->practice_capture.reset();throw;}
       } else app->show_practice_events(app->practice->tick(keys,away));
      }
+    } else {
+     if(app->manual_classic_ticks) {
+      advance_classic(*app);
+     } else {
+      const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+      for(unsigned step=0;step<paced.logic_steps;++step)advance_classic(*app);
+      app->audio_router.observe(app->state,app->last_pass,app->audio_mixer);
+      app->wave_out.pump(app->audio_mixer);
+      if(!paced.logic_steps)return 0;
+     }
     }
-    else advance_classic(*app);
    } catch(const std::exception& error){app->paused=true;app->clear_buttons();app->problem=L"Stopped: "+widen(error.what());}
    InvalidateRect(window,nullptr,FALSE);
   }
@@ -2394,7 +2520,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(update)DeleteObject(update);
   return 0;
  }
- case WM_DESTROY:KillTimer(window,1);PostQuitMessage(app->completion_status);return 0;
+ case WM_DESTROY:KillTimer(window,1);app->wave_out.close();PostQuitMessage(app->completion_status);return 0;
  default:return DefWindowProcW(window,message,wparam,lparam);
  }
 }
@@ -2404,9 +2530,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
  enable_per_monitor_v2_dpi();
  int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
  if(!argv)return 1;
+ std::optional<std::filesystem::path> render_output;
  try {
   auto app=std::make_unique<App>();
-  std::optional<std::filesystem::path> render_output;
   if(argc==1 || std::wstring(argv[1])==L"--practice") {
    unsigned half_seconds=30,lineup=1;
    bool have_half=false,have_lineup=false,latest_shared=false;
@@ -2637,6 +2763,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const wchar_t* password_provider_path=nullptr;
   const wchar_t* sprite_pack_path=nullptr;
   const wchar_t* chr_rom_path=nullptr;
+  const wchar_t* audio_pack_path=nullptr;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -2649,6 +2776,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--password-provider" && i<argc && !password_provider_path)password_provider_path=argv[i++];
    else if(option==L"--sprite-pack" && i<argc && !sprite_pack_path)sprite_pack_path=argv[i++];
    else if(option==L"--chr-rom" && i<argc && !chr_rom_path)chr_rom_path=argv[i++];
+   else if(option==L"--audio-pack" && i<argc && !audio_pack_path)audio_pack_path=argv[i++];
+   else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
     if(mode==L"fit")camera_mode=ClassicCameraMode::fit_pitch;
@@ -2687,6 +2816,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   app->classic_language=language.value_or(ClassicLanguage::english);
   app->camera_mode=camera_mode.value_or(ClassicCameraMode::fit_pitch);
   app->classic_input_map=classic_win32_default_input_map(app->classic_socd);
+  app->audio_mixer.set_headless_silent(app->no_audio || render_output.has_value());
+  if(audio_pack_path) {
+   const std::filesystem::path audio_path(audio_pack_path);
+   if(std::filesystem::is_directory(audio_path))app->audio_mixer.load_audio_pack_from_directory(audio_path);
+   else app->audio_mixer.load_audio_pack(audio_path);
+  }
   if(record_directory && render_output)throw std::invalid_argument("Choose a recording or a render check");
   if(watch && record_directory)throw std::invalid_argument("Classic replay uses the existing recording directory");
   if(!saved_start && (!distance_path || !velocity_path || !config.seed))throw std::invalid_argument("Distance, velocity and a nonzero seed are required");
@@ -2772,7 +2907,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(app->recording)app->recording->save("end.cmjmatch",app->state);
   LocalFree(argv);return static_cast<int>(message.wParam);
  } catch(const std::exception& error) {
-  if(show==SW_HIDE)std::cerr<<error.what()<<'\n';
+  if(show==SW_HIDE || render_output)std::cerr<<error.what()<<'\n';
   else {
    const auto message=widen(error.what());
    MessageBoxW(nullptr,message.c_str(),L"Captain Majid development window",MB_OK|MB_ICONERROR);

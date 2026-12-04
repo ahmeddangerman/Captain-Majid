@@ -51,7 +51,7 @@ def main():
         follow_frame = work / "view-follow.bmp"
         run(window, pack, "--resume", "resume.cmjmatch", "--lang", "ar", "--render-check", ar_frame)
         run(window, pack, "--resume", "resume.cmjmatch", "--lang", "ja", "--render-check", ja_frame)
-        run(window, pack, "--resume", "resume.cmjmatch", "--camera", "follow", "--socd", "--render-check", follow_frame)
+        run(window, pack, "--resume", "resume.cmjmatch", "--camera", "follow", "--socd", "--no-audio", "--render-check", follow_frame)
         ar_bytes = ar_frame.read_bytes()
         ja_bytes = ja_frame.read_bytes()
         assert ar_bytes.startswith(b"BM") and ja_bytes.startswith(b"BM")

@@ -1,0 +1,123 @@
+#pragma once
+
+#include "captain/classic_agy_audio_mixer.hpp"
+#include "captain/match_runtime.hpp"
+#include "captain/pass_outcome.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <optional>
+
+namespace captain {
+
+// Fixed-step accumulator aligned to authentic NTSC NES 60.0988 Hz NMI cadence
+// (16.639263 ms/frame), emitting one Classic simulation logic step per 3 video
+// frames (~20.03 Hz) while keeping audio mixing and input polling smooth at 60 Hz.
+class ClassicNmiFrameAccumulator {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr Clock::duration frame_period = std::chrono::nanoseconds(16639263);
+
+    struct StepCounts {
+        unsigned nmi_frames = 0;
+        unsigned logic_steps = 0;
+    };
+
+    void reset(Clock::time_point now) noexcept {
+        last_ = now;
+        accum_ = Clock::duration::zero();
+        nmi_phase_ = 0u;
+    }
+
+    StepCounts advance(Clock::time_point now) noexcept {
+        if (now <= last_) {
+            return {};
+        }
+        auto delta = now - last_;
+        last_ = now;
+        if (delta > frame_period * 4) {
+            delta = frame_period * 4;
+        }
+        accum_ += delta;
+        StepCounts out{};
+        while (accum_ >= frame_period && out.nmi_frames < 4u) {
+            accum_ -= frame_period;
+            ++out.nmi_frames;
+            ++nmi_phase_;
+            if (nmi_phase_ >= 3u) {
+                nmi_phase_ = 0u;
+                ++out.logic_steps;
+            }
+        }
+        return out;
+    }
+
+private:
+    Clock::time_point last_{};
+    Clock::duration accum_{};
+    unsigned nmi_phase_ = 0u;
+};
+
+// Routes Classic state transitions & pass outcomes to ClassicAudioMixer BGM/SFX cues.
+class ClassicAudioEventRouter {
+public:
+    void reset() noexcept {
+        last_phase_.reset();
+        last_pass_sequence_.reset();
+    }
+
+    static ClassicAudioCue select_bgm(const PhaseSessionState& session) noexcept {
+        if (session.phase == FieldSessionPhase::match_result_pending) {
+            const bool winning = !session.score || session.score->left_goals >= session.score->right_goals;
+            return winning ? ClassicAudioCue::victory_result_bgm : ClassicAudioCue::defeat_result_bgm;
+        }
+        if (session.original_penalty.has_value()) {
+            return ClassicAudioCue::penalty_shootout_bgm;
+        }
+        if (session.phase == FieldSessionPhase::restart_tactics ||
+            session.phase == FieldSessionPhase::period_end ||
+            (session.phase >= FieldSessionPhase::observed_period_display &&
+             session.phase <= FieldSessionPhase::observed_interval_restart)) {
+            return ClassicAudioCue::halftime_tactics_bgm;
+        }
+        if (session.special_move_context.has_value() ||
+            session.phase == FieldSessionPhase::keeper_presentation_pending) {
+            return ClassicAudioCue::special_duel_bgm;
+        }
+        return session.current.field.side == 0u
+            ? ClassicAudioCue::home_possession_bgm
+            : ClassicAudioCue::away_possession_bgm;
+    }
+
+    void observe(const MatchRuntimeState& state,
+                 const std::optional<PassOutcome>& pass_outcome,
+                 ClassicAudioMixer& mixer) {
+        const auto bgm = select_bgm(state.session);
+        if (mixer.current_bgm() != bgm) {
+            mixer.play_bgm(bgm, 250u);
+        }
+        if (last_phase_ != state.session.phase) {
+            last_phase_ = state.session.phase;
+            if (state.session.phase == FieldSessionPhase::goal_celebration_pending) {
+                mixer.play_sfx(ClassicAudioCue::crowd_goal_cheer);
+            } else if (state.session.phase == FieldSessionPhase::period_end ||
+                       state.session.phase == FieldSessionPhase::match_result_pending) {
+                mixer.play_sfx(ClassicAudioCue::referee_whistle_long);
+            } else if (state.session.phase == FieldSessionPhase::goal_kickoff_pending) {
+                mixer.play_sfx(ClassicAudioCue::referee_whistle_short);
+            }
+        }
+        if (pass_outcome && last_pass_sequence_ != state.last_sequence) {
+            last_pass_sequence_ = state.last_sequence;
+            mixer.play_sfx(pass_outcome->kind == PassOutcomeKind::intercepted
+                ? ClassicAudioCue::tackle_impact
+                : ClassicAudioCue::ball_kick_pass);
+        }
+    }
+
+private:
+    std::optional<FieldSessionPhase> last_phase_{};
+    std::optional<std::uint64_t> last_pass_sequence_{};
+};
+
+} // namespace captain
