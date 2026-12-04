@@ -1,6 +1,10 @@
+#include "captain/chr_tile.hpp"
+#include "captain/classic_agy_input_map.hpp"
+#include "captain/classic_agy_match_clock_view.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_match_stats.hpp"
 #include "captain/classic_agy_password.hpp"
+#include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_fixture_content.hpp"
@@ -45,6 +49,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace {
 using namespace captain;
@@ -124,6 +130,126 @@ struct ClassicPasswordUiState {
  std::wstring error{};
  std::wstring info{};
 };
+struct Win32GdiCache {
+ std::unordered_map<COLORREF,HBRUSH> brushes{};
+ std::unordered_map<std::uint64_t,HFONT> fonts{};
+ HDC back_dc=nullptr;
+ HBITMAP back_bitmap=nullptr;
+ HGDIOBJ back_old_bitmap=nullptr;
+ int back_width=0;
+ int back_height=0;
+
+ Win32GdiCache()=default;
+ Win32GdiCache(const Win32GdiCache&)=delete;
+ Win32GdiCache& operator=(const Win32GdiCache&)=delete;
+
+ ~Win32GdiCache() { reset(); }
+
+ void reset_backbuffer() {
+  if(back_dc) {
+   if(back_old_bitmap) {
+    SelectObject(back_dc,back_old_bitmap);
+    back_old_bitmap=nullptr;
+   }
+   if(back_bitmap) {
+    DeleteObject(back_bitmap);
+    back_bitmap=nullptr;
+   }
+   DeleteDC(back_dc);
+   back_dc=nullptr;
+  }
+  back_width=0;
+  back_height=0;
+ }
+
+ void reset() {
+  reset_backbuffer();
+  for(const auto& kv:brushes) {
+   if(kv.second)DeleteObject(kv.second);
+  }
+  brushes.clear();
+  for(const auto& kv:fonts) {
+   if(kv.second)DeleteObject(kv.second);
+  }
+  fonts.clear();
+ }
+
+ HBRUSH get_brush(COLORREF color) {
+  const auto it=brushes.find(color);
+  if(it!=brushes.end())return it->second;
+  if(brushes.size()>=128u) {
+   for(const auto& kv:brushes) {
+    if(kv.second)DeleteObject(kv.second);
+   }
+   brushes.clear();
+  }
+  const HBRUSH brush=CreateSolidBrush(color);
+  if(brush)brushes.emplace(color,brush);
+  return brush;
+ }
+
+ HFONT get_font(int font_size,bool bold,DWORD charset) {
+  const std::uint64_t key=(static_cast<std::uint64_t>(static_cast<std::uint32_t>(font_size))<<33u)|
+                          (static_cast<std::uint64_t>(charset)<<1u)|
+                          (bold ? 1ULL : 0ULL);
+  const auto it=fonts.find(key);
+  if(it!=fonts.end())return it->second;
+  if(fonts.size()>=128u) {
+   for(const auto& kv:fonts) {
+    if(kv.second)DeleteObject(kv.second);
+   }
+   fonts.clear();
+  }
+  const HFONT font=CreateFontW(-font_size,0,0,0,bold?FW_BOLD:FW_NORMAL,FALSE,FALSE,FALSE,charset,
+   OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+  if(font)fonts.emplace(key,font);
+  return font;
+ }
+
+ HDC ensure_backbuffer(HDC screen,int w,int h) {
+  if(w<=0 || h<=0)return nullptr;
+  if(!back_dc || back_width!=w || back_height!=h) {
+   reset_backbuffer();
+   back_dc=CreateCompatibleDC(screen);
+   if(!back_dc)return nullptr;
+   BITMAPINFO info{};
+   info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+   info.bmiHeader.biWidth=w;
+   info.bmiHeader.biHeight=-h;
+   info.bmiHeader.biPlanes=1;
+   info.bmiHeader.biBitCount=32;
+   info.bmiHeader.biCompression=BI_RGB;
+   void* bits=nullptr;
+   back_bitmap=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+   if(!back_bitmap) {
+    reset_backbuffer();
+    return nullptr;
+   }
+   back_old_bitmap=SelectObject(back_dc,back_bitmap);
+   back_width=w;
+   back_height=h;
+  }
+  return back_dc;
+ }
+};
+
+Win32GdiCache& shared_gdi_cache() {
+ static Win32GdiCache cache{};
+ return cache;
+}
+
+ClassicInputMap classic_win32_default_input_map(bool socd) {
+ auto map=rebind_classic_input(default_classic_keyboard_map(),ClassicPadButton::a,0xFFu);
+ map=rebind_classic_input(map,ClassicPadButton::b,'X');
+ map=rebind_classic_input(map,ClassicPadButton::a,'Z');
+ map.neutralize_opposite_directions=socd;
+ validate_classic_input_map(map);
+ return map;
+}
+
+struct App;
+std::wstring classic_window_title(const App& app);
+
 struct App {
  MatchContent content{};
  MatchRuntimeState state{};
@@ -144,9 +270,31 @@ struct App {
  std::optional<ClassicRecordedStop> recorded_stop;
  std::optional<std::uint64_t> painted_placeholder_sequence;
  std::wstring checkpoint_message;
+ mutable std::optional<ClassicSpritePackRenderer> sprite_renderer{};
+ ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
+ mutable ClassicRgbaSurface sprite_surface{};
+ std::uint8_t sprite_anim_tick=0;
+ ClassicInputMap classic_input_map=classic_win32_default_input_map(false);
+ ClassicPadSampler classic_pad_sampler{};
+ std::vector<std::uint16_t> classic_keys_down{};
+ bool classic_socd=false;
+ std::optional<DWORD> classic_xinput_id{};
+ bool classic_xinput_start_down=false;
+ std::uint8_t classic_xinput_held=0;
+ std::uint8_t classic_xinput_stick=0;
+ std::uint8_t classic_combined_held=0;
+ Win32GdiCache backbuffer_cache{};
  PracticeWin32Input practice_input{};
  XInputLibrary xinput{};
- void clear_buttons() { buttons.clear();practice_input.clear(); }
+ void clear_buttons() {
+  buttons.clear();
+  practice_input.clear();
+  classic_keys_down.clear();
+  classic_pad_sampler=ClassicPadSampler{};
+  classic_xinput_held=0;
+  classic_xinput_stick=0;
+  classic_combined_held=0;
+ }
  std::optional<PracticeSetup> practice_setup{};
  std::optional<std::filesystem::path> practice_setup_log{};
  std::optional<std::filesystem::path> practice_save_directory{};
@@ -182,7 +330,8 @@ MatchDisplaySize match_display_size(const App& app) {
 }
 
 void fill(HDC dc,int x,int y,int w,int h,COLORREF color) {
- const RECT r{x,y,x+w,y+h};const auto brush=CreateSolidBrush(color);FillRect(dc,&r,brush);DeleteObject(brush);
+ const RECT r{x,y,x+w,y+h};
+ if(const auto brush=shared_gdi_cache().get_brush(color))FillRect(dc,&r,brush);
 }
 void outline(HDC dc,int x,int y,int w,int h,COLORREF color,int thickness=2) {
  fill(dc,x,y,w,thickness,color);fill(dc,x,y+h-thickness,w,thickness,color);
@@ -215,9 +364,8 @@ void label(HDC dc,std::wstring_view text,int x,int y,int w,int h,int size,COLORR
  const auto charset=(flags&DT_RTLREADING) ? ARABIC_CHARSET : DEFAULT_CHARSET;
  SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color);
  for(int font_size=size;;--font_size) {
-  const auto font=CreateFontW(-font_size,0,0,0,bold?FW_BOLD:FW_NORMAL,FALSE,FALSE,FALSE,charset,
-   OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-  const auto previous=SelectObject(dc,font);
+  const auto font=shared_gdi_cache().get_font(font_size,bold,charset);
+  const auto previous=font ? SelectObject(dc,font) : nullptr;
   std::wstring wrapped;
   auto content=text;
   RECT r{x,y,x+w,y+h};
@@ -230,14 +378,16 @@ void label(HDC dc,std::wstring_view text,int x,int y,int w,int h,int size,COLORR
    fits=measured.bottom-measured.top<=h || font_size<=10;
   }
   if(fits)DrawTextW(dc,content.data(),static_cast<int>(content.size()),&r,flags|DT_NOPREFIX);
-  SelectObject(dc,previous);DeleteObject(font);
+  if(previous)SelectObject(dc,previous);
   if(fits)break;
  }
 }
 void disc(HDC dc,int x,int y,int radius,COLORREF color) {
- const auto brush=CreateSolidBrush(color);const auto old_brush=SelectObject(dc,brush);
+ const auto brush=shared_gdi_cache().get_brush(color);
+ const auto old_brush=brush ? SelectObject(dc,brush) : nullptr;
  const auto old_pen=SelectObject(dc,GetStockObject(NULL_PEN));Ellipse(dc,x-radius,y-radius,x+radius+1,y+radius+1);
- SelectObject(dc,old_pen);SelectObject(dc,old_brush);DeleteObject(brush);
+ SelectObject(dc,old_pen);
+ if(old_brush)SelectObject(dc,old_brush);
 }
 int px(unsigned x){return pitch_x+(static_cast<int>(x)-48)*pitch_w/160;}
 int py(unsigned y){return pitch_y+(static_cast<int>(y)-80)*pitch_h/96;}
@@ -874,7 +1024,7 @@ void copy_password_to_clipboard(std::string_view text) {
 void render_classic_halftime_banner(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
  const int shift=rtl ? rtl_pitch_shift : 0;
- const int box_x=pitch_x+shift+36,box_y=pitch_y+18,box_w=pitch_w-72,box_h=126;
+ const int box_x=pitch_x+shift+36,box_y=pitch_y+18,box_w=pitch_w-72,box_h=168;
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT wrapped=aligned|DT_WORDBREAK;
@@ -892,6 +1042,20 @@ void render_classic_halftime_banner(HDC dc,const App& app,const MatchRuntimeStat
   label(dc,classic_story_cutscene_text(*cutscene,language),box_x+16,body_y,box_w-32,28,18,paper,true,aligned,true);
   body_y+=30;
  }
+ const auto hp=classic_possession_percent(app.classic_stats,0u);
+ const auto ap=classic_possession_percent(app.classic_stats,11u);
+ const auto& ht=app.classic_stats.teams[0];
+ const auto& at=app.classic_stats.teams[1];
+ const std::wstring stats_line=
+  std::wstring(classic_pick(language,L"Poss ",L"\u0627\u0644\u0627\u0633\u062a\u062d\u0648\u0627\u0630 ",L"\u652f\u914d\u7387 "))+
+  classic_ltr_num(hp,rtl)+L"% - "+classic_ltr_num(ap,rtl)+L"%  |  "+
+  std::wstring(classic_pick(language,L"Shots ",L"\u0627\u0644\u062a\u0633\u062f\u064a\u062f\u0627\u062a ",L"\u30b7\u30e5\u30fc\u30c8 "))+
+  classic_ltr_num(ht.shots,rtl)+L" - "+classic_ltr_num(at.shots,rtl)+L"  |  "+
+  std::wstring(classic_pick(language,L"Pass ",L"\u0627\u0644\u062a\u0645\u0631\u064a\u0631\u0627\u062a ",L"\u30d1\u30b9 "))+
+  classic_ltr_num(ht.passes_completed,rtl)+L"/"+classic_ltr_num(ht.passes_attempted,rtl)+L" - "+
+  classic_ltr_num(at.passes_completed,rtl)+L"/"+classic_ltr_num(at.passes_attempted,rtl);
+ label(dc,stats_line,box_x+16,body_y,box_w-32,24,15,RGB(220,235,225),false,aligned,true);
+ body_y+=28;
  const auto hint=is_classic_tactics_active(app)
   ? classic_pick(language,
      L"Adjust formation, positions, or subs in the tactics panel, then select Continue.",
@@ -1112,6 +1276,59 @@ void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage langu
  else if(!app.password_ui.info.empty())
   label(dc,app.password_ui.info,bx+32,by+298,bw-64,76,16,RGB(165,232,180),true,aligned|DT_WORDBREAK);
 }
+std::wstring classic_hud_clock_text(const MatchRuntimeState& state,ClassicLanguage language) {
+ const bool rtl=is_classic_rtl(language);
+ const auto remaining=state.session.current.clock.remaining;
+ auto base=classic_clock_text(remaining,language);
+ ClassicMatchPeriod period=ClassicMatchPeriod::first_half;
+ if(state.session.lifecycle && state.session.lifecycle->period27 && *state.session.lifecycle->period27<=3u) {
+  period=static_cast<ClassicMatchPeriod>(*state.session.lifecycle->period27);
+ }
+ const std::uint16_t min_half=(period==ClassicMatchPeriod::extra_first_half || period==ClassicMatchPeriod::extra_second_half)
+  ? std::uint16_t{90} : std::uint16_t{180};
+ const std::uint16_t half_clock=std::max(min_half,remaining);
+ const auto formatted=format_classic_match_minute(classic_match_minute(period,half_clock,remaining));
+ base+=L" · ";
+ base+=classic_ltr(widen(formatted),rtl);
+ return base;
+}
+
+void render_classic_sprite_pitch(HDC dc,const App& app,const MatchRuntimeState& state,int dst_x,int dst_y,int dst_w,int dst_h,bool rtl) {
+ if(!app.sprite_renderer || dst_w<=0 || dst_h<=0)return;
+ auto& renderer=*app.sprite_renderer;
+ const std::uint8_t stage=state.session.experience ? state.session.experience->opponent_stage : std::uint8_t{0};
+ const std::uint8_t away_id=static_cast<std::uint8_t>((static_cast<unsigned>(stage)+3u)%classic_team_kit_count);
+ renderer.set_team_kits(0u,away_id,away_id==0u);
+
+ ClassicViewportSpec spec{};
+ spec.aspect=(app.aspect && *app.aspect==MatchDisplayAspect::wide)
+  ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
+ spec.camera_mode=app.camera_mode;
+ spec.render_scale=2;
+ spec.rtl_hud=rtl;
+ spec.show_radar=true;
+ spec.show_shadows=true;
+
+ const ClassicPitchViewport vp=ClassicPitchViewport::create(spec);
+ if(app.sprite_surface.empty() || app.sprite_surface.width!=vp.canvas_width ||
+    app.sprite_surface.height!=vp.canvas_height || app.sprite_surface.format!=ClassicPixelFormat::bgra8888) {
+  app.sprite_surface=renderer.create_surface_for_viewport(spec,ClassicPixelFormat::bgra8888);
+ }
+ renderer.render_match_frame(app.sprite_surface,state,spec,app.sprite_anim_tick);
+
+ BITMAPINFO bmi{};
+ bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+ bmi.bmiHeader.biWidth=app.sprite_surface.width;
+ bmi.bmiHeader.biHeight=-app.sprite_surface.height;
+ bmi.bmiHeader.biPlanes=1;
+ bmi.bmiHeader.biBitCount=32;
+ bmi.bmiHeader.biCompression=BI_RGB;
+ const int old_mode=SetStretchBltMode(dc,COLORONCOLOR);
+ StretchDIBits(dc,dst_x,dst_y,dst_w,dst_h,0,0,app.sprite_surface.width,app.sprite_surface.height,
+               app.sprite_surface.data(),&bmi,DIB_RGB_COLORS,SRCCOPY);
+ SetStretchBltMode(dc,old_mode);
+}
+
 void render_pass_notice(HDC dc,const App& app,PracticeLanguage language) {
  const auto outcome=app.playback ? app.playback->pass_outcome() :
                     app.classic_playback ? app.classic_playback->pass_outcome() : app.last_pass;
@@ -1173,35 +1390,48 @@ void render(HDC dc,const App& app) {
  const auto score=classic_score_text(state.session.score ? std::optional{state.session.score->left_goals} : std::nullopt,
                                      state.session.score ? std::optional{state.session.score->right_goals} : std::nullopt,language);
  label(dc,score,rtl ? 465 : 630,24,210,50,36,paper,true,centered);
- label(dc,classic_clock_text(state.session.current.clock.remaining,language),rtl ? 40 : 900,38,240,40,22,
+ label(dc,classic_hud_clock_text(state,language),rtl ? 40 : 880,38,260,40,21,
        paper,true,DT_RIGHT|DT_TOP|reading);
  fill(dc,pitch_left,pitch_y,pitch_w,pitch_h,grass);
- for(int x=0;x<10;x+=2)fill(dc,pitch_left+x*pitch_w/10,pitch_y,pitch_w/10,pitch_h,RGB(39,113,77));
- outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,paper,3);fill(dc,pitch_left+pitch_w/2-1,pitch_y,3,pitch_h,paper);
- outline(dc,pitch_left,pitch_y+142,115,196,paper,3);outline(dc,pitch_left+pitch_w-115,pitch_y+142,115,196,paper,3);
- const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));const auto pen=CreatePen(PS_SOLID,3,paper);const auto old_pen=SelectObject(dc,pen);
- Ellipse(dc,pitch_left+pitch_w/2-55,pitch_y+pitch_h/2-55,pitch_left+pitch_w/2+55,pitch_y+pitch_h/2+55);
- SelectObject(dc,old_pen);SelectObject(dc,old_brush);DeleteObject(pen);
- for(unsigned id=1;id<=21;++id){
-  if(id==11)continue;const auto& p=field.motion[field_motion_index(static_cast<std::uint8_t>(id))];
-  const auto x=p.x>>8,y=p.y>>8;if(x<48 || x>208 || y<80 || y>176)continue;
-  const auto sx=player_x(x),sy=py(y);if(id==field.ball_owner)disc(dc,sx,sy,16,gold);
-  disc(dc,sx,sy,12,id<11?home:away);label(dc,std::to_wstring(id),sx-12,sy-9,24,20,12,RGB(255,255,255),true,centered);
-  if(controlled==id)outline(dc,sx-20,sy-20,41,41,paper,2);
-  if(editor_moving && editor_player==id)outline(dc,sx-24,sy-24,49,49,paper,2);
+ outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,paper,3);
+ if(app.sprite_renderer) {
+  render_classic_sprite_pitch(dc,app,state,pitch_left+3,pitch_y+3,pitch_w-6,pitch_h-6,rtl);
+ } else {
+  for(int x=0;x<10;x+=2)fill(dc,pitch_left+x*pitch_w/10,pitch_y,pitch_w/10,pitch_h,RGB(39,113,77));
+  outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,paper,3);fill(dc,pitch_left+pitch_w/2-1,pitch_y,3,pitch_h,paper);
+  outline(dc,pitch_left,pitch_y+142,115,196,paper,3);outline(dc,pitch_left+pitch_w-115,pitch_y+142,115,196,paper,3);
+  const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));const auto pen=CreatePen(PS_SOLID,3,paper);const auto old_pen=SelectObject(dc,pen);
+  Ellipse(dc,pitch_left+pitch_w/2-55,pitch_y+pitch_h/2-55,pitch_left+pitch_w/2+55,pitch_y+pitch_h/2+55);
+  SelectObject(dc,old_pen);SelectObject(dc,old_brush);DeleteObject(pen);
+  const auto draw_keeper=[&](std::uint8_t id,unsigned wx,unsigned wy,COLORREF fill_color) {
+   const auto sx=player_x(wx),sy=py(wy);
+   if(id==field.ball_owner)disc(dc,sx,sy,16,gold);
+   disc(dc,sx,sy,12,fill_color);
+   label(dc,L"GK",sx-12,sy-9,24,20,11,RGB(255,255,255),true,centered);
+  };
+  draw_keeper(0u,50u,state.home_keeper_y.value_or(128u),RGB(42,168,128));
+  draw_keeper(11u,205u,128u,RGB(190,96,180));
+  for(unsigned id=1;id<=21;++id){
+   if(id==11)continue;const auto& p=field.motion[field_motion_index(static_cast<std::uint8_t>(id))];
+   const auto x=p.x>>8,y=p.y>>8;if(x<48 || x>208 || y<80 || y>176)continue;
+   const auto sx=player_x(x),sy=py(y);if(id==field.ball_owner)disc(dc,sx,sy,16,gold);
+   disc(dc,sx,sy,12,id<11?home:away);label(dc,std::to_wstring(id),sx-12,sy-9,24,20,12,RGB(255,255,255),true,centered);
+   if(controlled==id)outline(dc,sx-20,sy-20,41,41,paper,2);
+   if(editor_moving && editor_player==id)outline(dc,sx-24,sy-24,49,49,paper,2);
+  }
+  if((state.session.phase==FieldSessionPhase::ordinary_human_pass_target || (state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared && state.session.area_sequence_result==4)) && state.session.human_pass_cursor){
+   const auto cell=*state.session.human_pass_cursor;const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
+   outline(dc,x-19,y-19,38,38,gold,3);
+  }
+  if((((state.session.phase==FieldSessionPhase::restart_target_poll || state.session.phase==FieldSessionPhase::restart_target_choice) &&
+       !field.side) || editor_selecting || editor_moving) && state.session.boundary_restart && state.session.boundary_restart->cursor624) {
+   const auto cell=*state.session.boundary_restart->cursor624;
+   const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
+   outline(dc,x-19,y-19,38,38,gold,3);
+  }
+  const auto ball=match_ball_view(state);const int bx=player_x(ball.x),by=py(ball.y);
+  if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
  }
- if((state.session.phase==FieldSessionPhase::ordinary_human_pass_target || (state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared && state.session.area_sequence_result==4)) && state.session.human_pass_cursor){
-  const auto cell=*state.session.human_pass_cursor;const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
-  outline(dc,x-19,y-19,38,38,gold,3);
- }
- if((((state.session.phase==FieldSessionPhase::restart_target_poll || state.session.phase==FieldSessionPhase::restart_target_choice) &&
-      !field.side) || editor_selecting || editor_moving) && state.session.boundary_restart && state.session.boundary_restart->cursor624) {
-  const auto cell=*state.session.boundary_restart->cursor624;
-  const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
-  outline(dc,x-19,y-19,38,38,gold,3);
- }
- const auto ball=match_ball_view(state);const int bx=player_x(ball.x),by=py(ball.y);
- if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
  if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
   const int banner_width=banner.right-banner.left;
@@ -1585,6 +1815,7 @@ void advance_classic(App& app) {
       app.state.session.phase>FieldSessionPhase::observed_interval_restart)
     app.interval_confirmed=false;
    if(result->pass_outcome)app.show_pass(*result->pass_outcome);
+   ++app.sprite_anim_tick;
    return;
   }
  } catch(const std::exception& error) {reason=std::string("Stopped: ")+error.what();}
@@ -1725,6 +1956,127 @@ void toggle_pause(HWND window,App& app) {
  }
  InvalidateRect(window,nullptr,FALSE);
 }
+std::wstring classic_window_title(const App& app) {
+ const auto chrome_text=classic_chrome_text(app.classic_language);
+ if(app.classic_playback)return std::wstring(chrome_text.replay_subtitle);
+ return std::wstring(chrome_text.game_title)+L" - "+std::wstring(chrome_text.live_subtitle);
+}
+void classic_sync_buttons(App& app) {
+ const auto pad=sample_classic_pad(app.classic_pad_sampler,app.classic_input_map,app.classic_keys_down);
+ app.classic_pad_sampler=pad.sampler;
+ std::uint8_t combined=pad.buttons.held|app.classic_xinput_held|app.classic_xinput_stick;
+ if(app.classic_socd) {
+  if((combined&0x03u)==0x03u)combined=static_cast<std::uint8_t>(combined&~0x03u);
+  if((combined&0x0Cu)==0x0Cu)combined=static_cast<std::uint8_t>(combined&~0x0Cu);
+ }
+ constexpr std::array<std::uint8_t,8> bits{1u,2u,4u,8u,16u,32u,64u,128u};
+ for(const auto bit:bits) {
+  const bool now_down=(combined&bit)!=0;
+  const bool was_down=(app.classic_combined_held&bit)!=0;
+  if(now_down && !was_down)app.buttons.press(bit);
+  else if(!now_down && was_down)app.buttons.release(bit);
+ }
+ app.classic_combined_held=combined;
+}
+void classic_key_update(App& app,std::uint16_t key,bool down) {
+ auto& keys=app.classic_keys_down;
+ const auto it=std::find(keys.begin(),keys.end(),key);
+ if(down) {
+  if(it==keys.end())keys.push_back(key);
+ } else if(it!=keys.end()) {
+  keys.erase(it);
+ }
+ classic_sync_buttons(app);
+}
+std::uint8_t classic_xinput_axis(SHORT value,std::uint8_t positive,std::uint8_t negative) {
+ constexpr int threshold=16000;
+ if(value>=threshold)return positive;
+ if(value<=-threshold)return negative;
+ return 0;
+}
+bool poll_classic_xinput(App& app,bool active) {
+ if(!app.xinput.read)return false;
+ auto poll_state=[&](DWORD id,XINPUT_STATE& state){return app.xinput.read(id,&state)==ERROR_SUCCESS;};
+ XINPUT_STATE state{};
+ if(app.classic_xinput_id && !poll_state(*app.classic_xinput_id,state)) {
+  app.classic_xinput_id.reset();
+  app.classic_xinput_held=0;
+  app.classic_xinput_stick=0;
+  app.classic_xinput_start_down=false;
+  classic_sync_buttons(app);
+ }
+ if(!app.classic_xinput_id) {
+  for(DWORD id=0;id<XUSER_MAX_COUNT;++id) {
+   if(poll_state(id,state)) {app.classic_xinput_id=id;break;}
+  }
+ }
+ if(!app.classic_xinput_id || !poll_state(*app.classic_xinput_id,state))return false;
+ const auto raw_buttons=state.Gamepad.wButtons;
+ const bool start_down=(raw_buttons&XINPUT_GAMEPAD_START)!=0;
+ const bool fresh_start=start_down && !app.classic_xinput_start_down;
+ app.classic_xinput_start_down=start_down;
+ if(!active) {
+  app.classic_xinput_held=0;
+  app.classic_xinput_stick=0;
+  classic_sync_buttons(app);
+  return false;
+ }
+ std::uint8_t held=0;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_RIGHT)!=0)held|=1u;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_LEFT)!=0)held|=2u;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_DOWN)!=0)held|=4u;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_UP)!=0)held|=8u;
+ if((raw_buttons&XINPUT_GAMEPAD_BACK)!=0)held|=32u;
+ if((raw_buttons&(XINPUT_GAMEPAD_B|XINPUT_GAMEPAD_X))!=0)held|=64u;
+ if((raw_buttons&XINPUT_GAMEPAD_A)!=0)held|=128u;
+ std::uint8_t stick=0;
+ stick|=classic_xinput_axis(state.Gamepad.sThumbLX,1u,2u);
+ stick|=classic_xinput_axis(state.Gamepad.sThumbLY,8u,4u);
+ app.classic_xinput_held=held;
+ app.classic_xinput_stick=stick;
+ classic_sync_buttons(app);
+ return fresh_start;
+}
+void cycle_classic_language(HWND window,App& app) {
+ switch(app.classic_language) {
+ case ClassicLanguage::english:app.classic_language=ClassicLanguage::arabic;break;
+ case ClassicLanguage::arabic:app.classic_language=ClassicLanguage::japanese;break;
+ case ClassicLanguage::japanese:app.classic_language=ClassicLanguage::english;break;
+ }
+ SetWindowTextW(window,classic_window_title(app).data());
+ InvalidateRect(window,nullptr,FALSE);
+}
+void enable_per_monitor_v2_dpi() {
+ if(const auto user32=GetModuleHandleW(L"user32.dll")) {
+  using SetDpiContextFn=BOOL (WINAPI*)(HANDLE);
+  if(const auto set_dpi=reinterpret_cast<SetDpiContextFn>(GetProcAddress(user32,"SetProcessDpiAwarenessContext"))) {
+   if(set_dpi(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4))))return;
+  }
+ }
+ SetProcessDPIAware();
+}
+void adjust_window_rect_for_window_dpi(RECT& rect,DWORD style,HWND reference=nullptr) {
+ if(const auto user32=GetModuleHandleW(L"user32.dll")) {
+  using AdjustForDpiFn=BOOL (WINAPI*)(LPRECT,DWORD,BOOL,DWORD,UINT);
+  using GetDpiForWindowFn=UINT (WINAPI*)(HWND);
+  using GetDpiForSystemFn=UINT (WINAPI*)();
+  const auto adjust_dpi=reinterpret_cast<AdjustForDpiFn>(GetProcAddress(user32,"AdjustWindowRectExForDpi"));
+  if(adjust_dpi) {
+   UINT dpi=96;
+   if(reference) {
+    if(const auto get_win_dpi=reinterpret_cast<GetDpiForWindowFn>(GetProcAddress(user32,"GetDpiForWindow"))) {
+     const auto value=get_win_dpi(reference);
+     if(value)dpi=value;
+    }
+   } else if(const auto get_sys_dpi=reinterpret_cast<GetDpiForSystemFn>(GetProcAddress(user32,"GetDpiForSystem"))) {
+    const auto value=get_sys_dpi();
+    if(value)dpi=value;
+   }
+   if(adjust_dpi(&rect,style,FALSE,0,dpi))return;
+  }
+ }
+ AdjustWindowRect(&rect,style,FALSE);
+}
 LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lparam) {
  auto* app=reinterpret_cast<App*>(GetWindowLongPtrW(window,GWLP_USERDATA));
  if(message==WM_NCCREATE){app=static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(app));}
@@ -1732,7 +2084,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
  switch(message){
  case WM_CREATE:{
   if(app->manual_classic_ticks)return 0;
-  if(app->practice || app->practice_setup)app->xinput.open();
+  app->xinput.open();
   app->practice_timing.reset(PracticeTickSchedule::Clock::now());
   const bool responsive=app->practice || app->practice_setup || app->playback || app->classic_playback;
   return SetTimer(window,1,app->loopback ? 8 : responsive ? 16 : 50,nullptr) ? 0 : -1;
@@ -1786,6 +2138,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    return 0;
   }
   if(wparam==VK_ESCAPE){DestroyWindow(window);return 0;}
+  if(wparam==VK_F2 && !repeated && !app->practice && !app->practice_setup && !app->playback) {
+   cycle_classic_language(window,*app);
+   return 0;
+  }
   if(wparam==VK_F5 && app->recording && !repeated) {
    app->paused=true;
    app->clear_buttons();
@@ -1841,7 +2197,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    if(app->practice) {
     app->practice_input.key(key_mask(wparam),true);
     if(app->practice->match.local_versus())app->practice_input.key(away_key_mask(wparam),true,true);
-   } else app->buttons.press(key_mask(wparam));
+   } else {
+    classic_key_update(*app,static_cast<std::uint16_t>(wparam),true);
+   }
   }
   return 0;
  }
@@ -1849,7 +2207,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(app->practice) {
    app->practice_input.key(key_mask(wparam),false);
    app->practice_input.key(away_key_mask(wparam),false,true);
-  } else app->buttons.release(key_mask(wparam));
+  } else {
+   classic_key_update(*app,static_cast<std::uint16_t>(wparam),false);
+  }
   return 0;
  case WM_TIMER:
   if(app->last_pass && std::chrono::steady_clock::now()>=app->pass_visible_until) {
@@ -1869,6 +2229,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     return 0;
    }
    if(focused && pause)toggle_pause(window,*app);
+  } else if(!app->playback && !app->classic_playback) {
+   const bool focused=GetFocus()==window;
+   const bool playing=focused && !app->paused && !app->password_ui.active;
+   if(poll_classic_xinput(*app,playing) && focused)toggle_pause(window,*app);
   }
   if(app->loopback_options) {
    if(!app->loopback)return 0;
@@ -1949,26 +2313,27 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   const auto update_kind=update ? GetUpdateRgn(window,update,FALSE) : ERROR;
   PAINTSTRUCT paint{};const auto screen=BeginPaint(window,&paint);RECT client{};GetClientRect(window,&client);
   const int w=client.right,h=client.bottom;if(w>0 && h>0){
-   const auto memory=CreateCompatibleDC(screen);const auto bitmap=CreateCompatibleBitmap(screen,w,h);const auto old_bitmap=SelectObject(memory,bitmap);
-   RECT area{0,0,w,h};FillRect(memory,&area,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-   const auto frame=match_display_size(*app);
-   const auto scale=std::min(static_cast<double>(w)/frame.width,static_cast<double>(h)/frame.height);
-   const int view_w=std::max(1,static_cast<int>(width*scale)),view_h=std::max(1,static_cast<int>(height*scale));
-   SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,(w-view_w)/2,(h-view_h)/2,nullptr);
-   render(memory,*app);
-   POINT banner_pixels[2]{};
-   bool have_banner=false;
-   if(update_kind!=ERROR && update_kind!=NULLREGION) {
-    const auto banner=classic_placeholder_banner(app->classic_language);
-    banner_pixels[0]={banner.left,banner.top};
-    banner_pixels[1]={banner.right,banner.bottom};
-    have_banner=LPtoDP(memory,banner_pixels,2) && banner_pixels[0].x<banner_pixels[1].x && banner_pixels[0].y<banner_pixels[1].y;
+   const auto memory=app->backbuffer_cache.ensure_backbuffer(screen,w,h);
+   if(memory) {
+    fill(memory,0,0,w,h,RGB(0,0,0));
+    const auto frame=match_display_size(*app);
+    const auto scale=std::min(static_cast<double>(w)/frame.width,static_cast<double>(h)/frame.height);
+    const int view_w=std::max(1,static_cast<int>(width*scale)),view_h=std::max(1,static_cast<int>(height*scale));
+    SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,(w-view_w)/2,(h-view_h)/2,nullptr);
+    render(memory,*app);
+    POINT banner_pixels[2]{};
+    bool have_banner=false;
+    if(update_kind!=ERROR && update_kind!=NULLREGION) {
+     const auto banner=classic_placeholder_banner(app->classic_language);
+     banner_pixels[0]={banner.left,banner.top};
+     banner_pixels[1]={banner.right,banner.bottom};
+     have_banner=LPtoDP(memory,banner_pixels,2) && banner_pixels[0].x<banner_pixels[1].x && banner_pixels[0].y<banner_pixels[1].y;
+    }
+    SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
+    const bool painted=BitBlt(screen,0,0,w,h,memory,0,0,SRCCOPY)!=0;
+    if(have_banner && painted && paint_covers_banner(screen,update,banner_pixels))
+     app->painted_placeholder_sequence=app->state.last_sequence;
    }
-   SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
-   const bool painted=BitBlt(screen,0,0,w,h,memory,0,0,SRCCOPY)!=0;
-   if(have_banner && painted && paint_covers_banner(screen,update,banner_pixels))
-    app->painted_placeholder_sequence=app->state.last_sequence;
-   SelectObject(memory,old_bitmap);DeleteObject(bitmap);DeleteDC(memory);
   }EndPaint(window,&paint);
   if(update)DeleteObject(update);
   return 0;
@@ -1980,6 +2345,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
 }
 
 int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
+ enable_per_monitor_v2_dpi();
  int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
  if(!argv)return 1;
  try {
@@ -2213,15 +2579,27 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const wchar_t* velocity_path=nullptr;
   const wchar_t* restart_provider_path=nullptr;
   const wchar_t* password_provider_path=nullptr;
+  const wchar_t* sprite_pack_path=nullptr;
+  const wchar_t* chr_rom_path=nullptr;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
   std::optional<ClassicLanguage> language;
+  std::optional<ClassicCameraMode> camera_mode;
   bool have_seed=false,have_score=false;
   for(int i=saved_start ? 4 : 3;i<argc;){const std::wstring option=argv[i++];
    if(option==L"--distance" && i<argc && !distance_path)distance_path=argv[i++];
    else if(option==L"--restart-provider" && i<argc && !restart_provider_path)restart_provider_path=argv[i++];
    else if(option==L"--password-provider" && i<argc && !password_provider_path)password_provider_path=argv[i++];
+   else if(option==L"--sprite-pack" && i<argc && !sprite_pack_path)sprite_pack_path=argv[i++];
+   else if(option==L"--chr-rom" && i<argc && !chr_rom_path)chr_rom_path=argv[i++];
+   else if(option==L"--camera" && i<argc && !camera_mode) {
+    const std::wstring_view mode=argv[i++];
+    if(mode==L"fit")camera_mode=ClassicCameraMode::fit_pitch;
+    else if(mode==L"follow")camera_mode=ClassicCameraMode::follow_ball;
+    else throw std::invalid_argument("Camera mode must be fit or follow");
+   }
+   else if(option==L"--socd" && !app->classic_socd)app->classic_socd=true;
    else if(option==L"--original-password" && i<argc && !original_password_arg)original_password_arg=argv[i++];
    else if(option==L"--manual-ticks" && !app->manual_classic_ticks)app->manual_classic_ticks=true;
    else if(option==L"--record" && i<argc && !record_directory)record_directory=argv[i++];
@@ -2251,12 +2629,27 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
   }
   app->classic_language=language.value_or(ClassicLanguage::english);
+  app->camera_mode=camera_mode.value_or(ClassicCameraMode::fit_pitch);
+  app->classic_input_map=classic_win32_default_input_map(app->classic_socd);
   if(record_directory && render_output)throw std::invalid_argument("Choose a recording or a render check");
   if(watch && record_directory)throw std::invalid_argument("Classic replay uses the existing recording directory");
   if(!saved_start && (!distance_path || !velocity_path || !config.seed))throw std::invalid_argument("Distance, velocity and a nonzero seed are required");
   if(first_match && (config.ball_fraction || config.retained_defense_action || config.home_keeper_y))
    throw std::invalid_argument("First-match startup supplies its own initial metadata");
   const auto pack_bytes=read_match_bytes(argv[1]);
+  if(sprite_pack_path || chr_rom_path) {
+   app->sprite_renderer.emplace();
+   if(sprite_pack_path)app->sprite_renderer->load_manifest_file(std::filesystem::path(sprite_pack_path));
+   if(chr_rom_path) {
+    const auto chr_raw=read_match_bytes(chr_rom_path);
+    std::vector<std::uint8_t> chr_bytes(chr_raw.begin(),chr_raw.end());
+    if(chr_bytes.size()>=16u && chr_bytes[0]=='N' && chr_bytes[1]=='E' && chr_bytes[2]=='S' && chr_bytes[3]==0x1a)
+     app->sprite_renderer->load_ines_chr_rom(chr_bytes.data(),chr_bytes.size());
+    else
+     app->sprite_renderer->load_chr_bytes(chr_bytes.data(),chr_bytes.size());
+   }
+   app->sprite_renderer->set_team_kits(0u,3u,false);
+  }
   std::optional<std::string> distance_bytes,velocity_bytes;
   if(distance_path)distance_bytes=read_match_bytes(distance_path);
   if(velocity_path)velocity_bytes=read_match_bytes(velocity_path);
@@ -2297,19 +2690,18 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(render_output){app->paused=false;render_check(*app,*render_output);LocalFree(argv);return 0;}
   WNDCLASSW type{};type.lpfnWndProc=window_proc;type.hInstance=instance;type.hCursor=LoadCursor(nullptr,IDC_ARROW);type.lpszClassName=L"CaptainMajidMatchWindow";
   if(!RegisterClassW(&type))throw std::runtime_error("Cannot register window class");
-  const auto chrome_text=classic_chrome_text(app->classic_language);
-  std::wstring title(app->classic_playback ? chrome_text.replay_subtitle
+  std::wstring title(app->classic_playback ? classic_window_title(*app)
    : app->playback ? practice_playback_title(app->practice_language,static_cast<bool>(app->playback->run().rebirth))
    : app->practice_setup ? app->practice_setup->title()
    : (app->practice && app->practice->rebirth) ? rebirth_title(app->practice_language)
    : (app->practice && app->practice->series) ? practice_series_title(app->practice_language)
    : app->practice ? practice_title(app->practice_language)
-   : std::wstring(chrome_text.game_title)+L" - "+std::wstring(chrome_text.live_subtitle));
+   : classic_window_title(*app));
   if(app->loopback_options)
    title=practice_shared_title(*app->practice,app->practice_language,app->loopback_options->seat==PracticeSeat::away);
   const auto frame=match_display_size(*app);
   RECT chrome{};
-  if(app->aspect)AdjustWindowRect(&chrome,WS_OVERLAPPEDWINDOW,FALSE);
+  if(app->aspect)adjust_window_rect_for_window_dpi(chrome,WS_OVERLAPPEDWINDOW);
   else {chrome.right=16;chrome.bottom=39;}
   const int border_width=chrome.right-chrome.left,border_height=chrome.bottom-chrome.top;
   RECT work{};

@@ -1,6 +1,10 @@
 #define SDL_MAIN_HANDLED
+#include "captain/chr_tile.hpp"
+#include "captain/classic_agy_input_map.hpp"
+#include "captain/classic_agy_match_clock_view.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_match_stats.hpp"
+#include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_localization.hpp"
@@ -11,6 +15,11 @@
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
 #include "match_display_aspect.hpp"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable: 4244)
@@ -37,6 +46,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -61,10 +71,13 @@ void advance_tick_deadline(Clock::time_point& next,Clock::time_point now) {
 struct Options {
     fs::path pack;
     std::optional<fs::path> resume,watch,distance,velocity,record,render,restart_provider,password_content;
+    std::optional<fs::path> sprite_pack,chr_rom;
     std::optional<std::uint64_t> replay_sequence;
     std::uint32_t seed=3;
     int width=960;
     ClassicLanguage language=ClassicLanguage::english;
+    ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
+    bool socd=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -72,7 +85,8 @@ Options parse(int argc,char** argv) {
         "Usage: captain-classic-sdl PACK --first-match --distance FILE --velocity FILE [--seed N]\n"
         "       captain-classic-sdl PACK --resume SAVE [--distance FILE] [--velocity FILE]\n"
         "       captain-classic-sdl PACK --watch DIRECTORY [--at-sequence N] [--distance FILE] [--velocity FILE]\n"
-        "       Optional: --aspect 4:3|16:9 --lang en|ar|ja --password-content FILE --record NEW_DIRECTORY --restart-provider PACK");
+        "       Optional: --aspect 4:3|16:9 --lang en|ar|ja --password-content FILE --record NEW_DIRECTORY --restart-provider PACK\n"
+        "                 --sprite-pack JSON --chr-rom FILE --camera fit|follow --socd");
     Options result;
     result.pack=fs::u8path(argv[1]);
     int i=3;
@@ -80,17 +94,29 @@ Options parse(int argc,char** argv) {
     if(mode=="--resume" && i<argc)result.resume=fs::u8path(argv[i++]);
     else if(mode=="--watch" && i<argc)result.watch=fs::u8path(argv[i++]);
     else if(mode!="--first-match")throw std::invalid_argument("Choose --first-match, --resume SAVE or --watch DIRECTORY");
-    bool have_seed=false,have_aspect=false,have_language=false;
+    bool have_seed=false,have_aspect=false,have_language=false,have_camera=false;
     while(i<argc) {
         const std::string option=argv[i++];
+        if(option=="--socd" && !result.socd) {
+            result.socd=true;
+            continue;
+        }
         if(i==argc)throw std::invalid_argument("Missing value for "+option);
         const std::string_view value=argv[i++];
         if(option=="--distance" && !result.distance)result.distance=fs::u8path(value);
         else if(option=="--velocity" && !result.velocity)result.velocity=fs::u8path(value);
         else if(option=="--restart-provider" && !result.restart_provider)result.restart_provider=fs::u8path(value);
         else if(option=="--password-content" && !result.password_content)result.password_content=fs::u8path(value);
+        else if(option=="--sprite-pack" && !result.sprite_pack)result.sprite_pack=fs::u8path(value);
+        else if(option=="--chr-rom" && !result.chr_rom)result.chr_rom=fs::u8path(value);
         else if(option=="--record" && !result.record)result.record=fs::u8path(value);
         else if(option=="--render-check" && !result.render)result.render=fs::u8path(value);
+        else if(option=="--camera" && !have_camera) {
+            if(value=="fit")result.camera_mode=ClassicCameraMode::fit_pitch;
+            else if(value=="follow")result.camera_mode=ClassicCameraMode::follow_ball;
+            else throw std::invalid_argument("Choose --camera fit or follow");
+            have_camera=true;
+        }
         else if(option=="--lang" && !have_language) {
             const auto parsed_lang=parse_classic_language(value);
             if(!parsed_lang)throw std::invalid_argument("Choose --lang en, ar, or ja");
@@ -179,6 +205,12 @@ struct Match {
     bool tactics_overlay=false;
     ClassicOriginalCampaignContinueState campaign_continue{};
     ClassicPasswordUiState password_ui{};
+    mutable std::optional<ClassicSpritePackRenderer> sprite_renderer{};
+    ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
+    mutable ClassicRgbaSurface sprite_surface{};
+    std::uint8_t sprite_anim_tick=0;
+    ClassicInputMap input_map{};
+    bool socd=false;
 
     const MatchRuntimeState& view_state() const { return playback ? playback->state() : state; }
 };
@@ -270,6 +302,27 @@ void load(Match& match,const Options& options) {
     // Presentation is window-local evidence, never restored from a save.
     match.presented_placeholder.reset();
     match.language=options.language;
+    match.camera_mode=options.camera_mode;
+    match.socd=options.socd;
+    match.input_map=rebind_classic_input(default_classic_keyboard_map(),ClassicPadButton::a,0xFFu);
+    match.input_map=rebind_classic_input(match.input_map,ClassicPadButton::b,'X');
+    match.input_map=rebind_classic_input(match.input_map,ClassicPadButton::a,'Z');
+    match.input_map.neutralize_opposite_directions=options.socd;
+    validate_classic_input_map(match.input_map);
+    match.sprite_renderer.reset();
+    if(options.sprite_pack || options.chr_rom) {
+        match.sprite_renderer.emplace();
+        if(options.sprite_pack)match.sprite_renderer->load_manifest_file(*options.sprite_pack);
+        if(options.chr_rom) {
+            const auto raw=bytes(*options.chr_rom);
+            std::vector<std::uint8_t> chr(raw.begin(),raw.end());
+            if(chr.size()>=16u && chr[0]=='N' && chr[1]=='E' && chr[2]=='S' && chr[3]==0x1a)
+                match.sprite_renderer->load_ines_chr_rom(chr.data(),chr.size());
+            else
+                match.sprite_renderer->load_chr_bytes(chr.data(),chr.size());
+        }
+        match.sprite_renderer->set_team_kits(0u,3u,false);
+    }
     const auto pack=bytes(options.pack);
     std::optional<std::string> distance,velocity;
     if(options.distance)distance=bytes(*options.distance);
@@ -318,6 +371,7 @@ MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
             match.seen_story_cutscene=prev_stage;
         }
         if(match.state.session.phase==FieldSessionPhase::restart_tactics)sync_tactics_ui_from_session(match);
+        ++match.sprite_anim_tick;
     }
     return result;
 }
@@ -977,115 +1031,388 @@ void wrapped(SDL_Renderer* renderer,std::string_view value,int x,int y,int pixel
     }
 }
 
-void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const std::string& message,bool recording) {
+std::wstring classic_hud_clock_wide(const PhaseSessionState& session,ClassicLanguage language) {
+    const std::uint8_t p=(session.lifecycle && session.lifecycle->period27)
+        ? *session.lifecycle->period27 : std::uint8_t{0};
+    const auto period=(p<=3u) ? static_cast<ClassicMatchPeriod>(p) : ClassicMatchPeriod::first_half;
+    const std::uint16_t min_half=(p>=2u) ? std::uint16_t{90} : std::uint16_t{180};
+    const std::uint16_t half_clock=std::max<std::uint16_t>(min_half,session.current.clock.remaining);
+    const auto minute=classic_match_minute(period,half_clock,session.current.clock.remaining);
+    const auto formatted=format_classic_match_minute(minute);
+    const std::wstring wmin(formatted.begin(),formatted.end());
+    switch(language) {
+    case ClassicLanguage::english:return L"Clock "+ltr_embed(session.current.clock.remaining,false)+L" ("+wmin+L")";
+    case ClassicLanguage::arabic:return L"\u0627\u0644\u0648\u0642\u062a "+ltr_embed(session.current.clock.remaining,true)+L" (\u200e"+wmin+L"\u200e)";
+    case ClassicLanguage::japanese:return L"\u6642\u9593 "+ltr_embed(session.current.clock.remaining,false)+L" ("+wmin+L")";
+    }
+    return L"";
+}
+
+struct ClassicSdlRenderCache {
+    struct TextEntry {
+        SDL_Texture* texture=nullptr;
+        int w=0;
+        int h=0;
+    };
+    SDL_Texture* sprite_texture=nullptr;
+    int sprite_w=0;
+    int sprite_h=0;
+#ifdef _WIN32
+    std::unordered_map<std::uint64_t,HFONT> fonts{};
+    std::unordered_map<std::wstring,TextEntry> texts{};
+#endif
+
+    ClassicSdlRenderCache()=default;
+    ClassicSdlRenderCache(const ClassicSdlRenderCache&)=delete;
+    ClassicSdlRenderCache& operator=(const ClassicSdlRenderCache&)=delete;
+
+    ~ClassicSdlRenderCache() { reset(); }
+
+    void reset() {
+        if(sprite_texture) {
+            SDL_DestroyTexture(sprite_texture);
+            sprite_texture=nullptr;
+        }
+        sprite_w=0;
+        sprite_h=0;
+#ifdef _WIN32
+        for(const auto& kv:texts) {
+            if(kv.second.texture)SDL_DestroyTexture(kv.second.texture);
+        }
+        texts.clear();
+        for(const auto& kv:fonts) {
+            if(kv.second)DeleteObject(kv.second);
+        }
+        fonts.clear();
+#endif
+    }
+
+#ifdef _WIN32
+    HFONT get_font(int font_size,bool bold,DWORD charset) {
+        const std::uint64_t key=(static_cast<std::uint64_t>(static_cast<std::uint32_t>(font_size))<<33u)|
+                                (static_cast<std::uint64_t>(charset)<<1u)|
+                                (bold ? 1ULL : 0ULL);
+        const auto it=fonts.find(key);
+        if(it!=fonts.end())return it->second;
+        if(fonts.size()>=64u) {
+            for(const auto& kv:fonts) {
+                if(kv.second)DeleteObject(kv.second);
+            }
+            fonts.clear();
+        }
+        const HFONT font=CreateFontW(-font_size,0,0,0,bold?FW_BOLD:FW_NORMAL,FALSE,FALSE,FALSE,charset,
+            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+        if(font)fonts.emplace(key,font);
+        return font;
+    }
+#endif
+
+    SDL_Texture* ensure_sprite_texture(SDL_Renderer* renderer,int w,int h) {
+        if(sprite_texture && sprite_w==w && sprite_h==h)return sprite_texture;
+        if(sprite_texture) {
+            SDL_DestroyTexture(sprite_texture);
+            sprite_texture=nullptr;
+        }
+        sprite_texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,w,h);
+        if(sprite_texture) {
+            sprite_w=w;
+            sprite_h=h;
+        } else {
+            sprite_w=0;
+            sprite_h=0;
+        }
+        return sprite_texture;
+    }
+
+    void draw_label(SDL_Renderer* renderer,std::wstring_view wtext,std::string_view ascii_fallback,
+                    int x,int y,int max_w,int max_h,int font_size,SDL_Color color,bool bold,
+                    bool rtl,bool centered,bool wrap) {
+        if(wtext.empty() && ascii_fallback.empty())return;
+        if(max_w<=0 || max_h<=0)return;
+#ifdef _WIN32
+        const std::wstring key=std::to_wstring(font_size)+L"|"+std::to_wstring(bold ? 1 : 0)+L"|"+
+                               std::to_wstring(rtl ? 1 : 0)+L"|"+std::to_wstring(centered ? 1 : 0)+L"|"+
+                               std::to_wstring(wrap ? 1 : 0)+L"|"+std::to_wstring(max_w)+L"|"+
+                               std::to_wstring(max_h)+L"|"+
+                               std::to_wstring((static_cast<std::uint32_t>(color.r)<<16u)|
+                                              (static_cast<std::uint32_t>(color.g)<<8u)|color.b)+L"|"+
+                               std::wstring(wtext);
+        auto it=texts.find(key);
+        if(it==texts.end()) {
+            if(texts.size()>=512u) {
+                for(const auto& kv:texts) {
+                    if(kv.second.texture)SDL_DestroyTexture(kv.second.texture);
+                }
+                texts.clear();
+            }
+            const UINT align=centered ? DT_CENTER : (rtl ? (DT_RTLREADING | DT_RIGHT) : DT_LEFT);
+            const UINT flags=align | DT_NOPREFIX | (wrap ? DT_WORDBREAK : DT_SINGLELINE);
+            const DWORD charset=rtl ? ARABIC_CHARSET : DEFAULT_CHARSET;
+            const HDC dc=CreateCompatibleDC(nullptr);
+            if(!dc)return;
+            int chosen_size=font_size;
+            RECT measured{0,0,max_w,max_h};
+            HFONT font=nullptr;
+            HGDIOBJ old_font=nullptr;
+            for(;chosen_size>=10;--chosen_size) {
+                font=get_font(chosen_size,bold,charset);
+                old_font=font ? SelectObject(dc,font) : nullptr;
+                measured={0,0,max_w,0};
+                DrawTextW(dc,wtext.data(),static_cast<int>(wtext.size()),&measured,flags | DT_CALCRECT);
+                const int mh=measured.bottom-measured.top;
+                const int mw=measured.right-measured.left;
+                if((mh<=max_h && (wrap || mw<=max_w)) || chosen_size==10)break;
+                if(old_font)SelectObject(dc,old_font);
+            }
+            const int tw=std::max(1,std::min(max_w,static_cast<int>(measured.right-measured.left+4)));
+            const int th=std::max(1,std::min(max_h,static_cast<int>(measured.bottom-measured.top+2)));
+            BITMAPINFO info{};
+            info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth=tw;
+            info.bmiHeader.biHeight=-th;
+            info.bmiHeader.biPlanes=1;
+            info.bmiHeader.biBitCount=32;
+            info.bmiHeader.biCompression=BI_RGB;
+            void* bits=nullptr;
+            const HBITMAP bmp=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+            TextEntry entry{};
+            if(bmp && bits) {
+                const auto old_bmp=SelectObject(dc,bmp);
+                std::fill_n(static_cast<std::uint32_t*>(bits),static_cast<std::size_t>(tw*th),0u);
+                SetBkMode(dc,TRANSPARENT);
+                SetTextColor(dc,RGB(255,255,255));
+                RECT draw_rect{0,0,tw,th};
+                DrawTextW(dc,wtext.data(),static_cast<int>(wtext.size()),&draw_rect,flags);
+                GdiFlush();
+                const auto* src=static_cast<const std::uint8_t*>(bits);
+                std::vector<std::uint32_t> argb(static_cast<std::size_t>(tw*th),0u);
+                const std::uint32_t rgb_mask=(static_cast<std::uint32_t>(color.r)<<16u)|
+                                             (static_cast<std::uint32_t>(color.g)<<8u)|
+                                             static_cast<std::uint32_t>(color.b);
+                for(int idx=0;idx<tw*th;++idx) {
+                    const std::uint8_t cov=std::max({src[idx*4+0],src[idx*4+1],src[idx*4+2]});
+                    argb[static_cast<std::size_t>(idx)]=(static_cast<std::uint32_t>(cov)<<24u)|rgb_mask;
+                }
+                SDL_Texture* tex=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,tw,th);
+                if(tex) {
+                    SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
+                    SDL_UpdateTexture(tex,nullptr,argb.data(),tw*4);
+                    entry={tex,tw,th};
+                }
+                SelectObject(dc,old_bmp);
+            }
+            if(bmp)DeleteObject(bmp);
+            if(old_font)SelectObject(dc,old_font);
+            DeleteDC(dc);
+            it=texts.emplace(key,entry).first;
+        }
+        if(it->second.texture) {
+            int dx=x;
+            if(centered)dx=x+(max_w-it->second.w)/2;
+            else if(rtl)dx=x+(max_w-it->second.w);
+            const SDL_Rect dst{dx,y,it->second.w,it->second.h};
+            SDL_RenderCopy(renderer,it->second.texture,nullptr,&dst);
+        }
+#else
+        const int scale=std::max(1,font_size>=24 ? 3 : font_size>=16 ? 2 : 1);
+        if(wrap)wrapped(renderer,ascii_fallback,x,y,max_w,scale,color);
+        else text(renderer,ascii_fallback,x,y,scale,color);
+#endif
+    }
+};
+
+void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const std::string& message,bool recording,
+          ClassicSdlRenderCache& cache) {
     const auto& state=match.view_state();
     const auto& session=state.session;
     const auto& field=session.current.field;
+    const auto chrome=classic_chrome_text(match.language);
     const auto panel=panel_for(match);
     const bool rtl=panel.right_to_left;
-    const int pitch_width=std::min(width-334,860);
-    const int sidebar_width=308;
-    const SDL_Rect pitch{rtl ? (26+sidebar_width+25) : 26,144,pitch_width,pitch_width*3/5};
+    const int margin=26,gutter=25,sidebar_width=308;
+    const int pitch_width=std::min(width-margin*2-gutter-sidebar_width,860);
+    const SDL_Rect pitch{rtl ? (margin+sidebar_width+gutter) : margin,144,pitch_width,pitch_width*3/5};
     auto px=[&](int x){return pitch.x+(x-48)*pitch.w/160;};
     auto py=[&](int y){return pitch.y+(y-80)*pitch.h/96;};
-    const int side=rtl ? 26 : (pitch.x+pitch.w+25);
+    const int side=rtl ? margin : (pitch.x+pitch.w+gutter);
     SDL_SetRenderDrawColor(renderer,230,236,224,255);
     SDL_RenderClear(renderer);
     fill(renderer,0,0,width,110,ink);
-    text(renderer,"Classic",26,22,4,paper);
-    text(renderer,match.playback ? "Replay" : "Development match",28,69,2,paper);
-    if(match.playback && match.playback->legacy_recorded_rules())
-        text(renderer,"Older recording",28,91,2,paper);
-    const auto score=session.score ? std::to_string(session.score->left_goals)+" : "+std::to_string(session.score->right_goals) : "? : ?";
-    text(renderer,score,width/2-66,33,4,paper);
-    text(renderer,"Clock "+std::to_string(session.current.clock.remaining),width-213,40,3,paper);
-    fill(renderer,pitch.x,pitch.y,pitch.w,pitch.h,grass);
-    for(int i=0;i<10;i+=2)
-        fill(renderer,pitch.x+i*pitch.w/10,pitch.y,(i+1)*pitch.w/10-i*pitch.w/10,pitch.h,{39,113,77,255});
-    outline(renderer,pitch,paper);
-    fill(renderer,pitch.x+pitch.w/2,pitch.y,2,pitch.h,paper);
-    const int area_w=pitch.w/7,area_h=pitch.h*2/5;
-    outline(renderer,{pitch.x,pitch.y+(pitch.h-area_h)/2,area_w,area_h},paper);
-    outline(renderer,{pitch.x+pitch.w-area_w,pitch.y+(pitch.h-area_h)/2,area_w,area_h},paper);
-    const auto controlled=open_play_player(state);
-    for(std::uint8_t id=1;id<=21;++id) {
-        if(id==11)continue;
-        const auto& p=field.motion[field_motion_index(id)];
-        const int x=p.x>>8,y=p.y>>8;
-        if(x<48 || x>208 || y<80 || y>176)continue;
-        const int sx=px(x),sy=py(y);
-        if(id==field.ball_owner)disc(renderer,sx,sy,13,gold);
-        disc(renderer,sx,sy,10,id<11?home:away);
-        const auto number=std::to_string(id);
-        text(renderer,number,sx-static_cast<int>(number.size())*3,sy-3,1,ink);
-        if(controlled==id)outline(renderer,{sx-16,sy-16,33,33},paper);
+    cache.draw_label(renderer,chrome.game_title,"Classic",rtl ? (width-380) : 26,18,354,42,30,paper,true,rtl,false,false);
+    cache.draw_label(renderer,match.playback ? chrome.replay_subtitle : chrome.live_subtitle,
+                     match.playback ? "Replay" : "Development match",
+                     rtl ? (width-380) : 28,62,354,28,18,paper,false,rtl,false,false);
+    if(match.playback && match.playback->legacy_recorded_rules()) {
+        cache.draw_label(renderer,L"Older recording","Older recording",
+                         rtl ? (width-380) : 28,88,354,20,14,paper,false,rtl,false,false);
     }
-    if(aiming(session) && session.human_pass_cursor) {
-        const int cell=*session.human_pass_cursor;
-        outline(renderer,{px(cell/12*8+52)-14,py(cell%12*8+84)-14,29,29},gold);
-    }
-    const auto ball=match_ball_view(state);
-    if(ball.x>=48 && ball.x<=208 && ball.y>=80 && ball.y<=176) {
-        disc(renderer,px(ball.x),py(ball.y),5,ink);
-        disc(renderer,px(ball.x),py(ball.y),3,paper);
+    const auto score=session.score
+        ? (ltr_embed(session.score->left_goals,rtl)+L" : "+ltr_embed(session.score->right_goals,rtl))
+        : std::wstring(L"? : ?");
+    const auto ascii_score=session.score ? std::to_string(session.score->left_goals)+" : "+std::to_string(session.score->right_goals) : "? : ?";
+    cache.draw_label(renderer,score,ascii_score,width/2-80,30,160,46,32,paper,true,false,true,false);
+    const auto wclock=classic_hud_clock_wide(session,match.language);
+    cache.draw_label(renderer,wclock,"Clock "+std::to_string(session.current.clock.remaining),
+                     rtl ? 26 : (width-266),36,240,34,20,paper,true,rtl,false,false);
+
+    if(match.sprite_renderer) {
+        fill(renderer,pitch.x,pitch.y,pitch.w,pitch.h,grass);
+        const ClassicViewportSpec spec{
+            width>1000 ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3,
+            match.camera_mode,2,rtl,true,true
+        };
+        const auto vp=ClassicPitchViewport::create(spec);
+        if(match.sprite_surface.empty() || match.sprite_surface.width!=vp.canvas_width ||
+           match.sprite_surface.height!=vp.canvas_height || match.sprite_surface.format!=ClassicPixelFormat::bgra8888) {
+            match.sprite_surface=match.sprite_renderer->create_surface_for_viewport(
+                spec,ClassicPixelFormat::bgra8888);
+        }
+        try {
+            const std::uint8_t stage=session.experience ? session.experience->opponent_stage : std::uint8_t{0};
+            const std::uint8_t away_id=static_cast<std::uint8_t>((static_cast<unsigned>(stage)+3u)%classic_team_kit_count);
+            match.sprite_renderer->set_team_kits(0u,away_id,away_id==0u);
+            match.sprite_renderer->render_match_frame(match.sprite_surface,state,spec,match.sprite_anim_tick);
+            if(auto* tex=cache.ensure_sprite_texture(renderer,match.sprite_surface.width,match.sprite_surface.height)) {
+                SDL_UpdateTexture(tex,nullptr,match.sprite_surface.data(),match.sprite_surface.stride);
+                const SDL_Rect dst{pitch.x+1,pitch.y+1,pitch.w-2,pitch.h-2};
+                SDL_RenderCopy(renderer,tex,nullptr,&dst);
+            }
+        } catch(const std::exception&) {
+            // Fall through cleanly with grass background if kit lookup is out of bounds.
+        }
+        outline(renderer,pitch,paper);
+    } else {
+        fill(renderer,pitch.x,pitch.y,pitch.w,pitch.h,grass);
+        for(int i=0;i<10;i+=2)
+            fill(renderer,pitch.x+i*pitch.w/10,pitch.y,(i+1)*pitch.w/10-i*pitch.w/10,pitch.h,{39,113,77,255});
+        outline(renderer,pitch,paper);
+        fill(renderer,pitch.x+pitch.w/2,pitch.y,2,pitch.h,paper);
+        const int area_w=pitch.w/7,area_h=pitch.h*2/5;
+        outline(renderer,{pitch.x,pitch.y+(pitch.h-area_h)/2,area_w,area_h},paper);
+        outline(renderer,{pitch.x+pitch.w-area_w,pitch.y+(pitch.h-area_h)/2,area_w,area_h},paper);
+        const auto controlled=open_play_player(state);
+        auto draw_keeper=[&](std::uint8_t id,int gx,int gy,SDL_Color color) {
+            const int sx=px(gx),sy=py(gy);
+            if(id==field.ball_owner)disc(renderer,sx,sy,13,gold);
+            disc(renderer,sx,sy,10,color);
+            text(renderer,"GK",sx-6,sy-3,1,paper);
+        };
+        draw_keeper(0u,50,static_cast<int>(state.home_keeper_y.value_or(128u)),{42,168,128,255});
+        draw_keeper(11u,205,128,{190,96,180,255});
+        for(std::uint8_t id=1;id<=21;++id) {
+            if(id==11)continue;
+            const auto& p=field.motion[field_motion_index(id)];
+            const int x=p.x>>8,y=p.y>>8;
+            if(x<48 || x>208 || y<80 || y>176)continue;
+            const int sx=px(x),sy=py(y);
+            if(id==field.ball_owner)disc(renderer,sx,sy,13,gold);
+            disc(renderer,sx,sy,10,id<11?home:away);
+            const auto number=std::to_string(id);
+            text(renderer,number,sx-static_cast<int>(number.size())*3,sy-3,1,ink);
+            if(controlled==id)outline(renderer,{sx-16,sy-16,33,33},paper);
+        }
+        if(aiming(session) && session.human_pass_cursor) {
+            const int cell=*session.human_pass_cursor;
+            outline(renderer,{px(cell/12*8+52)-14,py(cell%12*8+84)-14,29,29},gold);
+        }
+        if((session.phase==FieldSessionPhase::restart_target_poll || session.phase==FieldSessionPhase::restart_target_choice) &&
+           !field.side && session.boundary_restart && session.boundary_restart->cursor624) {
+            const int cell=*session.boundary_restart->cursor624;
+            outline(renderer,{px(cell/12*8+52)-14,py(cell%12*8+84)-14,29,29},gold);
+        }
+        const auto ball=match_ball_view(state);
+        if(ball.x>=48 && ball.x<=208 && ball.y>=80 && ball.y<=176) {
+            disc(renderer,px(ball.x),py(ball.y),5,ink);
+            disc(renderer,px(ball.x),py(ball.y),3,paper);
+        }
     }
     const auto lifecycle=classic_lifecycle_text(session,match.language);
     if(is_placeholder_presentation_pending(session)) {
         // Explicitly provisional, matching the native Windows client banner.
-        const int banner_x=rtl ? (pitch.x+179) : 205;
-        fill(renderer,banner_x,345,470,62,ink);
-        const std::string title=lifecycle ? (match.language==ClassicLanguage::english ? ascii_text(lifecycle->title) : "Classic event")
+        const int banner_w=std::min(470,pitch.w-20);
+        const int banner_x=pitch.x+(pitch.w-banner_w)/2;
+        fill(renderer,banner_x,345,banner_w,70,ink);
+        const std::wstring wtitle=lifecycle ? lifecycle->title
             : session.phase==FieldSessionPhase::route1_defender_presentation_pending
-                ? "Defender announcement placeholder"
-            : session.phase==FieldSessionPhase::goal_celebration_pending ? "Goal"
-            : session.phase==FieldSessionPhase::keeper_outlet_pending ? "Goalkeeper outlet"
+                ? L"Defender announcement placeholder"
+            : session.phase==FieldSessionPhase::goal_celebration_pending ? std::wstring(classic_banner_text(ClassicBannerKind::goal,match.language))
+            : session.phase==FieldSessionPhase::keeper_outlet_pending ? std::wstring(classic_action_label(ClassicActionMenuKind::attack,1,match.language))
             : (session.phase>=FieldSessionPhase::goal_kickoff_pending &&
                session.phase<=FieldSessionPhase::kickoff_control_pending)
-                ? "Kickoff"
-            : "Shot presentation placeholder";
-        text(renderer,title,banner_x+10,356,2,paper);
-        text(renderer,"Original animation and timing pending",banner_x+10,383,1,paper);
+                ? std::wstring(classic_banner_text(ClassicBannerKind::kickoff,match.language))
+            : L"Shot presentation placeholder";
+        const std::string ascii_title=lifecycle ? (match.language==ClassicLanguage::english ? ascii_text(lifecycle->title) : "Classic event") : "Classic event";
+        cache.draw_label(renderer,wtitle,ascii_title,banner_x+12,354,banner_w-24,32,20,paper,true,rtl,!rtl,false);
+        cache.draw_label(renderer,chrome.placeholder_Subline,"Original animation and timing pending",
+                         banner_x+12,388,banner_w-24,22,13,paper,false,rtl,!rtl,false);
     }
-    text(renderer,panel.ascii_title,side,152,2,ink);
-    for(std::size_t i=0;i<panel.ascii_lines.size() && i<13u;++i)
-        text(renderer,panel.ascii_lines[i],side,196+static_cast<int>(i)*23,2,ink);
+    cache.draw_label(renderer,panel.title,panel.ascii_title,side,148,sidebar_width,38,22,ink,true,rtl,false,true);
+    for(std::size_t i=0;i<panel.lines.size() && i<12u;++i) {
+        const std::string ascii_line=i<panel.ascii_lines.size() ? panel.ascii_lines[i] : "";
+        cache.draw_label(renderer,panel.lines[i],ascii_line,side,192+static_cast<int>(i)*24,sidebar_width,24,16,ink,false,rtl,false,false);
+    }
     if(match.playback) {
         const auto& replay=*match.playback;
-        text(renderer,"Space play or pause",side,499,2,ink);
-        text(renderer,"Up / Down step",side,527,2,ink);
-        text(renderer,"Page Up / Down events",side,555,2,ink);
-        text(renderer,"Home / End start or end",side,583,2,ink);
-        const auto steps=std::to_string(state.last_sequence)+" / "+std::to_string(replay.last_sequence());
-        text(renderer,steps,side,627,2,ink);
+        cache.draw_label(renderer,chrome.replay_controls,"Space pause | Arrows step | PgUp/Dn events",
+                         side,496,sidebar_width,96,15,ink,false,rtl,false,true);
+        const auto steps=ltr_embed(state.last_sequence,rtl)+L" / "+ltr_embed(replay.last_sequence(),rtl);
+        const auto ascii_steps=std::to_string(state.last_sequence)+" / "+std::to_string(replay.last_sequence());
+        cache.draw_label(renderer,steps,ascii_steps,side,610,sidebar_width,28,16,ink,true,rtl,false,false);
         if(const auto outcome=replay.pass_outcome()) {
-            const auto label=outcome->kind==PassOutcomeKind::intercepted ? "Pass intercepted - Player " : "Pass received - Player ";
+            const auto plabel=outcome->kind==PassOutcomeKind::intercepted
+                ? pick_wide(match.language,L"Pass intercepted",L"\u062a\u0645 \u0642\u0637\u0639 \u0627\u0644\u062a\u0645\u0631\u064a\u0631\u0629",L"\u30d1\u30b9\u30ab\u30c3\u30c8")
+                : pick_wide(match.language,L"Pass received",L"\u062a\u0645\u0631\u064a\u0631\u0629 \u0646\u0627\u062c\u062d\u0629",L"\u30d1\u30b9\u6210\u529f");
+            const auto wmsg=std::wstring(plabel)+L" - "+classic_player_slot_text(outcome->player_number,match.language);
+            const std::string amsg=std::string(outcome->kind==PassOutcomeKind::intercepted ? "Pass intercepted - Player " : "Pass received - Player ")+
+                                   std::to_string(outcome->player_number);
             fill(renderer,26,675,390,29,gold);
             fill(renderer,26,675,3,29,outcome->home_team ? home : away);
-            text(renderer,label+std::to_string(outcome->player_number),38,681,2,ink);
+            cache.draw_label(renderer,wmsg,amsg,38,679,370,22,15,ink,true,rtl,false,false);
         }
         return;
     }
     if(!panel_suppresses_open_controls(match)) {
-        text(renderer,"Arrows move or choose",side,499,2,ink);
-        text(renderer,"X menu or back",side,527,2,ink);
-        text(renderer,"Z confirm",side,555,2,ink);
+        const auto help=open_play_player(state) ? chrome.open_play_controls : chrome.menu_controls;
+        cache.draw_label(renderer,help,"Arrows move/choose | X menu | Z confirm | Space pause | F2 lang",
+                         side,496,sidebar_width,110,15,ink,false,rtl,false,true);
     } else if(match.flow.stage==ClassicMatchFlowStage::interval && !tactics_active(match)) {
-        text(renderer,"T tactics   P password",side,555,2,ink);
+        cache.draw_label(renderer,L"T tactics   P password   F2 language","T tactics   P password",
+                         side,548,sidebar_width,32,15,ink,false,rtl,false,true);
     }
-    text(renderer,"Space pause   Esc quit",side,583,2,ink);
-    if(recording)text(renderer,"F5 save checkpoint",side,611,2,ink);
+    if(recording) {
+        cache.draw_label(renderer,L"F5 save checkpoint","F5 save checkpoint",
+                         side,612,sidebar_width,24,15,ink,false,rtl,false,false);
+    }
     if(paused || !message.empty()) {
         fill(renderer,0,664,width,56,ink);
-        wrapped(renderer,message.empty()?"Paused. Press Space to continue.":message,26,681,width-52,2,paper);
+        const std::wstring wmsg=message.empty()
+            ? (std::wstring(classic_banner_text(ClassicBannerKind::paused,match.language))+L" - "+
+               pick_wide(match.language,L"Press Space to continue.",L"\u0627\u0636\u063a\u0637 Space \u0644\u0644\u0645\u062a\u0627\u0628\u0639\u0629.",L"Space \u3067\u518d\u958b"))
+            : std::wstring(message.begin(),message.end());
+        const std::string amsg=message.empty() ? "Paused. Press Space to continue." : message;
+        cache.draw_label(renderer,wmsg,amsg,26,678,width-52,32,18,paper,false,rtl,false,true);
     }
 }
 
-void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std::string& message,bool recording) {
+void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std::string& message,bool recording,
+             ClassicSdlRenderCache& cache) {
     match.presented_placeholder.reset();
-    draw(renderer,width,match,paused,message,recording);
+    draw(renderer,width,match,paused,message,recording,cache);
     SDL_RenderPresent(renderer);
     if(!match.playback && is_placeholder_presentation_pending(match.state.session))
         match.presented_placeholder=Match::PresentedPlaceholder{match.state.session.phase,match.state.last_sequence};
+}
+
+void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const std::string& message,bool recording) {
+    ClassicSdlRenderCache cache{};
+    draw(renderer,width,match,paused,message,recording,cache);
+    cache.reset();
+}
+
+void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std::string& message,bool recording) {
+    ClassicSdlRenderCache cache{};
+    present(renderer,width,match,paused,message,recording,cache);
+    cache.reset();
 }
 
 template<class T,void(*Destroy)(T*)>
@@ -1096,7 +1423,9 @@ void render_check(const Options& options,const Match& match) {
     if(!surface)throw std::runtime_error(SDL_GetError());
     SdlPtr<SDL_Renderer,SDL_DestroyRenderer> renderer(SDL_CreateSoftwareRenderer(surface.get()),SDL_DestroyRenderer);
     if(!renderer)throw std::runtime_error(SDL_GetError());
-    draw(renderer.get(),options.width,match,true,{},false);
+    ClassicSdlRenderCache cache{};
+    draw(renderer.get(),options.width,match,true,{},false,cache);
+    cache.reset();
     SDL_RenderPresent(renderer.get());
     // Keep CRT FILE handles inside this executable. SDL may use a different CRT.
     std::vector<unsigned char> bytes(static_cast<std::size_t>(options.width)*height*4+256);
@@ -1159,6 +1488,22 @@ int play(const Options& options,Match& match) {
     if(options.record)recording.emplace(*options.record,match.state,match.identity);
     PracticeSdlInput input;
     input.paused=true;
+    input.set_socd(match.socd);
+    SdlPtr<SDL_GameController,SDL_GameControllerClose> controller(nullptr,SDL_GameControllerClose);
+    auto open_first_controller=[&]() {
+        if(controller)return;
+        for(int idx=0;idx<SDL_NumJoysticks();++idx) {
+            if(SDL_IsGameController(idx)) {
+                controller.reset(SDL_GameControllerOpen(idx));
+                if(controller) {
+                    input.select_controller(SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller.get())));
+                    break;
+                }
+            }
+        }
+    };
+    open_first_controller();
+    ClassicSdlRenderCache ui_cache{};
     bool stopped=false,redraw=true;
     std::string message;
     auto next=Clock::now()+tick_period;
@@ -1166,6 +1511,17 @@ int play(const Options& options,Match& match) {
         SDL_Event event;
         input.begin_event_batch();
         while(SDL_PollEvent(&event)) {
+            if(event.type==SDL_CONTROLLERDEVICEADDED && !controller && SDL_IsGameController(event.cdevice.which)) {
+                controller.reset(SDL_GameControllerOpen(event.cdevice.which));
+                if(controller)input.select_controller(SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller.get())));
+            } else if(event.type==SDL_CONTROLLERDEVICEREMOVED && controller) {
+                const auto current_id=SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller.get()));
+                if(event.cdevice.which==current_id) {
+                    input.select_controller(std::nullopt);
+                    controller.reset();
+                    open_first_controller();
+                }
+            }
             const auto was_paused=input.paused;
             input.handle(event,!stopped && !replay);
             if(input.paused!=was_paused) {
@@ -1252,11 +1608,12 @@ int play(const Options& options,Match& match) {
             }
         }
         if(redraw) {
-            present(renderer.get(),options.width,match,input.paused,message,recording.has_value());
+            present(renderer.get(),options.width,match,input.paused,message,recording.has_value(),ui_cache);
             redraw=false;
         }
         SDL_Delay(4);
     }
+    ui_cache.reset();
     if(recording)recording->save("end.cmjmatch",match.state);
     return 0;
 }
@@ -1268,7 +1625,9 @@ int main(int argc,char** argv) {
         auto match=std::make_unique<Match>();
         load(*match,options);
         SDL_SetMainReady();
-        if(SDL_Init(SDL_INIT_VIDEO)!=0)throw std::runtime_error(SDL_GetError());
+        if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)!=0) {
+            if(SDL_Init(SDL_INIT_VIDEO)!=0)throw std::runtime_error(SDL_GetError());
+        }
         struct Quit {~Quit(){SDL_Quit();}} quit;
         if(options.render) {render_check(options,*match);return 0;}
         return play(options,*match);

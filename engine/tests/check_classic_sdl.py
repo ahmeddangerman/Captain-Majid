@@ -44,6 +44,20 @@ def main():
             assert frame.read_bytes() == b"Existing player screenshot"
         run(window, pack, "--resume", "resume.cmjmatch", "--seed", "1", expected_error="seed")
         run(window, pack, "--resume", "resume.cmjmatch", "--aspect", "2:1", expected_error="4:3 or 16:9")
+        run(window, pack, "--resume", "resume.cmjmatch", "--camera", "ortho", expected_error="fit or follow")
+
+        ar_frame = work / "view-ar.bmp"
+        ja_frame = work / "view-ja.bmp"
+        follow_frame = work / "view-follow.bmp"
+        run(window, pack, "--resume", "resume.cmjmatch", "--lang", "ar", "--render-check", ar_frame)
+        run(window, pack, "--resume", "resume.cmjmatch", "--lang", "ja", "--render-check", ja_frame)
+        run(window, pack, "--resume", "resume.cmjmatch", "--camera", "follow", "--socd", "--render-check", follow_frame)
+        ar_bytes = ar_frame.read_bytes()
+        ja_bytes = ja_frame.read_bytes()
+        assert ar_bytes.startswith(b"BM") and ja_bytes.startswith(b"BM")
+        assert follow_frame.read_bytes().startswith(b"BM")
+        assert ar_bytes != (work / "view-4.bmp").read_bytes()
+        assert ja_bytes != (work / "view-4.bmp").read_bytes()
 
         replay = work / "recording"
         replay.mkdir()

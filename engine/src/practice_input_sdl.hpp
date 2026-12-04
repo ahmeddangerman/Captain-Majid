@@ -43,6 +43,16 @@ struct PracticeSdlInput {
         player.set_source(player.pointer,mask & (0xc0 | 0x0f));
     }
 
+    void set_socd(bool enabled) {
+        for(auto& player:players_) {
+            const auto before=player.held();
+            player.socd=enabled;
+            const auto after=player.held();
+            player.buttons.release(before & ~after);
+            player.buttons.press(after & ~before);
+        }
+    }
+
     bool active() const { return focused_ && !background_; }
     void toggle_pause() {
         paused=!paused;
@@ -127,8 +137,16 @@ private:
         std::optional<SDL_JoystickID> controller;
         std::uint8_t keyboard=0,controller_buttons=0,stick=0,pointer=0;
         bool start_down=false;
+        bool socd=false;
 
-        std::uint8_t held() const { return keyboard | controller_buttons | stick | pointer; }
+        std::uint8_t held() const {
+            std::uint8_t raw=keyboard | controller_buttons | stick | pointer;
+            if(socd) {
+                if((raw&0x03u)==0x03u)raw=static_cast<std::uint8_t>(raw&~0x03u);
+                if((raw&0x0Cu)==0x0Cu)raw=static_cast<std::uint8_t>(raw&~0x0Cu);
+            }
+            return raw;
+        }
         void set_source(std::uint8_t& source,std::uint8_t value) {
             const auto before=held();
             source=value;
