@@ -304,7 +304,11 @@ def run_all34_differential_if_available(repo_root: pathlib.Path, build_dir: path
     return "PASS", summary
 
 
-def run_halftime_penalty_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+def _run_optional_6502_script(
+    repo_root: pathlib.Path,
+    build_dir: pathlib.Path,
+    script_name: str,
+) -> Tuple[str, str]:
     analysis_dir = repo_root.parent / "Captain-Majid-analysis"
     rom = analysis_dir / "Japanese-base-md5-77012436.nes"
     pack = analysis_dir / "field-ai-pipe-20261204.cmjpack"
@@ -323,7 +327,7 @@ def run_halftime_penalty_differential_if_available(repo_root: pathlib.Path, buil
     proc = run_step(
         [
             sys.executable,
-            repo_root / "tools" / "check_halftime_and_penalty_original.py",
+            repo_root / "tools" / script_name,
             "--build-dir",
             build_dir,
             "--rom",
@@ -338,42 +342,18 @@ def run_halftime_penalty_differential_if_available(repo_root: pathlib.Path, buil
     if summary.startswith("SKIPPED:"):
         return "SKIPPED", summary
     return "PASS", summary
+
+
+def run_halftime_penalty_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_halftime_and_penalty_original.py")
 
 
 def run_passwords_specials_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
-    analysis_dir = repo_root.parent / "Captain-Majid-analysis"
-    rom = analysis_dir / "Japanese-base-md5-77012436.nes"
-    pack = analysis_dir / "field-ai-pipe-20261204.cmjpack"
-    if not (analysis_dir.is_dir() and rom.is_file() and pack.is_file()):
-        return "SKIPPED", "Private ../Captain-Majid-analysis ROM/pack not present"
+    return _run_optional_6502_script(repo_root, build_dir, "check_passwords_and_specials_original.py")
 
-    py65_check = subprocess.run(
-        [sys.executable, "-c", "import py65"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if py65_check.returncode != 0:
-        return "SKIPPED", "py65 not installed in current Python environment"
 
-    proc = run_step(
-        [
-            sys.executable,
-            repo_root / "tools" / "check_passwords_and_specials_original.py",
-            "--build-dir",
-            build_dir,
-            "--rom",
-            rom,
-            "--pack",
-            pack,
-        ],
-        cwd=repo_root,
-        timeout=120,
-    )
-    summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
-    if summary.startswith("SKIPPED:"):
-        return "SKIPPED", summary
-    return "PASS", summary
+def run_ball_physics_pass_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_ball_physics_and_pass_original.py")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -571,6 +551,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return last
 
     record("10. Cross-Platform & Hygiene", gate_cross_platform)
+
+    # 11. Optional Ball Physics / Passes / Keeper Speed 6502 Parity
+    t0 = time.monotonic()
+    try:
+        status, detail = run_ball_physics_pass_differential_if_available(repo_root, build_dir)
+        summary_rows.append(("11. Ball/Pass/Keeper 6502 Physics", status, time.monotonic() - t0, detail))
+        print(f"  [diff] Ball/Pass/Keeper 6502 physics: {status} ({detail})")
+    except Exception as exc:
+        overall_ok = False
+        summary_rows.append(("11. Ball/Pass/Keeper 6502 Physics", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+        print(f"ERROR in 11. Ball/Pass/Keeper 6502 Physics: {exc}", file=sys.stderr)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")

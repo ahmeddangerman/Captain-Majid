@@ -289,7 +289,20 @@ def run_roundtrip_checks(
                 f"Seed {seed} CMJMATCH 3-stage roundtrip mismatch: "
                 f"{sha256_bytes(resumed_bytes)[:16]} != {sha256_bytes(baseline_bytes)[:16]}"
             )
-    print(f"  [roundtrip] {len(seed_baselines)}/{len(seed_baselines)} seeds 3-stage split-resume ({chunk1}+{chunk2}+{chunk3}) byte-identical OK")
+        # Extended +1 tick CLI phase continuation parity across baseline vs split-resumed save
+        ext_a = work / f"ext_{seed}_a.cmjmatch"
+        ext_b = work / f"ext_{seed}_b.cmjmatch"
+        pa_ext = run_checked([match_lab, pack, "--resume", work / f"seed_{seed}_a.cmjmatch", "1", "--save", ext_a], cwd=work)
+        pb_ext = run_checked([match_lab, pack, "--resume", p3, "1", "--save", ext_b], cwd=work)
+        if (
+            parse_sequence_lines(pa_ext.stdout, ticks + 1, 1) != parse_sequence_lines(pb_ext.stdout, ticks + 1, 1)
+            or verify_cmjmatch_header(ext_a) != verify_cmjmatch_header(ext_b)
+        ):
+            raise RuntimeError(f"Seed {seed} post-resume +1 tick continuation diverged")
+    print(
+        f"  [roundtrip] {len(seed_baselines)}/{len(seed_baselines)} seeds 3-stage split-resume "
+        f"({chunk1}+{chunk2}+{chunk3}) +1-tick continuation byte-identical OK"
+    )
 
     # Negative atomic-rejection checks: corrupted save and mismatched pack identity.
     sample_save = work / "seed_1_a.cmjmatch"
@@ -322,6 +335,88 @@ def run_roundtrip_checks(
 
     run_checked([period_runtime_tests], cwd=work)
     print("  [roundtrip] classic-period-runtime-tests OK")
+
+
+def run_replay_theater_host_determinism(
+    *,
+    build_dir: pathlib.Path,
+    work: pathlib.Path,
+    pack: pathlib.Path,
+    seeds: int,
+) -> None:
+    sdl_host = optional_binary(build_dir, "captain-classic-sdl")
+    win32_host = optional_binary(build_dir, "captain-match-window")
+    if sdl_host is None and win32_host is None:
+        return
+    save_dir = work / "replay_saves"
+    save_dir.mkdir(exist_ok=True)
+    sdl_env = dict(os.environ, SDL_VIDEODRIVER="dummy")
+
+    checked_hosts: List[str] = []
+    if sdl_host is not None:
+        for seed in range(1, seeds + 1):
+            bmp_base = work / f"rt_sdl_base_{seed}.bmp"
+            bmp_split = work / f"rt_sdl_split_{seed}.bmp"
+            run_checked(
+                [
+                    sdl_host, pack, "--resume", work / f"seed_{seed}_a.cmjmatch",
+                    "--save-dir", save_dir, "--replay-theater", "--no-audio", "--render-check", bmp_base,
+                ],
+                cwd=work, env=sdl_env,
+            )
+            run_checked(
+                [
+                    sdl_host, pack, "--resume", work / f"rt_{seed}_3.cmjmatch",
+                    "--save-dir", save_dir, "--replay-theater", "--no-audio", "--render-check", bmp_split,
+                ],
+                cwd=work, env=sdl_env,
+            )
+            verify_bmp(bmp_base)
+            if bmp_base.read_bytes() != bmp_split.read_bytes():
+                raise RuntimeError(f"SDL replay-theater render diverged after split-resume on seed {seed}")
+        checked_hosts.append(f"SDL {seeds}/{seeds}")
+
+    if win32_host is not None:
+        for seed in range(1, seeds + 1):
+            bmp_base = work / f"rt_win_base_{seed}.bmp"
+            bmp_split = work / f"rt_win_split_{seed}.bmp"
+            run_checked(
+                [
+                    win32_host, pack, "--resume", work / f"seed_{seed}_a.cmjmatch",
+                    "--save-dir", save_dir, "--replay-theater", "--no-audio", "--render-check", bmp_base,
+                ],
+                cwd=work,
+            )
+            run_checked(
+                [
+                    win32_host, pack, "--resume", work / f"rt_{seed}_3.cmjmatch",
+                    "--save-dir", save_dir, "--replay-theater", "--no-audio", "--render-check", bmp_split,
+                ],
+                cwd=work,
+            )
+            verify_bmp(bmp_base)
+            if bmp_base.read_bytes() != bmp_split.read_bytes():
+                raise RuntimeError(f"Win32 replay-theater render diverged after split-resume on seed {seed}")
+        checked_hosts.append(f"Win32 {seeds}/{seeds}")
+
+    print(f"  [replay-theater] deterministic host bookmark/highlight smoke OK ({', '.join(checked_hosts)})")
+
+
+def run_agy_platform_suites(
+    *,
+    build_dir: pathlib.Path,
+    work: pathlib.Path,
+) -> None:
+    save_slots_cwd = work / "codex-scratch-task018-saves"
+    save_slots_cwd.mkdir(parents=True, exist_ok=True)
+    for stem, suite_cwd in (
+        ("classic-agy-save-slots-tests", save_slots_cwd),
+        ("classic-agy-replay-theater-tests", work),
+        ("classic-agy-input-map-tests", work),
+    ):
+        exe = resolve_binary(build_dir, stem)
+        run_checked([exe], cwd=suite_cwd)
+        print(f"  [agy] {stem} OK")
 
 
 def audit_mod_kit_tree(mod_kit: pathlib.Path) -> None:
@@ -496,7 +591,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pass_target_session = work / "synthetic_pass_target.cmjsession"
             run_checked([match_runtime_tests, "--write-synthetic-pass-target", pass_target_session], cwd=work)
 
-            print(f"[1/3] Multi-seed Classic simulation soak (seeds 1..{args.seeds}, {args.ticks} ticks x2)...")
+            print(f"[1/4] Multi-seed Classic simulation soak (seeds 1..{args.seeds}, {args.ticks} ticks x2)...")
             baselines = run_multi_seed_soak(
                 match_lab=match_lab,
                 match_runtime_tests=match_runtime_tests,
@@ -507,7 +602,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 ticks=args.ticks,
             )
 
-            print("[2/3] CMJMATCH binary save/reload roundtrip stability checks...")
+            print("[2/4] CMJMATCH binary save/reload roundtrip & replay-theater determinism checks...")
             run_roundtrip_checks(
                 match_lab=match_lab,
                 period_runtime_tests=period_runtime_tests,
@@ -517,8 +612,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 seed_baselines=baselines,
                 ticks=args.ticks,
             )
+            run_replay_theater_host_determinism(
+                build_dir=build_dir,
+                work=work,
+                pack=pack,
+                seeds=args.seeds,
+            )
 
-            print("[3/3] Zero-ROM mod-kit load checks...")
+            print("[3/4] AGY save-slots, replay-theater & input-map C++ suites...")
+            run_agy_platform_suites(build_dir=build_dir, work=work)
+
+            print("[4/4] Zero-ROM mod-kit load checks...")
             run_mod_kit_checks(
                 build_dir=build_dir,
                 mod_kit=mod_kit,
@@ -531,7 +635,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elapsed = time.monotonic() - started
         print(
             f"PASS: Classic zero-ROM soak complete in {elapsed:.2f}s "
-            f"({args.seeds}/{args.seeds} seeds deterministic, {args.seeds}/{args.seeds} 3-stage CMJMATCH roundtrips, mod-kit verified)"
+            f"({args.seeds}/{args.seeds} seeds deterministic, {args.seeds}/{args.seeds} 3-stage CMJMATCH + replay-theater roundtrips, 3/3 AGY suites, mod-kit verified)"
         )
         return 0
     except Exception as exc:
