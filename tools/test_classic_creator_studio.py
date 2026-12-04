@@ -914,6 +914,106 @@ class CLITests(unittest.TestCase):
             self.assertFalse(inspect_bad["valid"])
             self.assertTrue(any(e["code"] == "manifest_missing" for e in inspect_bad["errors"]))
 
+    def test_block23_stage_overrides_triggers_and_self_audit(self):
+        import classic_mod_validator as validator
+
+        project = make_project(True)
+        mdata = project.manifest.to_dict()
+        mdata["description"] = {"en": "Campaign mod", "ar": "تعديل المسيرة", "ja": "キャンペーン"}
+        project.manifest = studio.ModManifest.from_dict(mdata)
+        project.scripts = studio.ScriptPack.from_dict({
+            "version": 1,
+            "variables": list(studio.CLASSIC_HOST_SCRIPT_VARIABLES),
+            "scripts": [{
+                "id": "kickoff_guard",
+                "hook": "on_kickoff",
+                "enabled": True,
+                "source": "if (difficulty_id != 0) { banner_code = 1; banner_triggered = true; }",
+            }],
+        })
+
+        with self.assertRaises(studio.ValidationError):
+            studio.validate_stage_override({"stage_id": 34})
+        with self.assertRaises(studio.ValidationError):
+            studio.validate_campaign_stage_overrides([{"stage_id": 2}, {"stage_id": 2}])
+
+        stages = [
+            {
+                "stage_id": 0,
+                "opponent_team_id": 3,
+                "half_length_ticks": 180,
+                "tie_policy": "extra_time_and_penalties",
+                "bgm_track_id": "home_possession_bgm",
+                "enemy_scale_bps": 12500,
+                "halftime_recovery_percent": 125,
+                "xp_multiplier_bps": 15000,
+                "cutscene_id": "opening",
+            },
+            {
+                "stage_id": 33,
+                "opponent_team_id": 33,
+                "half_length_ticks": 210,
+                "tie_policy": "penalties_immediately",
+                "enemy_scale_bps": 15000,
+                "halftime_recovery_percent": 80,
+                "xp_multiplier_bps": 20000,
+                "cutscene_id": "",
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+
+            audit = studio.run_studio_self_audit(project, source, stage_overrides=stages)
+            self.assertTrue(audit["ok"], audit["formatted_report"])
+            self.assertTrue(audit["validator_ready"])
+            self.assertEqual(len(audit["hook_matrix"]), 6)
+            orig_halftime = next(
+                r for r in audit["hook_matrix"] if r["hook"] == "on_halftime" and r["difficulty"] == "original"
+            )
+            hard_halftime = next(
+                r for r in audit["hook_matrix"] if r["hook"] == "on_halftime" and r["difficulty"] == "hard"
+            )
+            self.assertEqual(orig_halftime["halftime_recovery_bonus_bps"], 0)
+            self.assertEqual(hard_halftime["halftime_recovery_bonus_bps"], 2500)
+
+            dest = root / "campaign_mod"
+            studio.export_classic_mod_pack(project, dest, source, stage_overrides=stages)
+            manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["layers"]["roster"], "roster_override.json")
+            self.assertEqual(manifest["layers"]["events"], "triggers.json")
+            self.assertEqual(manifest["layers"]["rules"], "rules.json")
+            roster = json.loads((dest / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual([s["stage_index"] for s in roster["stage_overrides"]], [0, 33])
+            triggers = json.loads((dest / "triggers.json").read_text(encoding="utf-8"))
+            self.assertEqual(triggers["rules"][0]["then"][0]["scene_id"], "opening")
+            self.assertTrue(validator.validate_pack(dest)["valid"])
+
+            # Bad Arabic bare score + unguarded/faulting script trigger findings with exact tab_hint.
+            bad_proj = copy.deepcopy(project)
+            bad_sd = bad_proj.scenes[0].to_dict()
+            bad_sd["dialogue_cues"][0]["text"]["ar"] = "النتيجة 2-1"
+            bad_proj.scenes = [studio.SceneDocument.from_dict(bad_sd)]
+            bad_proj.scripts = studio.ScriptPack.from_dict({
+                "version": 1,
+                "variables": list(studio.CLASSIC_HOST_SCRIPT_VARIABLES),
+                "scripts": [{
+                    "id": "faulty",
+                    "hook": "on_halftime",
+                    "enabled": True,
+                    "source": "halftime_recovery_bonus_bps = 500bp; banner_code = 1 / (home_score - home_score);",
+                }],
+            })
+            bad_audit = studio.run_studio_self_audit(bad_proj, source)
+            self.assertFalse(bad_audit["ok"])
+            codes = {f["code"]: f["tab_hint"] for f in bad_audit["findings"]}
+            self.assertEqual(codes.get("BIDI_SCORE_UNSAFE"), "Scene Builder")
+            self.assertEqual(codes.get("ORIGINAL_DIFFICULTY_UNGUARDED"), "Script & Logic Editor")
+            self.assertEqual(codes.get("SCRIPT_RUNTIME_FAULT"), "Script & Logic Editor")
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -1291,6 +1391,57 @@ class QtSmokeTests(unittest.TestCase):
             res_bad = window.exporter_tab.inspect_exported_pack(dest)
             self.assertFalse(res_bad["valid"])
             self.assertEqual(window.exporter_tab.pack_issues_tree.topLevelItem(0).text(0), "missing_asset")
+
+    def test_qt_block23_stage_table_and_self_audit_tab_jump(self):
+        window = self.window
+        window.tabs.setCurrentWidget(window.lineup_tab)
+        window.lineup_tab.stage_id_spin.setValue(33)
+        window.lineup_tab.stage_opp_spin.setValue(33)
+        window.lineup_tab.stage_enemy_scale_spin.setValue(14000)
+        window.lineup_tab.stage_ht_recovery_spin.setValue(120)
+        window.lineup_tab.stage_xp_mult_spin.setValue(20000)
+        window.lineup_tab.stage_cutscene_edit.setText("opening")
+        entry = window.lineup_tab.add_or_update_stage_override()
+        self.assertIsNotNone(entry)
+        self.assertEqual(window.lineup_tab.stage_table.topLevelItemCount(), 1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            window.tabs.setCurrentWidget(window.exporter_tab)
+            window.exporter_tab.asset_root_field.setText(str(source))
+            window.exporter_tab.fields["description_en"].setPlainText("Stage mod")
+            window.exporter_tab.fields["description_ar"].setPlainText("تعديل المراحل")
+            window.exporter_tab.fields["description_ja"].setPlainText("ステージ")
+
+            audit_ok = window.exporter_tab.run_self_audit()
+            self.assertTrue(audit_ok["ok"], audit_ok["formatted_report"])
+            self.assertIn("SELF-AUDIT PASS", window.exporter_tab.report.toPlainText())
+
+            # Inject bare score warning and verify double-clicking finding jumps to Scene Builder tab.
+            window.controller.replace_record(
+                "opening",
+                "dialogue_cues",
+                "line1",
+                {
+                    **scene_data()["dialogue_cues"][0],
+                    "text": {"en": "Score", "ar": "النتيجة 3-1", "ja": "スコア"},
+                },
+            )
+            audit_warn = window.exporter_tab.run_self_audit()
+            self.assertGreater(audit_warn["warnings"], 0)
+            row = window.exporter_tab.pack_issues_tree.topLevelItem(0)
+            window.exporter_tab._jump_to_finding_tab(row, 0)
+            self.assertEqual(window.tabs.currentWidget(), window.scene_tab)
+
+            dest = root / "qt_stage_mod"
+            window.tabs.setCurrentWidget(window.exporter_tab)
+            window.exporter_tab.output_field.setText(str(dest))
+            window.exporter_tab.export_classic_mod()
+            self.assertTrue((dest / "triggers.json").is_file())
+            self.assertTrue((dest / "roster_override.json").is_file())
 
 
 if __name__ == "__main__":

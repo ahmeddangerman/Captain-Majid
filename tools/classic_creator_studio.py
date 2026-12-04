@@ -2219,8 +2219,11 @@ def validate_team_lineup(lineup: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_classic_roster_override(project: StudioProject, *, team_lineup: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Build roster_override.json combining CharacterCatalog overrides and optional validated TeamLineup."""
+def build_classic_roster_override(project: StudioProject,
+                                  *,
+                                  team_lineup: dict[str, Any] | None = None,
+                                  stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None) -> dict[str, Any] | None:
+    """Build roster_override.json combining CharacterCatalog overrides, optional TeamLineup, and 34-stage overrides."""
     manifest_data = project.manifest.to_dict()
     players_by_id: dict[int, dict[str, Any]] = {}
     for ch in project.characters.to_dict().get("characters", []):
@@ -2264,7 +2267,20 @@ def build_classic_roster_override(project: StudioProject, *, team_lineup: dict[s
             "secondary_rgb": validated["secondary_rgb"],
         })
 
-    if not players_by_id and not teams_out:
+    stages_out: list[dict[str, Any]] = []
+    if stage_overrides:
+        for st in validate_campaign_stage_overrides(stage_overrides):
+            stage_doc: dict[str, Any] = {
+                "stage_index": st["stage_id"],
+                "opponent_team_id": st["opponent_team_id"],
+                "half_length_ticks": st["half_length_ticks"],
+                "tie_policy": st["tie_policy"],
+            }
+            if st["bgm_track_id"]:
+                stage_doc["bgm_track_id"] = st["bgm_track_id"]
+            stages_out.append(stage_doc)
+
+    if not players_by_id and not teams_out and not stages_out:
         return None
     roster_pack: dict[str, Any] = {
         "schema_version": 1,
@@ -2277,7 +2293,306 @@ def build_classic_roster_override(project: StudioProject, *, team_lineup: dict[s
     }
     if teams_out:
         roster_pack["teams"] = teams_out
+    if stages_out:
+        roster_pack["stage_overrides"] = stages_out
     return roster_pack
+
+
+TIE_POLICIES = ("extra_time_and_penalties", "penalties_immediately", "allow_draw")
+
+
+def validate_stage_override(entry: dict[str, Any]) -> dict[str, Any]:
+    """Validate one 34-stage Classic campaign override entry (stage_id 0..33)."""
+    _require(isinstance(entry, dict), "Stage override must be an object")
+    _keys(
+        entry,
+        (),
+        (
+            "stage_id", "stage_index", "opponent_team_id", "half_length_ticks", "tie_policy",
+            "bgm_track_id", "enemy_scale_bps", "halftime_recovery_percent", "xp_multiplier_bps", "cutscene_id",
+        ),
+        "stage override",
+    )
+    raw_stage = entry["stage_id"] if "stage_id" in entry else entry.get("stage_index")
+    _require(raw_stage is not None, "Stage override requires stage_id (0..33)")
+    stage_id = _integer(raw_stage, 0, 33, "stage_id")
+    opponent_team_id = _integer(entry.get("opponent_team_id", stage_id % 64), 0, 63, "opponent_team_id")
+    half_length_ticks = _integer(entry.get("half_length_ticks", 180), 1, 3600, "half_length_ticks")
+    tie_policy = entry.get("tie_policy", "extra_time_and_penalties")
+    _enum(tie_policy, TIE_POLICIES, "tie_policy")
+    bgm_track_id = _string(entry.get("bgm_track_id", ""), "bgm_track_id", 128, False)
+    if bgm_track_id:
+        audio_mod = _import_tool_sibling("classic_audio_previewer")
+        _require(bgm_track_id in audio_mod.CUE_IDS, f"Unknown bgm_track_id: {bgm_track_id}")
+    enemy_scale_bps = _integer(entry.get("enemy_scale_bps", 10000), 5000, 25000, "enemy_scale_bps")
+    halftime_recovery_percent = _integer(entry.get("halftime_recovery_percent", 100), 0, 200, "halftime_recovery_percent")
+    xp_multiplier_bps = _integer(entry.get("xp_multiplier_bps", 10000), 2500, 40000, "xp_multiplier_bps")
+    cutscene_id = _string(entry.get("cutscene_id", ""), "cutscene_id", 64, False)
+    if cutscene_id:
+        _id(cutscene_id, "cutscene_id")
+    return {
+        "stage_id": stage_id,
+        "opponent_team_id": opponent_team_id,
+        "half_length_ticks": half_length_ticks,
+        "tie_policy": tie_policy,
+        "bgm_track_id": bgm_track_id,
+        "enemy_scale_bps": enemy_scale_bps,
+        "halftime_recovery_percent": halftime_recovery_percent,
+        "xp_multiplier_bps": xp_multiplier_bps,
+        "cutscene_id": cutscene_id,
+    }
+
+
+def validate_campaign_stage_overrides(entries: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> list[dict[str, Any]]:
+    """Validate and sort a list of unique 34-stage overrides (stage_id 0..33)."""
+    _array(entries, "stage_overrides", 34)
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for raw in entries:
+        item = validate_stage_override(raw)
+        sid = item["stage_id"]
+        _require(sid not in seen, f"Duplicate stage_id override: {sid}")
+        seen.add(sid)
+        out.append(item)
+    out.sort(key=lambda s: s["stage_id"])
+    return out
+
+
+def build_campaign_triggers_json(stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                                 *,
+                                 graph_id: str = "creator_campaign_triggers") -> bytes | None:
+    """Build triggers.json linking stage cutscene_id overrides to match kickoff events."""
+    validated = validate_campaign_stage_overrides(stage_overrides)
+    rules = []
+    for idx, st in enumerate(validated):
+        if not st["cutscene_id"]:
+            continue
+        rules.append({
+            "rule_id": f"stage_{st['stage_id']:02d}_kickoff_cutscene",
+            "priority": max(1, 200 - idx),
+            "fire_policy": "once_per_match",
+            "when": {"kind": "match_event", "event": "kickoff"},
+            "then": [{"kind": "play_cutscene", "scene_id": st["cutscene_id"], "pause_clock": True}],
+        })
+    if not rules:
+        return None
+    doc = {"schema_version": 1, "graph_id": graph_id, "rules": rules}
+    return json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def build_campaign_stage_scripts(stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                                 existing_scripts: ScriptPack | None = None) -> ScriptPack:
+    """Merge deterministic non-Original halftime/enemy-scaling hook rules for configured stage overrides."""
+    validated = validate_campaign_stage_overrides(stage_overrides)
+    base_pack = copy.deepcopy(existing_scripts) if existing_scripts is not None else ScriptPack.new()
+    data = base_pack.to_dict()
+    custom_stages = [
+        st for st in validated
+        if st["halftime_recovery_percent"] != 100 or st["enemy_scale_bps"] != 10000
+    ]
+    if not custom_stages:
+        return base_pack
+
+    var_by_name = {v["name"]: copy.deepcopy(v) for v in data["variables"]}
+    for reg in CLASSIC_HOST_SCRIPT_VARIABLES:
+        var_by_name.setdefault(reg["name"], copy.deepcopy(reg))
+    data["variables"] = list(var_by_name.values())
+
+    # Apply the primary custom stage halftime/stamina rule cleanly with Original difficulty lock.
+    primary = custom_stages[0]
+    bonus_bps = (primary["halftime_recovery_percent"] - 100) * 100
+    bonus_bps = max(-5000, min(10000, bonus_bps))
+    drain_scale_bps = max(2500, min(25000, primary["enemy_scale_bps"]))
+    source = (
+        f"if (difficulty_id != 0) {{ "
+        f"halftime_recovery_bonus_bps = {bonus_bps}bp; "
+        f"stamina_drain_scale_bps = {drain_scale_bps}bp; "
+        f"banner_code = {primary['stage_id'] + 1}; banner_triggered = true; }}"
+    )
+    script_id = "campaign_stage_progression_curve"
+    scripts_list = [s for s in data["scripts"] if s["id"] != script_id]
+    scripts_list.append({
+        "id": script_id,
+        "hook": "on_halftime",
+        "enabled": True,
+        "source": source,
+    })
+    data["scripts"] = scripts_list
+    return ScriptPack.from_dict(data)
+
+
+def run_studio_self_audit(project: StudioProject,
+                          asset_root: str | Path = ".",
+                          *,
+                          team_lineup: dict[str, Any] | None = None,
+                          rules_config: dict[str, Any] | str | None = None,
+                          stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                          shader_preset: str | dict | None = None,
+                          synth_audio_cues: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
+    """Audit schema/assets, Arabic RTL lint, Script VM Original-vs-Hard matrix, lineup/stages, and mod validator."""
+    findings: list[dict[str, str]] = []
+    hook_matrix: list[dict[str, Any]] = []
+
+    def emit(severity: str, category: str, tab_hint: str, code: str, message: str):
+        findings.append({
+            "severity": severity,
+            "category": category,
+            "tab_hint": tab_hint,
+            "code": code,
+            "message": message,
+        })
+
+    # 1. Schema & Asset Safety
+    try:
+        project.validate()
+        safety = validate_project_files(project, asset_root)
+        if not safety.passed:
+            for v in safety.violations:
+                emit("error", "schema_assets", "Mod Pack Exporter", "ASSET_SAFETY", f"{v.path}: {v.reason}")
+    except (ValidationError, OSError, ValueError) as exc:
+        emit("error", "schema_assets", "Mod Pack Exporter", "PROJECT_SCHEMA", str(exc))
+
+    # 2. Arabic RTL & Trilingual Localization
+    try:
+        loc_res = lint_project_localization(project)
+        for d in loc_res["diagnostics"]:
+            hint = "Scene Builder" if d["path"].startswith("scenes") else (
+                "Character Asset Manager" if d["path"].startswith("characters") else "Mod Pack Exporter"
+            )
+            emit(d["severity"], "localization_rtl", hint, d["code"], f"{d['path']}: {d['message']}")
+    except (ValidationError, OSError, ValueError) as exc:
+        emit("error", "localization_rtl", "Mod Pack Exporter", "LINT_FAILED", str(exc))
+
+    # 3. Script VM Diagnostics + Original vs Hard Matrix
+    effective_scripts = (
+        build_campaign_stage_scripts(stage_overrides, project.scripts)
+        if stage_overrides else project.scripts
+    )
+    script_diag = validate_script_pack_diagnostics(effective_scripts)
+    if not script_diag["valid"]:
+        for err in script_diag["errors"]:
+            emit("error", "script_vm", "Script & Logic Editor", "SCRIPT_INVALID",
+                 f"{err.get('script_id') or 'pack'} line {err['line']}: {err['message']}")
+    else:
+        for warn in script_diag["warnings"]:
+            emit("warning", "script_vm", "Script & Logic Editor", "SCRIPT_LOOP_BUDGET", str(warn))
+        for entry in effective_scripts.to_dict().get("scripts", []):
+            if entry.get("enabled"):
+                src = entry.get("source", "")
+                mutates_match = any(
+                    tok in src for tok in ("halftime_recovery_bonus_bps", "stamina_drain_scale_bps", "banner_triggered")
+                )
+                if mutates_match and "difficulty_id" not in src:
+                    emit(
+                        "warning",
+                        "script_vm",
+                        "Script & Logic Editor",
+                        "ORIGINAL_DIFFICULTY_UNGUARDED",
+                        f"Script '{entry['id']}' mutates match registers without checking difficulty_id != 0",
+                    )
+        hook_presets = (
+            ("on_kickoff", "kickoff"),
+            ("on_halftime", "halftime_trailing"),
+            ("on_goal", "goal_scored"),
+        )
+        for hook_name, preset_name in hook_presets:
+            preset = sample_hook_scenario(preset_name)
+            for diff in ("original", "hard"):
+                res = simulate_script_hook(
+                    effective_scripts,
+                    hook_name,
+                    difficulty=diff,
+                    period=preset["period"],
+                    clock_remaining=preset["clock_remaining"],
+                    home_score=preset["home_score"],
+                    away_score=preset["away_score"],
+                    active_stamina=preset["active_stamina"],
+                    is_fragile_actor=preset["is_fragile_actor"],
+                )
+                hook_matrix.append({
+                    "hook": hook_name,
+                    "difficulty": diff,
+                    "ok": res["ok"],
+                    "instructions_used": res["instructions_used"],
+                    "halftime_recovery_bonus_bps": res["halftime_recovery_bonus_bps"],
+                    "stamina_drain_scale_bps": res["stamina_drain_scale_bps"],
+                    "has_notification": res["has_notification"],
+                })
+                if not res["ok"]:
+                    emit("error", "script_vm", "Script & Logic Editor", "SCRIPT_RUNTIME_FAULT",
+                         f"{hook_name} ({diff}): {res['error_message']}")
+                elif diff == "original" and (
+                    res["halftime_recovery_bonus_bps"] != 0
+                    or res["stamina_drain_scale_bps"] != 10000
+                    or res["has_notification"]
+                ):
+                    emit("error", "script_vm", "Script & Logic Editor", "ORIGINAL_LOCK_VIOLATION",
+                         f"{hook_name} modified Original gameplay state")
+
+    # 4. Lineup, Rules & 34-Stage Overrides
+    if team_lineup is not None:
+        try:
+            validate_team_lineup(team_lineup)
+        except ValidationError as exc:
+            emit("error", "lineup_campaign", "Team Lineup & Tactics", "LINEUP_INVALID", str(exc))
+    if rules_config is not None:
+        try:
+            build_classic_rules_json(rules_config)
+        except ValidationError as exc:
+            emit("error", "lineup_campaign", "Team Lineup & Tactics", "RULES_INVALID", str(exc))
+    if stage_overrides is not None:
+        try:
+            validate_campaign_stage_overrides(stage_overrides)
+        except ValidationError as exc:
+            emit("error", "lineup_campaign", "Team Lineup & Tactics", "STAGE_OVERRIDE_INVALID", str(exc))
+
+    # 5. Mod Validator Staged Export Readiness
+    validator_ready = False
+    pre_errors = sum(1 for f in findings if f["severity"] == "error")
+    if pre_errors == 0:
+        try:
+            with tempfile.TemporaryDirectory(prefix="cmj-self-audit-") as tmp:
+                dest = export_classic_mod_pack(
+                    project,
+                    Path(tmp) / "audit_pack",
+                    asset_root,
+                    shader_preset=shader_preset,
+                    synth_audio_cues=synth_audio_cues,
+                    team_lineup=team_lineup,
+                    rules_config=rules_config,
+                    stage_overrides=stage_overrides,
+                )
+                vrep = inspect_classic_mod_pack(dest)
+                validator_ready = bool(vrep["valid"])
+                for err in vrep["errors"]:
+                    emit("error", "mod_validator", "Mod Pack Exporter",
+                         str(err.get("code", "VALIDATOR_ERROR")),
+                         f"{err.get('path', '.')}: {err.get('message', '')}")
+        except (ValidationError, OSError, ValueError) as exc:
+            emit("error", "mod_validator", "Mod Pack Exporter", "EXPORT_STAGE_FAILED", str(exc))
+
+    errors = sum(1 for f in findings if f["severity"] == "error")
+    warnings = sum(1 for f in findings if f["severity"] == "warning")
+    ok = (errors == 0) and validator_ready
+    summary = (
+        f"SELF-AUDIT PASS · {errors} error(s), {warnings} warning(s), validator_ready={validator_ready}, "
+        f"{len(hook_matrix)} VM checks"
+        if ok else
+        f"SELF-AUDIT FAIL · {errors} error(s), {warnings} warning(s), validator_ready={validator_ready}"
+    )
+    lines = [summary]
+    for f in findings[:35]:
+        lines.append(f"[{f['severity'].upper()}][{f['tab_hint']}] {f['code']}: {f['message']}")
+    return {
+        "ok": ok,
+        "errors": errors,
+        "warnings": warnings,
+        "validator_ready": validator_ready,
+        "findings": findings,
+        "hook_matrix": hook_matrix,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
 
 
 def build_classic_rules_json(rules_config: dict[str, Any] | str) -> bytes:
@@ -2335,9 +2650,14 @@ def export_classic_mod_pack(project: StudioProject,
                             synth_audio_cues: tuple[str, ...] | list[str] | None = None,
                             synth_sample_rate: int = 44100,
                             team_lineup: dict[str, Any] | None = None,
-                            rules_config: dict[str, Any] | str | None = None) -> Path:
-    """Export a host-ready `--mod-pack` folder (manifest, story, optional roster/rules/scripts/audio/shader)."""
-    script_diag = validate_script_pack_diagnostics(project.scripts)
+                            rules_config: dict[str, Any] | str | None = None,
+                            stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None) -> Path:
+    """Export a host-ready `--mod-pack` folder (manifest, story, optional roster/rules/triggers/scripts/audio/shader)."""
+    effective_scripts = (
+        build_campaign_stage_scripts(stage_overrides, project.scripts)
+        if stage_overrides else project.scripts
+    )
+    script_diag = validate_script_pack_diagnostics(effective_scripts)
     if not script_diag["valid"]:
         first = script_diag["errors"][0]
         raise ValidationError(
@@ -2352,15 +2672,27 @@ def export_classic_mod_pack(project: StudioProject,
         )
         if synth_audio_cues else None
     )
-    roster_pack = build_classic_roster_override(project, team_lineup=team_lineup)
-    rules_bytes = build_classic_rules_json(rules_config) if rules_config is not None else None
+    roster_pack = build_classic_roster_override(project, team_lineup=team_lineup, stage_overrides=stage_overrides)
+    effective_rules = rules_config
+    if effective_rules is None and stage_overrides:
+        validated_stages = validate_campaign_stage_overrides(stage_overrides)
+        custom = [s for s in validated_stages if s["halftime_recovery_percent"] != 100 or s["enemy_scale_bps"] != 10000]
+        if custom:
+            first_st = custom[0]
+            effective_rules = {
+                "preset": "custom",
+                "halftime_recovery_percent": first_st["halftime_recovery_percent"],
+                "defender_speed_scale_permille": max(100, min(5000, first_st["enemy_scale_bps"] // 10)),
+            }
+    rules_bytes = build_classic_rules_json(effective_rules) if effective_rules is not None else None
+    triggers_bytes = build_campaign_triggers_json(stage_overrides) if stage_overrides else None
 
     dest = export_kit(project, destination, asset_root)
     manifest_data = project.manifest.to_dict()
-    scripts_data = project.scripts.to_dict()
+    scripts_data = effective_scripts.to_dict()
     scripts_path = dest / "scripts.json"
     if scripts_data.get("scripts") or scripts_data.get("variables"):
-        scripts_path.write_text(project.scripts.to_json(), encoding="utf-8")
+        scripts_path.write_text(effective_scripts.to_json(), encoding="utf-8")
     elif scripts_path.exists():
         scripts_path.unlink()
 
@@ -2388,6 +2720,10 @@ def export_classic_mod_pack(project: StudioProject,
     if rules_bytes is not None:
         (dest / "rules.json").write_bytes(rules_bytes)
         layers["rules"] = "rules.json"
+
+    if triggers_bytes is not None:
+        (dest / "triggers.json").write_bytes(triggers_bytes)
+        layers["events"] = "triggers.json"
 
     classic_manifest = dict(manifest_data)
     classic_manifest["layers"] = layers
@@ -3750,6 +4086,7 @@ def _qt_types():
             buttons = QHBoxLayout()
             self.button("Check project safety", self.check_safety, buttons)
             self.lint_localization_button = self.button("Lint AR RTL & Text", self.lint_localization, buttons)
+            self.self_audit_button = self.button("Run Studio Self-Audit", self.run_self_audit, buttons)
             self.inspect_pack_button = self.button("Inspect Exported Pack…", self.inspect_exported_pack, buttons)
             self.button("Export kit", self.export, buttons)
             self.button("Export Classic mod", self.export_classic_mod, buttons)
@@ -3762,10 +4099,11 @@ def _qt_types():
                                      "Checks cover paths, links and recognizable binary signatures; asset provenance requires your review.")
             layout.addWidget(self.report)
             self.pack_issues_tree = QTreeWidget()
-            self.pack_issues_tree.setHeaderLabels(["Code", "Path", "Detail"])
+            self.pack_issues_tree.setHeaderLabels(["Code", "Path / Tab", "Detail"])
             self.pack_issues_tree.setColumnWidth(0, 140)
             self.pack_issues_tree.setColumnWidth(1, 220)
             self.pack_issues_tree.setMaximumHeight(95)
+            self.pack_issues_tree.itemDoubleClicked.connect(self._jump_to_finding_tab)
             layout.addWidget(self.pack_issues_tree)
 
         def refresh(self):
@@ -3899,6 +4237,49 @@ def _qt_types():
                 self.window.update_title()
             self.run(action, refresh=False)
 
+        def _jump_to_finding_tab(self, item, _column=0):
+            tab_hint = item.data(0, Qt.UserRole)
+            if not tab_hint:
+                return
+            for idx in range(self.window.tabs.count()):
+                if self.window.tabs.tabText(idx) == tab_hint:
+                    self.window.tabs.setCurrentIndex(idx)
+                    break
+
+        def run_self_audit(self):
+            def do_audit():
+                root = self.window.pending_asset_root()
+                project = self.prepared_project()
+                selected_shader = self.shader_preset_combo.currentData() or None
+                cues = DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+                lineup_tab = getattr(self.window, "lineup_tab", None)
+                team_lineup = lineup_tab.lineup_config() if lineup_tab is not None else None
+                rules_config = lineup_tab.rules_config() if lineup_tab is not None else None
+                stage_overrides = lineup_tab.stage_overrides() if lineup_tab is not None else None
+                res = run_studio_self_audit(
+                    project,
+                    root,
+                    team_lineup=team_lineup,
+                    rules_config=rules_config,
+                    stage_overrides=stage_overrides,
+                    shader_preset=selected_shader,
+                    synth_audio_cues=cues,
+                )
+                self.pack_issues_tree.clear()
+                if res["findings"]:
+                    for f in res["findings"]:
+                        row = QTreeWidgetItem(
+                            self.pack_issues_tree,
+                            [f"[{f['severity'].upper()}] {f['code']}", f"{f['category']} · {f['tab_hint']}", f["message"]],
+                        )
+                        row.setData(0, Qt.UserRole, f["tab_hint"])
+                else:
+                    row = QTreeWidgetItem(self.pack_issues_tree, ["PASS", "All Tabs", res["summary"]])
+                    row.setData(0, Qt.UserRole, "Mod Pack Exporter")
+                self.report.setPlainText(res["formatted_report"])
+                return res
+            return self.run(do_audit, refresh=False)
+
         def inspect_exported_pack(self, folder=None):
             if folder is None or isinstance(folder, bool):
                 target_text = str(self.last_exported_pack or self.output_field.text() or "").strip()
@@ -3934,6 +4315,7 @@ def _qt_types():
                 lineup_tab = getattr(self.window, "lineup_tab", None)
                 team_lineup = lineup_tab.lineup_config() if lineup_tab is not None else None
                 rules_config = lineup_tab.rules_config() if lineup_tab is not None else None
+                stage_overrides = lineup_tab.stage_overrides() if lineup_tab is not None else None
                 result = export_classic_mod_pack(
                     project,
                     self.output_field.text(),
@@ -3942,6 +4324,7 @@ def _qt_types():
                     synth_audio_cues=cues,
                     team_lineup=team_lineup,
                     rules_config=rules_config,
+                    stage_overrides=stage_overrides,
                 )
                 self.last_exported_pack = result
                 self.window.apply_prepared_edits(project, root)
@@ -3956,8 +4339,12 @@ def _qt_types():
                     extras.append(f"audio={len(cues or ())} cues")
                 if team_lineup is not None and (result / "roster_override.json").is_file():
                     extras.append(f"team={team_lineup['team_id']}")
+                if stage_overrides:
+                    extras.append(f"stages={len(stage_overrides)}")
                 if (result / "rules.json").is_file():
                     extras.append("rules.json")
+                if (result / "triggers.json").is_file():
+                    extras.append("triggers.json")
                 extras_note = ("\nExtras: " + ", ".join(extras)) if extras else ""
                 self.report.setPlainText(
                     f"PASS · exported Classic --mod-pack to {result}{script_note}{extras_note}\n"
@@ -4090,11 +4477,125 @@ def _qt_types():
             self.validation_status.setWordWrap(True)
             form_root.addWidget(self.validation_status)
 
+            self.stage_overrides_by_id = {}
+            stages_box = QGroupBox("34-Stage Campaign Progression & Difficulty Overrides (stage_id 0..33)")
+            stages_layout = QVBoxLayout(stages_box)
+            stage_row1 = QHBoxLayout()
+            self.stage_id_spin = QSpinBox()
+            self.stage_id_spin.setRange(0, 33)
+            self.stage_opp_spin = QSpinBox()
+            self.stage_opp_spin.setRange(0, 63)
+            self.stage_half_ticks_spin = QSpinBox()
+            self.stage_half_ticks_spin.setRange(1, 3600)
+            self.stage_half_ticks_spin.setValue(180)
+            self.stage_tie_combo = QComboBox()
+            for tp in TIE_POLICIES:
+                self.stage_tie_combo.addItem(tp, tp)
+            stage_row1.addWidget(QLabel("Stage"))
+            stage_row1.addWidget(self.stage_id_spin)
+            stage_row1.addWidget(QLabel("Opp team"))
+            stage_row1.addWidget(self.stage_opp_spin)
+            stage_row1.addWidget(QLabel("Half ticks"))
+            stage_row1.addWidget(self.stage_half_ticks_spin)
+            stage_row1.addWidget(QLabel("Tie"))
+            stage_row1.addWidget(self.stage_tie_combo, 1)
+            stages_layout.addLayout(stage_row1)
+
+            stage_row2 = QHBoxLayout()
+            self.stage_enemy_scale_spin = QSpinBox()
+            self.stage_enemy_scale_spin.setRange(5000, 25000)
+            self.stage_enemy_scale_spin.setSingleStep(500)
+            self.stage_enemy_scale_spin.setValue(10000)
+            self.stage_ht_recovery_spin = QSpinBox()
+            self.stage_ht_recovery_spin.setRange(0, 200)
+            self.stage_ht_recovery_spin.setValue(100)
+            self.stage_xp_mult_spin = QSpinBox()
+            self.stage_xp_mult_spin.setRange(2500, 40000)
+            self.stage_xp_mult_spin.setSingleStep(500)
+            self.stage_xp_mult_spin.setValue(10000)
+            self.stage_cutscene_edit = QLineEdit()
+            self.stage_cutscene_edit.setPlaceholderText("Optional cutscene scene_id")
+            audio_mod = _import_tool_sibling("classic_audio_previewer")
+            self.stage_bgm_combo = QComboBox()
+            self.stage_bgm_combo.addItem("(default)", "")
+            for cue_id in audio_mod.BGM_CUES:
+                self.stage_bgm_combo.addItem(cue_id, cue_id)
+            stage_row2.addWidget(QLabel("Enemy bps"))
+            stage_row2.addWidget(self.stage_enemy_scale_spin)
+            stage_row2.addWidget(QLabel("HT %"))
+            stage_row2.addWidget(self.stage_ht_recovery_spin)
+            stage_row2.addWidget(QLabel("XP bps"))
+            stage_row2.addWidget(self.stage_xp_mult_spin)
+            stage_row2.addWidget(QLabel("Cutscene"))
+            stage_row2.addWidget(self.stage_cutscene_edit, 1)
+            stage_row2.addWidget(QLabel("BGM"))
+            stage_row2.addWidget(self.stage_bgm_combo)
+            stages_layout.addLayout(stage_row2)
+
+            stage_btns = QHBoxLayout()
+            self.add_stage_button = self.button("Add / Update stage override", self.add_or_update_stage_override, stage_btns)
+            self.remove_stage_button = self.button("Remove stage override", self.remove_selected_stage_override, stage_btns)
+            stage_btns.addStretch()
+            stages_layout.addLayout(stage_btns)
+
+            self.stage_table = QTreeWidget()
+            self.stage_table.setHeaderLabels(["Stage", "Opp", "Half", "Tie", "Enemy bps", "HT %", "XP bps", "Cutscene / BGM"])
+            self.stage_table.setMaximumHeight(110)
+            stages_layout.addWidget(self.stage_table)
+            form_root.addWidget(stages_box)
+
             scroll.setWidget(body)
             outer.addWidget(scroll, 1)
 
         def refresh(self):
             pass
+
+        def add_or_update_stage_override(self):
+            try:
+                entry = validate_stage_override({
+                    "stage_id": int(self.stage_id_spin.value()),
+                    "opponent_team_id": int(self.stage_opp_spin.value()),
+                    "half_length_ticks": int(self.stage_half_ticks_spin.value()),
+                    "tie_policy": self.stage_tie_combo.currentData() or "extra_time_and_penalties",
+                    "bgm_track_id": self.stage_bgm_combo.currentData() or "",
+                    "enemy_scale_bps": int(self.stage_enemy_scale_spin.value()),
+                    "halftime_recovery_percent": int(self.stage_ht_recovery_spin.value()),
+                    "xp_multiplier_bps": int(self.stage_xp_mult_spin.value()),
+                    "cutscene_id": self.stage_cutscene_edit.text().strip(),
+                })
+                self.stage_overrides_by_id[entry["stage_id"]] = entry
+                self._refresh_stage_table()
+                self.validation_status.setText(f"PASS · Saved Stage #{entry['stage_id']} override.")
+                return entry
+            except ValidationError as error:
+                self.validation_status.setText(f"INVALID STAGE · {error}")
+                return None
+
+        def remove_selected_stage_override(self):
+            item = self.stage_table.currentItem()
+            if item is not None:
+                sid = item.data(0, Qt.UserRole)
+                self.stage_overrides_by_id.pop(sid, None)
+            else:
+                self.stage_overrides_by_id.pop(int(self.stage_id_spin.value()), None)
+            self._refresh_stage_table()
+
+        def _refresh_stage_table(self):
+            self.stage_table.clear()
+            for sid in sorted(self.stage_overrides_by_id):
+                st = self.stage_overrides_by_id[sid]
+                extra = " / ".join(x for x in (st["cutscene_id"], st["bgm_track_id"]) if x) or "—"
+                row = QTreeWidgetItem(self.stage_table, [
+                    str(st["stage_id"]), str(st["opponent_team_id"]), str(st["half_length_ticks"]),
+                    st["tie_policy"], str(st["enemy_scale_bps"]), str(st["halftime_recovery_percent"]),
+                    str(st["xp_multiplier_bps"]), extra,
+                ])
+                row.setData(0, Qt.UserRole, sid)
+
+        def stage_overrides(self) -> list[dict[str, Any]] | None:
+            if not self.stage_overrides_by_id:
+                return None
+            return [copy.deepcopy(self.stage_overrides_by_id[k]) for k in sorted(self.stage_overrides_by_id)]
 
         def _parse_bench_ids(self) -> list[int]:
             raw = self.bench_field.text().strip()

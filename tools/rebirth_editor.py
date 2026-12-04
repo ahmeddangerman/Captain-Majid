@@ -283,13 +283,60 @@ class Editor(QMainWindow):
         lineup_row.addWidget(self.rules_preset)
         form_layout.addLayout(lineup_row)
 
+        stage_row = QHBoxLayout()
+        self.stage_override_enabled = QCheckBox("Include 34-stage override")
+        self.stage_override_enabled.setChecked(False)
+        self.stage_override_enabled.toggled.connect(self.edited)
+        self.stage_index = QSpinBox()
+        self.stage_index.setRange(0, 33)
+        self.stage_index.valueChanged.connect(self.edited)
+        self.stage_enemy_scale_bps = QSpinBox()
+        self.stage_enemy_scale_bps.setRange(5000, 25000)
+        self.stage_enemy_scale_bps.setSingleStep(500)
+        self.stage_enemy_scale_bps.setValue(10000)
+        self.stage_enemy_scale_bps.valueChanged.connect(self.edited)
+        self.stage_ht_recovery = QSpinBox()
+        self.stage_ht_recovery.setRange(0, 200)
+        self.stage_ht_recovery.setValue(100)
+        self.stage_ht_recovery.valueChanged.connect(self.edited)
+        self.stage_xp_mult_bps = QSpinBox()
+        self.stage_xp_mult_bps.setRange(2500, 40000)
+        self.stage_xp_mult_bps.setSingleStep(500)
+        self.stage_xp_mult_bps.setValue(10000)
+        self.stage_xp_mult_bps.valueChanged.connect(self.edited)
+        stage_row.addWidget(self.stage_override_enabled)
+        stage_row.addWidget(QLabel("Stage"))
+        stage_row.addWidget(self.stage_index)
+        stage_row.addWidget(QLabel("Enemy bps"))
+        stage_row.addWidget(self.stage_enemy_scale_bps)
+        stage_row.addWidget(QLabel("HT %"))
+        stage_row.addWidget(self.stage_ht_recovery)
+        stage_row.addWidget(QLabel("XP bps"))
+        stage_row.addWidget(self.stage_xp_mult_bps)
+        form_layout.addLayout(stage_row)
+
         mod_actions = QHBoxLayout()
         self.validate_script_button = QPushButton("Validate script")
         self.validate_script_button.clicked.connect(self.validate_classic_script)
         self.lint_mod_button = QPushButton("Lint RTL & Text")
         self.lint_mod_button.clicked.connect(self.lint_classic_mod_text)
+        self.self_audit_button = QPushButton("Self-Audit Mod")
+        self.self_audit_button.clicked.connect(self.run_studio_self_audit)
         self.inspect_pack_button = QPushButton("Inspect Mod Pack")
         self.inspect_pack_button.clicked.connect(lambda: self.inspect_exported_mod_pack())
+        self.dry_run_difficulty = QComboBox()
+        for diff_name in ("story", "original", "hard"):
+            self.dry_run_difficulty.addItem(diff_name, diff_name)
+        self.dry_run_script_button = QPushButton("Dry-run script")
+        self.dry_run_script_button.clicked.connect(self.dry_run_classic_script)
+        self.export_mod_button = QPushButton("Export Classic Mod Pack…")
+        self.export_mod_button.clicked.connect(self.export_classic_mod)
+        self.preview_classic_button = QPushButton("Preview in Classic")
+        self.preview_classic_button.clicked.connect(self.preview_classic)
+        mod_actions.addWidget(self.validate_script_button)
+        mod_actions.addWidget(self.lint_mod_button)
+        mod_actions.addWidget(self.self_audit_button)
+        mod_actions.addWidget(self.inspect_pack_button)
         self.dry_run_difficulty = QComboBox()
         for diff_name in ("story", "original", "hard"):
             self.dry_run_difficulty.addItem(diff_name, diff_name)
@@ -749,6 +796,40 @@ class Editor(QMainWindow):
         rules = {"preset": self.rules_preset.currentData() or "original"}
         return lineup, rules
 
+    def build_classic_stage_overrides(self):
+        if not self.stage_override_enabled.isChecked():
+            return None
+        sid = int(self.stage_index.value())
+        return [studio.validate_stage_override({
+            "stage_id": sid,
+            "opponent_team_id": sid % 64,
+            "half_length_ticks": 180,
+            "tie_policy": "extra_time_and_penalties",
+            "enemy_scale_bps": int(self.stage_enemy_scale_bps.value()),
+            "halftime_recovery_percent": int(self.stage_ht_recovery.value()),
+            "xp_multiplier_bps": int(self.stage_xp_mult_bps.value()),
+        })]
+
+    def run_studio_self_audit(self):
+        project = self.build_classic_mod_project()
+        shader = self.shader_preset.currentData() or None
+        cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        stage_overrides = self.build_classic_stage_overrides()
+        res = studio.run_studio_self_audit(
+            project,
+            ROOT,
+            team_lineup=team_lineup,
+            rules_config=rules_config,
+            stage_overrides=stage_overrides,
+            shader_preset=shader,
+            synth_audio_cues=cues,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
     def inspect_exported_mod_pack(self, folder=None):
         target = folder or self.last_exported_mod_dir
         if target is None:
@@ -767,6 +848,7 @@ class Editor(QMainWindow):
         shader = self.shader_preset.currentData() or None
         cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
         team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        stage_overrides = self.build_classic_stage_overrides()
         exported = studio.export_classic_mod_pack(
             project,
             destination,
@@ -775,6 +857,7 @@ class Editor(QMainWindow):
             synth_audio_cues=cues,
             team_lineup=team_lineup,
             rules_config=rules_config,
+            stage_overrides=stage_overrides,
         )
         self.last_exported_mod_dir = exported
         has_scripts = (exported / "scripts.json").is_file()

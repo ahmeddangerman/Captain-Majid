@@ -853,6 +853,38 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_34stage_override_and_self_audit(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertFalse(window.isWindowModified())
+
+            window.prompts["en"].setText("Score 1 goal now")
+            window.prompts["ar"].setText("سجل هدفا الآن")
+            window.prompts["ja"].setText("今すぐ得点")
+            window.stage_override_enabled.setChecked(True)
+            window.stage_index.setValue(33)
+            window.stage_enemy_scale_bps.setValue(13500)
+            window.stage_ht_recovery.setValue(120)
+            window.stage_xp_mult_bps.setValue(20000)
+
+            audit_ok = window.run_studio_self_audit()
+            self.assertTrue(audit_ok["ok"], audit_ok["formatted_report"])
+            self.assertIn("SELF-AUDIT PASS", window.script_diagnostics.text())
+
+            exported = root / "rebirth_stage33_mod"
+            window.export_classic_mod_to(exported)
+            roster = json.loads((exported / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster["stage_overrides"][0]["stage_index"], 33)
+            self.assertTrue((exported / "scripts.json").is_file())
+            self.assertTrue((exported / "rules.json").is_file())
+            self.assertTrue(window.inspect_exported_mod_pack()["valid"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
