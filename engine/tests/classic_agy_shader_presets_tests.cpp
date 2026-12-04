@@ -1,4 +1,5 @@
 #include "captain/classic_agy_shader_presets.hpp"
+#include "../src/classic_host_offline_extras.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -605,6 +606,54 @@ void test_software_postprocess_and_present_frame() {
     CHECK_THROWS(captain::apply_software_postprocess_rgba(src, 9000, 1, 4, 4, crisp)); // exceeds max
 }
 
+void test_host_offline_extras() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras{};
+    CHECK(extras.is_shader_passthrough());
+    CHECK(extras.shader().id == captain::ClassicShaderPresetId::crisp_pixel);
+
+    // Cycling shaders preserves 4:3/aspect neutrality while activating CRT/NTSC presets.
+    extras.cycle_shader();
+    CHECK(!extras.is_shader_passthrough());
+    CHECK(extras.shader().id == captain::ClassicShaderPresetId::crt_scanlines);
+
+    // Software BGRA32 CRT scanline pass darkens odd rows while keeping crisp_pixel lossless.
+    std::vector<std::uint8_t> pixels(4u * 4u * 4u, 200u);
+    extras.apply_shader_to_bgra32(pixels.data(), 4, 4);
+    CHECK(pixels[0] >= 180u);            // even row y=0 bright
+    CHECK(pixels[4u * 4u] < pixels[0]);  // odd row y=1 scanline darkened
+
+    // Difficulty profile lookup & trilingual localization.
+    CHECK(extras.set_difficulty_by_name("hard"));
+    CHECK(extras.difficulty().id == captain::agy::DifficultyProfileId::hard);
+    CHECK(!extras.difficulty_badge(captain::ClassicLanguage::arabic).empty());
+
+    // Instant replay ring buffer captures frames and restores live state.
+    captain::MatchRuntimeState s0{};
+    s0.last_sequence = 10u;
+    captain::MatchRuntimeState s1{};
+    s1.last_sequence = 11u;
+    extras.push_highlight_frame(s0);
+    extras.push_highlight_frame(s1);
+    CHECK(extras.can_instant_replay());
+    captain::MatchRuntimeState live{};
+    live.last_sequence = 99u;
+    CHECK(extras.start_instant_replay(live));
+    bool fin = false;
+    const auto* r0 = extras.step_instant_replay(fin);
+    CHECK(r0 != nullptr && r0->last_sequence == 10u && !fin);
+    auto restored = extras.stop_instant_replay();
+    CHECK(restored && restored->last_sequence == 99u);
+
+    // Front-end shell toggles cleanly without mutating gameplay.
+    captain::ClassicLanguage lang = captain::ClassicLanguage::arabic;
+    extras.enable_frontend_shell(lang);
+    CHECK(extras.frontend_active());
+    CHECK(extras.frontend_shell().is_rtl());
+    extras.close_frontend_shell();
+    CHECK(!extras.frontend_active());
+}
+
 } // namespace
 
 int main() {
@@ -616,6 +665,7 @@ int main() {
     test_malformed_json_and_manifest_rejection();
     test_shader_source_emitters();
     test_software_postprocess_and_present_frame();
+    test_host_offline_extras();
 
     std::cout << "classic_agy_shader_presets_tests: PASS ("
               << g_groups << " test groups, "

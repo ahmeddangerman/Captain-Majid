@@ -29,6 +29,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include "classic_host_audio.hpp"
+#include "classic_host_offline_extras.hpp"
 #include "classic_host_story.hpp"
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
@@ -237,6 +238,7 @@ struct Win32GdiCache {
  HDC back_dc=nullptr;
  HBITMAP back_bitmap=nullptr;
  HGDIOBJ back_old_bitmap=nullptr;
+ void* back_bits=nullptr;
  int back_width=0;
  int back_height=0;
 
@@ -256,6 +258,7 @@ struct Win32GdiCache {
     DeleteObject(back_bitmap);
     back_bitmap=nullptr;
    }
+   back_bits=nullptr;
    DeleteDC(back_dc);
    back_dc=nullptr;
   }
@@ -327,6 +330,7 @@ struct Win32GdiCache {
     return nullptr;
    }
    back_old_bitmap=SelectObject(back_dc,back_bitmap);
+   back_bits=bits;
    back_width=w;
    back_height=h;
   }
@@ -353,6 +357,7 @@ std::wstring classic_window_title(const App& app);
 
 struct App {
  MatchContent content{};
+ MatchContentIdentity identity{};
  MatchRuntimeState state{};
  ClassicLanguage classic_language=ClassicLanguage::english;
  ClassicMatchFlowState classic_flow{};
@@ -388,6 +393,7 @@ struct App {
  Win32GdiCache backbuffer_cache{};
  ClassicNmiFrameAccumulator classic_timing{};
  mutable ClassicHostStoryController story{};
+ ClassicHostOfflineExtras extras{};
  ClassicAudioMixer audio_mixer{};
  ClassicAudioEventRouter audio_router{};
  Win32WaveOutPlayer wave_out{};
@@ -1165,7 +1171,9 @@ void render_classic_halftime_banner(HDC dc,const App& app,const MatchRuntimeStat
   classic_ltr_num(ht.shots,rtl)+L" - "+classic_ltr_num(at.shots,rtl)+L"  |  "+
   std::wstring(classic_pick(language,L"Pass ",L"\u0627\u0644\u062a\u0645\u0631\u064a\u0631\u0627\u062a ",L"\u30d1\u30b9 "))+
   classic_ltr_num(ht.passes_completed,rtl)+L"/"+classic_ltr_num(ht.passes_attempted,rtl)+L" - "+
-  classic_ltr_num(at.passes_completed,rtl)+L"/"+classic_ltr_num(at.passes_attempted,rtl);
+  classic_ltr_num(at.passes_completed,rtl)+L"/"+classic_ltr_num(at.passes_attempted,rtl)+L"  |  "+
+  std::wstring(classic_pick(language,L"Saves ",L"\u062A\u0635\u062F\u064A\u0627\u062A ",L"\u30BB\u30FC\u30D6 "))+
+  classic_ltr_num(ht.keeper_saves,rtl)+L"-"+classic_ltr_num(at.keeper_saves,rtl);
  label(dc,stats_line,box_x+16,body_y,box_w-32,24,15,RGB(220,235,225),false,aligned,true);
  body_y+=28;
  const auto hint=is_classic_tactics_active(app)
@@ -1506,6 +1514,30 @@ void render_classic_story_box(HDC dc,const App& app,ClassicLanguage language,int
  }
  label(dc,box.controls_hint,bx+16,by+bh-26,bw-32,18,13,RGB(185,204,196),false,opp_align);
 }
+void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
+ const auto& shell=app.extras.frontend_shell();
+ const bool rtl=is_classic_rtl(language);
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const int bx=pitch_left+70,by=pitch_y+26,bw=pitch_w-140,bh=pitch_h-52;
+ fill(dc,bx,by,bw,bh,ink);
+ outline(dc,bx,by,bw,bh,gold,3);
+ label(dc,classic_story_utf8_to_wide(shell.current_title()),bx+20,by+16,bw-40,32,22,gold,true,centered);
+ const auto count=shell.current_option_count();
+ const auto focus=shell.focused_index();
+ for(std::size_t i=0;i<count && i<8u;++i) {
+  const bool sel=(i==focus);
+  const auto text=classic_menu_item_text(classic_story_utf8_to_wide(shell.option_label(i)),sel,language);
+  label(dc,text,bx+36,by+64+static_cast<int>(i)*32,bw-72,28,17,sel?gold:paper,sel,aligned);
+ }
+ label(dc,classic_story_utf8_to_wide(shell.current_hint()),bx+24,by+bh-64,bw-48,26,14,RGB(185,212,196),false,aligned);
+ label(dc,classic_pick(language,
+  L"Arrows Move  \u00B7  Z/Enter Confirm  \u00B7  X Back  \u00B7  F6 Shader  \u00B7  F2 Lang",
+  L"\u0627\u0644\u0623\u0633\u0647\u0645 \u062A\u062D\u0631\u0643 \u00B7 Z/\u0625\u062F\u062E\u0627\u0644 \u062A\u0623\u0643\u064A\u062F \u00B7 X \u0631\u062C\u0648\u0639 \u00B7 F6 \u0645\u0638\u0647\u0631 CRT \u00B7 F2 \u0644\u063A\u0629",
+  L"\u5341\u5B57 \u9078\u629E \u00B7 Z \u6C7A\u5B9A \u00B7 X \u623B\u308B \u00B7 F6 \u30B7\u30A7\u30FC\u30C0\u30FC \u00B7 F2 \u8A00\u8A9E"),
+  bx+20,by+bh-32,bw-40,22,13,RGB(210,224,218),false,centered);
+}
 void render(HDC dc,const App& app) {
  if(app.practice_setup){render_practice_setup(dc,app);return;}
  if(app.practice || app.playback){
@@ -1788,14 +1820,21 @@ void render(HDC dc,const App& app) {
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.story.active())render_classic_story_box(dc,app,language,pitch_left);
+ if(app.extras.frontend_active())render_classic_frontend_overlay(dc,app,language,pitch_left);
+ if(app.extras.is_rewinding()) {
+  const auto rbadge=classic_pick(language,L"INSTANT REPLAY",L"\u0625\u0639\u0627\u062F\u0629 \u0641\u0648\u0631\u064A\u0629",L"\u30EA\u30D7\u30EC\u30A4");
+  fill(dc,pitch_left+pitch_w-188,pitch_y+10,176,26,ink);
+  outline(dc,pitch_left+pitch_w-188,pitch_y+10,176,26,gold,1);
+  label(dc,rbadge,pitch_left+pitch_w-182,pitch_y+13,164,20,14,gold,true,centered);
+ }
  if(app.debug_overlay) {
   const auto b=match_ball_view(state);
   const auto stg=state.session.experience ? state.session.experience->opponent_stage : std::uint8_t{0};
   const std::wstring dbg=L"DBG | Ph="+std::to_wstring(static_cast<unsigned>(state.session.phase))+
    L" Seq="+std::to_wstring(state.last_sequence)+L" Clk="+std::to_wstring(state.session.current.clock.remaining)+
    L" Ball=("+std::to_wstring(b.x)+L","+std::to_wstring(b.y)+L") Own="+std::to_wstring(field.ball_owner)+
-   L" Side="+std::to_wstring(field.side)+L" GkY="+std::to_wstring(state.home_keeper_y.value_or(128u))+
-   L" Stg="+std::to_wstring(stg);
+   L" Stg="+std::to_wstring(stg)+L" Shd="+app.extras.shader_label(ClassicLanguage::english)+
+   L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english);
   fill(dc,pitch_left,pitch_y-26,pitch_w,22,ink);
   label(dc,dbg,pitch_left+8,pitch_y-23,pitch_w-16,18,13,gold,false,DT_LEFT|DT_TOP);
  }
@@ -1950,6 +1989,9 @@ void render_check(const App& app,const std::filesystem::path& destination) {
   SetViewportOrgEx(dc,(frame.width-width)/2,(frame.height-height)/2,nullptr);
  }
  render(dc,app);GdiFlush();
+ if(!app.practice && !app.playback && !app.extras.is_shader_passthrough()) {
+  app.extras.apply_shader_to_bgra32(static_cast<std::uint8_t*>(pixels),frame.width,frame.height);
+ }
  BITMAPFILEHEADER file{};file.bfType=0x4d42;file.bfOffBits=sizeof(file)+sizeof(info.bmiHeader);file.bfSize=file.bfOffBits+pixel_bytes;
  std::ofstream output(destination,std::ios::binary);output.write(reinterpret_cast<const char*>(&file),sizeof(file));
  output.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(info.bmiHeader));output.write(static_cast<const char*>(pixels),pixel_bytes);
@@ -1996,6 +2038,7 @@ void advance_classic(App& app) {
       app.state.session.phase>FieldSessionPhase::observed_interval_restart)
     app.interval_confirmed=false;
   if(result->pass_outcome)app.show_pass(*result->pass_outcome);
+  app.extras.push_highlight_frame(app.state);
   app.audio_router.observe(app.state,result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
   ++app.sprite_anim_tick;
@@ -2390,6 +2433,59 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
+  if(wparam==VK_F6 && !repeated && !app->practice && !app->practice_setup && !app->playback) {
+   app->extras.cycle_shader();
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(wparam==VK_F8 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
+   if(app->extras.is_rewinding()) {
+    if(auto restored=app->extras.stop_instant_replay())app->state=*restored;
+   } else if(app->extras.start_instant_replay(app->state)) {
+    app->paused=false;
+    app->clear_buttons();
+   }
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(wparam==VK_F9 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
+     app->extras.has_save_directory()) {
+   app->checkpoint_message=app->extras.quick_load_slot(0u,app->state,app->identity,app->classic_language);
+   refresh_classic_flow(*app,app->state);
+   sync_bench_slots_from_state(*app,true);
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && app->extras.frontend_active()) {
+   if(!repeated) {
+    std::optional<agy::NavInput> nav;
+    if(wparam==VK_UP)nav=agy::NavInput::Up;
+    else if(wparam==VK_DOWN)nav=agy::NavInput::Down;
+    else if(wparam==VK_LEFT)nav=agy::NavInput::Left;
+    else if(wparam==VK_RIGHT)nav=agy::NavInput::Right;
+    else if(wparam=='Z' || wparam==VK_RETURN)nav=agy::NavInput::Confirm;
+    else if(wparam=='X')nav=agy::NavInput::Cancel;
+    if(nav) {
+     const auto act=app->extras.handle_frontend_input(*nav,app->classic_language);
+     if(act.kind==agy::ShellActionKind::ExitApplication){DestroyWindow(window);return 0;}
+     if(act.kind==agy::ShellActionKind::OpenPasswordEntry) {
+      app->extras.close_frontend_shell();
+      app->password_ui.active=true;
+      app->password_ui.ignore_next_char=true;
+     }
+     InvalidateRect(window,nullptr,FALSE);
+    }
+   }
+   return 0;
+  }
+  if(wparam==VK_F5 && !app->recording && !repeated && !app->practice && !app->practice_setup && !app->playback &&
+     !app->classic_playback && app->extras.has_save_directory()) {
+   ClassicCampaignState camp{};
+   if(app->classic_continue_state)camp=app->classic_continue_state->campaign;
+   app->checkpoint_message=app->extras.quick_save_slot(0u,app->state,app->identity,camp,app->classic_language);
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
   if(wparam==VK_F5 && app->recording && !repeated) {
    app->paused=true;
    app->clear_buttons();
@@ -2553,11 +2649,23 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       else advance_classic(*app);
      } else {
       const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+      const bool was_rewinding=app->extras.is_rewinding();
       const bool was_story_active=app->story.active();
-      if(was_story_active) {
+      if(was_rewinding) {
+       for(unsigned step=0;step<paced.logic_steps;++step) {
+        bool fin=false;
+        if(const auto* rstate=app->extras.step_instant_replay(fin)) {
+         app->state=*rstate;
+         if(fin) {
+          if(auto live=app->extras.stop_instant_replay())app->state=*live;
+          break;
+         }
+        }
+       }
+      } else if(was_story_active) {
        for(unsigned f=0;f<paced.nmi_frames && app->story.active();++f)
         app->story.tick(&app->audio_mixer);
-      } else {
+      } else if(!app->extras.frontend_active()) {
        for(unsigned step=0;step<paced.logic_steps;++step) {
         advance_classic(*app);
         if(app->story.active())break;
@@ -2597,6 +2705,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      have_banner=LPtoDP(memory,banner_pixels,2) && banner_pixels[0].x<banner_pixels[1].x && banner_pixels[0].y<banner_pixels[1].y;
     }
     SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
+    GdiFlush();
+    if(!app->practice && !app->playback && !app->extras.is_shader_passthrough() && app->backbuffer_cache.back_bits) {
+     app->extras.apply_shader_to_bgra32(static_cast<std::uint8_t*>(app->backbuffer_cache.back_bits),w,h);
+    }
     const bool painted=BitBlt(screen,0,0,w,h,memory,0,0,SRCCOPY)!=0;
     if(have_banner && painted && paint_covers_banner(screen,update,banner_pixels))
      app->painted_placeholder_sequence=app->state.last_sequence;
@@ -2851,7 +2963,11 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const wchar_t* audio_pack_path=nullptr;
   const wchar_t* story_pack_path=nullptr;
   const wchar_t* trigger_pack_path=nullptr;
+  const wchar_t* shader_arg=nullptr;
+  const wchar_t* difficulty_arg=nullptr;
+  const wchar_t* save_dir_path=nullptr;
   bool story_preview=false;
+  bool launch_frontend=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -2868,6 +2984,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--story-pack" && i<argc && !story_pack_path)story_pack_path=argv[i++];
    else if(option==L"--trigger-pack" && i<argc && !trigger_pack_path)trigger_pack_path=argv[i++];
    else if(option==L"--story-preview" && !story_preview)story_preview=true;
+   else if(option==L"--shader" && i<argc && !shader_arg)shader_arg=argv[i++];
+   else if(option==L"--difficulty" && i<argc && !difficulty_arg)difficulty_arg=argv[i++];
+   else if(option==L"--save-dir" && i<argc && !save_dir_path)save_dir_path=argv[i++];
+   else if(option==L"--frontend" && !launch_frontend)launch_frontend=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -2915,6 +3035,16 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(story_pack_path)app->story.load_story_pack(std::filesystem::path(story_pack_path));
   if(trigger_pack_path)app->story.load_trigger_pack(std::filesystem::path(trigger_pack_path));
+  if(shader_arg) {
+   const auto s_utf8=narrow_ascii(shader_arg);
+   if(!app->extras.set_shader_by_name(s_utf8))throw std::invalid_argument("Unsupported --shader preset");
+  }
+  if(difficulty_arg) {
+   const auto d_utf8=narrow_ascii(difficulty_arg);
+   if(!app->extras.set_difficulty_by_name(d_utf8))throw std::invalid_argument("Unsupported --difficulty profile");
+  }
+  if(save_dir_path)app->extras.configure_save_directory(std::filesystem::path(save_dir_path));
+  if(launch_frontend)app->extras.enable_frontend_shell(app->classic_language);
   if(record_directory && render_output)throw std::invalid_argument("Choose a recording or a render check");
   if(watch && record_directory)throw std::invalid_argument("Classic replay uses the existing recording directory");
   if(!saved_start && (!distance_path || !velocity_path || !config.seed))throw std::invalid_argument("Distance, velocity and a nonzero seed are required");
@@ -2938,6 +3068,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(distance_path)distance_bytes=read_match_bytes(distance_path);
   if(velocity_path)velocity_bytes=read_match_bytes(velocity_path);
   const auto identity=match_content_identity(pack_bytes,distance_bytes,velocity_bytes);
+  app->identity=identity;
   if(resume) {
    auto saved=open_file(argv[3]);
    app->state=load_match_save(saved,identity);
