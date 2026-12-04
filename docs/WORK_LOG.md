@@ -1,5 +1,14 @@
 # Development log
 
+## 2026-12-04 - Blocks 6-10 Phase 2 (Unified Mods, Creator Preview, Starter Kit & Portable Packager) verified
+
+Completed Phase 2 (Blocks 6–10) of the offline 12-hour shift on branch `work`:
+- **Block 6 (`d9f70c9`)**: Added `engine/src/classic_host_mods.hpp` (`ClassicHostModManager` + `--mod-pack`), routing validated mod manifests, Arabic/EN/JA roster overrides, story packs, event triggers, audio packs, shaders, sprite packs, and rulesets into `match_window_win32.cpp` and `classic_window_sdl.cpp` alongside unit tests in `classic_agy_mod_manifest_tests.cpp`.
+- **Block 7 (`b389f6b`)**: Extended `tools/classic_creator_studio.py` with `export_classic_mod_pack()` and live **Preview in Classic** integration (`194/194` Python/Qt tests + live sample-project render preview green).
+- **Block 8 (`e48d25c`)**: Created zero-ROM `examples/classic_mod_kit/` (`manifest.json`, trilingual RTL branching `story_pack.json`, `triggers.json`, `roster_override.json`, `shader_preset.json`, `rules.json`, synthetic `blip.wav`/`whistle.wav`) + `tools/test_classic_mod_kit.py` verified end-to-end on both Win32 & SDL hosts.
+- **Block 9 (`b77b780`)**: Built `tools/package_windows_release.py` + `tools/test_package_windows_release.py` (audited dry-run `valid=True, files=18, errors=0`) and synced `docs/AGY_READY_MODULES.md` & `docs/PLAYABLE_DEMO.md`.
+- **Block 10**: Final clean MSVC Release (`build\task013-msvc-final` **211/211**, `61.49s`), assertions-enabled Debug (`build\task013-debug-final` **211/211**, `94.35s`), and full Python/Qt suite (**272/272**, `20.344s`) passed `100%`; inspected `..\Captain-Majid-analysis\qa-screenshots\task015-win32-modkit-ar.png` and `task015-sdl-modkit-ar.png`; confirmed `git fsck --full --no-dangling` exit `0` and zero edits to core sim files. Updated `captain-match-window.exe` (`SHA256: 93F3B4D205B881D24C556FCEDE13922B786B3AB692A13867BE3EDA529AC41DBE`) and `captain-classic-sdl.exe` (`SHA256: D1E4E59628D92A4DBD7C1DCC4883A41B089F5B8A16E659AA2CE1EC7B55812A90`). Overall progress is unmeasured. Next: review Arabic RTL screenshots/dub names, design custom `16:9` tiles, and review future online multiplayer design. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-04 - Blocks 1-5 Offline Platform Sprint completed & verified (Release 211/211, Debug 211/211, Qt 243/243)
 
 Delivered all five blocks of the revised offline execution plan on branch `work`:

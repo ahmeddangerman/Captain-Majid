@@ -1,5 +1,18 @@
 # Codex CLI handoff
 
+## 2026-12-04 - Blocks 6-10 Modding, Creator Preview, Starter Kit & Packager verified (Release 211/211, Debug 211/211, Python/Qt 272/272)
+
+Completed Phase 2 (Blocks 6–10) of the 12-hour offline shift on branch `work`, updating `captain-match-window.exe` (`SHA256: 93F3B4D205B881D24C556FCEDE13922B786B3AB692A13867BE3EDA529AC41DBE`) and `captain-classic-sdl.exe` (`SHA256: D1E4E59628D92A4DBD7C1DCC4883A41B089F5B8A16E659AA2CE1EC7B55812A90`).
+
+Shipped across commits `d9f70c9`, `b389f6b`, `e48d25c`, `b77b780`, and final closeout:
+- **Block 6 (`d9f70c9`, Unified `--mod-pack` Loader)**: Added `engine/src/classic_host_mods.hpp` (`ClassicHostModManager`) wiring `ModPackManifest`, `ClassicModPackManifest` (`roster_path`), `ClassicLogicRuleset` (`rules_path`), dialogue, events, audio, sprites, and shaders (supporting both `ClassicShaderPreset` and `ClassicShaderManifest`) into Win32 & SDL2 hosts, flowing custom Arabic/EN/JA player names into `classic_player_type_name(...)`.
+- **Block 7 (`b389f6b`, Creator Studio Classic Live Preview)**: Added `export_classic_mod_pack()` and `preview_in_classic_engine()` (`--export-classic-mod`, `--preview-classic-render`, plus Qt **Preview in Classic** button) to `tools/classic_creator_studio.py` and verified live Classic rendering of `examples/sample-creator-project/project.json`.
+- **Block 8 (`e48d25c`, Starter Kit `examples/classic_mod_kit/`)**: Created a zero-ROM starter bundle with trilingual RTL story choices, kickoff/halftime triggers, roster/dub template, CRT scanline shader, ruleset, and synthetic WAV cues (`blip.wav`, `whistle.wav`), verified end-to-end on both Win32 & SDL hosts (`tools/test_classic_mod_kit.py`).
+- **Block 9 (`b77b780`, Portable Packager & Doc Sync)**: Added `tools/package_windows_release.py` (`valid=True`, 18 audited files, zero forbidden ROM/credential artifacts) + unit tests and synced `docs/AGY_READY_MODULES.md` & `docs/PLAYABLE_DEMO.md`.
+- **Block 10 (Final Release, Debug, Qt & Visual Gates)**: Passed clean MSVC Release (**211/211**, `61.49s`), assertions-enabled Debug (**211/211**, `94.35s`), Python/Qt **272/272** (`20.344s`), visually inspected `..\Captain-Majid-analysis\qa-screenshots\task015-*-modkit-ar.png`, and verified clean `git fsck` (`0`) with zero core simulation edits.
+
+Overall progress is unmeasured. Next: review captured Arabic RTL/mod-kit screenshots, supply Arabic player-dub name mappings in `roster_override.json` / Creator Studio, and schedule future `16:9` custom tile & online multiplayer design sessions. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-04 - Blocks 1-5 Offline Platform Sprint verified (Release 211/211, Debug 211/211, Creator Studio 243/243)
 
 Completed the user-approved 5-block offline platform integration on branch `work`, updating `captain-match-window.exe` (`SHA256: 19345E13F933AAA1834AD3A00A654D50305A113B4D79362C1A5362A393444185`) and `captain-classic-sdl.exe` (`SHA256: F8329608B596B8AF09A8533D14D4BA4DC7D7CDF1EECE4ACCD4D8A97482C9930C`) plus adding 1-click `Open Creator Studio.cmd`.
