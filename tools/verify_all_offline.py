@@ -340,6 +340,42 @@ def run_halftime_penalty_differential_if_available(repo_root: pathlib.Path, buil
     return "PASS", summary
 
 
+def run_passwords_specials_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    analysis_dir = repo_root.parent / "Captain-Majid-analysis"
+    rom = analysis_dir / "Japanese-base-md5-77012436.nes"
+    pack = analysis_dir / "field-ai-pipe-20261204.cmjpack"
+    if not (analysis_dir.is_dir() and rom.is_file() and pack.is_file()):
+        return "SKIPPED", "Private ../Captain-Majid-analysis ROM/pack not present"
+
+    py65_check = subprocess.run(
+        [sys.executable, "-c", "import py65"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if py65_check.returncode != 0:
+        return "SKIPPED", "py65 not installed in current Python environment"
+
+    proc = run_step(
+        [
+            sys.executable,
+            repo_root / "tools" / "check_passwords_and_specials_original.py",
+            "--build-dir",
+            build_dir,
+            "--rom",
+            rom,
+            "--pack",
+            pack,
+        ],
+        cwd=repo_root,
+        timeout=120,
+    )
+    summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+    if summary.startswith("SKIPPED:"):
+        return "SKIPPED", summary
+    return "PASS", summary
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -483,6 +519,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return last
 
     record("7. Creator Studio -> Engine E2E", gate_creator_e2e)
+
+    # 8. Optional Passwords & Specials 6502 parity
+    t0 = time.monotonic()
+    try:
+        status, detail = run_passwords_specials_differential_if_available(repo_root, build_dir)
+        summary_rows.append(("8. Passwords/Specials 6502 Parity", status, time.monotonic() - t0, detail))
+        print(f"  [diff] Passwords/Specials 6502 parity: {status} ({detail})")
+    except Exception as exc:
+        overall_ok = False
+        summary_rows.append(("8. Passwords/Specials 6502 Parity", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+        print(f"ERROR in 8. Passwords/Specials 6502 Parity: {exc}", file=sys.stderr)
+
+    # 9. Trilingual AR(RTL) / EN / JA & Glyph Coverage Audit
+    def gate_trilingual_audit() -> str:
+        proc = run_step(
+            [
+                sys.executable,
+                repo_root / "tools" / "audit_trilingual_coverage.py",
+                "--build-dir",
+                build_dir,
+            ],
+            cwd=repo_root,
+            timeout=120,
+        )
+        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        tuples_line = next((ln for ln in lines if ln.startswith("C++ trilingual tuples verified")), "")
+        errors_line = next((ln for ln in lines if ln.startswith("Hard errors:")), "")
+        advisories_line = next((ln for ln in lines if ln.startswith("Actionable UI / Glyph / RTL Advisories:")), "")
+        result_line = lines[-1] if lines else "OK"
+        summary = f"{result_line} ({tuples_line}; {errors_line}; {advisories_line})".strip()
+        print(f"  [i18n] {summary}")
+        return summary
+
+    record("9. Trilingual AR/EN/JA Audit", gate_trilingual_audit)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
