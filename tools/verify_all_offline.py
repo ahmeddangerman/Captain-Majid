@@ -11,6 +11,8 @@ Runs (using pure Python stdlib orchestration):
      - Standalone headless smoke runs of staged captain-classic-sdl.exe and captain-match-window.exe
   5. Optional 34-stage 6502 ROM differential matrix (tools/check_all34_stages_original.py)
      when ../Captain-Majid-analysis and py65 are locally present (cleanly skipped otherwise).
+  6. Optional Halftime/XP/Penalty 6502 parity (tools/check_halftime_and_penalty_original.py)
+     when ../Captain-Majid-analysis and py65 are locally present (cleanly skipped otherwise).
 """
 
 from __future__ import annotations
@@ -302,6 +304,42 @@ def run_all34_differential_if_available(repo_root: pathlib.Path, build_dir: path
     return "PASS", summary
 
 
+def run_halftime_penalty_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    analysis_dir = repo_root.parent / "Captain-Majid-analysis"
+    rom = analysis_dir / "Japanese-base-md5-77012436.nes"
+    pack = analysis_dir / "field-ai-pipe-20261204.cmjpack"
+    if not (analysis_dir.is_dir() and rom.is_file() and pack.is_file()):
+        return "SKIPPED", "Private ../Captain-Majid-analysis ROM/pack not present"
+
+    py65_check = subprocess.run(
+        [sys.executable, "-c", "import py65"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if py65_check.returncode != 0:
+        return "SKIPPED", "py65 not installed in current Python environment"
+
+    proc = run_step(
+        [
+            sys.executable,
+            repo_root / "tools" / "check_halftime_and_penalty_original.py",
+            "--build-dir",
+            build_dir,
+            "--rom",
+            rom,
+            "--pack",
+            pack,
+        ],
+        cwd=repo_root,
+        timeout=120,
+    )
+    summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+    if summary.startswith("SKIPPED:"):
+        return "SKIPPED", summary
+    return "PASS", summary
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -416,6 +454,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         overall_ok = False
         summary_rows.append(("5. All-34-Stage 6502 Matrix", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
         print(f"ERROR in 5. All-34-Stage 6502 Matrix: {exc}", file=sys.stderr)
+
+    # 6. Optional Halftime / XP / Penalty 6502 parity
+    t0 = time.monotonic()
+    try:
+        status, detail = run_halftime_penalty_differential_if_available(repo_root, build_dir)
+        summary_rows.append(("6. Halftime/XP/Penalty 6502 Parity", status, time.monotonic() - t0, detail))
+        print(f"  [diff] Halftime/XP/Penalty 6502 parity: {status} ({detail})")
+    except Exception as exc:
+        overall_ok = False
+        summary_rows.append(("6. Halftime/XP/Penalty 6502 Parity", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+        print(f"ERROR in 6. Halftime/XP/Penalty 6502 Parity: {exc}", file=sys.stderr)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
