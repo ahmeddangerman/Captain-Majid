@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Single-command Offline QA & Packaging Gate for Captain Majid Classic builds.
+
+Runs (using pure Python stdlib orchestration):
+  1. Multi-seed zero-ROM Classic simulation soak (tools/soak_classic_matches.py)
+  2. Campaign/progression C++, CLI lab, & Creator Studio/packager soak (tools/test_classic_campaign_soak.py)
+  3. Optional full CTest suite (ctest --test-dir <build_dir> --output-on-failure)
+  4. Portable Windows release staging (tools/package_windows_release.py) in a temp dir:
+     - Cleanliness audit (zero ROMs, dumps, private packs, or scratch artifacts)
+     - Mod-kit validation (tools/classic_mod_validator.py on staged examples/classic_mod_kit)
+     - Standalone headless smoke runs of staged captain-classic-sdl.exe and captain-match-window.exe
+  5. Optional 34-stage 6502 ROM differential matrix (tools/check_all34_stages_original.py)
+     when ../Captain-Majid-analysis and py65 are locally present (cleanly skipped otherwise).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Dict, List, Optional, Sequence, Tuple
+
+
+ALLOWED_STAGED_NATIVE = {"captain-match-window.exe", "captain-classic-sdl.exe", "SDL2.dll"}
+FORBIDDEN_STAGED_EXTS = {
+    ".nes",
+    ".fds",
+    ".unf",
+    ".unif",
+    ".rom",
+    ".ips",
+    ".bps",
+    ".ups",
+    ".xdelta",
+    ".cmjpack",
+    ".cmjpdist",
+    ".cmjball",
+    ".cmjsession",
+    ".cmjmatch",
+    ".cmjstate",
+    ".ram",
+    ".sav",
+    ".srm",
+    ".state",
+    ".pdb",
+    ".obj",
+    ".o",
+    ".a",
+    ".lib",
+    ".tmp",
+    ".log",
+}
+
+
+def synthetic_pack() -> bytes:
+    one_profile = b"\x01\x00"
+    empty_vector = b"\x00\x00"
+    field_actions = bytes(5 * 3 + 5 + 192)
+    keeper_actions = bytes(4 + 4 + 192)
+    return b"".join(
+        (
+            b"CMJSHOT1",
+            bytes(32),
+            bytes(35),
+            empty_vector,
+            bytes(11),
+            empty_vector,
+            one_profile,
+            bytes(31),
+            one_profile,
+            bytes(8),
+            field_actions,
+            field_actions,
+            keeper_actions,
+            bytes(10),
+            one_profile,
+            bytes(1),
+            one_profile,
+            bytes(2),
+            bytes(4),
+            bytes(2),
+            bytes(4),
+            bytes(8),
+        )
+    )
+
+
+def verify_bmp(path: pathlib.Path) -> Tuple[int, int, int]:
+    if not path.is_file():
+        raise RuntimeError(f"Expected rendered BMP missing: {path}")
+    data = path.read_bytes()
+    if len(data) < 54 or not data.startswith(b"BM"):
+        raise RuntimeError(f"Invalid BMP header in {path} (size={len(data)})")
+    width, height = struct.unpack_from("<ii", data, 18)
+    bpp = struct.unpack_from("<H", data, 28)[0]
+    if width <= 0 or height == 0 or bpp not in (24, 32) or len(data) <= 10_000:
+        raise RuntimeError(f"Invalid BMP geometry/size in {path}: {width}x{height}@{bpp}bpp ({len(data)} bytes)")
+    return width, abs(height), len(data)
+
+
+def run_step(
+    cmd: Sequence[object],
+    *,
+    cwd: pathlib.Path,
+    env: Optional[Dict[str, str]] = None,
+    timeout: int = 300,
+) -> subprocess.CompletedProcess[str]:
+    str_cmd = [str(c) for c in cmd]
+    proc = subprocess.run(
+        str_cmd,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        raise RuntimeError(f"Step failed (exit {proc.returncode}): {' '.join(str_cmd)}\n{detail.strip()}")
+    return proc
+
+
+def audit_staged_tree(staged_dir: pathlib.Path) -> int:
+    count = 0
+    for item in staged_dir.rglob("*"):
+        if item.is_symlink():
+            raise RuntimeError(f"Symlink disallowed in staged release: {item}")
+        if not item.is_file():
+            continue
+        count += 1
+        rel = item.relative_to(staged_dir).as_posix()
+        suffixes = [s.lower() for s in item.suffixes]
+        if any(s in FORBIDDEN_STAGED_EXTS or s.startswith(".cmj") for s in suffixes):
+            raise RuntimeError(f"Forbidden ROM/pack/dump/scratch artifact in staged bundle: {rel}")
+        if item.suffix.lower() in (".exe", ".dll") and rel not in ALLOWED_STAGED_NATIVE:
+            raise RuntimeError(f"Unexpected native binary in staged bundle: {rel}")
+        if "scratch" in rel.lower() or "captain-majid-analysis" in rel.lower():
+            raise RuntimeError(f"Unexpected scratch/private path in staged bundle: {rel}")
+    return count
+
+
+def run_staged_package_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, List[str]]:
+    env_py = dict(os.environ)
+    existing_pp = env_py.get("PYTHONPATH", "")
+    env_py["PYTHONPATH"] = os.pathsep.join([str(repo_root)] + ([existing_pp] if existing_pp else []))
+
+    with tempfile.TemporaryDirectory(prefix="captain_release_gate_") as tmp:
+        tmp_dir = pathlib.Path(tmp)
+        staged = tmp_dir / "portable"
+        scratch = tmp_dir / "scratch"
+        scratch.mkdir()
+
+        pkg_proc = run_step(
+            [
+                sys.executable,
+                "-m",
+                "tools.package_windows_release",
+                "--source-root",
+                repo_root,
+                "--build-dir",
+                build_dir,
+                "--output-dir",
+                staged,
+            ],
+            cwd=repo_root,
+            env=env_py,
+            timeout=60,
+        )
+        file_count = audit_staged_tree(staged)
+
+        # Validate staged examples/classic_mod_kit using tools/classic_mod_validator.py
+        val_proc = subprocess.run(
+            [sys.executable, str(repo_root / "tools" / "classic_mod_validator.py"), str(staged / "examples" / "classic_mod_kit")],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        if val_proc.returncode != 0:
+            raise RuntimeError(
+                f"classic_mod_validator.py failed (exit {val_proc.returncode}) on staged examples/classic_mod_kit:\n"
+                f"{val_proc.stdout.strip()}\n{val_proc.stderr.strip()}"
+            )
+        val_report = json.loads(val_proc.stdout)
+        if not val_report.get("valid"):
+            raise RuntimeError(f"classic_mod_validator.py reported valid=False: {val_report.get('errors')}")
+
+        # Prepare synthetic zero-ROM pack + save in scratch (outside staged tree)
+        pack = scratch / "smoke.cmjpack"
+        pack.write_bytes(synthetic_pack())
+        sess = scratch / "smoke.cmjsession"
+        save = scratch / "smoke.cmjmatch"
+        run_step(
+            [build_dir / "match-runtime-tests.exe", "--write-synthetic-pass-target", sess],
+            cwd=scratch,
+            timeout=20,
+        )
+        run_step(
+            [build_dir / "captain-match-lab.exe", pack, sess, "--demo", "3", "10", "--save", save],
+            cwd=scratch,
+            timeout=20,
+        )
+
+        # Smoke-run BOTH staged executables directly from the staged portable directory
+        sdl_bmp = scratch / "staged_sdl.bmp"
+        win_bmp = scratch / "staged_win32.bmp"
+        sdl_env = dict(os.environ, SDL_VIDEODRIVER="dummy")
+        run_step(
+            [
+                staged / "captain-classic-sdl.exe",
+                pack,
+                "--resume",
+                save,
+                "--mod-pack",
+                "examples/classic_mod_kit",
+                "--story-preview",
+                "--lang",
+                "ar",
+                "--no-audio",
+                "--render-check",
+                sdl_bmp,
+            ],
+            cwd=staged,
+            env=sdl_env,
+            timeout=30,
+        )
+        sdl_w, sdl_h, sdl_bytes = verify_bmp(sdl_bmp)
+
+        run_step(
+            [
+                staged / "captain-match-window.exe",
+                pack,
+                "--resume",
+                save,
+                "--mod-pack",
+                "examples/classic_mod_kit",
+                "--story-preview",
+                "--language",
+                "ar",
+                "--no-audio",
+                "--render-check",
+                win_bmp,
+            ],
+            cwd=staged,
+            timeout=30,
+        )
+        win_w, win_h, win_bytes = verify_bmp(win_bmp)
+
+        smoke_lines = [
+            f"  [stage] package_windows_release: {pkg_proc.stdout.strip()} (cleanliness audit: {file_count} files, 0 forbidden artifacts)",
+            f"  [stage] classic_mod_validator (examples/classic_mod_kit): valid={val_report['valid']} files={len(val_report['files'])} sha256={val_report['sha256'][:16]}",
+            f"  [stage] staged captain-classic-sdl.exe: EXIT=0, BMP {sdl_w}x{sdl_h} ({sdl_bytes} bytes)",
+            f"  [stage] staged captain-match-window.exe: EXIT=0, BMP {win_w}x{win_h} ({win_bytes} bytes)",
+        ]
+        return f"{file_count} files, SDL {sdl_w}x{sdl_h} + Win32 {win_w}x{win_h} OK", smoke_lines
+
+
+def run_all34_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    analysis_dir = repo_root.parent / "Captain-Majid-analysis"
+    rom = analysis_dir / "Japanese-base-md5-77012436.nes"
+    pack = analysis_dir / "field-ai-pipe-20261204.cmjpack"
+    exe = build_dir / ("classic-all34-stages-tests.exe" if os.name == "nt" else "classic-all34-stages-tests")
+    if not (analysis_dir.is_dir() and rom.is_file() and pack.is_file() and exe.is_file()):
+        return "SKIPPED", "Private ../Captain-Majid-analysis ROM/pack or binary not present"
+
+    # Check if py65 is importable in sys.executable
+    py65_check = subprocess.run(
+        [sys.executable, "-c", "import py65"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if py65_check.returncode != 0:
+        return "SKIPPED", "py65 not installed in current Python environment"
+
+    proc = run_step(
+        [
+            sys.executable,
+            repo_root / "tools" / "check_all34_stages_original.py",
+            "--rom",
+            rom,
+            "--pack",
+            pack,
+            "--exe",
+            exe,
+        ],
+        cwd=repo_root,
+        timeout=60,
+    )
+    summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+    return "PASS", summary
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--build-dir",
+        type=pathlib.Path,
+        default=repo_root / "build" / "task013-msvc-final",
+        help="Path to compiled Classic build directory (default: build/task013-msvc-final)",
+    )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Fast gate: skips CTest and the 95s PySide6/packaging unittest suite while running all fast C++, soak, CLI, and staging checks",
+    )
+    parser.add_argument(
+        "--skip-ctest",
+        action="store_true",
+        help="Skip running ctest --test-dir <build-dir> --output-on-failure",
+    )
+    args = parser.parse_args(argv)
+
+    build_dir = args.build_dir.resolve()
+    if not build_dir.is_dir():
+        print(f"FAIL: Build directory not found: {build_dir}", file=sys.stderr)
+        return 2
+
+    started = time.monotonic()
+    summary_rows: List[Tuple[str, str, float, str]] = []
+    overall_ok = True
+
+    def record(name: str, fn) -> None:
+        nonlocal overall_ok
+        t0 = time.monotonic()
+        try:
+            detail = fn()
+            summary_rows.append((name, "PASS", time.monotonic() - t0, detail))
+        except Exception as exc:
+            overall_ok = False
+            summary_rows.append((name, "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+            print(f"ERROR in {name}: {exc}", file=sys.stderr)
+
+    print(f"=== Offline QA & Packaging Gate (build={build_dir}, quick={args.quick}) ===")
+
+    # 1. Multi-seed soak
+    def gate_soak() -> str:
+        proc = run_step(
+            [sys.executable, repo_root / "tools" / "soak_classic_matches.py", "--build-dir", build_dir],
+            cwd=repo_root,
+            timeout=120,
+        )
+        last = proc.stdout.strip().splitlines()[-1]
+        print(last)
+        return last
+
+    record("1. Multi-seed & Mod-Kit Soak", gate_soak)
+
+    # 2. Campaign/progression/CLI/Studio soak
+    def gate_campaign() -> str:
+        cmd: List[object] = [
+            sys.executable,
+            repo_root / "tools" / "test_classic_campaign_soak.py",
+            "--build-dir",
+            build_dir,
+        ]
+        if args.quick:
+            cmd.append("--skip-editor-suite")
+        proc = run_step(cmd, cwd=repo_root, timeout=240)
+        last = proc.stdout.strip().splitlines()[-1]
+        print(last)
+        return last
+
+    record("2. Campaign, CLI Labs & Studio Soak", gate_campaign)
+
+    # 3. CTest full suite
+    if args.quick or args.skip_ctest:
+        reason = "Skipped (--quick)" if args.quick else "Skipped (--skip-ctest)"
+        summary_rows.append(("3. CTest Suite", "SKIPPED", 0.0, reason))
+    else:
+        def gate_ctest() -> str:
+            ctest_exe = shutil.which("ctest")
+            if not ctest_exe:
+                raise RuntimeError("ctest executable not found on PATH")
+            proc = run_step(
+                [ctest_exe, "--test-dir", build_dir, "--output-on-failure"],
+                cwd=repo_root,
+                timeout=300,
+            )
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if "tests passed" in ln]
+            return lines[-1] if lines else "CTest passed"
+
+        record("3. CTest Suite", gate_ctest)
+
+    # 4. Temporary Windows portable release staging + standalone smoke run
+    staged_logs: List[str] = []
+
+    def gate_staging() -> str:
+        detail, lines = run_staged_package_gate(repo_root, build_dir)
+        staged_logs.extend(lines)
+        for ln in lines:
+            print(ln)
+        return detail
+
+    record("4. Portable Release Staging & Smoke", gate_staging)
+
+    # 5. Optional 34-stage 6502 differential matrix
+    t0 = time.monotonic()
+    try:
+        status, detail = run_all34_differential_if_available(repo_root, build_dir)
+        summary_rows.append(("5. All-34-Stage 6502 Matrix", status, time.monotonic() - t0, detail))
+        print(f"  [diff] All-34-stage 6502 matrix: {status} ({detail})")
+    except Exception as exc:
+        overall_ok = False
+        summary_rows.append(("5. All-34-Stage 6502 Matrix", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+        print(f"ERROR in 5. All-34-Stage 6502 Matrix: {exc}", file=sys.stderr)
+
+    elapsed = time.monotonic() - started
+    print("\n--- Offline QA Summary ---")
+    print(f"{'Gate':<36} {'Status':<8} {'Time':>7}  Detail")
+    print("-" * 100)
+    for name, status, dt, detail in summary_rows:
+        print(f"{name:<36} {status:<8} {dt:>6.2f}s  {detail}")
+    print("-" * 100)
+    print(f"Total elapsed: {elapsed:.2f}s | Overall: {'PASS' if overall_ok else 'FAIL'}")
+    return 0 if overall_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
