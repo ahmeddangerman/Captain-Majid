@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "graph_id": "starter_kit_triggers",
+  "rules": [
+    {
+      "rule_id": "starter_kickoff_cutscene",
+      "priority": 100,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "kickoff" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "starter_kickoff", "pause_clock": true }]
+    },
+    {
+      "rule_id": "starter_halftime_cutscene",
+      "priority": 90,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "halftime" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "starter_halftime", "pause_clock": true }]
+    }
+  ]
+}

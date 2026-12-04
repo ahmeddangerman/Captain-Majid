@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "mod_id": "starter_kit_roster",
+  "version": "1.0.0",
+  "title": {
+    "en": "Starter Kit Player Name Bank",
+    "ar": "جدول أسماء اللاعبين الافتراضي",
+    "ja": "選手名サンプル"
+  },
+  "author": "Captain Majid Reconstruction Contributors",
+  "target_mode": "classic_override",
+  "players": [
+    {
+      "actor_id": 32,
+      "display_name": {
+        "en": "Jun Misugi",
+        "ar": "جون ميسوغي",
+        "ja": "三杉淳"
+      },
+      "base_guts": 120
+    }
+  ]
+}

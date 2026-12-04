@@ -1,0 +1,66 @@
+{
+  "format_version": 1,
+  "script_id": "starter_kit_story",
+  "entry_scene_id": "starter_kickoff",
+  "scenes": [
+    {
+      "scene_id": "starter_kickoff",
+      "background_key": "pitch_kickoff",
+      "default_bgm_cue": "home_possession",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "determined", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "misaki", "expression": "focused", "mirror_horizontal": true},
+          "active_slot": "left",
+          "speaker": {
+            "en": "Tsubasa Ozora",
+            "ar": "تسوباسا أوزورا",
+            "ja": "大空翼"
+          },
+          "body": {
+            "en": "Welcome to the Classic Mod Kit! Pass to Misaki or drive straight down the wing.",
+            "ar": "أهلاً بك في حزمة التعديل الكلاسيكية! مرر الكرة إلى ميساكي أو انطلق على الجناح.",
+            "ja": "モッドキットへようこそ！岬くんにパスを出すか、サイドを突破しよう！"
+          },
+          "choices": [
+            {
+              "choice_id": "pass_wing",
+              "label": {"en": "Wing One-Two", "ar": "تمريرة الجناح", "ja": "サイドのワンツー"},
+              "next_scene_id": "starter_halftime"
+            },
+            {
+              "choice_id": "center_drive",
+              "label": {"en": "Drive Center", "ar": "انطلاق في العمق", "ja": "中央突破"},
+              "next_scene_id": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "starter_halftime",
+      "background_key": "locker_room",
+      "default_bgm_cue": "halftime_tactics",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "misugi", "expression": "calm", "mirror_horizontal": false},
+          "active_slot": "left",
+          "speaker": {
+            "en": "Jun Misugi",
+            "ar": "جون ميسوغي",
+            "ja": "三杉淳"
+          },
+          "body": {
+            "en": "Stamina matters in the second half. Check Player Specs before subbing.",
+            "ar": "اللياقة حاسمة في الشوط الثاني. راجع مواصفات اللاعب قبل إجراء التبديل.",
+            "ja": "後半はガッツが鍵だ。交代前に選手ステータスを確認しよう。"
+          }
+        }
+      ]
+    }
+  ]
+}

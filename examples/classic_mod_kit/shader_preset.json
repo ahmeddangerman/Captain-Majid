@@ -1,0 +1,7 @@
+{
+  "id": "crt_scanlines",
+  "name": "starter_crt",
+  "scanline_strength": 0.25,
+  "mask_strength": 0.0,
+  "warmth": 0.06
+}

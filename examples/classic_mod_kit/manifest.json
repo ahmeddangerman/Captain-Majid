@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "pack_id": "example.classic.starter-kit",
+  "version": "1.0.0",
+  "title": {
+    "en": "Classic Starter Enhancement Kit",
+    "ar": "حزمة البداية للطور الكلاسيكي",
+    "ja": "クラシック入門モッドキット"
+  },
+  "description": {
+    "en": "Self-contained zero-ROM starter mod showing trilingual RTL dialogue, triggers, player-name overrides, retro shader, and audio cues.",
+    "ar": "حزمة بداية متكاملة خالية من أي ملفات روم توضح الحوارات العربية والأحداث وتعديل أسماء اللاعبين ومظهر CRT والصوتيات.",
+    "ja": "ROM不要の完全なスターターモッド。3言語ストーリー・トリガー・選手名上書き・シェーダー・音声のサンプルです。"
+  },
+  "author": "Captain Majid Reconstruction Contributors",
+  "license": "MIT",
+  "target_engine_api": "1.0.0",
+  "layers": {
+    "dialogue": "story_pack.json",
+    "events": "triggers.json",
+    "roster": "roster_override.json",
+    "shader": "shader_preset.json",
+    "audio": "audio_pack/audio_manifest.json",
+    "rules": "rules.json"
+  }
+}
