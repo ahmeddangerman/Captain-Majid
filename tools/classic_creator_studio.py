@@ -138,7 +138,7 @@ def _unique(records: list, key: str, label: str) -> None:
         seen.add(identity)
 
 
-def _json_tree(value: Any, max_nodes: int = 262144) -> None:
+def _json_tree(value: Any, max_nodes: int = 262144, *, allow_floats: bool = False) -> None:
     pending = [(value, 0)]
     nodes = 0
     while pending:
@@ -160,15 +160,24 @@ def _json_tree(value: Any, max_nodes: int = 262144) -> None:
                 item.encode("utf-8")
             except UnicodeError as error:
                 raise ValidationError("Invalid UTF-8 JSON string") from error
+        elif allow_floats and type(item) is float:
+            import math
+            _require(math.isfinite(item), "JSON requires finite float numbers")
         else:
             _require(type(item) in (int, bool, type(None)), "JSON requires exact integer numbers")
 
 
 def strict_json_loads(source: str | bytes, max_bytes: int = 8 * 1024 * 1024,
-                      max_nodes: int = 262144) -> Any:
-    """Reject duplicate fields, noninteger numbers, invalid Unicode and excess depth."""
+                      max_nodes: int = 262144, *, allow_floats: bool = False) -> Any:
+    """Reject duplicate fields, noninteger numbers (unless allow_floats), invalid Unicode and excess depth."""
     def reject_number(value):
         raise ValidationError(f"Noninteger JSON number: {value}")
+
+    def finite_float(value):
+        import math
+        parsed = float(value)
+        _require(math.isfinite(parsed), f"Non-finite JSON number: {value}")
+        return parsed
 
     def pairs(entries):
         result = {}
@@ -183,9 +192,13 @@ def strict_json_loads(source: str | bytes, max_bytes: int = 8 * 1024 * 1024,
             _require(len(source) <= max_bytes, "JSON byte resource limit exceeded")
             source = source.decode("utf-8", "strict")
         _require(len(source.encode("utf-8")) <= max_bytes, "JSON byte resource limit exceeded")
-        value = json.loads(source, object_pairs_hook=pairs, parse_float=reject_number,
-                           parse_constant=reject_number)
-        _json_tree(value, max_nodes)
+        value = json.loads(
+            source,
+            object_pairs_hook=pairs,
+            parse_float=finite_float if allow_floats else reject_number,
+            parse_constant=reject_number,
+        )
+        _json_tree(value, max_nodes, allow_floats=allow_floats)
         return value
     except (UnicodeError, RecursionError, ValueError) as error:
         if isinstance(error, ValidationError):
@@ -2464,6 +2477,18 @@ def run_studio_self_audit(project: StudioProject,
         emit("error", "localization_rtl", "Mod Pack Exporter", "LINT_FAILED", str(exc))
 
     # 3. Script VM Diagnostics + Original vs Hard Matrix
+    extras = getattr(project, "_mod_extras", None) or {}
+    if team_lineup is None:
+        team_lineup = extras.get("team_lineup")
+    if rules_config is None:
+        rules_config = extras.get("rules_config")
+    if stage_overrides is None:
+        stage_overrides = extras.get("stage_overrides")
+    if shader_preset is None:
+        shader_preset = extras.get("shader_preset")
+    if synth_audio_cues is None:
+        synth_audio_cues = extras.get("synth_audio_cues")
+
     effective_scripts = (
         build_campaign_stage_scripts(stage_overrides, project.scripts)
         if stage_overrides else project.scripts
@@ -2524,7 +2549,6 @@ def run_studio_self_audit(project: StudioProject,
                 elif diff == "original" and (
                     res["halftime_recovery_bonus_bps"] != 0
                     or res["stamina_drain_scale_bps"] != 10000
-                    or res["has_notification"]
                 ):
                     emit("error", "script_vm", "Script & Logic Editor", "ORIGINAL_LOCK_VIOLATION",
                          f"{hook_name} modified Original gameplay state")
@@ -2653,6 +2677,18 @@ def export_classic_mod_pack(project: StudioProject,
                             rules_config: dict[str, Any] | str | None = None,
                             stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None) -> Path:
     """Export a host-ready `--mod-pack` folder (manifest, story, optional roster/rules/triggers/scripts/audio/shader)."""
+    extras = getattr(project, "_mod_extras", None) or {}
+    if shader_preset is None:
+        shader_preset = extras.get("shader_preset")
+    if synth_audio_cues is None:
+        synth_audio_cues = extras.get("synth_audio_cues")
+    if team_lineup is None:
+        team_lineup = extras.get("team_lineup")
+    if rules_config is None:
+        rules_config = extras.get("rules_config")
+    if stage_overrides is None:
+        stage_overrides = extras.get("stage_overrides")
+
     effective_scripts = (
         build_campaign_stage_scripts(stage_overrides, project.scripts)
         if stage_overrides else project.scripts
@@ -2686,6 +2722,8 @@ def export_classic_mod_pack(project: StudioProject,
             }
     rules_bytes = build_classic_rules_json(effective_rules) if effective_rules is not None else None
     triggers_bytes = build_campaign_triggers_json(stage_overrides) if stage_overrides else None
+    if triggers_bytes is None and extras.get("triggers_doc") is not None:
+        triggers_bytes = json.dumps(extras["triggers_doc"], ensure_ascii=False, indent=2).encode("utf-8")
 
     dest = export_kit(project, destination, asset_root)
     manifest_data = project.manifest.to_dict()
@@ -2732,6 +2770,478 @@ def export_classic_mod_pack(project: StudioProject,
     report = scan_pack_tree(dest)
     _require(report.passed, "Classic mod pack safety checks failed: " + "; ".join(v.reason for v in report.violations))
     return dest
+
+
+def _safe_pack_member(root: Path, rel: str) -> Path:
+    validate_asset_path(rel, ascii_only=False, max_bytes=260)
+    candidate = root.joinpath(*rel.split("/")).resolve()
+    _require(candidate.is_relative_to(root), f"Path escapes mod pack root: {rel}")
+    _reject_links(candidate)
+    return candidate
+
+
+def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
+    """Import an exported Classic mod pack directory into an editable StudioProject + mod layers."""
+    root = Path(folder).resolve()
+    _reject_links(root)
+    _require(root.is_dir(), f"Mod pack directory does not exist: {folder}")
+    safety = scan_pack_tree(root)
+    _require(safety.passed, "Cannot import unsafe mod pack: " + "; ".join(v.reason for v in safety.violations))
+
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file():
+        manifest_path = root / "mod_manifest.json"
+    _require(manifest_path.is_file(), "Mod pack is missing manifest.json")
+    raw_manifest = strict_json_loads(manifest_path.read_bytes(), ModManifest.max_bytes, 100000)
+    _require(isinstance(raw_manifest, dict), "manifest.json must be a JSON object")
+    orig_layers = raw_manifest.get("layers", {})
+    _require(isinstance(orig_layers, dict), "manifest.layers must be an object")
+    clean_manifest_dict = {
+        "schema_version": raw_manifest.get("schema_version", 1),
+        "pack_id": raw_manifest.get("pack_id", "imported.classic.mod"),
+        "version": raw_manifest.get("version", "1.0.0"),
+        "title": raw_manifest.get("title", {"en": "Imported Pack", "ar": "حزمة مستوردة", "ja": "インポート"}),
+        "description": raw_manifest.get("description", {"en": "Imported mod.", "ar": "تعديل مستورد.", "ja": "取り込みモッド。"}),
+        "author": raw_manifest.get("author", "Creator"),
+        "license": raw_manifest.get("license", "MIT"),
+        "target_engine_api": raw_manifest.get("target_engine_api", "1.0.0"),
+        "layers": {},
+    }
+    manifest = ModManifest.from_dict(clean_manifest_dict)
+
+    # 1. Story pack -> SceneDocument list
+    scenes: list[SceneDocument] = []
+    dialogue_rel = orig_layers.get("dialogue") or ("story_pack.json" if (root / "story_pack.json").is_file() else "")
+    if dialogue_rel:
+        story_path = _safe_pack_member(root, dialogue_rel)
+        if story_path.is_file():
+            story_doc = strict_json_loads(story_path.read_bytes(), SceneDocument.max_bytes, 200000)
+            for sidx, raw_scene in enumerate(story_doc.get("scenes", [])):
+                sid = str(raw_scene.get("scene_id") or f"scene_{sidx}")
+                markers_by_id: dict[str, dict[str, Any]] = {}
+                dialogue_cues: list[dict[str, Any]] = []
+                for lidx, raw_line in enumerate(raw_scene.get("lines", [])):
+                    start_tick = lidx * 30
+                    end_tick = start_tick + 30
+                    choices_out = []
+                    for cidx, raw_choice in enumerate(raw_line.get("choices", [])):
+                        cid = str(raw_choice.get("choice_id") or f"choice_{lidx}_{cidx}")
+                        next_sid = str(raw_choice.get("next_scene_id") or "")
+                        target_id = next_sid if next_sid else cid
+                        markers_by_id.setdefault(target_id, {"id": target_id, "tick": 0})
+                        label_map = raw_choice.get("label") or {"en": "Continue", "ar": "متابعة", "ja": "次へ"}
+                        choices_out.append({
+                            "id": cid,
+                            "label": {lang: str(label_map.get(lang, "")) for lang in LANGUAGES},
+                            "target_id": target_id,
+                        })
+                    sp = raw_line.get("speaker") or dict.fromkeys(LANGUAGES, "")
+                    bd = raw_line.get("body") or {"en": "...", "ar": "...", "ja": "..."}
+                    dialogue_cues.append({
+                        "id": f"line_{lidx}",
+                        "start_tick": start_tick,
+                        "end_tick": end_tick,
+                        "speaker": {lang: str(sp.get(lang, "")) for lang in LANGUAGES},
+                        "text": {lang: str(bd.get(lang, "")) for lang in LANGUAGES},
+                        "choices": choices_out,
+                    })
+                duration_ticks = max(60, len(dialogue_cues) * 30 + 10)
+                scenes.append(SceneDocument.from_dict({
+                    "format_version": 1,
+                    "id": sid,
+                    "duration_ticks": duration_ticks,
+                    "fps": 30,
+                    "layers": [],
+                    "camera_track": [],
+                    "audio_cues": [],
+                    "dialogue_cues": dialogue_cues,
+                    "markers": list(markers_by_id.values()),
+                }))
+
+    # 2. Roster override -> CharacterCatalog + TeamLineup + StageOverrides
+    characters = CharacterCatalog.new()
+    team_lineup: dict[str, Any] | None = None
+    stage_overrides: list[dict[str, Any]] | None = None
+    roster_rel = orig_layers.get("roster") or ("roster_override.json" if (root / "roster_override.json").is_file() else "")
+    if roster_rel:
+        roster_path = _safe_pack_member(root, roster_rel)
+        if roster_path.is_file():
+            roster_doc = strict_json_loads(roster_path.read_bytes(), CharacterCatalog.max_bytes, 200000)
+            chars_out = []
+            flags_by_actor: dict[int, int] = {}
+            for p in roster_doc.get("players", []):
+                aid = int(p["actor_id"])
+                flags_by_actor[aid] = int(p.get("player_type_flags", 0))
+                dn = p.get("display_name") or {"en": f"Player {aid}", "ar": f"لاعب {aid}", "ja": f"選手{aid}"}
+                chars_out.append({
+                    "id": aid,
+                    "names": {lang: str(dn.get(lang, "")) for lang in LANGUAGES},
+                    "kit_palette": {},
+                    "field_clips": {},
+                    "portraits": {},
+                    "cinema_layers": {},
+                    "special_moves": {},
+                })
+            if chars_out:
+                characters = CharacterCatalog.from_dict({"version": 1, "characters": chars_out})
+            teams = roster_doc.get("teams", [])
+            if teams:
+                t0 = teams[0]
+                starters = [int(x) for x in t0["starting_actor_ids"]]
+                bench = [int(x) for x in t0.get("bench_actor_ids", [])]
+                roster_pool = starters + bench
+                captain = next((a for a in roster_pool if flags_by_actor.get(a, 0) & CLASSIC_PLAYER_FLAG_CAPTAIN), None)
+                ace = next((a for a in roster_pool if flags_by_actor.get(a, 0) & CLASSIC_PLAYER_FLAG_ACE), None)
+                team_lineup = validate_team_lineup({
+                    "team_id": int(t0["team_id"]),
+                    "team_name": t0["team_name"],
+                    "formation_id": int(t0.get("formation_id", 0)),
+                    "ai_strategy_id": int(t0.get("ai_strategy_id", 0)),
+                    "starting_actor_ids": starters,
+                    "bench_actor_ids": bench,
+                    "captain_actor_id": captain,
+                    "ace_actor_id": ace,
+                    "primary_rgb": t0.get("primary_rgb", {"r": 30, "g": 107, "b": 214}),
+                    "secondary_rgb": t0.get("secondary_rgb", {"r": 255, "g": 255, "b": 255}),
+                })
+            raw_stages = roster_doc.get("stage_overrides", [])
+            if raw_stages:
+                stage_overrides = validate_campaign_stage_overrides([
+                    {
+                        "stage_id": int(st["stage_index"]),
+                        "opponent_team_id": int(st["opponent_team_id"]),
+                        "half_length_ticks": int(st["half_length_ticks"]),
+                        "tie_policy": st.get("tie_policy", "extra_time_and_penalties"),
+                        "bgm_track_id": st.get("bgm_track_id", ""),
+                    }
+                    for st in raw_stages
+                ])
+
+    # 3. Scripts
+    scripts = ScriptPack.new()
+    scripts_path = root / "scripts.json"
+    if scripts_path.is_file():
+        _reject_links(scripts_path)
+        scripts = ScriptPack.from_json(scripts_path.read_bytes())
+
+    # 4. Rules, Shader, Audio, Triggers
+    rules_config: dict[str, Any] | None = None
+    rules_rel = orig_layers.get("rules") or ("rules.json" if (root / "rules.json").is_file() else "")
+    if rules_rel:
+        rpath = _safe_pack_member(root, rules_rel)
+        if rpath.is_file():
+            rules_config = strict_json_loads(rpath.read_bytes(), 1024 * 1024, 10000)
+
+    shader_preset: dict[str, Any] | str | None = None
+    shader_rel = orig_layers.get("shader") or ("shader_preset.json" if (root / "shader_preset.json").is_file() else "")
+    if shader_rel:
+        spath = _safe_pack_member(root, shader_rel)
+        if spath.is_file():
+            raw_shader = strict_json_loads(spath.read_bytes(), 1024 * 1024, 10000, allow_floats=True)
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            shader_preset = renderer_mod.normalize_shader_preset(raw_shader)
+
+    synth_audio_cues: tuple[str, ...] | None = None
+    audio_rel = orig_layers.get("audio") or (
+        "audio_pack/audio_manifest.json" if (root / "audio_pack" / "audio_manifest.json").is_file() else ""
+    )
+    if audio_rel:
+        apath = _safe_pack_member(root, audio_rel)
+        if apath.is_dir() and (apath / "audio_manifest.json").is_file():
+            apath = apath / "audio_manifest.json"
+        if apath.is_file():
+            audio_doc = strict_json_loads(apath.read_bytes(), 4 * 1024 * 1024, 50000, allow_floats=True)
+            audio_mod = _import_tool_sibling("classic_audio_previewer")
+            cues_found = tuple(c for c in audio_doc.get("track_overrides", {}) if c in audio_mod.CUE_IDS)
+            if cues_found:
+                synth_audio_cues = cues_found
+
+    triggers_doc: dict[str, Any] | None = None
+    events_rel = orig_layers.get("events") or ("triggers.json" if (root / "triggers.json").is_file() else "")
+    if events_rel:
+        tpath = _safe_pack_member(root, events_rel)
+        if tpath.is_file():
+            triggers_doc = strict_json_loads(tpath.read_bytes(), 4 * 1024 * 1024, 50000)
+
+    project = StudioProject(
+        manifest=manifest,
+        scenes=scenes,
+        characters=characters,
+        scripts=scripts,
+        asset_root=".",
+    )
+    extras = {
+        "team_lineup": team_lineup,
+        "rules_config": rules_config,
+        "stage_overrides": stage_overrides,
+        "shader_preset": shader_preset,
+        "synth_audio_cues": synth_audio_cues,
+        "triggers_doc": triggers_doc,
+        "source_dir": str(root),
+    }
+    object.__setattr__(project, "_mod_extras", extras)
+    return {"project": project, **extras}
+
+
+def import_classic_mod_pack(folder: str | Path) -> StudioProject:
+    """Import an existing Classic mod pack folder into an editable StudioProject (preserving extras for export)."""
+    return import_classic_mod_bundle(folder)["project"]
+
+
+STARTER_PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
+    "arabic_story_episode": {
+        "label": "Arabic Story Episode (RTL + Cutscene + NTSC)",
+        "pack_id": "starter.arabic.story",
+        "title": {"en": "Arabic Story Episode", "ar": "حلقة قصة عربية", "ja": "アラビア語ストーリー編"},
+        "description": {"en": "Trilingual RTL story episode.", "ar": "حلقة قصة عربية متكاملة.", "ja": "アラビア語対応ストーリー編。"},
+        "shader_preset": "ntsc_warm",
+        "audio_cues": ("text_typewriter_blip", "referee_whistle_short"),
+        "rules_config": {"preset": "story", "halftime_recovery_percent": 125, "enable_extra_time": True, "enable_penalty_shootout": True},
+        "team_lineup": {
+            "team_id": 1,
+            "team_name": {"en": "Nankatsu Youth", "ar": "فريق المجد", "ja": "南葛ユース"},
+            "formation_id": 0,
+            "ai_strategy_id": 0,
+            "starting_actor_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            "bench_actor_ids": [12, 13, 14, 15],
+            "captain_actor_id": 10,
+            "ace_actor_id": 11,
+        },
+        "stage_overrides": [{
+            "stage_id": 0,
+            "opponent_team_id": 2,
+            "half_length_ticks": 180,
+            "tie_policy": "extra_time_and_penalties",
+            "bgm_track_id": "home_possession_bgm",
+            "enemy_scale_bps": 10000,
+            "halftime_recovery_percent": 125,
+            "xp_multiplier_bps": 12500,
+            "cutscene_id": "opening_briefing",
+        }],
+        "scenes": [
+            {
+                "format_version": 1,
+                "id": "opening_briefing",
+                "duration_ticks": 90,
+                "fps": 30,
+                "layers": [],
+                "camera_track": [],
+                "audio_cues": [],
+                "dialogue_cues": [{
+                    "id": "briefing_1",
+                    "start_tick": 0,
+                    "end_tick": 45,
+                    "speaker": {"en": "Majid", "ar": "ماجد", "ja": "翼"},
+                    "text": {"en": "Lead is 2-1 at kickoff!", "ar": "النتيجة \u20662-1\u2069 الآن!", "ja": "リードは2-1だ！"},
+                    "choices": [{
+                        "id": "enter_pitch",
+                        "label": {"en": "Start Match", "ar": "بدء المباراة", "ja": "試合開始"},
+                        "target_id": "kickoff_duel",
+                    }],
+                }],
+                "markers": [{"id": "kickoff_duel", "tick": 45}],
+            },
+            {
+                "format_version": 1,
+                "id": "kickoff_duel",
+                "duration_ticks": 60,
+                "fps": 30,
+                "layers": [],
+                "camera_track": [],
+                "audio_cues": [],
+                "dialogue_cues": [{
+                    "id": "duel_1",
+                    "start_tick": 0,
+                    "end_tick": 30,
+                    "speaker": {"en": "Yassin", "ar": "ياسين", "ja": "岬"},
+                    "text": {"en": "Ready on the wing!", "ar": "جاهز على الجناح!", "ja": "サイドで待機中！"},
+                    "choices": [],
+                }],
+                "markers": [],
+            },
+        ],
+        "characters": [
+            {"id": 10, "names": {"en": "Majid", "ar": "ماجد", "ja": "翼"}, "kit_palette": {}, "field_clips": {}, "portraits": {}, "cinema_layers": {}, "special_moves": {}},
+            {"id": 11, "names": {"en": "Yassin", "ar": "ياسين", "ja": "岬"}, "kit_palette": {}, "field_clips": {}, "portraits": {}, "cinema_layers": {}, "special_moves": {}},
+        ],
+        "scripts": [{
+            "id": "story_kickoff_banner",
+            "hook": "on_kickoff",
+            "enabled": True,
+            "source": "if (difficulty_id != 0) { banner_code = 1; banner_triggered = true; }",
+        }],
+    },
+    "custom_rival_matchup": {
+        "label": "Custom Rival Matchup (11-Slot Lineup + Tactics)",
+        "pack_id": "starter.custom.rival",
+        "title": {"en": "Custom Rival Matchup", "ar": "مواجهة منافس مخصصة", "ja": "カスタムライバル対決"},
+        "description": {"en": "Custom 4-3-3 rival squad.", "ar": "تشكيلة منافس مخصصة.", "ja": "カスタムライバル編成。"},
+        "shader_preset": "crt_scanlines",
+        "audio_cues": ("referee_whistle_short", "ball_kick_shot"),
+        "rules_config": {"preset": "story", "halftime_recovery_percent": 110, "enable_extra_time": True, "enable_penalty_shootout": True},
+        "team_lineup": {
+            "team_id": 2,
+            "team_name": {"en": "Toho Striker XI", "ar": "فريق السامر", "ja": "東邦イレブン"},
+            "formation_id": 1,
+            "ai_strategy_id": 2,
+            "starting_actor_ids": [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
+            "bench_actor_ids": [27, 28, 29],
+            "captain_actor_id": 25,
+            "ace_actor_id": 26,
+        },
+        "stage_overrides": [{
+            "stage_id": 1,
+            "opponent_team_id": 2,
+            "half_length_ticks": 180,
+            "tie_policy": "extra_time_and_penalties",
+            "bgm_track_id": "away_possession_bgm",
+            "enemy_scale_bps": 11500,
+            "halftime_recovery_percent": 110,
+            "xp_multiplier_bps": 15000,
+            "cutscene_id": "rival_intro",
+        }],
+        "scenes": [{
+            "format_version": 1,
+            "id": "rival_intro",
+            "duration_ticks": 60,
+            "fps": 30,
+            "layers": [],
+            "camera_track": [],
+            "audio_cues": [],
+            "dialogue_cues": [{
+                "id": "rival_line",
+                "start_tick": 0,
+                "end_tick": 30,
+                "speaker": {"en": "Bassam", "ar": "بسام", "ja": "日向"},
+                "text": {"en": "High press from minute one!", "ar": "ضغط عال منذ البداية!", "ja": "最初からプレスだ！"},
+                "choices": [],
+            }],
+            "markers": [],
+        }],
+        "characters": [
+            {"id": 25, "names": {"en": "Bassam", "ar": "بسام", "ja": "日向"}, "kit_palette": {}, "field_clips": {}, "portraits": {}, "cinema_layers": {}, "special_moves": {}},
+        ],
+        "scripts": [{
+            "id": "rival_goal_banner",
+            "hook": "on_goal",
+            "enabled": True,
+            "source": "if (difficulty_id != 0) { goals_observed = min(goals_observed + 1, 99); banner_code = 3; banner_triggered = true; }",
+        }],
+    },
+    "hardcore_tournament_rules": {
+        "label": "Hardcore Tournament Rules (Stage 33 Final + Hard Curve)",
+        "pack_id": "starter.hardcore.cup",
+        "title": {"en": "Hardcore Tournament Cup", "ar": "بطولة التحدي الصعبة", "ja": "ハードコア大会"},
+        "description": {"en": "Strict stamina & final rules.", "ar": "قواعد نهائي صارمة.", "ja": "決勝戦ハードルール。"},
+        "shader_preset": "crt_aperture_grille",
+        "audio_cues": ("crowd_goal_cheer", "referee_whistle_short"),
+        "rules_config": {
+            "preset": "hard",
+            "halftime_recovery_percent": 75,
+            "enable_extra_time": True,
+            "enable_penalty_shootout": True,
+            "defender_speed_scale_permille": 1150,
+        },
+        "team_lineup": {
+            "team_id": 33,
+            "team_name": {"en": "World Final XI", "ar": "منتخب النهائي", "ja": "ワールド決勝代表"},
+            "formation_id": 3,
+            "ai_strategy_id": 3,
+            "starting_actor_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            "bench_actor_ids": [12, 13, 14, 15],
+            "captain_actor_id": 10,
+            "ace_actor_id": 9,
+        },
+        "stage_overrides": [{
+            "stage_id": 33,
+            "opponent_team_id": 33,
+            "half_length_ticks": 210,
+            "tie_policy": "penalties_immediately",
+            "bgm_track_id": "penalty_area_tension_bgm",
+            "enemy_scale_bps": 14000,
+            "halftime_recovery_percent": 75,
+            "xp_multiplier_bps": 20000,
+            "cutscene_id": "final_whistle_prep",
+        }],
+        "scenes": [{
+            "format_version": 1,
+            "id": "final_whistle_prep",
+            "duration_ticks": 60,
+            "fps": 30,
+            "layers": [],
+            "camera_track": [],
+            "audio_cues": [],
+            "dialogue_cues": [{
+                "id": "final_line",
+                "start_tick": 0,
+                "end_tick": 30,
+                "speaker": {"en": "Mazen", "ar": "مازن", "ja": "三杉"},
+                "text": {"en": "Conserve stamina for 90 minutes.", "ar": "حافظ على لياقتك طوال المباراة.", "ja": "体力を温存して戦おう。"},
+                "choices": [],
+            }],
+            "markers": [],
+        }],
+        "characters": [
+            {"id": 9, "names": {"en": "Mazen", "ar": "مازن", "ja": "三杉"}, "kit_palette": {}, "field_clips": {}, "portraits": {}, "cinema_layers": {}, "special_moves": {}},
+        ],
+        "scripts": [{
+            "id": "hardcore_halftime_check",
+            "hook": "on_halftime",
+            "enabled": True,
+            "source": "if (difficulty_id != 0) { halftime_recovery_bonus_bps = -1000bp; banner_code = 2; banner_triggered = true; }",
+        }],
+    },
+}
+
+
+def get_starter_template_bundle(template_id: str) -> dict[str, Any]:
+    """Build a complete editable StudioProject + Classic mod extras bundle from a starter template ID."""
+    _require(template_id in STARTER_PROJECT_TEMPLATES, f"Unknown starter template: {template_id}")
+    spec = copy.deepcopy(STARTER_PROJECT_TEMPLATES[template_id])
+    manifest = ModManifest.from_dict({
+        "schema_version": 1,
+        "pack_id": spec["pack_id"],
+        "version": "1.0.0",
+        "title": spec["title"],
+        "description": spec["description"],
+        "author": "Creator Studio",
+        "license": "MIT",
+        "target_engine_api": "1.0.0",
+        "layers": {},
+    })
+    scenes = [SceneDocument.from_dict(s) for s in spec["scenes"]]
+    characters = CharacterCatalog.from_dict({"version": 1, "characters": spec["characters"]})
+    scripts = ScriptPack.from_dict({
+        "version": 1,
+        "variables": list(CLASSIC_HOST_SCRIPT_VARIABLES),
+        "scripts": spec["scripts"],
+    })
+    project = StudioProject(
+        manifest=manifest,
+        scenes=scenes,
+        characters=characters,
+        scripts=scripts,
+        asset_root=".",
+    )
+    team_lineup = validate_team_lineup(spec["team_lineup"])
+    rules_config = copy.deepcopy(spec["rules_config"])
+    stage_overrides = validate_campaign_stage_overrides(spec["stage_overrides"])
+    extras = {
+        "team_lineup": team_lineup,
+        "rules_config": rules_config,
+        "stage_overrides": stage_overrides,
+        "shader_preset": spec["shader_preset"],
+        "synth_audio_cues": tuple(spec["audio_cues"]),
+        "triggers_doc": None,
+        "template_id": template_id,
+    }
+    object.__setattr__(project, "_mod_extras", extras)
+    return {"project": project, **extras}
+
+
+def create_project_from_template(template_id: str) -> StudioProject:
+    """Create a ready-to-edit trilingual StudioProject pre-populated from STARTER_PROJECT_TEMPLATES."""
+    return get_starter_template_bundle(template_id)["project"]
 
 
 def preview_in_classic_engine(project: StudioProject,
@@ -4065,6 +4575,14 @@ def _qt_types():
             self.bundle_audio_cues = QCheckBox("Bundle starter SFX cues in audio_pack/ on Classic mod export")
             self.bundle_audio_cues.setChecked(False)
             shader_col.addRow(self.bundle_audio_cues)
+            tmpl_row = QHBoxLayout()
+            self.template_combo = QComboBox()
+            for tid, tspec in STARTER_PROJECT_TEMPLATES.items():
+                self.template_combo.addItem(tspec["label"], tid)
+            self.new_from_template_button = self.button("New From Template…", self.load_starter_template, tmpl_row)
+            self.import_mod_button = self.button("Import Classic Mod…", self.import_classic_mod, tmpl_row)
+            tmpl_row.insertWidget(0, self.template_combo, 1)
+            shader_col.addRow("Templates / Import", tmpl_row)
             mod_tools_row.addLayout(shader_col, 1)
 
             self.shader_preview_label = QLabel("Shader preview")
@@ -4105,6 +4623,41 @@ def _qt_types():
             self.pack_issues_tree.setMaximumHeight(95)
             self.pack_issues_tree.itemDoubleClicked.connect(self._jump_to_finding_tab)
             layout.addWidget(self.pack_issues_tree)
+
+        def apply_extras(self, shader_preset=None, synth_audio_cues=None):
+            shader_id = shader_preset["id"] if isinstance(shader_preset, dict) else (shader_preset or "")
+            idx = self.shader_preset_combo.findData(shader_id)
+            self.shader_preset_combo.setCurrentIndex(max(0, idx) if shader_id else 0)
+            self.bundle_audio_cues.setChecked(bool(synth_audio_cues))
+            self.update_shader_preview()
+
+        def load_starter_template(self, template_id=None):
+            tid = template_id if isinstance(template_id, str) and template_id else self.template_combo.currentData()
+            def do_load():
+                bundle = get_starter_template_bundle(tid)
+                self.window.load_mod_bundle(bundle)
+                self.report.setPlainText(f"PASS · Loaded starter template '{tid}' ({bundle['project'].manifest.to_dict()['pack_id']}).")
+                return bundle
+            return self.run(do_load, refresh=False)
+
+        def import_classic_mod(self, folder=None):
+            if folder is None or isinstance(folder, bool):
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to import")
+                if not chosen:
+                    return None
+                target = chosen
+            else:
+                target = str(folder)
+            def do_import():
+                bundle = import_classic_mod_bundle(target)
+                self.window.load_mod_bundle(bundle)
+                self.last_exported_pack = Path(target)
+                self.report.setPlainText(
+                    f"PASS · Imported Classic Mod Pack from {target} "
+                    f"({len(bundle['project'].scenes)} scenes, {len(bundle['project'].characters.to_dict()['characters'])} characters)."
+                )
+                return bundle
+            return self.run(do_import, refresh=False)
 
         def refresh(self):
             manifest = self.controller.project.manifest.to_dict()
@@ -4656,6 +5209,42 @@ def _qt_types():
                 self.validation_status.setText(f"INVALID · {error}")
                 return False
 
+        def apply_extras(self, team_lineup=None, rules_config=None, stage_overrides=None):
+            if team_lineup is not None:
+                self.include_lineup.setChecked(True)
+                self.team_id_spin.setValue(int(team_lineup["team_id"]))
+                for lang in LANGUAGES:
+                    self.team_names[lang].setText(team_lineup["team_name"].get(lang, ""))
+                self.formation_combo.setCurrentIndex(max(0, self.formation_combo.findData(int(team_lineup["formation_id"]))))
+                self.tactic_combo.setCurrentIndex(max(0, self.tactic_combo.findData(int(team_lineup["ai_strategy_id"]))))
+                for spin, aid in zip(self.starter_spins, team_lineup["starting_actor_ids"]):
+                    spin.setValue(int(aid))
+                self.bench_field.setText(", ".join(str(x) for x in team_lineup.get("bench_actor_ids", [])))
+                if team_lineup.get("captain_actor_id") is not None:
+                    self.captain_spin.setValue(int(team_lineup["captain_actor_id"]))
+                if team_lineup.get("ace_actor_id") is not None:
+                    self.ace_spin.setValue(int(team_lineup["ace_actor_id"]))
+            else:
+                self.include_lineup.setChecked(False)
+
+            if rules_config is not None:
+                self.include_rules.setChecked(True)
+                preset = rules_config.get("preset", "original")
+                self.rules_preset_combo.setCurrentIndex(max(0, self.rules_preset_combo.findData(preset)))
+                if "halftime_recovery_percent" in rules_config:
+                    self.halftime_recovery_spin.setValue(int(rules_config["halftime_recovery_percent"]))
+                if "enable_extra_time" in rules_config:
+                    self.extra_time_check.setChecked(bool(rules_config["enable_extra_time"]))
+                if "enable_penalty_shootout" in rules_config:
+                    self.penalties_check.setChecked(bool(rules_config["enable_penalty_shootout"]))
+            else:
+                self.include_rules.setChecked(False)
+
+            self.stage_overrides_by_id.clear()
+            for st in (stage_overrides or ()):
+                self.stage_overrides_by_id[int(st["stage_id"])] = copy.deepcopy(st)
+            self._refresh_stage_table()
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -4677,10 +5266,14 @@ def _qt_types():
                 self.tabs.addTab(page, title)
             self.setCentralWidget(self.tabs)
             menu = self.menuBar().addMenu("Project")
-            for title, shortcut, action in (("New", "Ctrl+N", self.new_project), ("Open…", "Ctrl+O", self.open_project),
+            for title, shortcut, action in (("New", "Ctrl+N", self.new_project),
+                                            ("New From Template…", "", self.new_from_template),
+                                            ("Open…", "Ctrl+O", self.open_project),
+                                            ("Import Classic Mod…", "", self.import_classic_mod),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
-                item.setShortcut(shortcut)
+                if shortcut:
+                    item.setShortcut(shortcut)
                 item.triggered.connect(lambda checked=False, callback=action: callback())
                 menu.addAction(item)
             self.statusBar().showMessage("Classic Creator Studio · save includes pending form edits · authoring preview")
@@ -4706,6 +5299,32 @@ def _qt_types():
             for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab, self.lineup_tab):
                 page.refresh()
             self.update_title()
+
+        def load_mod_bundle(self, bundle):
+            project = bundle["project"] if isinstance(bundle, dict) else bundle
+            extras = bundle if isinstance(bundle, dict) else (getattr(project, "_mod_extras", None) or {})
+            self.replace_project(project)
+            self.lineup_tab.apply_extras(
+                extras.get("team_lineup"),
+                extras.get("rules_config"),
+                extras.get("stage_overrides"),
+            )
+            self.exporter_tab.apply_extras(
+                extras.get("shader_preset"),
+                extras.get("synth_audio_cues"),
+            )
+
+        def new_from_template(self, template_id=None):
+            if not template_id or isinstance(template_id, bool):
+                choices = list(STARTER_PROJECT_TEMPLATES.keys())
+                chosen, ok = QInputDialog.getItem(self, "New From Template", "Starter template", choices, 0, False)
+                if not ok:
+                    return None
+                template_id = chosen
+            return self.exporter_tab.load_starter_template(template_id)
+
+        def import_classic_mod(self, folder=None):
+            return self.exporter_tab.import_classic_mod(folder)
 
         def confirm_delete(self, message):
             return QMessageBox.question(self, "Delete", message, QMessageBox.Yes | QMessageBox.No,

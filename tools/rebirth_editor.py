@@ -324,6 +324,8 @@ class Editor(QMainWindow):
         self.self_audit_button.clicked.connect(self.run_studio_self_audit)
         self.inspect_pack_button = QPushButton("Inspect Mod Pack")
         self.inspect_pack_button.clicked.connect(lambda: self.inspect_exported_mod_pack())
+        self.import_mod_button = QPushButton("Import Classic Mod…")
+        self.import_mod_button.clicked.connect(lambda: self.import_classic_mod())
         self.dry_run_difficulty = QComboBox()
         for diff_name in ("story", "original", "hard"):
             self.dry_run_difficulty.addItem(diff_name, diff_name)
@@ -337,18 +339,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.lint_mod_button)
         mod_actions.addWidget(self.self_audit_button)
         mod_actions.addWidget(self.inspect_pack_button)
-        self.dry_run_difficulty = QComboBox()
-        for diff_name in ("story", "original", "hard"):
-            self.dry_run_difficulty.addItem(diff_name, diff_name)
-        self.dry_run_script_button = QPushButton("Dry-run script")
-        self.dry_run_script_button.clicked.connect(self.dry_run_classic_script)
-        self.export_mod_button = QPushButton("Export Classic Mod Pack…")
-        self.export_mod_button.clicked.connect(self.export_classic_mod)
-        self.preview_classic_button = QPushButton("Preview in Classic")
-        self.preview_classic_button.clicked.connect(self.preview_classic)
-        mod_actions.addWidget(self.validate_script_button)
-        mod_actions.addWidget(self.lint_mod_button)
-        mod_actions.addWidget(self.inspect_pack_button)
+        mod_actions.addWidget(self.import_mod_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -795,6 +786,61 @@ class Editor(QMainWindow):
         lineup["ai_strategy_id"] = int(self.team_tactic.currentData() or 0)
         rules = {"preset": self.rules_preset.currentData() or "original"}
         return lineup, rules
+
+    def import_classic_mod(self, folder=None):
+        if folder is None or isinstance(folder, bool):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to import")
+            if not chosen:
+                return None
+            folder = chosen
+        bundle = studio.import_classic_mod_bundle(folder)
+        project = bundle["project"]
+        mdata = project.manifest.to_dict()
+        self.mod_pack_id.setText(mdata.get("pack_id", "rebirth.classic.mod"))
+        title = mdata.get("title", {})
+        for code in ("en", "ar", "ja"):
+            if title.get(code):
+                self.prompts[code].setText(title[code])
+        scripts_list = project.scripts.to_dict().get("scripts", [])
+        if scripts_list:
+            first = scripts_list[0]
+            hidx = self.script_hook.findData(first["hook"])
+            if hidx >= 0:
+                self.script_hook.setCurrentIndex(hidx)
+            self.script_enabled.setChecked(bool(first.get("enabled", True)))
+            self.script_source.setPlainText(first.get("source", ""))
+        else:
+            self.script_source.clear()
+        shader = bundle.get("shader_preset")
+        shader_id = shader["id"] if isinstance(shader, dict) else (shader or "")
+        sidx = self.shader_preset.findData(shader_id)
+        self.shader_preset.setCurrentIndex(max(0, sidx) if shader_id else 0)
+        self.bundle_audio_cues.setChecked(bool(bundle.get("synth_audio_cues")))
+        lineup = bundle.get("team_lineup")
+        rules = bundle.get("rules_config")
+        if lineup is not None or rules is not None:
+            self.include_lineup_rules.setChecked(True)
+            if lineup is not None:
+                self.team_formation.setCurrentIndex(max(0, self.team_formation.findData(int(lineup["formation_id"]))))
+                self.team_tactic.setCurrentIndex(max(0, self.team_tactic.findData(int(lineup["ai_strategy_id"]))))
+            if rules is not None and rules.get("preset") in ("original", "story", "hard"):
+                self.rules_preset.setCurrentIndex(max(0, self.rules_preset.findData(rules["preset"])))
+        else:
+            self.include_lineup_rules.setChecked(False)
+        stages = bundle.get("stage_overrides") or []
+        if stages:
+            self.stage_override_enabled.setChecked(True)
+            self.stage_index.setValue(int(stages[0]["stage_id"]))
+            self.stage_enemy_scale_bps.setValue(int(stages[0]["enemy_scale_bps"]))
+            self.stage_ht_recovery.setValue(int(stages[0]["halftime_recovery_percent"]))
+            self.stage_xp_mult_bps.setValue(int(stages[0]["xp_multiplier_bps"]))
+        else:
+            self.stage_override_enabled.setChecked(False)
+        self.last_exported_mod_dir = Path(folder)
+        self.validate_classic_script()
+        self.update_character_preview()
+        self.status.setText(f"Imported Classic Mod Pack from {Path(folder).name}.")
+        return bundle
 
     def build_classic_stage_overrides(self):
         if not self.stage_override_enabled.isChecked():

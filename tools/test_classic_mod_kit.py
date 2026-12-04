@@ -40,6 +40,35 @@ class ClassicModKitTests(unittest.TestCase):
         self.assertEqual(diag["variable_count"], 8)
         self.assertNotEqual(diag["fingerprint"], 0)
 
+    def test_import_starter_kit_roundtrip_and_self_audit(self):
+        bundle = studio.import_classic_mod_bundle(KIT)
+        project = bundle["project"]
+        self.assertIsInstance(project, studio.StudioProject)
+        self.assertEqual(project.manifest.to_dict()["pack_id"], "example.classic.starter-kit")
+        self.assertEqual([s.to_dict()["id"] for s in project.scenes], ["starter_kickoff", "starter_halftime"])
+        self.assertEqual(len(project.scenes[0].to_dict()["dialogue_cues"][0]["choices"]), 2)
+        self.assertEqual(project.characters.to_dict()["characters"][0]["id"], 32)
+        self.assertEqual(bundle["shader_preset"]["id"], "crt_scanlines")
+        self.assertEqual(bundle["rules_config"]["preset"], "original")
+        self.assertEqual(bundle["synth_audio_cues"], ("text_typewriter_blip", "referee_whistle_short"))
+        self.assertIsNotNone(bundle["triggers_doc"])
+
+        audit = studio.run_studio_self_audit(project)
+        self.assertTrue(audit["ok"], audit["formatted_report"])
+        self.assertTrue(audit["validator_ready"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "reexported_kit"
+            studio.export_classic_mod_pack(project, dest)
+            for fname in (
+                "manifest.json", "story_pack.json", "scripts.json", "shader_preset.json",
+                "roster_override.json", "rules.json", "triggers.json",
+                "audio_pack/audio_manifest.json",
+            ):
+                self.assertTrue((dest / fname).is_file(), f"Missing re-exported {fname}")
+            report = validator.validate_pack(dest)
+            self.assertTrue(report["valid"], report["errors"])
+
     def test_starter_kit_loads_in_classic_hosts_when_present(self):
         build_dir = REPO / "build" / "task013-msvc-final"
         analysis = REPO.parent / "Captain-Majid-analysis"

@@ -885,6 +885,29 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_import_classic_mod_and_reexport(self):
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+            window.import_classic_mod(kit_dir)
+            self.assertEqual(window.mod_pack_id.text(), "example.classic.starter-kit")
+            self.assertEqual(window.shader_preset.currentData(), "crt_scanlines")
+            self.assertTrue(window.bundle_audio_cues.isChecked())
+            self.assertTrue(window.include_lineup_rules.isChecked())
+
+            exported = root / "rebirth_reexported_kit"
+            window.export_classic_mod_to(exported)
+            for fname in ("manifest.json", "story_pack.json", "scripts.json", "shader_preset.json", "rules.json", "audio_pack/audio_manifest.json"):
+                self.assertTrue((exported / fname).is_file(), f"Missing {fname}")
+            report = validator.validate_pack(exported)
+            self.assertTrue(report["valid"], report["errors"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1014,6 +1014,40 @@ class CLITests(unittest.TestCase):
             self.assertEqual(codes.get("ORIGINAL_DIFFICULTY_UNGUARDED"), "Script & Logic Editor")
             self.assertEqual(codes.get("SCRIPT_RUNTIME_FAULT"), "Script & Logic Editor")
 
+    def test_block25_starter_templates_self_audit_and_import_roundtrip(self):
+        import classic_mod_validator as validator
+
+        with self.assertRaises(studio.ValidationError):
+            studio.create_project_from_template("unknown_template")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for tid in studio.STARTER_PROJECT_TEMPLATES:
+                with self.subTest(template=tid):
+                    project = studio.create_project_from_template(tid)
+                    audit = studio.run_studio_self_audit(project, root)
+                    self.assertTrue(audit["ok"], audit["formatted_report"])
+                    self.assertEqual(audit["errors"], 0, audit["formatted_report"])
+                    self.assertEqual(audit["warnings"], 0, audit["formatted_report"])
+                    self.assertTrue(audit["validator_ready"])
+
+                    dest = root / f"export_{tid}"
+                    studio.export_classic_mod_pack(project, dest, root)
+                    report = validator.validate_pack(dest)
+                    self.assertTrue(report["valid"], report["errors"])
+
+                    reimported = studio.import_classic_mod_bundle(dest)
+                    self.assertEqual(
+                        reimported["project"].manifest.to_dict()["pack_id"],
+                        project.manifest.to_dict()["pack_id"],
+                    )
+                    self.assertIsNotNone(reimported["team_lineup"])
+                    self.assertIsNotNone(reimported["rules_config"])
+                    self.assertIsNotNone(reimported["stage_overrides"])
+                    self.assertIsNotNone(reimported["shader_preset"])
+                    self.assertIsNotNone(reimported["synth_audio_cues"])
+                    self.assertTrue((dest / "triggers.json").is_file())
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -1442,6 +1476,32 @@ class QtSmokeTests(unittest.TestCase):
             window.exporter_tab.export_classic_mod()
             self.assertTrue((dest / "triggers.json").is_file())
             self.assertTrue((dest / "roster_override.json").is_file())
+
+    def test_qt_block25_templates_and_import_classic_mod(self):
+        window = self.window
+        window.new_from_template("hardcore_tournament_rules")
+        self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], "starter.hardcore.cup")
+        self.assertTrue(window.lineup_tab.include_lineup.isChecked())
+        self.assertTrue(window.lineup_tab.include_rules.isChecked())
+        self.assertEqual(window.lineup_tab.stage_table.topLevelItemCount(), 1)
+        self.assertEqual(window.exporter_tab.shader_preset_combo.currentData(), "crt_aperture_grille")
+        self.assertTrue(window.exporter_tab.bundle_audio_cues.isChecked())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "qt_hardcore_mod"
+            window.exporter_tab.asset_root_field.setText(str(root))
+            window.exporter_tab.output_field.setText(str(dest))
+            window.exporter_tab.export_classic_mod()
+            self.assertTrue((dest / "shader_preset.json").is_file())
+            self.assertTrue((dest / "triggers.json").is_file())
+
+            window.replace_project(studio.StudioProject.new())
+            window.import_classic_mod(dest)
+            self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], "starter.hardcore.cup")
+            self.assertEqual(window.lineup_tab.stage_table.topLevelItemCount(), 1)
+            self.assertEqual(window.exporter_tab.shader_preset_combo.currentData(), "crt_aperture_grille")
+            self.assertTrue(window.exporter_tab.run_self_audit()["ok"])
 
 
 if __name__ == "__main__":
