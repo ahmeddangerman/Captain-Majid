@@ -3,11 +3,13 @@
 #include "captain/classic_agy_audio_mixer.hpp"
 #include "captain/classic_agy_event_triggers.hpp"
 #include "captain/classic_agy_match_stats.hpp"
+#include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_agy_story_dialogue.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/phase_session.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -37,6 +39,27 @@ enum class ClassicDialogueSpeedMode : std::uint8_t {
     instant = 2
 };
 
+struct ClassicStoryPortraitSlotView {
+    bool visible = false;
+    bool active = false;
+    bool mirror_horizontal = false;
+    std::uint8_t actor_id = 0;
+    std::string portrait_id{};
+    std::string expression{};
+};
+
+struct ClassicStoryScreenFx {
+    std::uint16_t flash_frames_remaining = 0;
+    std::uint16_t shake_frames_remaining = 0;
+    std::uint16_t shake_total_frames = 0;
+    int shake_offset_x = 0;
+    int shake_offset_y = 0;
+    std::uint8_t flash_alpha = 0;
+
+    bool flash_active() const noexcept { return flash_frames_remaining > 0; }
+    bool shake_active() const noexcept { return shake_frames_remaining > 0; }
+};
+
 struct ClassicStoryBoxView {
     bool active = false;
     bool right_to_left = false;
@@ -54,7 +77,147 @@ struct ClassicStoryBoxView {
     ClassicDialogueSpeedMode speed_mode = ClassicDialogueSpeedMode::normal_1x;
     std::wstring status_badge{};
     std::wstring controls_hint{};
+    ClassicStoryPortraitSlotView display_left_portrait{};
+    ClassicStoryPortraitSlotView display_right_portrait{};
+    ClassicPortraitSlot display_active_slot = ClassicPortraitSlot::none;
+    ClassicStoryScreenFx screen_fx{};
 };
+
+inline std::uint8_t resolve_classic_story_portrait_actor_id(std::string_view portrait_id) noexcept {
+    if (portrait_id.empty()) {
+        return 0u;
+    }
+    std::string lower;
+    lower.reserve(portrait_id.size());
+    for (unsigned char ch : portrait_id) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (lower == "tsubasa" || lower == "majid" || lower == "ozora") return 10u;
+    if (lower == "misaki" || lower == "yasin" || lower == "taro") return 11u;
+    if (lower == "wakabayashi" || lower == "walid" || lower == "genzo") return 1u;
+    if (lower == "hyuga" || lower == "bassam" || lower == "kojiro") return 9u;
+    if (lower == "misugi" || lower == "jun") return 6u;
+    if (lower == "matsuyama" || lower == "hikaru") return 8u;
+    if (lower == "ishizaki" || lower == "ryo") return 4u;
+    if (lower == "morisaki" || lower == "yuzo") return 12u;
+    if (lower == "roberto" || lower == "hongo") return 14u;
+    if (lower == "commentator" || lower == "narrator") return 0u;
+    if (lower.rfind("actor_", 0) == 0 && lower.size() > 6u) {
+        unsigned val = 0u;
+        bool ok = true;
+        for (std::size_t i = 6u; i < lower.size(); ++i) {
+            if (lower[i] < '0' || lower[i] > '9') {
+                ok = false;
+                break;
+            }
+            val = val * 10u + static_cast<unsigned>(lower[i] - '0');
+        }
+        if (ok) {
+            return static_cast<std::uint8_t>(val & 0xFFu);
+        }
+    }
+    std::uint32_t hash = 2166136261u;
+    for (unsigned char ch : lower) {
+        hash ^= ch;
+        hash *= 16777619u;
+    }
+    return static_cast<std::uint8_t>(1u + (hash % 21u));
+}
+
+inline ClassicRgbaSurface decode_classic_story_portrait_surface(
+    const ClassicStoryPortraitSlotView& slot,
+    const ClassicSpritePackRenderer* sprite_renderer = nullptr,
+    ClassicPixelFormat format = ClassicPixelFormat::rgba8888,
+    int scale = 2,
+    ClassicRgbaColor backdrop = {17, 36, 48, 255}) {
+    if (!slot.visible) {
+        return {};
+    }
+    const int s = std::clamp(scale, 1, 4);
+    const int dim = 24 * s;
+    ClassicSpritePackRenderer fallback_renderer{};
+    const ClassicSpritePackRenderer& renderer = sprite_renderer ? *sprite_renderer : fallback_renderer;
+
+    std::string chosen_key;
+    if (!slot.portrait_id.empty()) {
+        if (!slot.expression.empty()) {
+            const std::string expr_key = "portrait_" + slot.portrait_id + "_" + slot.expression;
+            if (renderer.has_external_sprite(expr_key) || renderer.has_chr_sprite(expr_key)) {
+                chosen_key = expr_key;
+            }
+        }
+        if (chosen_key.empty()) {
+            const std::string base_key = "portrait_" + slot.portrait_id;
+            if (renderer.has_external_sprite(base_key) || renderer.has_chr_sprite(base_key)) {
+                chosen_key = base_key;
+            }
+        }
+    }
+
+    auto unflipped = ClassicRgbaSurface::create(dim, dim, format);
+    unflipped.clear(backdrop);
+
+    if (!chosen_key.empty()) {
+        renderer.draw_sprite(unflipped, chosen_key, 0, 0, false, false, s, 0u, false, false, nullptr);
+    } else {
+        renderer.draw_portrait(unflipped, slot.actor_id, 0, 0, s, 0u, false, false);
+    }
+
+    auto surface = ClassicRgbaSurface::create(dim, dim, format);
+    if (slot.mirror_horizontal) {
+        for (int y = 0; y < dim; ++y) {
+            for (int x = 0; x < dim; ++x) {
+                surface.set_pixel(dim - 1 - x, y, unflipped.get_pixel(x, y));
+            }
+        }
+    } else {
+        surface = std::move(unflipped);
+    }
+
+    // Subtle expression accent bar along bottom inner edge + active/inactive border.
+    if (!slot.expression.empty()) {
+        ClassicRgbaColor accent{120, 175, 160, 255};
+        if (slot.expression == "joy" || slot.expression == "smile") {
+            accent = {250, 206, 95, 255};
+        } else if (slot.expression == "determined" || slot.expression == "angry") {
+            accent = {229, 89, 85, 255};
+        } else if (slot.expression == "calm" || slot.expression == "focused") {
+            accent = {76, 157, 227, 255};
+        } else if (slot.expression == "shock") {
+            accent = {245, 247, 235, 255};
+        }
+        surface.fill_rect(s, dim - 2 * s, dim - 2 * s, s, accent, false);
+    }
+    const ClassicRgbaColor border = slot.active
+        ? ClassicRgbaColor{250, 206, 95, 255}
+        : ClassicRgbaColor{95, 118, 128, 255};
+    surface.stroke_rect(0, 0, dim, dim, border, std::max(1, s / 2));
+    return surface;
+}
+
+inline void apply_story_flash_to_bgra32(std::uint8_t* bgra,
+                                        int width,
+                                        int height,
+                                        std::uint8_t alpha,
+                                        int stride_bytes = 0) noexcept {
+    if (!bgra || width <= 0 || height <= 0 || alpha == 0u) {
+        return;
+    }
+    const int pitch = stride_bytes > 0 ? stride_bytes : (width * 4);
+    const int inv = 255 - static_cast<int>(alpha);
+    const int flash_b = 236 * static_cast<int>(alpha);
+    const int flash_g = 252 * static_cast<int>(alpha);
+    const int flash_r = 255 * static_cast<int>(alpha);
+    for (int y = 0; y < height; ++y) {
+        std::uint8_t* row = bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch);
+        for (int x = 0; x < width; ++x) {
+            const int idx = x * 4;
+            row[idx + 0] = static_cast<std::uint8_t>((static_cast<int>(row[idx + 0]) * inv + flash_b) / 255);
+            row[idx + 1] = static_cast<std::uint8_t>((static_cast<int>(row[idx + 1]) * inv + flash_g) / 255);
+            row[idx + 2] = static_cast<std::uint8_t>((static_cast<int>(row[idx + 2]) * inv + flash_r) / 255);
+        }
+    }
+}
 
 inline std::wstring classic_story_utf8_to_wide(std::string_view utf8) {
     if (utf8.empty()) {
@@ -221,6 +384,7 @@ inline ClassicEventTriggerGraph build_default_classic_trigger_graph() {
 class ClassicHostStoryController {
 public:
     static constexpr std::uint16_t kAutoNextHoldTicks = 90;
+    static constexpr std::uint16_t kDefaultFlashFrames = 6;
 
     ClassicHostStoryController()
         : script_(build_default_classic_story_script())
@@ -281,6 +445,9 @@ public:
         runner_->reset(target);
         auto_wait_ticks_ = 0;
         last_revealed_glyphs_ = runner_->state().revealed_glyphs;
+        last_fx_scene_id_.clear();
+        last_fx_line_index_ = static_cast<std::size_t>(-1);
+        arm_line_fx_if_changed();
         return true;
     }
 
@@ -289,6 +456,52 @@ public:
         if (!start_scene(script_.entry_scene_id) && !script_.scenes.empty()) {
             (void)start_scene(script_.scenes.front().scene_id);
         }
+    }
+
+    void trigger_screen_fx(std::uint16_t flash_frames, std::uint16_t shake_frames) noexcept {
+        if (flash_frames > flash_frames_remaining_) {
+            flash_frames_remaining_ = flash_frames;
+        }
+        if (shake_frames > shake_frames_remaining_) {
+            shake_frames_remaining_ = shake_frames;
+            shake_total_frames_ = shake_frames;
+        }
+    }
+
+    void clear_screen_fx() noexcept {
+        flash_frames_remaining_ = 0;
+        shake_frames_remaining_ = 0;
+        shake_total_frames_ = 0;
+    }
+
+    ClassicStoryScreenFx current_screen_fx() const noexcept {
+        ClassicStoryScreenFx fx{};
+        fx.flash_frames_remaining = flash_frames_remaining_;
+        fx.shake_frames_remaining = shake_frames_remaining_;
+        fx.shake_total_frames = shake_total_frames_;
+        if (flash_frames_remaining_ > 0u) {
+            fx.flash_alpha = static_cast<std::uint8_t>(std::min<unsigned>(160u, flash_frames_remaining_ * 26u));
+        }
+        if (shake_frames_remaining_ > 0u) {
+            const int mag = std::clamp(2 + static_cast<int>(shake_frames_remaining_) / 3, 2, 6);
+            const int half_mag = std::max(1, mag / 2);
+            switch (shake_frames_remaining_ % 4u) {
+            case 0u: fx.shake_offset_x = mag; fx.shake_offset_y = -half_mag; break;
+            case 1u: fx.shake_offset_x = -mag; fx.shake_offset_y = half_mag; break;
+            case 2u: fx.shake_offset_x = half_mag; fx.shake_offset_y = half_mag; break;
+            case 3u:
+            default: fx.shake_offset_x = -half_mag; fx.shake_offset_y = -half_mag; break;
+            }
+        }
+        return fx;
+    }
+
+    ClassicRgbaSurface render_portrait_surface(
+        const ClassicStoryPortraitSlotView& slot,
+        ClassicPixelFormat format = ClassicPixelFormat::bgra8888,
+        int scale = 2,
+        const ClassicSpritePackRenderer* sprite_renderer = nullptr) const {
+        return decode_classic_story_portrait_surface(slot, sprite_renderer, format, scale);
     }
 
     void confirm() {
@@ -300,6 +513,8 @@ public:
         last_revealed_glyphs_ = runner_->state().revealed_glyphs;
         if (runner_->state().finished) {
             runner_.reset();
+        } else {
+            arm_line_fx_if_changed();
         }
     }
 
@@ -317,6 +532,8 @@ public:
         const bool ok = runner_->skip_scene();
         if (ok && runner_->state().finished) {
             runner_.reset();
+        } else if (ok) {
+            arm_line_fx_if_changed();
         }
         return ok;
     }
@@ -332,8 +549,17 @@ public:
         return ok;
     }
 
-    // Advances typewriter at 60 Hz NMI cadence; plays subtle typewriter blip if a glyph appeared.
+    // Advances typewriter and story screen FX at 60 Hz NMI cadence; plays subtle typewriter blip if a glyph appeared.
     void tick(ClassicAudioMixer* mixer = nullptr) {
+        if (flash_frames_remaining_ > 0u) {
+            --flash_frames_remaining_;
+        }
+        if (shake_frames_remaining_ > 0u) {
+            --shake_frames_remaining_;
+            if (shake_frames_remaining_ == 0u) {
+                shake_total_frames_ = 0u;
+            }
+        }
         if (!active()) {
             return;
         }
@@ -418,10 +644,13 @@ public:
         obs.stats = stats;
 
         const auto effects = trigger_graph_.evaluate_triggers(obs, trigger_state_);
+        bool triggered_fx = false;
         for (const auto& fx : effects) {
             if (fx.kind == ClassicTriggerActionKind::play_cutscene) {
                 if (const auto* act = std::get_if<ClassicPlayCutsceneAction>(&fx.action)) {
-                    (void)start_scene(act->scene_id);
+                    if (start_scene(act->scene_id)) {
+                        triggered_fx = (flash_frames_remaining_ > 0u || shake_frames_remaining_ > 0u);
+                    }
                 }
             } else if (fx.kind == ClassicTriggerActionKind::switch_audio_track && mixer) {
                 if (const auto* act = std::get_if<ClassicSwitchAudioTrackAction>(&fx.action)) {
@@ -433,10 +662,14 @@ public:
                 }
             }
         }
+        if (!effects.empty() && ev == ClassicMatchEventKind::goal_scored && !triggered_fx) {
+            trigger_screen_fx(4u, 6u);
+        }
     }
 
     ClassicStoryBoxView current_box_view(ClassicLanguage language) {
         ClassicStoryBoxView box{};
+        box.screen_fx = current_screen_fx();
         if (!active()) {
             return box;
         }
@@ -461,6 +694,36 @@ public:
         box.auto_next = auto_next_;
         box.speed_mode = speed_mode_;
 
+        const auto make_slot = [](const ClassicPortraitSpec& spec, bool is_active, bool invert_mirror) {
+            ClassicStoryPortraitSlotView out{};
+            out.visible = !spec.portrait_id.empty();
+            out.active = out.visible && is_active;
+            out.mirror_horizontal = invert_mirror ? !spec.mirror_horizontal : spec.mirror_horizontal;
+            out.actor_id = resolve_classic_story_portrait_actor_id(spec.portrait_id);
+            out.portrait_id = spec.portrait_id;
+            out.expression = spec.expression;
+            return out;
+        };
+
+        const bool left_active = (cv.active_slot == ClassicPortraitSlot::left || cv.active_slot == ClassicPortraitSlot::center);
+        const bool right_active = (cv.active_slot == ClassicPortraitSlot::right);
+        if (cv.right_to_left) {
+            // Arabic RTL mirrors speaker sides so the primary (left) portrait stands on the leading right edge.
+            box.display_left_portrait = make_slot(cv.right_portrait, right_active, true);
+            box.display_right_portrait = make_slot(cv.left_portrait, left_active, true);
+            if (cv.active_slot == ClassicPortraitSlot::left) {
+                box.display_active_slot = ClassicPortraitSlot::right;
+            } else if (cv.active_slot == ClassicPortraitSlot::right) {
+                box.display_active_slot = ClassicPortraitSlot::left;
+            } else {
+                box.display_active_slot = cv.active_slot;
+            }
+        } else {
+            box.display_left_portrait = make_slot(cv.left_portrait, left_active, false);
+            box.display_right_portrait = make_slot(cv.right_portrait, right_active, false);
+            box.display_active_slot = cv.active_slot;
+        }
+
         const auto speed_tag = speed_mode_ == ClassicDialogueSpeedMode::instant
             ? L"MAX"
             : speed_mode_ == ClassicDialogueSpeedMode::fast_2x ? L"2x" : L"1x";
@@ -481,6 +744,21 @@ public:
     const ClassicEventTriggerGraph& trigger_graph() const noexcept { return trigger_graph_; }
 
 private:
+    void arm_line_fx_if_changed() {
+        if (!active()) {
+            return;
+        }
+        const auto& st = runner_->state();
+        if (st.current_scene_id == last_fx_scene_id_ && st.line_index == last_fx_line_index_) {
+            return;
+        }
+        last_fx_scene_id_ = st.current_scene_id;
+        last_fx_line_index_ = st.line_index;
+        const auto cv = runner_->current_view();
+        const std::uint16_t flash = cv.screen_flash ? kDefaultFlashFrames : std::uint16_t{0};
+        trigger_screen_fx(flash, cv.shake_frames);
+    }
+
     ClassicStoryScript script_{};
     ClassicEventTriggerGraph trigger_graph_{};
     ClassicTriggerRuntimeState trigger_state_{};
@@ -491,6 +769,11 @@ private:
     ClassicDialogueSpeedMode speed_mode_ = ClassicDialogueSpeedMode::normal_1x;
     std::uint16_t auto_wait_ticks_ = 0;
     std::size_t last_revealed_glyphs_ = 0;
+    std::string last_fx_scene_id_{};
+    std::size_t last_fx_line_index_ = static_cast<std::size_t>(-1);
+    std::uint16_t flash_frames_remaining_ = 0;
+    std::uint16_t shake_frames_remaining_ = 0;
+    std::uint16_t shake_total_frames_ = 0;
 };
 
 } // namespace captain

@@ -21,8 +21,15 @@ if not exist "%sessions%\" (
     pause
     exit /b 1
 )
+set "saves=%content%\classic-saves"
+if not exist "%saves%\" mkdir "%saves%"
+if not exist "%saves%\" (
+    echo Could not open the save folder: "%saves%"
+    pause
+    exit /b 1
+)
 for /f %%T in ('powershell.exe -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss-fff"') do set "stamp=%%T"
 set "recording=%sessions%\match-%stamp%-%RANDOM%"
-start "" "%game%" "%pack%" --first-match --distance "%distance%" --velocity "%velocity%" --aspect 4:3 --record "%recording%"
+start "" "%game%" "%pack%" --first-match --distance "%distance%" --velocity "%velocity%" --aspect 4:3 --save-dir "%saves%" --record "%recording%"
 exit /b %errorlevel%
 

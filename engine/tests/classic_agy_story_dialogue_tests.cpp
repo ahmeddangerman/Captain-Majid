@@ -820,6 +820,144 @@ void test_host_story_controller_rtl_and_triggers() {
     CHECK(!story.active());
 }
 
+void test_story_portraits_rtl_mirror_and_screen_fx() {
+    // 1. Portrait actor resolution across EN/AR/numeric/hash fallbacks.
+    CHECK(captain::resolve_classic_story_portrait_actor_id("") == 0u);
+    CHECK(captain::resolve_classic_story_portrait_actor_id("tsubasa") == 10u);
+    CHECK(captain::resolve_classic_story_portrait_actor_id("Majid") == 10u);
+    CHECK(captain::resolve_classic_story_portrait_actor_id("misaki") == 11u);
+    CHECK(captain::resolve_classic_story_portrait_actor_id("Walid") == 1u);
+    CHECK(captain::resolve_classic_story_portrait_actor_id("actor_7") == 7u);
+    const auto custom_id = captain::resolve_classic_story_portrait_actor_id("custom_striker");
+    CHECK(custom_id >= 1u && custom_id <= 21u);
+
+    // 2. Speaker side mirroring under Arabic RTL vs EN/JA LTR.
+    captain::ClassicHostStoryController story{};
+    story.preview_entry_scene();
+    CHECK(story.active());
+
+    const auto en_box = story.current_box_view(captain::ClassicLanguage::english);
+    CHECK(!en_box.right_to_left);
+    CHECK(en_box.display_active_slot == captain::ClassicPortraitSlot::left);
+    CHECK(en_box.display_left_portrait.visible && en_box.display_left_portrait.active);
+    CHECK(en_box.display_left_portrait.portrait_id == "tsubasa");
+    CHECK(!en_box.display_left_portrait.mirror_horizontal);
+    CHECK(en_box.display_right_portrait.visible && !en_box.display_right_portrait.active);
+    CHECK(en_box.display_right_portrait.portrait_id == "misaki");
+    CHECK(en_box.display_right_portrait.mirror_horizontal);
+
+    const auto ar_box = story.current_box_view(captain::ClassicLanguage::arabic);
+    CHECK(ar_box.right_to_left);
+    CHECK(ar_box.display_active_slot == captain::ClassicPortraitSlot::right);
+    CHECK(ar_box.display_right_portrait.visible && ar_box.display_right_portrait.active);
+    CHECK(ar_box.display_right_portrait.portrait_id == "tsubasa");
+    CHECK(ar_box.display_right_portrait.mirror_horizontal);
+    CHECK(ar_box.display_left_portrait.visible && !ar_box.display_left_portrait.active);
+    CHECK(ar_box.display_left_portrait.portrait_id == "misaki");
+    CHECK(!ar_box.display_left_portrait.mirror_horizontal);
+
+    // Single-portrait scene (halftime_talk) flips left->right under Arabic RTL.
+    CHECK(story.start_scene("halftime_talk"));
+    const auto ht_en = story.current_box_view(captain::ClassicLanguage::english);
+    CHECK(ht_en.display_left_portrait.visible && !ht_en.display_right_portrait.visible);
+    const auto ht_ar = story.current_box_view(captain::ClassicLanguage::arabic);
+    CHECK(!ht_ar.display_left_portrait.visible && ht_ar.display_right_portrait.visible);
+    CHECK(ht_ar.display_right_portrait.portrait_id == "misugi");
+    CHECK(ht_ar.display_right_portrait.mirror_horizontal);
+
+    // 3. Decoded portrait surface hooks (RGBA8888 / BGRA8888, external override, mirror_horizontal).
+    captain::ClassicStoryPortraitSlotView hidden{};
+    CHECK(story.render_portrait_surface(hidden).empty());
+
+    const auto rgba_surf = story.render_portrait_surface(
+        ar_box.display_right_portrait, captain::ClassicPixelFormat::rgba8888, 2);
+    CHECK(!rgba_surf.empty());
+    CHECK(rgba_surf.width == 48 && rgba_surf.height == 48);
+    CHECK(rgba_surf.format == captain::ClassicPixelFormat::rgba8888);
+    CHECK(rgba_surf.to_rgba_bytes().size() == 48u * 48u * 4u);
+    const auto border_px = rgba_surf.get_pixel(0, 0);
+    CHECK(border_px.r == 250u && border_px.g == 206u && border_px.b == 95u); // active gold border
+
+    const auto bgra_inactive = story.render_portrait_surface(
+        ar_box.display_left_portrait, captain::ClassicPixelFormat::bgra8888, 1);
+    CHECK(!bgra_inactive.empty());
+    CHECK(bgra_inactive.width == 24 && bgra_inactive.height == 24);
+    CHECK(bgra_inactive.format == captain::ClassicPixelFormat::bgra8888);
+    CHECK(bgra_inactive.to_bgra_bytes().size() == 24u * 24u * 4u);
+    const auto inactive_border = bgra_inactive.get_pixel(0, 0);
+    CHECK(inactive_border.r == 95u && inactive_border.g == 118u && inactive_border.b == 128u);
+
+    // Custom sprite pack portrait key override & horizontal flip verification.
+    captain::ClassicSpritePackManifest manifest{};
+    auto sheet = captain::ClassicRgbaSurface::create(24, 24, captain::ClassicPixelFormat::rgba8888);
+    sheet.clear({10, 20, 30, 255});
+    sheet.fill_rect(2, 4, 6, 6, {240, 40, 40, 255}, false); // asymmetric left marker
+    manifest.sheets.emplace("portraits", std::move(sheet));
+    manifest.sprites.emplace("portrait_tsubasa_determined",
+                             captain::ClassicAtlasSpriteDef{"portrait_tsubasa_determined", "portraits", 0, 0, 24, 24, 0, 0, false, false, false});
+    captain::ClassicSpritePackRenderer custom_spr{};
+    custom_spr.set_manifest(std::move(manifest));
+
+    auto unflipped_slot = en_box.display_left_portrait;
+    unflipped_slot.mirror_horizontal = false;
+    auto flipped_slot = unflipped_slot;
+    flipped_slot.mirror_horizontal = true;
+    const auto custom_unflipped = story.render_portrait_surface(unflipped_slot, captain::ClassicPixelFormat::rgba8888, 1, &custom_spr);
+    const auto custom_flipped = story.render_portrait_surface(flipped_slot, captain::ClassicPixelFormat::rgba8888, 1, &custom_spr);
+    CHECK(custom_unflipped.get_pixel(4, 6).r == 240u);
+    CHECK(custom_flipped.get_pixel(4, 6).r != 240u);
+    CHECK(custom_flipped.get_pixel(19, 6).r == 240u);
+
+    // 4. Screen flash frames & shake offsets driven by story triggers/lines.
+    story.clear_screen_fx();
+    story.set_story_enabled(true);
+    captain::PhaseSessionState session{};
+    session.phase = captain::FieldSessionPhase::goal_kickoff_pending;
+    captain::ClassicMatchStats stats{};
+    story.observe_match_state(session, stats);
+    CHECK(story.active());
+    CHECK(!story.current_screen_fx().flash_active());
+    CHECK(!story.current_screen_fx().shake_active());
+
+    session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    story.observe_match_state(session, stats);
+    const auto fx0 = story.current_screen_fx();
+    CHECK(fx0.flash_active());
+    CHECK(fx0.flash_frames_remaining == captain::ClassicHostStoryController::kDefaultFlashFrames);
+    CHECK(fx0.flash_alpha > 0u);
+    CHECK(fx0.shake_active());
+    CHECK(fx0.shake_frames_remaining == 8u);
+    CHECK(fx0.shake_offset_x != 0 || fx0.shake_offset_y != 0);
+
+    story.tick();
+    story.tick();
+    story.tick();
+    const auto fx3 = story.current_screen_fx();
+    CHECK(fx3.flash_frames_remaining == 3u);
+    CHECK(fx3.flash_alpha < fx0.flash_alpha);
+    CHECK(fx3.shake_frames_remaining == 5u);
+    CHECK(fx3.shake_offset_x != fx0.shake_offset_x || fx3.shake_offset_y != fx0.shake_offset_y);
+
+    // Skipping cutscene still allows residual flash/shake FX to decay smoothly to zero.
+    CHECK(story.skip_all());
+    CHECK(!story.active());
+    for (int i = 0; i < 5; ++i) {
+        story.tick();
+    }
+    const auto fx_done = story.current_screen_fx();
+    CHECK(!fx_done.flash_active());
+    CHECK(!fx_done.shake_active());
+    CHECK(fx_done.flash_alpha == 0u);
+    CHECK(fx_done.shake_offset_x == 0 && fx_done.shake_offset_y == 0);
+
+    // 5. BGRA flash overlay helper brightens non-destructively when alpha > 0.
+    std::vector<std::uint8_t> bgra(4u * 4u * 4u, 40u);
+    captain::apply_story_flash_to_bgra32(bgra.data(), 4, 4, 0u);
+    CHECK(bgra[0] == 40u && bgra[1] == 40u && bgra[2] == 40u);
+    captain::apply_story_flash_to_bgra32(bgra.data(), 4, 4, 128u);
+    CHECK(bgra[0] > 120u && bgra[1] > 120u && bgra[2] > 120u);
+}
+
 } // namespace
 
 int main() {
@@ -833,6 +971,7 @@ int main() {
     test_skip_policies();
     test_binary_save_restore_and_atomic_errors();
     test_host_story_controller_rtl_and_triggers();
+    test_story_portraits_rtl_mirror_and_screen_fx();
 
     if (g_failures > 0) {
         std::cerr << "classic_agy_story_dialogue_tests: " << g_failures
@@ -840,6 +979,6 @@ int main() {
         return 1;
     }
     std::cout << "classic_agy_story_dialogue_tests: all " << g_assertions
-              << " assertions passed across 10 test groups.\n";
+              << " assertions passed across 11 test groups.\n";
     return 0;
 }

@@ -654,6 +654,186 @@ void test_host_offline_extras() {
     CHECK(!extras.frontend_active());
 }
 
+void test_save_browser_8_slots_and_validation() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras{};
+    captain::MatchContentIdentity id_a{};
+    id_a[0] = 0xA1u;
+    id_a[31] = 0x5Au;
+    captain::MatchContentIdentity id_b{};
+    id_b[0] = 0xB2u;
+    id_b[31] = 0x99u;
+
+    auto make_valid_state = [](std::uint64_t seq, std::uint8_t stage, std::uint8_t hg, std::uint8_t ag, std::uint16_t clk) {
+        captain::MatchRuntimeState st{};
+        st.mode = captain::MatchTimingMode::provisional_demo;
+        st.demo_rng = 1u;
+        st.last_sequence = seq;
+        auto& field = st.session.current.field;
+        field.ball_owner = 2u;
+        field.ball_x = 96u;
+        field.ball_y = 128u;
+        field.ball_cell = captain::field_cell_at(field.ball_x, field.ball_y);
+        st.session.current.clock.remaining = clk;
+        st.session.score = captain::MatchScoreContext{hg, ag, 0u};
+        st.session.experience.emplace();
+        st.session.experience->opponent_stage = stage;
+        return st;
+    };
+
+    // Without --save-dir, browser opens cleanly with 8 empty slots and refuses save/load.
+    auto& browser = extras.mutable_save_browser();
+    CHECK(!browser.active());
+    browser.toggle(extras, id_a, captain::ClassicLanguage::english);
+    CHECK(browser.active());
+    CHECK(browser.slots().size() == 8u);
+    for (std::size_t i = 0; i < 8u; ++i) {
+        CHECK(!browser.slots()[i].occupied);
+        CHECK(browser.slots()[i].display_slot == i + 1u);
+    }
+    CHECK(!browser.no_save_dir_hint(captain::ClassicLanguage::arabic).empty());
+
+    const auto s1 = make_valid_state(42u, 4u, 2u, 1u, 73u);
+    captain::ClassicCampaignState camp1{};
+    camp1.current_stage = 4u;
+    CHECK(browser.save_selected(extras, s1, id_a, camp1, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::failed);
+
+    // Cursor wrapping & action toggling.
+    browser.set_cursor(0u);
+    browser.move_cursor(-1);
+    CHECK(browser.cursor() == 7u);
+    browser.move_cursor(1);
+    CHECK(browser.cursor() == 0u);
+    CHECK(browser.action() == captain::ClassicSaveBrowserAction::save);
+    browser.toggle_action();
+    CHECK(browser.action() == captain::ClassicSaveBrowserAction::load);
+    browser.toggle_action();
+    CHECK(browser.action() == captain::ClassicSaveBrowserAction::save);
+
+    // Configure temporary --save-dir.
+    const auto temp_dir = std::filesystem::temp_directory_path() / "captain_save_browser_test_tmp";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    struct Cleanup {
+        std::filesystem::path dir;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove_all(dir, ignored);
+        }
+    } cleanup{temp_dir};
+
+    extras.configure_save_directory(temp_dir);
+    CHECK(extras.has_save_directory());
+    CHECK(extras.set_difficulty_by_name("hard"));
+
+    // Save into Slot 3 (index 2) and Slot 8 (index 7).
+    browser.set_cursor(2u);
+    CHECK(browser.confirm_selected(extras, const_cast<captain::MatchRuntimeState&>(s1), id_a, camp1, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::saved);
+    CHECK(browser.active()); // stays open after saving so user sees updated slot row
+    const auto& slot3 = browser.selected_slot();
+    CHECK(slot3.occupied);
+    CHECK(slot3.has_campaign_record);
+    CHECK(slot3.has_match_file);
+    CHECK(slot3.header_valid);
+    CHECK(slot3.identity_matches);
+    CHECK(slot3.loadable);
+    CHECK(slot3.display_slot == 3u);
+    CHECK(slot3.match_stage == 4u);
+    CHECK(slot3.home_goals && *slot3.home_goals == 2u);
+    CHECK(slot3.away_goals && *slot3.away_goals == 1u);
+    CHECK(slot3.clock_remaining && *slot3.clock_remaining == 73u);
+    CHECK(slot3.difficulty == captain::agy::DifficultyProfileId::hard);
+    CHECK(slot3.saved_timestamp_utc > 0u);
+    CHECK(slot3.display_line.find(L"Stg 5") != std::wstring::npos);
+    CHECK(slot3.display_line.find(L"2-1") != std::wstring::npos);
+    CHECK(slot3.display_line.find(L"73") != std::wstring::npos);
+    CHECK(slot3.display_line.find(L"[OK]") != std::wstring::npos);
+
+    // Arabic RTL and Japanese formatting checks.
+    const auto ar_slot3 = extras.inspect_save_slot(2u, id_a, captain::ClassicLanguage::arabic);
+    CHECK(ar_slot3.loadable);
+    CHECK(ar_slot3.display_line.find(L"\u200e2-1\u200e") != std::wstring::npos);
+    CHECK(!browser.title_text(captain::ClassicLanguage::arabic).empty());
+    CHECK(!browser.mode_badge_text(captain::ClassicLanguage::arabic).empty());
+    CHECK(!browser.controls_hint_text(captain::ClassicLanguage::arabic).empty());
+    const auto ar_row = browser.slot_row_text(2u, captain::ClassicLanguage::arabic);
+    CHECK(!ar_row.empty() && ar_row.front() == L'\u25c4'); // RTL leading cursor on right edge under DT_RTLREADING
+    const auto ja_slot3 = extras.inspect_save_slot(2u, id_a, captain::ClassicLanguage::japanese);
+    CHECK(ja_slot3.loadable);
+    CHECK(!browser.title_text(captain::ClassicLanguage::japanese).empty());
+
+    // Save different state + difficulty in Slot 8 (index 7).
+    CHECK(extras.set_difficulty_by_name("original"));
+    const auto s2 = make_valid_state(108u, 11u, 0u, 3u, 140u);
+    captain::ClassicCampaignState camp2{};
+    camp2.current_stage = 11u;
+    browser.set_cursor(7u);
+    CHECK(browser.save_selected(extras, s2, id_a, camp2, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::saved);
+
+    // Load Slot 3 into live state (whose difficulty is currently original) and verify restoration.
+    captain::MatchRuntimeState live = make_valid_state(999u, 0u, 0u, 0u, 10u);
+    browser.set_cursor(2u);
+    browser.set_action(captain::ClassicSaveBrowserAction::load);
+    CHECK(browser.confirm_selected(extras, live, id_a, camp2, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::loaded);
+    CHECK(!browser.active());
+    CHECK(live.last_sequence == 42u);
+    CHECK(live.session.current.clock.remaining == 73u);
+    CHECK(live.session.score && live.session.score->left_goals == 2u && live.session.score->right_goals == 1u);
+    CHECK(extras.difficulty().id == captain::agy::DifficultyProfileId::hard);
+
+    // Loading empty Slot 1 fails atomically without mutating live.
+    browser.open(extras, id_a, captain::ClassicLanguage::english);
+    browser.set_cursor(0u);
+    CHECK(browser.load_selected(extras, live, id_a, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::failed);
+    CHECK(live.last_sequence == 42u);
+    CHECK(browser.active());
+
+    // Different pack identity flags MISMATCH and fails load atomically.
+    const auto mismatch = extras.inspect_save_slot(2u, id_b, captain::ClassicLanguage::english);
+    CHECK(mismatch.header_valid);
+    CHECK(!mismatch.identity_matches);
+    CHECK(!mismatch.loadable);
+    CHECK(mismatch.status_tag == L"MISMATCH");
+    CHECK(browser.load_selected(extras, live, id_b, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::failed);
+    CHECK(live.last_sequence == 42u);
+
+    // Corrupting slot_2.cmjmatch is caught by header/CRC validation and rejected atomically.
+    const auto slot3_file = temp_dir / "slot_2.cmjmatch";
+    {
+        std::fstream corrupt(slot3_file, std::ios::in | std::ios::out | std::ios::binary);
+        CHECK(static_cast<bool>(corrupt));
+        corrupt.seekp(13); // expected CRC byte
+        char c = 0;
+        corrupt.read(&c, 1);
+        corrupt.seekp(13);
+        c = static_cast<char>(c ^ 0xFF);
+        corrupt.write(&c, 1);
+    }
+    const auto bad_summary = extras.inspect_save_slot(2u, id_a, captain::ClassicLanguage::english);
+    CHECK(bad_summary.occupied);
+    CHECK(!bad_summary.header_valid);
+    CHECK(!bad_summary.loadable);
+    CHECK(bad_summary.status_tag == L"BAD HDR");
+    browser.set_cursor(2u);
+    CHECK(browser.load_selected(extras, live, id_a, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::failed);
+    CHECK(live.last_sequence == 42u);
+
+    // Parameterized quick_save_slot / quick_load_slot on Slot 5 (index 4).
+    const auto qsave_msg = extras.quick_save_slot(4u, s2, id_a, camp2, captain::ClassicLanguage::english);
+    CHECK(qsave_msg == L"Saved Slot 5");
+    const auto qload_msg = extras.quick_load_slot(4u, live, id_a, captain::ClassicLanguage::english);
+    CHECK(qload_msg == L"Loaded Slot 5");
+    CHECK(live.last_sequence == 108u);
+}
+
 } // namespace
 
 int main() {
@@ -666,6 +846,7 @@ int main() {
     test_shader_source_emitters();
     test_software_postprocess_and_present_frame();
     test_host_offline_extras();
+    test_save_browser_8_slots_and_validation();
 
     std::cout << "classic_agy_shader_presets_tests: PASS ("
               << g_groups << " test groups, "

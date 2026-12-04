@@ -16,16 +16,131 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace captain {
+
+enum class ClassicSaveBrowserAction : std::uint8_t {
+    save = 0,
+    load = 1
+};
+
+enum class ClassicSaveBrowserResult : std::uint8_t {
+    none = 0,
+    saved = 1,
+    loaded = 2,
+    failed = 3
+};
+
+struct ClassicSaveSlotSummary {
+    std::size_t slot_index = 0;
+    std::uint8_t display_slot = 1;
+    bool occupied = false;
+    bool has_campaign_record = false;
+    bool has_match_file = false;
+    bool header_valid = false;
+    bool identity_matches = false;
+    bool loadable = false;
+    std::uint8_t match_stage = 0;
+    std::optional<std::uint8_t> home_goals{};
+    std::optional<std::uint8_t> away_goals{};
+    std::optional<std::uint16_t> clock_remaining{};
+    std::uint64_t last_sequence = 0;
+    agy::DifficultyProfileId difficulty = agy::DifficultyProfileId::original;
+    std::uint64_t saved_timestamp_utc = 0;
+    std::string raw_label{};
+    std::wstring status_tag{};
+    std::wstring display_line{};
+};
+
+class ClassicHostOfflineExtras;
+
+class ClassicSaveBrowserOverlay {
+public:
+    static constexpr std::size_t kSlotCount = agy::kCampaignSaveSlotCount;
+
+    bool active() const noexcept { return active_; }
+    std::size_t cursor() const noexcept { return cursor_; }
+    ClassicSaveBrowserAction action() const noexcept { return action_; }
+    const std::array<ClassicSaveSlotSummary, kSlotCount>& slots() const noexcept { return slots_; }
+    const ClassicSaveSlotSummary& selected_slot() const noexcept { return slots_[cursor_]; }
+    const std::wstring& status_message() const noexcept { return status_message_; }
+
+    void set_cursor(std::size_t index) noexcept {
+        cursor_ = index % kSlotCount;
+    }
+
+    void move_cursor(int delta) noexcept {
+        if (delta == 0) {
+            return;
+        }
+        const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(kSlotCount);
+        std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(cursor_) + (delta % count) + count) % count;
+        cursor_ = static_cast<std::size_t>(next);
+    }
+
+    void set_action(ClassicSaveBrowserAction act) noexcept { action_ = act; }
+    void toggle_action() noexcept {
+        action_ = (action_ == ClassicSaveBrowserAction::save)
+            ? ClassicSaveBrowserAction::load
+            : ClassicSaveBrowserAction::save;
+    }
+
+    void set_status_message(std::wstring msg) { status_message_ = std::move(msg); }
+    void close() noexcept { active_ = false; }
+
+    void open(const ClassicHostOfflineExtras& extras,
+              const MatchContentIdentity& identity,
+              ClassicLanguage lang);
+    void toggle(const ClassicHostOfflineExtras& extras,
+                const MatchContentIdentity& identity,
+                ClassicLanguage lang);
+    void refresh(const ClassicHostOfflineExtras& extras,
+                 const MatchContentIdentity& identity,
+                 ClassicLanguage lang);
+
+    ClassicSaveBrowserResult save_selected(ClassicHostOfflineExtras& extras,
+                                           const MatchRuntimeState& state,
+                                           const MatchContentIdentity& identity,
+                                           const ClassicCampaignState& campaign,
+                                           ClassicLanguage lang);
+
+    ClassicSaveBrowserResult load_selected(ClassicHostOfflineExtras& extras,
+                                           MatchRuntimeState& out_state,
+                                           const MatchContentIdentity& identity,
+                                           ClassicLanguage lang);
+
+    ClassicSaveBrowserResult confirm_selected(ClassicHostOfflineExtras& extras,
+                                              MatchRuntimeState& in_out_state,
+                                              const MatchContentIdentity& identity,
+                                              const ClassicCampaignState& campaign,
+                                              ClassicLanguage lang);
+
+    std::wstring title_text(ClassicLanguage lang) const;
+    std::wstring mode_badge_text(ClassicLanguage lang) const;
+    std::wstring controls_hint_text(ClassicLanguage lang) const;
+    std::wstring no_save_dir_hint(ClassicLanguage lang) const;
+    std::wstring slot_row_text(std::size_t index, ClassicLanguage lang) const;
+
+private:
+    bool active_ = false;
+    std::size_t cursor_ = 0u;
+    ClassicSaveBrowserAction action_ = ClassicSaveBrowserAction::save;
+    std::array<ClassicSaveSlotSummary, kSlotCount> slots_{};
+    std::wstring status_message_{};
+};
 
 class ClassicHostOfflineExtras {
 public:
@@ -213,7 +328,7 @@ public:
     std::size_t rewind_cursor() const noexcept { return rewind_cursor_; }
 
     // -----------------------------------------------------------------------
-    // Multi-Slot Save Manager (--save-dir, F5 quick-save, F9 quick-load)
+    // Multi-Slot Save Manager (--save-dir, F5 quick-save, F9 quick-load, F10 browser)
     // -----------------------------------------------------------------------
     void configure_save_directory(const std::filesystem::path& dir) {
         std::filesystem::create_directories(dir);
@@ -225,24 +340,75 @@ public:
     }
 
     bool has_save_directory() const noexcept { return save_dir_.has_value(); }
+    const std::optional<std::filesystem::path>& save_directory() const noexcept { return save_dir_; }
 
-    std::wstring quick_save_slot(std::size_t slot_index,
-                                 const MatchRuntimeState& state,
-                                 const MatchContentIdentity& identity,
-                                 const ClassicCampaignState& campaign,
-                                 ClassicLanguage lang) {
-        if (!save_dir_) {
+    static std::wstring format_slot_number(std::size_t slot_index, ClassicLanguage lang) {
+        const auto n = std::to_wstring(slot_index + 1u);
+        return (lang == ClassicLanguage::arabic) ? (L"\u200e" + n + L"\u200e") : n;
+    }
+
+    static std::wstring format_utc_timestamp(std::uint64_t epoch_seconds, ClassicLanguage lang) {
+        if (epoch_seconds == 0u) {
+            return L"--";
+        }
+        const std::time_t tt = static_cast<std::time_t>(epoch_seconds);
+        std::tm tm_utc{};
+#ifdef _WIN32
+        if (gmtime_s(&tm_utc, &tt) != 0) {
+            return L"--";
+        }
+#else
+        if (!gmtime_r(&tt, &tm_utc)) {
+            return L"--";
+        }
+#endif
+        std::wostringstream oss;
+        oss << std::setfill(L'0')
+            << std::setw(4) << (tm_utc.tm_year + 1900) << L'-'
+            << std::setw(2) << (tm_utc.tm_mon + 1) << L'-'
+            << std::setw(2) << tm_utc.tm_mday << L' '
+            << std::setw(2) << tm_utc.tm_hour << L':'
+            << std::setw(2) << tm_utc.tm_min;
+        const auto formatted = oss.str();
+        return (lang == ClassicLanguage::arabic) ? (L"\u200e" + formatted + L"\u200e") : formatted;
+    }
+
+    static std::wstring localized_difficulty_name(agy::DifficultyProfileId id, ClassicLanguage lang) {
+        if (id == agy::DifficultyProfileId::custom) {
             return std::wstring(extras_pick(
+                lang, L"Custom", L"\u0645\u062E\u0635\u0635", L"\u30AB\u30B9\u30BF\u30E0"));
+        }
+        const auto locale = lang == ClassicLanguage::arabic ? agy::DifficultyLocale::ar
+            : lang == ClassicLanguage::japanese ? agy::DifficultyLocale::ja
+            : agy::DifficultyLocale::en;
+        return classic_story_utf8_to_wide(agy::localized_profile_text(id, locale).name);
+    }
+
+    bool save_slot_with_status(std::size_t slot_index,
+                               const MatchRuntimeState& state,
+                               const MatchContentIdentity& identity,
+                               const ClassicCampaignState& campaign,
+                               ClassicLanguage lang,
+                               std::wstring& out_message) {
+        if (!save_dir_) {
+            out_message = std::wstring(extras_pick(
                 lang,
                 L"Pass --save-dir PATH to enable save slots",
                 L"\u0645\u0631\u0651\u0631 --save-dir \u0644\u062A\u0641\u0639\u064A\u0644 \u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638",
                 L"--save-dir \u3092\u6307\u5B9A\u3057\u3066\u30BB\u30FC\u30D6\u6A5F\u80FD\u3092\u6709\u52B9\u5316"));
+            return false;
         }
         if (slot_index >= agy::kCampaignSaveSlotCount) {
-            return L"Invalid slot";
+            out_message = std::wstring(extras_pick(
+                lang, L"Invalid slot", L"\u062E\u0627\u0646\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629", L"\u7121\u52B9\u306A\u30B9\u30ED\u30C3\u30C8"));
+            return false;
         }
         agy::CampaignSaveRecord rec{};
         rec.campaign = campaign;
+        if (rec.campaign.current_stage == 0u && state.session.experience &&
+            state.session.experience->opponent_stage < 34u) {
+            rec.campaign.current_stage = state.session.experience->opponent_stage;
+        }
         if (rec.campaign.current_stage >= 34u) {
             rec.campaign.current_stage = 0u;
         }
@@ -253,58 +419,350 @@ public:
                 std::chrono::system_clock::now().time_since_epoch()).count());
         rec.label = "Slot " + std::to_string(slot_index + 1u) + " Seq " + std::to_string(state.last_sequence);
 
+        const auto match_file = *save_dir_ / ("slot_" + std::to_string(slot_index) + ".cmjmatch");
+        try {
+            std::ostringstream encoded(std::ios::binary);
+            write_match_save(encoded, state, identity);
+            const auto bytes = encoded.str();
+            const auto tmp_file = *save_dir_ / ("slot_" + std::to_string(slot_index) + ".cmjmatch.tmp");
+            {
+                std::ofstream out(tmp_file, std::ios::binary | std::ios::trunc);
+                if (!out) {
+                    out_message = L"Failed opening match save file";
+                    return false;
+                }
+                out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                out.flush();
+                if (!out) {
+                    std::error_code ec;
+                    std::filesystem::remove(tmp_file, ec);
+                    out_message = L"Failed writing match save file";
+                    return false;
+                }
+            }
+            std::error_code ec;
+            std::filesystem::rename(tmp_file, match_file, ec);
+            if (ec) {
+                std::filesystem::remove(match_file, ec);
+                ec.clear();
+                std::filesystem::rename(tmp_file, match_file, ec);
+                if (ec) {
+                    std::filesystem::remove(tmp_file, ec);
+                    out_message = L"Failed committing match save file";
+                    return false;
+                }
+            }
+        } catch (const std::exception& ex) {
+            out_message = classic_story_utf8_to_wide(ex.what());
+            return false;
+        }
+
         if (save_slots_.write_slot(slot_index, rec) != agy::SaveSlotsError::ok ||
             save_slots_.save_file(*save_dir_ / "classic_save_slots.bin") != agy::SaveSlotsError::ok) {
-            return L"Failed writing save slot";
+            out_message = L"Failed writing save slot";
+            return false;
         }
-        const auto match_file = *save_dir_ / ("slot_" + std::to_string(slot_index) + ".cmjmatch");
-        std::ofstream out(match_file, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            return L"Failed opening match save file";
-        }
-        write_match_save(out, state, identity);
-        out.close();
 
-        return std::wstring(extras_pick(
-            lang,
-            L"Saved Slot 1",
-            L"\u062A\u0645 \u0627\u0644\u062D\u0641\u0638 \u0641\u064A \u0627\u0644\u062E\u0627\u0646\u0629 1",
-            L"\u30B9\u30ED\u30C3\u30C81\u306B\u4FDD\u5B58\u3057\u307E\u3057\u305F"));
+        const auto slot_txt = format_slot_number(slot_index, lang);
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out_message = L"\u062A\u0645 \u0627\u0644\u062D\u0641\u0638 \u0641\u064A \u0627\u0644\u062E\u0627\u0646\u0629 " + slot_txt;
+            break;
+        case ClassicLanguage::japanese:
+            out_message = L"\u30B9\u30ED\u30C3\u30C8" + slot_txt + L"\u306B\u4FDD\u5B58\u3057\u307E\u3057\u305F";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out_message = L"Saved Slot " + slot_txt;
+            break;
+        }
+        return true;
+    }
+
+    std::wstring quick_save_slot(std::size_t slot_index,
+                                 const MatchRuntimeState& state,
+                                 const MatchContentIdentity& identity,
+                                 const ClassicCampaignState& campaign,
+                                 ClassicLanguage lang) {
+        std::wstring msg;
+        (void)save_slot_with_status(slot_index, state, identity, campaign, lang, msg);
+        return msg;
+    }
+
+    bool load_slot_with_status(std::size_t slot_index,
+                               MatchRuntimeState& out_state,
+                               const MatchContentIdentity& identity,
+                               ClassicLanguage lang,
+                               std::wstring& out_message) {
+        if (!save_dir_) {
+            out_message = std::wstring(extras_pick(
+                lang,
+                L"Pass --save-dir PATH to enable save slots",
+                L"\u0645\u0631\u0651\u0631 --save-dir \u0644\u062A\u0641\u0639\u064A\u0644 \u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638",
+                L"--save-dir \u3092\u6307\u5B9A\u3057\u3066\u30BB\u30FC\u30D6\u6A5F\u80FD\u3092\u6709\u52B9\u5316"));
+            return false;
+        }
+        if (slot_index >= agy::kCampaignSaveSlotCount) {
+            out_message = std::wstring(extras_pick(
+                lang, L"Invalid slot", L"\u062E\u0627\u0646\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629", L"\u7121\u52B9\u306A\u30B9\u30ED\u30C3\u30C8"));
+            return false;
+        }
+        const auto slot_txt = format_slot_number(slot_index, lang);
+        const auto match_file = *save_dir_ / ("slot_" + std::to_string(slot_index) + ".cmjmatch");
+        if (!std::filesystem::exists(match_file)) {
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out_message = L"\u0627\u0644\u062E\u0627\u0646\u0629 " + slot_txt + L" \u0641\u0627\u0631\u063A\u0629";
+                break;
+            case ClassicLanguage::japanese:
+                out_message = L"\u30B9\u30ED\u30C3\u30C8" + slot_txt + L"\u306F\u7A7A\u3067\u3059";
+                break;
+            case ClassicLanguage::english:
+            default:
+                out_message = L"Slot " + slot_txt + L" is empty";
+                break;
+            }
+            return false;
+        }
+        std::ifstream in(match_file, std::ios::binary);
+        if (!in) {
+            out_message = L"Cannot open slot match save";
+            return false;
+        }
+        try {
+            MatchRuntimeState loaded = load_match_save(in, identity);
+            out_state = std::move(loaded);
+        } catch (const std::exception& ex) {
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out_message = L"\u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u062E\u0627\u0646\u0629 " + slot_txt;
+                break;
+            case ClassicLanguage::japanese:
+                out_message = L"\u30B9\u30ED\u30C3\u30C8" + slot_txt + L"\u306E\u8AAD\u8FBC\u306B\u5931\u6557\u3057\u307E\u3057\u305F";
+                break;
+            case ClassicLanguage::english:
+            default:
+                out_message = L"Slot " + slot_txt + L" failed: " + classic_story_utf8_to_wide(ex.what());
+                break;
+            }
+            return false;
+        }
+        if (const auto* rec = save_slots_.slot(slot_index)) {
+            if (rec->difficulty != agy::DifficultyProfileId::custom) {
+                difficulty_ = agy::builtin_difficulty_profile(rec->difficulty);
+            }
+        }
+        highlight_frames_.clear();
+        rewinding_ = false;
+        live_restore_.reset();
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out_message = L"\u062A\u0645 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u062E\u0627\u0646\u0629 " + slot_txt;
+            break;
+        case ClassicLanguage::japanese:
+            out_message = L"\u30B9\u30ED\u30C3\u30C8" + slot_txt + L"\u3092\u8AAD\u307F\u8FBC\u307F\u307E\u3057\u305F";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out_message = L"Loaded Slot " + slot_txt;
+            break;
+        }
+        return true;
     }
 
     std::wstring quick_load_slot(std::size_t slot_index,
                                  MatchRuntimeState& out_state,
                                  const MatchContentIdentity& identity,
                                  ClassicLanguage lang) {
-        if (!save_dir_) {
-            return std::wstring(extras_pick(
-                lang,
-                L"Pass --save-dir PATH to enable save slots",
-                L"\u0645\u0631\u0651\u0631 --save-dir \u0644\u062A\u0641\u0639\u064A\u0644 \u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638",
-                L"--save-dir \u3092\u6307\u5B9A\u3057\u3066\u30BB\u30FC\u30D6\u6A5F\u80FD\u3092\u6709\u52B9\u5316"));
-        }
-        const auto match_file = *save_dir_ / ("slot_" + std::to_string(slot_index) + ".cmjmatch");
-        if (!std::filesystem::exists(match_file)) {
-            return std::wstring(extras_pick(
-                lang,
-                L"Slot 1 is empty",
-                L"\u0627\u0644\u062E\u0627\u0646\u0629 1 \u0641\u0627\u0631\u063A\u0629",
-                L"\u30B9\u30ED\u30C3\u30C81\u306F\u7A7A\u3067\u3059"));
-        }
-        std::ifstream in(match_file, std::ios::binary);
-        if (!in) {
-            return L"Cannot open slot match save";
-        }
-        out_state = load_match_save(in, identity);
-        highlight_frames_.clear();
-        rewinding_ = false;
-        live_restore_.reset();
-        return std::wstring(extras_pick(
-            lang,
-            L"Loaded Slot 1",
-            L"\u062A\u0645 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u062E\u0627\u0646\u0629 1",
-            L"\u30B9\u30ED\u30C3\u30C81\u3092\u8AAD\u307F\u8FBC\u307F\u307E\u3057\u305F"));
+        std::wstring msg;
+        (void)load_slot_with_status(slot_index, out_state, identity, lang, msg);
+        return msg;
     }
+
+    ClassicSaveSlotSummary inspect_save_slot(std::size_t slot_index,
+                                             const MatchContentIdentity& identity,
+                                             ClassicLanguage lang) const {
+        ClassicSaveSlotSummary summary{};
+        summary.slot_index = slot_index;
+        summary.display_slot = static_cast<std::uint8_t>(slot_index + 1u);
+        if (slot_index >= agy::kCampaignSaveSlotCount) {
+            return summary;
+        }
+
+        if (const auto* rec = save_slots_.slot(slot_index)) {
+            summary.has_campaign_record = true;
+            summary.match_stage = rec->campaign.current_stage < 34u ? rec->campaign.current_stage : std::uint8_t{0};
+            summary.difficulty = rec->difficulty;
+            summary.saved_timestamp_utc = rec->saved_timestamp_utc;
+            summary.raw_label = rec->label;
+        }
+
+        if (save_dir_) {
+            const auto match_file = *save_dir_ / ("slot_" + std::to_string(slot_index) + ".cmjmatch");
+            std::error_code ec;
+            if (std::filesystem::exists(match_file, ec) && !ec) {
+                summary.has_match_file = true;
+                std::ifstream in(match_file, std::ios::binary);
+                if (in) {
+                    std::vector<std::uint8_t> raw(
+                        (std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+                    if (raw.size() >= 17u &&
+                        std::string_view(reinterpret_cast<const char*>(raw.data()), 8u) == "CMJMATCH") {
+                        const std::uint8_t version = raw[8];
+                        const std::uint32_t payload_size =
+                            static_cast<std::uint32_t>(raw[9]) |
+                            (static_cast<std::uint32_t>(raw[10]) << 8u) |
+                            (static_cast<std::uint32_t>(raw[11]) << 16u) |
+                            (static_cast<std::uint32_t>(raw[12]) << 24u);
+                        const std::uint32_t expected_crc =
+                            static_cast<std::uint32_t>(raw[13]) |
+                            (static_cast<std::uint32_t>(raw[14]) << 8u) |
+                            (static_cast<std::uint32_t>(raw[15]) << 16u) |
+                            (static_cast<std::uint32_t>(raw[16]) << 24u);
+                        if (version >= 1u && version <= 21u &&
+                            payload_size <= 1024u * 1024u &&
+                            raw.size() == 17u + static_cast<std::size_t>(payload_size)) {
+                            std::vector<std::uint8_t> payload(raw.begin() + 17, raw.end());
+                            if (agy::save_slots_crc32(payload) == expected_crc) {
+                                summary.header_valid = true;
+                                const bool has_nonzero_id = std::any_of(
+                                    identity.begin(), identity.end(),
+                                    [](std::uint8_t b) { return b != 0u; });
+                                if (has_nonzero_id && payload.size() >= identity.size() &&
+                                    std::equal(identity.begin(), identity.end(), payload.begin())) {
+                                    summary.identity_matches = true;
+                                    try {
+                                        std::istringstream iss(
+                                            std::string(reinterpret_cast<const char*>(raw.data()), raw.size()),
+                                            std::ios::binary);
+                                        const auto loaded = load_match_save(iss, identity);
+                                        summary.loadable = true;
+                                        summary.last_sequence = loaded.last_sequence;
+                                        summary.clock_remaining = loaded.session.current.clock.remaining;
+                                        if (loaded.session.score) {
+                                            summary.home_goals = loaded.session.score->left_goals;
+                                            summary.away_goals = loaded.session.score->right_goals;
+                                        }
+                                        if (loaded.session.experience &&
+                                            loaded.session.experience->opponent_stage < 34u) {
+                                            summary.match_stage = loaded.session.experience->opponent_stage;
+                                        }
+                                    } catch (const std::exception&) {
+                                        summary.loadable = false;
+                                        summary.header_valid = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        summary.occupied = summary.has_campaign_record || summary.has_match_file;
+
+        const bool rtl = (lang == ClassicLanguage::arabic);
+        const auto ltr_wrap = [rtl](std::wstring text) -> std::wstring {
+            return rtl ? (L"\u200e" + text + L"\u200e") : text;
+        };
+        const auto slot_num = ltr_wrap(std::to_wstring(summary.display_slot));
+
+        if (!summary.occupied) {
+            summary.status_tag = std::wstring(extras_pick(
+                lang, L"EMPTY", L"\u0641\u0627\u0631\u063A\u0629", L"\u7A7A\u304D"));
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                summary.display_line = L"\u0627\u0644\u062E\u0627\u0646\u0629 " + slot_num + L"  [" + summary.status_tag + L"]";
+                break;
+            case ClassicLanguage::japanese:
+                summary.display_line = L"\u30B9\u30ED\u30C3\u30C8 " + slot_num + L"  [" + summary.status_tag + L"]";
+                break;
+            case ClassicLanguage::english:
+            default:
+                summary.display_line = L"Slot " + slot_num + L"  [" + summary.status_tag + L"]";
+                break;
+            }
+            return summary;
+        }
+
+        if (summary.has_match_file) {
+            if (!summary.header_valid) {
+                summary.status_tag = std::wstring(extras_pick(
+                    lang, L"BAD HDR", L"\u0631\u0623\u0633 \u062A\u0627\u0644\u0641", L"\u30D8\u30C3\u30C0\u7834\u640D"));
+            } else if (!summary.identity_matches) {
+                summary.status_tag = std::wstring(extras_pick(
+                    lang, L"MISMATCH", L"\u062A\u0639\u0627\u0631\u0636", L"\u4E0D\u4E00\u81F4"));
+            } else if (summary.loadable) {
+                summary.status_tag = std::wstring(extras_pick(
+                    lang, L"OK", L"\u062C\u0627\u0647\u0632", L"\u6709\u52B9"));
+            } else {
+                summary.status_tag = std::wstring(extras_pick(
+                    lang, L"ERR", L"\u062E\u0637\u0623", L"\u30A8\u30E9\u30FC"));
+            }
+        } else {
+            summary.status_tag = std::wstring(extras_pick(
+                lang, L"META", L"\u0628\u064A\u0627\u0646\u0627\u062A", L"\u30E1\u30BF"));
+        }
+
+        const std::wstring stage_num = ltr_wrap(std::to_wstring(static_cast<unsigned>(summary.match_stage) + 1u));
+        const std::wstring score_txt = (summary.home_goals && summary.away_goals)
+            ? ltr_wrap(std::to_wstring(*summary.home_goals) + L"-" + std::to_wstring(*summary.away_goals))
+            : L"?-?";
+        const std::wstring clk_txt = summary.clock_remaining
+            ? ltr_wrap(std::to_wstring(*summary.clock_remaining))
+            : L"--";
+        const std::wstring diff_txt = localized_difficulty_name(summary.difficulty, lang);
+        const std::wstring ts_txt = format_utc_timestamp(summary.saved_timestamp_utc, lang);
+
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            summary.display_line =
+                L"\u0627\u0644\u062E\u0627\u0646\u0629 " + slot_num +
+                L" \u00B7 \u0645 " + stage_num +
+                L" \u00B7 " + score_txt +
+                L" \u00B7 \u0648 " + clk_txt +
+                L" \u00B7 " + diff_txt +
+                L" \u00B7 " + ts_txt +
+                L" [" + summary.status_tag + L"]";
+            break;
+        case ClassicLanguage::japanese:
+            summary.display_line =
+                L"\u30B9\u30ED\u30C3\u30C8" + slot_num +
+                L" \u00B7 S" + stage_num +
+                L" \u00B7 " + score_txt +
+                L" \u00B7 \u6642" + clk_txt +
+                L" \u00B7 " + diff_txt +
+                L" \u00B7 " + ts_txt +
+                L" [" + summary.status_tag + L"]";
+            break;
+        case ClassicLanguage::english:
+        default:
+            summary.display_line =
+                L"Slot " + slot_num +
+                L" \u00B7 Stg " + stage_num +
+                L" \u00B7 " + score_txt +
+                L" \u00B7 Clk " + clk_txt +
+                L" \u00B7 " + diff_txt +
+                L" \u00B7 " + ts_txt +
+                L" [" + summary.status_tag + L"]";
+            break;
+        }
+        return summary;
+    }
+
+    std::array<ClassicSaveSlotSummary, agy::kCampaignSaveSlotCount> inspect_all_save_slots(
+        const MatchContentIdentity& identity,
+        ClassicLanguage lang) const {
+        std::array<ClassicSaveSlotSummary, agy::kCampaignSaveSlotCount> out{};
+        for (std::size_t i = 0; i < agy::kCampaignSaveSlotCount; ++i) {
+            out[i] = inspect_save_slot(i, identity, lang);
+        }
+        return out;
+    }
+
+    const ClassicSaveBrowserOverlay& save_browser() const noexcept { return save_browser_; }
+    ClassicSaveBrowserOverlay& mutable_save_browser() noexcept { return save_browser_; }
 
     const agy::CampaignSaveSlots& save_slots() const noexcept { return save_slots_; }
 
@@ -370,8 +828,122 @@ private:
     std::size_t rewind_cursor_ = 0u;
     std::optional<std::filesystem::path> save_dir_{};
     agy::CampaignSaveSlots save_slots_{};
+    ClassicSaveBrowserOverlay save_browser_{};
     bool frontend_active_ = false;
     agy::FrontEndShell shell_{};
 };
+
+inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extras,
+                                            const MatchContentIdentity& identity,
+                                            ClassicLanguage lang) {
+    active_ = true;
+    status_message_.clear();
+    refresh(extras, identity, lang);
+}
+
+inline void ClassicSaveBrowserOverlay::toggle(const ClassicHostOfflineExtras& extras,
+                                              const MatchContentIdentity& identity,
+                                              ClassicLanguage lang) {
+    if (active_) {
+        close();
+    } else {
+        open(extras, identity, lang);
+    }
+}
+
+inline void ClassicSaveBrowserOverlay::refresh(const ClassicHostOfflineExtras& extras,
+                                               const MatchContentIdentity& identity,
+                                               ClassicLanguage lang) {
+    slots_ = extras.inspect_all_save_slots(identity, lang);
+}
+
+inline ClassicSaveBrowserResult ClassicSaveBrowserOverlay::save_selected(
+    ClassicHostOfflineExtras& extras,
+    const MatchRuntimeState& state,
+    const MatchContentIdentity& identity,
+    const ClassicCampaignState& campaign,
+    ClassicLanguage lang) {
+    action_ = ClassicSaveBrowserAction::save;
+    std::wstring msg;
+    const bool ok = extras.save_slot_with_status(cursor_, state, identity, campaign, lang, msg);
+    status_message_ = std::move(msg);
+    refresh(extras, identity, lang);
+    return ok ? ClassicSaveBrowserResult::saved : ClassicSaveBrowserResult::failed;
+}
+
+inline ClassicSaveBrowserResult ClassicSaveBrowserOverlay::load_selected(
+    ClassicHostOfflineExtras& extras,
+    MatchRuntimeState& out_state,
+    const MatchContentIdentity& identity,
+    ClassicLanguage lang) {
+    action_ = ClassicSaveBrowserAction::load;
+    std::wstring msg;
+    const bool ok = extras.load_slot_with_status(cursor_, out_state, identity, lang, msg);
+    status_message_ = std::move(msg);
+    refresh(extras, identity, lang);
+    if (ok) {
+        active_ = false;
+        return ClassicSaveBrowserResult::loaded;
+    }
+    return ClassicSaveBrowserResult::failed;
+}
+
+inline ClassicSaveBrowserResult ClassicSaveBrowserOverlay::confirm_selected(
+    ClassicHostOfflineExtras& extras,
+    MatchRuntimeState& in_out_state,
+    const MatchContentIdentity& identity,
+    const ClassicCampaignState& campaign,
+    ClassicLanguage lang) {
+    if (action_ == ClassicSaveBrowserAction::load) {
+        return load_selected(extras, in_out_state, identity, lang);
+    }
+    return save_selected(extras, in_out_state, identity, campaign, lang);
+}
+
+inline std::wstring ClassicSaveBrowserOverlay::title_text(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Save Slots (1-8)",
+        L"\u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638 (\u200e1-8\u200e)",
+        L"\u30BB\u30FC\u30D6\u30B9\u30ED\u30C3\u30C8 (1-8)"));
+}
+
+inline std::wstring ClassicSaveBrowserOverlay::mode_badge_text(ClassicLanguage lang) const {
+    if (action_ == ClassicSaveBrowserAction::load) {
+        return std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"MODE: LOAD",
+            L"\u0627\u0644\u0648\u0636\u0639: \u062A\u062D\u0645\u064A\u0644",
+            L"\u30E2\u30FC\u30C9: \u8AAD\u8FBC"));
+    }
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"MODE: SAVE",
+        L"\u0627\u0644\u0648\u0636\u0639: \u062D\u0641\u0638",
+        L"\u30E2\u30FC\u30C9: \u4FDD\u5B58"));
+}
+
+inline std::wstring ClassicSaveBrowserOverlay::controls_hint_text(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Up/Down Slot \u00B7 Left/Right Mode \u00B7 S Save \u00B7 L Load \u00B7 Enter/Z Apply \u00B7 Esc/F10 Close",
+        L"\u0623\u0639\u0644\u0649/\u0623\u0633\u0641\u0644 \u062E\u0627\u0646\u0629 \u00B7 \u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631 \u0627\u0644\u0648\u0636\u0639 \u00B7 S \u062D\u0641\u0638 \u00B7 L \u062A\u062D\u0645\u064A\u0644 \u00B7 Enter/Z \u062A\u0646\u0641\u064A\u0630 \u00B7 Esc/F10 \u0625\u063A\u0644\u0627\u0642",
+        L"\u4E0A\u4E0B \u30B9\u30ED\u30C3\u30C8 \u00B7 \u5DE6\u53F3 \u5207\u66FF \u00B7 S \u4FDD\u5B58 \u00B7 L \u8AAD\u8FBC \u00B7 Enter/Z \u6C7A\u5B9A \u00B7 Esc/F10 \u9589\u3058\u308B"));
+}
+
+inline std::wstring ClassicSaveBrowserOverlay::no_save_dir_hint(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Pass --save-dir PATH to enable save slots",
+        L"\u0645\u0631\u0651\u0631 --save-dir \u0644\u062A\u0641\u0639\u064A\u0644 \u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638",
+        L"--save-dir \u3092\u6307\u5B9A\u3057\u3066\u30BB\u30FC\u30D6\u6A5F\u80FD\u3092\u6709\u52B9\u5316"));
+}
+
+inline std::wstring ClassicSaveBrowserOverlay::slot_row_text(std::size_t index, ClassicLanguage lang) const {
+    if (index >= kSlotCount) {
+        return {};
+    }
+    return classic_menu_item_text(slots_[index].display_line, index == cursor_, lang);
+}
 
 } // namespace captain
