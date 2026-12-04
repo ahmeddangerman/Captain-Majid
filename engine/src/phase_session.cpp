@@ -101,11 +101,24 @@ void validate_lifecycle_context(const PhaseSessionState& state) {
      *c.period27!=static_cast<std::uint8_t>(*resolution.next_period)))
   throw std::invalid_argument("Lifecycle interval contradicts its consumed period decision");
 }
+struct ObservedFieldClock {
+ std::uint8_t side;
+ std::uint8_t owner;
+ std::uint8_t x;
+ std::uint8_t y;
+ std::uint16_t clock;
+};
+bool matches_field_clock(const FieldPhaseState& f,const MatchClockState& c,
+ const ObservedFieldClock& entry) noexcept {
+ return f.side==entry.side && f.ball_owner==entry.owner &&
+  f.ball_x==entry.x && f.ball_y==entry.y && c.remaining==entry.clock;
+}
 // Shared boundary predicate for the legacy route1 clock-113 presentation phases.
 bool is_route1_pending_presentation_boundary(const PhaseSessionState& state) noexcept {
+ static constexpr ObservedFieldClock kRoute1PendingBoundary{11,12,53,132,113};
  const auto& f=state.current.field;
- return f.side==11 && f.ball_owner==12 && f.ball_x==53 && f.ball_y==132 &&
-  state.current.clock.remaining==113 && state.action && state.action->action==0 &&
+ return matches_field_clock(f,state.current.clock,kRoute1PendingBoundary) &&
+  state.action && state.action->action==0 &&
   state.action->menu_route==1 && state.action->power==7 && state.recovery &&
   state.recovery->attack_subtype==1 && state.recovery->ball_variant==1 &&
   state.area_defense && state.area_defense->actions[0]==4 &&
@@ -1784,12 +1797,12 @@ void validate_phase_session(const PhaseSessionState& state) {
     if (ordinary_human_target) {
         const auto& field = state.current.field;
         if (!state.action || !state.recovery || !state.control || !state.experience || !state.scheduling ||
-            !state.human_pass_cursor || state.human_pass_steps || field.side != 0 || (field.ball_owner == 0 ? phase != 331 : field.ball_owner > 10) || field.selected_defenders > 5 ||
+            !state.human_pass_cursor || state.human_pass_steps || field.side != 0 || (!field.ball_owner ? phase != 331 : field.ball_owner > 10) || field.selected_defenders > 5 ||
             state.action->action != 1 || (state.action->menu_route != 0 && !area_human_pass) || (phase <= 332 ? state.current.clock.ball_mode != 129 : mixed_ordinary_ball_mode ? (state.current.clock.ball_mode != 0 && state.current.clock.ball_mode != 129) : state.current.clock.ball_mode != 0) ||
             (state.special_move_context && phase<=332?state.recovery->attack_subtype>=64:
              phase>=335 ? (state.recovery->attack_subtype != 0 && state.recovery->attack_subtype != 128) : state.recovery->attack_subtype != 0) || *state.human_pass_cursor >= 240 ||
             field_cell_at(field.ball_x, field.ball_y) != field.ball_cell ||
-            (field.ball_owner == 0 ? field.keepers[0].penalty_duration != field.ball_x :
+            (!field.ball_owner ? field.keepers[0].penalty_duration != field.ball_x :
              ((field.motion[field_motion_index(field.ball_owner)].x >> 8) != field.ball_x ||
               (field.motion[field_motion_index(field.ball_owner)].y >> 8) != field.ball_y)))
             throw std::invalid_argument("Invalid ordinary human pass target boundary");
@@ -2984,7 +2997,7 @@ void validate_phase_session(const PhaseSessionState& state) {
         state.phase == FieldSessionPhase::keeper_area_recovered_owner || clearance || keeper_possession || goal_restart || kickoff_placed;
     if (bool(state.clearance_flight) != clearance)
         throw std::invalid_argument("Clearance flight phase requires exactly one setup context");
-    if (transitional_clearance && (state.current.field.side != 11 || state.current.field.ball_owner == 0 || state.current.field.ball_owner >= 11))
+    if (transitional_clearance && (state.current.field.side != 11 || !state.current.field.ball_owner || state.current.field.ball_owner >= 11))
         throw std::invalid_argument("Clearance requires the original side0 carrier and active side11");
     if (bool(state.clearance_race) != race_pending)
         throw std::invalid_argument("Race handoff requires exactly one race context");
@@ -3088,7 +3101,7 @@ void validate_phase_session(const PhaseSessionState& state) {
         state.current.field.selected_defenders != 0)
         throw std::invalid_argument("Recovery continuation requires zero selected defenders");
     if (static_cast<unsigned>(state.phase) >= 6 && state.phase != FieldSessionPhase::selected_boundary_restart) {
-        if(!goal_restart_area && !keeper_possession && !captured_initial_kickoff && !((state.phase==FieldSessionPhase::control_ready || state.phase==FieldSessionPhase::action_menu_pending || state.phase==FieldSessionPhase::human_action_menu || state.phase==FieldSessionPhase::attack_choice_pending || state.phase==FieldSessionPhase::ordinary_human_pass_target) && state.current.field.side==0 && state.current.field.ball_owner==0)) field_motion_index(state.current.field.ball_owner);
+        if(!goal_restart_area && !keeper_possession && !captured_initial_kickoff && !((state.phase==FieldSessionPhase::control_ready || state.phase==FieldSessionPhase::action_menu_pending || state.phase==FieldSessionPhase::human_action_menu || state.phase==FieldSessionPhase::attack_choice_pending || state.phase==FieldSessionPhase::ordinary_human_pass_target) && state.current.field.side==0 && !state.current.field.ball_owner)) field_motion_index(state.current.field.ball_owner);
         if (!transitional_clearance && !goal_restart && !player19_goal_possession && phase!=301 && phase!=302 && phase!=225 && phase!=226 && (state.current.field.ball_owner < 11 ? 0 : 11) != state.current.field.side)
             throw std::invalid_argument("Recovered owner must belong to the possession side");
         const auto& field = state.current.field;
@@ -3164,7 +3177,7 @@ void validate_phase_session(const PhaseSessionState& state) {
        state.area_contact->defender_power!=18 || state.area_contact->cost!=60 || state.area_contact->strength || state.area_contact->loss || state.area_contact->weakened ||
        state.area_contact->score!=(((phase==111 || phase==112) || phase>=253) ? 255 : 0) || state.area_contact->result || state.area_sequence_result!=(((phase==111 || phase==112) || phase>=253) ? 0 : 255)))
         throw std::invalid_argument("Invalid sampled player3 defender comparison");
-    if (static_cast<unsigned>(state.phase) >= 20 && phase!=513 && phase!=514 && phase!=515 && phase!=516 && phase!=517 && !(phase>=499 && phase<=503) && !(phase>=427 && phase<=466) && !(phase>=415 && phase<=420) && phase!=350 && phase!=352 && phase!=353 && phase!=354 && phase!=355 && phase!=356 && phase!=357 && phase!=358 && phase!=359 && phase!=360 && phase!=361 && phase!=362 && phase!=363 && phase!=364 && !(phase>=365 && phase<=391) && !postgoal_opponent_action && !ordinary_human_target && !score23_human_pass && !score24_dribble && !score25_human_pass && !player14_pass && !state.human_defense_choices && !(phase>=194 && phase<=255) && phase!=111 && phase!=112 && !area_flight && !area_action4 && !area_action6 && !(phase>=65 && phase<=95) && !captured_interval_kickoff && !(phase==57 && state.current.field.side==0 && state.current.field.ball_owner==0 && state.action->action==1 && (state.recovery->ball_variant==1 || state.recovery->ball_variant==2)) && state.action->action != 0)
+    if (static_cast<unsigned>(state.phase) >= 20 && phase!=513 && phase!=514 && phase!=515 && phase!=516 && phase!=517 && !(phase>=499 && phase<=503) && !(phase>=427 && phase<=466) && !(phase>=415 && phase<=420) && phase!=350 && phase!=352 && phase!=353 && phase!=354 && phase!=355 && phase!=356 && phase!=357 && phase!=358 && phase!=359 && phase!=360 && phase!=361 && phase!=362 && phase!=363 && phase!=364 && !(phase>=365 && phase<=391) && !postgoal_opponent_action && !ordinary_human_target && !score23_human_pass && !score24_dribble && !score25_human_pass && !player14_pass && !state.human_defense_choices && !(phase>=194 && phase<=255) && phase!=111 && phase!=112 && !area_flight && !area_action4 && !area_action6 && !(phase>=65 && phase<=95) && !captured_interval_kickoff && !(phase==57 && state.current.field.side==0 && !state.current.field.ball_owner && state.action->action==1 && (state.recovery->ball_variant==1 || state.recovery->ball_variant==2)) && state.action->action != 0)
         throw std::invalid_argument("Only ordinary shots are supported at attack-prepared phase");
 }
 

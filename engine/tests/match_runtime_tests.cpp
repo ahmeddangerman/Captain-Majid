@@ -7888,6 +7888,7 @@ static void test_lifecycle_bypasses_legacy_recording_guards(const captain::Match
  using namespace captain;
  auto content=std::make_unique<MatchContent>(original);
  content->data->movement->profiles.speeds.resize(1);
+ content->data->field_players.ordinary[1]=0;
  content->data->control_movement->carrier_speeds[0]=257;
  auto setup_clock122=[&](bool with_lifecycle) {
   auto state=std::make_unique<MatchRuntimeState>(input);
@@ -7897,9 +7898,13 @@ static void test_lifecycle_bypasses_legacy_recording_guards(const captain::Match
   state->session.current.field.ball_x=52;
   state->session.current.field.ball_y=116;
   state->session.current.field.ball_cell=field_cell_at(52,116);
+  state->session.current.field.roster[3].type=1;
+  auto& motion3=state->session.current.field.motion[field_motion_index(3)];
+  motion3.x=(52u<<8)|206u;
+  motion3.y=(116u<<8)|241u;
   state->session.current.clock.remaining=122;
   state->session.control->controlled_player=3;
-  state->session.control->decision_timer=1;
+  state->session.control->decision_timer=0;
   state->ball_fraction=MatchBallFraction{206,241};
   if(with_lifecycle)
    state->session.lifecycle=ClassicMatchLifecycleContext{
@@ -7908,10 +7913,12 @@ static void test_lifecycle_bypasses_legacy_recording_guards(const captain::Match
  };
  auto legacy=setup_clock122(false);
  const auto legacy_step=step_match(*legacy,client_input(*legacy,1,0),*content);
- assert(legacy_step.unsupported==UnsupportedCapability::opponent_execution);
+ if(legacy_step.unsupported!=UnsupportedCapability::opponent_execution)
+  throw std::runtime_error("!lifecycle clock122 fixture did not reject as expected");
  auto live=setup_clock122(true);
  const auto live_step=step_match(*live,client_input(*live,1,0),*content);
- assert(!live_step.unsupported && live_step.state.session.current.field.ball_x==53);
+ if(live_step.unsupported || live_step.state.session.current.field.ball_x!=53)
+  throw std::runtime_error("lifecycle session was rejected or failed to advance at legacy clock122 coordinates");
 }
 
 int main(int argc,char** argv) try {
