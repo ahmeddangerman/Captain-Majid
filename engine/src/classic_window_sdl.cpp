@@ -14,6 +14,7 @@
 #include "captain/match_save.hpp"
 #include "captain/restart_execution_provider.hpp"
 #include "classic_host_audio.hpp"
+#include "classic_host_story.hpp"
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
 #include "match_display_aspect.hpp"
@@ -73,7 +74,7 @@ void advance_tick_deadline(Clock::time_point& next,Clock::time_point now) {
 struct Options {
     fs::path pack;
     std::optional<fs::path> resume,watch,distance,velocity,record,render,restart_provider,password_content;
-    std::optional<fs::path> sprite_pack,chr_rom,audio_pack;
+    std::optional<fs::path> sprite_pack,chr_rom,audio_pack,story_pack,trigger_pack;
     std::optional<std::uint64_t> replay_sequence;
     std::uint32_t seed=3;
     int width=960;
@@ -81,6 +82,7 @@ struct Options {
     ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
     bool socd=false;
     bool no_audio=false;
+    bool story_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -108,6 +110,10 @@ Options parse(int argc,char** argv) {
             result.no_audio=true;
             continue;
         }
+        if(option=="--story-preview" && !result.story_preview) {
+            result.story_preview=true;
+            continue;
+        }
         if(i==argc)throw std::invalid_argument("Missing value for "+option);
         const std::string_view value=argv[i++];
         if(option=="--distance" && !result.distance)result.distance=fs::u8path(value);
@@ -117,6 +123,8 @@ Options parse(int argc,char** argv) {
         else if(option=="--sprite-pack" && !result.sprite_pack)result.sprite_pack=fs::u8path(value);
         else if(option=="--chr-rom" && !result.chr_rom)result.chr_rom=fs::u8path(value);
         else if(option=="--audio-pack" && !result.audio_pack)result.audio_pack=fs::u8path(value);
+        else if(option=="--story-pack" && !result.story_pack)result.story_pack=fs::u8path(value);
+        else if(option=="--trigger-pack" && !result.trigger_pack)result.trigger_pack=fs::u8path(value);
         else if(option=="--record" && !result.record)result.record=fs::u8path(value);
         else if(option=="--render-check" && !result.render)result.render=fs::u8path(value);
         else if(option=="--camera" && !have_camera) {
@@ -220,6 +228,7 @@ struct Match {
     ClassicInputMap input_map{};
     bool socd=false;
     bool debug_overlay=false;
+    mutable ClassicHostStoryController story{};
     ClassicAudioMixer audio_mixer{};
     ClassicAudioEventRouter audio_router{};
     bool no_audio=false;
@@ -327,6 +336,8 @@ void load(Match& match,const Options& options) {
         if(fs::is_directory(*options.audio_pack))match.audio_mixer.load_audio_pack_from_directory(*options.audio_pack);
         else match.audio_mixer.load_audio_pack(*options.audio_pack);
     }
+    if(options.story_pack)match.story.load_story_pack(*options.story_pack);
+    if(options.trigger_pack)match.story.load_trigger_pack(*options.trigger_pack);
     match.sprite_renderer.reset();
     if(options.sprite_pack || options.chr_rom) {
         match.sprite_renderer.emplace();
@@ -373,6 +384,15 @@ void load(Match& match,const Options& options) {
         match.state=std::move(start.state);
     }
     sync_telemetry_on_load(match);
+    if(options.story_preview && !options.watch) {
+        match.story.preview_entry_scene();
+        if(options.render) {
+            match.story.set_speed_mode(ClassicDialogueSpeedMode::instant);
+            match.story.tick();
+        }
+    } else if(match.story.is_story_enabled() && !options.watch && !options.render) {
+        match.story.observe_match_state(match.state.session,match.stats,&match.audio_mixer);
+    }
 }
 
 MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
@@ -1444,7 +1464,32 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         fill(renderer,pitch.x,pitch.y-24,pitch.w,20,ink);
         cache.draw_label(renderer,wdbg,dbg,pitch.x+6,pitch.y-22,pitch.w-12,16,13,gold,false,false,false,false);
     }
-    if(paused || !message.empty()) {
+    if(match.story.active()) {
+        const auto box=match.story.current_box_view(match.language);
+        const int bx=pitch.x+14,by=pitch.y+pitch.h-150,bw=pitch.w-28,bh=138;
+        fill(renderer,bx,by,bw,bh,ink);
+        outline(renderer,{bx,by,bw,bh},paper);
+        outline(renderer,{bx+3,by+3,bw-6,bh-6},gold);
+        if(!box.speaker.empty()) {
+            const int sx=box.right_to_left ? bx+160 : bx+14;
+            cache.draw_label(renderer,box.speaker,"Speaker",sx,by+10,bw-176,22,16,gold,true,box.right_to_left,false,false);
+        }
+        if(!box.status_badge.empty()) {
+            const int badge_x=box.right_to_left ? bx+14 : bx+bw-154;
+            cache.draw_label(renderer,box.status_badge,"AUTO",badge_x,by+10,140,20,13,paper,true,!box.right_to_left,false,false);
+        }
+        cache.draw_label(renderer,box.body_with_indicator,"Story dialogue",bx+14,by+36,bw-28,box.waiting_for_choice ? 46 : 74,16,paper,false,box.right_to_left,false,true);
+        if(box.waiting_for_choice && !box.choice_labels.empty()) {
+            const int col_w=(bw-28)/static_cast<int>(std::max<std::size_t>(1u,box.choice_labels.size()));
+            for(std::size_t i=0;i<box.choice_labels.size() && i<3u;++i) {
+                const bool selected=i==box.selected_choice_index;
+                const int cx=box.right_to_left ? (bx+bw-14-(static_cast<int>(i)+1)*col_w) : (bx+14+static_cast<int>(i)*col_w);
+                cache.draw_label(renderer,classic_menu_item_text(box.choice_labels[i],selected,match.language),"Choice",cx,by+86,col_w-6,22,15,selected?gold:paper,selected,box.right_to_left,false,false);
+            }
+        }
+        cache.draw_label(renderer,box.controls_hint,"Z Next | F4 Auto | Tab Speed | X Skip",bx+14,by+bh-22,bw-28,16,12,paper,false,!box.right_to_left,false,false);
+    }
+    if((paused && !match.story.active()) || !message.empty()) {
         fill(renderer,0,664,width,56,ink);
         const std::wstring wmsg=message.empty()
             ? (std::wstring(classic_banner_text(ClassicBannerKind::paused,match.language))+L" - "+
@@ -1625,6 +1670,17 @@ int play(const Options& options,Match& match) {
                     match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
                 } else if(scancode==SDL_SCANCODE_F3) {
                     match.debug_overlay=!match.debug_overlay;
+                } else if(scancode==SDL_SCANCODE_F4) {
+                    match.story.toggle_auto_next();
+                } else if(scancode==SDL_SCANCODE_F7) {
+                    if(match.story.active())(void)match.story.skip_all();
+                    else match.story.preview_entry_scene();
+                } else if(match.story.active()) {
+                    if(scancode==SDL_SCANCODE_TAB)match.story.cycle_speed_mode();
+                    else if(scancode==SDL_SCANCODE_Z || scancode==SDL_SCANCODE_RETURN || scancode==SDL_SCANCODE_KP_ENTER)match.story.confirm();
+                    else if(scancode==SDL_SCANCODE_X)(void)match.story.skip_scene();
+                    else if(scancode==SDL_SCANCODE_UP || scancode==SDL_SCANCODE_LEFT)match.story.move_choice(-1);
+                    else if(scancode==SDL_SCANCODE_DOWN || scancode==SDL_SCANCODE_RIGHT)match.story.move_choice(1);
                 } else if(scancode==SDL_SCANCODE_M) {
                     match.audio_mixer.set_muted(!match.audio_mixer.is_muted());
                 } else if((scancode==SDL_SCANCODE_T || scancode==SDL_SCANCODE_BACKSPACE) &&
@@ -1670,9 +1726,18 @@ int play(const Options& options,Match& match) {
             sync_classic_match_flow(match.view_state(),match.flow);
             match.audio_router.observe(match.view_state(),replay->pass_outcome(),match.audio_mixer);
             redraw=true;
+        } else if(!replay && !input.paused && match.story.active() && paced.nmi_frames>0u) {
+            for(unsigned f=0;f<paced.nmi_frames && match.story.active();++f) {
+                match.story.tick(&match.audio_mixer);
+            }
+            (void)input.take(match.state);
+            redraw=true;
         } else if(!replay && !input.paused && paced.logic_steps>0u) {
             for(unsigned step=0;step<paced.logic_steps && !stopped;++step) {
-                if(tactics_active(match) || match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
+                if(match.story.active()) {
+                    (void)input.take(match.state);
+                    redraw=true;
+                } else if(tactics_active(match) || match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
                     (void)input.take(match.state);
                     redraw=true;
                 } else {
@@ -1689,6 +1754,7 @@ int play(const Options& options,Match& match) {
                                 detail=std::move(result.diagnostic);
                             } else {
                                 match.audio_router.observe(match.state,result.pass_outcome,match.audio_mixer);
+                                match.story.observe_match_state(match.state.session,match.stats,&match.audio_mixer);
                             }
                         }
                     } catch(const std::exception& e) {message=std::string("Play stopped: ")+e.what();}

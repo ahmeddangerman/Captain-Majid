@@ -1,4 +1,5 @@
 #include "captain/classic_agy_story_dialogue.hpp"
+#include "../src/classic_host_story.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -776,6 +777,49 @@ void test_binary_save_restore_and_atomic_errors() {
     }
 }
 
+void test_host_story_controller_rtl_and_triggers() {
+    captain::ClassicHostStoryController story{};
+    CHECK(!story.active());
+    CHECK(!story.auto_next());
+    CHECK(story.speed_mode() == captain::ClassicDialogueSpeedMode::normal_1x);
+
+    // Toggle speed and auto-next cleanly.
+    story.toggle_auto_next();
+    CHECK(story.auto_next());
+    story.cycle_speed_mode();
+    CHECK(story.speed_mode() == captain::ClassicDialogueSpeedMode::fast_2x);
+    story.cycle_speed_mode();
+    CHECK(story.speed_mode() == captain::ClassicDialogueSpeedMode::instant);
+
+    // Trigger kickoff story beat automatically when story triggers are enabled.
+    story.set_story_enabled(true);
+    captain::PhaseSessionState session{};
+    session.phase = captain::FieldSessionPhase::goal_kickoff_pending;
+    captain::ClassicMatchStats stats{};
+    story.observe_match_state(session, stats);
+    CHECK(story.active());
+
+    story.tick();
+    const auto ar_box = story.current_box_view(captain::ClassicLanguage::arabic);
+    CHECK(ar_box.active);
+    CHECK(ar_box.right_to_left);
+    CHECK(ar_box.page_fully_revealed);
+    // Arabic speaker uses transliterated Japanese name (تسوباسا) and logical-end advance indicator.
+    CHECK(ar_box.speaker.find(L"\u062A\u0633\u0648\u0628\u0627\u0633\u0627") != std::wstring::npos);
+    CHECK(!ar_box.body_with_indicator.empty());
+    CHECK(ar_box.body_with_indicator.back() == L'\u25cf');
+
+    // Auto-next advances once the hold counter expires.
+    for (unsigned i = 0; i < captain::ClassicHostStoryController::kAutoNextHoldTicks; ++i) {
+        story.tick();
+    }
+    const auto line1_box = story.current_box_view(captain::ClassicLanguage::japanese);
+    CHECK(line1_box.active);
+    CHECK(!line1_box.right_to_left);
+    CHECK(story.skip_all());
+    CHECK(!story.active());
+}
+
 } // namespace
 
 int main() {
@@ -788,6 +832,7 @@ int main() {
     test_cutscene_runner_playback_and_choices();
     test_skip_policies();
     test_binary_save_restore_and_atomic_errors();
+    test_host_story_controller_rtl_and_triggers();
 
     if (g_failures > 0) {
         std::cerr << "classic_agy_story_dialogue_tests: " << g_failures
@@ -795,6 +840,6 @@ int main() {
         return 1;
     }
     std::cout << "classic_agy_story_dialogue_tests: all " << g_assertions
-              << " assertions passed across 9 test groups.\n";
+              << " assertions passed across 10 test groups.\n";
     return 0;
 }

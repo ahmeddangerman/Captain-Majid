@@ -29,6 +29,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include "classic_host_audio.hpp"
+#include "classic_host_story.hpp"
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
 #include "match_display_aspect.hpp"
@@ -386,6 +387,7 @@ struct App {
  std::uint8_t classic_combined_held=0;
  Win32GdiCache backbuffer_cache{};
  ClassicNmiFrameAccumulator classic_timing{};
+ mutable ClassicHostStoryController story{};
  ClassicAudioMixer audio_mixer{};
  ClassicAudioEventRouter audio_router{};
  Win32WaveOutPlayer wave_out{};
@@ -1475,6 +1477,35 @@ void render_pass_notice(HDC dc,const App& app,PracticeLanguage language) {
  fill(dc,425,724,3,30,outcome->home_team ? home : away);
  label(dc,pass_outcome_text(*outcome,language),433,724,334,30,18,ink,true,style);
 }
+void render_classic_story_box(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
+ const auto box=app.story.current_box_view(language);
+ if(!box.active)return;
+ const int bx=pitch_left+18,by=468,bw=pitch_w-36,bh=152;
+ const UINT reading=box.right_to_left ? DT_RTLREADING : 0;
+ const UINT main_align=DT_TOP|DT_WORDBREAK|reading|(box.right_to_left ? DT_RIGHT : DT_LEFT);
+ const UINT opp_align=DT_TOP|reading|(box.right_to_left ? DT_LEFT : DT_RIGHT);
+ fill(dc,bx,by,bw,bh,ink);
+ outline(dc,bx,by,bw,bh,paper,3);
+ outline(dc,bx+4,by+4,bw-8,bh-8,gold,1);
+ if(!box.speaker.empty()) {
+  const int sx=box.right_to_left ? bx+200 : bx+16;
+  label(dc,box.speaker,sx,by+12,bw-216,24,18,gold,true,main_align);
+ }
+ if(!box.status_badge.empty()) {
+  const int badge_x=box.right_to_left ? bx+16 : bx+bw-190;
+  label(dc,box.status_badge,badge_x,by+12,174,22,14,RGB(168,215,190),true,opp_align);
+ }
+ label(dc,box.body_with_indicator,bx+16,by+40,bw-32,box.waiting_for_choice ? 52 : 84,18,paper,false,main_align);
+ if(box.waiting_for_choice && !box.choice_labels.empty()) {
+  const int col_w=(bw-40)/static_cast<int>(std::max<std::size_t>(1u,box.choice_labels.size()));
+  for(std::size_t i=0;i<box.choice_labels.size() && i<3u;++i) {
+   const bool selected=i==box.selected_choice_index;
+   const int cx=box.right_to_left ? (bx+bw-20-(static_cast<int>(i)+1)*col_w) : (bx+20+static_cast<int>(i)*col_w);
+   label(dc,classic_menu_item_text(box.choice_labels[i],selected,language),cx,by+96,col_w-8,24,16,selected?gold:paper,selected,main_align);
+  }
+ }
+ label(dc,box.controls_hint,bx+16,by+bh-26,bw-32,18,13,RGB(185,204,196),false,opp_align);
+}
 void render(HDC dc,const App& app) {
  if(app.practice_setup){render_practice_setup(dc,app);return;}
  if(app.practice || app.playback){
@@ -1743,7 +1774,7 @@ void render(HDC dc,const App& app) {
   const auto status=app.problem.empty() ? std::wstring(classic_banner_text(status_banner,language))+L"\n"+
                     classic_replay_step_text(state.last_sequence,replay.last_sequence(),language) : app.problem;
   label(dc,status,panel_x,570,285,64,18,ink,true,wrapped);
- } else if(app.paused){
+ } else if(app.paused && !app.story.active()){
   fill(dc,288,292,520,158,ink);outline(dc,288,292,520,158,gold,3);
   const auto status_banner=app.problem.empty() ? Banner::paused : Banner::play_stopped;
   label(dc,classic_banner_text(status_banner,language),312,309,470,38,27,paper,true,aligned);
@@ -1756,6 +1787,7 @@ void render(HDC dc,const App& app) {
   label(dc,message,312,354,470,80,18,paper,false,wrapped);
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
+ if(app.story.active())render_classic_story_box(dc,app,language,pitch_left);
  if(app.debug_overlay) {
   const auto b=match_ball_view(state);
   const auto stg=state.session.experience ? state.session.experience->opponent_stage : std::uint8_t{0};
@@ -1965,6 +1997,7 @@ void advance_classic(App& app) {
     app.interval_confirmed=false;
   if(result->pass_outcome)app.show_pass(*result->pass_outcome);
   app.audio_router.observe(app.state,result->pass_outcome,app.audio_mixer);
+  app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
   ++app.sprite_anim_tick;
   return;
   }
@@ -2308,6 +2341,48 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
+  if(wparam==VK_F4 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
+   app->story.toggle_auto_next();
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(wparam==VK_F7 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
+   if(app->story.active()) {
+    (void)app->story.skip_all();
+   } else {
+    app->story.preview_entry_scene();
+    app->clear_buttons();
+   }
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && app->story.active()) {
+   if(wparam==VK_TAB && !repeated) {
+    app->story.cycle_speed_mode();
+    InvalidateRect(window,nullptr,FALSE);
+    return 0;
+   }
+   if((wparam=='Z' || wparam==VK_RETURN) && !repeated) {
+    app->story.confirm();
+    InvalidateRect(window,nullptr,FALSE);
+    return 0;
+   }
+   if(wparam=='X' && !repeated) {
+    (void)app->story.skip_scene();
+    InvalidateRect(window,nullptr,FALSE);
+    return 0;
+   }
+   if(wparam==VK_UP || wparam==VK_DOWN || wparam==VK_LEFT || wparam==VK_RIGHT) {
+    app->story.move_choice((wparam==VK_UP || wparam==VK_LEFT) ? -1 : 1);
+    InvalidateRect(window,nullptr,FALSE);
+    return 0;
+   }
+   if(wparam==VK_SPACE) {
+    toggle_pause(window,*app);
+    return 0;
+   }
+   return 0;
+  }
   if((wparam=='T' || wparam==VK_BACK) && !repeated && !app->practice && !app->practice_setup && !app->playback &&
      !app->classic_playback && is_classic_halftime_interval(app->state.session) && app->interval_confirmed) {
    app->interval_confirmed=false;
@@ -2474,13 +2549,23 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      }
     } else {
      if(app->manual_classic_ticks) {
-      advance_classic(*app);
+      if(app->story.active())app->story.tick(&app->audio_mixer);
+      else advance_classic(*app);
      } else {
       const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
-      for(unsigned step=0;step<paced.logic_steps;++step)advance_classic(*app);
+      const bool was_story_active=app->story.active();
+      if(was_story_active) {
+       for(unsigned f=0;f<paced.nmi_frames && app->story.active();++f)
+        app->story.tick(&app->audio_mixer);
+      } else {
+       for(unsigned step=0;step<paced.logic_steps;++step) {
+        advance_classic(*app);
+        if(app->story.active())break;
+       }
+      }
       app->audio_router.observe(app->state,app->last_pass,app->audio_mixer);
       app->wave_out.pump(app->audio_mixer);
-      if(!paced.logic_steps)return 0;
+      if(!paced.logic_steps && !(was_story_active && paced.nmi_frames>0u))return 0;
      }
     }
    } catch(const std::exception& error){app->paused=true;app->clear_buttons();app->problem=L"Stopped: "+widen(error.what());}
@@ -2764,6 +2849,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const wchar_t* sprite_pack_path=nullptr;
   const wchar_t* chr_rom_path=nullptr;
   const wchar_t* audio_pack_path=nullptr;
+  const wchar_t* story_pack_path=nullptr;
+  const wchar_t* trigger_pack_path=nullptr;
+  bool story_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -2777,6 +2865,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--sprite-pack" && i<argc && !sprite_pack_path)sprite_pack_path=argv[i++];
    else if(option==L"--chr-rom" && i<argc && !chr_rom_path)chr_rom_path=argv[i++];
    else if(option==L"--audio-pack" && i<argc && !audio_pack_path)audio_pack_path=argv[i++];
+   else if(option==L"--story-pack" && i<argc && !story_pack_path)story_pack_path=argv[i++];
+   else if(option==L"--trigger-pack" && i<argc && !trigger_pack_path)trigger_pack_path=argv[i++];
+   else if(option==L"--story-preview" && !story_preview)story_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -2822,6 +2913,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    if(std::filesystem::is_directory(audio_path))app->audio_mixer.load_audio_pack_from_directory(audio_path);
    else app->audio_mixer.load_audio_pack(audio_path);
   }
+  if(story_pack_path)app->story.load_story_pack(std::filesystem::path(story_pack_path));
+  if(trigger_pack_path)app->story.load_trigger_pack(std::filesystem::path(trigger_pack_path));
   if(record_directory && render_output)throw std::invalid_argument("Choose a recording or a render check");
   if(watch && record_directory)throw std::invalid_argument("Classic replay uses the existing recording directory");
   if(!saved_start && (!distance_path || !velocity_path || !config.seed))throw std::invalid_argument("Distance, velocity and a nonzero seed are required");
@@ -2874,6 +2967,15 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    if(original_password_arg) {
     if(!submit_original_password(*app,*original_password_arg))
      throw std::runtime_error("Cannot apply --original-password");
+   }
+   if(story_preview) {
+    app->story.preview_entry_scene();
+    if(render_output) {
+     app->story.set_speed_mode(ClassicDialogueSpeedMode::instant);
+     app->story.tick();
+    }
+   } else if(app->story.is_story_enabled() && !render_output) {
+    app->story.observe_match_state(app->state.session,app->classic_stats,&app->audio_mixer);
    }
   }
   if(record_directory)app->recording.emplace(*record_directory,app->state,identity);
