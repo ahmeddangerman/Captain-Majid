@@ -1004,6 +1004,18 @@ void test_nmi_accumulator_and_audio_router() {
     state.last_sequence = 4u;
     router.observe(state, PassOutcome{PassOutcomeKind::received, 10u, true}, mixer);
     CHECK(mixer.active_sfx_count() >= 2u);
+
+    // UI menu SFX & shot flight / keeper outcome cues fire cleanly.
+    ClassicAudioEventRouter::play_menu_cursor(mixer);
+    ClassicAudioEventRouter::play_menu_confirm(mixer);
+    ClassicAudioEventRouter::play_menu_cancel(mixer);
+    state.last_sequence = 5u;
+    state.session.shot_flight.emplace();
+    router.observe(state, std::nullopt, mixer);
+    state.last_sequence = 6u;
+    state.session.phase = FieldSessionPhase::keeper_possession;
+    router.observe(state, std::nullopt, mixer);
+    CHECK(mixer.active_sfx_count() >= 3u);
 }
 
 } // namespace

@@ -64,6 +64,22 @@ public:
     void reset() noexcept {
         last_phase_.reset();
         last_pass_sequence_.reset();
+        last_home_goals_.reset();
+        last_away_goals_.reset();
+        was_shot_flight_ = false;
+        was_special_choosing_ = false;
+    }
+
+    static void play_menu_cursor(ClassicAudioMixer& mixer) {
+        mixer.play_sfx(ClassicAudioCue::menu_cursor, false);
+    }
+
+    static void play_menu_confirm(ClassicAudioMixer& mixer) {
+        mixer.play_sfx(ClassicAudioCue::menu_confirm, false);
+    }
+
+    static void play_menu_cancel(ClassicAudioMixer& mixer) {
+        mixer.play_sfx(ClassicAudioCue::menu_cancel, false);
     }
 
     static ClassicAudioCue select_bgm(const PhaseSessionState& session) noexcept {
@@ -96,6 +112,33 @@ public:
         if (mixer.current_bgm() != bgm) {
             mixer.play_bgm(bgm, 250u);
         }
+        if (state.session.score) {
+            const auto hg = state.session.score->left_goals;
+            const auto ag = state.session.score->right_goals;
+            if ((last_home_goals_ && hg > *last_home_goals_) ||
+                (last_away_goals_ && ag > *last_away_goals_)) {
+                mixer.play_sfx(ClassicAudioCue::crowd_goal_cheer);
+            }
+            last_home_goals_ = hg;
+            last_away_goals_ = ag;
+        }
+        const bool in_shot_flight = state.session.shot_flight.has_value();
+        if (in_shot_flight && !was_shot_flight_) {
+            mixer.play_sfx(ClassicAudioCue::ball_kick_shot);
+        }
+        was_shot_flight_ = in_shot_flight;
+
+        const bool in_special_choosing = state.session.special_move_context &&
+            state.session.special_move_context->menu &&
+            state.session.special_move_context->menu->stage == SpecialMoveMenuStage::choosing;
+        if (in_special_choosing && !was_special_choosing_) {
+            mixer.play_sfx(ClassicAudioCue::special_shot_charge);
+        } else if (!in_special_choosing && was_special_choosing_ &&
+                   state.session.special_move_context.has_value()) {
+            mixer.play_sfx(ClassicAudioCue::special_shot_roar);
+        }
+        was_special_choosing_ = in_special_choosing;
+
         if (last_phase_ != state.session.phase) {
             last_phase_ = state.session.phase;
             if (state.session.phase == FieldSessionPhase::goal_celebration_pending) {
@@ -103,8 +146,13 @@ public:
             } else if (state.session.phase == FieldSessionPhase::period_end ||
                        state.session.phase == FieldSessionPhase::match_result_pending) {
                 mixer.play_sfx(ClassicAudioCue::referee_whistle_long);
-            } else if (state.session.phase == FieldSessionPhase::goal_kickoff_pending) {
+            } else if (state.session.phase == FieldSessionPhase::goal_kickoff_pending ||
+                       state.session.phase == FieldSessionPhase::restart_action_poll) {
                 mixer.play_sfx(ClassicAudioCue::referee_whistle_short);
+            } else if (state.session.phase == FieldSessionPhase::keeper_possession) {
+                mixer.play_sfx(ClassicAudioCue::keeper_catch);
+            } else if (state.session.phase == FieldSessionPhase::keeper_punch_recovery) {
+                mixer.play_sfx(ClassicAudioCue::keeper_punch);
             }
         }
         if (pass_outcome && last_pass_sequence_ != state.last_sequence) {
@@ -118,6 +166,10 @@ public:
 private:
     std::optional<FieldSessionPhase> last_phase_{};
     std::optional<std::uint64_t> last_pass_sequence_{};
+    std::optional<std::uint8_t> last_home_goals_{};
+    std::optional<std::uint8_t> last_away_goals_{};
+    bool was_shot_flight_ = false;
+    bool was_special_choosing_ = false;
 };
 
 } // namespace captain
