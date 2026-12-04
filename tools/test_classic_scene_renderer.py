@@ -1011,6 +1011,30 @@ class OptionalPillowTests(AssetTests):
             )
             self.assertNotEqual(scene_crisp, scene_crt)
 
+    def test_scene_thumbnail_scrubber_ticks_and_shader_presets_deterministic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").mkdir()
+            (root / "assets/red.png").write_bytes(rgba_png(8, 8, bytes(RED * 64)))
+            doc = scene(
+                duration=20,
+                layers=[layer(keys=[key(0, x=0, y=20, easing="linear"), key(10, x=80, y=20, easing="linear")])],
+                dialogues=[dialogue(start=0, end=20)],
+            )
+            frame0 = renderer.render_scene_thumbnail_png(doc, root, tick=0, width=160, height=120, shader_preset="crisp_pixel")
+            frame10 = renderer.render_scene_thumbnail_png(doc, root, tick=10, width=160, height=120, shader_preset="crisp_pixel")
+            self.assertNotEqual(frame0, frame10)
+            frame10_crt = renderer.render_scene_thumbnail_png(
+                doc, root, tick=10, width=160, height=120, shader_preset="crt_aperture_grille"
+            )
+            self.assertNotEqual(frame10, frame10_crt)
+            self.assertEqual(
+                frame10_crt,
+                renderer.render_scene_thumbnail_png(
+                    doc, root, tick=10, width=160, height=120, shader_preset="crt_aperture_grille"
+                ),
+            )
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

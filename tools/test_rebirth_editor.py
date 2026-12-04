@@ -818,6 +818,41 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_lineup_rules_export_and_pack_inspector(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertFalse(window.isWindowModified())
+
+            window.include_lineup_rules.setChecked(True)
+            window.team_formation.setCurrentIndex(window.team_formation.findData(2))
+            window.team_tactic.setCurrentIndex(window.team_tactic.findData(1))
+            window.rules_preset.setCurrentIndex(window.rules_preset.findData("story"))
+
+            exported = root / "rebirth_lineup_mod"
+            window.export_classic_mod_to(exported)
+            self.assertTrue((exported / "roster_override.json").is_file())
+            self.assertTrue((exported / "rules.json").is_file())
+            roster = json.loads((exported / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster["teams"][0]["formation_id"], 2)
+            self.assertEqual(roster["teams"][0]["ai_strategy_id"], 1)
+            rules_doc = json.loads((exported / "rules.json").read_text(encoding="utf-8"))
+            self.assertEqual(rules_doc["preset"], "story")
+
+            inspect_ok = window.inspect_exported_mod_pack()
+            self.assertTrue(inspect_ok["valid"], inspect_ok["formatted_report"])
+            self.assertIn("PASS", window.script_diagnostics.text())
+
+            (exported / "rules.json").write_text("{broken", encoding="utf-8")
+            inspect_bad = window.inspect_exported_mod_pack()
+            self.assertFalse(inspect_bad["valid"])
+            self.assertIn("[json]", window.script_diagnostics.text())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

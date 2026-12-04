@@ -847,6 +847,73 @@ class CLITests(unittest.TestCase):
             fixed_project.scenes = [studio.SceneDocument.from_dict(fixed_sd)]
             self.assertEqual(studio.lint_project_localization(fixed_project)["diagnostics"], [])
 
+    def test_block21_lineup_tactics_rules_export_and_inspector(self):
+        project = make_project(True)
+        mdata = project.manifest.to_dict()
+        mdata["description"] = {"en": "Lineup test", "ar": "اختبار التشكيلة", "ja": "テスト"}
+        project.manifest = studio.ModManifest.from_dict(mdata)
+
+        lineup = studio.default_team_lineup()
+        lineup["formation_id"] = 2
+        lineup["ai_strategy_id"] = 3
+        lineup["captain_actor_id"] = 10
+        lineup["ace_actor_id"] = 9
+        validated = studio.validate_team_lineup(lineup)
+        self.assertEqual(len(validated["starting_actor_ids"]), 11)
+
+        bad_dup = dict(lineup, starting_actor_ids=[1, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+        with self.assertRaises(studio.ValidationError):
+            studio.validate_team_lineup(bad_dup)
+        bad_overlap = dict(lineup, bench_actor_ids=[10, 12])
+        with self.assertRaises(studio.ValidationError):
+            studio.validate_team_lineup(bad_overlap)
+        bad_captain = dict(lineup, captain_actor_id=99)
+        with self.assertRaises(studio.ValidationError):
+            studio.validate_team_lineup(bad_captain)
+        with self.assertRaises(studio.ValidationError):
+            studio.build_classic_rules_json({"preset": "story", "halftime_recovery_percent": 250})
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            dest = root / "lineup_mod"
+            studio.export_classic_mod_pack(
+                project,
+                dest,
+                source,
+                team_lineup=lineup,
+                rules_config={
+                    "preset": "story",
+                    "halftime_recovery_percent": 150,
+                    "enable_extra_time": True,
+                    "enable_penalty_shootout": True,
+                },
+            )
+            manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["layers"]["roster"], "roster_override.json")
+            self.assertEqual(manifest["layers"]["rules"], "rules.json")
+            roster = json.loads((dest / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster["teams"][0]["formation_id"], 2)
+            self.assertEqual(roster["teams"][0]["ai_strategy_id"], 3)
+            flags_by_id = {p["actor_id"]: p.get("player_type_flags", 0) for p in roster["players"]}
+            self.assertTrue(flags_by_id[1] & studio.CLASSIC_PLAYER_FLAG_GK)
+            self.assertTrue(flags_by_id[10] & studio.CLASSIC_PLAYER_FLAG_CAPTAIN)
+            self.assertTrue(flags_by_id[9] & studio.CLASSIC_PLAYER_FLAG_ACE)
+            rules_doc = json.loads((dest / "rules.json").read_text(encoding="utf-8"))
+            self.assertEqual(rules_doc["preset"], "story")
+            self.assertEqual(rules_doc["halftime_recovery_percent"], 150)
+
+            inspect_ok = studio.inspect_classic_mod_pack(dest)
+            self.assertTrue(inspect_ok["valid"], inspect_ok["formatted_report"])
+            self.assertEqual(inspect_ok["errors"], [])
+
+            (dest / "manifest.json").unlink()
+            inspect_bad = studio.inspect_classic_mod_pack(dest)
+            self.assertFalse(inspect_bad["valid"])
+            self.assertTrue(any(e["code"] == "manifest_missing" for e in inspect_bad["errors"]))
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -1169,6 +1236,61 @@ class QtSmokeTests(unittest.TestCase):
                 metrics = audio.analyze_audio(loaded_audio.overrides[cue].audio)
                 self.assertEqual(metrics["clipped_samples"], 0)
                 self.assertEqual(metrics["over_range_samples"], 0)
+
+    def test_qt_block21_scene_scrubber_lineup_tab_and_pack_inspector(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 5)
+        self.assertEqual(window.tabs.tabText(4), "Team Lineup & Tactics")
+
+        window.tabs.setCurrentWidget(window.scene_tab)
+        window.scene_tab.shader_preset_combo.setCurrentIndex(
+            window.scene_tab.shader_preset_combo.findData("crisp_pixel")
+        )
+        window.scene_tab.tick_spinbox.setValue(10)
+        self.app.processEvents()
+        self.assertEqual(window.scene_tab.scrubber.value(), 10)
+        png_crisp = window.scene_tab.render_scrubbed_frame_png(10)
+        window.scene_tab.shader_preset_combo.setCurrentIndex(
+            window.scene_tab.shader_preset_combo.findData("crt_scanlines")
+        )
+        png_crt = window.scene_tab.render_scrubbed_frame_png(10)
+        self.assertNotEqual(png_crisp, png_crt)
+        self.assertIsNotNone(window.scene_tab.rendered_preview_label.pixmap())
+
+        window.tabs.setCurrentWidget(window.lineup_tab)
+        window.lineup_tab.include_lineup.setChecked(True)
+        window.lineup_tab.include_rules.setChecked(True)
+        window.lineup_tab.formation_combo.setCurrentIndex(window.lineup_tab.formation_combo.findData(1))
+        window.lineup_tab.tactic_combo.setCurrentIndex(window.lineup_tab.tactic_combo.findData(2))
+        window.lineup_tab.rules_preset_combo.setCurrentIndex(window.lineup_tab.rules_preset_combo.findData("hard"))
+        window.lineup_tab.halftime_recovery_spin.setValue(75)
+        self.assertTrue(window.lineup_tab.validate_current())
+        self.assertIn("PASS", window.lineup_tab.validation_status.text())
+
+        window.tabs.setCurrentWidget(window.exporter_tab)
+        window.exporter_tab.fields["description_en"].setPlainText("Lineup mod")
+        window.exporter_tab.fields["description_ar"].setPlainText("تعديل التشكيلة")
+        window.exporter_tab.fields["description_ja"].setPlainText("編成モッド")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            dest = root / "qt_lineup_mod"
+            window.exporter_tab.asset_root_field.setText(str(source))
+            window.exporter_tab.output_field.setText(str(dest))
+            window.exporter_tab.export_classic_mod()
+            self.assertTrue((dest / "roster_override.json").is_file())
+            self.assertTrue((dest / "rules.json").is_file())
+
+            res_ok = window.exporter_tab.inspect_exported_pack()
+            self.assertTrue(res_ok["valid"], res_ok["formatted_report"])
+            self.assertEqual(window.exporter_tab.pack_issues_tree.topLevelItem(0).text(0), "PASS")
+
+            (dest / "rules.json").unlink()
+            res_bad = window.exporter_tab.inspect_exported_pack(dest)
+            self.assertFalse(res_bad["valid"])
+            self.assertEqual(window.exporter_tab.pack_issues_tree.topLevelItem(0).text(0), "missing_asset")
 
 
 if __name__ == "__main__":

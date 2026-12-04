@@ -2114,14 +2114,229 @@ def build_shader_preset_json(preset: str | dict) -> bytes:
     return json.dumps(spec, ensure_ascii=False, indent=2).encode("utf-8")
 
 
+CLASSIC_FORMATIONS = (
+    (0, "4-4-2 Classic"),
+    (1, "4-3-3 Wing Attack"),
+    (2, "3-5-2 Midfield Control"),
+    (3, "3-4-3 All-Out"),
+)
+CLASSIC_DEFENSE_TACTICS = (
+    (0, "Balanced"),
+    (1, "Counter / Deep Block"),
+    (2, "High Press"),
+    (3, "Zone Trap"),
+)
+CLASSIC_PLAYER_FLAG_GK = 1
+CLASSIC_PLAYER_FLAG_CAPTAIN = 2
+CLASSIC_PLAYER_FLAG_ACE = 4
+CLASSIC_PLAYER_FLAG_FRAGILE = 32
+DEFAULT_STARTER_ACTOR_IDS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+DEFAULT_BENCH_ACTOR_IDS = (12, 13, 14, 15)
+
+
+def default_team_lineup() -> dict[str, Any]:
+    """Return a valid default 11-starter + 4-bench ClassicTeamMod dictionary."""
+    return {
+        "team_id": 1,
+        "team_name": {"en": "Nankatsu Custom", "ar": "نانكاتسو المخصص", "ja": "南葛カスタム"},
+        "formation_id": 0,
+        "ai_strategy_id": 0,
+        "starting_actor_ids": list(DEFAULT_STARTER_ACTOR_IDS),
+        "bench_actor_ids": list(DEFAULT_BENCH_ACTOR_IDS),
+        "captain_actor_id": 10,
+        "ace_actor_id": 11,
+        "primary_rgb": {"r": 30, "g": 107, "b": 214},
+        "secondary_rgb": {"r": 255, "g": 255, "b": 255},
+    }
+
+
+def _validate_rgb_dict(value: Any, label: str) -> dict[str, int]:
+    _require(isinstance(value, dict), f"{label} must be an object")
+    _keys(value, ("r", "g", "b"), label=label)
+    return {ch: _integer(value[ch], 0, 255, f"{label}.{ch}") for ch in ("r", "g", "b")}
+
+
+def validate_team_lineup(lineup: dict[str, Any]) -> dict[str, Any]:
+    """Validate ClassicTeamMod starter/bench uniqueness, formation, tactic, and captain/ace flags."""
+    _require(isinstance(lineup, dict), "Team lineup must be an object")
+    _keys(
+        lineup,
+        ("team_id", "team_name", "formation_id", "ai_strategy_id", "starting_actor_ids"),
+        ("bench_actor_ids", "captain_actor_id", "ace_actor_id", "primary_rgb", "secondary_rgb"),
+        "team lineup",
+    )
+    team_id = _integer(lineup["team_id"], 0, 63, "team_id")
+    team_name = _text(copy.deepcopy(lineup["team_name"]), required=True)
+    for lang in LANGUAGES:
+        _require(bool(team_name[lang].strip()), f"team_name.{lang} must be non-empty")
+    formation_id = _integer(lineup["formation_id"], 0, 15, "formation_id")
+    ai_strategy_id = _integer(lineup["ai_strategy_id"], 0, 15, "ai_strategy_id")
+
+    starters_raw = _array(lineup["starting_actor_ids"], "starting_actor_ids", 11)
+    _require(len(starters_raw) == 11, "starting_actor_ids must contain exactly 11 unique actor IDs (1 GK + 10 outfield)")
+    starters: list[int] = []
+    seen_starters: set[int] = set()
+    for idx, raw_id in enumerate(starters_raw):
+        aid = _integer(raw_id, 1, 255, f"starting_actor_ids[{idx}]")
+        _require(aid not in seen_starters, f"Duplicate starting actor ID: {aid}")
+        seen_starters.add(aid)
+        starters.append(aid)
+
+    bench_raw = _array(lineup.get("bench_actor_ids", []), "bench_actor_ids", 12)
+    _require(len(bench_raw) <= 12, "bench_actor_ids cannot exceed 12 substitutes")
+    bench: list[int] = []
+    seen_bench: set[int] = set()
+    for idx, raw_id in enumerate(bench_raw):
+        aid = _integer(raw_id, 1, 255, f"bench_actor_ids[{idx}]")
+        _require(aid not in seen_starters, f"Bench actor ID {aid} overlaps starting lineup")
+        _require(aid not in seen_bench, f"Duplicate bench actor ID: {aid}")
+        seen_bench.add(aid)
+        bench.append(aid)
+
+    roster_pool = seen_starters | seen_bench
+    captain = lineup.get("captain_actor_id")
+    if captain is not None:
+        captain = _integer(captain, 1, 255, "captain_actor_id")
+        _require(captain in roster_pool, f"captain_actor_id {captain} must be in starting_actor_ids or bench_actor_ids")
+    ace = lineup.get("ace_actor_id")
+    if ace is not None:
+        ace = _integer(ace, 1, 255, "ace_actor_id")
+        _require(ace in roster_pool, f"ace_actor_id {ace} must be in starting_actor_ids or bench_actor_ids")
+
+    primary_rgb = _validate_rgb_dict(lineup.get("primary_rgb", {"r": 30, "g": 107, "b": 214}), "primary_rgb")
+    secondary_rgb = _validate_rgb_dict(lineup.get("secondary_rgb", {"r": 255, "g": 255, "b": 255}), "secondary_rgb")
+    return {
+        "team_id": team_id,
+        "team_name": team_name,
+        "formation_id": formation_id,
+        "ai_strategy_id": ai_strategy_id,
+        "starting_actor_ids": starters,
+        "bench_actor_ids": bench,
+        "captain_actor_id": captain,
+        "ace_actor_id": ace,
+        "primary_rgb": primary_rgb,
+        "secondary_rgb": secondary_rgb,
+    }
+
+
+def build_classic_roster_override(project: StudioProject, *, team_lineup: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Build roster_override.json combining CharacterCatalog overrides and optional validated TeamLineup."""
+    manifest_data = project.manifest.to_dict()
+    players_by_id: dict[int, dict[str, Any]] = {}
+    for ch in project.characters.to_dict().get("characters", []):
+        cid = ch.get("id")
+        if isinstance(cid, int) and 1 <= cid <= 255:
+            players_by_id[cid] = {
+                "actor_id": cid,
+                "display_name": copy.deepcopy(ch.get("names", {"en": f"Player {cid}", "ar": f"لاعب {cid}", "ja": f"選手{cid}"})),
+                "base_guts": 100,
+            }
+
+    teams_out: list[dict[str, Any]] = []
+    if team_lineup is not None:
+        validated = validate_team_lineup(team_lineup)
+        gk_id = validated["starting_actor_ids"][0]
+        flag_map: dict[int, int] = {gk_id: CLASSIC_PLAYER_FLAG_GK}
+        if validated["captain_actor_id"] is not None:
+            cid = validated["captain_actor_id"]
+            flag_map[cid] = flag_map.get(cid, 0) | CLASSIC_PLAYER_FLAG_CAPTAIN
+        if validated["ace_actor_id"] is not None:
+            aid = validated["ace_actor_id"]
+            flag_map[aid] = flag_map.get(aid, 0) | CLASSIC_PLAYER_FLAG_ACE
+        for actor_id, flags in flag_map.items():
+            entry = players_by_id.setdefault(
+                actor_id,
+                {
+                    "actor_id": actor_id,
+                    "display_name": {"en": f"Player {actor_id}", "ar": f"لاعب {actor_id}", "ja": f"選手{actor_id}"},
+                    "base_guts": 100,
+                },
+            )
+            entry["player_type_flags"] = int(entry.get("player_type_flags", 0)) | flags
+        teams_out.append({
+            "team_id": validated["team_id"],
+            "team_name": validated["team_name"],
+            "formation_id": validated["formation_id"],
+            "ai_strategy_id": validated["ai_strategy_id"],
+            "starting_actor_ids": validated["starting_actor_ids"],
+            "bench_actor_ids": validated["bench_actor_ids"],
+            "primary_rgb": validated["primary_rgb"],
+            "secondary_rgb": validated["secondary_rgb"],
+        })
+
+    if not players_by_id and not teams_out:
+        return None
+    roster_pack: dict[str, Any] = {
+        "schema_version": 1,
+        "mod_id": "creator_classic_roster",
+        "version": str(manifest_data.get("version", "1.0.0")),
+        "title": copy.deepcopy(manifest_data.get("title", {"en": "Studio Roster", "ar": "تشكيلة", "ja": "名簿"})),
+        "author": str(manifest_data.get("author", "Creator Studio")),
+        "target_mode": "classic_override",
+        "players": [players_by_id[k] for k in sorted(players_by_id)],
+    }
+    if teams_out:
+        roster_pack["teams"] = teams_out
+    return roster_pack
+
+
+def build_classic_rules_json(rules_config: dict[str, Any] | str) -> bytes:
+    """Validate and serialize a ClassicLogicRuleset JSON document matching rules.json."""
+    if isinstance(rules_config, str):
+        rules_config = {"preset": rules_config}
+    _require(isinstance(rules_config, dict), "rules_config must be a preset name or object")
+    preset = rules_config.get("preset", "original")
+    _enum(preset, ("original", "story", "hard", "custom"), "rules preset")
+    out: dict[str, Any] = {"schema_version": 1, "preset": preset}
+    if "halftime_recovery_percent" in rules_config and rules_config["halftime_recovery_percent"] is not None:
+        out["halftime_recovery_percent"] = _integer(
+            rules_config["halftime_recovery_percent"], 0, 200, "halftime_recovery_percent"
+        )
+    for bkey in ("enable_extra_time", "enable_penalty_shootout"):
+        if bkey in rules_config and rules_config[bkey] is not None:
+            out[bkey] = _boolean(rules_config[bkey], bkey)
+    for pkey in ("carrier_speed_scale_permille", "defender_speed_scale_permille", "pass_speed_scale_permille"):
+        if pkey in rules_config and rules_config[pkey] is not None:
+            out[pkey] = _integer(rules_config[pkey], 100, 5000, pkey)
+    return json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def inspect_classic_mod_pack(folder: str | Path) -> dict[str, Any]:
+    """Run classic_mod_validator.validate_pack on a pack directory and return structured UI diagnostics."""
+    validator = _import_tool_sibling("classic_mod_validator")
+    report = validator.validate_pack(folder)
+    errors = list(report.get("errors", []))
+    file_count = len(report.get("files", []))
+    sha = str(report.get("sha256", ""))
+    valid = bool(report.get("valid", False))
+    summary = (
+        f"PASS · {file_count} files validated (sha256 {sha[:12]})"
+        if valid else
+        f"FAIL · {len(errors)} validation error(s) across {file_count} file(s)"
+    )
+    lines = [summary]
+    for err in errors[:40]:
+        lines.append(f"[{err.get('code', 'error')}] {err.get('path', '.')}: {err.get('message', '')}")
+    return {
+        "valid": valid,
+        "sha256": sha,
+        "file_count": file_count,
+        "errors": errors,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
 def export_classic_mod_pack(project: StudioProject,
                             destination: str | Path,
                             asset_root: str | Path = ".",
                             *,
                             shader_preset: str | dict | None = None,
                             synth_audio_cues: tuple[str, ...] | list[str] | None = None,
-                            synth_sample_rate: int = 44100) -> Path:
-    """Export a host-ready `--mod-pack` folder (manifest.json, story_pack.json, optional roster/scripts/audio/shader)."""
+                            synth_sample_rate: int = 44100,
+                            team_lineup: dict[str, Any] | None = None,
+                            rules_config: dict[str, Any] | str | None = None) -> Path:
+    """Export a host-ready `--mod-pack` folder (manifest, story, optional roster/rules/scripts/audio/shader)."""
     script_diag = validate_script_pack_diagnostics(project.scripts)
     if not script_diag["valid"]:
         first = script_diag["errors"][0]
@@ -2137,6 +2352,8 @@ def export_classic_mod_pack(project: StudioProject,
         )
         if synth_audio_cues else None
     )
+    roster_pack = build_classic_roster_override(project, team_lineup=team_lineup)
+    rules_bytes = build_classic_rules_json(rules_config) if rules_config is not None else None
 
     dest = export_kit(project, destination, asset_root)
     manifest_data = project.manifest.to_dict()
@@ -2164,27 +2381,13 @@ def export_classic_mod_pack(project: StudioProject,
             target.write_bytes(payload)
         layers["audio"] = "audio_pack/audio_manifest.json"
 
-    players_out = []
-    for ch in project.characters.to_dict().get("characters", []):
-        cid = ch.get("id")
-        if isinstance(cid, int) and 1 <= cid <= 255:
-            players_out.append({
-                "actor_id": cid,
-                "display_name": ch.get("names", {"en": f"Player {cid}", "ar": f"لاعب {cid}", "ja": f"選手{cid}"}),
-                "base_guts": 100,
-            })
-    if players_out:
-        roster_pack = {
-            "schema_version": 1,
-            "mod_id": "creator_classic_roster",
-            "version": str(manifest_data.get("version", "1.0.0")),
-            "title": manifest_data.get("title", {"en": "Studio Roster", "ar": "تشكيلة", "ja": "名簿"}),
-            "author": str(manifest_data.get("author", "Creator Studio")),
-            "target_mode": "classic_override",
-            "players": players_out,
-        }
+    if roster_pack is not None:
         (dest / "roster_override.json").write_text(json.dumps(roster_pack, ensure_ascii=False, indent=2), encoding="utf-8")
         layers["roster"] = "roster_override.json"
+
+    if rules_bytes is not None:
+        (dest / "rules.json").write_bytes(rules_bytes)
+        layers["rules"] = "rules.json"
 
     classic_manifest = dict(manifest_data)
     classic_manifest["layers"] = layers
@@ -2250,7 +2453,7 @@ def _qt_types():
         from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QImage, QImageReader, QPainter, QPen, QPixmap, QTransform
         from PySide6.QtWidgets import (
             QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-            QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGroupBox,
+            QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow,
             QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
             QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -2553,9 +2756,36 @@ def _qt_types():
             splitter.addWidget(left)
             right = QWidget()
             right_layout = QVBoxLayout(right)
-            right_layout.addWidget(QLabel("Live authoring preview · 320 × 240"))
+            preview_bar = QHBoxLayout()
+            preview_bar.addWidget(QLabel("Live authoring preview · 320 × 240"))
+            preview_bar.addStretch()
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            self.shader_preset_combo = QComboBox()
+            self.shader_preset_combo.setAccessibleName("Scene shader preset")
+            self.shader_preset_combo.addItem("(none)", "")
+            for preset_id in renderer_mod.CLASSIC_SHADER_PRESETS:
+                self.shader_preset_combo.addItem(preset_id, preset_id)
+            self.shader_preset_combo.currentIndexChanged.connect(lambda *_: self.update_rendered_thumbnail())
+            preview_bar.addWidget(QLabel("Shader"))
+            preview_bar.addWidget(self.shader_preset_combo)
+            self.preview_language = QComboBox()
+            for lang_code in LANGUAGES:
+                self.preview_language.addItem(lang_code.upper(), lang_code)
+            self.preview_language.setCurrentIndex(self.preview_language.findData("ar"))
+            self.preview_language.currentIndexChanged.connect(lambda *_: self.update_rendered_thumbnail())
+            preview_bar.addWidget(self.preview_language)
+            right_layout.addLayout(preview_bar)
+
+            preview_stage = QHBoxLayout()
             self.canvas = SceneCanvas()
-            right_layout.addWidget(self.canvas, 1)
+            preview_stage.addWidget(self.canvas, 1)
+            self.rendered_preview_label = QLabel("Frame preview")
+            self.rendered_preview_label.setFixedSize(160, 120)
+            self.rendered_preview_label.setAlignment(Qt.AlignCenter)
+            self.rendered_preview_label.setStyleSheet("border: 1px solid #385366; background: #0e1c29;")
+            preview_stage.addWidget(self.rendered_preview_label)
+            right_layout.addLayout(preview_stage, 1)
+
             self.dialogue_labels = {}
             for lang in LANGUAGES:
                 line = QLabel()
@@ -2585,6 +2815,11 @@ def _qt_types():
             self.scrubber = QSlider(Qt.Horizontal)
             self.scrubber.valueChanged.connect(self.scrub)
             playback.addWidget(self.scrubber, 1)
+            self.tick_spinbox = QSpinBox()
+            self.tick_spinbox.setAccessibleName("Timeline tick")
+            self.tick_spinbox.setRange(0, 0)
+            self.tick_spinbox.valueChanged.connect(self._on_tick_spinbox)
+            playback.addWidget(self.tick_spinbox)
             self.button("▶", lambda: self.scrubber.setValue(self.scrubber.value() + 1), playback)
             layout.addLayout(playback)
 
@@ -2610,10 +2845,17 @@ def _qt_types():
             document = self.selected_document()
             self.preview = ScenePreviewController(document) if document else None
             self.scrubber.setEnabled(document is not None)
+            self.tick_spinbox.setEnabled(document is not None)
             self.play_button.setEnabled(document is not None)
             self.timeline.data = document.to_dict() if document else None
             if not document:
                 self.canvas.scene().clear()
+                self.rendered_preview_label.clear()
+                self.rendered_preview_label.setText("No scene")
+                self.tick_spinbox.blockSignals(True)
+                self.tick_spinbox.setRange(0, 0)
+                self.tick_spinbox.setValue(0)
+                self.tick_spinbox.blockSignals(False)
                 self.frame_info.setText("Create a scene to begin.")
                 for label in self.dialogue_labels.values():
                     label.clear()
@@ -2624,6 +2866,10 @@ def _qt_types():
             self.scrubber.setRange(0, data["duration_ticks"] - 1)
             self.scrubber.setValue(0)
             self.scrubber.blockSignals(False)
+            self.tick_spinbox.blockSignals(True)
+            self.tick_spinbox.setRange(0, data["duration_ticks"] - 1)
+            self.tick_spinbox.setValue(0)
+            self.tick_spinbox.blockSignals(False)
             self.timer.setInterval(max(1, round(1000 / data["fps"])))
 
             def row(parent, label, frame, details, collection, record, track=None):
@@ -2664,6 +2910,65 @@ def _qt_types():
                                    f"Zoom {camera['zoom_bp'] / 100:g}%  ·  BGM {snapshot['active_bgm'] or '—'}")
             self.timeline.tick = snapshot["tick"]
             self.timeline.update()
+            self.tick_spinbox.blockSignals(True)
+            self.tick_spinbox.setValue(snapshot["tick"])
+            self.tick_spinbox.blockSignals(False)
+            self.update_rendered_thumbnail(snapshot["tick"])
+
+        def _on_tick_spinbox(self, value):
+            if self.scrubber.value() != value:
+                self.scrubber.setValue(value)
+
+        def render_scrubbed_frame_png(self, tick=None) -> bytes | None:
+            document = self.selected_document()
+            if not document:
+                return None
+            t = int(self.scrubber.value() if tick is None else tick)
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            shader = self.shader_preset_combo.currentData() or None
+            lang = self.preview_language.currentData() or "ar"
+            doc_dict = document.to_dict()
+            try:
+                return renderer_mod.render_scene_thumbnail_png(
+                    doc_dict,
+                    self.window.asset_root,
+                    tick=t,
+                    width=160,
+                    height=120,
+                    language=lang,
+                    catalog=self.controller.project.characters.to_dict(),
+                    allow_pillow=False,
+                    shader_preset=shader,
+                )
+            except renderer_mod.ValidationError as exc:
+                if "frame_index" not in str(exc):
+                    raise
+                preview_doc = copy.deepcopy(doc_dict)
+                for lyr in preview_doc.get("layers", []):
+                    for kf in lyr.get("keyframes", []):
+                        kf["frame_index"] = 0
+                return renderer_mod.render_scene_thumbnail_png(
+                    preview_doc,
+                    self.window.asset_root,
+                    tick=t,
+                    width=160,
+                    height=120,
+                    language=lang,
+                    catalog=self.controller.project.characters.to_dict(),
+                    allow_pillow=False,
+                    shader_preset=shader,
+                )
+
+        def update_rendered_thumbnail(self, tick=None):
+            try:
+                png = self.render_scrubbed_frame_png(tick)
+            except (ValidationError, OSError, ValueError):
+                png = None
+            if not png:
+                self.rendered_preview_label.clear()
+                self.rendered_preview_label.setText("No preview")
+                return
+            self.rendered_preview_label.setPixmap(QPixmap.fromImage(QImage.fromData(png, "PNG")))
 
         def scrub(self, tick):
             if self.preview:
@@ -3368,6 +3673,7 @@ def _qt_types():
     class ModExporterTab(Page):
         def __init__(self, window):
             super().__init__(window)
+            self.last_exported_pack = None
             layout = QVBoxLayout(self)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -3444,16 +3750,23 @@ def _qt_types():
             buttons = QHBoxLayout()
             self.button("Check project safety", self.check_safety, buttons)
             self.lint_localization_button = self.button("Lint AR RTL & Text", self.lint_localization, buttons)
+            self.inspect_pack_button = self.button("Inspect Exported Pack…", self.inspect_exported_pack, buttons)
             self.button("Export kit", self.export, buttons)
             self.button("Export Classic mod", self.export_classic_mod, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
             layout.addLayout(buttons)
             self.report = QPlainTextEdit()
             self.report.setReadOnly(True)
-            self.report.setMaximumHeight(130)
+            self.report.setMaximumHeight(110)
             self.report.setPlainText("Export includes native scene, character, script and manifest documents plus referenced assets.\n"
                                      "Checks cover paths, links and recognizable binary signatures; asset provenance requires your review.")
             layout.addWidget(self.report)
+            self.pack_issues_tree = QTreeWidget()
+            self.pack_issues_tree.setHeaderLabels(["Code", "Path", "Detail"])
+            self.pack_issues_tree.setColumnWidth(0, 140)
+            self.pack_issues_tree.setColumnWidth(1, 220)
+            self.pack_issues_tree.setMaximumHeight(95)
+            layout.addWidget(self.pack_issues_tree)
 
         def refresh(self):
             manifest = self.controller.project.manifest.to_dict()
@@ -3586,6 +3899,31 @@ def _qt_types():
                 self.window.update_title()
             self.run(action, refresh=False)
 
+        def inspect_exported_pack(self, folder=None):
+            if folder is None or isinstance(folder, bool):
+                target_text = str(self.last_exported_pack or self.output_field.text() or "").strip()
+                if not target_text or not Path(target_text).is_dir():
+                    chosen = QFileDialog.getExistingDirectory(self, "Choose exported Classic Mod Pack folder")
+                    if not chosen:
+                        return None
+                    target_text = chosen
+            else:
+                target_text = str(folder)
+            def run_inspect():
+                res = inspect_classic_mod_pack(target_text)
+                self.pack_issues_tree.clear()
+                if res["errors"]:
+                    for err in res["errors"]:
+                        QTreeWidgetItem(
+                            self.pack_issues_tree,
+                            [str(err.get("code", "")), str(err.get("path", "")), str(err.get("message", ""))],
+                        )
+                else:
+                    QTreeWidgetItem(self.pack_issues_tree, ["PASS", ".", res["summary"]])
+                self.report.setPlainText(res["formatted_report"])
+                return res
+            return self.run(run_inspect, refresh=False)
+
         def export_classic_mod(self):
             def action():
                 _require(bool(self.output_field.text()), "Choose a new output folder")
@@ -3593,13 +3931,19 @@ def _qt_types():
                 project = self.prepared_project()
                 selected_shader = self.shader_preset_combo.currentData() or None
                 cues = DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+                lineup_tab = getattr(self.window, "lineup_tab", None)
+                team_lineup = lineup_tab.lineup_config() if lineup_tab is not None else None
+                rules_config = lineup_tab.rules_config() if lineup_tab is not None else None
                 result = export_classic_mod_pack(
                     project,
                     self.output_field.text(),
                     root,
                     shader_preset=selected_shader,
                     synth_audio_cues=cues,
+                    team_lineup=team_lineup,
+                    rules_config=rules_config,
                 )
+                self.last_exported_pack = result
                 self.window.apply_prepared_edits(project, root)
                 diag = validate_script_pack_diagnostics(project.scripts)
                 script_note = (f"\nscripts.json: {diag['enabled_count']} active scripts "
@@ -3610,6 +3954,10 @@ def _qt_types():
                     extras.append(f"shader={selected_shader}")
                 if (result / "audio_pack" / "audio_manifest.json").is_file():
                     extras.append(f"audio={len(cues or ())} cues")
+                if team_lineup is not None and (result / "roster_override.json").is_file():
+                    extras.append(f"team={team_lineup['team_id']}")
+                if (result / "rules.json").is_file():
+                    extras.append("rules.json")
                 extras_note = ("\nExtras: " + ", ".join(extras)) if extras else ""
                 self.report.setPlainText(
                     f"PASS · exported Classic --mod-pack to {result}{script_note}{extras_note}\n"
@@ -3626,6 +3974,187 @@ def _qt_types():
                 self.report.setPlainText("PASS · launched Classic Engine preview with current draft mod bundle.")
             self.run(action, refresh=False)
 
+    class LineupTacticsTab(Page):
+        """Author Classic 11-slot starting lineup, bench, formation, tactics, captain/ace flags, and rules.json."""
+        def __init__(self, window):
+            super().__init__(window)
+            defaults = default_team_lineup()
+            outer = QVBoxLayout(self)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            body = QWidget()
+            form_root = QVBoxLayout(body)
+
+            toggles = QHBoxLayout()
+            self.include_lineup = QCheckBox("Include Team Lineup & Tactics in Classic Mod export (roster_override.json)")
+            self.include_lineup.setChecked(False)
+            self.include_rules = QCheckBox("Export custom rules.json")
+            self.include_rules.setChecked(False)
+            toggles.addWidget(self.include_lineup)
+            toggles.addWidget(self.include_rules)
+            toggles.addStretch()
+            form_root.addLayout(toggles)
+
+            meta_form = QFormLayout()
+            self.team_id_spin = QSpinBox()
+            self.team_id_spin.setRange(0, 63)
+            self.team_id_spin.setValue(defaults["team_id"])
+            meta_form.addRow("Team ID (0..63)", self.team_id_spin)
+
+            self.team_names = {}
+            names_row = QHBoxLayout()
+            for lang in LANGUAGES:
+                fld = QLineEdit(defaults["team_name"][lang])
+                if lang == "ar":
+                    fld.setLayoutDirection(Qt.RightToLeft)
+                    fld.setAlignment(Qt.AlignRight)
+                self.team_names[lang] = fld
+                names_row.addWidget(QLabel(lang.upper()))
+                names_row.addWidget(fld, 1)
+            meta_form.addRow("Team name (EN/AR/JA)", names_row)
+
+            tactics_row = QHBoxLayout()
+            self.formation_combo = QComboBox()
+            for fid, fname in CLASSIC_FORMATIONS:
+                self.formation_combo.addItem(f"{fid}: {fname}", fid)
+            self.tactic_combo = QComboBox()
+            for tid, tname in CLASSIC_DEFENSE_TACTICS:
+                self.tactic_combo.addItem(f"{tid}: {tname}", tid)
+            tactics_row.addWidget(QLabel("Formation"))
+            tactics_row.addWidget(self.formation_combo, 1)
+            tactics_row.addWidget(QLabel("Defense tactic"))
+            tactics_row.addWidget(self.tactic_combo, 1)
+            meta_form.addRow("Formation & AI", tactics_row)
+
+            flags_row = QHBoxLayout()
+            self.captain_spin = QSpinBox()
+            self.captain_spin.setRange(1, 255)
+            self.captain_spin.setValue(defaults["captain_actor_id"])
+            self.ace_spin = QSpinBox()
+            self.ace_spin.setRange(1, 255)
+            self.ace_spin.setValue(defaults["ace_actor_id"])
+            flags_row.addWidget(QLabel("Captain actor ID"))
+            flags_row.addWidget(self.captain_spin)
+            flags_row.addWidget(QLabel("Ace actor ID"))
+            flags_row.addWidget(self.ace_spin)
+            flags_row.addStretch()
+            meta_form.addRow("Captain / Ace flags", flags_row)
+            form_root.addLayout(meta_form)
+
+            starters_box = QGroupBox("Starting XI (Slot 0 = GK, Slots 1..10 = Outfield)")
+            starters_grid = QGridLayout(starters_box)
+            self.starter_spins = []
+            for slot in range(11):
+                spin = QSpinBox()
+                spin.setRange(1, 255)
+                spin.setValue(defaults["starting_actor_ids"][slot])
+                spin.setAccessibleName(f"Starter slot {slot}")
+                self.starter_spins.append(spin)
+                row, col = divmod(slot, 4)
+                label = "GK #0" if slot == 0 else f"Slot #{slot}"
+                starters_grid.addWidget(QLabel(label), row, col * 2)
+                starters_grid.addWidget(spin, row, col * 2 + 1)
+            form_root.addWidget(starters_box)
+
+            bench_form = QFormLayout()
+            self.bench_field = QLineEdit(", ".join(str(x) for x in defaults["bench_actor_ids"]))
+            self.bench_field.setPlaceholderText("Comma-separated substitute actor IDs (1..255, up to 12)")
+            bench_form.addRow("Bench actor IDs", self.bench_field)
+
+            rules_row = QHBoxLayout()
+            self.rules_preset_combo = QComboBox()
+            for preset_name in ("original", "story", "hard", "custom"):
+                self.rules_preset_combo.addItem(preset_name, preset_name)
+            self.halftime_recovery_spin = QSpinBox()
+            self.halftime_recovery_spin.setRange(0, 200)
+            self.halftime_recovery_spin.setValue(100)
+            self.extra_time_check = QCheckBox("Extra time")
+            self.extra_time_check.setChecked(True)
+            self.penalties_check = QCheckBox("Penalties")
+            self.penalties_check.setChecked(True)
+            rules_row.addWidget(QLabel("Preset"))
+            rules_row.addWidget(self.rules_preset_combo)
+            rules_row.addWidget(QLabel("Halftime recovery %"))
+            rules_row.addWidget(self.halftime_recovery_spin)
+            rules_row.addWidget(self.extra_time_check)
+            rules_row.addWidget(self.penalties_check)
+            bench_form.addRow("Classic rules.json", rules_row)
+            form_root.addLayout(bench_form)
+
+            actions = QHBoxLayout()
+            self.validate_lineup_button = self.button("Validate lineup & rules", self.validate_current, actions)
+            actions.addStretch()
+            form_root.addLayout(actions)
+            self.validation_status = QLabel("Team lineup ready (toggle export checkboxes to bundle into Classic mod).")
+            self.validation_status.setTextFormat(Qt.PlainText)
+            self.validation_status.setWordWrap(True)
+            form_root.addWidget(self.validation_status)
+
+            scroll.setWidget(body)
+            outer.addWidget(scroll, 1)
+
+        def refresh(self):
+            pass
+
+        def _parse_bench_ids(self) -> list[int]:
+            raw = self.bench_field.text().strip()
+            if not raw:
+                return []
+            ids = []
+            for token in raw.replace(";", ",").split(","):
+                part = token.strip()
+                if not part:
+                    continue
+                _require(part.isdecimal(), f"Invalid bench actor ID: {part!r}")
+                ids.append(int(part))
+            return ids
+
+        def build_lineup_dict(self) -> dict[str, Any]:
+            candidate = {
+                "team_id": int(self.team_id_spin.value()),
+                "team_name": {lang: fld.text().strip() for lang, fld in self.team_names.items()},
+                "formation_id": int(self.formation_combo.currentData()),
+                "ai_strategy_id": int(self.tactic_combo.currentData()),
+                "starting_actor_ids": [int(s.value()) for s in self.starter_spins],
+                "bench_actor_ids": self._parse_bench_ids(),
+                "captain_actor_id": int(self.captain_spin.value()),
+                "ace_actor_id": int(self.ace_spin.value()),
+            }
+            return validate_team_lineup(candidate)
+
+        def build_rules_dict(self) -> dict[str, Any]:
+            return {
+                "preset": self.rules_preset_combo.currentData() or "original",
+                "halftime_recovery_percent": int(self.halftime_recovery_spin.value()),
+                "enable_extra_time": self.extra_time_check.isChecked(),
+                "enable_penalty_shootout": self.penalties_check.isChecked(),
+            }
+
+        def lineup_config(self) -> dict[str, Any] | None:
+            if not self.include_lineup.isChecked():
+                return None
+            return self.build_lineup_dict()
+
+        def rules_config(self) -> dict[str, Any] | None:
+            if not self.include_rules.isChecked():
+                return None
+            return self.build_rules_dict()
+
+        def validate_current(self):
+            try:
+                lineup = self.build_lineup_dict()
+                rules_bytes = build_classic_rules_json(self.build_rules_dict())
+                self.validation_status.setText(
+                    f"PASS · Team {lineup['team_id']} (formation {lineup['formation_id']}, "
+                    f"tactic {lineup['ai_strategy_id']}, {len(lineup['starting_actor_ids'])} starters + "
+                    f"{len(lineup['bench_actor_ids'])} bench, captain #{lineup['captain_actor_id']}, "
+                    f"ace #{lineup['ace_actor_id']}; rules.json {len(rules_bytes)}B valid)."
+                )
+                return True
+            except ValidationError as error:
+                self.validation_status.setText(f"INVALID · {error}")
+                return False
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -3640,8 +4169,10 @@ def _qt_types():
             self.character_tab = CharacterManagerTab(self)
             self.script_tab = ScriptEditorTab(self)
             self.exporter_tab = ModExporterTab(self)
+            self.lineup_tab = LineupTacticsTab(self)
             for page, title in ((self.scene_tab, "Scene Builder"), (self.character_tab, "Character Asset Manager"),
-                                (self.script_tab, "Script & Logic Editor"), (self.exporter_tab, "Mod Pack Exporter")):
+                                (self.script_tab, "Script & Logic Editor"), (self.exporter_tab, "Mod Pack Exporter"),
+                                (self.lineup_tab, "Team Lineup & Tactics")):
                 self.tabs.addTab(page, title)
             self.setCentralWidget(self.tabs)
             menu = self.menuBar().addMenu("Project")
@@ -3671,7 +4202,7 @@ def _qt_types():
             self.setWindowTitle(f"Classic Creator Studio — {self.project_path.name if self.project_path else 'Untitled'}{dirty}")
 
         def refresh(self):
-            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab):
+            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab, self.lineup_tab):
                 page.refresh()
             self.update_title()
 
@@ -3747,7 +4278,7 @@ def _qt_types():
             if path:
                 self.asset_root = resolve_project_asset_root(project, path)
             self.saved_asset_root = self.asset_root.resolve()
-            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab):
+            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab, self.lineup_tab):
                 page.controller = self.controller
             self.character_tab._drafts.clear()
             self.script_tab._drafts.clear()
@@ -3812,7 +4343,9 @@ def _qt_types():
                 event.ignore()
 
     _QT_TYPES = {"CreatorStudioWindow": CreatorStudioWindow, "FormDialog": FormDialog,
-                 "JsonDialog": JsonDialog, "SceneCanvas": SceneCanvas, "ensure_fonts": ensure_fonts}
+                 "JsonDialog": JsonDialog, "SceneCanvas": SceneCanvas,
+                 "SceneEditorTab": SceneBuilderTab, "LineupTacticsTab": LineupTacticsTab,
+                 "ensure_fonts": ensure_fonts}
     return _QT_TYPES
 
 

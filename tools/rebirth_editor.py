@@ -257,11 +257,39 @@ class Editor(QMainWindow):
         self.script_diagnostics.setWordWrap(True)
         form_layout.addWidget(self.script_diagnostics)
 
+        self.last_exported_mod_dir = None
+        lineup_row = QHBoxLayout()
+        self.include_lineup_rules = QCheckBox("Include lineup & rules.json")
+        self.include_lineup_rules.setChecked(False)
+        self.include_lineup_rules.toggled.connect(self.edited)
+        self.team_formation = QComboBox()
+        for fid, fname in studio.CLASSIC_FORMATIONS:
+            self.team_formation.addItem(f"{fid}: {fname}", fid)
+        self.team_formation.currentIndexChanged.connect(self.edited)
+        self.team_tactic = QComboBox()
+        for tid, tname in studio.CLASSIC_DEFENSE_TACTICS:
+            self.team_tactic.addItem(f"{tid}: {tname}", tid)
+        self.team_tactic.currentIndexChanged.connect(self.edited)
+        self.rules_preset = QComboBox()
+        for preset_name in ("original", "story", "hard"):
+            self.rules_preset.addItem(preset_name, preset_name)
+        self.rules_preset.currentIndexChanged.connect(self.edited)
+        lineup_row.addWidget(self.include_lineup_rules)
+        lineup_row.addWidget(QLabel("Formation"))
+        lineup_row.addWidget(self.team_formation)
+        lineup_row.addWidget(QLabel("Tactic"))
+        lineup_row.addWidget(self.team_tactic)
+        lineup_row.addWidget(QLabel("Rules"))
+        lineup_row.addWidget(self.rules_preset)
+        form_layout.addLayout(lineup_row)
+
         mod_actions = QHBoxLayout()
         self.validate_script_button = QPushButton("Validate script")
         self.validate_script_button.clicked.connect(self.validate_classic_script)
         self.lint_mod_button = QPushButton("Lint RTL & Text")
         self.lint_mod_button.clicked.connect(self.lint_classic_mod_text)
+        self.inspect_pack_button = QPushButton("Inspect Mod Pack")
+        self.inspect_pack_button.clicked.connect(lambda: self.inspect_exported_mod_pack())
         self.dry_run_difficulty = QComboBox()
         for diff_name in ("story", "original", "hard"):
             self.dry_run_difficulty.addItem(diff_name, diff_name)
@@ -273,6 +301,7 @@ class Editor(QMainWindow):
         self.preview_classic_button.clicked.connect(self.preview_classic)
         mod_actions.addWidget(self.validate_script_button)
         mod_actions.addWidget(self.lint_mod_button)
+        mod_actions.addWidget(self.inspect_pack_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -711,17 +740,43 @@ class Editor(QMainWindow):
             asset_root=".",
         )
 
+    def build_classic_lineup_and_rules(self):
+        if not self.include_lineup_rules.isChecked():
+            return None, None
+        lineup = studio.default_team_lineup()
+        lineup["formation_id"] = int(self.team_formation.currentData() or 0)
+        lineup["ai_strategy_id"] = int(self.team_tactic.currentData() or 0)
+        rules = {"preset": self.rules_preset.currentData() or "original"}
+        return lineup, rules
+
+    def inspect_exported_mod_pack(self, folder=None):
+        target = folder or self.last_exported_mod_dir
+        if target is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose exported Classic Mod Pack folder")
+            if not chosen:
+                return None
+            target = chosen
+        res = studio.inspect_classic_mod_pack(target)
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["valid"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
     def export_classic_mod_to(self, destination):
         project = self.build_classic_mod_project()
         shader = self.shader_preset.currentData() or None
         cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
         exported = studio.export_classic_mod_pack(
             project,
             destination,
             ROOT,
             shader_preset=shader,
             synth_audio_cues=cues,
+            team_lineup=team_lineup,
+            rules_config=rules_config,
         )
+        self.last_exported_mod_dir = exported
         has_scripts = (exported / "scripts.json").is_file()
         self.status.setText(
             f"Exported Classic Mod Pack to {exported.name}"
