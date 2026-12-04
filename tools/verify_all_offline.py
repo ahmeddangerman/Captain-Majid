@@ -356,6 +356,10 @@ def run_ball_physics_pass_differential_if_available(repo_root: pathlib.Path, bui
     return _run_optional_6502_script(repo_root, build_dir, "check_ball_physics_and_pass_original.py")
 
 
+def run_duels_keeper_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_duels_and_keeper_original.py")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -562,6 +566,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         overall_ok = False
         summary_rows.append(("11. Ball/Pass/Keeper 6502 Physics", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
         print(f"ERROR in 11. Ball/Pass/Keeper 6502 Physics: {exc}", file=sys.stderr)
+
+    # 12. Optional Duels & Direct-Keeper 6502 Parity
+    t0 = time.monotonic()
+    try:
+        status, detail = run_duels_keeper_differential_if_available(repo_root, build_dir)
+        summary_rows.append(("12. Duels/Direct-Keeper 6502 Parity", status, time.monotonic() - t0, detail))
+        print(f"  [diff] Duels & Direct-Keeper 6502 parity: {status} ({detail})")
+    except Exception as exc:
+        overall_ok = False
+        summary_rows.append(("12. Duels/Direct-Keeper 6502 Parity", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+        print(f"ERROR in 12. Duels/Direct-Keeper 6502 Parity: {exc}", file=sys.stderr)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
