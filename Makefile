@@ -304,6 +304,9 @@ build/reference-random-cpu-tests: engine/tests/reference_random_cpu_tests.cpp $(
 build/area-shot-continuation-tests: engine/tests/area_shot_continuation_tests.cpp engine/tests/opponent_area_shot_session_tests.hpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
 
+build/area-shot-continuation-original-driver: engine/tests/area_shot_continuation_original_driver.cpp engine/tests/opponent_area_shot_session_tests.hpp $(CORE) $(HEADERS) | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
+
 build/general-keeper-session-tests: engine/tests/general_keeper_session_tests.cpp engine/tests/opponent_area_shot_session_tests.hpp $(CORE) $(HEADERS) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(CORE) -o $@
 
