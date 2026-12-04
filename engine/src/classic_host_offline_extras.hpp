@@ -48,6 +48,10 @@ public:
         return true;
     }
 
+    void set_shader_preset(ClassicShaderPreset preset) {
+        shader_ = std::move(preset);
+    }
+
     void cycle_shader() noexcept {
         static constexpr std::array<ClassicShaderPresetId, 5> kOrder{
             ClassicShaderPresetId::crisp_pixel,

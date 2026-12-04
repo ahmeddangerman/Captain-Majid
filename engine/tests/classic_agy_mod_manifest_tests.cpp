@@ -1,6 +1,8 @@
 #include "captain/classic_agy_mod_manifest.hpp"
+#include "../src/classic_host_mods.hpp"
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -334,12 +336,77 @@ void kit_manifest(const char* path) {
     CHECK(manager.resolve_layer(AssetLayerKind::shader).relative_path == "sample_shader.json");
     CHECK(manager.unmount_pack(manifest.pack_id, error)); CHECK(manager.is_pure_classic());
 }
+
+void host_mod_manager_integration() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "cmj_host_mod_manager_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    {
+        std::ofstream f(dir / "manifest.json", std::ios::binary);
+        f << R"({
+  "schema_version": 1,
+  "pack_id": "test.arabic.kit",
+  "version": "1.0.0",
+  "title": {"en": "Test Kit", "ar": "حزمة تجربة", "ja": "テスト"},
+  "author": "Antigravity",
+  "license": "MIT",
+  "target_engine_api": "1.0.0",
+  "layers": {
+    "roster": "roster.json",
+    "shader": "shader.json"
+  }
+})";
+    }
+    {
+        std::ofstream f(dir / "roster.json", std::ios::binary);
+        f << R"({
+  "schema_version": 1,
+  "mod_id": "test_arabic_kit",
+  "version": "1.0.0",
+  "title": {"en": "Test Roster", "ar": "تشكيلة", "ja": "名簿"},
+  "author": "Antigravity",
+  "target_mode": "classic_override",
+  "players": [
+    {
+      "actor_id": 32,
+      "display_name": {"en": "Jun Misugi Custom", "ar": "مازن المخصص", "ja": "三杉淳"},
+      "base_guts": 100
+    }
+  ]
+})";
+    }
+    {
+        std::ofstream f(dir / "shader.json", std::ios::binary);
+        f << R"({"id": "ntsc_warm", "warmth": 0.4})";
+    }
+
+    captain::ClassicHostStoryController story{};
+    captain::ClassicAudioMixer audio{};
+    captain::ClassicHostOfflineExtras extras{};
+    std::optional<captain::ClassicSpritePackRenderer> sprites{};
+    captain::ClassicHostModManager host_mods{};
+    host_mods.load_mod_pack(dir, story, audio, extras, sprites);
+
+    CHECK(host_mods.has_mod());
+    CHECK(host_mods.manifest().pack_id == "test.arabic.kit");
+    CHECK(extras.shader().id == captain::ClassicShaderPresetId::ntsc_warm);
+    const auto* ar_names = host_mods.name_overrides(captain::ClassicLanguage::arabic);
+    CHECK(ar_names != nullptr);
+    const auto custom_ar = captain::classic_player_type_name(32u, captain::ClassicLanguage::arabic, ar_names);
+    CHECK(custom_ar == L"\u0645\u0627\u0632\u0646 \u0627\u0644\u0645\u062E\u0635\u0635");
+    CHECK(host_mods.active_mod_title(captain::ClassicLanguage::arabic) == L"\u062D\u0632\u0645\u0629 \u062A\u062C\u0631\u0628\u0629");
+
+    fs::remove_all(dir);
+}
 } // namespace
 
 int main(int argc, char** argv) {
     RUN(versions); RUN(text_and_layers); RUN(paths_and_ids); RUN(extension_safety);
     RUN(manifest_validation); RUN(json_roundtrip_and_rejection); RUN(overlays_and_restoration);
     RUN(overlay_atomic_errors); RUN(fingerprint_contract); RUN(json_boundaries);
+    RUN(host_mod_manager_integration);
     if (argc == 2) { kit_manifest(argv[1]); ++groups; }
     else CHECK(argc == 1);
     std::cout << "PASS: " << groups << " groups, " << checks << " checks\n";

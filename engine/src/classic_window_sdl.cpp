@@ -14,6 +14,7 @@
 #include "captain/match_save.hpp"
 #include "captain/restart_execution_provider.hpp"
 #include "classic_host_audio.hpp"
+#include "classic_host_mods.hpp"
 #include "classic_host_offline_extras.hpp"
 #include "classic_host_story.hpp"
 #include "classic_match_playback.hpp"
@@ -75,7 +76,7 @@ void advance_tick_deadline(Clock::time_point& next,Clock::time_point now) {
 struct Options {
     fs::path pack;
     std::optional<fs::path> resume,watch,distance,velocity,record,render,restart_provider,password_content;
-    std::optional<fs::path> sprite_pack,chr_rom,audio_pack,story_pack,trigger_pack,save_dir;
+    std::optional<fs::path> sprite_pack,chr_rom,audio_pack,story_pack,trigger_pack,save_dir,mod_pack;
     std::optional<std::string> shader,difficulty;
     std::optional<std::uint64_t> replay_sequence;
     std::uint32_t seed=3;
@@ -133,6 +134,7 @@ Options parse(int argc,char** argv) {
         else if(option=="--story-pack" && !result.story_pack)result.story_pack=fs::u8path(value);
         else if(option=="--trigger-pack" && !result.trigger_pack)result.trigger_pack=fs::u8path(value);
         else if(option=="--save-dir" && !result.save_dir)result.save_dir=fs::u8path(value);
+        else if(option=="--mod-pack" && !result.mod_pack)result.mod_pack=fs::u8path(value);
         else if(option=="--shader" && !result.shader)result.shader=std::string(value);
         else if(option=="--difficulty" && !result.difficulty)result.difficulty=std::string(value);
         else if(option=="--record" && !result.record)result.record=fs::u8path(value);
@@ -240,6 +242,7 @@ struct Match {
     bool debug_overlay=false;
     mutable ClassicHostStoryController story{};
     ClassicHostOfflineExtras extras{};
+    ClassicHostModManager mod_manager{};
     ClassicAudioMixer audio_mixer{};
     ClassicAudioEventRouter audio_router{};
     bool no_audio=false;
@@ -354,6 +357,7 @@ void load(Match& match,const Options& options) {
     if(options.difficulty && !match.extras.set_difficulty_by_name(*options.difficulty))
         throw std::invalid_argument("Unsupported --difficulty profile");
     if(options.save_dir)match.extras.configure_save_directory(*options.save_dir);
+    if(options.mod_pack)match.mod_manager.load_mod_pack(*options.mod_pack,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
     if(options.frontend)match.extras.enable_frontend_shell(match.language);
     match.sprite_renderer.reset();
     if(options.sprite_pack || options.chr_rom) {
@@ -825,7 +829,7 @@ Panel tactics_panel_for(const Match& match) {
         const auto& cur=field.roster[ui.cursor_slot];
         add_panel_line(panel,
             classic_menu_item_text(
-                classic_roster_entry_text(ui.cursor_slot,classic_player_type_name(cur.type,lang),lang)+
+                classic_roster_entry_text(ui.cursor_slot,classic_player_type_name(cur.type,lang,match.mod_manager.name_overrides(lang)),lang)+
                 L" Lv"+ltr_embed(cur.level,rtl)+L" ("+ltr_embed(cur.stamina,rtl)+L")",true,lang),
             "> #"+std::to_string(ui.cursor_slot)+" T"+std::to_string(cur.type)+" Lv"+std::to_string(cur.level));
         add_panel_line(panel,L"Z:Select/Swap Tab:Next X:Back","Z:Select/Swap Tab:Next X:Back");
@@ -839,7 +843,7 @@ Panel tactics_panel_for(const Match& match) {
         const auto& b=bench.slots[ui.bench_cursor];
         add_panel_line(panel,
             classic_menu_item_text(
-                classic_roster_entry_text(static_cast<std::uint8_t>(ui.bench_cursor+1u),classic_player_type_name(b.type,lang),lang)+
+                classic_roster_entry_text(static_cast<std::uint8_t>(ui.bench_cursor+1u),classic_player_type_name(b.type,lang,match.mod_manager.name_overrides(lang)),lang)+
                 L" St"+ltr_embed(b.stamina,rtl),ui.selecting_bench,lang),
             std::string(ui.selecting_bench?">B":" B")+std::to_string(ui.bench_cursor)+" T"+std::to_string(b.type)+" St"+std::to_string(b.stamina));
         const std::uint8_t active_slot=ui.selecting_bench
@@ -848,7 +852,7 @@ Panel tactics_panel_for(const Match& match) {
         const auto& a=field.roster[active_slot];
         add_panel_line(panel,
             classic_menu_item_text(
-                classic_roster_entry_text(active_slot,classic_player_type_name(a.type,lang),lang),
+                classic_roster_entry_text(active_slot,classic_player_type_name(a.type,lang,match.mod_manager.name_overrides(lang)),lang),
                 !ui.selecting_bench,lang),
             std::string(ui.selecting_bench?" -> #":">-> #")+std::to_string(active_slot)+" T"+std::to_string(a.type));
         add_panel_line(panel,L"Z:Sub X/Bksp:Back Tab:Next","Z:Sub X:Back Tab:Next");
@@ -867,7 +871,7 @@ Panel tactics_panel_for(const Match& match) {
             "--- Player Specs ---");
         add_panel_line(panel,
             classic_roster_entry_text(show_b ? static_cast<std::uint8_t>(ui.bench_cursor+1u) : inspect_slot,
-                                      classic_player_type_name(s_type,lang),lang),
+                                      classic_player_type_name(s_type,lang,match.mod_manager.name_overrides(lang)),lang),
             "Spec");
         add_panel_line(panel,
             pick_wide(lang,L"Lv ",L"\u0627\u0644\u0645\u0633\u062a\u0648\u0649 ",L"Lv ")+ltr_embed(s_lv,rtl)+
@@ -1021,7 +1025,7 @@ Panel panel_for(const Match& match) {
                 const bool sel=idx==state.target_chooser->index;
                 const auto pid=candidates.ids[idx];
                 const auto ptype=field.roster[std::min<std::size_t>(pid,21u)].type;
-                const auto entry=classic_roster_entry_text(pid,classic_player_type_name(ptype,lang),lang);
+                const auto entry=classic_roster_entry_text(pid,classic_player_type_name(ptype,lang,match.mod_manager.name_overrides(lang)),lang);
                 add_panel_line(panel,
                     classic_menu_item_text(entry,sel,lang),
                     std::string(sel?"> Player ":"  Player ")+std::to_string(pid));
@@ -1476,7 +1480,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             " Ball=("+std::to_string(ball.x)+","+std::to_string(ball.y)+")"+
             " Own="+std::to_string(field.ball_owner)+
             " Stg="+std::to_string(stg)+
-            " Shd="+match.extras.shader().name;
+            " Shd="+match.extras.shader().name+
+            (match.mod_manager.has_mod() ? " Mod="+match.mod_manager.manifest().pack_id : "");
         const std::wstring wdbg(dbg.begin(),dbg.end());
         fill(renderer,pitch.x,pitch.y-24,pitch.w,20,ink);
         cache.draw_label(renderer,wdbg,dbg,pitch.x+6,pitch.y-22,pitch.w-12,16,13,gold,false,false,false,false);

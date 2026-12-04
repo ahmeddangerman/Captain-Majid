@@ -29,6 +29,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include "classic_host_audio.hpp"
+#include "classic_host_mods.hpp"
 #include "classic_host_offline_extras.hpp"
 #include "classic_host_story.hpp"
 #include "classic_match_playback.hpp"
@@ -394,6 +395,7 @@ struct App {
  ClassicNmiFrameAccumulator classic_timing{};
  mutable ClassicHostStoryController story{};
  ClassicHostOfflineExtras extras{};
+ ClassicHostModManager mod_manager{};
  ClassicAudioMixer audio_mixer{};
  ClassicAudioEventRouter audio_router{};
  Win32WaveOutPlayer wave_out{};
@@ -1222,7 +1224,7 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
    const std::uint8_t slot=static_cast<std::uint8_t>(idx+1u);
    const auto& p=field.roster[slot];
    const bool picked=ui.swap_first_slot && *ui.swap_first_slot==slot;
-   std::wstring row=classic_roster_entry_text(slot,classic_player_type_name(p.type,language),language)+
+   std::wstring row=classic_roster_entry_text(slot,classic_player_type_name(p.type,language,app.mod_manager.name_overrides(language)),language)+
     L" · Lv"+classic_ltr_num(p.level,rtl);
    if(picked)row+=L" [*]";
    row_label(378+static_cast<int>(idx-first)*26,ui.swap_cursor==slot,row,picked ? home : 0);
@@ -1233,7 +1235,7 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
   const unsigned first=ui.sub_active_slot>3u ? std::min<unsigned>(ui.sub_active_slot-3u,5u) : 0u;
   for(unsigned idx=first;idx<first+6u && idx<11u;++idx) {
    const auto& p=field.roster[idx];
-   std::wstring row=classic_roster_entry_text(static_cast<std::uint8_t>(idx),classic_player_type_name(p.type,language),language)+
+   std::wstring row=classic_roster_entry_text(static_cast<std::uint8_t>(idx),classic_player_type_name(p.type,language,app.mod_manager.name_overrides(language)),language)+
     L" ("+classic_ltr_num(p.stamina,rtl)+L")";
    row_label(378+static_cast<int>(idx-first)*26,ui.sub_active_slot==idx,row);
   }
@@ -1251,7 +1253,7 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
    std::wstring row=std::wstring(idx>=kClassicOutfieldBenchCount ? L"[GK] " : L"[F] ")+
     L"#"+classic_ltr_num(idx+1u,rtl)+L" ";
    if(b.type==0u)row+=classic_pick(language,L"Empty",L"فارغ",L"空き");
-   else row+=classic_player_type_name(b.type,language)+L" · Lv"+classic_ltr_num(b.level,rtl)+L" ("+classic_ltr_num(b.stamina,rtl)+L")";
+   else row+=classic_player_type_name(b.type,language,app.mod_manager.name_overrides(language))+L" · Lv"+classic_ltr_num(b.level,rtl)+L" ("+classic_ltr_num(b.stamina,rtl)+L")";
    if(subbed_out)row+=classic_pick(language,L" [OUT]",L" [خرج]",L" [交代済]");
    row_label(378+static_cast<int>(idx-first)*26,ui.sub_bench_index==idx,row,eligible ? 0 : RGB(120,128,124));
   }
@@ -1274,7 +1276,7 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
   label(dc,classic_pick(language,L"Player Specs",L"مواصفات اللاعب",L"選手ステータス"),
         panel_x+10,580,265,22,14,RGB(147,72,20),true,aligned);
   label(dc,classic_roster_entry_text(show_reserve ? static_cast<std::uint8_t>(ui.sub_bench_index+1u) : inspect_slot,
-                                     classic_player_type_name(spec_type,language),language),
+                                     classic_player_type_name(spec_type,language,app.mod_manager.name_overrides(language)),language),
         panel_x+10,604,265,22,15,ink,true,aligned);
   const std::wstring stats_line=std::wstring(classic_pick(language,L"Lv ",L"المستوى ",L"Lv "))+
    classic_ltr_num(spec_lvl,rtl)+L" · "+std::wstring(classic_pick(language,L"Stamina ",L"اللياقة ",L"ガッツ "))+
@@ -1748,7 +1750,7 @@ void render(HDC dc,const App& app) {
    for(unsigned i=0;i<candidates->count && i<candidates->ids.size();++i){const bool selected=i==candidates->index;
     const auto pid=candidates->ids[i];
     const auto ptype=field.roster[std::min<std::size_t>(pid,21u)].type;
-    const auto entry=classic_roster_entry_text(pid,classic_player_type_name(ptype,language),language);
+    const auto entry=classic_roster_entry_text(pid,classic_player_type_name(ptype,language,app.mod_manager.name_overrides(language)),language);
     label(dc,classic_menu_item_text(entry,selected,language),
           panel_x,(one_two?355:446)+static_cast<int>(i)*27,270,25,17,selected?RGB(147,72,20):ink,selected,aligned);
    }
@@ -1834,7 +1836,8 @@ void render(HDC dc,const App& app) {
    L" Seq="+std::to_wstring(state.last_sequence)+L" Clk="+std::to_wstring(state.session.current.clock.remaining)+
    L" Ball=("+std::to_wstring(b.x)+L","+std::to_wstring(b.y)+L") Own="+std::to_wstring(field.ball_owner)+
    L" Stg="+std::to_wstring(stg)+L" Shd="+app.extras.shader_label(ClassicLanguage::english)+
-   L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english);
+   L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english)+
+   (app.mod_manager.has_mod() ? L" Mod="+app.mod_manager.active_mod_title(ClassicLanguage::english) : L"");
   fill(dc,pitch_left,pitch_y-26,pitch_w,22,ink);
   label(dc,dbg,pitch_left+8,pitch_y-23,pitch_w-16,18,13,gold,false,DT_LEFT|DT_TOP);
  }
@@ -2966,6 +2969,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const wchar_t* shader_arg=nullptr;
   const wchar_t* difficulty_arg=nullptr;
   const wchar_t* save_dir_path=nullptr;
+  const wchar_t* mod_pack_path=nullptr;
   bool story_preview=false;
   bool launch_frontend=false;
   std::optional<std::wstring> original_password_arg;
@@ -2987,6 +2991,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--shader" && i<argc && !shader_arg)shader_arg=argv[i++];
    else if(option==L"--difficulty" && i<argc && !difficulty_arg)difficulty_arg=argv[i++];
    else if(option==L"--save-dir" && i<argc && !save_dir_path)save_dir_path=argv[i++];
+   else if(option==L"--mod-pack" && i<argc && !mod_pack_path)mod_pack_path=argv[i++];
    else if(option==L"--frontend" && !launch_frontend)launch_frontend=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
@@ -3044,6 +3049,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    if(!app->extras.set_difficulty_by_name(d_utf8))throw std::invalid_argument("Unsupported --difficulty profile");
   }
   if(save_dir_path)app->extras.configure_save_directory(std::filesystem::path(save_dir_path));
+  if(mod_pack_path)app->mod_manager.load_mod_pack(std::filesystem::path(mod_pack_path),app->story,app->audio_mixer,app->extras,app->sprite_renderer);
   if(launch_frontend)app->extras.enable_frontend_shell(app->classic_language);
   if(record_directory && render_output)throw std::invalid_argument("Choose a recording or a render check");
   if(watch && record_directory)throw std::invalid_argument("Classic replay uses the existing recording directory");
