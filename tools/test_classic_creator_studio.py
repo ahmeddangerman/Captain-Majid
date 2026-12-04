@@ -774,6 +774,79 @@ class CLITests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["assets_checked"], 4)
 
+    def test_block19_audio_shader_export_choices_forwarding_and_rtl_lint(self):
+        import classic_mod_validator as validator
+
+        project = make_project(True)
+        mdata = project.manifest.to_dict()
+        mdata["description"] = {"en": "Block 19 pack", "ar": "حزمة تجريبية", "ja": "テストパック"}
+        project.manifest = studio.ModManifest.from_dict(mdata)
+        sd = project.scenes[0].to_dict()
+        sd["markers"] = [{"id": "branch_a", "tick": 10}]
+        sd["dialogue_cues"][0]["choices"] = [{
+            "id": "choice_a",
+            "label": {"en": "Pass", "ar": "تمرير", "ja": "パス"},
+            "target_id": "branch_a",
+        }]
+        project.scenes = [studio.SceneDocument.from_dict(sd)]
+
+        lint_ok = studio.lint_project_localization(project)
+        self.assertTrue(lint_ok["ok"])
+        self.assertEqual(lint_ok["diagnostics"], [])
+
+        bad_project = copy.deepcopy(project)
+        bad_sd = bad_project.scenes[0].to_dict()
+        bad_sd["dialogue_cues"][0]["text"]["ar"] = "النتيجة 3-0 فقط"
+        bad_project.scenes = [studio.SceneDocument.from_dict(bad_sd)]
+        lint_warn = studio.lint_project_localization(bad_project)
+        self.assertTrue(lint_warn["ok"])
+        self.assertTrue(any(d["code"] == "BIDI_SCORE_UNSAFE" for d in lint_warn["diagnostics"]))
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            dest = root / "classic_mod_b19"
+            studio.export_classic_mod_pack(
+                project,
+                dest,
+                source,
+                shader_preset="ntsc_warm",
+                synth_audio_cues=("text_typewriter_blip", "referee_whistle_short", "title_theme"),
+            )
+            manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["layers"]["shader"], "shader_preset.json")
+            self.assertEqual(manifest["layers"]["audio"], "audio_pack/audio_manifest.json")
+            shader_doc = json.loads((dest / "shader_preset.json").read_text(encoding="utf-8"))
+            self.assertEqual(shader_doc["id"], "ntsc_warm")
+            story_doc = json.loads((dest / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertEqual(story_doc["scenes"][0]["lines"][0]["choices"][0]["choice_id"], "choice_a")
+            audio_manifest = json.loads((dest / "audio_pack" / "audio_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(audio_manifest["track_overrides"]),
+                             {"text_typewriter_blip", "referee_whistle_short", "title_theme"})
+            for cue in audio_manifest["track_overrides"]:
+                wav_file = dest / "audio_pack" / audio_manifest["track_overrides"][cue]["path"]
+                self.assertTrue(wav_file.is_file() and wav_file.read_bytes().startswith(b"RIFF"))
+            report = validator.validate_pack(dest)
+            self.assertTrue(report["valid"], report["errors"])
+
+            import classic_audio_previewer as audio
+            loaded_audio = audio.load_audio_pack(dest / "audio_pack" / "audio_manifest.json")
+            self.assertEqual(set(loaded_audio.overrides),
+                             {"text_typewriter_blip", "referee_whistle_short", "title_theme"})
+            for cue in loaded_audio.overrides:
+                metrics = audio.analyze_audio(loaded_audio.overrides[cue].audio)
+                self.assertEqual(metrics["clipped_samples"], 0)
+                self.assertEqual(metrics["over_range_samples"], 0)
+
+            # LRI/PDI protection clears BIDI_SCORE_UNSAFE warning cleanly.
+            fixed_project = copy.deepcopy(bad_project)
+            fixed_sd = fixed_project.scenes[0].to_dict()
+            fixed_sd["dialogue_cues"][0]["text"]["ar"] = "النتيجة \u20663-0\u2069 فقط"
+            fixed_project.scenes = [studio.SceneDocument.from_dict(fixed_sd)]
+            self.assertEqual(studio.lint_project_localization(fixed_project)["diagnostics"], [])
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -1046,6 +1119,56 @@ class QtSmokeTests(unittest.TestCase):
         self.assertTrue(sim["ok"] and sim["has_notification"])
         self.assertEqual(sim["halftime_recovery_bonus_bps"], 1000)
         self.assertIn("Banner:", window.script_tab.simulation_output.text())
+
+    def test_qt_mod_exporter_shader_preview_audio_synth_and_rtl_lint(self):
+        import classic_mod_validator as validator
+
+        window = self.window
+        window.tabs.setCurrentWidget(window.exporter_tab)
+        window.exporter_tab.fields["description_en"].setPlainText("Starter pack")
+        window.exporter_tab.fields["description_ar"].setPlainText("حزمة البداية")
+        window.exporter_tab.fields["description_ja"].setPlainText("スターターパック")
+        self.app.processEvents()
+
+        window.exporter_tab.shader_preset_combo.setCurrentIndex(
+            window.exporter_tab.shader_preset_combo.findData("crisp_pixel")
+        )
+        crisp_png = window.exporter_tab.render_shader_preview_bytes()
+        window.exporter_tab.shader_preset_combo.setCurrentIndex(
+            window.exporter_tab.shader_preset_combo.findData("ntsc_warm")
+        )
+        ntsc_png = window.exporter_tab.render_shader_preview_bytes()
+        self.assertNotEqual(crisp_png, ntsc_png)
+        self.assertIsNotNone(window.exporter_tab.shader_preview_label.pixmap())
+
+        window.exporter_tab.preview_audio_cue()
+        self.assertIn("AUDIO SYNTH", window.exporter_tab.report.toPlainText())
+
+        window.exporter_tab.lint_localization()
+        self.assertIn("PASS · Localization QA:", window.exporter_tab.report.toPlainText())
+
+        window.exporter_tab.bundle_audio_cues.setChecked(True)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            dest = root / "qt_classic_mod"
+            window.exporter_tab.asset_root_field.setText(str(source))
+            window.exporter_tab.output_field.setText(str(dest))
+            window.exporter_tab.export_classic_mod()
+            self.assertTrue((dest / "shader_preset.json").is_file())
+            self.assertTrue((dest / "audio_pack" / "audio_manifest.json").is_file())
+            report = validator.validate_pack(dest)
+            self.assertTrue(report["valid"], report["errors"])
+
+            import classic_audio_previewer as audio
+            loaded_audio = audio.load_audio_pack(dest / "audio_pack" / "audio_manifest.json")
+            self.assertEqual(set(loaded_audio.overrides), set(studio.DEFAULT_BUNDLE_AUDIO_CUES))
+            for cue in loaded_audio.overrides:
+                metrics = audio.analyze_audio(loaded_audio.overrides[cue].audio)
+                self.assertEqual(metrics["clipped_samples"], 0)
+                self.assertEqual(metrics["over_range_samples"], 0)
 
 
 if __name__ == "__main__":

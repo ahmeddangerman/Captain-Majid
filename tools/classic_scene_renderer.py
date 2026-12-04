@@ -1365,8 +1365,145 @@ def _synthesize_pixel_portrait(palette, expression):
     return canvas.image()
 
 
+CLASSIC_SHADER_PRESETS: dict[str, dict[str, Any]] = {
+    "crisp_pixel": {
+        "id": "crisp_pixel",
+        "scanline_strength": 0.0,
+        "mask_strength": 0.0,
+        "curvature": 0.0,
+        "bloom_strength": 0.0,
+        "gamma": 2.2,
+        "saturation": 1.0,
+        "warmth": 0.0,
+        "vignette_strength": 0.0,
+    },
+    "crt_scanlines": {
+        "id": "crt_scanlines",
+        "scanline_strength": 0.45,
+        "mask_strength": 0.15,
+        "curvature": 0.06,
+        "bloom_strength": 0.18,
+        "gamma": 2.2,
+        "saturation": 1.05,
+        "warmth": 0.05,
+        "vignette_strength": 0.15,
+    },
+    "crt_aperture_grille": {
+        "id": "crt_aperture_grille",
+        "scanline_strength": 0.35,
+        "mask_strength": 0.35,
+        "curvature": 0.04,
+        "bloom_strength": 0.22,
+        "gamma": 2.2,
+        "saturation": 1.1,
+        "warmth": 0.08,
+        "vignette_strength": 0.12,
+    },
+    "ntsc_warm": {
+        "id": "ntsc_warm",
+        "scanline_strength": 0.25,
+        "mask_strength": 0.1,
+        "curvature": 0.05,
+        "bloom_strength": 0.25,
+        "gamma": 2.2,
+        "saturation": 1.15,
+        "warmth": 0.35,
+        "vignette_strength": 0.18,
+    },
+    "lcd_handheld": {
+        "id": "lcd_handheld",
+        "scanline_strength": 0.2,
+        "mask_strength": 0.45,
+        "curvature": 0.0,
+        "bloom_strength": 0.05,
+        "gamma": 2.2,
+        "saturation": 0.95,
+        "warmth": -0.05,
+        "vignette_strength": 0.05,
+    },
+}
+
+_SHADER_BOUNDS: dict[str, tuple[float, float]] = {
+    "scanline_strength": (0.0, 1.0),
+    "mask_strength": (0.0, 1.0),
+    "curvature": (0.0, 0.5),
+    "bloom_strength": (0.0, 1.0),
+    "gamma": (1.0, 3.2),
+    "saturation": (0.0, 2.0),
+    "warmth": (-1.0, 1.0),
+    "vignette_strength": (0.0, 1.0),
+}
+
+
+def normalize_shader_preset(preset: str | dict | None) -> dict[str, Any]:
+    """Validate and resolve a Classic shader preset name or override dictionary."""
+    if preset is None:
+        return dict(CLASSIC_SHADER_PRESETS["crisp_pixel"])
+    if isinstance(preset, str):
+        _require(preset in CLASSIC_SHADER_PRESETS, f"unsupported shader preset: {preset}")
+        return dict(CLASSIC_SHADER_PRESETS[preset])
+    _require(isinstance(preset, dict), "shader preset must be a preset name or object")
+    preset_id = preset.get("id", "custom_external")
+    _require(isinstance(preset_id, str) and bool(preset_id), "shader preset id must be a nonempty string")
+    valid_ids = set(CLASSIC_SHADER_PRESETS) | {"custom_external"}
+    _require(preset_id in valid_ids, f"unsupported shader preset id: {preset_id}")
+    resolved = dict(CLASSIC_SHADER_PRESETS.get(preset_id, CLASSIC_SHADER_PRESETS["crisp_pixel"]))
+    resolved["id"] = preset_id
+    if "name" in preset and preset["name"] is not None:
+        _require(isinstance(preset["name"], str), "shader preset name must be a string")
+        resolved["name"] = preset["name"]
+    for key, (lo, hi) in _SHADER_BOUNDS.items():
+        if key in preset and preset[key] is not None:
+            val = preset[key]
+            _require(isinstance(val, (int, float)) and type(val) is not bool, f"{key} must be a number")
+            fval = float(val)
+            _require(fval == fval and abs(fval) != float("inf"), f"{key} must be finite")
+            resolved[key] = min(hi, max(lo, fval))
+    return resolved
+
+
+def apply_shader_preview_rgba(image: ImageRGBA, preset: str | dict | None) -> ImageRGBA:
+    """Apply a fast deterministic software preview of CRT/NTSC/LCD/crisp shader presets."""
+    _require(isinstance(image, ImageRGBA), "image must be ImageRGBA")
+    spec = normalize_shader_preset(preset)
+    scan_drop = int(spec["scanline_strength"] * 96.0)
+    grille_drop = int(spec["mask_strength"] * 32.0)
+    warm_shift = int(spec["warmth"] * 18.0)
+    lcd_tint = 6 if spec["id"] == "lcd_handheld" else 0
+    sat_fp = round(spec["saturation"] * 256.0)
+    if scan_drop == 0 and grille_drop == 0 and warm_shift == 0 and lcd_tint == 0 and sat_fp == 256:
+        return ImageRGBA(image.width, image.height, bytes(image.pixels))
+
+    src = image.pixels
+    out = bytearray(len(src))
+    w, h = image.width, image.height
+    for y in range(h):
+        y_scale = (256 - scan_drop) if (scan_drop > 0 and (y & 1)) else 256
+        row_off = y * w * 4
+        for x in range(w):
+            idx = row_off + x * 4
+            scale = max(96, y_scale - grille_drop) if (grille_drop > 0 and (x % 3) == 2) else y_scale
+            r = ((src[idx] * scale) >> 8)
+            g = ((src[idx + 1] * scale) >> 8)
+            b = ((src[idx + 2] * scale) >> 8)
+            if sat_fp != 256:
+                luma = (r * 77 + g * 150 + b * 29) >> 8
+                r = luma + (((r - luma) * sat_fp) >> 8)
+                g = luma + (((g - luma) * sat_fp) >> 8)
+                b = luma + (((b - luma) * sat_fp) >> 8)
+            r = r + warm_shift
+            g = g + lcd_tint
+            b = b - warm_shift
+            out[idx] = 0 if r < 0 else (255 if r > 255 else r)
+            out[idx + 1] = 0 if g < 0 else (255 if g > 255 else g)
+            out[idx + 2] = 0 if b < 0 else (255 if b > 255 else b)
+            out[idx + 3] = src[idx + 3]
+    return ImageRGBA(w, h, bytes(out))
+
+
 def render_character_thumbnail_rgba(profile, asset_root=None, *, expression="neutral", size=64,
-                                    show_swatches=True, palette_override=None, allow_pillow=True):
+                                    show_swatches=True, palette_override=None, allow_pillow=True,
+                                    shader_preset=None):
     """Render a deterministic pixel-art portrait/swatch thumbnail for a CharacterCatalog entry."""
     _require(isinstance(profile, dict), "character profile must be an object")
     _require(expression in EXPRESSIONS, f"unsupported portrait expression: {expression}")
@@ -1414,26 +1551,35 @@ def render_character_thumbnail_rgba(profile, asset_root=None, *, expression="neu
             x0 = (idx * size) // count
             x1 = ((idx + 1) * size) // count
             canvas.fill(Rect(x0, bar_y, max(1, x1 - x0), swatch_h), rgba_u32_to_tuple(palette[key]))
-    return canvas.image()
+    image = canvas.image()
+    if shader_preset is not None:
+        image = apply_shader_preview_rgba(image, shader_preset)
+    return image
 
 
 def render_character_thumbnail_png(profile, asset_root=None, *, expression="neutral", size=64,
-                                   show_swatches=True, palette_override=None, allow_pillow=True):
+                                   show_swatches=True, palette_override=None, allow_pillow=True,
+                                   shader_preset=None):
     return render_character_thumbnail_rgba(
         profile, asset_root, expression=expression, size=size,
         show_swatches=show_swatches, palette_override=palette_override, allow_pillow=allow_pillow,
+        shader_preset=shader_preset,
     ).to_png()
 
 
 def render_scene_thumbnail_png(document, asset_root, *, tick=0, width=160, height=120,
-                               language="en", catalog=None, allow_pillow=False):
+                               language="en", catalog=None, allow_pillow=False,
+                               shader_preset=None):
     """Render a deterministic SceneDocument thumbnail PNG cleanly via SceneRenderer."""
     renderer = SceneRenderer(
         document, catalog=catalog, width=width, height=height,
         is_rtl=(language == "ar"), language=language, asset_root=asset_root,
         allow_pillow=allow_pillow, placeholders=True,
     )
-    return renderer.render_png(tick)
+    frame = renderer.render_frame(tick)
+    if shader_preset is not None:
+        frame = apply_shader_preview_rgba(frame, shader_preset)
+    return frame.to_png()
 
 
 def main(argv=None):

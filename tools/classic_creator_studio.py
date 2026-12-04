@@ -1923,36 +1923,60 @@ def export_kit(project: StudioProject, destination: str | Path, asset_root: str 
     return destination
 
 
-def export_classic_mod_pack(project: StudioProject, destination: str | Path, asset_root: str | Path = ".") -> Path:
-    """Export a host-ready `--mod-pack` folder (manifest.json, story_pack.json, optional roster_override.json & scripts.json)."""
-    script_diag = validate_script_pack_diagnostics(project.scripts)
-    if not script_diag["valid"]:
-        first = script_diag["errors"][0]
-        raise ValidationError(
-            f"Script pack validation failed ({first.get('script_id') or 'pack'}): {first['message']}"
-        )
-    dest = export_kit(project, destination, asset_root)
-    manifest_data = project.manifest.to_dict()
-    scripts_data = project.scripts.to_dict()
-    scripts_path = dest / "scripts.json"
-    if scripts_data.get("scripts") or scripts_data.get("variables"):
-        scripts_path.write_text(project.scripts.to_json(), encoding="utf-8")
-    elif scripts_path.exists():
-        scripts_path.unlink()
+def _import_tool_sibling(module_name: str):
+    """Import a sibling module under `tools/` regardless of sys.path entry style."""
+    import importlib
+    try:
+        return importlib.import_module(f"tools.{module_name}")
+    except ImportError:
+        tools_dir = str(Path(__file__).resolve().parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        return importlib.import_module(module_name)
 
+
+DEFAULT_BUNDLE_AUDIO_CUES = (
+    "text_typewriter_blip",
+    "referee_whistle_short",
+    "ball_kick_shot",
+    "crowd_goal_cheer",
+)
+
+
+def build_classic_story_pack(project: StudioProject) -> dict[str, Any]:
+    """Convert a StudioProject's scenes and manifest into a ClassicStoryScript dictionary."""
+    project.validate()
+    manifest_data = project.manifest.to_dict()
+    all_scene_ids = {
+        (str(scene.to_dict().get("id", "preview_scene")) or "preview_scene")
+        for scene in project.scenes
+    }
     scenes_out = []
     for scene in project.scenes:
         sd = scene.to_dict()
         lines_out = []
         for cue in sd.get("dialogue_cues", []):
-            lines_out.append({
-                "speaker": cue.get("speaker", {"en": "Narrator", "ar": "الراوي", "ja": "ナレーター"}),
-                "body": cue.get("text", {"en": "...", "ar": "...", "ja": "..."}),
-            })
+            line_entry: dict[str, Any] = {
+                "speaker": copy.deepcopy(cue.get("speaker", {"en": "Narrator", "ar": "الراوي", "ja": "ナレーター"})),
+                "body": copy.deepcopy(cue.get("text", {"en": "...", "ar": "...", "ja": "..."})),
+            }
+            choices_out = []
+            for choice in cue.get("choices", []):
+                ch_entry: dict[str, Any] = {
+                    "choice_id": str(choice.get("id", "")),
+                    "label": copy.deepcopy(choice.get("label", {"en": "Continue", "ar": "متابعة", "ja": "次へ"})),
+                }
+                target_id = str(choice.get("target_id", ""))
+                if target_id and target_id in all_scene_ids:
+                    ch_entry["next_scene_id"] = target_id
+                choices_out.append(ch_entry)
+            if choices_out:
+                line_entry["choices"] = choices_out
+            lines_out.append(line_entry)
         if not lines_out:
             lines_out.append({
-                "speaker": manifest_data.get("title", {"en": "Studio", "ar": "الاستوديو", "ja": "スタジオ"}),
-                "body": manifest_data.get("description", {"en": "Preview ready.", "ar": "المعاينة جاهزة.", "ja": "プレビュー準備完了。"}),
+                "speaker": copy.deepcopy(manifest_data.get("title", {"en": "Studio", "ar": "الاستوديو", "ja": "スタジオ"})),
+                "body": copy.deepcopy(manifest_data.get("description", {"en": "Preview ready.", "ar": "المعاينة جاهزة.", "ja": "プレビュー準備完了。"})),
             })
         scenes_out.append({
             "scene_id": str(sd.get("id", "preview_scene")) or "preview_scene",
@@ -1968,21 +1992,177 @@ def export_classic_mod_pack(project: StudioProject, destination: str | Path, ass
             "provenance": "custom_script",
             "skippable": True,
             "lines": [{
-                "speaker": manifest_data.get("title", {"en": "Studio", "ar": "الاستوديو", "ja": "スタジオ"}),
-                "body": manifest_data.get("description", {"en": "Preview ready.", "ar": "المعاينة جاهزة.", "ja": "プレビュー準備完了。"}),
+                "speaker": copy.deepcopy(manifest_data.get("title", {"en": "Studio", "ar": "الاستوديو", "ja": "スタジオ"})),
+                "body": copy.deepcopy(manifest_data.get("description", {"en": "Preview ready.", "ar": "المعاينة جاهزة.", "ja": "プレビュー準備完了。"})),
             }],
         })
-
-    story_pack = {
+    return {
         "format_version": 1,
         "script_id": str(manifest_data.get("pack_id", "creator_preview")),
         "entry_scene_id": scenes_out[0]["scene_id"],
         "scenes": scenes_out,
     }
+
+
+def lint_project_localization(project: StudioProject,
+                              *,
+                              arabic_names: str = "classic-dub",
+                              max_columns: int = 36,
+                              max_lines_per_page: int = 3,
+                              page_budget: int = 1) -> dict[str, Any]:
+    """Lint manifest, character names, and dialogue cues via classic_localization_studio."""
+    project.validate()
+    loc = _import_tool_sibling("classic_localization_studio")
+    layout = loc.ClassicDialogueLayoutConfig(max_columns, max_lines_per_page, False)
+    story_pack = build_classic_story_pack(project)
+    raw_diags = list(loc.lint_script(story_pack, arabic_names=arabic_names, layout=layout, page_budget=page_budget))
+    diagnostics = [
+        {"severity": d.severity, "code": d.code, "path": d.path, "message": d.message}
+        for d in raw_diags
+    ]
+
+    # Check manifest title/description and character names using the same trilingual + RTL/BiDi checks.
+    extra_entries: list[tuple[str, dict[str, str], bool]] = []
+    manifest_data = project.manifest.to_dict()
+    extra_entries.append(("manifest.title", manifest_data.get("title", {}), True))
+    desc = manifest_data.get("description", {})
+    if any(str(v).strip() for v in desc.values()):
+        extra_entries.append(("manifest.description", desc, False))
+    for idx, ch in enumerate(project.characters.to_dict().get("characters", [])):
+        names = ch.get("names", {})
+        if any(str(v).strip() for v in names.values()):
+            extra_entries.append((f"characters[{idx}].names", names, False))
+
+    for base_path, mapping, require_all in extra_entries:
+        has_any = any(bool(str(mapping.get(lang, "")).strip()) for lang in LANGUAGES)
+        for lang in LANGUAGES:
+            val = str(mapping.get(lang, ""))
+            stripped = loc._strip_controls(val) if hasattr(loc, "_strip_controls") else val.strip()
+            path = f"{base_path}.{lang}"
+            if "\ufffd" in val:
+                diagnostics.append({"severity": "error", "code": "REPLACEMENT_CHAR", "path": path,
+                                    "message": "Text contains Unicode replacement character U+FFFD"})
+            if not stripped and (require_all or has_any):
+                diagnostics.append({"severity": "error", "code": "MISSING_TRANSLATION", "path": path,
+                                    "message": f"Missing {lang} translation"})
+                continue
+            if lang == "ar" and stripped:
+                has_ar = any("\u0600" <= ch <= "\u06ff" or "\u0750" <= ch <= "\u077f" or "\u08a0" <= ch <= "\u08ff"
+                             for ch in stripped)
+                if not has_ar:
+                    diagnostics.append({"severity": "warning", "code": "ARABIC_SCRIPT_MISSING", "path": path,
+                                        "message": "Arabic slot contains no Arabic letters"})
+
+    errors = sum(1 for d in diagnostics if d["severity"] == "error")
+    warnings = sum(1 for d in diagnostics if d["severity"] == "warning")
+    summary = f"Localization QA: {errors} error(s), {warnings} warning(s)."
+    return {
+        "ok": errors == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "diagnostics": diagnostics,
+        "summary": summary,
+    }
+
+
+def synthesize_classic_cue_wav(cue: str, *, duration: float | None = None, sample_rate: int = 44100) -> tuple[bytes, dict[str, Any]]:
+    """Synthesize a Classic SFX/BGM cue into deterministic RIFF WAV bytes and audio telemetry."""
+    audio_mod = _import_tool_sibling("classic_audio_previewer")
+    _require(cue in audio_mod.CUE_IDS, f"Unknown Classic audio cue: {cue}")
+    effective_duration = (0.5 if cue in audio_mod.BGM_CUES and duration is None else duration)
+    buf = audio_mod.synthesize_cue(cue, duration=effective_duration, sample_rate=sample_rate)
+    payload = audio_mod.wav_bytes(buf)
+    metrics = audio_mod.analyze_audio(buf)
+    metrics["wav_bytes"] = len(payload)
+    metrics["cue"] = cue
+    return payload, metrics
+
+
+def build_classic_audio_pack_files(cues: tuple[str, ...] | list[str],
+                                   *,
+                                   pack_name: str = "Creator Studio Audio",
+                                   sample_rate: int = 44100,
+                                   duration: float | None = None) -> dict[str, bytes]:
+    """Synthesize WAV files and an audio_manifest.json bundle for --mod-pack layers['audio']."""
+    _require(bool(cues), "At least one audio cue must be specified")
+    audio_mod = _import_tool_sibling("classic_audio_previewer")
+    deduped: list[str] = []
+    for cue in cues:
+        _require(isinstance(cue, str) and cue in audio_mod.CUE_IDS, f"Unknown Classic audio cue: {cue}")
+        if cue not in deduped:
+            deduped.append(cue)
+    files: dict[str, bytes] = {}
+    overrides: dict[str, dict[str, str]] = {}
+    for cue in deduped:
+        wav_payload, _ = synthesize_classic_cue_wav(cue, duration=duration, sample_rate=sample_rate)
+        filename = f"{cue}.wav"
+        files[f"audio_pack/{filename}"] = wav_payload
+        overrides[cue] = {"path": filename}
+    manifest_obj = {
+        "format_version": 1,
+        "pack_name": pack_name or "Creator Studio Audio",
+        "track_overrides": overrides,
+    }
+    files["audio_pack/audio_manifest.json"] = json.dumps(manifest_obj, ensure_ascii=False, indent=2).encode("utf-8")
+    return files
+
+
+def build_shader_preset_json(preset: str | dict) -> bytes:
+    """Validate and serialize a Classic shader preset JSON document matching shader_preset.json."""
+    renderer = _import_tool_sibling("classic_scene_renderer")
+    spec = renderer.normalize_shader_preset(preset)
+    return json.dumps(spec, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def export_classic_mod_pack(project: StudioProject,
+                            destination: str | Path,
+                            asset_root: str | Path = ".",
+                            *,
+                            shader_preset: str | dict | None = None,
+                            synth_audio_cues: tuple[str, ...] | list[str] | None = None,
+                            synth_sample_rate: int = 44100) -> Path:
+    """Export a host-ready `--mod-pack` folder (manifest.json, story_pack.json, optional roster/scripts/audio/shader)."""
+    script_diag = validate_script_pack_diagnostics(project.scripts)
+    if not script_diag["valid"]:
+        first = script_diag["errors"][0]
+        raise ValidationError(
+            f"Script pack validation failed ({first.get('script_id') or 'pack'}): {first['message']}"
+        )
+    shader_bytes = build_shader_preset_json(shader_preset) if shader_preset is not None else None
+    audio_files = (
+        build_classic_audio_pack_files(
+            synth_audio_cues,
+            pack_name=project.manifest.to_dict()["title"].get("en") or "Creator Studio Audio",
+            sample_rate=synth_sample_rate,
+        )
+        if synth_audio_cues else None
+    )
+
+    dest = export_kit(project, destination, asset_root)
+    manifest_data = project.manifest.to_dict()
+    scripts_data = project.scripts.to_dict()
+    scripts_path = dest / "scripts.json"
+    if scripts_data.get("scripts") or scripts_data.get("variables"):
+        scripts_path.write_text(project.scripts.to_json(), encoding="utf-8")
+    elif scripts_path.exists():
+        scripts_path.unlink()
+
+    story_pack = build_classic_story_pack(project)
     (dest / "story_pack.json").write_text(json.dumps(story_pack, ensure_ascii=False, indent=2), encoding="utf-8")
 
     layers = dict(manifest_data.get("layers", {}))
     layers["dialogue"] = "story_pack.json"
+
+    if shader_bytes is not None:
+        (dest / "shader_preset.json").write_bytes(shader_bytes)
+        layers["shader"] = "shader_preset.json"
+
+    if audio_files is not None:
+        for rel_path, payload in audio_files.items():
+            target = dest.joinpath(*rel_path.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+        layers["audio"] = "audio_pack/audio_manifest.json"
 
     players_out = []
     for ch in project.characters.to_dict().get("characters", []):
@@ -3220,6 +3400,38 @@ def _qt_types():
             buttons = QHBoxLayout()
             self.button("Apply manifest", self.apply_manifest, buttons)
             layout.addLayout(buttons)
+
+            mod_tools_row = QHBoxLayout()
+            shader_col = QFormLayout()
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            self.shader_preset_combo = QComboBox()
+            self.shader_preset_combo.addItem("(none)", "")
+            for preset_id in renderer_mod.CLASSIC_SHADER_PRESETS:
+                self.shader_preset_combo.addItem(preset_id, preset_id)
+            self.shader_preset_combo.currentIndexChanged.connect(lambda *_: self.update_shader_preview())
+            shader_col.addRow("Shader preset", self.shader_preset_combo)
+
+            audio_mod = _import_tool_sibling("classic_audio_previewer")
+            audio_row = QHBoxLayout()
+            self.audio_cue_combo = QComboBox()
+            for cue_id in audio_mod.CUE_IDS:
+                self.audio_cue_combo.addItem(cue_id, cue_id)
+            self.preview_audio_button = self.button("Preview audio cue", self.preview_audio_cue, audio_row)
+            audio_row.insertWidget(0, self.audio_cue_combo, 1)
+            shader_col.addRow("Audio synth", audio_row)
+
+            self.bundle_audio_cues = QCheckBox("Bundle starter SFX cues in audio_pack/ on Classic mod export")
+            self.bundle_audio_cues.setChecked(False)
+            shader_col.addRow(self.bundle_audio_cues)
+            mod_tools_row.addLayout(shader_col, 1)
+
+            self.shader_preview_label = QLabel("Shader preview")
+            self.shader_preview_label.setFixedSize(96, 72)
+            self.shader_preview_label.setAlignment(Qt.AlignCenter)
+            self.shader_preview_label.setStyleSheet("border: 1px solid #385366; background: #0e1c29;")
+            mod_tools_row.addWidget(self.shader_preview_label)
+            layout.addLayout(mod_tools_row)
+
             form = QFormLayout()
             self.asset_root_field, self.output_field = QLineEdit(), QLineEdit()
             for label, widget, browse in (("Asset root", self.asset_root_field, self.choose_root),
@@ -3231,6 +3443,7 @@ def _qt_types():
             layout.addLayout(form)
             buttons = QHBoxLayout()
             self.button("Check project safety", self.check_safety, buttons)
+            self.lint_localization_button = self.button("Lint AR RTL & Text", self.lint_localization, buttons)
             self.button("Export kit", self.export, buttons)
             self.button("Export Classic mod", self.export_classic_mod, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
@@ -3257,6 +3470,68 @@ def _qt_types():
             for name, widget in self.layer_fields.items():
                 widget.setText(manifest["layers"].get(name, ""))
             self.asset_root_field.setText(str(self.window.asset_root))
+            self.update_shader_preview()
+
+        def render_shader_preview_bytes(self) -> bytes:
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            preset = self.shader_preset_combo.currentData() or None
+            project = self.controller.project
+            if project.scenes:
+                return renderer_mod.render_scene_thumbnail_png(
+                    project.scenes[0].to_dict(),
+                    self.window.asset_root,
+                    tick=0,
+                    width=96,
+                    height=72,
+                    language="ar",
+                    catalog=project.characters.to_dict(),
+                    allow_pillow=False,
+                    shader_preset=preset,
+                )
+            chars = project.characters.to_dict().get("characters", [])
+            profile = chars[0] if chars else {"id": 1, "names": {"en": "Tsubasa"}, "kit_palette": {}, "portraits": {}}
+            return renderer_mod.render_character_thumbnail_png(
+                profile,
+                self.window.asset_root,
+                size=72,
+                allow_pillow=False,
+                shader_preset=preset,
+            )
+
+        def update_shader_preview(self):
+            try:
+                png = self.render_shader_preview_bytes()
+            except (ValidationError, OSError, ValueError):
+                self.shader_preview_label.clear()
+                self.shader_preview_label.setText("No preview")
+                return
+            self.shader_preview_label.setPixmap(QPixmap.fromImage(QImage.fromData(png, "PNG")))
+
+        def preview_audio_cue(self):
+            cue = self.audio_cue_combo.currentData() or self.audio_cue_combo.currentText()
+            def run_preview():
+                payload, metrics = synthesize_classic_cue_wav(cue, sample_rate=44100)
+                peak_db = f"{metrics['peak_dbfs']:.1f} dBFS" if metrics.get("peak_dbfs") is not None else "silent"
+                warns = ", ".join(metrics.get("warnings", [])) or "none"
+                self.report.setPlainText(
+                    f"AUDIO SYNTH · {cue} ({metrics['duration_seconds']:.2f}s @ {metrics['sample_rate']} Hz, "
+                    f"stereo PCM16, {len(payload)} bytes, peak {peak_db}, warnings: {warns})"
+                )
+                return payload
+            return self.run(run_preview, refresh=False)
+
+        def lint_localization(self):
+            def run_lint():
+                res = lint_project_localization(self.prepared_project())
+                if not res["diagnostics"]:
+                    self.report.setPlainText(f"PASS · {res['summary']} Zero errors or RTL warnings.")
+                else:
+                    lines = [res["summary"]]
+                    for d in res["diagnostics"][:30]:
+                        lines.append(f"[{d['severity'].upper()}] {d['code']} ({d['path']}): {d['message']}")
+                    self.report.setPlainText("\n".join(lines))
+                return res
+            return self.run(run_lint, refresh=False)
 
         def manifest_from_form(self):
             data = self.controller.project.manifest.to_dict()
@@ -3316,14 +3591,28 @@ def _qt_types():
                 _require(bool(self.output_field.text()), "Choose a new output folder")
                 root = self.window.pending_asset_root()
                 project = self.prepared_project()
-                result = export_classic_mod_pack(project, self.output_field.text(), root)
+                selected_shader = self.shader_preset_combo.currentData() or None
+                cues = DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+                result = export_classic_mod_pack(
+                    project,
+                    self.output_field.text(),
+                    root,
+                    shader_preset=selected_shader,
+                    synth_audio_cues=cues,
+                )
                 self.window.apply_prepared_edits(project, root)
                 diag = validate_script_pack_diagnostics(project.scripts)
                 script_note = (f"\nscripts.json: {diag['enabled_count']} active scripts "
                                f"(FNV-1a {diag['fingerprint_hex']})"
                                if (result / "scripts.json").is_file() else "\nscripts.json: omitted (no scripts defined)")
+                extras = []
+                if (result / "shader_preset.json").is_file():
+                    extras.append(f"shader={selected_shader}")
+                if (result / "audio_pack" / "audio_manifest.json").is_file():
+                    extras.append(f"audio={len(cues or ())} cues")
+                extras_note = ("\nExtras: " + ", ".join(extras)) if extras else ""
                 self.report.setPlainText(
-                    f"PASS · exported Classic --mod-pack to {result}{script_note}\n"
+                    f"PASS · exported Classic --mod-pack to {result}{script_note}{extras_note}\n"
                     "All output files passed zero-ROM safety checks."
                 )
                 self.window.update_title()

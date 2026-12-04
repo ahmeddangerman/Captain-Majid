@@ -260,6 +260,8 @@ class Editor(QMainWindow):
         mod_actions = QHBoxLayout()
         self.validate_script_button = QPushButton("Validate script")
         self.validate_script_button.clicked.connect(self.validate_classic_script)
+        self.lint_mod_button = QPushButton("Lint RTL & Text")
+        self.lint_mod_button.clicked.connect(self.lint_classic_mod_text)
         self.dry_run_difficulty = QComboBox()
         for diff_name in ("story", "original", "hard"):
             self.dry_run_difficulty.addItem(diff_name, diff_name)
@@ -270,6 +272,7 @@ class Editor(QMainWindow):
         self.preview_classic_button = QPushButton("Preview in Classic")
         self.preview_classic_button.clicked.connect(self.preview_classic)
         mod_actions.addWidget(self.validate_script_button)
+        mod_actions.addWidget(self.lint_mod_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -277,7 +280,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.preview_classic_button)
         form_layout.addLayout(mod_actions)
 
-        self.section(form_layout, "Character Portrait Palette & Special Move")
+        self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
         char_row = QHBoxLayout()
         self.character_thumbnail = QLabel()
         self.character_thumbnail.setFixedSize(64, 64)
@@ -288,10 +291,16 @@ class Editor(QMainWindow):
         char_form = QFormLayout()
         char_form.setHorizontalSpacing(14)
         char_form.setVerticalSpacing(6)
+        override_row = QHBoxLayout()
         self.character_override_enabled = QCheckBox("Include character override in Classic Mod Pack")
         self.character_override_enabled.setChecked(False)
         self.character_override_enabled.toggled.connect(self.edited)
-        char_form.addRow(self.character_override_enabled)
+        self.bundle_audio_cues = QCheckBox("Bundle starter SFX WAVs")
+        self.bundle_audio_cues.setChecked(False)
+        self.bundle_audio_cues.toggled.connect(self.edited)
+        override_row.addWidget(self.character_override_enabled)
+        override_row.addWidget(self.bundle_audio_cues)
+        char_form.addRow(override_row)
 
         id_pal_row = QHBoxLayout()
         self.character_id = QSpinBox()
@@ -306,12 +315,20 @@ class Editor(QMainWindow):
         for expr in studio.PORTRAIT_EXPRESSIONS:
             self.character_expression.addItem(expr, expr)
         self.character_expression.currentIndexChanged.connect(self.on_character_changed)
+        self.shader_preset = QComboBox()
+        self.shader_preset.setAccessibleName("Shader preset")
+        self.shader_preset.addItem("(none)", "")
+        for preset_id in scene_renderer.CLASSIC_SHADER_PRESETS:
+            self.shader_preset.addItem(preset_id, preset_id)
+        self.shader_preset.currentIndexChanged.connect(self.on_character_changed)
         id_pal_row.addWidget(QLabel("ID"))
         id_pal_row.addWidget(self.character_id)
         id_pal_row.addWidget(QLabel("Palette"))
         id_pal_row.addWidget(self.character_palette_preset)
         id_pal_row.addWidget(QLabel("Expr"))
         id_pal_row.addWidget(self.character_expression)
+        id_pal_row.addWidget(QLabel("Shader"))
+        id_pal_row.addWidget(self.shader_preset)
         char_form.addRow("Hero / Palette", id_pal_row)
 
         char_names_row = QHBoxLayout()
@@ -549,6 +566,7 @@ class Editor(QMainWindow):
 
     def render_character_preview_png(self):
         expr = self.character_expression.currentData() or "neutral"
+        shader = self.shader_preset.currentData() or None
         return scene_renderer.render_character_thumbnail_png(
             self.build_character_profile(),
             ROOT,
@@ -556,11 +574,26 @@ class Editor(QMainWindow):
             size=64,
             show_swatches=True,
             allow_pillow=False,
+            shader_preset=shader,
         )
 
     def update_character_preview(self):
         png = self.render_character_preview_png()
         self.character_thumbnail.setPixmap(QPixmap.fromImage(QImage.fromData(png, "PNG")))
+
+    def lint_classic_mod_text(self):
+        project = self.build_classic_mod_project()
+        res = studio.lint_project_localization(project)
+        if not res["diagnostics"]:
+            self.script_diagnostics.setText(f"PASS · {res['summary']} Arabic RTL & trilingual slots clean.")
+            self.script_diagnostics.setStyleSheet("color: #16523c")
+        else:
+            lines = [res["summary"]]
+            lines.extend(f"[{d['severity'].upper()}] {d['code']} ({d['path']}): {d['message']}" for d in res["diagnostics"][:12])
+            self.script_diagnostics.setText("\n".join(lines))
+            self.script_diagnostics.setStyleSheet("color: #9e2a2b" if not res["ok"] else "color: #945d14")
+        self.status.setText(res["summary"])
+        return res
 
     def dry_run_classic_script(self):
         source = self.script_source.toPlainText()
@@ -680,7 +713,15 @@ class Editor(QMainWindow):
 
     def export_classic_mod_to(self, destination):
         project = self.build_classic_mod_project()
-        exported = studio.export_classic_mod_pack(project, destination, ROOT)
+        shader = self.shader_preset.currentData() or None
+        cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+        exported = studio.export_classic_mod_pack(
+            project,
+            destination,
+            ROOT,
+            shader_preset=shader,
+            synth_audio_cues=cues,
+        )
         has_scripts = (exported / "scripts.json").is_file()
         self.status.setText(
             f"Exported Classic Mod Pack to {exported.name}"

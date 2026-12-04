@@ -971,6 +971,46 @@ class OptionalPillowTests(AssetTests):
             scene_img = renderer.decode_png(scene_png)
             self.assertEqual((scene_img.width, scene_img.height), (160, 120))
 
+    def test_shader_presets_preview_filter_and_thumbnail_integration(self):
+        base = renderer.ImageRGBA(6, 4, bytes([128, 128, 128, 255] * 24))
+        crisp = renderer.apply_shader_preview_rgba(base, "crisp_pixel")
+        self.assertEqual(crisp.pixels, base.pixels)
+
+        crt = renderer.apply_shader_preview_rgba(base, "crt_scanlines")
+        self.assertNotEqual(crt.pixels, base.pixels)
+        # Odd scanline rows (y=1) must be dimmer than even rows (y=0).
+        self.assertLess(crt.pixel(0, 1)[0], crt.pixel(0, 0)[0])
+
+        ntsc = renderer.apply_shader_preview_rgba(base, "ntsc_warm")
+        self.assertGreater(ntsc.pixel(0, 0)[0], ntsc.pixel(0, 0)[2])
+
+        lcd = renderer.apply_shader_preview_rgba(base, "lcd_handheld")
+        self.assertGreater(lcd.pixel(0, 0)[1], lcd.pixel(0, 0)[0])
+
+        with self.assertRaises(renderer.ValidationError):
+            renderer.normalize_shader_preset("unknown_shader")
+
+        profile = {"id": 1, "names": {"en": "Tsubasa"}, "kit_palette": {}, "portraits": {}}
+        png_crisp = renderer.render_character_thumbnail_png(
+            profile, expression="neutral", size=32, allow_pillow=False, shader_preset="crisp_pixel"
+        )
+        png_ntsc = renderer.render_character_thumbnail_png(
+            profile, expression="neutral", size=32, allow_pillow=False, shader_preset="ntsc_warm"
+        )
+        self.assertNotEqual(png_crisp, png_ntsc)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").mkdir()
+            (root / "assets/red.png").write_bytes(rgba_png(2, 2, bytes(RED * 4)))
+            scene_crisp = renderer.render_scene_thumbnail_png(
+                scene(layers=[layer()], dialogues=[dialogue()]), root, width=64, height=48, shader_preset="crisp_pixel"
+            )
+            scene_crt = renderer.render_scene_thumbnail_png(
+                scene(layers=[layer()], dialogues=[dialogue()]), root, width=64, height=48, shader_preset="crt_aperture_grille"
+            )
+            self.assertNotEqual(scene_crisp, scene_crt)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

@@ -777,6 +777,47 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_shader_preset_rtl_lint_and_audio_pack_export(self):
+        import json
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertFalse(window.isWindowModified())
+
+            png_plain = window.render_character_preview_png()
+            window.shader_preset.setCurrentIndex(window.shader_preset.findData("crt_scanlines"))
+            png_crt = window.render_character_preview_png()
+            self.assertNotEqual(png_plain, png_crt)
+
+            window.prompts["en"].setText("Score 1 goal now")
+            window.prompts["ar"].setText("سجل هدفا قبل نهاية الشوط")
+            window.prompts["ja"].setText("今すぐ得点しよう")
+            clean = window.lint_classic_mod_text()
+            self.assertTrue(clean["ok"])
+            self.assertEqual(clean["diagnostics"], [])
+
+            window.prompts["ar"].setText("النتيجة 2-1 الآن")
+            flagged = window.lint_classic_mod_text()
+            self.assertTrue(any(d["code"] == "BIDI_SCORE_UNSAFE" for d in flagged["diagnostics"]))
+            self.assertIn("BIDI_SCORE_UNSAFE", window.script_diagnostics.text())
+
+            window.prompts["ar"].setText("سجل هدفا قبل نهاية الشوط")
+            window.bundle_audio_cues.setChecked(True)
+            exported = root / "rebirth_shader_audio"
+            window.export_classic_mod_to(exported)
+            self.assertTrue((exported / "shader_preset.json").is_file())
+            self.assertTrue((exported / "audio_pack" / "audio_manifest.json").is_file())
+            manifest = json.loads((exported / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["layers"]["shader"], "shader_preset.json")
+            self.assertEqual(manifest["layers"]["audio"], "audio_pack/audio_manifest.json")
+            report = validator.validate_pack(exported)
+            self.assertTrue(report["valid"], report["errors"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
