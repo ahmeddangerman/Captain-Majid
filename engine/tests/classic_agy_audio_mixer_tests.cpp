@@ -1016,6 +1016,31 @@ void test_nmi_accumulator_and_audio_router() {
     state.session.phase = FieldSessionPhase::keeper_possession;
     router.observe(state, std::nullopt, mixer);
     CHECK(mixer.active_sfx_count() >= 3u);
+
+    // Block 29: play_test_chime + live mixer volume/mute adjustment check.
+    mixer.stop_all_sfx();
+    mixer.stop_bgm();
+    mixer.set_bgm_volume(0.5f);
+    mixer.set_sfx_volume(0.75f);
+    mixer.set_muted(false);
+    ClassicAudioEventRouter::play_test_chime(mixer);
+    CHECK(mixer.active_sfx_count() >= 2u);
+    const auto chime_pcm = mixer.render_frames(512u);
+    bool any_nonzero = false;
+    for (std::int16_t s : chime_pcm) {
+        if (s != 0) {
+            any_nonzero = true;
+            break;
+        }
+    }
+    CHECK(any_nonzero);
+
+    mixer.set_muted(true);
+    ClassicAudioEventRouter::play_test_chime(mixer);
+    const auto muted_pcm = mixer.render_frames(256u);
+    for (std::int16_t s : muted_pcm) {
+        CHECK(s == 0);
+    }
 }
 
 } // namespace

@@ -1294,6 +1294,158 @@ void test_mod_browser_and_tactics_formation_diagram() {
     std::filesystem::remove_all(base, ec);
 }
 
+void test_settings_card_audio_persistence_and_replay_clip_meta() {
+    ++g_groups;
+
+    // 1. Audio settings JSON serialization, validation, and atomic persistence across restarts.
+    captain::ClassicHostAudioSettings cfg{};
+    cfg.bgm_volume_percent = 60;
+    cfg.sfx_volume_percent = 80;
+    cfg.muted = true;
+    cfg.auto_replay_on_goal = true;
+    const auto json = cfg.serialize_json();
+    captain::ClassicHostAudioSettings parsed{};
+    CHECK(captain::ClassicHostAudioSettings::parse_json(json, parsed));
+    CHECK(parsed.bgm_volume_percent == 60);
+    CHECK(parsed.sfx_volume_percent == 80);
+    CHECK(parsed.muted == true);
+    CHECK(parsed.auto_replay_on_goal == true);
+
+    captain::ClassicHostAudioSettings bad{};
+    CHECK(!captain::ClassicHostAudioSettings::parse_json("{\"bgm_volume_percent\": 150, \"sfx_volume_percent\": 50, \"muted\": false, \"auto_replay_on_goal\": false}", bad));
+    CHECK(!captain::ClassicHostAudioSettings::parse_json("{\"bgm_volume_percent\": 50}", bad));
+
+    const auto base = std::filesystem::temp_directory_path() / "cmj_block29_settings_test";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+
+    {
+        captain::ClassicHostOfflineExtras extras;
+        extras.configure_save_directory(base);
+        captain::ClassicAudioMixer mixer;
+        mixer.set_headless_silent(true);
+        auto lang = captain::ClassicLanguage::english;
+        auto& scard = extras.mutable_settings_card();
+        scard.open();
+        CHECK(scard.active());
+
+        // Row 0: BGM volume -> decrement twice -> 80%
+        scard.set_cursor(0u);
+        CHECK(scard.adjust_or_activate(-1, extras, mixer, lang));
+        CHECK(scard.adjust_or_activate(-1, extras, mixer, lang));
+        CHECK_NEAR(mixer.bgm_volume(), 0.8f, 1e-4f);
+
+        // Row 1: SFX volume -> decrement once -> 90%
+        scard.set_cursor(1u);
+        CHECK(scard.adjust_or_activate(-1, extras, mixer, lang));
+        CHECK_NEAR(mixer.sfx_volume(), 0.9f, 1e-4f);
+
+        // Row 2: Mute -> toggle ON, then OFF for chime test
+        scard.set_cursor(2u);
+        CHECK(scard.adjust_or_activate(0, extras, mixer, lang));
+        CHECK(mixer.is_muted());
+        CHECK(scard.adjust_or_activate(0, extras, mixer, lang));
+        CHECK(!mixer.is_muted());
+
+        // Row 3: Auto-replay on goal -> ON
+        scard.set_cursor(3u);
+        CHECK(scard.adjust_or_activate(0, extras, mixer, lang));
+        CHECK(extras.audio_settings().auto_replay_on_goal);
+
+        // Row 4..6: Language -> Arabic, Shader -> cycle, Difficulty -> cycle
+        scard.set_cursor(4u);
+        CHECK(scard.adjust_or_activate(1, extras, mixer, lang));
+        CHECK(lang == captain::ClassicLanguage::arabic);
+        scard.set_cursor(5u);
+        CHECK(scard.adjust_or_activate(1, extras, mixer, lang));
+        CHECK(!extras.is_shader_passthrough());
+        scard.set_cursor(6u);
+        CHECK(scard.adjust_or_activate(1, extras, mixer, lang));
+        CHECK(extras.difficulty().id == captain::agy::DifficultyProfileId::story);
+
+        // Row 7: Test Audio Chime fires SFX & localized status
+        scard.set_cursor(7u);
+        CHECK(scard.adjust_or_activate(0, extras, mixer, lang));
+        CHECK(mixer.active_sfx_count() >= 1u);
+        CHECK(!scard.status_message().empty());
+
+        const auto rows_ar = scard.build_rows(extras, mixer, captain::ClassicLanguage::arabic);
+        const auto rows_ja = scard.build_rows(extras, mixer, captain::ClassicLanguage::japanese);
+        CHECK(rows_ar.size() == captain::ClassicSettingsOverlay::kRowCount);
+        CHECK(rows_ja.size() == captain::ClassicSettingsOverlay::kRowCount);
+        CHECK(rows_ar[0].value.find(L"80%") != std::wstring::npos);
+        CHECK(rows_ja[1].value.find(L"90%") != std::wstring::npos);
+        CHECK(!scard.title_text(captain::ClassicLanguage::arabic).empty());
+        CHECK(!scard.controls_hint_text(captain::ClassicLanguage::japanese).empty());
+        scard.close();
+        CHECK(!scard.active());
+    }
+
+    // Reload from same --save-dir into a fresh extras + mixer
+    {
+        captain::ClassicHostOfflineExtras reloaded;
+        reloaded.configure_save_directory(base);
+        captain::ClassicAudioMixer mixer2;
+        reloaded.audio_settings().apply_to_audio_mixer(mixer2);
+        CHECK(reloaded.audio_settings().bgm_volume_percent == 80);
+        CHECK(reloaded.audio_settings().sfx_volume_percent == 90);
+        CHECK(!reloaded.audio_settings().muted);
+        CHECK(reloaded.audio_settings().auto_replay_on_goal);
+        CHECK_NEAR(mixer2.bgm_volume(), 0.8f, 1e-4f);
+        CHECK_NEAR(mixer2.sfx_volume(), 0.9f, 1e-4f);
+    }
+
+    // 2. Highlight clip slot metadata (Kickoff / Goal / Halftime) & auto_replay_on_goal trigger.
+    captain::MatchRuntimeState f0{};
+    f0.last_sequence = 10u;
+    f0.session.score = captain::MatchScoreContext{0u, 0u, 0u};
+    f0.session.current.clock.remaining = 120u;
+
+    captain::MatchRuntimeState f1 = f0;
+    f1.last_sequence = 25u;
+    f1.session.score = captain::MatchScoreContext{1u, 0u, 0u};
+    f1.session.current.clock.remaining = 95u;
+
+    captain::MatchRuntimeState f2 = f1;
+    f2.last_sequence = 40u;
+    f2.session.phase = captain::FieldSessionPhase::observed_period_display;
+    f2.session.current.clock.remaining = 0u;
+
+    captain::ClassicHostOfflineExtras rt_extras;
+    rt_extras.push_highlight_frame(f0, 1733369400ull);
+    rt_extras.push_highlight_frame(f1, 1733369460ull);
+    // auto_replay_on_goal defaults to false -> must NOT trigger unexpectedly.
+    CHECK(!rt_extras.observe_goal_for_auto_replay(f0, f1, captain::ClassicLanguage::english));
+    CHECK(!rt_extras.replay_theater().active());
+
+    // Enabling auto_replay_on_goal opens Replay Theater directly on a live goal!
+    rt_extras.mutable_audio_settings().auto_replay_on_goal = true;
+    CHECK(rt_extras.observe_goal_for_auto_replay(f0, f1, captain::ClassicLanguage::arabic));
+    CHECK(rt_extras.replay_theater().active());
+    CHECK(rt_extras.replay_theater().is_playing());
+    CHECK(rt_extras.replay_theater().clip_slots().size() >= 2u);
+    CHECK(rt_extras.replay_theater().clip_slots()[0].tag == captain::HighlightClipSlotMeta::Tag::kickoff);
+    CHECK(rt_extras.replay_theater().clip_slots()[1].tag == captain::HighlightClipSlotMeta::Tag::goal);
+
+    const auto meta_en = rt_extras.replay_theater().clip_meta_line_text(captain::ClassicLanguage::english, true);
+    const auto meta_ar = rt_extras.replay_theater().clip_meta_line_text(captain::ClassicLanguage::arabic, true);
+    const auto meta_ja = rt_extras.replay_theater().clip_meta_line_text(captain::ClassicLanguage::japanese, true);
+    CHECK(meta_en.find(L"2024-12-05") != std::wstring::npos);
+    CHECK(meta_en.find(L"Auto-Goal: ON") != std::wstring::npos);
+    CHECK(!meta_ar.empty() && !meta_ja.empty());
+    (void)rt_extras.close_replay_theater();
+
+    // Halftime clip metadata check via open_from_frames
+    rt_extras.push_highlight_frame(f2, 1733369520ull);
+    CHECK(rt_extras.open_replay_theater(f2, captain::ClassicLanguage::english));
+    CHECK(rt_extras.replay_theater().clip_slots().size() == 3u);
+    CHECK(rt_extras.replay_theater().clip_slots()[2].tag == captain::HighlightClipSlotMeta::Tag::halftime);
+    (void)rt_extras.close_replay_theater();
+
+    std::filesystem::remove_all(base, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1313,6 +1465,7 @@ int main() {
         test_keybind_rebinding_and_frontend_stage_selector();
         test_stats_drawer_and_keybind_gamepad_labels();
         test_mod_browser_and_tactics_formation_diagram();
+        test_settings_card_audio_persistence_and_replay_clip_meta();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

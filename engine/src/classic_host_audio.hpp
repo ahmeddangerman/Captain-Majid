@@ -82,6 +82,11 @@ public:
         mixer.play_sfx(ClassicAudioCue::menu_cancel, false);
     }
 
+    static void play_test_chime(ClassicAudioMixer& mixer) {
+        mixer.play_sfx(ClassicAudioCue::menu_confirm);
+        mixer.play_sfx(ClassicAudioCue::referee_whistle_short, 0.0f, 0.7f);
+    }
+
     static ClassicAudioCue select_bgm(const PhaseSessionState& session) noexcept {
         if (session.phase == FieldSessionPhase::match_result_pending) {
             const bool winning = !session.score || session.score->left_goals >= session.score->right_goals;

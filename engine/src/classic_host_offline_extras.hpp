@@ -14,6 +14,7 @@
 #include "captain/classic_roster_setup.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/match_save.hpp"
+#include "classic_host_audio.hpp"
 #include "classic_host_story.hpp"
 
 #include <algorithm>
@@ -70,6 +71,123 @@ struct ClassicSaveSlotSummary {
     std::wstring display_line{};
 };
 
+struct HighlightClipSlotMeta {
+    enum class Tag : std::uint8_t {
+        kickoff = 0,
+        goal = 1,
+        halftime = 2,
+        full_time = 3
+    };
+
+    Tag tag = Tag::kickoff;
+    std::uint32_t frame_index = 0u;
+    std::uint8_t home_goals = 0u;
+    std::uint8_t away_goals = 0u;
+    std::uint16_t clock_remaining = 0u;
+    std::uint64_t sequence = 0u;
+    std::uint64_t timestamp_utc = 0u;
+};
+
+struct ClassicHostAudioSettings {
+    int bgm_volume_percent = 100;
+    int sfx_volume_percent = 100;
+    bool muted = false;
+    bool auto_replay_on_goal = false;
+
+    void clamp() noexcept {
+        bgm_volume_percent = std::clamp(bgm_volume_percent, 0, 100);
+        sfx_volume_percent = std::clamp(sfx_volume_percent, 0, 100);
+    }
+
+    void apply_to_audio_mixer(ClassicAudioMixer& mixer) const {
+        const int bgm = std::clamp(bgm_volume_percent, 0, 100);
+        const int sfx = std::clamp(sfx_volume_percent, 0, 100);
+        mixer.set_bgm_volume(static_cast<float>(bgm) / 100.0f);
+        mixer.set_sfx_volume(static_cast<float>(sfx) / 100.0f);
+        mixer.set_muted(muted);
+    }
+
+    void sync_from_audio_mixer(const ClassicAudioMixer& mixer) noexcept {
+        bgm_volume_percent = std::clamp(static_cast<int>(mixer.bgm_volume() * 100.0f + 0.5f), 0, 100);
+        sfx_volume_percent = std::clamp(static_cast<int>(mixer.sfx_volume() * 100.0f + 0.5f), 0, 100);
+        muted = mixer.is_muted();
+    }
+
+    std::string serialize_json() const {
+        ClassicHostAudioSettings clean = *this;
+        clean.clamp();
+        std::ostringstream os;
+        os << "{\n"
+           << "  \"version\": 1,\n"
+           << "  \"bgm_volume_percent\": " << clean.bgm_volume_percent << ",\n"
+           << "  \"sfx_volume_percent\": " << clean.sfx_volume_percent << ",\n"
+           << "  \"muted\": " << (clean.muted ? "true" : "false") << ",\n"
+           << "  \"auto_replay_on_goal\": " << (clean.auto_replay_on_goal ? "true" : "false") << "\n"
+           << "}\n";
+        return os.str();
+    }
+
+    static bool parse_json(std::string_view json, ClassicHostAudioSettings& out) {
+        const auto find_colon = [&](std::string_view key, std::size_t& pos_after_colon) -> bool {
+            const auto kpos = json.find(std::string("\"") + std::string(key) + "\"");
+            if (kpos == std::string_view::npos) {
+                return false;
+            }
+            const auto colon = json.find(':', kpos);
+            if (colon == std::string_view::npos) {
+                return false;
+            }
+            std::size_t p = colon + 1u;
+            while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) {
+                ++p;
+            }
+            pos_after_colon = p;
+            return pos_after_colon < json.size();
+        };
+        const auto extract_pct = [&](std::string_view key, int& val) -> bool {
+            std::size_t p = 0u;
+            if (!find_colon(key, p) || json[p] < '0' || json[p] > '9') {
+                return false;
+            }
+            int parsed = 0;
+            while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
+                parsed = parsed * 10 + (json[p++] - '0');
+                if (parsed > 100) {
+                    return false;
+                }
+            }
+            val = parsed;
+            return true;
+        };
+        const auto extract_bool = [&](std::string_view key, bool& val) -> bool {
+            std::size_t p = 0u;
+            if (!find_colon(key, p)) {
+                return false;
+            }
+            if (json.substr(p).rfind("true", 0u) == 0u) {
+                val = true;
+                return true;
+            }
+            if (json.substr(p).rfind("false", 0u) == 0u) {
+                val = false;
+                return true;
+            }
+            return false;
+        };
+
+        ClassicHostAudioSettings cand{};
+        if (!extract_pct("bgm_volume_percent", cand.bgm_volume_percent) ||
+            !extract_pct("sfx_volume_percent", cand.sfx_volume_percent) ||
+            !extract_bool("muted", cand.muted) ||
+            !extract_bool("auto_replay_on_goal", cand.auto_replay_on_goal)) {
+            return false;
+        }
+        cand.clamp();
+        out = cand;
+        return true;
+    }
+};
+
 class ClassicHostOfflineExtras;
 
 class ClassicReplayTheaterOverlay {
@@ -94,8 +212,10 @@ public:
 
     void open_from_frames(std::deque<MatchRuntimeState> frames,
                          const MatchRuntimeState& live_state,
-                         ClassicLanguage lang) {
+                         ClassicLanguage lang,
+                         std::vector<std::uint64_t> frame_timestamps = {}) {
         clip_frames_.clear();
+        clip_slots_.clear();
         if (frames.empty()) {
             clip_frames_.push_back(live_state);
         } else {
@@ -104,10 +224,18 @@ public:
         live_restore_ = std::make_unique<MatchRuntimeState>(live_state);
         status_message_.clear();
 
+        const std::uint64_t now_utc = static_cast<std::uint64_t>(std::time(nullptr));
+        const auto frame_ts = [&](std::size_t idx) -> std::uint64_t {
+            if (idx < frame_timestamps.size() && frame_timestamps[idx] != 0u) {
+                return frame_timestamps[idx];
+            }
+            return now_utc;
+        };
+
         agy::ReplayEntry entry{};
         entry.recording_id = "live-session-clip";
         entry.title = "Match Highlights";
-        entry.recorded_timestamp_utc = static_cast<std::uint64_t>(std::time(nullptr));
+        entry.recorded_timestamp_utc = frame_ts(clip_frames_.size() - 1u);
         const auto& last = clip_frames_.back();
         if (last.session.experience && last.session.experience->opponent_stage < 34u) {
             entry.away_team_id = static_cast<std::uint16_t>(last.session.experience->opponent_stage + 3u);
@@ -125,8 +253,25 @@ public:
             : agy::ReplayProvenance::original_backed;
         entry.final_state_sha256 = std::string(64u, '0');
 
+        const auto record_slot = [&](std::size_t idx,
+                                     agy::ReplayBookmarkKind bm_kind,
+                                     HighlightClipSlotMeta::Tag tag,
+                                     const char* label) {
+            const auto& st = clip_frames_[idx];
+            entry.bookmarks.push_back({static_cast<std::uint32_t>(idx), bm_kind, label});
+            HighlightClipSlotMeta meta{};
+            meta.tag = tag;
+            meta.frame_index = static_cast<std::uint32_t>(idx);
+            meta.home_goals = st.session.score ? st.session.score->left_goals : 0u;
+            meta.away_goals = st.session.score ? st.session.score->right_goals : 0u;
+            meta.clock_remaining = st.session.current.clock.remaining;
+            meta.sequence = st.last_sequence;
+            meta.timestamp_utc = frame_ts(idx);
+            clip_slots_.push_back(meta);
+        };
+
         // Auto-tag kickoff, goals, halftime, and full-time bookmarks observed in the captured buffer.
-        entry.bookmarks.push_back({0u, agy::ReplayBookmarkKind::kickoff, "Start"});
+        record_slot(0u, agy::ReplayBookmarkKind::kickoff, HighlightClipSlotMeta::Tag::kickoff, "Start");
         for (std::size_t idx = 1u; idx < clip_frames_.size(); ++idx) {
             const auto& prev = clip_frames_[idx - 1u];
             const auto& cur = clip_frames_[idx];
@@ -135,13 +280,13 @@ public:
             const std::uint8_t ch = cur.session.score ? cur.session.score->left_goals : 0u;
             const std::uint8_t ca = cur.session.score ? cur.session.score->right_goals : 0u;
             if (ch > ph || ca > pa) {
-                entry.bookmarks.push_back({static_cast<std::uint32_t>(idx), agy::ReplayBookmarkKind::goal, "Goal"});
+                record_slot(idx, agy::ReplayBookmarkKind::goal, HighlightClipSlotMeta::Tag::goal, "Goal");
             } else if (prev.session.phase != FieldSessionPhase::observed_period_display &&
                        cur.session.phase == FieldSessionPhase::observed_period_display) {
-                entry.bookmarks.push_back({static_cast<std::uint32_t>(idx), agy::ReplayBookmarkKind::halftime, "Halftime"});
+                record_slot(idx, agy::ReplayBookmarkKind::halftime, HighlightClipSlotMeta::Tag::halftime, "Halftime");
             } else if (prev.session.phase != FieldSessionPhase::match_result_pending &&
                        cur.session.phase == FieldSessionPhase::match_result_pending) {
-                entry.bookmarks.push_back({static_cast<std::uint32_t>(idx), agy::ReplayBookmarkKind::full_time, "Full-Time"});
+                record_slot(idx, agy::ReplayBookmarkKind::full_time, HighlightClipSlotMeta::Tag::full_time, "Full-Time");
             }
         }
         (void)controller_.load(entry);
@@ -153,6 +298,7 @@ public:
         active_ = false;
         controller_.unload();
         clip_frames_.clear();
+        clip_slots_.clear();
         status_message_.clear();
         return std::move(live_restore_);
     }
@@ -215,13 +361,52 @@ public:
         }
     }
 
+    const std::vector<HighlightClipSlotMeta>& clip_slots() const noexcept { return clip_slots_; }
+
+    std::size_t current_clip_slot_index() const noexcept {
+        if (clip_slots_.empty()) {
+            return 0u;
+        }
+        const std::uint32_t cur = controller_.current_frame();
+        std::size_t best = 0u;
+        for (std::size_t i = 0u; i < clip_slots_.size(); ++i) {
+            if (clip_slots_[i].frame_index <= cur) {
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    const HighlightClipSlotMeta* active_clip_slot() const noexcept {
+        if (clip_slots_.empty()) {
+            return nullptr;
+        }
+        return &clip_slots_[current_clip_slot_index()];
+    }
+
+    void seek_latest_goal_and_play() noexcept {
+        if (!active_ || clip_frames_.empty()) {
+            return;
+        }
+        std::uint32_t target = 0u;
+        for (const auto& slot : clip_slots_) {
+            if (slot.tag == HighlightClipSlotMeta::Tag::goal) {
+                target = slot.frame_index > 4u ? (slot.frame_index - 4u) : 0u;
+            }
+        }
+        (void)controller_.seek_frame(target);
+        (void)controller_.play();
+    }
+
     bool export_clip(const ClassicHostOfflineExtras& extras,
                      const MatchContentIdentity& identity,
                      ClassicLanguage lang);
 
+    static std::wstring clip_tag_label(HighlightClipSlotMeta::Tag tag, ClassicLanguage lang);
     std::wstring title_text(ClassicLanguage lang) const;
     std::wstring speed_label(ClassicLanguage lang) const;
     std::wstring status_line_text(ClassicLanguage lang) const;
+    std::wstring clip_meta_line_text(ClassicLanguage lang, bool auto_replay_on_goal = false) const;
     std::wstring scrubber_line_text(ClassicLanguage lang, std::size_t bar_slots = 28u) const;
     std::wstring frame_detail_text(ClassicLanguage lang) const;
     std::wstring controls_hint_text(ClassicLanguage lang) const;
@@ -229,6 +414,7 @@ public:
 private:
     agy::ReplayPlaybackController controller_{};
     std::vector<MatchRuntimeState> clip_frames_{};
+    std::vector<HighlightClipSlotMeta> clip_slots_{};
     std::unique_ptr<MatchRuntimeState> live_restore_{};
     bool active_ = false;
     std::wstring status_message_{};
@@ -571,6 +757,59 @@ struct ClassicModBrowserEntry {
     }
 };
 
+class ClassicSettingsOverlay {
+public:
+    static constexpr std::size_t kRowCount = 8u;
+
+    struct Row {
+        std::wstring label{};
+        std::wstring value{};
+        bool selected = false;
+    };
+
+    bool active() const noexcept { return active_; }
+    void open() noexcept {
+        active_ = true;
+        status_message_.clear();
+    }
+    void close() noexcept {
+        active_ = false;
+    }
+    void toggle() noexcept {
+        if (active_) {
+            close();
+        } else {
+            open();
+        }
+    }
+
+    std::size_t cursor() const noexcept { return cursor_; }
+    void set_cursor(std::size_t idx) noexcept { cursor_ = idx % kRowCount; }
+    void move_cursor(int delta) noexcept {
+        constexpr int n = static_cast<int>(kRowCount);
+        cursor_ = static_cast<std::size_t>(((static_cast<int>(cursor_) + delta) % n + n) % n);
+    }
+
+    const std::wstring& status_message() const noexcept { return status_message_; }
+    void set_status_message(std::wstring msg) { status_message_ = std::move(msg); }
+
+    bool adjust_or_activate(int delta,
+                            ClassicHostOfflineExtras& extras,
+                            ClassicAudioMixer& mixer,
+                            ClassicLanguage& in_out_lang);
+
+    std::vector<Row> build_rows(const ClassicHostOfflineExtras& extras,
+                                const ClassicAudioMixer& mixer,
+                                ClassicLanguage lang) const;
+    std::wstring title_text(ClassicLanguage lang) const;
+    std::wstring controls_hint_text(ClassicLanguage lang) const;
+
+private:
+    bool active_ = false;
+    std::size_t cursor_ = 0u;
+    std::wstring status_message_{};
+};
+
 class ClassicModBrowserOverlay {
 public:
     bool active() const noexcept { return active_; }
@@ -715,6 +954,10 @@ public:
     }
 
     void cycle_shader() noexcept {
+        cycle_shader_step(1);
+    }
+
+    void cycle_shader_step(int delta) noexcept {
         static constexpr std::array<ClassicShaderPresetId, 5> kOrder{
             ClassicShaderPresetId::crisp_pixel,
             ClassicShaderPresetId::crt_scanlines,
@@ -723,10 +966,10 @@ public:
             ClassicShaderPresetId::lcd_handheld,
         };
         auto it = std::find(kOrder.begin(), kOrder.end(), shader_.id);
-        const std::size_t idx = (it == kOrder.end())
-            ? 0u
-            : (static_cast<std::size_t>(it - kOrder.begin()) + 1u) % kOrder.size();
-        apply_shader_preset(kOrder[idx]);
+        constexpr int n = static_cast<int>(kOrder.size());
+        const int cur = (it == kOrder.end()) ? 0 : static_cast<int>(it - kOrder.begin());
+        const int idx = ((cur + delta) % n + n) % n;
+        apply_shader_preset(kOrder[static_cast<std::size_t>(idx)]);
     }
 
     const ClassicShaderPreset& shader() const noexcept { return shader_; }
@@ -823,13 +1066,20 @@ public:
     // -----------------------------------------------------------------------
     // Instant Goal Replay / Highlight Rewind Ring Buffer (F8)
     // -----------------------------------------------------------------------
-    void push_highlight_frame(const MatchRuntimeState& state) {
+    void push_highlight_frame(const MatchRuntimeState& state, std::uint64_t timestamp_utc = 0u) {
         if (rewinding_) {
             return;
         }
+        const std::uint64_t ts = timestamp_utc != 0u
+            ? timestamp_utc
+            : static_cast<std::uint64_t>(std::time(nullptr));
         highlight_frames_.push_back(state);
+        highlight_timestamps_.push_back(ts);
         while (highlight_frames_.size() > kMaxHighlightFrames) {
             highlight_frames_.pop_front();
+        }
+        while (highlight_timestamps_.size() > kMaxHighlightFrames) {
+            highlight_timestamps_.pop_front();
         }
     }
 
@@ -892,6 +1142,17 @@ public:
                 ClassicHostCustomKeybinds parsed{};
                 if (ClassicHostCustomKeybinds::parse_json(raw, parsed)) {
                     custom_keybinds_ = parsed;
+                }
+            }
+        }
+        const auto audio_file = dir / "audio_settings.json";
+        if (std::filesystem::exists(audio_file)) {
+            std::ifstream in(audio_file, std::ios::binary);
+            if (in) {
+                const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                ClassicHostAudioSettings parsed{};
+                if (ClassicHostAudioSettings::parse_json(raw, parsed)) {
+                    audio_settings_ = parsed;
                 }
             }
         }
@@ -1348,8 +1609,37 @@ public:
     bool open_replay_theater(const MatchRuntimeState& current_live_state, ClassicLanguage lang) {
         save_browser_.close();
         keybind_help_.close();
-        replay_theater_.open_from_frames(highlight_frames_, current_live_state, lang);
+        settings_card_.close();
+        replay_theater_.open_from_frames(
+            highlight_frames_,
+            current_live_state,
+            lang,
+            std::vector<std::uint64_t>(highlight_timestamps_.begin(), highlight_timestamps_.end()));
         return replay_theater_.active();
+    }
+
+    bool observe_goal_for_auto_replay(const MatchRuntimeState& prev_state,
+                                      const MatchRuntimeState& next_state,
+                                      ClassicLanguage lang) {
+        if (!audio_settings_.auto_replay_on_goal ||
+            replay_theater_.active() || frontend_active_ || save_browser_.active() ||
+            keybind_help_.active() || stats_drawer_.active() || mod_browser_.active() ||
+            settings_card_.active()) {
+            return false;
+        }
+        const std::uint8_t ph = prev_state.session.score ? prev_state.session.score->left_goals : 0u;
+        const std::uint8_t pa = prev_state.session.score ? prev_state.session.score->right_goals : 0u;
+        const std::uint8_t ch = next_state.session.score ? next_state.session.score->left_goals : 0u;
+        const std::uint8_t ca = next_state.session.score ? next_state.session.score->right_goals : 0u;
+        const bool goal_scored = (ch > ph || ca > pa);
+        if (!goal_scored) {
+            return false;
+        }
+        if (!open_replay_theater(next_state, lang)) {
+            return false;
+        }
+        replay_theater_.seek_latest_goal_and_play();
+        return true;
     }
 
     std::unique_ptr<MatchRuntimeState> close_replay_theater() {
@@ -1370,6 +1660,45 @@ public:
 
     const ClassicStatsDrawerOverlay& stats_drawer() const noexcept { return stats_drawer_; }
     ClassicStatsDrawerOverlay& mutable_stats_drawer() noexcept { return stats_drawer_; }
+
+    const ClassicSettingsOverlay& settings_card() const noexcept { return settings_card_; }
+    ClassicSettingsOverlay& mutable_settings_card() noexcept { return settings_card_; }
+
+    const ClassicHostAudioSettings& audio_settings() const noexcept { return audio_settings_; }
+    ClassicHostAudioSettings& mutable_audio_settings() noexcept { return audio_settings_; }
+
+    bool save_audio_settings_if_configured() const {
+        if (!save_dir_) {
+            return false;
+        }
+        const auto cfg_path = *save_dir_ / "audio_settings.json";
+        const auto tmp_path = *save_dir_ / "audio_settings.json.tmp";
+        const auto payload = audio_settings_.serialize_json();
+        std::error_code ec;
+        {
+            std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                return false;
+            }
+            out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+            out.flush();
+            if (!out) {
+                std::filesystem::remove(tmp_path, ec);
+                return false;
+            }
+        }
+        std::filesystem::rename(tmp_path, cfg_path, ec);
+        if (ec) {
+            std::filesystem::remove(cfg_path, ec);
+            ec.clear();
+            std::filesystem::rename(tmp_path, cfg_path, ec);
+            if (ec) {
+                std::filesystem::remove(tmp_path, ec);
+                return false;
+            }
+        }
+        return true;
+    }
 
     const ClassicModBrowserOverlay& mod_browser() const noexcept { return mod_browser_; }
     ClassicModBrowserOverlay& mutable_mod_browser() noexcept { return mod_browser_; }
@@ -1491,6 +1820,7 @@ private:
     ClassicShaderPreset shader_{};
     agy::DifficultyProfile difficulty_{};
     std::deque<MatchRuntimeState> highlight_frames_{};
+    std::deque<std::uint64_t> highlight_timestamps_{};
     std::unique_ptr<MatchRuntimeState> live_restore_{};
     bool rewinding_ = false;
     std::size_t rewind_cursor_ = 0u;
@@ -1500,8 +1830,10 @@ private:
     ClassicReplayTheaterOverlay replay_theater_{};
     ClassicKeybindHelpOverlay keybind_help_{};
     ClassicStatsDrawerOverlay stats_drawer_{};
+    ClassicSettingsOverlay settings_card_{};
     ClassicModBrowserOverlay mod_browser_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
+    ClassicHostAudioSettings audio_settings_{};
     std::uint8_t selected_stage_ = 0u;
     bool frontend_active_ = false;
     agy::FrontEndShell shell_{};
@@ -1841,12 +2173,62 @@ inline std::wstring ClassicReplayTheaterOverlay::frame_detail_text(ClassicLangua
     }
 }
 
+inline std::wstring ClassicReplayTheaterOverlay::clip_tag_label(HighlightClipSlotMeta::Tag tag,
+                                                                 ClassicLanguage lang) {
+    switch (tag) {
+    case HighlightClipSlotMeta::Tag::goal:
+        return std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Goal", L"\u0647\u062F\u0641", L"\u30B4\u30FC\u30EB"));
+    case HighlightClipSlotMeta::Tag::halftime:
+        return std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Halftime", L"\u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0634\u0648\u0637", L"\u30CF\u30FC\u30D5\u30BF\u30A4\u30E0"));
+    case HighlightClipSlotMeta::Tag::full_time:
+        return std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Full-Time", L"\u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u30D5\u30EB\u30BF\u30A4\u30E0"));
+    case HighlightClipSlotMeta::Tag::kickoff:
+    default:
+        return std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Kickoff", L"\u0631\u0643\u0644\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629", L"\u30AD\u30C3\u30AF\u30AA\u30D5"));
+    }
+}
+
+inline std::wstring ClassicReplayTheaterOverlay::clip_meta_line_text(ClassicLanguage lang,
+                                                                      bool auto_replay_on_goal) const {
+    const bool rtl = is_classic_rtl(lang);
+    const std::size_t idx = current_clip_slot_index();
+    const std::size_t total = std::max<std::size_t>(1u, clip_slots_.size());
+    const auto* slot = active_clip_slot();
+    const auto tag_s = slot ? clip_tag_label(slot->tag, lang)
+                            : clip_tag_label(HighlightClipSlotMeta::Tag::kickoff, lang);
+    const std::wstring ts_s = slot
+        ? ClassicHostOfflineExtras::format_utc_timestamp(slot->timestamp_utc, lang)
+        : std::wstring(L"--");
+    const std::wstring ratio = rtl
+        ? (L"\u202A" + std::to_wstring(idx + 1u) + L"/" + std::to_wstring(total) + L"\u202C")
+        : (std::to_wstring(idx + 1u) + L"/" + std::to_wstring(total));
+    const auto auto_s = auto_replay_on_goal
+        ? ClassicHostOfflineExtras::extras_pick(lang, L"ON", L"\u0645\u0641\u0639\u0651\u0644", L"\u30AA\u30F3")
+        : ClassicHostOfflineExtras::extras_pick(lang, L"OFF", L"\u0645\u0639\u0637\u0651\u0644", L"\u30AA\u30D5");
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        return L"\u0627\u0644\u0645\u0642\u0637\u0639 " + ratio + L" [" + tag_s + L"]  \u00B7  " + ts_s +
+               L"  \u00B7  \u062A\u0644\u0642\u0627\u0626\u064A(\u0647\u062F\u0641): " + std::wstring(auto_s);
+    case ClassicLanguage::japanese:
+        return L"\u30AF\u30EA\u30C3\u30D7 " + ratio + L" [" + tag_s + L"]  \u00B7  " + ts_s +
+               L"  \u00B7  \u81EA\u52D5\u518D\u751F: " + std::wstring(auto_s);
+    case ClassicLanguage::english:
+    default:
+        return L"Clip " + ratio + L" [" + tag_s + L"]  \u00B7  " + ts_s +
+               L"  \u00B7  Auto-Goal: " + std::wstring(auto_s);
+    }
+}
+
 inline std::wstring ClassicReplayTheaterOverlay::controls_hint_text(ClassicLanguage lang) const {
     return std::wstring(ClassicHostOfflineExtras::extras_pick(
         lang,
-        L"Space/Z Play \u00B7 \u2190/\u2192 Scrub \u00B7 Tab Speed \u00B7 PgUp/Dn Mark \u00B7 E Export \u00B7 Esc/F11 Close",
-        L"Space/Z \u062A\u0634\u063A\u064A\u0644 \u00B7 \u2190/\u2192 \u062A\u062D\u0631\u064A\u0643 \u00B7 Tab \u0627\u0644\u0633\u0631\u0639\u0629 \u00B7 PgUp/Dn \u0639\u0644\u0627\u0645\u0629 \u00B7 E \u062A\u0635\u062F\u064A\u0631 \u00B7 Esc/F11 \u0625\u063A\u0644\u0627\u0642",
-        L"Space/Z \u518D\u751F \u00B7 \u2190/\u2192 \u30B3\u30DE\u9001\u308A \u00B7 Tab \u901F\u5EA6 \u00B7 PgUp/Dn \u30DE\u30FC\u30AF \u00B7 E \u66F8\u51FA \u00B7 Esc/F11 \u9589\u3058\u308B"));
+        L"Space/Z Play \u00B7 \u2190/\u2192 Scrub \u00B7 Tab Speed \u00B7 PgUp/Dn Clip \u00B7 G Auto-Goal \u00B7 E Export \u00B7 Esc/F11 Close",
+        L"Space/Z \u062A\u0634\u063A\u064A\u0644 \u00B7 \u2190/\u2192 \u062A\u062D\u0631\u064A\u0643 \u00B7 Tab \u0633\u0631\u0639\u0629 \u00B7 PgUp/Dn \u0645\u0642\u0637\u0639 \u00B7 G \u062A\u0644\u0642\u0627\u0626\u064A \u00B7 E \u062A\u0635\u062F\u064A\u0631 \u00B7 Esc/F11 \u0625\u063A\u0644\u0627\u0642",
+        L"Space/Z \u518D\u751F \u00B7 \u2190/\u2192 \u9001\u308A \u00B7 Tab \u901F\u5EA6 \u00B7 PgUp/Dn \u30AF\u30EA\u30C3\u30D7 \u00B7 G \u81EA\u52D5 \u00B7 E \u66F8\u51FA \u00B7 Esc/F11 \u9589\u3058\u308B"));
 }
 
 inline void ClassicKeybindHelpOverlay::begin_listening(ClassicLanguage lang) {
@@ -2045,9 +2427,9 @@ inline std::wstring ClassicKeybindHelpOverlay::title_text(ClassicLanguage lang) 
 inline std::wstring ClassicKeybindHelpOverlay::controls_hint_text(ClassicLanguage lang) const {
     return std::wstring(ClassicHostOfflineExtras::extras_pick(
         lang,
-        L"\u2191/\u2193 Select \u00B7 Enter/R Rebind \u00B7 Del/Bksp Reset \u00B7 F1/Esc Close",
-        L"\u2191/\u2193 \u0627\u062E\u062A\u064A\u0627\u0631 \u00B7 Enter/R \u062A\u063A\u064A\u064A\u0631 \u00B7 Del/Bksp \u0627\u0641\u062A\u0631\u0627\u0636\u064A \u00B7 F1/Esc \u0625\u063A\u0644\u0627\u0642",
-        L"\u2191/\u2193 \u9078\u629E \u00B7 Enter/R \u5909\u66F4 \u00B7 Del/Bksp \u521D\u671F\u5316 \u00B7 F1/Esc \u9589\u3058\u308B"));
+        L"\u2191/\u2193 Select \u00B7 Enter/R Rebind \u00B7 Del Reset \u00B7 A Settings \u00B7 F1/Esc Close",
+        L"\u2191/\u2193 \u0627\u062E\u062A\u064A\u0627\u0631 \u00B7 Enter/R \u062A\u063A\u064A\u064A\u0631 \u00B7 Del \u0627\u0641\u062A\u0631\u0627\u0636\u064A \u00B7 A \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u00B7 F1/Esc \u0625\u063A\u0644\u0627\u0642",
+        L"\u2191/\u2193 \u9078\u629E \u00B7 Enter/R \u5909\u66F4 \u00B7 Del \u521D\u671F\u5316 \u00B7 A \u8A2D\u5B9A \u00B7 F1/Esc \u9589\u3058\u308B"));
 }
 
 inline std::wstring_view classic_campaign_act_label(std::uint8_t act, ClassicLanguage lang) noexcept;
@@ -2642,6 +3024,152 @@ inline std::wstring ClassicModBrowserOverlay::format_layers_line(const ClassicMo
         joined += std::wstring(localized_layer(entry.layers[i]));
     }
     return joined;
+}
+
+inline bool ClassicSettingsOverlay::adjust_or_activate(int delta,
+                                                 ClassicHostOfflineExtras& extras,
+                                                 ClassicAudioMixer& mixer,
+                                                 ClassicLanguage& in_out_lang) {
+    auto& cfg = extras.mutable_audio_settings();
+    cfg.bgm_volume_percent = std::clamp(static_cast<int>(mixer.bgm_volume() * 100.0f + 0.5f), 0, 100);
+    cfg.sfx_volume_percent = std::clamp(static_cast<int>(mixer.sfx_volume() * 100.0f + 0.5f), 0, 100);
+    cfg.muted = mixer.is_muted();
+
+    const int step_dir = delta == 0 ? 1 : delta;
+    switch (cursor_) {
+    case 0u:
+        cfg.bgm_volume_percent = std::clamp(cfg.bgm_volume_percent + step_dir * 10, 0, 100);
+        cfg.apply_to_audio_mixer(mixer);
+        (void)extras.save_audio_settings_if_configured();
+        status_message_.clear();
+        return true;
+    case 1u:
+        cfg.sfx_volume_percent = std::clamp(cfg.sfx_volume_percent + step_dir * 10, 0, 100);
+        cfg.apply_to_audio_mixer(mixer);
+        (void)extras.save_audio_settings_if_configured();
+        status_message_.clear();
+        return true;
+    case 2u:
+        cfg.muted = !cfg.muted;
+        cfg.apply_to_audio_mixer(mixer);
+        (void)extras.save_audio_settings_if_configured();
+        status_message_.clear();
+        return true;
+    case 3u:
+        cfg.auto_replay_on_goal = !cfg.auto_replay_on_goal;
+        (void)extras.save_audio_settings_if_configured();
+        status_message_.clear();
+        return true;
+    case 4u: {
+        const int nxt = ((static_cast<int>(in_out_lang) + step_dir) % 3 + 3) % 3;
+        in_out_lang = static_cast<ClassicLanguage>(nxt);
+        status_message_.clear();
+        return true;
+    }
+    case 5u:
+        extras.cycle_shader_step(step_dir);
+        status_message_.clear();
+        return true;
+    case 6u:
+        extras.cycle_difficulty(step_dir);
+        status_message_.clear();
+        return true;
+    case 7u:
+    default:
+        if (delta == 0) {
+            ClassicAudioEventRouter::play_test_chime(mixer);
+            if (mixer.is_muted()) {
+                status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                    in_out_lang,
+                    L"Audio chime sent (currently muted)",
+                    L"\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0646\u063A\u0645\u0629 \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631 (\u0627\u0644\u0635\u0648\u062A \u0645\u0643\u062A\u0648\u0645)",
+                    L"\u30C6\u30B9\u30C8\u97F3\u3092\u9001\u4FE1 (\u6D88\u97F3\u4E2D)"));
+            } else {
+                status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                    in_out_lang,
+                    L"Played test audio chime",
+                    L"\u062A\u0645 \u062A\u0634\u063A\u064A\u0644 \u0646\u063A\u0645\u0629 \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631",
+                    L"\u30C6\u30B9\u30C8\u30C1\u30E3\u30A4\u30E0\u3092\u518D\u751F\u3057\u307E\u3057\u305F"));
+            }
+            return true;
+        }
+        return false;
+    }
+}
+
+inline std::vector<ClassicSettingsOverlay::Row> ClassicSettingsOverlay::build_rows(
+    const ClassicHostOfflineExtras& extras,
+    const ClassicAudioMixer& mixer,
+    ClassicLanguage lang) const {
+    const bool rtl = is_classic_rtl(lang);
+    const int bgm_pct = std::clamp(static_cast<int>(mixer.bgm_volume() * 100.0f + 0.5f), 0, 100);
+    const int sfx_pct = std::clamp(static_cast<int>(mixer.sfx_volume() * 100.0f + 0.5f), 0, 100);
+    const auto fmt_pct = [&](int pct) -> std::wstring {
+        const std::wstring s = std::to_wstring(pct) + L"%";
+        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    };
+    const auto fmt_bool = [&](bool val) -> std::wstring {
+        return std::wstring(val
+            ? ClassicHostOfflineExtras::extras_pick(lang, L"ON", L"\u0645\u0641\u0639\u0651\u0644", L"\u30AA\u30F3")
+            : ClassicHostOfflineExtras::extras_pick(lang, L"OFF", L"\u0645\u0639\u0637\u0651\u0644", L"\u30AA\u30D5"));
+    };
+    const auto lang_val = [&]() -> std::wstring {
+        switch (lang) {
+        case ClassicLanguage::arabic: return L"\u0627\u0644\u0639\u0631\u0628\u064A\u0629";
+        case ClassicLanguage::japanese: return L"\u65E5\u672C\u8A9E";
+        case ClassicLanguage::english:
+        default: return L"English";
+        }
+    }();
+    const std::array<std::pair<std::wstring, std::wstring>, kRowCount> items{{
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"BGM Volume", L"\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0645\u0648\u0633\u064A\u0642\u0649", L"BGM\u97F3\u91CF")),
+         fmt_pct(bgm_pct)},
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"SFX Volume", L"\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0645\u0624\u062B\u0631\u0627\u062A", L"\u52B9\u679C\u97F3\u91CF")),
+         fmt_pct(sfx_pct)},
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"Mute Audio", L"\u0643\u062A\u0645 \u0627\u0644\u0635\u0648\u062A", L"\u30DF\u30E5\u30FC\u30C8")),
+         fmt_bool(mixer.is_muted())},
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"Auto-Replay on Goal", L"\u0625\u0639\u0627\u062F\u0629 \u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u0639\u0646\u062F \u0627\u0644\u0647\u062F\u0641", L"\u30B4\u30FC\u30EB\u6642\u81EA\u52D5\u518D\u751F")),
+         fmt_bool(extras.audio_settings().auto_replay_on_goal)},
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"Language", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E")),
+         lang_val},
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"Shader Preset", L"\u0627\u0644\u0645\u0638\u0647\u0631 \u0627\u0644\u0628\u0635\u0631\u064A", L"\u30B7\u30A7\u30FC\u30C0\u30FC")),
+         extras.shader_label(lang)},
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"Difficulty", L"\u0627\u0644\u0635\u0639\u0648\u0628\u0629", L"\u96E3\u6613\u5EA6")),
+         extras.difficulty_badge(lang)},
+        {std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"Test Audio Chime", L"\u0627\u062E\u062A\u0628\u0627\u0631 \u0646\u063A\u0645\u0629 \u0627\u0644\u0635\u0648\u062A", L"\u30C6\u30B9\u30C8\u97F3\u78BA\u8A8D")),
+         std::wstring(ClassicHostOfflineExtras::extras_pick(
+             lang, L"[Enter/Z Play]", L"[\u202AEnter/Z\u202C \u062A\u0634\u063A\u064A\u0644]", L"[Enter/Z \u518D\u751F]"))},
+    }};
+    std::vector<Row> rows;
+    rows.reserve(kRowCount);
+    for (std::size_t idx = 0u; idx < kRowCount; ++idx) {
+        rows.push_back({items[idx].first, items[idx].second, idx == cursor_});
+    }
+    return rows;
+}
+
+inline std::wstring ClassicSettingsOverlay::title_text(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"AUDIO & CLASSIC SETTINGS",
+        L"\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0635\u0648\u062A \u0648\u0627\u0644\u0644\u0639\u0628",
+        L"\u30AA\u30FC\u30C7\u30A3\u30AA\u30FB\u30AF\u30E9\u30B7\u30C3\u30AF\u8A2D\u5B9A"));
+}
+
+inline std::wstring ClassicSettingsOverlay::controls_hint_text(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"\u2191/\u2193 Row \u00B7 \u2190/\u2192 Adjust \u00B7 Enter/Z Confirm/Chime \u00B7 F2 Lang \u00B7 Esc Back",
+        L"\u2191/\u2193 \u062E\u064A\u0627\u0631 \u00B7 \u2190/\u2192 \u062A\u0639\u062F\u064A\u0644 \u00B7 Enter/Z \u062A\u0623\u0643\u064A\u062F/\u0646\u063A\u0645\u0629 \u00B7 F2 \u0644\u063A\u0629 \u00B7 Esc \u0631\u062C\u0648\u0639",
+        L"\u2191/\u2193 \u9805\u76EE \u00B7 \u2190/\u2192 \u8ABF\u6574 \u00B7 Enter/Z \u6C7A\u5B9A/\u30C6\u30B9\u30C8 \u00B7 F2 \u8A00\u8A9E \u00B7 Esc \u623B\u308B"));
 }
 
 } // namespace captain
