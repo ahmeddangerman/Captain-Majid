@@ -33,7 +33,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 LANGUAGES = ("ar", "en", "ja")
 SHADERS = ("crisp_pixel", "crt_scanlines", "crt_aperture_grille", "ntsc_warm", "lcd_handheld")
 DIFFICULTIES = ("original", "story", "hard")
-UI_FLAGS = ("--frontend", "--story-preview", "--replay-theater", "--help-card", "--save-browser")
+UI_FLAGS = ("--frontend", "--story-preview", "--replay-theater", "--help-card", "--save-browser", "--stats-drawer")
 
 
 def _exe_name(stem: str) -> str:
@@ -311,6 +311,29 @@ def run_host_matrix(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Dict[st
             keybind_roundtrip[hname] = True
             total_renders += 3
 
+            # 4d. --stats-drawer (F12) trilingual AR/EN/JA determinism + pairwise distinctness
+            sd_hashes: Dict[str, str] = {}
+            for lang in LANGUAGES:
+                b_sd1 = work / f"{hname}_stats_drawer_{lang}_1.bmp"
+                b_sd2 = work / f"{hname}_stats_drawer_{lang}_2.bmp"
+                sd_cmd = [
+                    exe, pack, "--resume", save,
+                    "--mod-pack", mod_kit,
+                    "--stats-drawer",
+                    lang_flag, lang,
+                    "--no-audio",
+                ]
+                _run_checked([*sd_cmd, "--render-check", b_sd1], cwd=repo_root, env=env)
+                _run_checked([*sd_cmd, "--render-check", b_sd2], cwd=repo_root, env=env)
+                ds1 = _verify_bmp(b_sd1, geom)
+                ds2 = _verify_bmp(b_sd2, geom)
+                if ds1 != ds2:
+                    raise AssertionError(f"{hname} --stats-drawer lang={lang} was not byte-deterministic")
+                sd_hashes[lang] = ds1
+                total_renders += 2
+            if len(set(sd_hashes.values())) != len(LANGUAGES):
+                raise AssertionError(f"{hname} --stats-drawer EN/AR/JA renders not pairwise distinct: {sd_hashes}")
+
         # 5. Zero-ROM recording/replay C++ suite
         _run_checked([recording_tests], cwd=work)
 
@@ -390,8 +413,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"PASS: host_frames_and_saves in {elapsed:.2f}s "
         f"(renders={info['total_renders']}, langs=3/3x2 distinct, "
         f"shaders=4/4 filtered!=crisp on SDL+Win32, difficulties={info['difficulty_renders']}, "
-        f"ui_modes={info['ui_mode_renders']}, stages(1,17,34)=3/3x2, keybinds.json=OK, "
-        f"recording-tests OK, {hist_desc})"
+        f"ui_modes={info['ui_mode_renders']}, stages(1,17,34)=3/3x2, stats_drawer(ar/en/ja)=3/3x2, "
+        f"keybinds.json=OK, recording-tests OK, {hist_desc})"
     )
     return 0
 
