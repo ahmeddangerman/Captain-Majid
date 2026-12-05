@@ -249,6 +249,26 @@ void lifecycle_control_clock_keeps_kickoff_formation_into_added_time_and_period_
         rejects([&]{(void)advance_control_tick(*legacy_end,*field_profiles,*keeper_profiles,*world);});
     }
 }
+void inactive_special_cursor_625_and_free_pass_result_three_normalize_cleanly() {
+    for(const std::uint8_t side:{std::uint8_t{0},std::uint8_t{11}}) {
+        for(const std::uint8_t cursor:{std::uint8_t{1},std::uint8_t{8},std::uint8_t{64},std::uint8_t{65}}) {
+            auto s=fixture(side);s.area_special_cursor=cursor;
+            validate_phase_session(s);
+            auto bad_opt=s;bad_opt.area_special_option=std::uint8_t{0};
+            rejects([&]{validate_phase_session(bad_opt);});
+        }
+        auto pass_ctl=fixture(side);
+        pass_ctl.phase=FieldSessionPhase::ordinary_pass_control_entry;
+        pass_ctl.action->action=1;pass_ctl.action->menu_route=0;
+        pass_ctl.area_ai_target.reset();pass_ctl.keeper_area.reset();pass_ctl.area_defense.reset();
+        pass_ctl.current.field.selected_defenders=0;pass_ctl.area_defender_cursor=0;
+        pass_ctl.area_sequence_result=3;pass_ctl.current.field.elapsed=1;
+        pass_ctl.saved_ball_flight_flag=1;
+        validate_phase_session(pass_ctl);
+        pass_ctl.current.field.elapsed=2;
+        rejects([&]{validate_phase_session(pass_ctl);});
+    }
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]{
@@ -260,7 +280,8 @@ int main() {
         {"contradictions",contradictory_aliases_and_noninactive_area_shapes_reject_without_mutating_the_source},
         {"active_domains",active_domain_adapters_keep_their_owners_and_never_enter_general_history_validation},
         {"atomic",invalid_control_owners_and_missing_current_contexts_are_atomic_errors},
-        {"clock_kickoff_formation",lifecycle_control_clock_keeps_kickoff_formation_into_added_time_and_period_end}};
+        {"clock_kickoff_formation",lifecycle_control_clock_keeps_kickoff_formation_into_added_time_and_period_end},
+        {"inactive_625_and_pass_result3",inactive_special_cursor_625_and_free_pass_result_three_normalize_cleanly}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

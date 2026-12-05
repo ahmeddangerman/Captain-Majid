@@ -8784,6 +8784,184 @@ static void test_lifecycle_bypasses_legacy_recording_guards(const captain::Match
   throw std::runtime_error("lifecycle session was rejected or failed to advance at legacy clock122 coordinates");
 }
 
+static MR_NOINLINE void test_wave2_cluster1_special_one_two(const captain::MatchRuntimeState& input,const captain::MatchContent& content) {
+ using namespace captain;
+ auto step_res=std::make_unique<MatchStepResult>();
+ auto setup_special_one_two=[&](std::uint8_t start_x,std::uint8_t move_flags) {
+  auto st=std::make_unique<MatchRuntimeState>(input);
+  st->mode=MatchTimingMode::provisional_demo;
+  st->session.lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  st->session.phase=FieldSessionPhase::field_action_handoff;
+  st->session.current.field.side=0;st->session.current.field.ball_owner=9;
+  st->session.current.field.ball_x=start_x;st->session.current.field.ball_y=120;
+  st->session.current.field.ball_cell=field_cell_at(start_x,120);
+  st->session.current.field.selected_defenders=0;st->session.current.field.elapsed=0;
+  st->session.current.field.motion[field_motion_index(9)]={
+   static_cast<std::uint16_t>(unsigned(start_x)<<8u),static_cast<std::uint16_t>(120u<<8u),0,0};
+  st->session.action=ActionContext{3,0,16,0,128,0,move_flags,0};
+  st->session.recovery=RecoveryContext{0,3,0,1,0,0};
+  st->session.control=ControlContext{10,0,9,128,0,0,0};
+  st->session.area_ai_target.reset();
+  if(!st->session.human_defense_choices)st->session.human_defense_choices=HumanDefenseChoices{};
+  if(!st->session.experience)st->session.experience=ExperienceState{};
+  st->session.area_contact.reset();st->session.keeper_area.reset();
+  st->session.area_defense.reset();st->session.shot_flight.reset();st->session.ball_trajectory.reset();
+  return st;
+ };
+ auto out_box=setup_special_one_two(120,3);
+ mr_step_into(*step_res,*out_box,client_input(*out_box,0,0),content);
+ if(step_res->unsupported || step_res->state.session.phase!=FieldSessionPhase::player_control ||
+    step_res->state.session.current.field.ball_x!=144 || step_res->state.session.saved_ball_flight_flag!=1)
+  throw std::runtime_error("Wave2 Cluster 1A special one-two outside area failed: phase=" +
+   std::to_string(unsigned(step_res->state.session.phase)) + " unsup=" +
+   std::to_string(step_res->unsupported ? int(*step_res->unsupported) : -1) + " diag=" + step_res->diagnostic);
+ auto in_box=setup_special_one_two(190,4);
+ mr_step_into(*step_res,*in_box,client_input(*in_box,0,0),content);
+ if(step_res->unsupported || step_res->state.session.phase!=FieldSessionPhase::keeper_interaction ||
+    step_res->state.session.current.field.ball_x!=207)
+  throw std::runtime_error("Wave2 Cluster 1A special one-two inside area failed to clamp x=207 into keeper_interaction");
+}
+
+static MR_NOINLINE void test_wave2_cluster1_opening_clears_target(const captain::MatchRuntimeState& input,const captain::MatchContent& content) {
+ using namespace captain;
+ auto step_res=std::make_unique<MatchStepResult>();
+ auto st=std::make_unique<MatchRuntimeState>(input);
+ st->mode=MatchTimingMode::provisional_demo;
+ st->session.lifecycle=ClassicMatchLifecycleContext{
+  ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+ st->session.phase=FieldSessionPhase::field_contact_pending;
+ st->session.current.field.side=11;st->session.current.field.ball_owner=12;
+ st->session.current.field.ball_x=116;st->session.current.field.ball_y=120;
+ st->session.current.field.ball_cell=field_cell_at(116,120);
+ st->session.current.field.selected_defenders=1;st->session.current.field.elapsed=0;
+ st->session.scheduling=SchedulingContext{0,0,0,{3,0,0,0,0}};
+ st->session.action=ActionContext{1,0,0,0,0,0,0,0};
+ st->session.recovery=RecoveryContext{3,0,0,1,0,0};
+ st->session.control=ControlContext{10,0,3,0,0,0,0};
+ st->session.area_ai_target=PhaseSessionState::AreaAiTarget{13,101,0};
+ if(!st->session.human_defense_choices)st->session.human_defense_choices=HumanDefenseChoices{};
+ if(!st->session.experience)st->session.experience=ExperienceState{};
+ st->session.area_defender_cursor=0;st->session.area_sequence_result=0;
+ st->session.area_contact.reset();st->session.keeper_area.reset();st->session.area_defense.reset();
+ st->defense_menu.reset();
+ mr_step_into(*step_res,*st,{MatchInputKind::presentation_complete,st->last_sequence+1,0,0},content);
+ if(step_res->unsupported || step_res->state.session.area_ai_target)
+  throw std::runtime_error("Wave2 Cluster 1C field_contact_pending failed: unsup=" +
+   std::to_string(step_res->unsupported ? int(*step_res->unsupported) : -1) +
+   " diag=" + step_res->diagnostic +
+   " phase=" + std::to_string(unsigned(step_res->state.session.phase)) +
+   " has_target=" + std::to_string(bool(step_res->state.session.area_ai_target)));
+}
+
+static MR_NOINLINE void test_wave2_cluster2_skip_and_control_ready(const captain::MatchRuntimeState& input,const captain::MatchContent& content) {
+ using namespace captain;
+ auto step_res=std::make_unique<MatchStepResult>();
+ {
+  auto st=std::make_unique<MatchRuntimeState>();
+  st->mode=MatchTimingMode::provisional_demo;
+  st->demo_rng=1u;
+  st->last_sequence=input.last_sequence;
+  st->session.current=input.session.current;
+  st->session.score=input.session.score;
+  st->session.campaign=input.session.campaign;
+  st->session.lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  st->session.phase=FieldSessionPhase::keeper_area_defenders_announced;
+  st->session.current.field.side=11;st->session.current.field.ball_owner=12;
+  st->session.current.field.ball_x=60;st->session.current.field.ball_y=124;
+  st->session.current.field.ball_cell=field_cell_at(60,124);
+  st->session.current.field.selected_defenders=1;st->session.current.field.elapsed=0;
+  st->session.scheduling=SchedulingContext{0,0,0,{4,0,0,0,0}};
+  st->session.action=ActionContext{0,1,0,0,128,0,0,0};
+  st->session.recovery=RecoveryContext{4,0,0,1,0,0};
+  st->session.control=ControlContext{10,0,4,0,0,0,0};
+  st->session.keeper_area=KeeperAreaContext{255};
+  st->session.area_defense=KeeperAreaDefenseContext{{5,255,255,255},{0,0,0,0},0,0};
+  st->session.human_defense_choices=HumanDefenseChoices{{5,255,255,255,0},{0,0,0,0,0}};
+  st->session.area_ai_target=PhaseSessionState::AreaAiTarget{0,0,0};
+  st->session.area_defender_cursor=0;st->session.area_sequence_result=0;
+  st->session.keeper_menu_action=std::uint8_t{2};
+  st->retained_defense_action=std::uint8_t{2};
+  SpecialMoveSessionContext smc{};
+  smc.story_stage2b=std::uint8_t{3};smc.flags448=std::uint8_t{0};smc.cursor622=std::uint8_t{7};
+  st->session.special_move_context=smc;
+  st->session.experience=ExperienceState{};
+  mr_step_into(*step_res,*st,client_input(*st,0,0),content);
+  if(step_res->unsupported || step_res->state.session.phase!=FieldSessionPhase::keeper_area_prefix_done ||
+     step_res->state.session.keeper_menu_action!=std::optional<std::uint8_t>{std::uint8_t{5}} ||
+     step_res->state.retained_defense_action!=std::optional<std::uint8_t>{std::uint8_t{5}})
+   throw std::runtime_error("Wave2 Cluster 2A skip defender failed: unsup=" +
+    std::to_string(step_res->unsupported ? int(*step_res->unsupported) : -1) +
+    " diag=" + step_res->diagnostic +
+    " phase=" + std::to_string(unsigned(step_res->state.session.phase)));
+ }
+ {
+  auto st=std::make_unique<MatchRuntimeState>();
+  st->mode=MatchTimingMode::provisional_demo;
+  st->demo_rng=1u;
+  st->last_sequence=input.last_sequence;
+  st->session.current=input.session.current;
+  st->session.score=input.session.score;
+  st->session.campaign=input.session.campaign;
+  st->session.experience=ExperienceState{};
+  st->session.lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  st->session.phase=FieldSessionPhase::control_ready;
+  st->session.current.field.side=0;st->session.current.field.ball_owner=3;
+  st->session.current.field.ball_x=116;st->session.current.field.ball_y=120;
+  st->session.current.field.ball_cell=field_cell_at(116,120);
+  st->session.current.field.selected_defenders=0;st->session.current.field.elapsed=0;
+  st->session.current.field.motion[field_motion_index(3)]={116u<<8,120u<<8,0,0};
+  st->session.scheduling=SchedulingContext{};
+  st->session.action=ActionContext{0,1,0,0,0,0,0,0};
+  st->session.recovery=RecoveryContext{0,0,0,0,0,0};
+  st->session.control=ControlContext{5,0,3,0,0,0,0};
+  st->session.keeper_area=KeeperAreaContext{255};
+  st->session.area_defense=KeeperAreaDefenseContext{{255,255,255,255},{0,0,0,0},0,0};
+  st->session.area_contact=AreaContactContext{0,3,0,0,57,70,36,9,0,2,false};
+  st->session.area_ai_target=PhaseSessionState::AreaAiTarget{0,0,0};
+  st->session.clearance_flight=ClearanceFlightContext{0};
+  st->session.clearance_race=ClearanceRaceContext{3,12,0};
+  st->session.area_sequence_result=3;
+  mr_step_into(*step_res,*st,client_input(*st,64,64),content);
+  const auto& ns=step_res->state.session;
+  if(step_res->unsupported || ns.phase!=FieldSessionPhase::action_menu_pending ||
+     ns.keeper_area || ns.area_defense || ns.area_contact || ns.area_ai_target ||
+     ns.clearance_flight || ns.clearance_race || (ns.action && ns.action->menu_route))
+   throw std::runtime_error("Wave2 Cluster 2B control_ready -> action_menu_pending failed: unsup=" +
+    std::to_string(step_res->unsupported ? int(*step_res->unsupported) : -1) +
+    " diag=" + step_res->diagnostic +
+    " phase=" + std::to_string(unsigned(ns.phase)));
+ }
+}
+
+static MR_NOINLINE void test_wave2_cluster1_and_2_regressions(const captain::MatchRuntimeState& input,const captain::MatchContent& original) {
+ using namespace captain;
+ auto content=std::make_unique<MatchContent>(original);
+ if(!content->data->experience) {
+  content->data->experience=ExperienceContent{};
+ }
+ if(!content->data->field_encounter_comparison) {
+  content->data->field_encounter_comparison=FieldEncounterComparisonContent{};
+ }
+ if(!content->data->field_encounter_flow) {
+  FieldEncounterFlowContent flow{};
+  flow.attack_scripts={24,22,23,25};
+  content->data->field_encounter_flow=flow;
+ }
+ if(!content->data->area_defense_menu) {
+  AreaDefenseMenuContent menu{};
+  menu.field_icons=std::array<std::uint8_t,7>{0,1,2,3,4,5,6};
+  menu.directions[0]={4,5,6,3};menu.directions[1]={4,5,6,3};
+  menu.directions[2]={4,5,6,3};
+  content->data->area_defense_menu=menu;
+ }
+ test_wave2_cluster1_special_one_two(input,*content);
+ test_wave2_cluster1_opening_clears_target(input,*content);
+ test_wave2_cluster2_skip_and_control_ready(input,*content);
+}
+
 int main(int argc,char** argv) try {
 #ifdef _WIN32
  _set_error_mode(_OUT_TO_STDERR);
@@ -9036,6 +9214,7 @@ int main(int argc,char** argv) try {
  test_pre_restart_oob_save_provenance(deferred_human_shot_test->identity);
  test_flight_contact_active_added_time_e233(deferred_human_shot_test->identity);
  test_lifecycle_bypasses_legacy_recording_guards(deferred_retained_control_test->state,deferred_retained_control_test->content);
+ test_wave2_cluster1_and_2_regressions(deferred_retained_control_test->state,deferred_retained_control_test->content);
  return result;
 } catch(const std::exception& e) {
  std::cerr<<"Match runtime test exception: "<<e.what()<<'\n';return 1;

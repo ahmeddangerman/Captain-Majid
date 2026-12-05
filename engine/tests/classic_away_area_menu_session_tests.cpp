@@ -454,6 +454,16 @@ void opening_rescans_radius10_for_both_routes() {
         "Away route2 failed to rescan radius-10 defenders without GK0 insertion");
     (void)roundtrip(res->state);
 }
+void retained_special_cursor_625_opens_away_area_menu() {
+    for(const std::uint8_t cursor:{std::uint8_t{1},std::uint8_t{8},std::uint8_t{64},std::uint8_t{65}}) {
+        auto s=fixture();s.area_special_cursor=cursor;
+        const auto out=open_saved_classic_away_area_menu(s,content(),observed()).state;
+        require(out.phase==FieldSessionPhase::keeper_area_defense_ready && out.area_special_cursor==cursor,
+            "Retained $0625 cursor blocked saved away area menu opening");
+        validate_phase_session(out);
+        (void)roundtrip(out);
+    }
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -469,7 +479,8 @@ int main() {
         {"route2_empty_script63",route2_empty_opening_emits_script63_clear_overlay_and_reads_keepers0},
         {"route2_full_flow",route2_full_flow_with_tackle_high_actions_and_defender_counts},
         {"route2_rejects_id0_and_area",route2_rejects_keeper_id_zero_and_out_of_area_coordinates_atomically},
-        {"rescan",opening_rescans_radius10_for_both_routes}};
+        {"rescan",opening_rescans_radius10_for_both_routes},
+        {"retained_special_cursor_625",retained_special_cursor_625_opens_away_area_menu}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

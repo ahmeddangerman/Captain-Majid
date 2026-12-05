@@ -381,6 +381,13 @@ void post46_preserves_valid_source_stale5fe_without_normalizing_ball_or_carrier_
         "803E/8041 handoff invented an owning5FE/E6EC store or moved the ball/carrier");
     (void)encounters_codec(n,*source.keeper_menu_action);
 }
+void route2_dribble_control_accepted_and_area_contact_excluded() {
+    auto s=ready();s.action->menu_route=2;
+    validate_classic_area_dribble_control(s);
+    validate_phase_session(s);
+    auto with_contact=s;with_contact.area_contact=AreaContactContext{};
+    rejects([&]{validate_classic_area_dribble_control(with_contact);});
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]{
@@ -401,7 +408,8 @@ int main() {
         {"post46_observation",post46_requires_actual_p_rejects_unused_effect_samples_and_applies_all_observed_aliases},
         {"post46_atomic",post46_rejects_partial_hdc_invalid_sources_and_replayed_entries_atomically},
         {"post46_codecs",post46_both_codecs_retain_outer043d_and_raw620_until_the_real_field_opener},
-        {"post46_stale5fe",post46_preserves_valid_source_stale5fe_without_normalizing_ball_or_carrier_coordinates}};
+        {"post46_stale5fe",post46_preserves_valid_source_stale5fe_without_normalizing_ball_or_carrier_coordinates},
+        {"route2_dribble_control",route2_dribble_control_accepted_and_area_contact_excluded}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

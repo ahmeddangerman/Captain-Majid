@@ -1467,6 +1467,78 @@ void lifecycle_action4_keeper_catch_enters_goal_mouth_outlet_pending() {
     strict.control->last_carrier_cell=19;
     rejects([&]{validate_opponent_area_shot_session_continuation(strict);});
 }
+void wave2_retained_special_cursor_race_elapsed_and_stale_terminal_cell() {
+    for(const auto p:{FieldSessionPhase::keeper_area_choices_done,FieldSessionPhase::keeper_area_defense_complete}) {
+        for(const std::uint8_t cursor:{std::uint8_t{1},std::uint8_t{8},std::uint8_t{64},std::uint8_t{65}}) {
+            auto s=lifecycle_state();s.phase=p;s.action->action=7;s.recovery->attack_subtype=128;
+            s.area_ai_target.reset();
+            if(p==FieldSessionPhase::keeper_area_choices_done)s.current.field.selected_defenders=0;
+            s.area_special_cursor=cursor;
+            validate_opponent_area_shot_session_state(s);
+            auto ai=s;ai.phase=FieldSessionPhase::keeper_area_ai_chosen;
+            ai.action->action=0;ai.recovery->attack_subtype=16;
+            ai.area_ai_target=PhaseSessionState::AreaAiTarget{0,0,0};
+            ai.current.field.selected_defenders=2;
+            validate_phase_session(ai);
+        }
+        auto bad=lifecycle_state();bad.phase=p;bad.action->action=7;bad.recovery->attack_subtype=128;
+        bad.area_ai_target.reset();
+        if(p==FieldSessionPhase::keeper_area_choices_done)bad.current.field.selected_defenders=0;
+        bad.area_special_cursor=std::uint8_t{99};
+        bool rejected=false;try{validate_opponent_area_shot_session_state(bad);}catch(const std::invalid_argument&){rejected=true;}
+        require(rejected,"Out-of-range $0625 cursor was accepted in opponent area shot");
+    }
+    auto mk_later=[&](FieldSessionPhase p) {
+        auto s=lifecycle_attack_continuation(4);
+        s.phase=p;s.current.field.side=11;s.current.field.ball_owner=16;
+        s.current.field.ball_x=60;s.current.field.ball_y=148;
+        s.current.field.ball_cell=field_cell_at(60,148);
+        s.current.field.elapsed=0;s.current.field.selected_defenders=1;
+        s.current.field.motion[field_motion_index(16)]={60u<<8,148u<<8,0,0};
+        s.scheduling->selected_ids={4,0,0,0,0};s.recovery->opposing_player=4;
+        s.area_defender_cursor=0;s.area_sequence_result=3;
+        s.area_ai_target=PhaseSessionState::AreaAiTarget{0,0,0};
+        s.area_defense->actions={3,255,255,255};s.area_defense->subtypes={0,0,0,0};
+        s.human_defense_choices->actions={3,255,255,255,0};s.human_defense_choices->subtypes={0,0,0,0,0};
+        s.area_contact=AreaContactContext{0,3,0,0,57,70,36,9,0,3,false};
+        s.special_move_context->move_cost43f=std::uint16_t{70};
+        s.special_move_context->defense_effect445=std::uint8_t{0};
+        s.special_move_context->defense_subtype43e=std::uint8_t{0};
+        s.special_move_context->prepared_strength32.reset();
+        s.keeper_menu_action=std::uint8_t{3};
+        return s;
+    };
+    {
+        auto ctl=mk_later(FieldSessionPhase::control_ready);
+        ctl.current.field.selected_defenders=0;ctl.recovery->ball_variant=0;
+        for(const std::uint8_t timer:{std::uint8_t{0},std::uint8_t{5},std::uint8_t{9}}) {
+            ctl.control->decision_timer=timer;
+            validate_opponent_area_shot_session_continuation(ctl);
+        }
+        ctl.control->decision_timer=11;
+        bool rejected=false;try{validate_opponent_area_shot_session_continuation(ctl);}catch(const std::invalid_argument&){rejected=true;}
+        require(rejected,"control_ready decision_timer>10 was accepted");
+    }
+    {
+        auto race=mk_later(FieldSessionPhase::restart_area_entry);
+        race.clearance_flight=ClearanceFlightContext{0};
+        race.clearance_race=ClearanceRaceContext{0,1,16};
+        race.current.field.elapsed=1;
+        validate_opponent_area_shot_session_continuation(race);
+        race.current.field.elapsed=0;
+        bool rejected=false;try{validate_opponent_area_shot_session_continuation(race);}catch(const std::invalid_argument&){rejected=true;}
+        require(rejected,"clearance_race restart_area_entry with elapsed=0 was accepted");
+    }
+    {
+        auto term=mk_later(FieldSessionPhase::selected_defense_animation);
+        term.current.field.ball_cell=6;
+        term.current.field.elapsed=1;
+        validate_opponent_area_shot_session_continuation(term);
+        term.phase=FieldSessionPhase::ball_recovery;
+        term.area_sequence_result=2;term.area_contact->result=2;
+        validate_opponent_area_shot_session_continuation(term);
+    }
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -1517,7 +1589,8 @@ int main() {
         {"route2_prepare_compare_clock_dispatch",route2_prepare_compare_clock_and_dispatch},
         {"unopposed_keeper_overflow",lifecycle_unopposed_retained_keeper_actions_seven_to_nine},
         {"unopposed_opposing_player_21",lifecycle_unopposed_shot_preserves_retained_opposing_player_up_to_21},
-        {"action4_keeper_goal_mouth_outlet",lifecycle_action4_keeper_catch_enters_goal_mouth_outlet_pending}};
+        {"action4_keeper_goal_mouth_outlet",lifecycle_action4_keeper_catch_enters_goal_mouth_outlet_pending},
+        {"wave2_cursor_race_elapsed_terminal",wave2_retained_special_cursor_race_elapsed_and_stale_terminal_cell}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
     catch(const std::exception& error){++failed;std::cerr<<"FAIL "<<test.first<<": "<<error.what()<<'\n';}
     return failed?1:0;

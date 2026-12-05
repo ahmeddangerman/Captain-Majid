@@ -1374,7 +1374,18 @@ void validate_phase_session(const PhaseSessionState& state) {
     if(is_saved_classic_direct_keeper(state)){validate_saved_classic_direct_keeper(state);return;}
     if(is_classic_direct_keeper_result(state)){validate_classic_direct_keeper_result(state);return;}
     if(is_classic_area_dribble_control(state)){validate_classic_area_dribble_control(state);return;}
+    const auto inactive_special_cursor=[](const PhaseSessionState& s) noexcept {
+        return s.lifecycle && s.area_special_cursor &&
+            (s.area_special_cursor<=8 || s.area_special_cursor==64 || s.area_special_cursor==65) &&
+            !s.area_special_pressed && !s.area_special_option && !s.area_special_decision;
+    };
     if(is_saved_classic_control(state)){validate_saved_classic_control(state);return;}
+    if(inactive_special_cursor(state) && state.action && state.action->action<=3 &&
+       !is_home_area_shot_continuation_state(state) && !is_opponent_area_shot_session_continuation(state)) {
+        // $D9DC / $D862 leave $0625 physically in RAM across return to control.
+        auto normalized=state;normalized.area_special_cursor=0;
+        if(is_saved_classic_control(normalized)){validate_saved_classic_control(normalized);return;}
+    }
     if(is_classic_keeper_control(state)){validate_classic_keeper_control(state);return;}
     if(is_classic_keeper_event_recovery(state)){validate_classic_keeper_event_recovery(state);return;}
     if(is_classic_keeper_event_tail(state)){validate_classic_keeper_event_tail(state);return;}
@@ -1426,7 +1437,12 @@ void validate_phase_session(const PhaseSessionState& state) {
                 throw std::invalid_argument("Special move inspection lost its actual loader writes");
         }
     }
-    if(is_saved_classic_away_area_menu(state)){validate_saved_classic_away_area_menu(state);return;}
+    if(is_saved_classic_away_area_menu(state)){
+        if(inactive_special_cursor(state)) {
+            auto normalized=state;normalized.area_special_cursor=0;validate_saved_classic_away_area_menu(normalized);return;
+        }
+        validate_saved_classic_away_area_menu(state);return;
+    }
     if(is_saved_classic_area_menu(state)){validate_saved_classic_area_menu(state);return;}
     if(is_saved_classic_home_pass_target(state)){validate_saved_classic_home_pass_target(state);return;}
     if(state.boundary_restart)validate_restart_context_structure(*state.boundary_restart);
@@ -2300,7 +2316,8 @@ void validate_phase_session(const PhaseSessionState& state) {
     const bool ordinary_pass_flight=((phase>=345 && phase<=349) || phase==351) && state.saved_ball_flight_flag==1 && state.area_ai_target &&
         (state.area_ai_target->recipient==255 || (state.area_ai_target->recipient>state.current.field.side && state.area_ai_target->recipient<=state.current.field.side+10)) && !state.area_ai_target->cost;
     const bool inactive_pass_result=ordinary_pass_flight && !state.current.field.selected_defenders &&
-        !state.current.field.elapsed && !state.area_contact && state.area_sequence_result<=4;
+        (phase==351 ? state.current.field.elapsed<=1 : !state.current.field.elapsed) &&
+        !state.area_contact && state.area_sequence_result<=4;
     if(area_flight && (!state.action || (state.action->action!=1 && !(ordinary_pass_flight && state.action->action==3)) || !state.area_ai_target || (!sampled_player7_flight && !ordinary_pass_flight && (state.area_ai_target->recipient<12 || state.area_ai_target->recipient>21)) || state.area_ai_target->cell>=240 || state.area_ai_target->cost>1023 || (!sampled_player7_flight && !ordinary_pass_flight && phase<135 && state.current.field.side!=((phase>=128 && phase<=133) ? 0 : 11)) || ((pass_capture_tick || pass_blocked_tick) && state.current.field.side!=0) || state.current.field.selected_defenders>(ordinary_pass_flight && state.current.field.side==0 ? 5 : 4) || (phase<114 && state.area_defender_cursor && !sampled_player7_flight && !ordinary_pass_flight) || (ordinary_pass_flight && state.area_defender_cursor>5) || (((phase>=117 && phase<=122) || (phase>=124 && phase<=149)) ? state.area_sequence_result>((phase>=120 && phase<=122) ? 1 : 3) : (state.area_sequence_result!=255 && !(ordinary_pass_flight && (state.area_sequence_result<=1 || inactive_pass_result))))))
         throw std::invalid_argument("Area flight requires its captured recipient and cleared sequence");
     if (phase>=345 && phase<=349 && (!ordinary_pass_flight || (phase>=348 && state.current.field.selected_defenders) ||
@@ -2321,7 +2338,7 @@ void validate_phase_session(const PhaseSessionState& state) {
         state.current.field.ball_owner<=state.current.field.side || state.current.field.ball_owner>state.current.field.side+10 ||
         state.current.field.selected_defenders || state.area_defender_cursor>5 ||
         (state.area_sequence_result!=255 && state.area_sequence_result>1 &&
-         (state.current.field.elapsed || state.area_sequence_result>4)) ||
+         (state.current.field.elapsed>1 || state.area_sequence_result>4)) ||
         state.saved_ball_flight_flag!=1 || (state.action->action!=1 && state.action->action!=3)))
         throw std::invalid_argument("Invalid ordinary pass control entry");
     if ((phase==352 || phase==353) && (!state.action || !state.recovery || !state.control || !state.scheduling ||

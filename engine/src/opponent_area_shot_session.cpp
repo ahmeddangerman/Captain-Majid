@@ -75,7 +75,9 @@ void lifecycle_common(const PhaseSessionState& s,bool choosing) {
         s.keeper_decision || s.clearance_flight || s.clearance_race || s.restart_options || s.sampled_field_pass ||
         s.ordinary_pass_candidates || s.ordinary_pass_recipient || s.ordinary_pass_defenses || s.human_pass_cursor ||
         s.human_pass_steps || s.area_pass_contact || s.kickoff_receiver || s.area_special_option || s.area_special_pressed ||
-        s.area_special_decision || s.area_special_cursor || s.area_action4_restart || s.area_action4_restart_power ||
+        s.area_special_decision ||
+        (s.area_special_cursor>8 && s.area_special_cursor!=64 && s.area_special_cursor!=65) ||
+        s.area_action4_restart || s.area_action4_restart_power ||
         s.area_action4_restart_pass_counter)invalid();
 }
 void common(const PhaseSessionState& s,bool choosing=false) {
@@ -295,12 +297,14 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
     const bool pre_step_cell_cache=s.lifecycle && (p==P::keeper_area_attack_continuation ||
         p==P::attack_clock_added_time || p==P::shot_approach_ready || p==P::shot_flight_pending ||
         p==P::ball_advance_ready || p==P::ball_already_arrived || p==P::stunned_keeper_pending ||
-        p==P::stunned_keeper_decided || p==P::period_end);
+        p==P::stunned_keeper_decided || p==P::period_end || p==P::ball_recovery ||
+        p==P::selected_defense_animation || p==P::player_control ||
+        (p==P::keeper_possession && s.area_contact) || p==P::field_restart_pending);
     const bool keeper_outlet_position=s.lifecycle && p==P::keeper_possession && !f.side && !f.ball_owner &&
         s.action->action==1 && f.ball_x==f.keepers[0].penalty_duration &&
         f.ball_x<48 && f.ball_y>=80 && f.ball_y<176 && f.ball_cell==255;
     if((f.ball_cell>=240 && !keeper_outlet_position) ||
-       (pre_step_cell_cache?field_cell_at(f.ball_x,f.ball_y)>=240:(!later && field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell)))invalid();
+       ((pre_step_cell_cache && !keeper_outlet_position)?field_cell_at(f.ball_x,f.ball_y)>=240:(!later && field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell)))invalid();
     if(later) {
         if(!s.area_defense || !s.area_contact || s.shot_flight || s.ball_trajectory)invalid();
         const auto& c=*s.area_contact;const auto& a=*s.special_move_context;
@@ -323,12 +327,13 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
             if(c.result!=2 || f.side!=11 || f.ball_owner<12 || field_cell_at(f.ball_x,f.ball_y)!=255)invalid();
             for(const auto& motion:f.motion)if(motion.status)invalid();for(const auto& keeper:f.keepers)if(keeper.penalty || keeper.stun)invalid();
         } else {
-            if(f.ball_owner<=f.side || f.ball_owner>f.side+10 || field_cell_at(f.ball_x,f.ball_y)>=240 || f.elapsed)invalid();
+            if(f.ball_owner<=f.side || f.ball_owner>f.side+10 || field_cell_at(f.ball_x,f.ball_y)>=240 ||
+                (s.clearance_race?(f.elapsed!=1):bool(f.elapsed)))invalid();
             if(p==P::keeper_area_prepared) {
                 if(!in_field_goal_area(f.ball_x,f.ball_y) || s.action->menu_route!=((f.ball_x<80?0:11)==f.side?2:1))invalid();
             } else if(p==P::control_ready) {
                 const auto& owner=f.motion[field_motion_index(f.ball_owner)];
-                if(f.selected_defenders || s.recovery->ball_variant || s.control->decision_timer!=10 ||
+                if(f.selected_defenders || s.recovery->ball_variant || s.control->decision_timer>10 ||
                     field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell || (owner.x>>8)!=f.ball_x || (owner.y>>8)!=f.ball_y)invalid();
             } else if((p==P::restart_possession_pending || p==P::restart_control_entry) && in_field_goal_area(f.ball_x,f.ball_y))invalid();
             if(!s.clearance_race && !(s.lifecycle && (race_setup || timeout)) && s.recovery->attack_subtype)invalid();
@@ -379,7 +384,7 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
         if(s.shot_flight || s.ball_trajectory || !s.area_defense || !s.area_contact ||
             s.area_defender_cursor>=f.selected_defenders || s.area_contact->cursor!=s.area_defender_cursor ||
             s.area_contact->result!=s.area_sequence_result || s.recovery->opposing_player!=s.scheduling->selected_ids[s.area_defender_cursor] ||
-            (s.lifecycle?(s.action->menu_route!=1 && s.action->menu_route!=2):s.action->menu_route!=1) || f.elapsed)invalid();
+            (s.lifecycle?(s.action->menu_route!=1 && s.action->menu_route!=2):s.action->menu_route!=1))invalid();
         const auto expected=p==P::ball_recovery?2u:p==P::field_restart_pending?4u:3u;
         if(s.area_sequence_result!=expected)invalid();
         const auto& c=*s.area_contact;const auto& aliases=*s.special_move_context;
