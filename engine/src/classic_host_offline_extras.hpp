@@ -1893,6 +1893,7 @@ struct ClassicMatchGoalLogView {
     bool right_to_left = false;
     std::wstring section_label;
     std::vector<ClassicGoalLogPill> pills;
+    std::vector<std::wstring> milestone_badges;
 };
 
 class ClassicMatchGoalLog {
@@ -1973,7 +1974,9 @@ public:
 
     ClassicMatchGoalLogView build_view(ClassicLanguage lang,
                                       const ClassicNameBankOverride* custom_names = nullptr,
-                                      bool allow_preview = false) const {
+                                      bool allow_preview = false,
+                                      std::optional<std::uint8_t> home_goals = std::nullopt,
+                                      std::optional<std::uint8_t> away_goals = std::nullopt) const {
         ClassicMatchGoalLogView out{};
         const bool rtl = is_classic_rtl(lang);
         out.right_to_left = rtl;
@@ -1985,12 +1988,94 @@ public:
             source.assign(events_.begin() + static_cast<std::ptrdiff_t>(start), events_.end());
         } else if (allow_preview) {
             source = {
-                ClassicGoalLogEvent{true, 10u, 10u, "12'", 0u},
-                ClassicGoalLogEvent{false, 20u, 22u, "29'", 0u},
+                ClassicGoalLogEvent{false, 20u, 22u, "12'", 0u},
+                ClassicGoalLogEvent{true, 10u, 10u, "29'", 0u},
                 ClassicGoalLogEvent{true, 9u, 9u, "41'", 0u},
             };
         }
-        if (source.empty()) {
+
+        const std::vector<ClassicGoalLogEvent>* timeline = !events_.empty()
+            ? &events_
+            : (!source.empty() ? &source : nullptr);
+
+        unsigned resolved_hg = 0u;
+        unsigned resolved_ag = 0u;
+        if (home_goals && away_goals) {
+            resolved_hg = static_cast<unsigned>(*home_goals);
+            resolved_ag = static_cast<unsigned>(*away_goals);
+        } else if (timeline != nullptr) {
+            for (const auto& ev : *timeline) {
+                if (ev.home_scored) {
+                    ++resolved_hg;
+                } else {
+                    ++resolved_ag;
+                }
+            }
+        }
+
+        if (resolved_hg > resolved_ag) {
+            const auto extras_pick = [](ClassicLanguage target_lang,
+                                        const wchar_t* en,
+                                        const wchar_t* ar,
+                                        const wchar_t* ja) -> std::wstring {
+                switch (target_lang) {
+                case ClassicLanguage::arabic: return std::wstring(ar);
+                case ClassicLanguage::japanese: return std::wstring(ja);
+                case ClassicLanguage::english:
+                default: return std::wstring(en);
+                }
+            };
+            if (resolved_ag == 0u) {
+                out.milestone_badges.push_back(extras_pick(
+                    lang, L"CLEAN SHEET", L"\u0634\u0628\u0627\u0643 \u0646\u0638\u064A\u0641\u0629", L"\u5B8C\u5C01\u52DD\u5229"));
+            }
+            if (timeline != nullptr) {
+                std::vector<std::pair<std::uint16_t, unsigned>> scorer_counts;
+                bool has_hat_trick = false;
+                bool opponent_led = false;
+                unsigned run_hg = 0u;
+                unsigned run_ag = 0u;
+                for (const auto& ev : *timeline) {
+                    if (ev.home_scored) {
+                        ++run_hg;
+                        const std::uint16_t key = static_cast<std::uint16_t>(
+                            (static_cast<unsigned>(ev.scorer_slot) << 8u) | static_cast<unsigned>(ev.scorer_type));
+                        bool found = false;
+                        for (auto& entry : scorer_counts) {
+                            if (entry.first == key) {
+                                ++entry.second;
+                                if (entry.second >= 3u) {
+                                    has_hat_trick = true;
+                                }
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            scorer_counts.emplace_back(key, 1u);
+                        }
+                    } else {
+                        ++run_ag;
+                    }
+                    if (run_ag > run_hg) {
+                        opponent_led = true;
+                    }
+                }
+                if (has_hat_trick) {
+                    out.milestone_badges.push_back(extras_pick(
+                        lang, L"HAT-TRICK", L"\u0647\u0627\u062A\u0631\u064A\u0643", L"\u30CF\u30C3\u30C8\u30C8\u30EA\u30C3\u30AF"));
+                }
+                if (opponent_led) {
+                    out.milestone_badges.push_back(extras_pick(
+                        lang, L"COMEBACK WIN", L"\u0631\u064A\u0645\u0648\u0646\u062A\u0627\u062F\u0627", L"\u9006\u8EE2\u52DD\u5229"));
+                }
+            }
+            if (out.milestone_badges.size() > 2u) {
+                out.milestone_badges.resize(2u);
+            }
+        }
+
+        if (source.empty() && out.milestone_badges.empty()) {
             return out;
         }
         out.active = true;
@@ -6022,8 +6107,10 @@ public:
     ClassicMatchGoalLogView build_goal_log_view(
         ClassicLanguage lang,
         const ClassicNameBankOverride* custom_names = nullptr,
-        bool allow_preview = false) const {
-        return goal_log_.build_view(lang, custom_names, allow_preview);
+        bool allow_preview = false,
+        std::optional<std::uint8_t> home_goals = std::nullopt,
+        std::optional<std::uint8_t> away_goals = std::nullopt) const {
+        return goal_log_.build_view(lang, custom_names, allow_preview, home_goals, away_goals);
     }
 
 private:

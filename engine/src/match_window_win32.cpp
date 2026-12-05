@@ -1539,22 +1539,48 @@ void render_classic_match_stats_table(HDC dc,const ClassicMatchStatsSummaryView&
   y+=row_step;
  }
 }
+void render_classic_milestone_badges(HDC dc,const ClassicMatchGoalLogView& glog,int x,int y,int w,int h) {
+ if(glog.milestone_badges.empty() || w<=120 || h<=16)return;
+ const bool rtl=glog.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const std::size_t count=std::min<std::size_t>(glog.milestone_badges.size(),2u);
+ constexpr int gap=8;
+ const int pill_w=std::min(210,(w-gap*static_cast<int>(count-1u))/static_cast<int>(count));
+ const int total_w=pill_w*static_cast<int>(count)+gap*static_cast<int>(count-1u);
+ const int start_x=x+(w-total_w)/2;
+ for(std::size_t i=0u;i<count;++i) {
+  const std::size_t idx=rtl ? (count-1u-i) : i;
+  const int px=start_x+static_cast<int>(i)*(pill_w+gap);
+  fill(dc,px,y,pill_w,h,RGB(20,76,56));
+  outline(dc,px,y,pill_w,h,gold,1);
+  outline(dc,px+2,y+2,pill_w-4,h-4,RGB(104,224,158),1);
+  label(dc,glog.milestone_badges[idx],px+6,y+3,pill_w-12,h-6,12,RGB(255,236,154),true,centered,true);
+ }
+}
 void render_classic_goal_log_strip(HDC dc,const ClassicMatchGoalLogView& glog,int x,int y,int w,int h) {
- if(!glog.active || glog.pills.empty() || w<=120 || h<=16)return;
+ if(!glog.active || w<=120 || h<=16)return;
+ if(glog.pills.empty()) {
+  render_classic_milestone_badges(dc,glog,x,y,w,h);
+  return;
+ }
  const bool rtl=glog.right_to_left;
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT centered=DT_TOP|DT_CENTER|reading;
  fill(dc,x,y,w,h,RGB(16,38,52));
  outline(dc,x,y,w,h,RGB(78,128,148),1);
- constexpr int pad=5,gap=5,hdr_w=68;
+ constexpr int pad=5,gap=5,hdr_w=64;
  const int hdr_x=rtl ? (x+w-pad-hdr_w) : (x+pad);
  fill(dc,hdr_x,y+3,hdr_w,h-6,RGB(28,58,76));
  outline(dc,hdr_x,y+3,hdr_w,h-6,RGB(240,194,76),1);
  label(dc,glog.section_label,hdr_x+2,y+5,hdr_w-4,h-10,11,RGB(240,194,76),true,centered,true);
 
- const int area_w=w-pad*2-hdr_w-gap;
+ const std::size_t m_count=std::min<std::size_t>(glog.milestone_badges.size(),2u);
+ const int m_pill_w=(m_count>0u && w>=480) ? 104 : 0;
+ const int m_reserved=m_pill_w>0 ? (static_cast<int>(m_count)*(m_pill_w+gap)) : 0;
+ const int area_w=w-pad*2-hdr_w-gap-m_reserved;
  const std::size_t count=std::min<std::size_t>(glog.pills.size(),ClassicMatchGoalLog::kMaxDisplayPills);
- const int pill_w=std::max(60,(area_w-gap*static_cast<int>(count-1u))/static_cast<int>(count));
+ const int pill_w=std::max(54,(area_w-gap*static_cast<int>(count-1u))/static_cast<int>(count));
  for(std::size_t i=0u;i<count;++i) {
   const auto& p=glog.pills[i];
   const int px=rtl
@@ -1566,6 +1592,16 @@ void render_classic_goal_log_strip(HDC dc,const ClassicMatchGoalLogView& glog,in
   fill(dc,px,y+3,pill_w,h-6,bg);
   outline(dc,px,y+3,pill_w,h-6,bd,1);
   label(dc,p.label,px+4,y+5,pill_w-8,h-10,11,fg,true,centered,true);
+ }
+ if(m_pill_w>0) {
+  for(std::size_t mi=0u;mi<m_count;++mi) {
+   const int mx=rtl
+    ? (x+pad+static_cast<int>(m_count-1u-mi)*(m_pill_w+gap))
+    : (x+w-pad-m_pill_w-static_cast<int>(m_count-1u-mi)*(m_pill_w+gap));
+   fill(dc,mx,y+3,m_pill_w,h-6,RGB(20,76,56));
+   outline(dc,mx,y+3,m_pill_w,h-6,gold,1);
+   label(dc,glog.milestone_badges[mi],mx+3,y+5,m_pill_w-6,h-10,10,RGB(255,236,154),true,centered,true);
+  }
  }
 }
 void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language);
@@ -1581,7 +1617,9 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  const auto camp=build_classic_post_match_campaign_summary(state,flow,language,app.mod_manager.name_overrides(language));
  const auto xp=app.extras.build_xp_progression_card(state,flow,app.content,language,app.mod_manager.name_overrides(language));
  const auto ms=app.extras.build_match_stats_summary(state,stats,flow,language);
- const auto glog=app.extras.build_goal_log_view(language,app.mod_manager.name_overrides(language),ms.is_preview);
+ const auto hg_opt=(!ms.is_preview && state.session.score) ? std::optional<std::uint8_t>{state.session.score->left_goals} : std::nullopt;
+ const auto ag_opt=(!ms.is_preview && state.session.score) ? std::optional<std::uint8_t>{state.session.score->right_goals} : std::nullopt;
+ const auto glog=app.extras.build_goal_log_view(language,app.mod_manager.name_overrides(language),ms.is_preview,hg_opt,ag_opt);
  const int box_x=pitch_x+shift+35;
  const int box_y=glog.active ? (pitch_y+6) : (pitch_y+14);
  const int box_w=pitch_w-70;
@@ -3297,11 +3335,19 @@ void render(HDC dc,const App& app) {
      (app.extras.preview_match_stats() || stats_tab)) {
    const auto ms=app.extras.build_match_stats_summary(state,app.classic_stats,app.classic_flow,language,stats_tab);
    if(ms.active) {
-    const int bx=pitch_left+44,by=pitch_y+56,bw=pitch_w-88,bh=248;
+    const auto hg_opt=(!ms.is_preview && state.session.score) ? std::optional<std::uint8_t>{state.session.score->left_goals} : std::nullopt;
+    const auto ag_opt=(!ms.is_preview && state.session.score) ? std::optional<std::uint8_t>{state.session.score->right_goals} : std::nullopt;
+    const auto glog=app.extras.build_goal_log_view(
+     language,app.mod_manager.name_overrides(language),
+     app.extras.preview_match_stats() && app.extras.goal_log().events().empty(),
+     hg_opt,ag_opt);
+    const bool show_badges=app.extras.preview_match_stats() && !glog.milestone_badges.empty();
+    const int bx=pitch_left+44,by=pitch_y+56,bw=pitch_w-88,bh=show_badges ? 280 : 248;
     fill(dc,bx,by,bw,bh,ink);
     outline(dc,bx,by,bw,bh,gold,2);
     outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
     render_classic_match_stats_table(dc,ms,bx+20,by+12,bw-40,32,true);
+    if(show_badges)render_classic_milestone_badges(dc,glog,bx+20,by+246,bw-40,24);
    }
   }
   {

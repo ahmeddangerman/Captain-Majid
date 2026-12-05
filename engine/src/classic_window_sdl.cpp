@@ -2390,20 +2390,45 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                              bx+16,by+86,bw-32,14,10,ts_fg,true,rtl,true,false);
         }
     };
+    auto draw_milestone_badges=[&](const ClassicMatchGoalLogView& glog,int x,int y,int w,int h) {
+        if(glog.milestone_badges.empty() || w<=120 || h<=14)return;
+        const bool g_rtl=glog.right_to_left;
+        const std::size_t count=std::min<std::size_t>(glog.milestone_badges.size(),2u);
+        constexpr int gap=6;
+        const int pill_w=std::min(176,(w-gap*static_cast<int>(count-1u))/static_cast<int>(count));
+        const int total_w=pill_w*static_cast<int>(count)+gap*static_cast<int>(count-1u);
+        const int start_x=x+(w-total_w)/2;
+        for(std::size_t i=0u;i<count;++i) {
+            const std::size_t idx=g_rtl ? (count-1u-i) : i;
+            const int px=start_x+static_cast<int>(i)*(pill_w+gap);
+            fill(renderer,px,y,pill_w,h,SDL_Color{20,76,56,255});
+            outline(renderer,{px,y,pill_w,h},gold);
+            outline(renderer,{px+2,y+2,pill_w-4,h-4},SDL_Color{104,224,158,255});
+            cache.draw_label(renderer,glog.milestone_badges[idx],ascii_text(glog.milestone_badges[idx]),
+                             px+4,y+3,pill_w-8,h-6,11,SDL_Color{255,236,154,255},true,g_rtl,true,false);
+        }
+    };
     auto draw_goal_log_strip=[&](const ClassicMatchGoalLogView& glog,int x,int y,int w,int h) {
-        if(!glog.active || glog.pills.empty() || w<=120 || h<=16)return;
+        if(!glog.active || w<=120 || h<=16)return;
+        if(glog.pills.empty()) {
+            draw_milestone_badges(glog,x,y,w,h);
+            return;
+        }
         const bool g_rtl=glog.right_to_left;
         fill(renderer,x,y,w,h,SDL_Color{16,38,52,255});
         outline(renderer,{x,y,w,h},SDL_Color{78,128,148,255});
-        constexpr int pad=4,gap=4,hdr_w=54;
+        constexpr int pad=4,gap=4,hdr_w=50;
         const int hdr_x=g_rtl ? (x+w-pad-hdr_w) : (x+pad);
         fill(renderer,hdr_x,y+3,hdr_w,h-6,SDL_Color{28,58,76,255});
         outline(renderer,{hdr_x,y+3,hdr_w,h-6},gold);
         cache.draw_label(renderer,glog.section_label,"GOALS",hdr_x+2,y+4,hdr_w-4,h-8,10,gold,true,g_rtl,true,false);
 
-        const int area_w=w-pad*2-hdr_w-gap;
+        const std::size_t m_count=std::min<std::size_t>(glog.milestone_badges.size(),2u);
+        const int m_pill_w=(m_count>0u && w>=420) ? 92 : 0;
+        const int m_reserved=m_pill_w>0 ? (static_cast<int>(m_count)*(m_pill_w+gap)) : 0;
+        const int area_w=w-pad*2-hdr_w-gap-m_reserved;
         const std::size_t count=std::min<std::size_t>(glog.pills.size(),ClassicMatchGoalLog::kMaxDisplayPills);
-        const int pill_w=std::max(54,(area_w-gap*static_cast<int>(count-1u))/static_cast<int>(count));
+        const int pill_w=std::max(46,(area_w-gap*static_cast<int>(count-1u))/static_cast<int>(count));
         for(std::size_t i=0u;i<count;++i) {
             const auto& p=glog.pills[i];
             const int px=g_rtl
@@ -2416,14 +2441,27 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             outline(renderer,{px,y+3,pill_w,h-6},bd);
             cache.draw_label(renderer,p.label,ascii_text(p.label),px+3,y+4,pill_w-6,h-8,10,fg,true,g_rtl,true,false);
         }
+        if(m_pill_w>0) {
+            for(std::size_t mi=0u;mi<m_count;++mi) {
+                const int mx=g_rtl
+                    ? (x+pad+static_cast<int>(m_count-1u-mi)*(m_pill_w+gap))
+                    : (x+w-pad-m_pill_w-static_cast<int>(m_count-1u-mi)*(m_pill_w+gap));
+                fill(renderer,mx,y+3,m_pill_w,h-6,SDL_Color{20,76,56,255});
+                outline(renderer,{mx,y+3,m_pill_w,h-6},gold);
+                cache.draw_label(renderer,glog.milestone_badges[mi],ascii_text(glog.milestone_badges[mi]),
+                                 mx+2,y+4,m_pill_w-4,h-8,9,SDL_Color{255,236,154,255},true,g_rtl,true,false);
+            }
+        }
     };
     if((match.flow.stage==ClassicMatchFlowStage::finished || session.phase==FieldSessionPhase::match_result_pending) &&
        match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
        !match.story.active() && !match.extras.frontend_active() && !match.extras.save_browser().active()) {
         const bool xp_step=(match.extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup);
         const auto ms_res=match.extras.build_match_stats_summary(state,match.stats,match.flow,match.language);
+        const auto hg_opt=(!ms_res.is_preview && session.score) ? std::optional<std::uint8_t>{session.score->left_goals} : std::nullopt;
+        const auto ag_opt=(!ms_res.is_preview && session.score) ? std::optional<std::uint8_t>{session.score->right_goals} : std::nullopt;
         const auto glog_res=match.extras.build_goal_log_view(
-            match.language,match.mod_manager.name_overrides(match.language),ms_res.is_preview);
+            match.language,match.mod_manager.name_overrides(match.language),ms_res.is_preview,hg_opt,ag_opt);
         const int bx=pitch.x+18,by=pitch.y+12,bw=pitch.w-36;
         const int bh=xp_step
             ? (pitch.h-24)
@@ -2958,8 +2996,15 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const auto ms=match.extras.build_match_stats_summary(state,match.stats,match.flow,match.language,stats_tab);
             if(ms.active) {
                 const bool show_ht=ms.is_halftime;
+                const auto hg_opt=(!ms.is_preview && session.score) ? std::optional<std::uint8_t>{session.score->left_goals} : std::nullopt;
+                const auto ag_opt=(!ms.is_preview && session.score) ? std::optional<std::uint8_t>{session.score->right_goals} : std::nullopt;
+                const auto glog=match.extras.build_goal_log_view(
+                    match.language,match.mod_manager.name_overrides(match.language),
+                    match.extras.preview_match_stats() && match.extras.goal_log().events().empty(),
+                    hg_opt,ag_opt);
+                const bool show_badges=match.extras.preview_match_stats() && !glog.milestone_badges.empty();
                 const int bx=pitch.x+16,by=show_ht ? (pitch.y+12) : (pitch.y+46);
-                const int bw=pitch.w-32,bh=show_ht ? 222 : 244;
+                const int bw=pitch.w-32,bh=(show_ht ? 222 : 244)+(show_badges ? 30 : 0);
                 fill(renderer,bx,by,bw,bh,ink);
                 outline(renderer,{bx,by,bw,bh},gold);
                 outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{78,128,148,255});
@@ -3005,6 +3050,9 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     fill(renderer,sx,bar_y,lw,bar_h,l_bar);
                     fill(renderer,sx+lw,bar_y,sw-lw,bar_h,r_bar);
                     fill(renderer,sx+sw/2-1,bar_y-1,2,bar_h+2,gold);
+                }
+                if(show_badges) {
+                    draw_milestone_badges(glog,bx+16,by+(show_ht ? 220 : 242),bw-32,22);
                 }
             }
         }

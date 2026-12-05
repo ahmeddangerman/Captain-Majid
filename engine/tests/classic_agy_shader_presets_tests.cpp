@@ -3897,6 +3897,88 @@ void test_block98_rival_intro_difficulty_effect_pill() {
     CHECK(orig_ja.difficulty_effect_hint != hard_ja.difficulty_effect_hint);
 }
 
+void test_block100_post_match_milestone_badges() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+
+    // 1. 0-0 / empty / unflagged state never shows milestone badges.
+    const auto empty00 = extras.build_goal_log_view(
+        captain::ClassicLanguage::english, nullptr, false, std::uint8_t{0u}, std::uint8_t{0u});
+    CHECK(!empty00.active && empty00.milestone_badges.empty());
+    const auto empty_unflagged = extras.build_goal_log_view(captain::ClassicLanguage::english);
+    CHECK(!empty_unflagged.active && empty_unflagged.milestone_badges.empty());
+
+    // 2. Loss / draw never triggers victory milestone badges even with 3 home goals.
+    auto loss_extras = captain::ClassicHostOfflineExtras{};
+    auto lg1 = make_valid_state(10u, 0u, 1u, 0u, 150u);
+    lg1.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    lg1.session.current.field.ball_owner = 10u;
+    lg1.session.current.field.roster[10] = {10u, 5u, 600u};
+    loss_extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 0u, 0u, lg1);
+    auto lg2 = make_valid_state(20u, 0u, 2u, 0u, 130u);
+    lg2.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    lg2.session.current.field.ball_owner = 10u;
+    lg2.session.current.field.roster[10] = {10u, 5u, 580u};
+    loss_extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 1u, 0u, lg2);
+    auto lg3 = make_valid_state(30u, 0u, 3u, 0u, 110u);
+    lg3.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    lg3.session.current.field.ball_owner = 10u;
+    lg3.session.current.field.roster[10] = {10u, 5u, 560u};
+    loss_extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 2u, 0u, lg3);
+    const auto loss_view = loss_extras.build_goal_log_view(
+        captain::ClassicLanguage::english, nullptr, false, std::uint8_t{3u}, std::uint8_t{4u});
+    CHECK(loss_view.active && loss_view.milestone_badges.empty());
+    const auto draw_view = loss_extras.build_goal_log_view(
+        captain::ClassicLanguage::english, nullptr, false, std::uint8_t{3u}, std::uint8_t{3u});
+    CHECK(draw_view.active && draw_view.milestone_badges.empty());
+
+    // 3. 3-0 win with 3 goals by same scorer -> CLEAN SHEET + HAT-TRICK across EN/AR(RTL)/JA.
+    const auto cs_ht_en = loss_extras.build_goal_log_view(
+        captain::ClassicLanguage::english, nullptr, false, std::uint8_t{3u}, std::uint8_t{0u});
+    const auto cs_ht_ar = loss_extras.build_goal_log_view(
+        captain::ClassicLanguage::arabic, nullptr, false, std::uint8_t{3u}, std::uint8_t{0u});
+    const auto cs_ht_ja = loss_extras.build_goal_log_view(
+        captain::ClassicLanguage::japanese, nullptr, false, std::uint8_t{3u}, std::uint8_t{0u});
+    CHECK(cs_ht_en.milestone_badges.size() == 2u);
+    CHECK(cs_ht_en.milestone_badges[0] == L"CLEAN SHEET" && cs_ht_en.milestone_badges[1] == L"HAT-TRICK");
+    CHECK(cs_ht_ar.right_to_left && cs_ht_ar.milestone_badges.size() == 2u);
+    CHECK(cs_ht_ar.milestone_badges[0] == L"\u0634\u0628\u0627\u0643 \u0646\u0638\u064A\u0641\u0629");
+    CHECK(cs_ht_ar.milestone_badges[1] == L"\u0647\u0627\u062A\u0631\u064A\u0643");
+    CHECK(!cs_ht_ja.right_to_left && cs_ht_ja.milestone_badges.size() == 2u);
+    CHECK(cs_ht_ja.milestone_badges[0] == L"\u5B8C\u5C01\u52DD\u5229");
+    CHECK(cs_ht_ja.milestone_badges[1] == L"\u30CF\u30C3\u30C8\u30C8\u30EA\u30C3\u30AF");
+
+    // 4. Opponent led in goal timeline before 2-1 Home win -> COMEBACK WIN (EN/AR RTL/JA) + preview parity.
+    auto cb_extras = captain::ClassicHostOfflineExtras{};
+    auto c1 = make_valid_state(10u, 0u, 0u, 1u, 150u);
+    c1.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    c1.session.current.field.side = 11u;
+    c1.session.current.field.ball_owner = 20u;
+    c1.session.current.field.roster[20] = {22u, 6u, 550u};
+    cb_extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 0u, 0u, c1);
+    auto c2 = make_valid_state(20u, 0u, 1u, 1u, 120u);
+    c2.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    c2.session.current.field.ball_owner = 10u;
+    c2.session.current.field.roster[10] = {10u, 5u, 520u};
+    cb_extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 0u, 1u, c2);
+    auto c3 = make_valid_state(30u, 0u, 2u, 1u, 90u);
+    c3.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    c3.session.current.field.ball_owner = 9u;
+    c3.session.current.field.roster[9] = {9u, 5u, 500u};
+    cb_extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 1u, 1u, c3);
+
+    const auto cb_en = cb_extras.build_goal_log_view(captain::ClassicLanguage::english);
+    const auto cb_ar = cb_extras.build_goal_log_view(captain::ClassicLanguage::arabic);
+    const auto cb_ja = cb_extras.build_goal_log_view(captain::ClassicLanguage::japanese);
+    CHECK(cb_en.milestone_badges.size() == 1u && cb_en.milestone_badges[0] == L"COMEBACK WIN");
+    CHECK(cb_ar.milestone_badges.size() == 1u && cb_ar.milestone_badges[0] == L"\u0631\u064A\u0645\u0648\u0646\u062A\u0627\u062F\u0627");
+    CHECK(cb_ja.milestone_badges.size() == 1u && cb_ja.milestone_badges[0] == L"\u9006\u8EE2\u52DD\u5229");
+
+    const auto pv_en = extras.build_goal_log_view(captain::ClassicLanguage::english, nullptr, true);
+    CHECK(pv_en.active && pv_en.milestone_badges.size() == 1u && pv_en.milestone_badges[0] == L"COMEBACK WIN");
+}
+
 } // namespace
 
 int main() {
@@ -3951,6 +4033,7 @@ int main() {
         test_block94_tactics_strategy_effect_and_pause_config_strip();
         test_block96_save_slot_badges_and_lineup_footer();
         test_block98_rival_intro_difficulty_effect_pill();
+        test_block100_post_match_milestone_badges();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
