@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "graph_id": "rebirth_showcase_triggers",
+  "rules": [
+    {
+      "rule_id": "rebirth_boss_intro_cutscene",
+      "priority": 100,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "kickoff" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "rebirth_boss_intro", "pause_clock": true }]
+    },
+    {
+      "rule_id": "rebirth_floodlight_goal_cutscene",
+      "priority": 90,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "goal_scored" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "rebirth_floodlight_goal", "pause_clock": true }]
+    }
+  ]
+}

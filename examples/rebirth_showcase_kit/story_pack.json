@@ -1,0 +1,66 @@
+{
+  "format_version": 1,
+  "script_id": "rebirth_showcase_story",
+  "entry_scene_id": "rebirth_boss_intro",
+  "scenes": [
+    {
+      "scene_id": "rebirth_boss_intro",
+      "background_key": "stadium_night_floodlights",
+      "default_bgm_cue": "home_possession",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "determined", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "wakabayashi", "expression": "focused", "mirror_horizontal": true},
+          "active_slot": "left",
+          "speaker": {
+            "en": "Tsubasa Ozora",
+            "ar": "تسوباسا أوزورا",
+            "ja": "大空翼"
+          },
+          "body": {
+            "en": "The stadium floodlights surge! Unleash the Overdrive Strike Aura!",
+            "ar": "أضواء الملعب تتوهج! أطلق هالة التسديد الخارقة الآن!",
+            "ja": "スタジアムの照明が輝く！オーバードライブ必殺オーラを解き放て！"
+          },
+          "choices": [
+            {
+              "choice_id": "overdrive_shot",
+              "label": {"en": "Overdrive Aura", "ar": "هالة التسديد الخارقة", "ja": "オーバードライブオーラ"},
+              "next_scene_id": "rebirth_floodlight_goal"
+            },
+            {
+              "choice_id": "hold_formation",
+              "label": {"en": "Hold Line", "ar": "تثبيت التشكيلة", "ja": "陣形維持"},
+              "next_scene_id": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "rebirth_floodlight_goal",
+      "background_key": "stadium_floodlight_surge",
+      "default_bgm_cue": "goal_fanfare",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "right_portrait": {"portrait_id": "wakabayashi", "expression": "intense", "mirror_horizontal": true},
+          "active_slot": "right",
+          "speaker": {
+            "en": "Genzo Wakabayashi",
+            "ar": "غينزو واكاباياشي",
+            "ja": "若林源三"
+          },
+          "body": {
+            "en": "Every special shot triggers dynamic stadium lighting and Keeper Iron Wall!",
+            "ar": "كل تسديدة خاصة تفعل إضاءة الملعب الديناميكية والجدار الحديدي للحارس!",
+            "ja": "必殺シュートごとにダイナミック照明と鉄壁キーパー演出が発動する！"
+          }
+        }
+      ]
+    }
+  ]
+}

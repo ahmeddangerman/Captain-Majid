@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "variables": [
+    {"name": "boss_ambient_intensity_bp", "type": "basis_points", "min": 1000, "max": 20000, "initial": 10000, "writable": true},
+    {"name": "boss_ambient_tint_b_bp", "type": "basis_points", "min": 0, "max": 20000, "initial": 10000, "writable": true},
+    {"name": "boss_ambient_tint_g_bp", "type": "basis_points", "min": 0, "max": 20000, "initial": 10000, "writable": true},
+    {"name": "boss_ambient_tint_r_bp", "type": "basis_points", "min": 0, "max": 20000, "initial": 10000, "writable": true},
+    {"name": "boss_aura_active", "type": "boolean", "min": 0, "max": 1, "initial": 0, "writable": true},
+    {"name": "boss_aura_intensity_bp", "type": "basis_points", "min": 0, "max": 30000, "initial": 0, "writable": true},
+    {"name": "boss_aura_radius_px", "type": "integer", "min": 8, "max": 256, "initial": 32, "writable": true},
+    {"name": "boss_aura_tier", "type": "integer", "min": 0, "max": 5, "initial": 0, "writable": true},
+    {"name": "boss_burst_particles", "type": "integer", "min": 0, "max": 256, "initial": 0, "writable": true},
+    {"name": "boss_camera_trauma_bp", "type": "basis_points", "min": 0, "max": 10000, "initial": 0, "writable": true},
+    {"name": "boss_camera_zoom_bias_bp", "type": "basis_points", "min": -5000, "max": 5000, "initial": 0, "writable": true},
+    {"name": "boss_flash_alpha_bp", "type": "basis_points", "min": 0, "max": 10000, "initial": 0, "writable": true},
+    {"name": "boss_point_light_intensity_bp", "type": "basis_points", "min": 0, "max": 30000, "initial": 0, "writable": true},
+    {"name": "boss_point_light_radius_px", "type": "integer", "min": 8, "max": 256, "initial": 48, "writable": true},
+    {"name": "boss_vignette_boost_bp", "type": "basis_points", "min": 0, "max": 10000, "initial": 0, "writable": true},
+    {"name": "sim_actor_id", "type": "integer", "min": 0, "max": 255, "initial": 0, "writable": false},
+    {"name": "sim_ball_x", "type": "integer", "min": 0, "max": 255, "initial": 128, "writable": false},
+    {"name": "sim_ball_y", "type": "integer", "min": 0, "max": 255, "initial": 128, "writable": false},
+    {"name": "sim_clock", "type": "integer", "min": 0, "max": 9999, "initial": 0, "writable": false},
+    {"name": "sim_is_boss_stage", "type": "boolean", "min": 0, "max": 1, "initial": 0, "writable": false},
+    {"name": "sim_is_duel", "type": "boolean", "min": 0, "max": 1, "initial": 0, "writable": false},
+    {"name": "sim_is_special_shot", "type": "boolean", "min": 0, "max": 1, "initial": 0, "writable": false},
+    {"name": "sim_score_diff", "type": "integer", "min": -99, "max": 99, "initial": 0, "writable": false}
+  ],
+  "scripts": [
+    {
+      "id": "showcase_floodlight_surge",
+      "hook": "on_goal",
+      "enabled": true,
+      "source": "boss_aura_active = true; boss_aura_tier = 2; boss_aura_intensity_bp = 1.3500; boss_aura_radius_px = 40; boss_ambient_intensity_bp = 0.7200; boss_ambient_tint_r_bp = 0.7000; boss_ambient_tint_g_bp = 0.7500; boss_ambient_tint_b_bp = 0.9500; boss_flash_alpha_bp = 0.5500; boss_vignette_boost_bp = 0.2500; boss_camera_trauma_bp = 0.4000; boss_burst_particles = 18; boss_point_light_intensity_bp = 2.0000; boss_point_light_radius_px = 96;"
+    },
+    {
+      "id": "showcase_overdrive_aura",
+      "hook": "on_shot_compare",
+      "enabled": true,
+      "source": "if (sim_is_boss_stage && sim_is_special_shot) { boss_aura_active = true; boss_aura_tier = 3; boss_aura_intensity_bp = 1.8500; boss_aura_radius_px = 48; boss_ambient_intensity_bp = 0.7800; boss_ambient_tint_r_bp = 1.0800; boss_ambient_tint_g_bp = 0.9000; boss_ambient_tint_b_bp = 0.7200; boss_flash_alpha_bp = 0.3500; boss_vignette_boost_bp = 0.3000; boss_camera_trauma_bp = 0.7000; boss_camera_zoom_bias_bp = 0.1200; boss_burst_particles = 28; boss_point_light_intensity_bp = 1.8000; boss_point_light_radius_px = 72; }"
+    }
+  ]
+}

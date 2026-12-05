@@ -1,0 +1,10 @@
+{
+  "id": "crt_aperture_grille",
+  "name": "rebirth_showcase_crt",
+  "scanline_strength": 0.22,
+  "mask_strength": 0.15,
+  "bloom_strength": 0.25,
+  "saturation": 1.1,
+  "warmth": 0.05,
+  "vignette_strength": 0.15
+}

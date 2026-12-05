@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "pack_id": "example.rebirth.boss-showcase",
+  "version": "1.0.0",
+  "title": {
+    "en": "Rebirth Boss-Moment Showcase Kit",
+    "ar": "حزمة استعراض لحظات الزعماء لريبيرث",
+    "ja": "リバース・ボス演出ショーケースキット"
+  },
+  "description": {
+    "en": "Zero-ROM Rebirth enhancement showcase demonstrating trilingual RTL story beats, Boss-Like Moment VM presentation registers, stadium lighting, and CRT shaders.",
+    "ar": "حزمة استعراض خالية من الروم لطور ريبيرث توضح الحوارات الثلاثية وسجلات لحظات الزعماء وإضاءة الملعب ومظللات CRT.",
+    "ja": "ROM不要のリバース演出ショーケース。3言語ストーリー・ボス演出レジスタ・照明・CRTシェーダーを収録。"
+  },
+  "author": "Captain Majid Reconstruction Contributors",
+  "license": "MIT",
+  "target_engine_api": "1.0.0",
+  "layers": {
+    "dialogue": "story_pack.json",
+    "events": "triggers.json",
+    "roster": "roster_override.json",
+    "shader": "shader_preset.json",
+    "rules": "rules.json"
+  }
+}

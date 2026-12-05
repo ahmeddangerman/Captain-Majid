@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "mod_id": "rebirth_showcase_roster",
+  "version": "1.0.0",
+  "title": {
+    "en": "Rebirth Showcase Player Name Bank",
+    "ar": "جدول أسماء استعراض ريبيرث",
+    "ja": "リバース演出選手名バンク"
+  },
+  "author": "Captain Majid Reconstruction Contributors",
+  "target_mode": "classic_override",
+  "players": [
+    {
+      "actor_id": 10,
+      "display_name": {
+        "en": "Tsubasa Ozora",
+        "ar": "تسوباسا أوزورا",
+        "ja": "大空翼"
+      },
+      "base_guts": 140
+    },
+    {
+      "actor_id": 1,
+      "display_name": {
+        "en": "Genzo Wakabayashi",
+        "ar": "غينزو واكاباياشي",
+        "ja": "若林源三"
+      },
+      "base_guts": 150
+    }
+  ]
+}
