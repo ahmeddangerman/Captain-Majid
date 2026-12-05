@@ -9500,7 +9500,7 @@ def validate_campaign_schedule_graph(stages: list[dict[str, Any]] | tuple[dict[s
         _enum(tie_pol, TIE_POLICIES, f"stage[{sid}].tie_policy")
         cutscene_id = str(raw.get("cutscene_id", "") or "").strip()
 
-        normalized.append({
+        stage_out: dict[str, Any] = {
             "stage_id": sid,
             "opponent_team_id": opp_id,
             "rival_name": rival_name,
@@ -9510,7 +9510,12 @@ def validate_campaign_schedule_graph(stages: list[dict[str, Any]] | tuple[dict[s
             "half_length_ticks": half_ticks,
             "tie_policy": tie_pol,
             "cutscene_id": cutscene_id,
-        })
+        }
+        if isinstance(raw.get("ai_tactics_profile"), dict):
+            stage_out["ai_tactics_profile"] = normalize_stage_ai_tactics_profile(
+                raw["ai_tactics_profile"], stage_id=sid, strict=False
+            )["profile"]
+        normalized.append(stage_out)
 
     by_id = {st["stage_id"]: st for st in normalized}
     roots = [st["stage_id"] for st in normalized if st["unlock_after_stage_id"] is None]
@@ -10729,25 +10734,14 @@ def generate_mod_release_summary_markdown(
         dub_template_path=eff_dub_path,
         review_csv_path=eff_rev_path,
     )
-    loaded_rev_rows = list(review_rows) if review_rows is not None else (
-        load_arabic_moves_and_ui_review_csv(eff_rev_path) if eff_rev_path is not None else []
+    dual_bundle = summarize_arabic_translation_bundle(
+        mod_root,
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+        dub_template_path=eff_dub_path,
+        review_csv_path=eff_rev_path,
     )
-    loaded_dub_rows = list(dub_template_rows) if dub_template_rows is not None else []
-    if not loaded_dub_rows and eff_dub_path is not None:
-        try:
-            with eff_dub_path.open("r", encoding="utf-8-sig", newline="") as fh:
-                loaded_dub_rows = [
-                    {str(k).strip(): str(v or "").strip() for k, v in row.items() if k is not None}
-                    for row in csv.DictReader(fh)
-                ]
-        except OSError:
-            loaded_dub_rows = []
-    line_fit = preview_arabic_line_fit_diagnostics(
-        "",
-        category="ui",
-        rows=loaded_rev_rows,
-        dub_template_rows=loaded_dub_rows,
-    )
+    line_fit = dual_bundle["line_fit"]
 
     actors_approved = int(dub_readiness["actors"]["approved_custom"])
     actors_review = int(dub_readiness["actors"]["japanese_default"])
@@ -10853,6 +10847,8 @@ def generate_mod_release_summary_markdown(
         f"- **Actor Names (`arabic_dub_template.csv`)**: `approved={actors_approved}`, `needs_human_review={actors_review}` (`{arabic_audit['actors_total']}` total)",
         f"- **Moves & UI (`arabic_moves_and_ui_review.csv`)**: `approved={moves_approved}`, `needs_human_review={moves_review}` (`{arabic_audit['moves_ui_total']}` total)",
         f"- **RTL Line-Fit Check**: {line_fit.get('batch_summary', 'N/A')}",
+        "",
+        dual_bundle["markdown_table"],
     ])
     for ci in (line_fit.get("cramped_items") or [])[:10]:
         md.append(f"  - `[{ci['badge_label']}]` `{ci['id']}` ({ci['visible_chars']}/{ci['recommended_max_chars']} cols): {ci['text']}")
@@ -10913,6 +10909,7 @@ def generate_mod_release_summary_markdown(
         "campaign_stages": eff_bracket or stage_rows,
         "custom_audio_cues": custom_audio_cues,
         "arabic_audit": arabic_audit,
+        "dual_csv_summary": dual_bundle,
         "line_fit": line_fit,
         "markdown": markdown_text,
         "output_path": str(written_path) if written_path is not None else None,
@@ -11758,6 +11755,260 @@ def restore_studio_draft_snapshot(workspace_dir: str | Path) -> dict[str, Any]:
         "review_rows": review_rows,
         "notes": str(doc.get("notes", "")),
         "summary": f"Restored opt-in draft snapshot ({doc.get('saved_utc', 'unknown')}) from {snap_path.name}.",
+    }
+
+
+RIVAL_AI_FORMATION_STANCES: tuple[str, ...] = (
+    "balanced", "pressing", "counter", "defensive", "all_out_attack",
+)
+CLASSIC_STAGE_AI_BOUNDS: dict[str, tuple[int, int, int]] = {
+    "pressure_intensity_pct": (50, 300, 100),
+    "keeper_aggression_bias": (-50, 100, 0),
+    "signature_move_freq_pct": (0, 300, 100),
+}
+
+
+def normalize_stage_ai_tactics_profile(
+    profile: dict[str, Any] | None = None,
+    *,
+    stage_id: int | None = None,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Validate or clamp per-stage Rival AI & Tactics profile for CampaignBracket / Rebirth presets."""
+    if profile is None:
+        raw: dict[str, Any] = {}
+    else:
+        _require(isinstance(profile, dict), "Stage AI tactics profile must be an object")
+        raw = dict(profile)
+
+    warnings: list[str] = []
+    clamped_fields: list[str] = []
+
+    raw_stage = stage_id if stage_id is not None else raw.get("stage_id")
+    eff_stage_id: int | None = None
+    if raw_stage is not None and raw_stage != "":
+        if strict:
+            eff_stage_id = _integer(raw_stage, 0, 33, "stage_id")
+        else:
+            try:
+                num_s = int(raw_stage)
+            except (TypeError, ValueError):
+                num_s = 0
+                clamped_fields.append("stage_id")
+                warnings.append(f"Invalid stage_id {raw_stage!r}; clamped to 0")
+            eff_stage_id = max(0, min(33, num_s))
+            if eff_stage_id != num_s:
+                clamped_fields.append("stage_id")
+                warnings.append(f"stage_id={num_s} clamped to 0..33 -> {eff_stage_id}")
+
+    stance = str(raw.get("formation_stance", "balanced") or "balanced").strip().lower()
+    if stance not in RIVAL_AI_FORMATION_STANCES:
+        if strict:
+            raise ValidationError(
+                f"formation_stance {stance!r} must be one of {', '.join(RIVAL_AI_FORMATION_STANCES)}"
+            )
+        warnings.append(f"Unknown formation_stance {stance!r}; fell back to 'balanced'")
+        clamped_fields.append("formation_stance")
+        stance = "balanced"
+
+    out: dict[str, Any] = {"formation_stance": stance}
+    if eff_stage_id is not None:
+        out["stage_id"] = eff_stage_id
+
+    for key, (lo, hi, default_val) in CLASSIC_STAGE_AI_BOUNDS.items():
+        if key not in raw or raw[key] is None or raw[key] == "":
+            out[key] = default_val
+            continue
+        val = raw[key]
+        if strict:
+            out[key] = _integer(val, lo, hi, key)
+            continue
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            try:
+                num = int(str(val).strip())
+            except (TypeError, ValueError):
+                warnings.append(f"{key}={val!r} is non-numeric; reset to {default_val}")
+                clamped_fields.append(key)
+                out[key] = default_val
+                continue
+        else:
+            num = int(val)
+        clamped = max(lo, min(hi, num))
+        if clamped != num:
+            warnings.append(f"{key}={num} clamped into [{lo}..{hi}] -> {clamped}")
+            clamped_fields.append(key)
+        out[key] = clamped
+
+    rec_scale = max(5000, min(25000, int(round(10000 * (0.70 + 0.30 * (out["pressure_intensity_pct"] / 100.0))))))
+    stage_lbl = f"Stage #{eff_stage_id}" if eff_stage_id is not None else "Stage"
+    summary = (
+        f"{stage_lbl} AI [{stance}]: pressure={out['pressure_intensity_pct']}%, "
+        f"GK bias={out['keeper_aggression_bias']:+d}, move freq={out['signature_move_freq_pct']}%"
+    )
+    if clamped_fields:
+        summary += f" (clamped: {', '.join(clamped_fields)})"
+    return {
+        "ok": True,
+        "profile": out,
+        "clamped_fields": clamped_fields,
+        "warnings": warnings,
+        "recommended_enemy_scale_bps": rec_scale,
+        "summary": summary,
+    }
+
+
+_ARABIC_CATEGORY_GROUP_MAP: dict[str, str] = {
+    "special_move": "Special Moves",
+    "menu": "Menus",
+    "action_menu": "Menus",
+    "tactics": "Menus",
+    "ui_chrome": "HUD",
+    "ui_hud": "HUD",
+    "ui_banner": "HUD",
+    "campaign": "Cutscene & Campaign",
+    "cutscene": "Cutscene & Campaign",
+    "dialogue": "Cutscene & Campaign",
+}
+
+
+def summarize_arabic_translation_bundle(
+    mod_dir: str | Path | None = None,
+    *,
+    dub_template_rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    review_rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    dub_template_path: str | Path | None = None,
+    review_csv_path: str | Path | None = None,
+    repo_root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Read-only dual-CSV breakdown aggregating Actors + Special Moves/Menus/HUD/Cutscene counts without mutating defaults."""
+    mod_root = Path(mod_dir) if mod_dir is not None else None
+    if mod_root is not None:
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod directory does not exist: {mod_dir}")
+
+    eff_dub_path = Path(dub_template_path) if dub_template_path is not None else (
+        mod_root / "arabic_dub_template.csv"
+        if mod_root is not None and (mod_root / "arabic_dub_template.csv").is_file()
+        else default_arabic_dub_template_csv_path(repo_root)
+    )
+    eff_rev_path = Path(review_csv_path) if review_csv_path is not None else (
+        mod_root / "arabic_moves_and_ui_review.csv"
+        if mod_root is not None and (mod_root / "arabic_moves_and_ui_review.csv").is_file()
+        else default_arabic_moves_review_csv_path(repo_root)
+    )
+
+    loaded_dub: list[dict[str, str]] = []
+    if dub_template_rows is not None:
+        loaded_dub = [dict(r) for r in dub_template_rows if isinstance(r, dict)]
+    elif eff_dub_path is not None and Path(eff_dub_path).is_file():
+        _reject_links(Path(eff_dub_path))
+        with Path(eff_dub_path).open("r", encoding="utf-8-sig", newline="") as fh:
+            loaded_dub = [
+                {str(k).strip(): str(v or "").strip() for k, v in row.items() if k is not None}
+                for row in csv.DictReader(fh)
+            ]
+
+    loaded_rev: list[dict[str, str]] = []
+    if review_rows is not None:
+        loaded_rev = [dict(r) for r in review_rows if isinstance(r, dict)]
+    elif eff_rev_path is not None and Path(eff_rev_path).is_file():
+        loaded_rev = load_arabic_moves_and_ui_review_csv(eff_rev_path)
+
+    readiness = analyze_arabic_dub_readiness(
+        dub_template_rows=loaded_dub if dub_template_rows is not None else None,
+        review_rows=loaded_rev if review_rows is not None else None,
+        dub_template_path=eff_dub_path if dub_template_rows is None else None,
+        review_csv_path=eff_rev_path if review_rows is None else None,
+    )
+    line_fit = preview_arabic_line_fit_diagnostics("", category="ui", rows=loaded_rev, dub_template_rows=loaded_dub)
+    fit_by_id = {it["id"]: it for it in (line_fit.get("items") or ())}
+
+    by_category: dict[str, dict[str, Any]] = {}
+    group_buckets: dict[str, dict[str, Any]] = {
+        g: {"group": g, "total": 0, "reviewed": 0, "human_pending": 0, "fit_warnings": 0}
+        for g in ("Actors", "Special Moves", "Menus", "HUD", "Cutscene & Campaign")
+    }
+
+    def _bump(cat_key: str, group_name: str, source: str, is_reviewed: bool, fit_warn: bool):
+        cat_entry = by_category.setdefault(cat_key, {
+            "category": cat_key,
+            "group": group_name,
+            "source": source,
+            "total": 0,
+            "reviewed": 0,
+            "human_pending": 0,
+            "fit_warnings": 0,
+        })
+        grp = group_buckets.setdefault(group_name, {
+            "group": group_name, "total": 0, "reviewed": 0, "human_pending": 0, "fit_warnings": 0
+        })
+        for bucket in (cat_entry, grp):
+            bucket["total"] += 1
+            if is_reviewed:
+                bucket["reviewed"] += 1
+            else:
+                bucket["human_pending"] += 1
+            if fit_warn:
+                bucket["fit_warnings"] += 1
+
+    for row in loaded_dub:
+        tid = str(row.get("type_id", row.get("actor_id", ""))).strip()
+        reviewed = bool(str(row.get("human_arabic_dub", "")).strip())
+        fit_item = fit_by_id.get(f"actor_{tid}" if tid else "actor", {})
+        _bump("actors", "Actors", "arabic_dub_template.csv", reviewed, fit_item.get("status") in ("tight", "likely_wrap"))
+
+    for row in loaded_rev:
+        rid = str(row.get("id", "")).strip()
+        raw_cat = str(row.get("category", "ui") or "ui").strip().lower()
+        group_name = _ARABIC_CATEGORY_GROUP_MAP.get(raw_cat, "HUD")
+        reviewed = bool(str(row.get("human_approved_arabic_dub", "")).strip())
+        fit_item = fit_by_id.get(rid, {})
+        _bump(raw_cat, group_name, "arabic_moves_and_ui_review.csv", reviewed, fit_item.get("status") in ("tight", "likely_wrap"))
+
+    groups: list[dict[str, Any]] = []
+    for grp in group_buckets.values():
+        tot = grp["total"]
+        grp["completion_pct"] = round(100.0 * grp["reviewed"] / tot, 1) if tot else 0.0
+        groups.append(grp)
+
+    for cat in by_category.values():
+        tot = cat["total"]
+        cat["completion_pct"] = round(100.0 * cat["reviewed"] / tot, 1) if tot else 0.0
+
+    total_all = sum(g["total"] for g in groups)
+    reviewed_all = sum(g["reviewed"] for g in groups)
+    pending_all = total_all - reviewed_all
+    pct_all = round(100.0 * reviewed_all / total_all, 1) if total_all else 0.0
+    fit_warns_all = sum(g["fit_warnings"] for g in groups)
+
+    md_lines = [
+        "| Translation Category | Total | Reviewed | Human Pending | Completion % | RTL Fit Warnings |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for g in groups:
+        md_lines.append(
+            f"| {g['group']} | {g['total']} | {g['reviewed']} | {g['human_pending']} | {g['completion_pct']:.1f}% | {g['fit_warnings']} |"
+        )
+
+    summary = (
+        f"Dual-CSV Arabic Summary: {reviewed_all}/{total_all} reviewed ({pct_all:.1f}%) · "
+        f"{pending_all} human-pending · {fit_warns_all} RTL fit warning(s)."
+    )
+    return {
+        "ok": readiness["ok"],
+        "totals": {
+            "total": total_all,
+            "reviewed": reviewed_all,
+            "human_pending": pending_all,
+            "completion_pct": pct_all,
+            "rtl_fit_warnings": fit_warns_all,
+        },
+        "groups": groups,
+        "by_category": by_category,
+        "readiness": readiness,
+        "line_fit": line_fit,
+        "markdown_table": "\n".join(md_lines),
+        "summary": summary,
     }
 
 
@@ -16122,6 +16373,12 @@ def _qt_types():
             self.next_unapproved_export_button.clicked.connect(lambda: self.next_unapproved_and_export_patch())
             guide_row.addWidget(self.next_unapproved_export_button)
             layout.addLayout(guide_row)
+            self.dual_csv_summary_label = QLabel("Dual-CSV Arabic Summary: checking…")
+            self.dual_csv_summary_label.setWordWrap(True)
+            self.dual_csv_summary_label.setStyleSheet(
+                "border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; border-radius: 4px; color: #9ee0cf;"
+            )
+            layout.addWidget(self.dual_csv_summary_label)
             layout.addWidget(self.review_widget)
             self.review_widget.table.itemChanged.connect(lambda *_: self._refresh_fit_summary())
             self._refresh_fit_summary()
@@ -16170,7 +16427,21 @@ def _qt_types():
         def _refresh_fit_summary(self, *, dub_template_rows=None):
             fit = self.review_widget.line_fit_summary(dub_template_rows=dub_template_rows)
             self.rtl_fit_summary_label.setText(fit.get("batch_summary", "RTL Line-Fit ready."))
+            dual = summarize_arabic_translation_bundle(
+                review_rows=self.review_widget.rows(),
+                dub_template_rows=dub_template_rows,
+                dub_template_path=self.review_widget._dub_template_path,
+            )
+            group_txt = " · ".join(f"{g['group']}: {g['reviewed']}/{g['total']}" for g in dual["groups"])
+            self.dual_csv_summary_label.setText(f"{dual['summary']} ({group_txt})")
             return fit
+
+        def dual_csv_summary(self, *, dub_template_rows=None) -> dict[str, Any]:
+            return summarize_arabic_translation_bundle(
+                review_rows=self.review_widget.rows(),
+                dub_template_rows=dub_template_rows,
+                dub_template_path=self.review_widget._dub_template_path,
+            )
 
         def line_fit_summary(self, *, dub_template_rows=None):
             return self._refresh_fit_summary(dub_template_rows=dub_template_rows)
@@ -19109,6 +19380,7 @@ def _qt_types():
             self._on_apply = on_apply
             self.last_inspection: dict[str, Any] | None = None
             self.last_pacing_report: dict[str, Any] | None = None
+            self.last_ai_tactics_report: dict[str, Any] | None = None
 
             layout = QVBoxLayout(self)
             form = QFormLayout()
@@ -19161,6 +19433,29 @@ def _qt_types():
             for pid in renderer_mod.CLASSIC_SHADER_PRESETS:
                 self.shader_combo.addItem(pid, pid)
             form.addRow("Shader Preset", self.shader_combo)
+
+            ai_tactics_row = QHBoxLayout()
+            self.stage_ai_stance_combo = QComboBox()
+            for stance in RIVAL_AI_FORMATION_STANCES:
+                self.stage_ai_stance_combo.addItem(stance, stance)
+            self.stage_ai_pressure_spin = QSpinBox()
+            self.stage_ai_pressure_spin.setRange(10, 999)
+            self.stage_ai_pressure_spin.setValue(100)
+            self.stage_ai_gk_bias_spin = QSpinBox()
+            self.stage_ai_gk_bias_spin.setRange(-200, 200)
+            self.stage_ai_gk_bias_spin.setValue(0)
+            self.stage_ai_move_freq_spin = QSpinBox()
+            self.stage_ai_move_freq_spin.setRange(-100, 500)
+            self.stage_ai_move_freq_spin.setValue(100)
+            ai_tactics_row.addWidget(QLabel("Stance"))
+            ai_tactics_row.addWidget(self.stage_ai_stance_combo)
+            ai_tactics_row.addWidget(QLabel("Pressure %"))
+            ai_tactics_row.addWidget(self.stage_ai_pressure_spin)
+            ai_tactics_row.addWidget(QLabel("GK Bias"))
+            ai_tactics_row.addWidget(self.stage_ai_gk_bias_spin)
+            ai_tactics_row.addWidget(QLabel("Move Freq %"))
+            ai_tactics_row.addWidget(self.stage_ai_move_freq_spin)
+            form.addRow("Stage AI Tactics", ai_tactics_row)
             layout.addLayout(form)
 
             actions = QHBoxLayout()
@@ -19234,8 +19529,22 @@ def _qt_types():
             )
             return spec
 
+        def current_raw_ai_tactics(self) -> dict[str, Any]:
+            return {
+                "formation_stance": self.stage_ai_stance_combo.currentData() or "balanced",
+                "pressure_intensity_pct": int(self.stage_ai_pressure_spin.value()),
+                "keeper_aggression_bias": int(self.stage_ai_gk_bias_spin.value()),
+                "signature_move_freq_pct": int(self.stage_ai_move_freq_spin.value()),
+            }
+
         def clamp_inputs(self) -> dict[str, Any]:
             res = normalize_and_clamp_rules_config(self.current_raw_rules(), strict=False)
+            ai_clamped = normalize_stage_ai_tactics_profile(self.current_raw_ai_tactics(), strict=False)
+            p = ai_clamped["profile"]
+            self.stage_ai_stance_combo.setCurrentIndex(max(0, self.stage_ai_stance_combo.findData(p["formation_stance"])))
+            self.stage_ai_pressure_spin.setValue(int(p["pressure_intensity_pct"]))
+            self.stage_ai_gk_bias_spin.setValue(int(p["keeper_aggression_bias"]))
+            self.stage_ai_move_freq_spin.setValue(int(p["signature_move_freq_pct"]))
             self.load_state(
                 rules_config=res["rules"],
                 shader_preset=self.shader_combo.currentData() or "",
@@ -19257,12 +19566,16 @@ def _qt_types():
                 rules_config=parsed_rules,
                 stage_overrides=self._stage_overrides,
             )
+            ai_report = normalize_stage_ai_tactics_profile(self.current_raw_ai_tactics(), strict=False)
             self.last_inspection = report
             self.last_pacing_report = pacing
-            self.status_label.setText(report["formatted_report"] + "\n" + pacing["summary"])
+            self.last_ai_tactics_report = ai_report
+            self.status_label.setText(report["formatted_report"] + "\n" + pacing["summary"] + "\n" + ai_report["summary"])
+            rebirth_prev = dict(report["rebirth_wrapper_preview"])
+            rebirth_prev["stage_ai_tactics_profile"] = ai_report["profile"]
             preview_payload = {
                 "rules_json": parsed_rules,
-                "rebirth_wrapper": report["rebirth_wrapper_preview"],
+                "rebirth_wrapper": rebirth_prev,
                 "pacing_comparator": {
                     "summary": pacing["summary"],
                     "alerts": pacing["alerts"],
@@ -19849,16 +20162,41 @@ def _qt_types():
             form.addWidget(self.remove_stage_button)
             layout.addLayout(form)
 
+            ai_row = QHBoxLayout()
+            self.ai_stance_combo = QComboBox()
+            for stance in RIVAL_AI_FORMATION_STANCES:
+                self.ai_stance_combo.addItem(stance, stance)
+            self.ai_pressure_spin = QSpinBox()
+            self.ai_pressure_spin.setRange(50, 300)
+            self.ai_pressure_spin.setValue(100)
+            self.ai_gk_bias_spin = QSpinBox()
+            self.ai_gk_bias_spin.setRange(-50, 100)
+            self.ai_gk_bias_spin.setValue(0)
+            self.ai_move_freq_spin = QSpinBox()
+            self.ai_move_freq_spin.setRange(0, 300)
+            self.ai_move_freq_spin.setValue(100)
+            ai_row.addWidget(QLabel("Rival AI Stance"))
+            ai_row.addWidget(self.ai_stance_combo)
+            ai_row.addWidget(QLabel("Pressure %"))
+            ai_row.addWidget(self.ai_pressure_spin)
+            ai_row.addWidget(QLabel("GK Bias"))
+            ai_row.addWidget(self.ai_gk_bias_spin)
+            ai_row.addWidget(QLabel("Move Freq %"))
+            ai_row.addWidget(self.ai_move_freq_spin)
+            ai_row.addStretch()
+            layout.addLayout(ai_row)
+
             self.stage_tree = QTreeWidget()
             self.stage_tree.setHeaderLabels([
-                "Stage", "Opp", "Rival (EN / AR / JA)", "Difficulty", "Unlock", "Prereq", "Reachable"
+                "Stage", "Opp", "Rival (EN / AR / JA)", "Difficulty", "Unlock", "Prereq", "AI Profile", "Reachable"
             ])
             self.stage_tree.setColumnWidth(0, 65)
             self.stage_tree.setColumnWidth(1, 55)
-            self.stage_tree.setColumnWidth(2, 260)
+            self.stage_tree.setColumnWidth(2, 230)
             self.stage_tree.setColumnWidth(3, 85)
-            self.stage_tree.setColumnWidth(4, 110)
-            self.stage_tree.setColumnWidth(5, 70)
+            self.stage_tree.setColumnWidth(4, 100)
+            self.stage_tree.setColumnWidth(5, 65)
+            self.stage_tree.setColumnWidth(6, 170)
             layout.addWidget(self.stage_tree, 1)
 
             self.status_label = QLabel("Campaign schedule ready.")
@@ -19880,6 +20218,13 @@ def _qt_types():
         def add_or_update_stage(self):
             sid = int(self.stage_id_spin.value())
             pre = int(self.prereq_spin.value())
+            ai_prof = normalize_stage_ai_tactics_profile({
+                "stage_id": sid,
+                "formation_stance": self.ai_stance_combo.currentData() or "balanced",
+                "pressure_intensity_pct": int(self.ai_pressure_spin.value()),
+                "keeper_aggression_bias": int(self.ai_gk_bias_spin.value()),
+                "signature_move_freq_pct": int(self.ai_move_freq_spin.value()),
+            }, stage_id=sid, strict=False)["profile"]
             self._stages[sid] = {
                 "stage_id": sid,
                 "opponent_team_id": int(self.opp_team_spin.value()),
@@ -19894,6 +20239,7 @@ def _qt_types():
                 "half_length_ticks": 180,
                 "tie_policy": "extra_time_and_penalties",
                 "cutscene_id": "",
+                "ai_tactics_profile": ai_prof,
             }
             return self.validate_bracket()
 
@@ -19919,6 +20265,12 @@ def _qt_types():
                 rn = st["rival_name"]
                 rival_disp = f"{rn['en']} / {rn['ar']} / {rn['ja']}"
                 pre_disp = "root" if st["unlock_after_stage_id"] is None else f"#{st['unlock_after_stage_id']}"
+                ai_p = st.get("ai_tactics_profile")
+                ai_disp = (
+                    f"{ai_p['formation_stance']} {ai_p['pressure_intensity_pct']}%"
+                    if isinstance(ai_p, dict)
+                    else "balanced 100%"
+                )
                 row = QTreeWidgetItem(self.stage_tree, [
                     f"#{st['stage_id']}",
                     str(st["opponent_team_id"]),
@@ -19926,6 +20278,7 @@ def _qt_types():
                     st["difficulty_preset"],
                     st["unlock_condition"],
                     pre_disp,
+                    ai_disp,
                     "YES" if st["stage_id"] in reachable_set else "NO",
                 ])
                 row.setData(0, Qt.UserRole, st["stage_id"])

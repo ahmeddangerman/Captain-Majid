@@ -3330,6 +3330,70 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             with self.assertRaises(studio.ValidationError):
                 studio.restore_studio_draft_snapshot(draft_ws)
 
+    def test_block79_stage_ai_tactics_and_dual_csv_summary(self):
+        clamped = studio.normalize_stage_ai_tactics_profile({
+            "stage_id": 2,
+            "formation_stance": "chaos",
+            "pressure_intensity_pct": 450,
+            "keeper_aggression_bias": -90,
+            "signature_move_freq_pct": 999,
+        }, strict=False)
+        self.assertTrue(clamped["ok"])
+        self.assertEqual(clamped["profile"], {
+            "stage_id": 2,
+            "formation_stance": "balanced",
+            "pressure_intensity_pct": 300,
+            "keeper_aggression_bias": -50,
+            "signature_move_freq_pct": 300,
+        })
+        self.assertEqual(
+            set(clamped["clamped_fields"]),
+            {"formation_stance", "pressure_intensity_pct", "keeper_aggression_bias", "signature_move_freq_pct"},
+        )
+        with self.assertRaises(studio.ValidationError):
+            studio.normalize_stage_ai_tactics_profile({"pressure_intensity_pct": 450}, strict=True)
+        with self.assertRaises(studio.ValidationError):
+            studio.normalize_stage_ai_tactics_profile({"formation_stance": "chaos"}, strict=True)
+
+        # Valid AI profile embeds cleanly inside campaign_bracket & stays validator-green
+        stages = [dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[0])]
+        stages[0]["ai_tactics_profile"] = {
+            "formation_stance": "pressing",
+            "pressure_intensity_pct": 180,
+            "keeper_aggression_bias": 40,
+            "signature_move_freq_pct": 220,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            proj = make_project(True)
+            mdict = proj.manifest.to_dict()
+            mdict["description"] = {"en": "AI mod", "ar": "تعديل ذكاء", "ja": "AIモッド"}
+            proj = studio.StudioProject(
+                manifest=studio.ModManifest.from_dict(mdict),
+                scenes=proj.scenes,
+                characters=proj.characters,
+                scripts=proj.scripts,
+                asset_root=proj.asset_root,
+            )
+            out_pack = root / "ai_bracket_pack"
+            studio.export_classic_mod_pack(proj, out_pack, root, campaign_bracket=stages)
+            self.assertTrue(studio.inspect_classic_mod_pack(out_pack)["valid"])
+
+        # Dual-CSV readiness summary aggregates Actors + Special Moves/Menus/HUD/Cutscene without altering CSVs
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        dual = studio.summarize_arabic_translation_bundle(kit_dir)
+        self.assertTrue(dual["ok"])
+        self.assertEqual(dual["totals"]["total"], 123)
+        self.assertEqual(dual["totals"]["reviewed"], 0)
+        self.assertEqual(dual["totals"]["human_pending"], 123)
+        group_names = {g["group"] for g in dual["groups"]}
+        self.assertEqual(group_names, {"Actors", "Special Moves", "Menus", "HUD", "Cutscene & Campaign"})
+
+        rel = studio.generate_mod_release_summary_markdown(kit_dir, write=False)
+        self.assertIn("Translation Category", rel["markdown"])
+        self.assertEqual(rel["dual_csv_summary"]["totals"]["total"], 123)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4906,6 +4970,36 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], "draft.restore.pack")
             self.assertEqual(len(window.exporter_tab.campaign_bracket_stages), len(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
             self.assertEqual(window.arabic_review_tab.review_widget.rows()[0]["human_approved_arabic_dub"], "مسودة محفوظة")
+
+    def test_qt_block79_stage_ai_profiles_and_dual_csv_summary(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+
+        bdlg = window.open_campaign_bracket_designer(show=False)
+        bw = bdlg.bracket_widget
+        idx_press = bw.ai_stance_combo.findData("pressing")
+        self.assertGreaterEqual(idx_press, 0)
+        bw.ai_stance_combo.setCurrentIndex(idx_press)
+        bw.ai_pressure_spin.setValue(220)
+        bw.ai_gk_bias_spin.setValue(65)
+        bw.ai_move_freq_spin.setValue(250)
+        bw.add_or_update_stage()
+        stages = bw.stages_list()
+        self.assertEqual(stages[0]["ai_tactics_profile"]["formation_stance"], "pressing")
+        self.assertEqual(stages[0]["ai_tactics_profile"]["pressure_intensity_pct"], 220)
+
+        rdlg = window.open_rules_campaign_inspector(show=False)
+        rw = rdlg.inspector_widget
+        rw.stage_ai_pressure_spin.setValue(600)
+        rw.clamp_inputs()
+        self.assertEqual(rw.stage_ai_pressure_spin.value(), 300)
+        self.assertIn("stage_ai_tactics_profile", rw.preview_text.toPlainText())
+
+        rev_tab = window.arabic_review_tab
+        self.assertIn("Dual-CSV Arabic Summary:", rev_tab.dual_csv_summary_label.text())
+        self.assertIn("Actors:", rev_tab.dual_csv_summary_label.text())
+        dual = rev_tab.dual_csv_summary()
+        self.assertEqual(dual["totals"]["total"], 123)
 
 
 if __name__ == "__main__":

@@ -321,6 +321,34 @@ class Editor(QMainWindow):
         stage_row.addWidget(self.stage_xp_mult_bps)
         form_layout.addLayout(stage_row)
 
+        ai_row = QHBoxLayout()
+        self.stage_ai_stance = QComboBox()
+        for stance in studio.RIVAL_AI_FORMATION_STANCES:
+            self.stage_ai_stance.addItem(stance, stance)
+        self.stage_ai_stance.currentIndexChanged.connect(self.edited)
+        self.stage_ai_pressure_pct = QSpinBox()
+        self.stage_ai_pressure_pct.setRange(50, 300)
+        self.stage_ai_pressure_pct.setValue(100)
+        self.stage_ai_pressure_pct.valueChanged.connect(self.edited)
+        self.stage_ai_gk_bias = QSpinBox()
+        self.stage_ai_gk_bias.setRange(-50, 100)
+        self.stage_ai_gk_bias.setValue(0)
+        self.stage_ai_gk_bias.valueChanged.connect(self.edited)
+        self.stage_ai_move_freq_pct = QSpinBox()
+        self.stage_ai_move_freq_pct.setRange(0, 300)
+        self.stage_ai_move_freq_pct.setValue(100)
+        self.stage_ai_move_freq_pct.valueChanged.connect(self.edited)
+        ai_row.addWidget(QLabel("Rival AI Stance"))
+        ai_row.addWidget(self.stage_ai_stance)
+        ai_row.addWidget(QLabel("Pressure %"))
+        ai_row.addWidget(self.stage_ai_pressure_pct)
+        ai_row.addWidget(QLabel("GK Bias"))
+        ai_row.addWidget(self.stage_ai_gk_bias)
+        ai_row.addWidget(QLabel("Move Freq %"))
+        ai_row.addWidget(self.stage_ai_move_freq_pct)
+        ai_row.addStretch()
+        form_layout.addLayout(ai_row)
+
         mod_actions = QHBoxLayout()
         self.validate_script_button = QPushButton("Validate script")
         self.validate_script_button.clicked.connect(self.validate_classic_script)
@@ -1950,6 +1978,26 @@ class Editor(QMainWindow):
         self.script_diagnostics.setStyleSheet("color: #16523c")
         self.status.setText(restored["summary"])
         return restored
+
+    def build_stage_ai_tactics_profile(self, *, strict=False):
+        sid = int(self.stage_index.value())
+        return studio.normalize_stage_ai_tactics_profile({
+            "stage_id": sid,
+            "formation_stance": self.stage_ai_stance.currentData() or "balanced",
+            "pressure_intensity_pct": int(self.stage_ai_pressure_pct.value()),
+            "keeper_aggression_bias": int(self.stage_ai_gk_bias.value()),
+            "signature_move_freq_pct": int(self.stage_ai_move_freq_pct.value()),
+        }, stage_id=sid, strict=strict)
+
+    def apply_stage_ai_tactics_profile(self, profile):
+        res = studio.normalize_stage_ai_tactics_profile(profile, stage_id=int(self.stage_index.value()), strict=False)
+        p = res["profile"]
+        self.stage_ai_stance.setCurrentIndex(max(0, self.stage_ai_stance.findData(p["formation_stance"])))
+        self.stage_ai_pressure_pct.setValue(int(p["pressure_intensity_pct"]))
+        self.stage_ai_gk_bias.setValue(int(p["keeper_aggression_bias"]))
+        self.stage_ai_move_freq_pct.setValue(int(p["signature_move_freq_pct"]))
+        self.status.setText(res["summary"])
+        return res
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")

@@ -1796,6 +1796,26 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_stage_ai_tactics_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            clamped = window.apply_stage_ai_tactics_profile({
+                "formation_stance": "counter",
+                "pressure_intensity_pct": 999,
+                "keeper_aggression_bias": -80,
+                "signature_move_freq_pct": 180,
+            })
+            self.assertEqual(clamped["profile"]["formation_stance"], "counter")
+            self.assertEqual(clamped["profile"]["pressure_intensity_pct"], 300)
+            self.assertEqual(clamped["profile"]["keeper_aggression_bias"], -50)
+            self.assertEqual(clamped["profile"]["signature_move_freq_pct"], 180)
+            built = window.build_stage_ai_tactics_profile(strict=True)
+            self.assertEqual(built["profile"]["formation_stance"], "counter")
+            self.assertEqual(window.stage_ai_pressure_pct.value(), 300)
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
