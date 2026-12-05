@@ -1,4 +1,5 @@
 #include "captain/special_move_content.hpp"
+#include <memory>
 #include <stdexcept>
 namespace captain {
 void validate_special_move_content(const SpecialMoveContent& content) {
@@ -49,14 +50,16 @@ void validate_special_move_content(const SpecialMoveContent& content) {
         }
     }
 }
-SpecialMoveContent read_special_move_content(std::istream& input) {
+void read_special_move_content(std::istream& input, SpecialMoveContent& content) {
     const auto byte=[&]() {
         const auto value=input.get();
         if(value==std::char_traits<char>::eof())throw std::invalid_argument("Truncated special move content");
         return static_cast<std::uint8_t>(value);
     };
-    SpecialMoveContent content{};
     auto& p=content.predicates;
+    p={};
+    content.dispatch={};
+    content.home_keeper={};
     p.mode_equal_value=byte();p.pair_home_type=byte();p.flag449_mask=byte();
     p.excluded_route=byte();p.minimum_story=byte();p.flag448_mask=byte();
     for(auto& index:content.dispatch.attack_slots)index=byte();
@@ -69,6 +72,7 @@ SpecialMoveContent read_special_move_content(std::istream& input) {
         for(auto& rules:type.slots) {
             const auto count=byte();
             if(count>64)throw std::invalid_argument("Oversized special move rule list");
+            rules.clear();
             rules.reserve(count);
             for(unsigned i=0;i<count;++i) {
                 SpecialMoveRuleContent rule{};rule.subtype=byte();
@@ -80,6 +84,10 @@ SpecialMoveContent read_special_move_content(std::istream& input) {
         }
     }
     validate_special_move_content(content);
-    return content;
+}
+SpecialMoveContent read_special_move_content(std::istream& input) {
+    auto content_ptr=std::make_unique<SpecialMoveContent>();
+    read_special_move_content(input, *content_ptr);
+    return std::move(*content_ptr);
 }
 }

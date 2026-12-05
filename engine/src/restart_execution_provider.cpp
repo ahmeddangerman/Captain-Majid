@@ -1,10 +1,17 @@
 #include "captain/restart_execution_provider.hpp"
 #include "captain/match_save.hpp"
 #include "captain/shot_content.hpp"
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
 namespace captain {
+namespace {
+std::unique_ptr<ShotContent> parse_shot_content_heap(const std::string& bytes) {
+    std::istringstream input(bytes,std::ios::binary);
+    return std::make_unique<ShotContent>(load_shot_content(input));
+}
+}
 RestartExecutionProvider load_restart_execution_provider(
     const std::string& base_pack_bytes,const std::string& provider_pack_bytes) {
     constexpr std::size_t header_size=8;
@@ -18,10 +25,10 @@ RestartExecutionProvider load_restart_execution_provider(
 
     // Parse the same buffers whose identities are returned. In particular, a
     // truncated extension or trailing bytes must not pass a prefix comparison.
-    std::istringstream base_input(base_pack_bytes,std::ios::binary);
-    std::istringstream provider_input(provider_pack_bytes,std::ios::binary);
-    const auto base=load_shot_content(base_input);
-    const auto provider=load_shot_content(provider_input);
+    const auto base_ptr=parse_shot_content_heap(base_pack_bytes);
+    const auto provider_ptr=parse_shot_content_heap(provider_pack_bytes);
+    const auto& base=*base_ptr;
+    const auto& provider=*provider_ptr;
     if(base.boundary_restart || !provider.boundary_restart)
         throw std::invalid_argument("Missing or ambiguous supplemental restart content");
     if(!base.ai_keeper_choice || !provider.ai_keeper_choice ||

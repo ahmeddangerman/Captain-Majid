@@ -289,13 +289,13 @@ PhaseSessionState advance_sampled_player3_pass_contact(const PhaseSessionState& 
  const bool third=input.phase==FieldSessionPhase::sampled_score25_third_defender_compared;
  const bool second=input.phase==FieldSessionPhase::sampled_score25_second_defender_compared;
  const bool score25=input.phase==FieldSessionPhase::sampled_score25_first_defender_compared;
- const auto defender=third ? 20 : second ? 19 : 17;
+ const std::uint8_t defender=third ? 20 : second ? 19 : 17;
  if((input.phase!=FieldSessionPhase::sampled_player3_defender_compared && !score23 && !score25 && !second && !third) || input.current.field.motion[field_motion_index(defender)].status ||
     prelude.field_elapsed[3]!=1 || prelude.defender_status[1]!=6)
   throw std::invalid_argument("Unsupported sampled player3 contact clock");
  const auto reward=award_player_experience(*input.experience,23,1,experience);
  if(!reward.slot || *reward.slot!=0 || reward.award!=3)throw std::invalid_argument("Unverified sampled player3 contact experience");
- const auto applied=apply_contact_prelude({input.current,static_cast<std::uint8_t>(defender),1,true},prelude);
+ const auto applied=apply_contact_prelude({input.current,defender,1,true},prelude);
  if(applied.elapsed_step!=1 || applied.clock.continuation!=ClockContinuation::ready)
   throw std::invalid_argument("Unverified sampled player3 contact clock");
  auto state=input;state.current=applied.state;state.experience=reward.state;

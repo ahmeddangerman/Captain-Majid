@@ -60,8 +60,8 @@ std::uint8_t navigate_boundary_restart_taker(std::uint8_t current,std::uint8_t p
     if(current<1 || current>10)throw std::invalid_argument("Invalid home restart taker");
     const auto directions=pressed&15u;
     if(!directions)return current;
-    unsigned direction=0;while(!(directions&(1u<<direction)))++direction;
-    return c.taker_navigation[current-1u][direction];
+    unsigned direction=0;while(direction<3u && !(directions&(1u<<direction)))++direction;
+    return direction<4u?c.taker_navigation[current-1u][direction]:current;
 }
 BoundaryCornerChoice choose_boundary_corner(std::uint8_t formation,std::uint8_t random,const BoundaryRestartContent& c) {
     validate_boundary_restart_content(c);

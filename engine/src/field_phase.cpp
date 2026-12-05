@@ -11,7 +11,7 @@ std::size_t field_motion_index(std::uint8_t player_id) {
 FieldAdvancedPlayer advance_field_phase_player(FieldPhaseState& state,std::uint8_t id,
     const PlayerProfileMappings& primary,const FieldPhaseContent& content) {
     const auto index=field_motion_index(id);
-    if ((state.side!=0 && state.side!=11) || state.ball_owner>21 || id==state.ball_owner || !state.elapsed)
+    if ((state.side!=0 && state.side!=11) || state.ball_owner>21 || id==state.ball_owner || !state.elapsed || id>=state.roster.size())
         throw std::invalid_argument("Unsupported field phase player");
     auto next=state;
     const auto& stats=next.roster[id];

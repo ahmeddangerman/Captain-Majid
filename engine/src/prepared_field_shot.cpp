@@ -15,7 +15,7 @@ PreparedFieldShotResult resolve_prepared_field_handoff(
     const auto* last = field.contacts.empty() ? nullptr
         : &input.choices[field.contacts.size() - 1];
     std::optional<BallRecoveryInput> recovery;
-    if (field.result_code == 2 && input.recovery) {
+    if (field.result_code == 2 && input.recovery && last) {
         recovery = input.recovery;
         recovery->ball_owner = input.ball_owner;
         recovery->opposing_player = last->player_id;

@@ -123,7 +123,7 @@ void place_restart_formation_and_confirm(BoundaryRestartAdvance& out,const ShotC
   return;
  }
  const auto recipient=retained_restart_recipient(s);s.boundary_restart->recipient5fc=recipient;
- s.boundary_restart->raw626=recipient;s.boundary_restart->cursor624=0;
+ s.boundary_restart->raw626=recipient;s.boundary_restart->cursor624=static_cast<std::uint8_t>(0);
  s.phase=FieldSessionPhase::restart_formation_confirm;
  out.presentation.push_back({ControlPresentationKind::display,40});
 }
@@ -162,8 +162,9 @@ std::uint8_t random_regional_foul_recipient(std::uint8_t owner,std::uint8_t firs
 }
 std::uint8_t move_restart_editor_cursor(std::uint8_t cursor,std::uint8_t pressed) {
  const auto directions=pressed&15u;if(!directions)return cursor;
- unsigned direction=0;while(!(directions&(1u<<direction)))++direction;
+ unsigned direction=0;while(direction<3u && !(directions&(1u<<direction)))++direction;
  constexpr std::array<unsigned,4> deltas{12,244,1,255};
+ if(direction>=deltas.size())return cursor;
  const auto proposed=static_cast<std::uint8_t>(unsigned(cursor)+deltas[direction]);
  return proposed<240?proposed:cursor;
 }
@@ -303,7 +304,7 @@ void recover_restart_loose_ball(BoundaryRestartAdvance& out,const ShotContent& c
   synchronize_restart_ball_position(s);if(s.ball_trajectory)s.ball_trajectory->direction=ball.x_jitter_control;
   if(!ball.inside_field) {
    auto boundary=s;boundary.boundary_restart.reset();boundary.phase=FieldSessionPhase::boundary_restart;
-   BoundaryRestartObservation entry{};entry.caller_mode=0; // Real8C8C..8C8E.
+   BoundaryRestartObservation entry{};entry.caller_mode=std::uint8_t{0}; // Real8C8C..8C8E.
    out=begin_boundary_restart(boundary,entry,content);return;
   }
  }
@@ -493,7 +494,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   caller.cursor624=s.restart_options->cursor;s.restart_options.reset();s.phase=FieldSessionPhase::restart_position_ready;
  } else if(caller.caller==BoundaryRestartCaller::goal_foul && input.phase==FieldSessionPhase::restart_position_ready) {
   if(observation.retained_flight_distance)caller.retained_distance62b=*observation.retained_flight_distance;
-  caller.foul_formation=5;f.ball_owner=f.side?20:1;
+  caller.foul_formation=std::uint8_t{5};f.ball_owner=f.side?20:1;
   s.phase=f.side?FieldSessionPhase::restart_formation_ready:FieldSessionPhase::restart_taker_poll;
   if(!f.side)out.presentation.push_back({ControlPresentationKind::display,47});
  } else if(caller.caller==BoundaryRestartCaller::goal_foul && input.phase==FieldSessionPhase::restart_formation_ready) {
@@ -713,7 +714,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   const auto pressed=(*observation.buttons)[1];const auto cell=move_restart_editor_cursor(*caller.cursor624,pressed);
   if(cell!=caller.cursor624){caller.cursor624=cell;scan_restart_editor_player(out);}
   if(pressed&64u)s.phase=FieldSessionPhase::restart_editor_options;
-  else if((pressed&128u) && caller.recipient5fc!=std::optional<std::uint8_t>{255}) {
+  else if((pressed&128u) && caller.recipient5fc!=std::optional<std::uint8_t>{std::uint8_t{255}}) {
    s.area_defender_cursor=*caller.cursor624;s.phase=FieldSessionPhase::restart_editor_move;
   }
  } else if((caller.caller==BoundaryRestartCaller::corner || (caller.caller==BoundaryRestartCaller::field_foul && caller.foul_formation)) &&
@@ -820,7 +821,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   s.action->cursor=field_cell_at(f.ball_x,static_cast<std::uint8_t>(bottom?172:84));
   caller.cursor624=s.action->cursor;
   if(f.side==0) {
-   caller.raw626=0;caller.depth627=0;s.current.clock.ball_mode=129;
+   caller.raw626=std::uint8_t{0};caller.depth627=std::uint8_t{0};s.current.clock.ball_mode=129;
    s.phase=FieldSessionPhase::restart_target_opening;
    out.presentation.push_back({ControlPresentationKind::script,56});
    out.presentation.push_back({ControlPresentationKind::display,15});
@@ -1004,7 +1005,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   if(recovered.restart) {
    auto boundary=recovered.state;boundary.ball_trajectory=recovered.trajectory;
    boundary.boundary_restart.reset();boundary.phase=FieldSessionPhase::boundary_restart;
-   BoundaryRestartObservation entry{};entry.caller_mode=0; // Actual8C8C LDA#0 before8C8E JSR8CA4.
+   BoundaryRestartObservation entry{};entry.caller_mode=std::uint8_t{0}; // Actual8C8C LDA#0 before8C8E JSR8CA4.
    out=begin_boundary_restart(boundary,entry,content);
   } else {s=recovered.state;s.ball_trajectory=recovered.trajectory;s.phase=FieldSessionPhase::restart_area_entry;}
  } else throw std::invalid_argument("Unsupported restart continuation operation");

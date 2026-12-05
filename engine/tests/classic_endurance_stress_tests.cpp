@@ -1,0 +1,699 @@
+#include "captain/classic_campaign.hpp"
+#include "captain/classic_fixture_content.hpp"
+#include "captain/classic_match_completion.hpp"
+#include "captain/classic_original_password.hpp"
+#include "captain/classic_original_penalty_session.hpp"
+#include "captain/classic_result.hpp"
+#include "captain/defender_selection.hpp"
+#include "captain/match_client.hpp"
+#include "captain/match_runtime.hpp"
+#include "captain/match_save.hpp"
+#include "captain/phase_session_io.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace captain;
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+template <typename Fn>
+void expect_invalid(Fn&& fn, const char* message) {
+    bool threw = false;
+    try {
+        fn();
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    require(threw, message);
+}
+
+std::string serialize_session(const PhaseSessionState& state) {
+    std::ostringstream out(std::ios::binary);
+    write_phase_session(out, state);
+    return out.str();
+}
+
+std::string serialize_runtime(const MatchRuntimeState& runtime, std::uint8_t identity_byte = 31u) {
+    std::ostringstream out(std::ios::binary);
+    write_match_save(out, runtime, MatchContentIdentity{{identity_byte}});
+    return out.str();
+}
+
+std::unique_ptr<MatchRuntimeState> roundtrip_runtime(const MatchRuntimeState& runtime, std::uint8_t identity_byte = 31u) {
+    const auto session_bytes = serialize_session(runtime.session);
+    std::istringstream session_in(session_bytes, std::ios::binary);
+    auto reloaded_session = std::make_unique<PhaseSessionState>(load_phase_session(session_in));
+    require(serialize_session(*reloaded_session) == session_bytes,
+            "CMJSESSION roundtrip altered session serialization");
+
+    const auto match_bytes = serialize_runtime(runtime, identity_byte);
+    std::istringstream match_in(match_bytes, std::ios::binary);
+    auto reloaded_match = std::make_unique<MatchRuntimeState>(load_match_save(match_in, MatchContentIdentity{{identity_byte}}));
+    require(serialize_runtime(*reloaded_match, identity_byte) == match_bytes &&
+                serialize_session(reloaded_match->session) == session_bytes,
+            "CMJMATCH roundtrip altered runtime serialization");
+    return reloaded_match;
+}
+
+struct EnduranceFixture {
+    std::shared_ptr<ClassicFixtureCatalog> catalog = std::make_shared<ClassicFixtureCatalog>();
+    std::shared_ptr<ClassicProgressionContent> progression = std::make_shared<ClassicProgressionContent>();
+    std::shared_ptr<ClassicOriginalResultRoutes> routes = std::make_shared<ClassicOriginalResultRoutes>();
+    ClassicOriginalPasswordContent password{};
+    ClassicLevelCurve level_curve{};
+    MatchContent match_content{};
+
+    EnduranceFixture() {
+        const std::array<std::uint8_t, 11> act0{2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 1u, 11u};
+        const std::array<std::uint8_t, 11> act1{15u, 13u, 14u, 20u, 16u, 12u, 19u, 18u, 21u, 17u, 22u};
+        const std::array<std::uint8_t, 11> act2{34u, 27u, 28u, 20u, 29u, 23u, 24u, 17u, 26u, 1u, 21u};
+        const std::array<std::uint8_t, 10> res2{25u, 31u, 16u, 18u, 19u, 22u, 30u, 32u, 33u, 15u};
+        for (std::size_t i = 0; i < 11u; ++i) {
+            catalog->home_seeds[i] = act0[i];
+            catalog->home_seeds[12u + i] = act1[i];
+            catalog->home_seeds[24u + i] = act2[i];
+        }
+        catalog->home_seeds[11] = 0u;
+        catalog->home_seeds[23] = 2u;
+        catalog->home_seeds[45] = 1u;
+        for (std::size_t i = 0; i < 10u; ++i) {
+            catalog->home_seeds[35u + i] = res2[i];
+        }
+
+        for (unsigned stage = 0; stage < 34u; ++stage) {
+            catalog->team_records[stage] = std::vector<std::uint8_t>{
+                static_cast<std::uint8_t>(stage % 4u),
+                0u,
+                35u,
+                36u,
+                37u,
+                38u,
+                160u,
+                static_cast<std::uint8_t>(stage % 2u),
+                static_cast<std::uint8_t>(stage % 2u),
+                1u,
+                static_cast<std::uint8_t>(35u + (stage % 2u)),
+                15u};
+            routes->loss_destination[stage] = static_cast<std::uint8_t>(stage);
+            routes->win_event[stage] = (stage == 33u) ? 7u : 0u;
+            progression->campaign_by_stage[stage] =
+                stage >= 16u ? 2u : (stage >= 6u && stage < 12u ? 1u : 0u);
+        }
+        for (unsigned i = 0; i < 64u; ++i) {
+            const auto threshold = static_cast<std::uint16_t>(100u * i);
+            progression->levels.thresholds[i] = threshold;
+            password.level_thresholds[i] = threshold;
+            password.permutation[i] = static_cast<std::uint8_t>(i);
+        }
+        for (auto& row : progression->xp_remaps.source_slots) {
+            for (unsigned i = 0; i < 10u; ++i) {
+                row[i] = static_cast<std::uint8_t>(i);
+            }
+        }
+        password.encoder_adjacent_cap_word = 6400u;
+        password.mode_threshold = 200u;
+        password.restored_mode = 17u;
+        password.confirmation_marker = 201u;
+        for (unsigned i = 0; i < 18u; ++i) {
+            password.packed_offsets[i] = static_cast<std::uint8_t>((6u * i) / 8u);
+            password.caret_positions[i] = static_cast<std::uint8_t>(11u * i);
+            password.output_positions[i] = static_cast<std::uint8_t>(200u - 3u * i);
+        }
+        password.glyph_keys.fill(33u);
+        password.keyboard_positions.fill(112u);
+        password.cursor_styles.fill(7u);
+
+        level_curve.thresholds.reserve(63u);
+        for (unsigned i = 1; i <= 63u; ++i) {
+            level_curve.thresholds.push_back(static_cast<std::uint16_t>(100u * i));
+        }
+
+        ShotContent shot{};
+        shot.classic_fixtures = catalog;
+        shot.classic_progression = progression;
+        shot.classic_result_routes = routes;
+        shot.field_players.ordinary.fill(0u);
+        shot.goalkeepers.ordinary.fill(0u);
+        shot.field_players.skills.resize(1u);
+        shot.goalkeepers.skills.resize(1u);
+        shot.field_players.skills[0].fill(7u);
+        shot.goalkeepers.skills[0].fill(5u);
+        shot.field_players.alternate.resize(221u);
+        shot.goalkeepers.alternate.resize(221u);
+        shot.field_players.generic_slot_offsets.fill(3u);
+        shot.goalkeepers.generic_slot_offsets.fill(3u);
+        shot.field_players.generic_slot_offsets[0] = 2u;
+        shot.goalkeepers.generic_slot_offsets[0] = 2u;
+        shot.field_players.team_types = *catalog->team_records[0];
+        shot.goalkeepers.team_types = shot.field_players.team_types;
+        shot.world_step = WorldStepContent{};
+        for (unsigned i = 0; i < 96u; ++i) {
+            shot.world_step->stamina_curve[i] = static_cast<std::uint16_t>(1000u + 10u * i);
+        }
+        shot.experience = ExperienceContent{};
+        shot.experience->campaign_offsets = {0u, 35u, 35u};
+        shot.experience->player_mappings.fill(0xFFu);
+        for (std::uint8_t type = 1u; type <= 34u; ++type) {
+            shot.experience->player_mappings[type] = static_cast<std::uint8_t>((type - 1u) % 10u);
+            shot.experience->player_mappings[35u + type] = static_cast<std::uint8_t>((34u - type) % 10u);
+        }
+        shot.experience->reward_factors.fill(64u);
+        for (unsigned stage = 0; stage < 34u; ++stage) {
+            shot.experience->stage_bases[stage] = static_cast<std::uint16_t>(120u + stage * 15u);
+        }
+        shot.ai_keeper_choice = std::make_shared<AiKeeperContent>();
+        shot.ai_field_choice = AiFieldChoiceContent{};
+        shot.ai_field_choice->rows.resize(1u);
+        shot.ai_area_choice = AiAreaChoiceContent{};
+        auto restart = std::make_shared<ClassicFixtureRestartRows>();
+        for (auto& row : restart->action_rows) {
+            row.fill(0x11u);
+        }
+        restart->action_rows[1].fill(0x22u);
+        for (auto& row : restart->recipient_rows) {
+            row.fill(0x14u);
+        }
+        shot.classic_fixture_restarts = restart;
+        shot.boundary_restart = BoundaryRestartContent{};
+        shot.boundary_restart->throw_in_takers.fill(1u);
+        for (auto& row : shot.boundary_restart->taker_navigation) {
+            row.fill(1u);
+        }
+        shot.selected_classic_stage = std::uint8_t{0};
+
+        match_content.data = std::move(shot);
+        match_content.period_observation = ClassicLifecyclePeriodObservation{};
+        match_content.period_observation->kickoff_display_travel = std::uint16_t{0};
+    }
+};
+
+std::unique_ptr<MatchRuntimeState> make_period_end_runtime(
+    std::uint8_t stage,
+    std::uint8_t home_goals,
+    std::uint8_t away_goals) {
+    auto runtime = std::make_unique<MatchRuntimeState>();
+    runtime->mode = MatchTimingMode::provisional_demo;
+    runtime->demo_rng = static_cast<std::uint32_t>(47u + stage);
+    runtime->last_sequence = 9u;
+    auto& s = runtime->session;
+    s.phase = FieldSessionPhase::period_end;
+    auto& f = s.current.field;
+    f.side = 11u;
+    f.ball_owner = 17u;
+    f.ball_x = 120u;
+    f.ball_y = 140u;
+    f.ball_cell = field_cell_at(f.ball_x, f.ball_y);
+    f.elapsed = 1u;
+    for (unsigned id = 0; id < 22u; ++id) {
+        f.roster[id] = {static_cast<std::uint8_t>(id == 0u ? 33u : 1u), 1u, 220u};
+    }
+    s.experience = ExperienceState{};
+    s.experience->opponent_stage = stage;
+    s.experience->totals[10] = 256u;
+    s.recovery = RecoveryContext{};
+    s.control = ControlContext{};
+    s.control->controlled_player = 1u;
+    s.scheduling = SchedulingContext{};
+    s.action = ActionContext{};
+    s.action->action = 9u;
+    s.score = MatchScoreContext{home_goals, away_goals, 0u};
+    validate_phase_session(s);
+    return runtime;
+}
+
+std::unique_ptr<MatchRuntimeState> make_completion_runtime(
+    std::uint8_t stage,
+    std::uint8_t final_period,
+    std::uint8_t home_goals,
+    std::uint8_t away_goals,
+    const std::array<std::uint16_t, 11>& xp_totals,
+    std::uint8_t home_level) {
+    auto runtime = std::make_unique<MatchRuntimeState>();
+    auto& s = runtime->session;
+    s.phase = FieldSessionPhase::match_result_pending;
+    auto& f = s.current.field;
+    f.side = 0u;
+    f.ball_owner = 1u;
+    f.ball_x = 108u;
+    f.ball_y = 120u;
+    f.ball_cell = field_cell_at(f.ball_x, f.ball_y);
+    for (unsigned id = 0; id < 22u; ++id) {
+        f.roster[id] = {4u, id < 11u ? home_level : std::uint8_t{20u}, static_cast<std::uint16_t>(0x7701u + id)};
+    }
+    s.action = ActionContext{};
+    s.recovery = RecoveryContext{};
+    s.control = ControlContext{};
+    s.scheduling = SchedulingContext{};
+    s.score = MatchScoreContext{home_goals, away_goals, 199u};
+    s.experience = ExperienceState{};
+    s.experience->opponent_stage = stage;
+    s.experience->totals = xp_totals;
+    s.lifecycle = ClassicMatchLifecycleContext{};
+    auto& life = *s.lifecycle;
+    life.stage = ClassicMatchLifecycleStage::result_pending;
+    life.period27 = final_period;
+    life.opening44f = std::uint8_t{0};
+    life.opponent2b = static_cast<std::uint8_t>(stage + 3u);
+    life.dispatch = ClassicPeriodDispatchContext{
+        final_period, stage, *life.opponent2b, 0u, {home_goals, away_goals}};
+    s.campaign = ClassicCampaignSessionContext{};
+    s.campaign->misugi44d = std::uint8_t{0};
+    s.campaign->reserves = std::array<FieldPlayerState, 10>{};
+    for (auto& player : *s.campaign->reserves) {
+        player = {4u, 20u, 0x6621u};
+    }
+    runtime->ball_fraction = MatchBallFraction{17u, 211u};
+    runtime->random_memory.known[0xe4] = true;
+    runtime->random_memory.bytes[0xe4] = stage;
+    validate_phase_session(s);
+    return runtime;
+}
+
+std::unique_ptr<MatchStepResult> step_match_heap(
+    const MatchRuntimeState& runtime,
+    const MatchInput& input,
+    const MatchContent& content) {
+    return std::make_unique<MatchStepResult>(step_match(runtime, input, content));
+}
+
+std::unique_ptr<MatchRuntimeState> step_period_boundary(
+    const MatchRuntimeState& start,
+    ClassicMatchPeriod finished_period,
+    std::uint8_t stage,
+    const MatchContent& base_content) {
+    auto content = std::make_unique<MatchContent>(base_content);
+    content->period_transition = ClassicPeriodSessionInput{};
+    content->period_transition->finished_period = finished_period;
+    content->period_transition->original = ClassicOriginalPeriodContext{
+        stage, static_cast<std::uint8_t>(stage + 3u), static_cast<std::uint8_t>((stage & 1u) ? 11u : 0u), std::uint8_t{0}};
+    content->period_transition->kickoff_display_travel = std::uint16_t{0x1234u};
+
+    auto current = std::make_unique<MatchRuntimeState>(start);
+    const auto stale_seq_before = serialize_runtime(*current);
+    const auto stale_res = step_match_heap(*current, {MatchInputKind::tick, current->last_sequence}, *content);
+    require(stale_res->unsupported == UnsupportedCapability::input_sequence &&
+                serialize_runtime(stale_res->state) == stale_seq_before &&
+                serialize_runtime(*current) == stale_seq_before,
+            "Duplicate sequence was accepted or mutated period state");
+
+    for (unsigned guard = 0; guard < 6u; ++guard) {
+        const auto phase = current->session.phase;
+        if (phase == FieldSessionPhase::goal_kickoff_pending ||
+            phase == FieldSessionPhase::match_result_pending ||
+            phase == FieldSessionPhase::penalty_shootout_pending) {
+            break;
+        }
+        const auto wrong_kind = phase == FieldSessionPhase::period_end
+                                    ? MatchInputKind::presentation_complete
+                                    : MatchInputKind::tick;
+        const auto before_bytes = serialize_runtime(*current);
+        const auto rejected = step_match_heap(*current, {wrong_kind, current->last_sequence + 1u}, *content);
+        require(rejected->unsupported == UnsupportedCapability::presentation &&
+                    serialize_runtime(rejected->state) == before_bytes &&
+                    serialize_runtime(*current) == before_bytes,
+                "Wrong presentation/tick kind was accepted or mutated state");
+
+        const auto kind = phase == FieldSessionPhase::period_end
+                              ? MatchInputKind::tick
+                              : MatchInputKind::presentation_complete;
+        auto next = step_match_heap(*current, {kind, current->last_sequence + 1u}, *content);
+        require(!next->unsupported, "Period transition rejected valid step");
+        current = roundtrip_runtime(next->state);
+    }
+    return current;
+}
+
+ClassicPenaltyShootoutState run_shootout_for_stage(std::uint8_t stage) {
+    auto shootout = begin_classic_penalty_shootout(static_cast<std::uint8_t>((stage & 1u) ? 11u : 0u));
+    if (stage % 6u == 0u) {
+        // Sudden death in round 6 after 4-4 tie over first 5 rounds.
+        for (unsigned round = 0; round < 5u; ++round) {
+            const bool score_kick = (round < 4u);
+            shootout = record_classic_penalty_kick(shootout, score_kick);
+            shootout = record_classic_penalty_kick(shootout, score_kick);
+        }
+        require(!shootout.complete, "Tied 5-round shootout ended before sudden death");
+        shootout = record_classic_penalty_kick(shootout, true);
+        shootout = record_classic_penalty_kick(shootout, false);
+    } else {
+        // Home wins cleanly in regulation 5 rounds.
+        for (unsigned round = 0; round < 4u; ++round) {
+            const bool first_scores = (shootout.current_side == 0u) ? true : (round < 2u);
+            shootout = record_classic_penalty_kick(shootout, first_scores);
+            const bool second_scores = (shootout.current_side == 0u) ? true : (round < 2u);
+            shootout = record_classic_penalty_kick(shootout, second_scores);
+        }
+    }
+    require(shootout.complete && shootout.winner == ClassicMatchOutcome::home_win,
+            "Shootout did not conclude cleanly with home_win");
+    expect_invalid([&] { (void)record_classic_penalty_kick(shootout, true); },
+                   "Completed shootout accepted an extra kick");
+    return shootout;
+}
+
+void verify_original_penalty_handoff_roundtrip(std::uint8_t stage) {
+    auto pk_runtime = std::make_unique<MatchRuntimeState>();
+    pk_runtime->mode = MatchTimingMode::original_backed;
+    pk_runtime->ball_fraction = MatchBallFraction{17u, 211u};
+    auto& s = pk_runtime->session;
+    s.phase = FieldSessionPhase::penalty_shootout_pending;
+    auto& f = s.current.field;
+    f.side = 11u;
+    f.ball_owner = 17u;
+    f.ball_x = 108u;
+    f.ball_y = 120u;
+    f.ball_cell = field_cell_at(f.ball_x, f.ball_y);
+    f.random_first = static_cast<std::uint8_t>(64u + stage);
+    f.random_second = static_cast<std::uint8_t>(91u - stage);
+    for (auto& p : f.roster) {
+        p = {4u, 1u, 400u};
+    }
+    f.keepers[0] = {17u, 23u, 7u, 9u};
+    f.keepers[1] = {29u, 31u, 11u, 13u};
+    s.score = MatchScoreContext{2u, 2u, 4u};
+    s.experience = ExperienceState{};
+    s.action = ActionContext{};
+    s.action->menu_route = 1u;
+    s.action->move_flags = 3u;
+    s.action->move_effect = 6u;
+    s.action->power = 12u;
+    s.recovery = RecoveryContext{};
+    s.recovery->opposing_player = 4u;
+    s.recovery->attack_subtype = 1u;
+    s.recovery->ball_variant = 1u;
+    s.control = ControlContext{};
+    s.control->controlled_player = 1u;
+    s.control->last_carrier_cell = 128u;
+    s.scheduling = SchedulingContext{};
+    validate_phase_session(s);
+
+    ClassicOriginalPenaltyEntry entry{};
+    entry.actual_goals610 = std::array<std::uint8_t, 2>{0u, 0u};
+    entry.count430 = std::uint8_t{77};
+    entry.cursor624 = std::uint8_t{4};
+    entry.first_side619 = std::uint8_t{248};
+    entry.retained_distance62b = std::uint8_t{3};
+    entry.order431 = {2u, 8u, 4u, 10u, 6u, 1u, 3u, 5u, 7u, 9u};
+    entry.order_known_mask = 1023u;
+    pk_runtime->session = begin_classic_original_penalty_session(s, entry);
+    validate_classic_original_penalty_state(pk_runtime->session);
+    const auto reloaded = roundtrip_runtime(*pk_runtime);
+    require(reloaded->session.original_penalty &&
+                reloaded->session.original_penalty->stage == ClassicOriginalPenaltyStage::order_entry,
+            "Original PK session lost stage across save/load roundtrip");
+}
+
+std::string run_stage_cycle(const EnduranceFixture& fx, std::uint8_t stage, ClassicCampaignState& campaign, std::vector<std::string>& trace_out) {
+        const auto opponent_team = static_cast<std::uint8_t>(stage + 3u);
+        const bool tied_regulation = (stage % 3u == 0u);
+        const std::uint8_t home_goals = tied_regulation ? 2u : 3u;
+        const std::uint8_t away_goals = tied_regulation ? 2u : 1u;
+
+        ClassicStageDefinition stage_def{};
+        stage_def.stage = stage;
+        stage_def.campaign = fx.progression->campaign_by_stage[stage];
+        stage_def.opponent_team = opponent_team;
+        stage_def.away_lineup.fill({0u, static_cast<std::uint8_t>(10u + (stage % 15u)), std::nullopt});
+
+        const auto fixture_spec = build_classic_campaign_fixture(
+            campaign, stage_def, static_cast<std::uint8_t>((stage & 1u) ? 11u : 0u));
+        const auto expected_clock = classic_regulation_half_clock(opponent_team);
+        require(fixture_spec.half_clock == expected_clock, "Campaign fixture half clock mismatch");
+
+        // 1. Halftime (1st Half -> 2nd Half) with save/load + atomic rejections.
+        auto p0_end = make_period_end_runtime(stage, home_goals, away_goals);
+        auto half2_kickoff = step_period_boundary(*p0_end, ClassicMatchPeriod::first_half, stage, fx.match_content);
+        require(half2_kickoff->session.phase == FieldSessionPhase::goal_kickoff_pending &&
+                    half2_kickoff->session.current.clock.remaining == expected_clock,
+                "Halftime transition did not preserve opponent regulation clock");
+        trace_out.push_back(serialize_runtime(*half2_kickoff));
+
+        // 2. 2nd Half -> Extra Time -> Penalty Shootout (for tied stages) or Finish Match.
+        std::optional<ClassicPenaltyShootoutState> shootout{};
+        ClassicMatchPeriod final_period = ClassicMatchPeriod::second_half;
+        auto p1_end = make_period_end_runtime(stage, home_goals, away_goals);
+        auto after_reg = step_period_boundary(*p1_end, ClassicMatchPeriod::second_half, stage, fx.match_content);
+        if (tied_regulation) {
+            if (stage >= 6u && stage <= 10u) {
+                require(after_reg->session.phase == FieldSessionPhase::penalty_shootout_pending,
+                        "High School stage 6..10 tie did not skip Extra Time directly to shootout");
+                final_period = ClassicMatchPeriod::second_half;
+            } else {
+                require(after_reg->session.phase == FieldSessionPhase::goal_kickoff_pending &&
+                            after_reg->session.current.clock.remaining == 90u,
+                        "Tied regulation did not enter 90-tick Extra Time 1st Half");
+                auto et1_end = make_period_end_runtime(stage, home_goals, away_goals);
+                auto et2_kickoff = step_period_boundary(*et1_end, ClassicMatchPeriod::extra_first_half, stage, fx.match_content);
+                require(et2_kickoff->session.phase == FieldSessionPhase::goal_kickoff_pending &&
+                            et2_kickoff->session.current.clock.remaining == 90u,
+                        "Extra Time 1st Half did not enter 90-tick Extra Time 2nd Half");
+                auto et2_end = make_period_end_runtime(stage, home_goals, away_goals);
+                auto pk_entry = step_period_boundary(*et2_end, ClassicMatchPeriod::extra_second_half, stage, fx.match_content);
+                require(pk_entry->session.phase == FieldSessionPhase::penalty_shootout_pending,
+                        "Tied Extra Time did not reach penalty shootout boundary");
+                final_period = ClassicMatchPeriod::extra_second_half;
+            }
+            verify_original_penalty_handoff_roundtrip(stage);
+            shootout = run_shootout_for_stage(stage);
+        } else {
+            require(after_reg->session.phase == FieldSessionPhase::match_result_pending,
+                    "Non-tied regulation did not enter match_result_pending");
+        }
+        const auto match_summary = summarize_classic_match_result(
+            final_period, MatchScoreContext{home_goals, away_goals, 0u}, shootout);
+        require(match_summary.outcome == ClassicMatchOutcome::home_win &&
+                    match_summary.decided_by_penalties == tied_regulation &&
+                    match_summary.campaign_advances,
+                "Match result summary mismatch across 34-stage sweep");
+
+        // 3. Match Completion runtime (`summary -> commit -> next stage`) + atomic error check.
+        const auto act = fx.progression->campaign_by_stage[stage];
+        auto completion_in = make_completion_runtime(
+            stage,
+            static_cast<std::uint8_t>(final_period),
+            tied_regulation ? static_cast<std::uint8_t>(3u) : home_goals,
+            away_goals,
+            campaign.campaign_xp[act],
+            campaign.player_levels[1]);
+        const auto summary_step = step_match_heap(
+            *completion_in, client_input(*completion_in, 0u, 0u, false), fx.match_content);
+        require(!summary_step->unsupported && summary_step->state.session.campaign &&
+                    summary_step->state.session.campaign->last_result &&
+                    summary_step->state.session.campaign->last_result->stage == ClassicCompletedMatchStage::summary,
+                "Completion summary step failed during 34-stage sweep");
+        const auto saved_summary = roundtrip_runtime(summary_step->state);
+
+        // Reject completion ACK atomically when a required provider is missing
+        // (`classic_fixture_restarts` for stages 0..32 continuation; `classic_result_routes` for stage 33 ending).
+        auto incomplete_content = std::make_unique<MatchContent>(fx.match_content);
+        if (stage < 33u) {
+            incomplete_content->data->classic_fixture_restarts.reset();
+        } else {
+            incomplete_content->data->classic_result_routes.reset();
+        }
+        const auto summary_before = serialize_runtime(*saved_summary);
+        const auto rejected_commit = step_match_heap(
+            *saved_summary, client_input(*saved_summary, 0u, 0u, true), *incomplete_content);
+        require(rejected_commit->unsupported &&
+                    serialize_runtime(rejected_commit->state) == summary_before,
+                "Missing provider completion ACK was accepted or mutated state");
+
+        const auto commit_step = step_match_heap(
+            *saved_summary, client_input(*saved_summary, 0u, 0u, true), fx.match_content);
+        if (commit_step->unsupported || !commit_step->state.session.campaign ||
+            !commit_step->state.session.campaign->last_result) {
+            throw std::runtime_error("Completion commit step failed at stage " + std::to_string(stage) + ": " +
+                                     commit_step->diagnostic);
+        }
+        const auto continued_runtime = roundtrip_runtime(commit_step->state);
+        if (stage == 33u) {
+            require(continued_runtime->session.campaign->last_result->stage == ClassicCompletedMatchStage::ending,
+                    "Stage 33 completion did not enter ClassicCompletedMatchStage::ending");
+        } else {
+            require(continued_runtime->session.campaign->last_result->stage == ClassicCompletedMatchStage::continued,
+                    "Non-final completion did not advance to next stage fixture");
+        }
+        trace_out.push_back(serialize_runtime(*continued_runtime));
+
+        // 4. Campaign XP, Level Progression, Binary CMJCAMP1 Roundtrip, and CMJPWD01 Continue Verification.
+        auto post_xp = award_classic_original_campaign_experience(
+            *saved_summary->session.experience,
+            ClassicOriginalCampaignResult::win,
+            *fx.match_content.data->experience);
+        post_xp.totals[10] = 0u;
+        post_xp.campaign = default_classic_campaign_for_stage(stage);
+        const auto expected_remapped = stage < 33u
+            ? remap_classic_original_campaign_experience(
+                  post_xp.totals, static_cast<std::uint8_t>(stage + 1u), fx.progression->xp_remaps)
+            : post_xp.totals;
+        for (std::size_t i = 0; i < 10u; ++i) {
+            require(expected_remapped[i] == continued_runtime->session.experience->totals[i],
+                    "Completion runtime XP award disagreed with original campaign XP award");
+        }
+
+        FieldRoster post_roster{};
+        post_roster[0] = {33u, campaign.player_levels[33], 400u};
+        for (std::size_t i = 1u; i < 11u; ++i) {
+            const auto t = stage_def.default_home_types[i];
+            post_roster[i] = {t, campaign.player_levels[t], 400u};
+        }
+        const auto leveled = apply_classic_post_match_levels(
+            post_roster, post_xp, *fx.match_content.data->experience, fx.level_curve);
+        for (std::size_t i = 0u; i < 11u; ++i) {
+            require(leveled.roster[i].level >= post_roster[i].level, "Post-match level progression regressed");
+        }
+
+        const auto campaign_next = apply_classic_campaign_match_outcome(
+            campaign,
+            post_roster,
+            post_xp,
+            ClassicResultRoute::home_win_scene,
+            *fx.match_content.data->experience,
+            fx.level_curve);
+        require((stage < 33u && campaign_next.stage_advanced && campaign_next.state.current_stage == stage + 1u) ||
+                    (stage == 33u && campaign_next.campaign_finished && campaign_next.state.completed),
+                "Campaign progression failed to advance/finish stage");
+
+        const auto camp_bytes = serialize_classic_campaign(campaign_next.state);
+        require(camp_bytes.size() == 116u, "Serialized CMJCAMP1 size mismatch");
+        const auto camp_restored = deserialize_classic_campaign(camp_bytes);
+        require(serialize_classic_campaign(camp_restored) == camp_bytes, "CMJCAMP1 roundtrip mismatch");
+
+        if (stage < 33u) {
+            const std::array<std::uint8_t, 2> entropy{
+                static_cast<std::uint8_t>((stage * 17u) & 0xFFu),
+                static_cast<std::uint8_t>((stage * 29u + 7u) & 0xFFu)};
+            const auto symbols = encode_classic_campaign_original_password(
+                camp_restored, *fx.progression, fx.password, entropy);
+
+            ClassicOriginalCampaignContinueState continue_state{};
+            require(apply_classic_original_password(
+                        continue_state,
+                        symbols,
+                        fx.password,
+                        *fx.progression,
+                        *fx.match_content.data->experience,
+                        *fx.catalog),
+                    "Valid CMJPWD01 password failed decode across 34-stage sweep");
+            require(continue_state.campaign.current_stage == stage + 1u &&
+                        continue_state.opponent_team == static_cast<std::uint8_t>(stage + 4u),
+                    "Decoded CMJPWD01 password resumed wrong stage/opponent");
+
+            // Flip symbol 0 checksum -> atomic rejection without mutating continue_state.
+            auto bad_symbols = symbols;
+            bad_symbols[17] = static_cast<std::uint8_t>((bad_symbols[17] + 1u) % 64u);
+            const auto saved_camp = serialize_classic_campaign(continue_state.campaign);
+            const auto saved_act = continue_state.campaign_act;
+            const auto saved_team = continue_state.opponent_team;
+            require(!apply_classic_original_password(
+                        continue_state,
+                        bad_symbols,
+                        fx.password,
+                        *fx.progression,
+                        *fx.match_content.data->experience,
+                        *fx.catalog),
+                    "Corrupted CMJPWD01 password was accepted");
+            require(serialize_classic_campaign(continue_state.campaign) == saved_camp &&
+                        continue_state.campaign_act == saved_act &&
+                        continue_state.opponent_team == saved_team,
+                    "Rejected CMJPWD01 password mutated continue state");
+
+            std::string sym_str(symbols.begin(), symbols.end());
+            trace_out.push_back(std::move(sym_str));
+        }
+
+        trace_out.push_back(std::string(camp_bytes.begin(), camp_bytes.end()));
+        campaign = camp_restored;
+        return std::string(camp_bytes.begin(), camp_bytes.end());
+}
+
+std::string run_single_campaign_sweep(const EnduranceFixture& fx, std::vector<std::string>& trace_out) {
+    ClassicCampaignState campaign{};
+    campaign.player_levels.fill(1u);
+    campaign.player_levels[0] = 0u;
+    trace_out.clear();
+
+    std::string last_camp;
+    for (std::uint8_t stage = 0u; stage < 34u; ++stage) {
+        last_camp = run_stage_cycle(fx, stage, campaign, trace_out);
+    }
+
+    require(campaign.completed && campaign.total_matches_played == 34u,
+            "Completed 34-stage sweep did not record 34 matches");
+    return last_camp;
+}
+
+void test_corrupt_save_containers_reject_atomically() {
+    auto fx = std::make_unique<EnduranceFixture>();
+    auto rt = make_period_end_runtime(5u, 1u, 1u);
+    const auto raw_match = serialize_runtime(*rt, 31u);
+    const auto raw_session = serialize_session(rt->session);
+
+    // Wrong identity must throw on CMJMATCH load.
+    expect_invalid([&] {
+        std::istringstream in(raw_match, std::ios::binary);
+        (void)load_match_save(in, MatchContentIdentity{{99u}});
+    }, "CMJMATCH load accepted mismatched content identity");
+
+    // Truncated CMJMATCH & CMJSESSION streams must throw cleanly.
+    for (std::size_t len = 0; len < raw_match.size(); len += 47u) {
+        expect_invalid([&] {
+            std::istringstream in(raw_match.substr(0u, len), std::ios::binary);
+            (void)load_match_save(in, MatchContentIdentity{{31u}});
+        }, "Truncated CMJMATCH load was accepted");
+    }
+    for (std::size_t len = 0; len < raw_session.size(); len += 31u) {
+        expect_invalid([&] {
+            std::istringstream in(raw_session.substr(0u, len), std::ios::binary);
+            (void)load_phase_session(in);
+        }, "Truncated CMJSESSION load was accepted");
+    }
+
+    // Corrupted CMJCAMP1 magic and stage >= 34 must throw cleanly.
+    ClassicCampaignState camp{};
+    auto raw_camp = serialize_classic_campaign(camp);
+    raw_camp[0] = 'X';
+    expect_invalid([&] { (void)deserialize_classic_campaign(raw_camp); },
+                   "Corrupted CMJCAMP1 magic was accepted");
+    raw_camp = serialize_classic_campaign(camp);
+    raw_camp.pop_back();
+    expect_invalid([&] { (void)deserialize_classic_campaign(raw_camp); },
+                   "Truncated CMJCAMP1 payload was accepted");
+    (void)fx;
+}
+
+void run_all_checks() {
+    auto fx = std::make_unique<EnduranceFixture>();
+    std::vector<std::string> run_a_trace;
+    std::vector<std::string> run_b_trace;
+    const auto final_a = run_single_campaign_sweep(*fx, run_a_trace);
+    const auto final_b = run_single_campaign_sweep(*fx, run_b_trace);
+    require(final_a == final_b && run_a_trace == run_b_trace,
+            "Multi-run 34-stage endurance replay drifted across identical runs");
+    test_corrupt_save_containers_reject_atomically();
+}
+
+} // namespace
+
+int main() try {
+    run_all_checks();
+    std::cout << "PASS classic_endurance_stress 34-stage campaign, period/PK, save roundtrip, and determinism checks\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << "FAIL classic_endurance_stress: " << error.what() << '\n';
+    return 1;
+}

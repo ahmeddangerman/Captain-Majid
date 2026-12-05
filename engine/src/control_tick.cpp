@@ -793,11 +793,11 @@ static FieldRoundResult run_control_field_round(const PhaseSessionState& input,
         if (nmi) {
             const auto& sample = (*nmi)[slot];
             if(sample.random_observed) {
-                const auto result = advance_reference_random(
+                const auto random_step = advance_reference_random(
                     {*random_index, state.current.field.random_first, state.current.field.random_second}, sample.random);
-                *random_index = result.state.index;
-                state.current.field.random_first = result.state.first;
-                state.current.field.random_second = result.state.second;
+                *random_index = random_step.state.index;
+                state.current.field.random_first = random_step.state.first;
+                state.current.field.random_second = random_step.state.second;
             }
             if (sample.ball_mode_sample) {
                 const auto mode = *sample.ball_mode_sample;

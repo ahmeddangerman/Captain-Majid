@@ -9,7 +9,7 @@ PhaseSessionState place_kickoff_positions(const PhaseSessionState& input,std::ui
  for(unsigned slot=0;slot<22;++slot) {
   if(slot==0 || slot==11) {const auto& k=field.keepers[slot==0?0:1];
    positions[slot]={static_cast<std::uint16_t>(k.timer|(unsigned(k.penalty_duration)<<8)),k.penalty};
-  } else {const auto& m=field.motion[field_motion_index(slot)];positions[slot]={m.x,m.y};}
+  } else {const auto& m=field.motion[field_motion_index(static_cast<std::uint8_t>(slot))];positions[slot]={m.x,m.y};}
  }
  const auto placed=place_kickoff_formation(positions,side,field.teams[0].formation,field.teams[1].formation,content);
  auto state=input;state.current.field.side=side;state.current.field.ball_owner=static_cast<std::uint8_t>(side+8u);
@@ -18,7 +18,7 @@ PhaseSessionState place_kickoff_positions(const PhaseSessionState& input,std::ui
   if(slot==0 || slot==11) {const auto i=slot==0?0u:1u;auto& k=state.current.field.keepers[i];
    k.timer=placed[slot].x&255;k.penalty_duration=placed[slot].x>>8;k.penalty=placed[slot].y&255;
    captured.keeper_y[i]=placed[slot].y>>8;
-  } else {auto& m=state.current.field.motion[field_motion_index(slot)];m.x=placed[slot].x;m.y=placed[slot].y;}
+  } else {auto& m=state.current.field.motion[field_motion_index(static_cast<std::uint8_t>(slot))];m.x=placed[slot].x;m.y=placed[slot].y;}
  }
  state.kickoff_formation=captured;return state;
 }
@@ -139,7 +139,7 @@ PhaseSessionState prepare_session_kickoff_formation(const PhaseSessionState& inp
   for(unsigned id=1;id<=21;++id) {
    if(id==11)continue;
    const auto expected=id==3?5u:(id==14 || id==16)?6u:(id==19 || id==20)?1u:0u;
-   if(field.motion[field_motion_index(id)].status!=expected)
+   if(field.motion[field_motion_index(static_cast<std::uint8_t>(id))].status!=expected)
     throw std::invalid_argument("Unobserved 1-0 restart status pattern");
   }
   if(field.keepers[0].stun || field.keepers[1].stun)

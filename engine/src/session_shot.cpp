@@ -27,7 +27,7 @@ SessionShotDefenseResult resolve_session_shot_defenders(const PhaseSessionState&
     }
     FieldInterruptionContext interruption{field.ball_x,field.ball_y,{}};
     for (unsigned id = 1; id <= 21; ++id) {
-        if (id != 11) interruption.state.status[id] = field.motion[field_motion_index(id)].status;
+        if (id != 11) interruption.state.status[id] = field.motion[field_motion_index(static_cast<std::uint8_t>(id))].status;
     }
     interruption.state.status[0] = field.keepers[0].stun;
     interruption.state.status[11] = field.keepers[1].stun;
@@ -45,7 +45,7 @@ SessionShotDefenseResult resolve_session_shot_defenders(const PhaseSessionState&
     }
     if (defenses.interruption_state) {
         for (unsigned id = 1; id <= 21; ++id) {
-            if (id != 11) state.current.field.motion[field_motion_index(id)].status = defenses.interruption_state->status[id];
+            if (id != 11) state.current.field.motion[field_motion_index(static_cast<std::uint8_t>(id))].status = defenses.interruption_state->status[id];
         }
         for (unsigned i = 0; i < 2; ++i) {
             state.current.field.keepers[i].penalty = defenses.interruption_state->keeper_penalties[i];

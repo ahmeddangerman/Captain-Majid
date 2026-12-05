@@ -120,7 +120,7 @@ ActionMenuResult poll_keeper_area_special(const PhaseSessionState& input,std::ui
  }
  if(pressed&192u) {
   state.phase=FieldSessionPhase::keeper_area_special_decided;state.area_special_pressed=pressed;
-  result.special_cursor_y=248;result.confirmed=(pressed&128u)!=0;
+  result.special_cursor_y=static_cast<std::uint8_t>(248);result.confirmed=(pressed&128u)!=0;
  } else state.phase=FieldSessionPhase::keeper_area_special_poll;
  validate_phase_session(state);return result;
 }
@@ -252,11 +252,11 @@ DefenseMenuPollResult poll_defense_menu(const DefenseMenuPollState& input,std::u
   return result;
  }
  if(directions) {
-  unsigned direction=0;while(!(directions&(1u<<direction)))++direction;
+  unsigned direction=0;while(direction<3u && !(directions&(1u<<direction)))++direction;
   const auto id=selected_ids[menu.cursor];
   const auto row=field ? 0u : (opponent_area ? 1u : 2u);
   if(id==0 && !content.home_keeper_directions)throw std::invalid_argument("Missing goalkeeper defensive directions");
-  const auto action=id==0 ? (*content.home_keeper_directions)[direction] : content.directions[row][direction];
+  const auto action=direction<4u?(id==0 ? (*content.home_keeper_directions)[direction] : content.directions[row][direction]):std::uint8_t{255};
   if(action!=255) {
    if(action>6)throw std::invalid_argument("Unsupported defensive menu action");
    if(action!=defense.actions[menu.cursor]) {
@@ -431,8 +431,8 @@ ActionMenuResult poll_human_action_menu(const PhaseSessionState& input, std::uin
     const auto directions = pressed & 15u;
     if (directions) {
         unsigned direction = 0;
-        while (!(directions & (1u << direction))) ++direction;
-        const auto action = content.directions[menu.menu_route][direction];
+        while (direction < 3u && !(directions & (1u << direction))) ++direction;
+        const auto action = direction < 4u ? content.directions[menu.menu_route][direction] : std::uint8_t{255};
         if (action != 255) {
             if (action >= content.icons.size()) throw std::invalid_argument("Menu action outside supported icon table");
             menu.action = action;
@@ -1023,7 +1023,7 @@ PhaseSessionState confirm_ordinary_human_pass_target(const PhaseSessionState& in
     if (candidates.allied_count > 1)
         throw std::invalid_argument("Multiple teammates require the original recipient chooser");
     auto state = input;
-    state.ordinary_pass_recipient = candidates.allied_count == 1 ? candidates.ids[0] : 255;
+    state.ordinary_pass_recipient = candidates.allied_count == 1 ? candidates.ids[0] : std::uint8_t{255};
     state.phase = FieldSessionPhase::ordinary_human_pass_confirmed;
     validate_phase_session(state);
     return state;
@@ -1348,7 +1348,7 @@ PhaseSessionState begin_sampled_human_pass_target(const PhaseSessionState& input
        input.action->menu_route==0 && input.action->cursor==225 && input.recovery->opposing_player==4 &&
        input.recovery->attack_subtype==128 && !input.saved_ball_flight_flag && !input.area_defender_cursor;
     if(score25) {
-        auto state=input;state.current.clock.ball_mode=129;state.recovery->attack_subtype=0;state.human_pass_cursor=87;
+        auto state=input;state.current.clock.ball_mode=129;state.recovery->attack_subtype=0;state.human_pass_cursor=std::uint8_t{87};
         state.phase=FieldSessionPhase::sampled_score25_pass_target;validate_phase_session(state);return state;
     }
     const bool score23=input.phase==FieldSessionPhase::attack_choice_pending && input.score && input.action && input.recovery && input.scheduling &&
@@ -1358,7 +1358,7 @@ PhaseSessionState begin_sampled_human_pass_target(const PhaseSessionState& input
        !f.random_first && !f.random_second && f.roster[5].type==23 && !f.roster[5].stamina && input.action->action==1 &&
        input.action->power==22 && input.action->menu_route==0 && input.action->cursor==225 && input.recovery->attack_subtype==0 && !input.saved_ball_flight_flag;
     if(score23) {
-        auto state=input;state.current.clock.ball_mode=129;state.human_pass_cursor=87;
+        auto state=input;state.current.clock.ball_mode=129;state.human_pass_cursor=std::uint8_t{87};
         state.phase=FieldSessionPhase::sampled_score23_pass_target;validate_phase_session(state);return state;
     }
     const bool contact=input.phase==FieldSessionPhase::attack_choice_pending && input.score && input.action && input.recovery && input.scheduling &&
@@ -1368,7 +1368,7 @@ PhaseSessionState begin_sampled_human_pass_target(const PhaseSessionState& input
        !f.random_first && !f.random_second && f.roster[3].type==23 && f.roster[3].stamina==0 && input.action->action==1 &&
        input.action->menu_route==0 && input.action->cursor==225 && input.recovery->attack_subtype==0 && input.saved_ball_flight_flag==1;
     if(contact) {
-        auto state=input;state.current.clock.ball_mode=129;state.human_pass_cursor=87;
+        auto state=input;state.current.clock.ball_mode=129;state.human_pass_cursor=std::uint8_t{87};
         state.phase=FieldSessionPhase::sampled_player3_pass_target;validate_phase_session(state);return state;
     }
     if(input.phase!=FieldSessionPhase::attack_choice_pending || !input.score || !input.action || !input.recovery ||
@@ -1378,7 +1378,7 @@ PhaseSessionState begin_sampled_human_pass_target(const PhaseSessionState& input
        f.roster[5].type!=23 || f.roster[5].stamina!=31 || input.action->action!=1 || input.action->menu_route!=0 ||
        input.action->cursor!=225 || input.recovery->attack_subtype!=0 || input.saved_ball_flight_flag)
         throw std::invalid_argument("Unsupported sampled human pass target");
-    auto state=input;state.current.clock.ball_mode=129;state.human_pass_cursor=87;
+    auto state=input;state.current.clock.ball_mode=129;state.human_pass_cursor=std::uint8_t{87};
     state.phase=FieldSessionPhase::sampled_human_pass_target;validate_phase_session(state);return state;
 }
 PhaseSessionState poll_sampled_human_pass_target(const PhaseSessionState& input,std::uint8_t held,std::uint8_t pressed) {

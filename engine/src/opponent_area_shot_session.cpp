@@ -645,9 +645,13 @@ OpponentAreaShotAdvance attack_ready(OpponentAreaShotAdvance out,const CaptureCl
         if(s.action->action==1)s.phase=P::ordinary_pass_flight_target;
         else if(s.action->action==4) {
             unsigned count=0;
-            for(unsigned n=0;n<s.current.field.selected_defenders;++n)
-                if(s.scheduling->selected_ids[n] && s.area_defense->actions[n]==5)
-                    s.scheduling->selected_ids[count++]=s.scheduling->selected_ids[n];
+            for(unsigned n=0;n<s.current.field.selected_defenders && n<5u;++n) {
+                if(s.scheduling->selected_ids[n] && s.area_defense->actions[n]==5 && count<5u) {
+                    const auto dst=count;
+                    ++count;
+                    s.scheduling->selected_ids[dst]=s.scheduling->selected_ids[n];
+                }
+            }
             s.recovery->ball_variant=0;
             if(count) {
                 s.current.field.selected_defenders=static_cast<std::uint8_t>(count);

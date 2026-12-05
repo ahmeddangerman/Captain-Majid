@@ -562,8 +562,8 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         ControlContext control{};
         control.decision_timer = byte(input); control.facing = byte(input);
         control.controlled_player = byte(input); control.last_carrier_cell = byte(input);
-        const auto low = byte(input);
-        control.travel_accumulator = static_cast<std::uint16_t>(unsigned(low) | (unsigned(byte(input)) << 8));
+        const auto ctrl_low = byte(input);
+        control.travel_accumulator = static_cast<std::uint16_t>(unsigned(ctrl_low) | (unsigned(byte(input)) << 8));
         control.display_parameter = byte(input);
         if (version >= '5') control.motion_requested = byte(input);
         if (present) state.control = control;
@@ -634,7 +634,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
     if(version >= 'K') {
         const auto present=byte(input);if(present>1)throw std::invalid_argument("Invalid trajectory presence");
         std::array<std::uint16_t,4> words{};
-        for(auto& word:words){const auto low=byte(input);word=static_cast<std::uint16_t>(low|(unsigned(byte(input))<<8));}
+        for(auto& word:words){const auto word_low=byte(input);word=static_cast<std::uint16_t>(word_low|(unsigned(byte(input))<<8));}
         const auto direction=byte(input),flags=byte(input);
         if(present)state.ball_trajectory=BallTrajectoryContext{words[0],words[1],words[2],words[3],direction,flags};
         else if(words[0] || words[1] || words[2] || words[3] || direction || flags)
@@ -700,10 +700,10 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
     }
     if(version >= 'r') {state.area_special_cursor=byte(input);state.area_special_pressed=byte(input);}
     if(version >= 's') {
-        const auto present=byte(input),status=byte(input),subtype=byte(input),low=byte(input),high=byte(input),effect=byte(input);
-        if(present>1 || (!present && (status || subtype || low || high || effect)))
+        const auto present=byte(input),status=byte(input),subtype=byte(input),sd_low=byte(input),sd_high=byte(input),effect=byte(input);
+        if(present>1 || (!present && (status || subtype || sd_low || sd_high || effect)))
             throw std::invalid_argument("Invalid special decision context");
-        if(present)state.area_special_decision=PhaseSessionState::SpecialDecision{status,subtype,static_cast<std::uint16_t>(unsigned(low)|(unsigned(high)<<8)),effect};
+        if(present)state.area_special_decision=PhaseSessionState::SpecialDecision{status,subtype,static_cast<std::uint16_t>(unsigned(sd_low)|(unsigned(sd_high)<<8)),effect};
     }
     if(version>='u') {
         const auto present=byte(input),recipient=byte(input),cell=byte(input);
@@ -711,7 +711,7 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         if(present)state.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,cell};
     }
     if(version>='v') {
-        const auto low=byte(input),high=byte(input);const auto cost=static_cast<std::uint16_t>(unsigned(low)|(unsigned(high)<<8));
+        const auto cost_low=byte(input),cost_high=byte(input);const auto cost=static_cast<std::uint16_t>(unsigned(cost_low)|(unsigned(cost_high)<<8));
         if(state.area_ai_target)state.area_ai_target->cost=cost;
         else if(cost)throw std::invalid_argument("Unused area attack cost");
     }
@@ -739,9 +739,9 @@ static PhaseSessionState load_phase_session_encoded(std::istream& input,bool def
         state.area_sequence_result=state.area_contact->result;
     }
     if(version>=132 && version!=138) {
-        const auto saved=byte(input),low=byte(input),high=byte(input);
-        if(version==132 || saved || (static_cast<unsigned>(state.phase)>=152 && static_cast<unsigned>(state.phase)<=156) || state.phase==FieldSessionPhase::shot_pass_added_time || state.phase==FieldSessionPhase::shot_pass_period_end)state.area_pass_contact=AreaPassContactContext{saved,static_cast<std::uint16_t>(unsigned(low)|(unsigned(high)<<8))};
-        else if(low || high)throw std::invalid_argument("Invalid absent area pass context");
+        const auto saved=byte(input),pass_low=byte(input),pass_high=byte(input);
+        if(version==132 || saved || (static_cast<unsigned>(state.phase)>=152 && static_cast<unsigned>(state.phase)<=156) || state.phase==FieldSessionPhase::shot_pass_added_time || state.phase==FieldSessionPhase::shot_pass_period_end)state.area_pass_contact=AreaPassContactContext{saved,static_cast<std::uint16_t>(unsigned(pass_low)|(unsigned(pass_high)<<8))};
+        else if(pass_low || pass_high)throw std::invalid_argument("Invalid absent area pass context");
     }
     if(version>=133 && version!=138)state.saved_ball_flight_flag=byte(input);
     if(version>=135 && version!=138 && version!=139 && version!=140 && version!=141 && version!=142 && version!=143 && version!=144 && version!=145 && version!=146 && version!=147 && version!=148 && version!=149 && version!=150 && version!=151)state.area_action4_restart=AreaAction4RestartContext{byte(input),byte(input),byte(input)};
@@ -924,8 +924,8 @@ static void write_phase_session_encoded(std::ostream& output, const PhaseSession
     byte(output,state.area_ai_target ? 1 : 0);
     byte(output,state.area_ai_target ? state.area_ai_target->recipient : 0);
     byte(output,state.area_ai_target ? state.area_ai_target->cell : 0);
-    const auto area_cost=state.area_ai_target ? state.area_ai_target->cost : 0;
-    byte(output,area_cost&255);byte(output,area_cost>>8);
+    const unsigned area_cost=state.area_ai_target ? state.area_ai_target->cost : 0u;
+    byte(output,static_cast<std::uint8_t>(area_cost&255u));byte(output,static_cast<std::uint8_t>(area_cost>>8));
     byte(output,state.area_contact ? 1 : 0);
     const auto area=state.area_contact.value_or(AreaContactContext{});
     for(const auto value:{area.cursor,area.defense_action,area.defense_subtype,area.effect,
@@ -959,11 +959,11 @@ static void write_phase_session_encoded(std::ostream& output, const PhaseSession
     if(state.ordinary_pass_defenses) {
         const auto& defense = *state.ordinary_pass_defenses;
         byte(output, defense.count);
-        for (const auto action : defense.actions) byte(output, action);
+        for (const auto def_action : defense.actions) byte(output, def_action);
         for (const auto subtype : defense.subtypes) byte(output, subtype);
     }
     if(state.human_defense_choices) {
-        for(auto action:state.human_defense_choices->actions)byte(output,action);
+        for(auto choice_action:state.human_defense_choices->actions)byte(output,choice_action);
         for(auto subtype:state.human_defense_choices->subtypes)byte(output,subtype);
     }
     if (!output) throw std::invalid_argument("Unable to write phase session");

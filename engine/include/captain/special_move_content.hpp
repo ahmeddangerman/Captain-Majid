@@ -44,5 +44,6 @@ struct SpecialMoveContent {
 void validate_special_move_content(const SpecialMoveContent& content);
 // Reads exactly one r suffix; the owning pack reader checks trailing data.
 // All counts/operands are bytes; optional variant/home use 255 on the wire.
+void read_special_move_content(std::istream& input, SpecialMoveContent& content);
 SpecialMoveContent read_special_move_content(std::istream& input);
 }

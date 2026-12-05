@@ -36,7 +36,7 @@ StagedShotResult step_session_shot_defender(const PhaseSessionState& input,
         throw std::invalid_argument("Expected the next ordinary saved defender choice");
     FieldInterruptionContext interruption{field.ball_x,field.ball_y,{}};
     for (unsigned id=1;id<=21;++id) if(id!=11)
-        interruption.state.status[id]=field.motion[field_motion_index(id)].status;
+        interruption.state.status[id]=field.motion[field_motion_index(static_cast<std::uint8_t>(id))].status;
     interruption.state.status[0]=field.keepers[0].stun;
     interruption.state.status[11]=field.keepers[1].stun;
     interruption.state.keeper_penalties={field.keepers[0].penalty,field.keepers[1].penalty};
@@ -48,7 +48,7 @@ StagedShotResult step_session_shot_defender(const PhaseSessionState& input,
     field.random_first=choice.comparison.random_first;field.random_second=choice.comparison.random_second;
     state.recovery->opposing_player=choice.player_id;
     for (unsigned id=1;id<=21;++id) if(id!=11)
-        field.motion[field_motion_index(id)].status=resolved.interruption_state->status[id];
+        field.motion[field_motion_index(static_cast<std::uint8_t>(id))].status=resolved.interruption_state->status[id];
     for(unsigned i=0;i<2;++i) {
         field.keepers[i].stun=resolved.interruption_state->status[i==0?0:11];
         field.keepers[i].penalty=resolved.interruption_state->keeper_penalties[i];
