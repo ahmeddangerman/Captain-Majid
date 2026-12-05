@@ -1,4 +1,6 @@
+#include "captain/boundary_restart_content.hpp"
 #include "captain/classic_agy_difficulty_profiles.hpp"
+#include "captain/classic_agy_logic_rules.hpp"
 #include "captain/classic_agy_replay_theater.hpp"
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_tactics.hpp"
@@ -11,14 +13,18 @@
 #include "captain/classic_penalty_session.hpp"
 #include "captain/classic_result.hpp"
 #include "captain/classic_special_moves.hpp"
+#include "captain/defender_contact.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/defense_affordability.hpp"
 #include "captain/energy.hpp"
 #include "captain/goalkeeper.hpp"
 #include "captain/keeper_state.hpp"
+#include "captain/kickoff_formation.hpp"
 #include "captain/match_client.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/match_save.hpp"
+#include "captain/pass_distance.hpp"
+#include "captain/pass_target.hpp"
 #include "captain/period_runtime.hpp"
 #include "captain/period_session.hpp"
 #include "captain/phase_session_io.hpp"
@@ -1947,6 +1953,232 @@ void test_consecutive_multimatch_campaign_replay_and_difficulty_endurance(const 
     require(run_signatures.size() == 12u, "Unexpected consecutive multi-match count");
 }
 
+void test_set_piece_restarts_pass_distance_and_boundary_atomicity() {
+    // 1. Kickoff & Restart formation placement + side-11 mirroring + atomic slot/cell rejections.
+    std::array<KickoffPosition, 22> base_pos{};
+    for (std::size_t i = 0; i < 22u; ++i) {
+        base_pos[i] = KickoffPosition{static_cast<std::uint16_t>((100u << 8u) | 0x11u),
+                                      static_cast<std::uint16_t>((120u << 8u) | 0x22u)};
+    }
+    auto ko_content = std::make_unique<KickoffFormationContent>();
+    for (std::size_t f = 0; f < 4u; ++f) {
+        for (std::size_t s = 0; s < 11u; ++s) {
+            ko_content->on_ball[f * 11u + s] = static_cast<std::uint8_t>((f * 12u + s * 11u) % 240u);
+            ko_content->off_ball[f * 11u + s] = static_cast<std::uint8_t>((f * 12u + s * 13u + 5u) % 240u);
+        }
+    }
+    for (std::uint8_t side : {std::uint8_t{0}, std::uint8_t{11}}) {
+        for (std::uint8_t lf = 0; lf < 4u; ++lf) {
+            const auto placed = place_kickoff_formation(base_pos, side, lf, static_cast<std::uint8_t>(3u - lf), *ko_content);
+            require((placed[0].y & 0xffu) == 0u && (placed[11].y & 0xffu) == 0u,
+                    "place_kickoff_formation did not zero keeper Y-low byte");
+            if (side == 0u) {
+                const auto mirrored = place_kickoff_formation(
+                    base_pos, 11u, static_cast<std::uint8_t>(3u - lf), lf, *ko_content);
+                const auto x0 = static_cast<std::uint8_t>(placed[5].x >> 8u);
+                const auto x11 = static_cast<std::uint8_t>(mirrored[16].x >> 8u);
+                require(x11 == static_cast<std::uint8_t>(0u - x0),
+                        "place_kickoff_formation side-11 X byte negation invariant failed");
+            }
+        }
+    }
+    expect_invalid([&] { (void)place_kickoff_formation(base_pos, 5u, 0u, 0u, *ko_content); },
+                   "Invalid kickoff side accepted");
+    expect_invalid([&] { (void)place_kickoff_formation(base_pos, 0u, 4u, 0u, *ko_content); },
+                   "Out-of-range kickoff formation accepted");
+
+    auto rs_content = std::make_unique<RestartFormationContent>();
+    for (std::size_t sel = 0; sel < 8u; ++sel) {
+        rs_content->taker_cells[sel] = static_cast<std::uint8_t>(20u + sel * 5u);
+        for (std::size_t slot = 0; slot < 22u; ++slot) {
+            rs_content->cells[sel][slot] = static_cast<std::uint8_t>((sel * 10u + slot * 7u) % 240u);
+        }
+    }
+    rs_content->extended_corner_cells = std::array<std::array<std::uint8_t, 22>, 2>{};
+    rs_content->extended_corner_taker_cells = std::array<std::uint8_t, 2>{228u, 239u};
+    for (auto& row : *rs_content->extended_corner_cells) {
+        row.fill(100u);
+    }
+
+    const auto rs_home = place_restart_formation(base_pos, 0u, 9u, 8u, *rs_content);
+    const auto rs_away = place_restart_formation(base_pos, 11u, 19u, 9u, *rs_content);
+    require((rs_home[9].x >> 8u) != (rs_away[19].x >> 8u), "Extended corner restart placement failed");
+
+    expect_invalid([&] { (void)place_restart_formation(base_pos, 0u, 0u, 0u, *rs_content); },
+                   "GK slot 0 accepted as outfield restart taker");
+    expect_invalid([&] { (void)place_restart_formation(base_pos, 0u, 15u, 0u, *rs_content); },
+                   "Opposite-side slot accepted as restart taker");
+    expect_invalid([&] { (void)place_restart_formation(base_pos, 0u, 22u, 0u, *rs_content); },
+                   "Out-of-range slot 22 accepted as restart taker");
+    {
+        auto no_ext = std::make_unique<RestartFormationContent>(*rs_content);
+        no_ext->extended_corner_cells.reset();
+        expect_invalid([&] { (void)place_restart_formation(base_pos, 0u, 9u, 8u, *no_ext); },
+                       "Extended corner selection accepted without extended_corner_cells");
+    }
+
+    // 2. Boundary foul/throw-in/corner helpers.
+    BoundaryFoulRegionsContent regions{};
+    regions.cells[0] = {200u, 210u};
+    const auto foul_home = select_boundary_foul_formation(0u, 180u, 120u, regions);
+    const auto foul_away = select_boundary_foul_formation(11u, 60u, 120u, regions);
+    require(!foul_home.has_value() && !foul_away.has_value(),
+            "Unexpected boundary foul formation match outside configured cells");
+
+    BoundaryRestartContent br_c{};
+    br_c.throw_in_takers = {6u, 7u, 8u, 9u};
+    for (auto& row : br_c.taker_navigation) {
+        row.fill(5u);
+    }
+    br_c.corner_team_flags = 0x21u;
+    br_c.corner_action_row = 1u;
+    br_c.corner_recipient_row = 2u;
+    br_c.corner_action_choices = {0x12u, 0x34u, 0x56u, 0x78u};
+    const auto cc = choose_boundary_corner(6u, 42u, br_c);
+    require(cc.formation == 8u, "Corner bit-0 extended shift failed");
+    const auto throw_target = move_boundary_throw_target(120u, 12u, 2u, false, 1u);
+    require(throw_target.cell < 240u, "Throw target exited valid 0..239 field grid");
+
+    // 3. Field pass distance monotonicity, target selection, and flight defender accumulation.
+    PassDistanceContent dist_table{};
+    for (std::uint8_t i = 0; i < 20u; ++i) {
+        dist_table.values[i] = static_cast<std::uint8_t>(10u + i * 10u);
+    }
+    std::uint8_t prev_dist = 0u;
+    for (std::uint8_t target_x_col : {std::uint8_t{6}, std::uint8_t{9}, std::uint8_t{12}, std::uint8_t{16}, std::uint8_t{19}}) {
+        const auto cell = static_cast<std::uint8_t>(target_x_col * 12u + 5u);
+        const auto d = calculate_pass_distance(60u, 124u, cell, dist_table);
+        require(d >= prev_dist, "calculate_pass_distance decreased with increasing distance band");
+        prev_dist = d;
+    }
+    expect_invalid([&] { (void)calculate_pass_distance(20u, 124u, 60u, dist_table); },
+                   "Out-of-field ball_x < 48 accepted by calculate_pass_distance");
+    expect_invalid([&] { (void)calculate_keeper_outlet_distance(210u, 124u, 60u, dist_table); },
+                   "Out-of-field ball_x >= 208 accepted by calculate_keeper_outlet_distance");
+    expect_invalid([&] { (void)calculate_pass_distance(100u, 124u, 240u, dist_table); },
+                   "Out-of-range target_cell >= 240 accepted");
+
+    const auto init_pt = initialize_ordinary_pass_target(124u << 8u, 124u << 8u);
+    require(init_pt.cell == field_cell_at(124u, 124u) && init_pt.cursor == init_pt.cell,
+            "initialize_ordinary_pass_target cell mismatch");
+    const auto moved_cursor = advance_ordinary_pass_cursor(init_pt.cursor, 1u);
+    require(moved_cursor != init_pt.cursor && moved_cursor < 240u,
+            "advance_ordinary_pass_cursor failed to advance");
+    require(resolve_pass_target_cell(255u, 77u, 0u, 0u) == 77u &&
+                resolve_pass_target_cell(6u, 77u, 140u, 124u) == field_cell_at(140u, 124u),
+            "resolve_pass_target_cell failed sentinel/recipient mapping");
+    expect_invalid([&] { (void)resolve_pass_target_cell(0u, 77u, 100u, 100u); },
+                   "GK slot 0 accepted as pass target recipient");
+    expect_invalid([&] { (void)resolve_pass_target_cell(22u, 77u, 100u, 100u); },
+                   "Out-of-range slot 22 accepted as pass target recipient");
+
+    std::array<std::array<std::uint8_t, 2>, 22> cand_pos{};
+    for (auto& pos : cand_pos) {
+        pos = {180u, 124u};
+    }
+    cand_pos[14] = {124u, 124u};
+    cand_pos[6] = {124u, 124u};
+    const auto candidates = select_ordinary_pass_candidates(7u, field_cell_at(124u, 124u), cand_pos);
+    require(candidates.allied_count == 1u && candidates.count == 1u && candidates.ids[0] == 6u,
+            "select_ordinary_pass_candidates did not prioritize allied recipient over opponent");
+
+    // Flight defender accumulation & wrong-side rejection.
+    FlightDefenderSelectionInput fl_in{};
+    fl_in.possession_side = 0u;
+    fl_in.ball_cell = field_cell_at(124u, 124u);
+    fl_in.random_first = 20u;
+    fl_in.random_second = 10u;
+    fl_in.threshold = 128u;
+    for (auto& p : fl_in.players) {
+        p = {124u, 124u, false};
+    }
+    const auto fl_res = accumulate_flight_defenders(fl_in, {12u, 13u});
+    require(fl_res.size() == 5u && fl_res[0] == 12u && fl_res[1] == 13u,
+            "accumulate_flight_defenders capacity-5 prefix invariant failed");
+    expect_invalid([&] { (void)accumulate_flight_defenders(fl_in, {2u}); },
+                   "Wrong-side defender accepted by accumulate_flight_defenders");
+}
+
+void test_field_duel_exhaustion_and_custom_ruleset_scaling_invariants() {
+    // 1. Field duel comparison, exhausted/weakened clamping & result-1 incoming power loss.
+    const std::array<std::uint8_t, 4> thresholds{200u, 150u, 80u, 0u};
+    for (std::uint16_t inc_pwr : {std::uint16_t{40}, std::uint16_t{100}, std::uint16_t{180}}) {
+        for (std::uint16_t def_pwr : {std::uint16_t{40}, std::uint16_t{100}, std::uint16_t{180}}) {
+            const DefenderContactInput full_in{
+                inc_pwr, def_pwr, 64u, 64u, 10u, 64u, false, true, 0u, 12u, 3u, thresholds};
+            const DefenderContactInput weak_in{
+                inc_pwr, def_pwr, 64u, 64u, 10u, 64u, true, true, 0u, 12u, 3u, thresholds};
+            const auto cmp_full = compare_defender_contact(full_in);
+            const auto cmp_weak = compare_defender_contact(weak_in);
+            require(cmp_full.incoming_power == inc_pwr && cmp_weak.incoming_power == inc_pwr &&
+                        cmp_weak.strength <= cmp_full.strength && cmp_weak.score >= cmp_full.score,
+                    "Weakened duel strength/score monotonicity invariant failed");
+
+            const auto calc_full = calculate_defender_contact(full_in);
+            if (calc_full.result_code == 1u) {
+                require(calc_full.incoming_power <= inc_pwr,
+                        "Result-1 dribble-through did not preserve bounded incoming power loss");
+            }
+        }
+    }
+    expect_invalid([&] {
+        (void)roll_defender_strength(DefenderRollInput{100u, 10u, 10u, 0u, 10u, false, true, 0u, 12u, 0u});
+    }, "Zero variation range accepted by roll_defender_strength");
+    expect_invalid([&] {
+        (void)classify_score(100u, {200u, 150u, 80u, 1u});
+    }, "Nonzero final threshold accepted by classify_score");
+    expect_invalid([&] {
+        (void)classify_score(100u, {100u, 150u, 80u, 0u});
+    }, "Non-descending thresholds accepted by classify_score");
+
+    // 2. ClassicLogicRuleset preset scaling, custom non-wrapping saturation & atomic JSON parsing.
+    const auto orig = ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::original);
+    const auto story = ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::story);
+    const auto hard = ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::hard);
+    require(orig.is_original_exact() && !story.is_original_exact() && !hard.is_original_exact() &&
+                orig.validate().valid && story.validate().valid && hard.validate().valid,
+            "Built-in ClassicLogicRuleset preset validation/exactness failed");
+
+    // Non-wrapping 64-bit math for modded/custom rulesets vs NES 16-bit exact mode.
+    auto custom = ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::custom);
+    custom.keeper_save_numerator = 250u;
+    require(!custom.is_original_exact() && custom.validate().valid,
+            "Custom ClassicLogicRuleset failed validation");
+    const auto custom_ratio = custom.evaluate_keeper_save_ratio(400u, 20u);
+    require(custom_ratio >= 1000u && custom.evaluate_field_contact_ratio(200u, 10u) >= 1000u,
+            "Custom ruleset did not avoid 16-bit wrap and 8-bit cap");
+
+    // Exhaustion/fatigue & scaling monotonicity across presets.
+    require(hard.apply_fragile_stamina_cost(100u, true) >= hard.apply_fragile_stamina_cost(100u, false) &&
+                story.compute_halftime_recovery_amount(400u, false, 1u) >=
+                    orig.compute_halftime_recovery_amount(400u, false, 1u) &&
+                hard.compute_halftime_recovery_amount(400u, false, 1u) <=
+                    orig.compute_halftime_recovery_amount(400u, false, 1u) &&
+                story.scale_carrier_speed(100u) >= hard.scale_defender_speed(0u) &&
+                orig.apply_shot_power_decay(200u, 5u) == 200u,
+            "ClassicLogicRuleset scaling monotonicity invariant failed");
+
+    // Deterministic CRC32 + JSON roundtrip + atomic rejection on invalid/malformed ruleset JSON.
+    const auto orig_json = orig.to_json();
+    const auto reparsed = parse_classic_logic_ruleset_json(orig_json);
+    require(reparsed.ok && reparsed.ruleset == orig &&
+                reparsed.ruleset.deterministic_crc32() == orig.deterministic_crc32(),
+            "ClassicLogicRuleset JSON roundtrip/CRC32 drifted");
+
+    auto guarded = hard;
+    const auto guarded_crc = guarded.deterministic_crc32();
+    std::string err;
+    require(!apply_classic_logic_ruleset_json(guarded, "{\"unknown_key\": 123}", &err) &&
+                !err.empty() && guarded == hard && guarded.deterministic_crc32() == guarded_crc,
+            "Unknown JSON key accepted or mutated target ClassicLogicRuleset");
+    require(!apply_classic_logic_ruleset_json(guarded, "{\"carrier_speed_scale_permille\": 999999}", &err) &&
+                guarded == hard && guarded.deterministic_crc32() == guarded_crc,
+            "Out-of-range speed scale accepted or mutated target ClassicLogicRuleset");
+    require(!apply_classic_logic_ruleset_json(guarded, "{bad json", &err) &&
+                guarded == hard && guarded.deterministic_crc32() == guarded_crc,
+            "Malformed JSON accepted or mutated target ClassicLogicRuleset");
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -1963,6 +2195,8 @@ void run_all_checks() {
     test_all34_xp_levelup_boundaries_and_campaign_unlock_continuity(*fx);
     test_mixed_state_binary_snapshots_and_slots_corruption_atomicity(*fx);
     test_consecutive_multimatch_campaign_replay_and_difficulty_endurance(*fx);
+    test_set_piece_restarts_pass_distance_and_boundary_atomicity();
+    test_field_duel_exhaustion_and_custom_ruleset_scaling_invariants();
 }
 
 } // namespace
