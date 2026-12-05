@@ -1,14 +1,20 @@
 #include "captain/action_menu.hpp"
 #include "captain/ai_action_candidate.hpp"
 #include "captain/boundary_restart_content.hpp"
+#include "captain/classic_agy_audio_mixer.hpp"
+#include "captain/classic_agy_character_assets.hpp"
 #include "captain/classic_agy_difficulty_profiles.hpp"
 #include "captain/classic_agy_event_triggers.hpp"
 #include "captain/classic_agy_logic_rules.hpp"
+#include "captain/classic_agy_mod_manifest.hpp"
 #include "captain/classic_agy_replay_theater.hpp"
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_script_vm.hpp"
+#include "captain/classic_agy_shader_presets.hpp"
+#include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_agy_story_dialogue.hpp"
 #include "captain/classic_agy_tactics.hpp"
+#include "captain/classic_localization.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_direct_keeper_session.hpp"
 #include "captain/classic_field_attack_choice.hpp"
@@ -3024,6 +3030,226 @@ void test_story_trigger_and_script_vm_determinism_and_bounds() {
     }
 }
 
+void test_mod_manifest_palette_shader_audio_and_localization_invariants() {
+    // 1. ModPackManifest + ModOverlayManager fingerprinting, priority ordering & path-safety atomicity.
+    {
+        using namespace captain::agy;
+        ModPackManifest base_mod{};
+        base_mod.pack_id = "classic-hd-base";
+        base_mod.version = {1u, 0u, 0u};
+        base_mod.title = {"HD Base", u8"النسخة المحسنة", "HDベース"};
+        base_mod.author = "CaptainTeam";
+        base_mod.license = "MIT";
+        base_mod.layers.set_path(AssetLayerKind::sprites, "sprites/pack.json");
+        base_mod.layers.set_path(AssetLayerKind::audio, "audio/pack.json");
+
+        ModPackManifest patch_mod = base_mod;
+        patch_mod.pack_id = "classic-hd-patch";
+        patch_mod.version = {1u, 1u, 0u};
+        patch_mod.layers = {};
+        patch_mod.layers.set_path(AssetLayerKind::audio, "audio/override.json");
+        patch_mod.layers.set_path(AssetLayerKind::shader, "shaders/crt.json");
+
+        std::string err;
+        require(validate_manifest(base_mod, err) && validate_manifest(patch_mod, err),
+                "Valid ModPackManifest rejected");
+
+        const auto json = serialize_manifest_json(base_mod);
+        ModPackManifest parsed_mod{};
+        require(parse_manifest_json(json, parsed_mod, err) && parsed_mod == base_mod,
+                "ModPackManifest JSON roundtrip mismatch");
+
+        // Guard atomic failure on invalid manifest JSON / forbidden path / invalid pack ID.
+        const auto saved_mod = parsed_mod;
+        require(!parse_manifest_json(R"({"schema_version":1,"pack_id":"BAD_ID"})", parsed_mod, err) &&
+                    parsed_mod == saved_mod,
+                "Invalid ModPackManifest accepted or mutated output");
+        require(!validate_relative_mod_path("../secret.nes", false, err) &&
+                    is_forbidden_pack_extension("game.nes") &&
+                    is_forbidden_pack_extension("hack.ips"),
+                "Mod path traversal or forbidden ROM/IPS extension allowed");
+        const auto safety = validate_pack_file_list({"sprites/hero.png", "../rom.nes", "patch.ips", "private.pack"});
+        require(!safety.passed && safety.violations.size() == 3u,
+                "validate_pack_file_list missed unsafe paths");
+
+        ModOverlayManager mgr_a;
+        ModOverlayManager mgr_b;
+        require(mgr_a.is_pure_classic() &&
+                    mgr_a.compute_stack_fingerprint() == pure_classic_stack_fingerprint(),
+                "Empty ModOverlayManager did not match pure_classic_stack_fingerprint");
+        require(mgr_a.mount_pack(base_mod, 10, true, err) &&
+                    mgr_a.mount_pack(patch_mod, 20, true, err) &&
+                    mgr_b.mount_pack(patch_mod, 20, true, err) &&
+                    mgr_b.mount_pack(base_mod, 10, true, err),
+                "ModOverlayManager mount_pack failed");
+        require(mgr_a.compute_stack_fingerprint() == mgr_b.compute_stack_fingerprint() &&
+                    mgr_a.compute_stack_fingerprint() != pure_classic_stack_fingerprint(),
+                "ModOverlayManager stack fingerprint depended on insertion order");
+        const auto resolved_audio = mgr_a.resolve_layer(AssetLayerKind::audio);
+        require(resolved_audio.overridden && resolved_audio.pack_id == "classic-hd-patch",
+                "Higher-priority ModOverlayManager layer resolution failed");
+    }
+
+    // 2. Team kit palettes (0..33), hex color parsing & CharacterAssetCatalog atomicity.
+    {
+        for (std::uint8_t team = 0u; team < 34u; ++team) {
+            const auto home = default_team_kit(team, false);
+            const auto away = default_team_kit(team, true);
+            for (const auto idx : home.nes_field_palette) {
+                require(idx < 64u, "Home team NES field palette index >= 64");
+            }
+            for (const auto idx : away.nes_keeper_palette) {
+                require(idx < 64u, "Away team NES keeper palette index >= 64");
+            }
+            const auto table = build_kit_swap_table(ClassicKitColorKeys{}, home, false);
+            require(!table.empty(), "Empty kit swap table for valid team");
+        }
+        {
+            bool threw_oor = false;
+            try {
+                (void)default_team_kit(34u, false);
+            } catch (const std::out_of_range&) {
+                threw_oor = true;
+            }
+            require(threw_oor, "Out-of-range team_id 34 accepted by default_team_kit");
+        }
+
+        const auto c1 = parse_hex_color("#1e6bd6");
+        const auto c2 = parse_hex_color("#1E6BD6FF");
+        require(c1 && c2 && *c1 == *c2 && c1->r == 0x1Eu && c1->g == 0x6Bu && c1->b == 0xD6u,
+                "parse_hex_color failed valid hex parsing");
+        require(!parse_hex_color("1E6BD6") && !parse_hex_color("#GGGGGG") && !parse_hex_color("#12345"),
+                "parse_hex_color accepted invalid hex string");
+
+        using namespace captain::agy;
+        CharacterAssetCatalog cat{};
+        CharacterAssetProfile prof{};
+        prof.character_id = 1u;
+        prof.names = {"Tsubasa", u8"ماجد", "翼"};
+        prof.kit_palette["jersey"] = 0x1E6BD6FFu;
+        cat.characters.push_back(prof);
+        const auto cat_json = serialize_character_asset_catalog_json(cat);
+        CharacterAssetCatalog cat_parsed{};
+        std::string err;
+        require(try_parse_character_asset_catalog_json(cat_json, cat_parsed, err) &&
+                    cat_parsed.characters.size() == 1u &&
+                    cat_parsed.characters[0].kit_palette.at("jersey") == 0x1E6BD6FFu,
+                "CharacterAssetCatalog JSON roundtrip failed");
+        require(!try_parse_character_asset_catalog_json("{corrupt", cat_parsed, err) &&
+                    cat_parsed.characters.size() == 1u,
+                "Corrupt CharacterAssetCatalog JSON mutated destination");
+    }
+
+    // 3. Shader presets, aspect-neutral viewports & bounds rejection.
+    {
+        const auto presets = list_builtin_classic_shader_presets();
+        require(presets.size() >= 5u, "Expected >= 5 built-in ClassicShaderPreset entries");
+        ClassicShaderManifest manifest{};
+        manifest.active_preset = presets[1].name;
+        manifest.aspect_mode = ClassicAspectMode::aspect_16_9;
+        manifest.integer_scale_only = true;
+        manifest.presets = presets;
+        validate_classic_shader_manifest(manifest);
+        const auto m_json = serialize_classic_shader_manifest_json(manifest);
+        const auto m_parsed = parse_classic_shader_manifest_json(m_json);
+        require(m_parsed.active_preset == manifest.active_preset &&
+                    m_parsed.presets.size() == presets.size(),
+                "ClassicShaderManifest JSON roundtrip mismatch");
+        const auto frag = emit_glsl_330_fragment_shader(presets[1]);
+        require(frag.find("main") != std::string::npos, "Empty/invalid GLSL 330 fragment shader emitted");
+
+        const auto vp_4_3 = compute_present_viewport(1920, 1080, ClassicAspectMode::aspect_4_3, true);
+        const auto vp_16_9 = compute_present_viewport(1920, 1080, ClassicAspectMode::aspect_16_9, true);
+        require(vp_4_3.integer_scale == 4 && vp_16_9.integer_scale == 3 &&
+                    vp_4_3.content_width > 0 && vp_16_9.content_height > 0,
+                "compute_present_viewport integer scaling invariant failed");
+
+        auto bad_preset = presets[0];
+        bad_preset.scanline_strength = 2.5f;
+        expect_invalid([&] { validate_classic_shader_preset(bad_preset); },
+                       "Out-of-range shader scanline_strength 2.5f accepted");
+        expect_invalid([&] { validate_external_shader_path("../hack.glsl"); },
+                       "Traversal external shader path accepted");
+    }
+
+    // 4. ClassicAudioMixer cue catalog, mute/headless determinism & WAV/manifest bounds.
+    {
+        const auto& cues = all_classic_audio_cues();
+        require(cues.size() == kClassicAudioCueCount, "Audio cue table count mismatch");
+        for (const auto cue : cues) {
+            const auto id = classic_audio_cue_id(cue);
+            const auto parsed = parse_classic_audio_cue(id);
+            require(!id.empty() && parsed && *parsed == cue, "Audio cue roundtrip mismatch");
+        }
+
+        ClassicAudioConfig cfg{};
+        cfg.sample_rate = 44100u;
+        cfg.headless_silent = true;
+        auto mix_a = std::make_unique<ClassicAudioMixer>(cfg);
+        auto mix_b = std::make_unique<ClassicAudioMixer>(cfg);
+        mix_a->play_bgm(ClassicAudioCue::home_possession_bgm, 0u);
+        mix_b->play_bgm(ClassicAudioCue::home_possession_bgm, 0u);
+        mix_a->play_sfx(ClassicAudioCue::menu_confirm, 0.0f, 1.0f);
+        mix_b->play_sfx(ClassicAudioCue::menu_confirm, 0.0f, 1.0f);
+        const auto pcm_a = mix_a->render_frames(128u);
+        const auto pcm_b = mix_b->render_frames(128u);
+        require(pcm_a == pcm_b && pcm_a.size() == 256u &&
+                    std::all_of(pcm_a.begin(), pcm_a.end(), [](std::int16_t s) { return s == 0; }),
+                "Headless ClassicAudioMixer output was non-zero or non-deterministic");
+
+        mix_a->set_master_volume(0.5f);
+        expect_invalid([&] { mix_a->set_master_volume(-0.1f); }, "Negative master_volume accepted");
+        expect_invalid([&] { mix_a->set_sfx_volume(1.5f); }, "Over-unity sfx_volume accepted");
+        require(mix_a->master_volume() == 0.5f, "Rejected set_master_volume mutated active volume");
+        expect_invalid([&] { (void)decode_wav_bytes({0x52u, 0x49u, 0x46u, 0x46u}); },
+                       "Truncated WAV header accepted");
+        expect_invalid([&] {
+            (void)resolve_safe_pack_relative_path(std::filesystem::path("mod_root"), "../etc/passwd");
+        }, "Traversal path accepted by resolve_safe_pack_relative_path");
+    }
+
+    // 5. Trilingual localization & Arabic RTL BiDi number-isolator edge invariants.
+    {
+        const auto en_rtl = classic_rtl_layout(ClassicLanguage::english);
+        const auto ar_rtl = classic_rtl_layout(ClassicLanguage::arabic);
+        const auto ja_rtl = classic_rtl_layout(ClassicLanguage::japanese);
+        require(!en_rtl.right_to_left && !ja_rtl.right_to_left && ar_rtl.right_to_left &&
+                    ar_rtl.menu_cursor_side == ClassicUiSide::right &&
+                    ar_rtl.advance_indicator_side == ClassicUiSide::left &&
+                    ar_rtl.jersey_number_side == ClassicUiSide::right,
+                "ClassicRtlLayout mirror invariants failed");
+
+        require(reorder_bidi_visual_line_utf8("", true).empty() &&
+                    reorder_bidi_visual_line_utf8("", false).empty(),
+                "Empty BiDi reordering failed");
+        const auto ar_line = reorder_bidi_visual_line_utf8(u8"المرحلة S34/34 النتيجة 2:1", true);
+        require(ar_line.find("S34/34") != std::string::npos && ar_line.find("2:1") != std::string::npos,
+                "Arabic RTL BiDi reordering broke embedded LTR S34/34 or 2:1 tokens");
+
+        const auto pages = paginate_dialogue_text(
+            u8"هذه رسالة طويلة جدا باللغة العربية لاختبار تقسيم الصفحات بدقة مع الرقم 1234",
+            ClassicLanguage::arabic,
+            ClassicDialogueLayoutConfig{24u, 3u, false});
+        require(!pages.empty(), "paginate_dialogue_text returned zero pages");
+        for (const auto& page : pages) {
+            require(page.lines.size() <= 3u, "paginate_dialogue_text exceeded max_lines_per_page");
+            for (const auto& line : page.lines) {
+                require(line.display_columns <= 24u && is_valid_utf8(line.visual_text),
+                        "Wrapped dialogue line exceeded column width or broke UTF-8");
+            }
+        }
+        require(!is_valid_utf8("\xFF\xFE") && !is_valid_utf8("\xED\xA0\x80"),
+                "is_valid_utf8 accepted invalid UTF-8 / UTF-16 surrogate bytes");
+
+        for (ClassicLanguage lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
+            require(!classic_score_text(std::uint8_t{2}, std::uint8_t{1}, lang).empty() &&
+                        !classic_clock_text(180u, lang).empty() &&
+                        !classic_replay_step_text(10u, 100u, lang).empty(),
+                    "Formatted HUD text returned empty string");
+        }
+    }
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -3046,6 +3272,7 @@ void run_all_checks() {
     test_rival_ai_invalid_bounds_and_session_atomicity(*fx);
     test_multistep_runtime_modes_and_match_client_rollback(*fx);
     test_story_trigger_and_script_vm_determinism_and_bounds();
+    test_mod_manifest_palette_shader_audio_and_localization_invariants();
 }
 
 } // namespace
