@@ -1813,26 +1813,59 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
  fill(dc,badge_x,by+12,170,26,RGB(28,62,82));
  outline(dc,badge_x,by+12,170,26,gold,1);
  label(dc,browser.mode_badge_text(language),badge_x+4,by+16,162,20,14,gold,true,centered);
- int list_top=by+50;
- if(!app.extras.has_save_directory()) {
-  fill(dc,bx+18,list_top,bw-36,24,RGB(78,36,34));
-  label(dc,browser.no_save_dir_hint(language),bx+24,list_top+3,bw-48,18,13,gold,true,centered);
-  list_top+=28;
+ int list_top=by+46;
+ if(!app.extras.has_save_directory() && !browser.preview_samples_active()) {
+  fill(dc,bx+18,list_top,bw-36,22,RGB(78,36,34));
+  label(dc,browser.no_save_dir_hint(language),bx+24,list_top+2,bw-48,18,12,gold,true,centered,true);
+  list_top+=25;
  }
- const int row_h=34,row_step=38;
+ const int avail_h=(by+bh-52)-list_top;
+ const int row_step=std::max(36,avail_h/8);
+ const int row_h=row_step-4;
  for(std::size_t i=0;i<ClassicSaveBrowserOverlay::kSlotCount;++i) {
   const int ry=list_top+static_cast<int>(i)*row_step;
-  const bool sel=(i==browser.cursor());
-  const auto& slot=browser.slots()[i];
-  fill(dc,bx+18,ry,bw-36,row_h,sel ? RGB(28,62,82) : RGB(21,44,58));
-  if(sel)outline(dc,bx+18,ry,bw-36,row_h,gold,1);
-  const COLORREF col=sel ? gold : (slot.occupied ? paper : RGB(155,175,168));
-  label(dc,browser.slot_row_text(i,language),bx+26,ry+7,bw-52,22,15,col,sel,aligned);
+  const auto card=browser.slot_card_view(i,app.mod_manager.has_mod(),language);
+  const bool sel=card.selected;
+  const COLORREF row_bg=sel ? RGB(34,74,98) : (card.occupied ? RGB(20,52,66) : RGB(16,32,44));
+  fill(dc,bx+18,ry,bw-36,row_h,row_bg);
+  outline(dc,bx+18,ry,bw-36,row_h,sel ? gold : (card.occupied ? RGB(72,112,128) : RGB(44,64,76)),1);
+  constexpr int slot_w=36,stat_w=68,score_w=58,mod_w=46,pad=4;
+  const int sx=rtl ? (bx+bw-22-slot_w) : (bx+22);
+  fill(dc,sx,ry+3,slot_w,row_h-6,sel ? gold : (card.occupied ? RGB(30,82,102) : RGB(26,44,56)));
+  label(dc,card.slot_badge,sx+2,ry+6,slot_w-4,row_h-12,13,sel ? ink : (card.occupied ? paper : RGB(150,170,166)),true,centered,true);
+  int trail_x=rtl ? (bx+22) : (bx+bw-22-stat_w);
+  const COLORREF st_bg=card.has_error ? RGB(108,32,36) : (card.occupied ? RGB(22,74,56) : RGB(28,44,54));
+  const COLORREF st_bd=card.has_error ? RGB(236,112,104) : (card.occupied ? RGB(96,214,152) : RGB(72,92,102));
+  fill(dc,trail_x,ry+4,stat_w,row_h-8,st_bg);
+  outline(dc,trail_x,ry+4,stat_w,row_h-8,st_bd,1);
+  label(dc,card.status_pill,trail_x+3,ry+7,stat_w-6,row_h-14,11,card.occupied ? paper : RGB(155,175,168),true,centered,true);
+  int inner_left=rtl ? (trail_x+stat_w+pad) : (sx+slot_w+pad);
+  int inner_right=rtl ? (sx-pad) : (trail_x-pad);
+  if(card.occupied) {
+   const int sc_x=rtl ? inner_left : (inner_right-score_w);
+   fill(dc,sc_x,ry+4,score_w,row_h-8,RGB(16,38,52));
+   outline(dc,sc_x,ry+4,score_w,row_h-8,gold,1);
+   label(dc,card.score_pill,sc_x+3,ry+6,score_w-6,row_h-12,13,gold,true,centered,true);
+   if(rtl)inner_left=sc_x+score_w+pad;
+   else inner_right=sc_x-pad;
+   if(card.mod_active && !card.mod_pill.empty()) {
+    const int mx=rtl ? inner_left : (inner_right-mod_w);
+    fill(dc,mx,ry+5,mod_w,row_h-10,RGB(64,46,96));
+    outline(dc,mx,ry+5,mod_w,row_h-10,RGB(186,154,242),1);
+    label(dc,card.mod_pill,mx+2,ry+8,mod_w-4,row_h-16,10,RGB(224,204,255),true,centered,true);
+    if(rtl)inner_left=mx+mod_w+pad;
+    else inner_right=mx-pad;
+   }
+  }
+  const int tw=std::max(80,inner_right-inner_left);
+  label(dc,card.stage_cup_text,inner_left+2,ry+2,tw-4,17,13,sel ? gold : (card.occupied ? paper : RGB(155,175,168)),
+        sel || card.occupied,aligned,true);
+  label(dc,card.meta_line,inner_left+2,ry+19,tw-4,14,11,RGB(168,204,196),false,aligned,true);
  }
  if(!browser.status_message().empty()) {
-  label(dc,browser.status_message(),bx+18,by+bh-56,bw-36,22,14,RGB(168,232,184),true,centered);
+  label(dc,browser.status_message(),bx+18,by+bh-52,bw-36,20,13,RGB(168,232,184),true,centered,true);
  }
- label(dc,browser.controls_hint_text(language),bx+18,by+bh-30,bw-36,20,13,RGB(185,212,196),false,centered);
+ label(dc,browser.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(185,212,196),false,centered,true);
 }
 void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
  const auto& shell=app.extras.frontend_shell();
@@ -4672,6 +4705,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
+  bool launch_save_browser_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4713,6 +4747,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-muted" && !launch_muted_preview)launch_muted_preview=true;
    else if(option==L"--preview-stats-compare" && !launch_stats_compare_preview)launch_stats_compare_preview=true;
    else if(option==L"--preview-keybinds" && !launch_keybinds_preview)launch_keybinds_preview=true;
+   else if(option==L"--preview-save-browser" && !launch_save_browser_preview)launch_save_browser_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4844,6 +4879,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(record_directory)app->recording.emplace(*record_directory,app->state,identity);
   app->extras.push_highlight_frame(app->state, render_output ? 1700000000ULL : 0u);
   if(launch_save_browser)app->extras.mutable_save_browser().open(app->extras,app->identity,app->classic_language);
+  else if(launch_save_browser_preview)app->extras.mutable_save_browser().open_preview(app->extras,app->identity,app->classic_language);
   else if(launch_replay_theater)(void)app->extras.open_replay_theater(app->state,app->classic_language);
   else if(launch_help_card)app->extras.mutable_keybind_help().open();
   else if(launch_stats_drawer)app->extras.mutable_stats_drawer().open();

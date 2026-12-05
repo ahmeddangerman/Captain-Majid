@@ -1992,6 +1992,44 @@ void test_block42_keybind_gamepad_strip() {
     }
 }
 
+void test_block44_rich_save_browser_cards() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchContentIdentity id{};
+    id.fill(0x22u);
+
+    auto& browser = extras.mutable_save_browser();
+    browser.open_preview(extras, id, captain::ClassicLanguage::english);
+    CHECK(browser.active() && browser.preview_samples_active());
+    CHECK(browser.cursor() == 1u);
+
+    // Occupied slots 0..3 across Rio Cup, High School, Europe Tour, World Youth; slots 4..7 empty.
+    const auto c0_en = browser.slot_card_view(0u, true, captain::ClassicLanguage::english);
+    const auto c2_en = browser.slot_card_view(2u, true, captain::ClassicLanguage::english);
+    const auto c4_en = browser.slot_card_view(4u, true, captain::ClassicLanguage::english);
+    CHECK(c0_en.occupied && !c0_en.has_error && c0_en.mod_active && c0_en.mod_pill == L"MOD");
+    CHECK(c0_en.stage_cup_text.find(L"1/34") != std::wstring::npos);
+    CHECK(c0_en.stage_cup_text.find(L"Rio Cup") != std::wstring::npos);
+    CHECK(c0_en.score_pill == L"2 : 0");
+    CHECK(c2_en.occupied && c2_en.stage_cup_text.find(L"20/34") != std::wstring::npos);
+    CHECK(c2_en.stage_cup_text.find(L"Europe Tour") != std::wstring::npos);
+    CHECK(c2_en.score_pill == L"3 : 2");
+    CHECK(!c4_en.occupied && !c4_en.mod_active && c4_en.mod_pill.empty());
+
+    // Arabic RTL and Japanese localization checks.
+    browser.open_preview(extras, id, captain::ClassicLanguage::arabic);
+    const auto c2_ar = browser.slot_card_view(2u, true, captain::ClassicLanguage::arabic);
+    const auto c4_ar = browser.slot_card_view(4u, true, captain::ClassicLanguage::arabic);
+    CHECK(c2_ar.right_to_left && c2_ar.occupied && c2_ar.mod_pill == L"\u0625\u0636\u0627\u0641\u0629");
+    CHECK(!c2_ar.stage_cup_text.empty() && !c2_ar.meta_line.empty() && !c4_ar.stage_cup_text.empty());
+
+    browser.open_preview(extras, id, captain::ClassicLanguage::japanese);
+    const auto c3_ja = browser.slot_card_view(3u, false, captain::ClassicLanguage::japanese);
+    CHECK(!c3_ja.right_to_left && c3_ja.occupied && !c3_ja.mod_active);
+    CHECK(c3_ja.stage_cup_text.find(L"34/34") != std::wstring::npos);
+}
+
 } // namespace
 
 int main() {
@@ -2018,6 +2056,7 @@ int main() {
         test_block38_cup_stepper_and_audio_mute_polish();
         test_block40_player_compare_and_hotkey_footer();
         test_block42_keybind_gamepad_strip();
+        test_block44_rich_save_browser_cards();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

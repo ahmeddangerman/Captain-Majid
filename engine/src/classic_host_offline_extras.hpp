@@ -65,6 +65,7 @@ struct ClassicSaveSlotSummary {
     bool identity_matches = false;
     bool loadable = false;
     std::uint8_t match_stage = 0;
+    std::uint8_t period_index = 1;
     std::optional<std::uint8_t> home_goals{};
     std::optional<std::uint8_t> away_goals{};
     std::optional<std::uint16_t> clock_remaining{};
@@ -781,6 +782,7 @@ public:
                      ClassicLanguage lang);
 
     static std::wstring clip_tag_label(HighlightClipSlotMeta::Tag tag, ClassicLanguage lang);
+
     std::wstring title_text(ClassicLanguage lang) const;
     std::wstring speed_label(ClassicLanguage lang) const;
     std::wstring status_line_text(ClassicLanguage lang) const;
@@ -1001,6 +1003,7 @@ public:
         return build_rows(input_map, nullptr, lang);
     }
     std::array<std::wstring, 5> gamepad_strip_pills(ClassicLanguage lang) const;
+
     std::wstring title_text(ClassicLanguage lang) const;
     std::wstring controls_hint_text(ClassicLanguage lang) const;
 
@@ -1180,6 +1183,7 @@ public:
     std::vector<Row> build_rows(const ClassicHostOfflineExtras& extras,
                                 const ClassicAudioMixer& mixer,
                                 ClassicLanguage lang) const;
+
     std::wstring title_text(ClassicLanguage lang) const;
     std::wstring controls_hint_text(ClassicLanguage lang) const;
 
@@ -1293,6 +1297,28 @@ public:
                                               const ClassicCampaignState& campaign,
                                               ClassicLanguage lang);
 
+    bool preview_samples_active() const noexcept { return preview_samples_active_; }
+    void open_preview(const ClassicHostOfflineExtras& extras,
+                      const MatchContentIdentity& identity,
+                      ClassicLanguage lang);
+
+    struct SlotCardView {
+        bool occupied = false;
+        bool selected = false;
+        bool loadable = false;
+        bool has_error = false;
+        bool mod_active = false;
+        bool right_to_left = false;
+        std::wstring slot_badge{};
+        std::wstring stage_cup_text{};
+        std::wstring meta_line{};
+        std::wstring score_pill{};
+        std::wstring status_pill{};
+        std::wstring mod_pill{};
+    };
+
+    SlotCardView slot_card_view(std::size_t index, bool mod_active, ClassicLanguage lang) const;
+
     std::wstring title_text(ClassicLanguage lang) const;
     std::wstring mode_badge_text(ClassicLanguage lang) const;
     std::wstring controls_hint_text(ClassicLanguage lang) const;
@@ -1301,6 +1327,7 @@ public:
 
 private:
     bool active_ = false;
+    bool preview_samples_active_ = false;
     std::size_t cursor_ = 0u;
     ClassicSaveBrowserAction action_ = ClassicSaveBrowserAction::save;
     std::array<ClassicSaveSlotSummary, kSlotCount> slots_{};
@@ -1861,6 +1888,9 @@ public:
                                         summary.loadable = true;
                                         summary.last_sequence = loaded.last_sequence;
                                         summary.clock_remaining = loaded.session.current.clock.remaining;
+                                        summary.period_index = (loaded.session.lifecycle && loaded.session.lifecycle->period27)
+                                            ? static_cast<std::uint8_t>((*loaded.session.lifecycle->period27 % 4u) + 1u)
+                                            : std::uint8_t{1u};
                                         if (loaded.session.score) {
                                             summary.home_goals = loaded.session.score->left_goals;
                                             summary.away_goals = loaded.session.score->right_goals;
@@ -2506,8 +2536,59 @@ inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extr
                                             const MatchContentIdentity& identity,
                                             ClassicLanguage lang) {
     active_ = true;
+    preview_samples_active_ = false;
     status_message_.clear();
     refresh(extras, identity, lang);
+}
+
+inline void ClassicSaveBrowserOverlay::open_preview(const ClassicHostOfflineExtras& extras,
+                                                    const MatchContentIdentity& identity,
+                                                    ClassicLanguage lang) {
+    open(extras, identity, lang);
+    preview_samples_active_ = true;
+    cursor_ = 1u;
+
+    const auto make_sample = [&](std::size_t idx,
+                                 std::uint8_t stage0,
+                                 std::uint8_t period,
+                                 std::uint8_t h_goals,
+                                 std::uint8_t a_goals,
+                                 std::uint16_t clk,
+                                 agy::DifficultyProfileId diff) {
+        auto& s = slots_[idx];
+        s.slot_index = idx;
+        s.display_slot = static_cast<std::uint8_t>(idx + 1u);
+        s.occupied = true;
+        s.has_campaign_record = true;
+        s.has_match_file = true;
+        s.header_valid = true;
+        s.identity_matches = true;
+        s.loadable = true;
+        s.match_stage = stage0;
+        s.period_index = period;
+        s.home_goals = h_goals;
+        s.away_goals = a_goals;
+        s.clock_remaining = clk;
+        s.difficulty = diff;
+        s.saved_timestamp_utc = 1700000000ULL + static_cast<std::uint64_t>(idx) * 3600ULL;
+        s.status_tag = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"OK", L"\u062C\u0627\u0647\u0632", L"\u6709\u52B9"));
+    };
+
+    if (!slots_[0].occupied) {
+        make_sample(0u, 0u,  1u, 2u, 0u, 142u, agy::DifficultyProfileId::original);
+        make_sample(1u, 7u,  2u, 1u, 1u,  65u, agy::DifficultyProfileId::story);
+        make_sample(2u, 19u, 2u, 3u, 2u,  18u, agy::DifficultyProfileId::original);
+        make_sample(3u, 33u, 4u, 4u, 1u,   0u, agy::DifficultyProfileId::hard);
+    }
+    for (std::size_t i = 0u; i < kSlotCount; ++i) {
+        if (!slots_[i].occupied) {
+            slots_[i].slot_index = i;
+            slots_[i].display_slot = static_cast<std::uint8_t>(i + 1u);
+            slots_[i].status_tag = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"EMPTY", L"\u0641\u0627\u0631\u063A\u0629", L"\u7A7A\u304D"));
+        }
+    }
 }
 
 inline void ClassicSaveBrowserOverlay::toggle(const ClassicHostOfflineExtras& extras,
@@ -2613,6 +2694,91 @@ inline std::wstring ClassicSaveBrowserOverlay::slot_row_text(std::size_t index, 
         return {};
     }
     return classic_menu_item_text(slots_[index].display_line, index == cursor_, lang);
+}
+
+inline std::wstring_view classic_campaign_cup_label(std::uint8_t cup_index, ClassicLanguage lang) noexcept;
+
+inline ClassicSaveBrowserOverlay::SlotCardView ClassicSaveBrowserOverlay::slot_card_view(
+    std::size_t index,
+    bool mod_active,
+    ClassicLanguage lang) const {
+    SlotCardView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.selected = (index == cursor_);
+    if (index >= kSlotCount) {
+        return out;
+    }
+    const auto& s = slots_[index];
+    const auto ltr_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    out.occupied = s.occupied;
+    out.loadable = s.loadable || (s.occupied && !s.has_match_file);
+    out.has_error = s.occupied && s.has_match_file && !s.loadable;
+    out.mod_active = s.occupied && mod_active;
+    out.slot_badge = ltr_wrap(L"#" + std::to_wstring(static_cast<unsigned>(s.display_slot)));
+    out.status_pill = s.status_tag.empty()
+        ? std::wstring(ClassicHostOfflineExtras::extras_pick(
+              lang,
+              s.occupied ? L"OK" : L"EMPTY",
+              s.occupied ? L"\u062C\u0627\u0647\u0632" : L"\u0641\u0627\u0631\u063A\u0629",
+              s.occupied ? L"\u6709\u52B9" : L"\u7A7A\u304D"))
+        : s.status_tag;
+    if (out.mod_active) {
+        out.mod_pill = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"MOD", L"\u0625\u0636\u0627\u0641\u0629", L"\u30E2\u30C3\u30C9"));
+    }
+
+    if (!s.occupied) {
+        out.stage_cup_text = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Empty Save Slot",
+            L"\u062E\u0627\u0646\u0629 \u062D\u0641\u0638 \u0641\u0627\u0631\u063A\u0629",
+            L"\u7A7A\u304D\u30BB\u30FC\u30D6\u30B9\u30ED\u30C3\u30C8"));
+        out.meta_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Press S or Enter to save current match",
+            L"\u0627\u0636\u063A\u0637 \u202AS\u202C \u0623\u0648 \u202AEnter\u202C \u0644\u062D\u0641\u0638 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",
+            L"S \u307E\u305F\u306F Enter \u3067\u73FE\u5728\u306E\u8A66\u5408\u3092\u4FDD\u5B58"));
+        out.score_pill = L"--";
+        return out;
+    }
+
+    const std::uint8_t clamped_stage = s.match_stage < 34u ? s.match_stage : std::uint8_t{33u};
+    const std::wstring stg_ratio = ltr_wrap(std::to_wstring(static_cast<unsigned>(clamped_stage) + 1u) + L"/34");
+    const std::wstring_view stg_pfx = ClassicHostOfflineExtras::extras_pick(
+        lang, L"Stage ", L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 ", L"\u30B9\u30C6\u30FC\u30B8 ");
+    const std::wstring_view cup_lbl = classic_campaign_cup_label(
+        classic_campaign_cup_index(clamped_stage), lang);
+    out.stage_cup_text = std::wstring(stg_pfx) + stg_ratio + L" \u00B7 " + std::wstring(cup_lbl);
+
+    if (s.home_goals && s.away_goals) {
+        out.score_pill = ltr_wrap(
+            std::to_wstring(*s.home_goals) + L" : " + std::to_wstring(*s.away_goals));
+    } else {
+        out.score_pill = L"--";
+    }
+
+    const std::wstring_view half_lbl = [&]() -> std::wstring_view {
+        switch (s.period_index) {
+        case 2u:
+            return ClassicHostOfflineExtras::extras_pick(lang, L"2nd Half", L"\u0627\u0644\u0634\u0648\u0637 2", L"\u5F8C\u534A");
+        case 3u:
+            return ClassicHostOfflineExtras::extras_pick(lang, L"ET 1st", L"\u0625\u0636\u0627\u0641\u064A 1", L"\u5EF6\u9577\u524D\u534A");
+        case 4u:
+            return ClassicHostOfflineExtras::extras_pick(lang, L"ET 2nd", L"\u0625\u0636\u0627\u0641\u064A 2", L"\u5EF6\u9577\u5F8C\u534A");
+        case 1u:
+        default:
+            return ClassicHostOfflineExtras::extras_pick(lang, L"1st Half", L"\u0627\u0644\u0634\u0648\u0637 1", L"\u524D\u534A");
+        }
+    }();
+    const std::wstring clk_lbl = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang, L"Clock ", L"\u0627\u0644\u0648\u0642\u062A ", L"\u6642\u9593 ")) +
+        (s.clock_remaining ? ltr_wrap(std::to_wstring(*s.clock_remaining)) : std::wstring(L"--"));
+    const std::wstring diff_lbl = ClassicHostOfflineExtras::localized_difficulty_name(s.difficulty, lang);
+    out.meta_line = std::wstring(half_lbl) + L" \u00B7 " + clk_lbl + L" \u00B7 " + diff_lbl;
+    return out;
 }
 
 inline bool ClassicReplayTheaterOverlay::export_clip(const ClassicHostOfflineExtras& extras,

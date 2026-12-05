@@ -106,6 +106,7 @@ struct Options {
     bool muted_preview=false;
     bool stats_compare_preview=false;
     bool keybinds_preview=false;
+    bool save_browser_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -155,6 +156,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-keybinds" && !result.keybinds_preview) {
             result.keybinds_preview=true;
+            continue;
+        }
+        if(option=="--preview-save-browser" && !result.save_browser_preview) {
+            result.save_browser_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -642,6 +647,8 @@ void load(Match& match,const Options& options) {
     match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
     if(options.save_browser) {
         match.extras.mutable_save_browser().open(match.extras,match.identity,match.language);
+    } else if(options.save_browser_preview) {
+        match.extras.mutable_save_browser().open_preview(match.extras,match.identity,match.language);
     } else if(options.replay_theater) {
         (void)match.extras.open_replay_theater(match.state,match.language);
     } else if(options.help_card) {
@@ -2384,23 +2391,75 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,browser.mode_badge_text(match.language),
                          browser.action()==ClassicSaveBrowserAction::load ? "MODE: LOAD" : "MODE: SAVE",
                          badge_x+4,by+13,134,18,13,gold,true,false,true,false);
-        int list_top=by+40;
-        if(!match.extras.has_save_directory()) {
-            fill(renderer,bx+14,list_top,bw-28,22,SDL_Color{78,36,34,255});
+        int list_top=by+32;
+        if(!match.extras.has_save_directory() && !browser.preview_samples_active()) {
+            fill(renderer,bx+14,list_top,bw-28,20,SDL_Color{78,36,34,255});
             cache.draw_label(renderer,browser.no_save_dir_hint(match.language),"Pass --save-dir PATH",
-                             bx+18,list_top+2,bw-36,18,12,gold,true,rtl,true,false);
-            list_top+=24;
+                             bx+18,list_top+2,bw-36,16,11,gold,true,rtl,true,false);
+            list_top+=23;
         }
-        const int row_h=24,row_step=27;
+        const int bottom_reserved=browser.status_message().empty() ? 24 : 42;
+        const int avail_h=(by+bh-bottom_reserved)-list_top;
+        const int row_step=std::max(27,avail_h/8);
+        const int row_h=row_step-3;
         for(std::size_t idx=0;idx<ClassicSaveBrowserOverlay::kSlotCount;++idx) {
             const int ry=list_top+static_cast<int>(idx)*row_step;
-            const bool sel=(idx==browser.cursor());
-            const auto& slot=browser.slots()[idx];
-            fill(renderer,bx+14,ry,bw-28,row_h,sel ? SDL_Color{28,62,82,255} : SDL_Color{21,44,58,255});
-            if(sel)outline(renderer,{bx+14,ry,bw-28,row_h},gold);
-            const SDL_Color col=sel ? gold : (slot.occupied ? paper : SDL_Color{155,175,168,255});
-            cache.draw_label(renderer,browser.slot_row_text(idx,match.language),"Slot",
-                             bx+20,ry+3,bw-40,18,13,col,sel,rtl,false,false);
+            const auto card=browser.slot_card_view(idx,match.mod_manager.has_mod(),match.language);
+            const bool sel=card.selected;
+            const SDL_Color row_bg=sel
+                ? SDL_Color{34,74,98,255}
+                : (card.occupied ? SDL_Color{20,52,66,255} : SDL_Color{16,32,44,255});
+            fill(renderer,bx+14,ry,bw-28,row_h,row_bg);
+            outline(renderer,{bx+14,ry,bw-28,row_h},
+                    sel ? gold : (card.occupied ? SDL_Color{72,112,128,255} : SDL_Color{44,64,76,255}));
+            constexpr int slot_w=28,stat_w=54,score_w=46,mod_w=40,pad=4;
+            const int sx=rtl ? (bx+bw-18-slot_w) : (bx+18);
+            fill(renderer,sx,ry+2,slot_w,row_h-4,
+                 sel ? gold : (card.occupied ? SDL_Color{30,82,102,255} : SDL_Color{26,44,56,255}));
+            cache.draw_label(renderer,card.slot_badge,ascii_text(card.slot_badge),
+                             sx+2,ry+5,slot_w-4,row_h-10,11,
+                             sel ? ink : (card.occupied ? paper : SDL_Color{150,170,166,255}),true,false,true,false);
+            int trail_x=rtl ? (bx+18) : (bx+bw-18-stat_w);
+            const SDL_Color st_bg=card.has_error
+                ? SDL_Color{108,32,36,255}
+                : (card.occupied ? SDL_Color{22,74,56,255} : SDL_Color{28,44,54,255});
+            const SDL_Color st_bd=card.has_error
+                ? SDL_Color{236,112,104,255}
+                : (card.occupied ? SDL_Color{96,214,152,255} : SDL_Color{72,92,102,255});
+            fill(renderer,trail_x,ry+4,stat_w,row_h-8,st_bg);
+            outline(renderer,{trail_x,ry+4,stat_w,row_h-8},st_bd);
+            cache.draw_label(renderer,card.status_pill,ascii_text(card.status_pill),
+                             trail_x+2,ry+6,stat_w-4,row_h-12,10,
+                             card.occupied ? paper : SDL_Color{155,175,168,255},true,rtl,true,false);
+            int inner_left=rtl ? (trail_x+stat_w+pad) : (sx+slot_w+pad);
+            int inner_right=rtl ? (sx-pad) : (trail_x-pad);
+            if(card.occupied) {
+                const int sc_x=rtl ? inner_left : (inner_right-score_w);
+                fill(renderer,sc_x,ry+4,score_w,row_h-8,SDL_Color{16,38,52,255});
+                outline(renderer,{sc_x,ry+4,score_w,row_h-8},gold);
+                cache.draw_label(renderer,card.score_pill,ascii_text(card.score_pill),
+                                 sc_x+2,ry+6,score_w-4,row_h-12,11,gold,true,false,true,false);
+                if(rtl)inner_left=sc_x+score_w+pad;
+                else inner_right=sc_x-pad;
+                if(card.mod_active && !card.mod_pill.empty()) {
+                    const int mx=rtl ? inner_left : (inner_right-mod_w);
+                    fill(renderer,mx,ry+5,mod_w,row_h-10,SDL_Color{64,46,96,255});
+                    outline(renderer,{mx,ry+5,mod_w,row_h-10},SDL_Color{186,154,242,255});
+                    cache.draw_label(renderer,card.mod_pill,"MOD",
+                                     mx+2,ry+7,mod_w-4,row_h-14,9,SDL_Color{224,204,255,255},true,rtl,true,false);
+                    if(rtl)inner_left=mx+mod_w+pad;
+                    else inner_right=mx-pad;
+                }
+            }
+            const int tw=std::max(60,inner_right-inner_left);
+            const int line_h=std::max(12,(row_h-3)/2);
+            cache.draw_label(renderer,card.stage_cup_text,"Stage Cup",
+                             inner_left+2,ry+1,tw-4,line_h,11,
+                             sel ? gold : (card.occupied ? paper : SDL_Color{155,175,168,255}),
+                             sel || card.occupied,rtl,false,false);
+            cache.draw_label(renderer,card.meta_line,"Half Clock Diff",
+                             inner_left+2,ry+1+line_h,tw-4,line_h,10,
+                             SDL_Color{168,204,196,255},false,rtl,false,false);
         }
         if(!browser.status_message().empty()) {
             cache.draw_label(renderer,browser.status_message(),"Status",bx+14,by+bh-44,bw-28,18,13,SDL_Color{168,232,184,255},true,rtl,true,false);
