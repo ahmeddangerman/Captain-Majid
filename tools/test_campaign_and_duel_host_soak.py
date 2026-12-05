@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,13 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                 capture_output=True,
                 timeout=20,
             )
+            # Ensure ball-owner slot 2 starts with healthy Guts (>= 100) so
+            # --preview-low-guts demonstrably transitions the stamina card on both hosts.
+            raw_sess = bytearray(cls.sess.read_bytes())
+            field_idx = raw_sess.find(b"CMJFIELD1")
+            if field_idx >= 0:
+                struct.pack_into("<BBH", raw_sess, field_idx + 23 + 2 * 4, 1, 5, 700)
+                cls.sess.write_bytes(bytes(raw_sess))
             subprocess.run(
                 [str(lab_exe), str(cls.pack), str(cls.sess), "--demo", "1", "6", "--save", str(cls.save)],
                 check=True,
@@ -315,6 +323,71 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                 # Confirm save_a remained untouched/isolated at stage 5 (0-based 4).
                 self.assertEqual(json.loads(cfg_a.read_text(encoding="utf-8")).get("current_stage"), 4)
                 self.assertNotEqual(_sha256(bmp_write), _sha256(bmp_b))
+
+    def test_block34_36_38_preview_flags_determinism_and_parity(self) -> None:
+        preview_flags = (
+            "--preview-pass-target",
+            "--preview-low-guts",
+            "--preview-focus-pause",
+            "--preview-period-banner",
+            "--preview-urgent-clock",
+            "--preview-goal-flash",
+            "--preview-muted",
+        )
+        for hname, exe, lang_flag, env in self._hosts():
+            baseline: dict[str, str] = {}
+            for lang in ("en", "ar"):
+                with self.subTest(host=hname, mode="baseline", lang=lang):
+                    bmp_base = self.work / f"pv_{hname}_base_{lang}.bmp"
+                    p_base = self._run_host_render(
+                        exe,
+                        [lang_flag, lang, "--shader", SHARP_SHADER_PRESET],
+                        env=env,
+                        out_bmp=bmp_base,
+                    )
+                    self.assertEqual(p_base.returncode, 0, f"{hname} baseline {lang} failed: {p_base.stderr}")
+                    w, h, nbytes = offline.verify_bmp(bmp_base)
+                    self.assertGreater(w, 0)
+                    self.assertGreater(h, 0)
+                    self.assertGreater(nbytes, 10_000)
+                    baseline[lang] = _sha256(bmp_base)
+
+            for flag in preview_flags:
+                tag = flag.lstrip("-").replace("-", "_")
+                digests: dict[str, str] = {}
+                for lang in ("en", "ar"):
+                    with self.subTest(host=hname, flag=flag, lang=lang):
+                        bmp1 = self.work / f"pv_{hname}_{tag}_{lang}_1.bmp"
+                        bmp2 = self.work / f"pv_{hname}_{tag}_{lang}_2.bmp"
+                        args = [flag, lang_flag, lang, "--shader", SHARP_SHADER_PRESET]
+
+                        p1 = self._run_host_render(exe, args, env=env, out_bmp=bmp1)
+                        self.assertEqual(p1.returncode, 0, f"{hname} {flag} {lang} run1 failed: {p1.stderr}")
+                        w1, h1, nb1 = offline.verify_bmp(bmp1)
+                        self.assertGreater(w1, 0)
+                        self.assertGreater(h1, 0)
+                        self.assertGreater(nb1, 10_000)
+
+                        p2 = self._run_host_render(exe, args, env=env, out_bmp=bmp2)
+                        self.assertEqual(p2.returncode, 0, f"{hname} {flag} {lang} run2 failed: {p2.stderr}")
+                        offline.verify_bmp(bmp2)
+
+                        sha1 = _sha256(bmp1)
+                        sha2 = _sha256(bmp2)
+                        self.assertEqual(sha1, sha2, f"{hname} {flag} {lang} non-deterministic across repeat runs")
+                        self.assertNotEqual(
+                            sha1,
+                            baseline[lang],
+                            f"{hname} {flag} {lang} render matched un-flagged baseline",
+                        )
+                        digests[lang] = sha1
+
+                with self.subTest(host=hname, flag=flag, check="en_distinct_from_ar"):
+                    self.assertNotEqual(
+                        digests["en"],
+                        digests["ar"],
+                        f"{hname} {flag} EN and AR produced identical renders",
+                    )
 
 
 def main(argv: list[str] | None = None) -> int:
