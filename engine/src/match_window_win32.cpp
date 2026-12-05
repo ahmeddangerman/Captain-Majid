@@ -2546,7 +2546,7 @@ void render_classic_xp_card_box(HDC dc,const ClassicXpProgressionView& xp,int bx
  label(dc,xp.player_label,col1_x,by+43,half_w,20,14,RGB(187,224,240),true,aligned,true);
  label(dc,xp.xp_gained_line,col2_x,by+43,half_w,20,14,RGB(168,242,192),true,aligned,true);
 
- const int bar_x=bx+16,bar_y=by+68,bar_w=bw-32,bar_h=16;
+ const int bar_x=bx+16,bar_y=by+63,bar_w=bw-32,bar_h=13;
  fill(dc,bar_x,bar_y,bar_w,bar_h,RGB(16,38,52));
  const int fw=(bar_w*static_cast<int>(xp.progress_pct))/100;
  if(fw>0) {
@@ -2557,8 +2557,19 @@ void render_classic_xp_card_box(HDC dc,const ClassicXpProgressionView& xp,int bx
  }
  outline(dc,bar_x,bar_y,bar_w,bar_h,bd_col,1);
 
- label(dc,xp.progress_bar_label,col1_x,by+92,half_w,20,13,paper,true,aligned,true);
- label(dc,xp.next_level_hint,col2_x,by+92,half_w,20,13,gold,false,aligned,true);
+ label(dc,xp.progress_bar_label,col1_x,by+79,half_w,17,12,paper,true,aligned,true);
+ label(dc,xp.next_level_hint,col2_x,by+79,half_w,17,12,gold,false,aligned,true);
+ if(!xp.next_stage_teaser.empty()) {
+  const COLORREF ts_bg=(xp.next_stage_kind==ClassicNextStageTeaserKind::campaign_clear) ? RGB(68,52,16)
+   : (xp.next_stage_kind==ClassicNextStageTeaserKind::retry_stage) ? RGB(96,36,32) : RGB(22,74,56);
+  const COLORREF ts_bd=(xp.next_stage_kind==ClassicNextStageTeaserKind::campaign_clear) ? gold
+   : (xp.next_stage_kind==ClassicNextStageTeaserKind::retry_stage) ? RGB(240,152,112) : RGB(96,214,152);
+  const COLORREF ts_fg=(xp.next_stage_kind==ClassicNextStageTeaserKind::campaign_clear) ? RGB(255,232,138)
+   : (xp.next_stage_kind==ClassicNextStageTeaserKind::retry_stage) ? RGB(255,222,188) : RGB(196,255,214);
+  fill(dc,bx+16,by+99,bw-32,18,ts_bg);
+  outline(dc,bx+16,by+99,bw-32,18,ts_bd,1);
+  label(dc,xp.next_stage_teaser,bx+22,by+101,bw-44,14,11,ts_fg,true,centered,true);
+ }
 }
 void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
@@ -3055,7 +3066,7 @@ void render(HDC dc,const App& app) {
  label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
  label(dc,chrome.placeholder_Subline,pitch_left,688,780,24,16,RGB(71,94,82),false,aligned);
  {
-  const auto hk=app.extras.build_hotkey_footer_bar(language);
+  const auto hk=app.extras.build_hotkey_footer_bar(language,app.audio_mixer.is_muted());
   const int f_x=36,f_y=718,f_w=width-72,f_h=28;
   fill(dc,f_x,f_y,f_w,f_h,ink);
   outline(dc,f_x,f_y,f_w,f_h,RGB(72,96,112),1);
@@ -3064,9 +3075,11 @@ void render(HDC dc,const App& app) {
   const UINT f_center=DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0);
   for(std::size_t col=0;col<6u;++col) {
    const int px_box=f_x+8+static_cast<int>(col)*(pill_w+gap);
-   fill(dc,px_box,f_y+3,pill_w,f_h-6,RGB(22,48,64));
-   outline(dc,px_box,f_y+3,pill_w,f_h-6,RGB(86,120,136),1);
-   label(dc,hk.pills[col].full_text,px_box+4,f_y+5,pill_w-8,f_h-10,12,RGB(218,236,226),true,f_center,true);
+   const bool hm=hk.pills[col].highlight_muted;
+   fill(dc,px_box,f_y+3,pill_w,f_h-6,hm ? RGB(122,34,38) : RGB(22,48,64));
+   outline(dc,px_box,f_y+3,pill_w,f_h-6,hm ? RGB(255,196,86) : RGB(86,120,136),1);
+   label(dc,hk.pills[col].full_text,px_box+4,f_y+5,pill_w-8,f_h-10,12,
+         hm ? RGB(255,228,162) : RGB(218,236,226),true,f_center,true);
   }
  }
  if(app.recording)label(dc,chrome.checkpoint_hint,panel_x,627,290,28,17,ink,false,aligned);

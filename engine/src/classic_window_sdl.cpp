@@ -2361,7 +2361,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,xp_v.xp_gained_line,"Match XP",col2_x,by+36,half_w,18,12,
                          SDL_Color{168,242,192,255},true,rtl,false,false);
 
-        const int bar_x=bx+12,bar_y=by+59,bar_w=bw-24,bar_h=14;
+        const int bar_x=bx+12,bar_y=by+55,bar_w=bw-24,bar_h=11;
         fill(renderer,bar_x,bar_y,bar_w,bar_h,SDL_Color{16,38,52,255});
         const int fw=(bar_w*static_cast<int>(xp_v.progress_pct))/100;
         if(fw>0) {
@@ -2372,8 +2372,23 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
         outline(renderer,{bar_x,bar_y,bar_w,bar_h},bd_col);
 
-        cache.draw_label(renderer,xp_v.progress_bar_label,"Progress",col1_x,by+80,half_w,18,11,paper,true,rtl,false,false);
-        cache.draw_label(renderer,xp_v.next_level_hint,"Next Lv Hint",col2_x,by+80,half_w,18,11,gold,false,rtl,false,false);
+        cache.draw_label(renderer,xp_v.progress_bar_label,"Progress",col1_x,by+68,half_w,15,10,paper,true,rtl,false,false);
+        cache.draw_label(renderer,xp_v.next_level_hint,"Next Lv Hint",col2_x,by+68,half_w,15,10,gold,false,rtl,false,false);
+        if(!xp_v.next_stage_teaser.empty()) {
+            const SDL_Color ts_bg=(xp_v.next_stage_kind==ClassicNextStageTeaserKind::campaign_clear) ? SDL_Color{68,52,16,255}
+                : (xp_v.next_stage_kind==ClassicNextStageTeaserKind::retry_stage) ? SDL_Color{96,36,32,255}
+                : SDL_Color{22,74,56,255};
+            const SDL_Color ts_bd=(xp_v.next_stage_kind==ClassicNextStageTeaserKind::campaign_clear) ? gold
+                : (xp_v.next_stage_kind==ClassicNextStageTeaserKind::retry_stage) ? SDL_Color{240,152,112,255}
+                : SDL_Color{96,214,152,255};
+            const SDL_Color ts_fg=(xp_v.next_stage_kind==ClassicNextStageTeaserKind::campaign_clear) ? SDL_Color{255,232,138,255}
+                : (xp_v.next_stage_kind==ClassicNextStageTeaserKind::retry_stage) ? SDL_Color{255,222,188,255}
+                : SDL_Color{196,255,214,255};
+            fill(renderer,bx+12,by+85,bw-24,16,ts_bg);
+            outline(renderer,{bx+12,by+85,bw-24,16},ts_bd);
+            cache.draw_label(renderer,xp_v.next_stage_teaser,ascii_text(xp_v.next_stage_teaser),
+                             bx+16,by+86,bw-32,14,10,ts_fg,true,rtl,true,false);
+        }
     };
     auto draw_goal_log_strip=[&](const ClassicMatchGoalLogView& glog,int x,int y,int w,int h) {
         if(!glog.active || glog.pills.empty() || w<=120 || h<=16)return;
@@ -4433,7 +4448,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,wmsg,amsg,26,678,width-52,32,18,paper,false,rtl,false,true);
         }
     } else {
-        const auto hk=match.extras.build_hotkey_footer_bar(match.language);
+        const auto hk=match.extras.build_hotkey_footer_bar(match.language,match.audio_mixer.is_muted());
         const int f_x=26,f_y=682,f_w=width-52,f_h=26;
         fill(renderer,f_x,f_y,f_w,f_h,ink);
         outline(renderer,{f_x,f_y,f_w,f_h},SDL_Color{72,96,112,255});
@@ -4441,10 +4456,12 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const int pill_w=(f_w-14-gap*5)/6;
         for(std::size_t col=0;col<6u;++col) {
             const int px_box=f_x+7+static_cast<int>(col)*(pill_w+gap);
-            fill(renderer,px_box,f_y+3,pill_w,f_h-6,SDL_Color{22,48,64,255});
-            outline(renderer,{px_box,f_y+3,pill_w,f_h-6},SDL_Color{86,120,136,255});
+            const bool hm=hk.pills[col].highlight_muted;
+            fill(renderer,px_box,f_y+3,pill_w,f_h-6,hm ? SDL_Color{122,34,38,255} : SDL_Color{22,48,64,255});
+            outline(renderer,{px_box,f_y+3,pill_w,f_h-6},hm ? SDL_Color{255,196,86,255} : SDL_Color{86,120,136,255});
             cache.draw_label(renderer,hk.pills[col].full_text,ascii_text(hk.pills[col].full_text),
-                             px_box+4,f_y+4,pill_w-8,f_h-8,11,SDL_Color{218,236,226,255},true,rtl,true,false);
+                             px_box+4,f_y+4,pill_w-8,f_h-8,11,
+                             hm ? SDL_Color{255,228,162,255} : SDL_Color{218,236,226,255},true,rtl,true,false);
         }
     }
     if(match.mod_hook_banner && match.mod_hook_banner->has_notification && match.mod_banner_ticks>0u &&

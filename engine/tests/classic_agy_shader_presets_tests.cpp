@@ -3617,6 +3617,64 @@ void test_block88_campaign_stage_badge_and_restart_pills() {
     CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::japanese).label == L"\u30B9\u30ED\u30FC\u30A4\u30F3");
 }
 
+void test_block90_post_match_next_stage_teaser_and_mute_toolbar() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchContent content{};
+    captain::ClassicMatchFlowState flow{};
+    auto st = make_valid_state(100u, 0u, 2u, 1u, 0u);
+    st.session.phase = captain::FieldSessionPhase::match_result_pending;
+    flow.stage = captain::ClassicMatchFlowStage::finished;
+
+    // 1. Victory on Stage 1 (stage0 = 0) -> NEXT STAGE: S2/34 across EN/AR(RTL)/JA
+    st.session.experience->opponent_stage = 0u;
+    flow.original.stage = 0u;
+    flow.result_route = captain::ClassicResultRoute::home_win_scene;
+    const auto adv_en = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    const auto adv_ar = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::arabic);
+    const auto adv_ja = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::japanese);
+    CHECK(adv_en.next_stage_kind == captain::ClassicNextStageTeaserKind::advance_next && adv_en.next_stage_zero_based == 1u);
+    CHECK(adv_en.next_stage_teaser == L"NEXT STAGE: S2/34");
+    CHECK(adv_ar.next_stage_teaser.find(L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629") != std::wstring::npos);
+    CHECK(adv_ja.next_stage_teaser.find(L"\u6B21\u306E\u8A66\u5408") != std::wstring::npos);
+
+    // 2. Loss on Stage 4 (stage0 = 3) -> RETRY STAGE: S4/34 across EN/AR(RTL)/JA
+    st.session.experience->opponent_stage = 3u;
+    flow.original.stage = 3u;
+    flow.result_route = captain::ClassicResultRoute::loss_scene;
+    const auto ret_en = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    const auto ret_ar = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::arabic);
+    const auto ret_ja = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::japanese);
+    CHECK(ret_en.next_stage_kind == captain::ClassicNextStageTeaserKind::retry_stage && ret_en.next_stage_zero_based == 3u);
+    CHECK(ret_en.next_stage_teaser == L"RETRY STAGE: S4/34");
+    CHECK(ret_ar.next_stage_teaser.find(L"\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u0631\u062D\u0644\u0629") != std::wstring::npos);
+    CHECK(ret_ja.next_stage_teaser.find(L"\u518D\u6311\u6226") != std::wstring::npos);
+
+    // 3. Stage 34 victory (stage0 = 33) -> CAMPAIGN CLEAR (34/34) across EN/AR(RTL)/JA
+    st.session.experience->opponent_stage = 33u;
+    flow.original.stage = 33u;
+    flow.result_route = captain::ClassicResultRoute::home_win_scene;
+    const auto clr_en = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    const auto clr_ar = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::arabic);
+    const auto clr_ja = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::japanese);
+    CHECK(clr_en.next_stage_kind == captain::ClassicNextStageTeaserKind::campaign_clear);
+    CHECK(clr_en.next_stage_teaser == L"CAMPAIGN CLEAR (34/34)");
+    CHECK(clr_ar.next_stage_teaser.find(L"\u0627\u0643\u062A\u0645\u0627\u0644 \u0627\u0644\u0628\u0637\u0648\u0644\u0629") != std::wstring::npos);
+    CHECK(clr_ja.next_stage_teaser.find(L"\u30AD\u30E3\u30F3\u30DA\u30FC\u30F3\u5236\u8987") != std::wstring::npos);
+
+    // 4. Dynamic Bottom Toolbar Mute Indicator across EN/AR(RTL)/JA (unmuted vs muted)
+    const auto unm_en = extras.build_hotkey_footer_bar(captain::ClassicLanguage::english, false);
+    const auto mut_en = extras.build_hotkey_footer_bar(captain::ClassicLanguage::english, true);
+    const auto mut_ar = extras.build_hotkey_footer_bar(captain::ClassicLanguage::arabic, true);
+    const auto mut_ja = extras.build_hotkey_footer_bar(captain::ClassicLanguage::japanese, true);
+    CHECK(!unm_en.audio_muted && !unm_en.pills[4].highlight_muted && unm_en.pills[4].action_text == L"Mute");
+    CHECK(mut_en.audio_muted && mut_en.pills[4].highlight_muted && mut_en.pills[4].action_text == L"Unmute (Muted)");
+    CHECK(mut_ar.audio_muted && mut_ar.pills[1].highlight_muted &&
+          mut_ar.pills[1].action_text.find(L"\u0645\u0643\u062A\u0648\u0645") != std::wstring::npos);
+    CHECK(mut_ja.audio_muted && mut_ja.pills[4].highlight_muted &&
+          mut_ja.pills[4].action_text.find(L"\u6D88\u97F3\u89E3\u9664") != std::wstring::npos);
+}
+
 } // namespace
 
 int main() {
@@ -3666,6 +3724,7 @@ int main() {
         test_block84_synced_f1_keybinds_and_cup_ribbon();
         test_block86_scoreboard_period_tiebreaker_and_audio_cues();
         test_block88_campaign_stage_badge_and_restart_pills();
+        test_block90_post_match_next_stage_teaser_and_mute_toolbar();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

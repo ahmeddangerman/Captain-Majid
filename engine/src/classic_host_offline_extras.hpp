@@ -578,10 +578,12 @@ struct ClassicHotkeyLegendPill {
     std::wstring key_text{};
     std::wstring action_text{};
     std::wstring full_text{};
+    bool highlight_muted = false;
 };
 
 struct ClassicHotkeyFooterView {
     bool right_to_left = false;
+    bool audio_muted = false;
     std::array<ClassicHotkeyLegendPill, 6> pills{};
     std::wstring joined_line{};
 };
@@ -1645,6 +1647,13 @@ struct ClassicSpecialMoveBannerView {
 
 inline std::wstring_view classic_campaign_cup_label(std::uint8_t cup_index, ClassicLanguage lang) noexcept;
 
+enum class ClassicNextStageTeaserKind : std::uint8_t {
+    none = 0,
+    advance_next = 1,
+    campaign_clear = 2,
+    retry_stage = 3
+};
+
 struct ClassicXpProgressionView {
     bool active = false;
     bool right_to_left = false;
@@ -1661,6 +1670,8 @@ struct ClassicXpProgressionView {
     bool cup_milestone_ribbon = false;
     bool champion_ribbon = false;
     std::uint8_t cleared_cup_index = 0u;
+    ClassicNextStageTeaserKind next_stage_kind = ClassicNextStageTeaserKind::none;
+    std::uint8_t next_stage_zero_based = 0u;
     std::wstring header_label{};
     std::wstring player_label{};
     std::wstring xp_gained_line{};
@@ -1668,6 +1679,7 @@ struct ClassicXpProgressionView {
     std::wstring progress_bar_label{};
     std::wstring next_level_hint{};
     std::wstring cup_ribbon_badge{};
+    std::wstring next_stage_teaser{};
 };
 
 struct ClassicRadarMarker {
@@ -4465,6 +4477,51 @@ public:
                 break;
             }
         }
+
+        if (is_champion) {
+            out.next_stage_kind = ClassicNextStageTeaserKind::campaign_clear;
+            out.next_stage_zero_based = 33u;
+            out.next_stage_teaser = std::wstring(extras_pick(
+                lang,
+                L"CAMPAIGN CLEAR (34/34)",
+                L"\u0627\u0643\u062A\u0645\u0627\u0644 \u0627\u0644\u0628\u0637\u0648\u0644\u0629 (\u202A34/34\u202C)",
+                L"\u30AD\u30E3\u30F3\u30DA\u30FC\u30F3\u5236\u8987 (34/34)"));
+        } else if (won_or_adv || !route.has_value()) {
+            const std::uint8_t next0 = (last_result && last_result->resumed_stage26)
+                ? std::min<std::uint8_t>(*last_result->resumed_stage26, 33u)
+                : std::min<std::uint8_t>(static_cast<std::uint8_t>(stage0 + 1u), 33u);
+            out.next_stage_kind = ClassicNextStageTeaserKind::advance_next;
+            out.next_stage_zero_based = next0;
+            const std::wstring next_n = std::to_wstring(static_cast<unsigned>(next0) + 1u);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.next_stage_teaser = L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629: \u202A" + next_n + L"/34\u202C";
+                break;
+            case ClassicLanguage::japanese:
+                out.next_stage_teaser = L"\u6B21\u306E\u8A66\u5408: \u7B2C" + next_n + L"\u6226";
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.next_stage_teaser = L"NEXT STAGE: S" + next_n + L"/34";
+                break;
+            }
+        } else {
+            out.next_stage_kind = ClassicNextStageTeaserKind::retry_stage;
+            out.next_stage_zero_based = stage0;
+            const std::wstring cur_n = std::to_wstring(static_cast<unsigned>(stage0) + 1u);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.next_stage_teaser = L"\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u0631\u062D\u0644\u0629: \u202A" + cur_n + L"/34\u202C";
+                break;
+            case ClassicLanguage::japanese:
+                out.next_stage_teaser = L"\u518D\u6311\u6226: \u7B2C" + cur_n + L"\u6226";
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.next_stage_teaser = L"RETRY STAGE: S" + cur_n + L"/34";
+                break;
+            }
+        }
         return out;
     }
 
@@ -5600,7 +5657,7 @@ public:
         ClassicLanguage lang,
         const ClassicNameBankOverride* custom_names = nullptr) const;
 
-    ClassicHotkeyFooterView build_hotkey_footer_bar(ClassicLanguage lang) const;
+    ClassicHotkeyFooterView build_hotkey_footer_bar(ClassicLanguage lang, bool muted = false) const;
 
     ClassicGoalAtmosphereFx& goal_fx() noexcept { return goal_fx_; }
     const ClassicGoalAtmosphereFx& goal_fx() const noexcept { return goal_fx_; }
@@ -8319,17 +8376,21 @@ inline ClassicStoryCutsceneView ClassicHostOfflineExtras::build_story_cutscene_v
     return out;
 }
 
-inline ClassicHotkeyFooterView ClassicHostOfflineExtras::build_hotkey_footer_bar(ClassicLanguage lang) const {
+inline ClassicHotkeyFooterView ClassicHostOfflineExtras::build_hotkey_footer_bar(ClassicLanguage lang, bool muted) const {
     ClassicHotkeyFooterView out{};
     const bool rtl = is_classic_rtl(lang);
     out.right_to_left = rtl;
+    out.audio_muted = muted;
     const std::wstring tactics_k = ClassicKeybindHelpOverlay::format_physical_key_name(custom_keybinds_.tactics_vk, lang);
+    const std::wstring_view mute_lbl = muted
+        ? extras_pick(lang, L"Unmute (Muted)", L"\u0625\u0644\u063A\u0627\u0621 \u0627\u0644\u0643\u062A\u0645 (\u0645\u0643\u062A\u0648\u0645)", L"\u6D88\u97F3\u89E3\u9664 (\u6D88\u97F3\u4E2D)")
+        : extras_pick(lang, L"Mute", L"\u0643\u062A\u0645", L"\u6D88\u97F3");
     const std::array<std::pair<std::wstring, std::wstring_view>, 6> items{{
         {L"F1", extras_pick(lang, L"Controls", L"\u0627\u0644\u062A\u062D\u0643\u0645", L"\u64CD\u4F5C")},
         {L"F2", extras_pick(lang, L"Lang", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E")},
         {L"F6", extras_pick(lang, L"Shader", L"\u0627\u0644\u0645\u0638\u0647\u0631", L"\u63CF\u753B")},
         {tactics_k, extras_pick(lang, L"Tactics", L"\u0627\u0644\u062E\u0637\u0637", L"\u4F5C\u6226")},
-        {L"M", extras_pick(lang, L"Mute", L"\u0643\u062A\u0645", L"\u6D88\u97F3")},
+        {L"M", mute_lbl},
         {L"F11", extras_pick(lang, L"Replay", L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u30EA\u30D7\u30EC\u30A4")},
     }};
     for (std::size_t col = 0u; col < 6u; ++col) {
@@ -8337,6 +8398,7 @@ inline ClassicHotkeyFooterView ClassicHostOfflineExtras::build_hotkey_footer_bar
         auto& pill = out.pills[col];
         pill.key_text = items[src].first;
         pill.action_text = std::wstring(items[src].second);
+        pill.highlight_muted = muted && (src == 4u);
         pill.full_text = rtl
             ? (pill.action_text + L" \u202A" + pill.key_text + L"\u202C")
             : (pill.key_text + L" " + pill.action_text);
