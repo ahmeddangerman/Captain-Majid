@@ -2266,6 +2266,66 @@ void test_block52_set_piece_and_pk_shootout_hud() {
     CHECK(prev_ar.active && prev_ar.right_to_left && prev_ar.display_right_marks == (std::array<wchar_t, 5>{L'-', L'-', L'O', L'X', L'O'}));
 }
 
+void test_block54_special_move_guts_preview_and_cutscene_strip() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::MatchContent content{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.roster[10].type = 1u;
+    st.session.current.field.roster[10].stamina = 400u;
+
+    // 1. Inactive by default when no SpecialMoveMenuState and no --preview-special-banner.
+    const auto idle = extras.build_special_move_banner(st, content, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Active SpecialMoveMenuState (inspected affordable vs denied Insufficient Guts).
+    captain::SpecialMoveMenuState menu{};
+    menu.actor_slot = 10u;
+    menu.name_space = captain::SpecialMoveNamespace::field_attack;
+    menu.action = 0u;
+    menu.chooser.special_options = {1u};
+    menu.chooser.cursor = 1u;
+    menu.chooser.result = std::uint8_t{1u};
+    menu.selected_raw_subtype = std::uint8_t{1u};
+    menu.inspection = captain::SpecialMoveMenuInspection{180u, 1u, 0u, true};
+    menu.stage = captain::SpecialMoveMenuStage::inspected;
+    st.session.special_move_context.emplace();
+    st.session.special_move_context->menu = menu;
+
+    const auto ok_en = extras.build_special_move_banner(st, content, captain::ClassicLanguage::english);
+    CHECK(ok_en.active && ok_en.affordable && ok_en.move_cost == 180u && ok_en.after_guts == 220u);
+    CHECK(ok_en.status_badge == L"READY");
+    CHECK(ok_en.cost_pill_text == L"Cost: 180 Guts \u2192 After: 220");
+    CHECK(!ok_en.portrait.mirror_horizontal && ok_en.portrait.visible);
+
+    // Denied (Insufficient Guts) state across EN / AR RTL / JA.
+    st.session.current.field.roster[10].stamina = 100u;
+    st.session.special_move_context->menu->inspection = captain::SpecialMoveMenuInspection{180u, 1u, 0u, false};
+    st.session.special_move_context->menu->stage = captain::SpecialMoveMenuStage::denied;
+
+    const auto low_en = extras.build_special_move_banner(st, content, captain::ClassicLanguage::english);
+    CHECK(low_en.active && !low_en.affordable && low_en.after_guts == 0u);
+    CHECK(low_en.status_badge == L"Insufficient Guts");
+
+    const auto low_ar = extras.build_special_move_banner(st, content, captain::ClassicLanguage::arabic);
+    CHECK(low_ar.active && low_ar.right_to_left && !low_ar.affordable && low_ar.portrait.mirror_horizontal);
+    CHECK(low_ar.status_badge == L"\u0644\u064A\u0627\u0642\u0629 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629");
+
+    const auto low_ja = extras.build_special_move_banner(st, content, captain::ClassicLanguage::japanese);
+    CHECK(low_ja.active && !low_ja.right_to_left && !low_ja.affordable);
+    CHECK(low_ja.status_badge == L"\u30AC\u30C3\u30C4\u4E0D\u8DB3");
+
+    // 3. --preview-special-banner populates clean preview without touching real match state.
+    st.session.special_move_context.reset();
+    st.session.current.field.roster[10].stamina = 400u;
+    extras.set_preview_special_banner(true);
+    CHECK(extras.preview_special_banner());
+    const auto prev_en = extras.build_special_move_banner(st, content, captain::ClassicLanguage::english);
+    CHECK(prev_en.active && prev_en.affordable && prev_en.is_cutscene_active && prev_en.move_cost == 240u && prev_en.after_guts == 160u);
+}
+
 } // namespace
 
 int main() {
@@ -2297,6 +2357,7 @@ int main() {
         test_block48_frontend_dashboard_polish();
         test_block50_password_overlay_polish();
         test_block52_set_piece_and_pk_shootout_hud();
+        test_block54_special_move_guts_preview_and_cutscene_strip();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

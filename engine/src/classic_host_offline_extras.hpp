@@ -1564,6 +1564,25 @@ struct ClassicSetPieceHudView {
     std::array<wchar_t, 5> display_right_marks{{L'-', L'-', L'-', L'-', L'-'}};
 };
 
+struct ClassicSpecialMoveBannerView {
+    bool active = false;
+    bool right_to_left = false;
+    bool affordable = true;
+    bool is_cutscene_active = false;
+    std::uint8_t actor_slot = 0u;
+    std::uint8_t move_ordinal = 0u;
+    std::uint16_t current_guts = 0u;
+    std::uint16_t move_cost = 0u;
+    std::uint16_t after_guts = 0u;
+    std::wstring actor_name{};
+    std::wstring move_name{};
+    std::wstring cost_pill_text{};
+    std::wstring status_badge{};
+    std::wstring dramatic_header{};
+    std::wstring cutscene_strip{};
+    ClassicStoryPortraitSlotView portrait{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2538,6 +2557,149 @@ public:
     bool preview_set_piece() const noexcept { return preview_set_piece_; }
     void set_preview_set_piece(bool enabled) noexcept { preview_set_piece_ = enabled; }
 
+    bool preview_special_banner() const noexcept { return preview_special_banner_; }
+    void set_preview_special_banner(bool enabled) noexcept { preview_special_banner_ = enabled; }
+
+    ClassicSpecialMoveBannerView build_special_move_banner(
+        const MatchRuntimeState& state,
+        const MatchContent& content,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr) const {
+        ClassicSpecialMoveBannerView out{};
+        const bool rtl = is_classic_rtl(lang);
+        out.right_to_left = rtl;
+        const auto& session = state.session;
+        const auto& field = session.current.field;
+
+        const bool has_menu = session.special_move_context && session.special_move_context->menu;
+        if (!has_menu && !preview_special_banner_) {
+            return out;
+        }
+
+        out.active = true;
+        if (has_menu) {
+            const auto& menu = *session.special_move_context->menu;
+            out.actor_slot = menu.actor_slot < 22u ? menu.actor_slot : std::uint8_t{0u};
+            const auto& p = field.roster[out.actor_slot];
+            out.current_guts = p.stamina;
+            out.move_ordinal = menu.chooser.cursor;
+            out.move_name = classic_special_move_label(out.move_ordinal, lang);
+            out.actor_name = classic_player_type_name(p.type, lang, name_overrides);
+
+            out.portrait.visible = true;
+            out.portrait.active = true;
+            out.portrait.actor_id = p.type;
+            out.portrait.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(p.type));
+            out.portrait.expression = "determined";
+            out.portrait.team_id = out.actor_slot < 11u ? 0u : 3u;
+            out.portrait.away_kit = out.actor_slot >= 11u;
+            out.portrait.mirror_horizontal = rtl;
+
+            if (menu.inspection) {
+                out.move_cost = menu.inspection->raw_cost;
+                out.affordable = menu.inspection->affordable && (menu.stage != SpecialMoveMenuStage::denied);
+            } else {
+                const bool attack = (menu.name_space == SpecialMoveNamespace::field_attack);
+                std::uint8_t raw = 0u;
+                if (menu.selected_raw_subtype) {
+                    raw = *menu.selected_raw_subtype;
+                } else if (menu.chooser.cursor > 0u &&
+                           static_cast<std::size_t>(menu.chooser.cursor - 1u) < menu.chooser.special_options.size()) {
+                    raw = menu.chooser.special_options[menu.chooser.cursor - 1u];
+                }
+                const bool ordinary_exempt = (raw == 0u) && (!attack || (menu.action != 0u && menu.action != 3u));
+                std::uint16_t looked_cost = 0u;
+                if (!ordinary_exempt && content.data) {
+                    const auto& table = attack ? content.data->attack : content.data->defense;
+                    if (menu.action < table.moves.size() && raw < table.moves[menu.action].size()) {
+                        const auto& row = table.moves[menu.action][raw];
+                        looked_cost = static_cast<std::uint16_t>(
+                            unsigned(row.cost_low) | ((unsigned(row.cost_high_flags) & 3u) << 8u));
+                    }
+                }
+                out.move_cost = looked_cost;
+                out.affordable = ordinary_exempt || (out.current_guts >= out.move_cost);
+                if (menu.stage == SpecialMoveMenuStage::denied) {
+                    out.affordable = false;
+                }
+            }
+            out.is_cutscene_active =
+                menu.stage == SpecialMoveMenuStage::normalized ||
+                menu.stage == SpecialMoveMenuStage::story_pending ||
+                menu.stage == SpecialMoveMenuStage::story_prepared;
+        } else {
+            out.actor_slot = field.ball_owner < 22u ? field.ball_owner : std::uint8_t{10u};
+            const auto& p = field.roster[out.actor_slot];
+            out.current_guts = preview_low_guts_ ? std::uint16_t{120u} : p.stamina;
+            out.move_ordinal = 1u;
+            out.move_name = classic_special_move_label(1u, lang);
+            out.actor_name = classic_player_type_name(p.type, lang, name_overrides);
+            out.move_cost = 240u;
+            out.affordable = (out.current_guts >= out.move_cost);
+            out.is_cutscene_active = true;
+
+            out.portrait.visible = true;
+            out.portrait.active = true;
+            out.portrait.actor_id = p.type;
+            out.portrait.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(p.type));
+            out.portrait.expression = out.affordable ? "determined" : "strained";
+            out.portrait.team_id = out.actor_slot < 11u ? 0u : 3u;
+            out.portrait.away_kit = out.actor_slot >= 11u;
+            out.portrait.mirror_horizontal = rtl;
+        }
+
+        out.after_guts = (out.affordable && out.current_guts >= out.move_cost)
+            ? static_cast<std::uint16_t>(out.current_guts - out.move_cost)
+            : std::uint16_t{0u};
+
+        const auto fmt_num = [&](unsigned v) -> std::wstring {
+            const std::wstring s = std::to_wstring(v);
+            return rtl ? (L"\u202A" + s + L"\u202C") : s;
+        };
+        const std::wstring cost_s = fmt_num(out.move_cost);
+        const std::wstring after_s = fmt_num(out.after_guts);
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.cost_pill_text = L"\u0627\u0644\u062A\u0643\u0644\u0641\u0629: " + cost_s +
+                L" \u0644\u064A\u0627\u0642\u0629 \u2190 \u0627\u0644\u0645\u062A\u0628\u0642\u064A: " + after_s;
+            break;
+        case ClassicLanguage::japanese:
+            out.cost_pill_text = L"\u6D88\u8CBB: " + cost_s + L" \u30AC\u30C3\u30C4 \u2192 \u6B8B\u308A: " + after_s;
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.cost_pill_text = L"Cost: " + cost_s + L" Guts \u2192 After: " + after_s;
+            break;
+        }
+
+        out.dramatic_header = std::wstring(extras_pick(
+            lang,
+            L"SIGNATURE TECHNIQUE",
+            L"\u062A\u0642\u0646\u064A\u0629 \u062E\u0627\u0635\u0629 \u0645\u0645\u064A\u0632\u0629",
+            L"\u5FC5\u6BBA\u6280\u30AB\u30C3\u30C8\u30A4\u30F3"));
+
+        out.status_badge = out.affordable
+            ? std::wstring(extras_pick(lang, L"READY", L"\u062C\u0627\u0647\u0632", L"\u767A\u52D5\u53EF"))
+            : std::wstring(extras_pick(
+                lang,
+                L"Insufficient Guts",
+                L"\u0644\u064A\u0627\u0642\u0629 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629",
+                L"\u30AC\u30C3\u30C4\u4E0D\u8DB3"));
+
+        out.cutscene_strip = out.affordable
+            ? std::wstring(extras_pick(
+                lang,
+                L"Special technique armed \u2014 dramatic cutscene sequence ready!",
+                L"\u0627\u0644\u062A\u0642\u0646\u064A\u0629 \u0627\u0644\u062E\u0627\u0635\u0629 \u062C\u0627\u0647\u0632\u0629 \u0644\u0644\u062A\u0646\u0641\u064A\u0630 \u0628\u0643\u0627\u0645\u0644 \u0627\u0644\u0637\u0627\u0642\u0629!",
+                L"\u5FC5\u6BBA\u6280\u30AB\u30C3\u30C8\u30A4\u30F3\u6E96\u5099\u5B8C\u4E86 \u2014 \u5168\u529B\u767A\u52D5\uFF01"))
+            : std::wstring(extras_pick(
+                lang,
+                L"Insufficient Guts \u2014 choose Normal Move or conserve stamina.",
+                L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629 \u2014 \u0627\u062E\u062A\u0631 \u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0639\u0627\u062F\u064A\u0629 \u0623\u0648 \u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u0627\u0644\u0644\u064A\u0627\u0642\u0629.",
+                L"\u30AC\u30C3\u30C4\u4E0D\u8DB3 \u2014 \u901A\u5E38\u30E0\u30FC\u30D6\u3092\u9078\u3076\u304B\u4F53\u529B\u3092\u6E29\u5B58\u3057\u3066\u304F\u3060\u3055\u3044\u3002"));
+        return out;
+    }
+
     static std::wstring_view set_piece_kind_label(ClassicSetPieceKind kind, ClassicLanguage lang) noexcept {
         switch (kind) {
         case ClassicSetPieceKind::corner_kick:
@@ -2974,6 +3136,7 @@ private:
     bool preview_muted_ = false;
     bool preview_stats_compare_ = false;
     bool preview_set_piece_ = false;
+    bool preview_special_banner_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};

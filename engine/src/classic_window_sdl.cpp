@@ -111,6 +111,7 @@ struct Options {
     bool frontend_preview=false;
     bool password_preview=false;
     bool set_piece_preview=false;
+    bool special_banner_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -180,6 +181,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-set-piece" && !result.set_piece_preview) {
             result.set_piece_preview=true;
+            continue;
+        }
+        if(option=="--preview-special-banner" && !result.special_banner_preview) {
+            result.special_banner_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -716,6 +721,9 @@ void load(Match& match,const Options& options) {
     }
     if(options.set_piece_preview) {
         match.extras.set_preview_set_piece(true);
+    }
+    if(options.special_banner_preview) {
+        match.extras.set_preview_special_banner(true);
     }
     if(options.focus_pause_preview) {
         match.extras.set_focus_loss_paused(true);
@@ -2324,6 +2332,61 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 }
             }
         }
+        const auto spb=match.extras.build_special_move_banner(
+            state,match.content,match.language,match.mod_manager.name_overrides(match.language));
+        if(!pbanner.active && spb.active) {
+            const int bx=pitch.x+10,by=pitch.y+pitch.h-98,bw=pitch.w-20,bh=88;
+            const SDL_Color bd_col=spb.affordable ? gold : SDL_Color{240,108,104,255};
+            fill(renderer,bx,by,bw,bh,ink);
+            outline(renderer,{bx,by,bw,bh},bd_col);
+            outline(renderer,{bx+2,by+2,bw-4,bh-4},spb.affordable ? SDL_Color{178,66,54,255} : SDL_Color{140,42,46,255});
+            fill(renderer,bx+6,by+25,bw-12,2,SDL_Color{48,88,108,255});
+            fill(renderer,bx+6,by+bh-22,bw-12,2,SDL_Color{48,88,108,255});
+
+            constexpr int p_size=64;
+            const int px_port=rtl ? (bx+bw-8-p_size) : (bx+8);
+            const auto* spr=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
+            outline(renderer,{px_port-1,by+11,p_size+2,p_size+2},bd_col);
+            cache.draw_portrait_surface(
+                renderer,4u,match.story.render_portrait_surface(spb.portrait,ClassicPixelFormat::bgra8888,2,spr),
+                px_port,by+12,p_size);
+
+            const int tx=rtl ? (bx+10) : (px_port+p_size+10);
+            const int tw=std::max(160,bw-20-p_size-8);
+            constexpr int badge_w=112,tag_w=166;
+            const int bdg_x=rtl ? tx : (tx+tw-badge_w);
+            const int hdr_x=rtl ? (tx+badge_w+6) : tx;
+            const int hdr_w=std::max(150,tw-badge_w-6);
+
+            const int tag_x=rtl ? (hdr_x+hdr_w-tag_w) : hdr_x;
+            const int act_x=rtl ? hdr_x : (hdr_x+tag_w+6);
+            const int act_w=std::max(40,hdr_w-tag_w-6);
+            fill(renderer,tag_x,by+5,tag_w,18,SDL_Color{116,38,38,255});
+            outline(renderer,{tag_x,by+5,tag_w,18},gold);
+            cache.draw_label(renderer,spb.dramatic_header,"SIGNATURE TECHNIQUE",
+                             tag_x+3,by+7,tag_w-6,15,9,gold,true,rtl,true,false);
+            cache.draw_label(renderer,spb.actor_name,"Actor",act_x,by+6,act_w,16,11,
+                             SDL_Color{187,224,240,255},true,rtl,false,false);
+
+            const SDL_Color st_bg=spb.affordable ? SDL_Color{22,82,56,255} : SDL_Color{104,28,34,255};
+            const SDL_Color st_fg=spb.affordable ? SDL_Color{190,255,212,255} : SDL_Color{255,198,196,255};
+            fill(renderer,bdg_x,by+6,badge_w,18,st_bg);
+            outline(renderer,{bdg_x,by+6,badge_w,18},bd_col);
+            cache.draw_label(renderer,spb.status_badge,ascii_text(spb.status_badge),
+                             bdg_x+3,by+7,badge_w-6,16,10,st_fg,true,rtl,true,false);
+
+            const int move_w=std::max(80,tw/2-6);
+            const int cost_w=tw-move_w-6;
+            const int move_x=rtl ? (tx+cost_w+6) : tx;
+            const int cost_x=rtl ? tx : (tx+move_w+6);
+            cache.draw_label(renderer,spb.move_name,"Special Move",move_x,by+29,move_w,22,14,gold,true,rtl,false,false);
+            fill(renderer,cost_x,by+29,cost_w,22,SDL_Color{20,46,64,255});
+            outline(renderer,{cost_x,by+29,cost_w,22},bd_col);
+            cache.draw_label(renderer,spb.cost_pill_text,"Cost Guts",cost_x+4,by+31,cost_w-8,18,11,
+                             spb.affordable ? SDL_Color{180,248,208,255} : SDL_Color{255,176,168,255},true,rtl,true,false);
+
+            cache.draw_label(renderer,spb.cutscene_strip,"Dramatic Strip",tx,by+bh-20,tw,16,10,paper,false,rtl,false,false);
+        }
     }
     if(match.extras.campaign_loop().intro_active()) {
         const auto intro=match.extras.campaign_loop().build_intro_view(match.language,match.extras.difficulty().id);
@@ -2707,7 +2770,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,view.title,"ORIGINAL NES PASSWORD",bx+14,by+4,bw-28,19,13,gold,true,rtl,true,false);
 
         if(!view.current_password_line.empty()) {
-            cache.draw_label(renderer,view.current_header,"Current Campaign Password:",bx+16,by+23,bw-32,16,9,
+            cache.draw_label(renderer,view.current_header,"Campaign Code",bx+16,by+23,bw-32,16,9,
                              SDL_Color{187,212,198,255},false,rtl,false,false);
             fill(renderer,bx+16,by+40,bw-32,20,SDL_Color{26,50,66,255});
             outline(renderer,{bx+16,by+40,bw-32,20},paper);

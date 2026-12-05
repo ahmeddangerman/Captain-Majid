@@ -2740,6 +2740,58 @@ void render(HDC dc,const App& app) {
     }
    }
   }
+  const auto spb=app.extras.build_special_move_banner(
+   state,app.content,language,app.mod_manager.name_overrides(language));
+  if(!pbanner.active && spb.active) {
+   const bool rtl=spb.right_to_left;
+   const UINT reading=rtl ? DT_RTLREADING : 0;
+   const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+   const UINT centered=DT_TOP|DT_CENTER|reading;
+   const int bx=pitch_left+42,by=pitch_y+pitch_h-116,bw=pitch_w-84,bh=104;
+   const COLORREF bd_col=spb.affordable ? gold : RGB(240,108,104);
+   fill(dc,bx,by,bw,bh,ink);
+   outline(dc,bx,by,bw,bh,bd_col,2);
+   outline(dc,bx+3,by+3,bw-6,bh-6,spb.affordable ? RGB(178,66,54) : RGB(140,42,46),1);
+
+   fill(dc,bx+8,by+28,bw-16,2,RGB(48,88,108));
+   fill(dc,bx+8,by+bh-28,bw-16,2,RGB(48,88,108));
+
+   constexpr int p_size=76;
+   const int px_port=rtl ? (bx+bw-12-p_size) : (bx+12);
+   render_classic_story_portrait_card(dc,app,spb.portrait,px_port,by+14,p_size);
+
+   const int tx=rtl ? (bx+14) : (px_port+p_size+14);
+   const int tw=bw-26-p_size-14;
+   constexpr int badge_w=154,tag_w=148;
+   const int bdg_x=rtl ? tx : (tx+tw-badge_w);
+   const int hdr_x=rtl ? (tx+badge_w+10) : tx;
+   const int hdr_w=std::max(160,tw-badge_w-10);
+   const int tag_x=rtl ? (hdr_x+hdr_w-tag_w) : hdr_x;
+   const int actor_x=rtl ? hdr_x : (hdr_x+tag_w+8);
+   const int actor_w=std::max(60,hdr_w-tag_w-8);
+
+   fill(dc,tag_x,by+8,tag_w,18,RGB(116,38,38));
+   outline(dc,tag_x,by+8,tag_w,18,gold,1);
+   label(dc,spb.dramatic_header,tag_x+4,by+10,tag_w-8,14,11,gold,true,centered,true);
+   label(dc,spb.actor_name,actor_x,by+9,actor_w,18,13,RGB(187,224,240),true,aligned,true);
+
+   const COLORREF st_bg=spb.affordable ? RGB(22,82,56) : RGB(104,28,34);
+   const COLORREF st_fg=spb.affordable ? RGB(190,255,212) : RGB(255,198,196);
+   fill(dc,bdg_x,by+8,badge_w,22,st_bg);
+   outline(dc,bdg_x,by+8,badge_w,22,bd_col,1);
+   label(dc,spb.status_badge,bdg_x+4,by+11,badge_w-8,16,12,st_fg,true,centered,true);
+
+   const int move_w=tw/2-8;
+   const int cost_w=tw-move_w-8;
+   const int move_x=rtl ? (tx+cost_w+8) : tx;
+   const int cost_x=rtl ? tx : (tx+move_w+8);
+   label(dc,spb.move_name,move_x,by+34,move_w,24,18,gold,true,rtl ? (DT_TOP|DT_RTLREADING|DT_RIGHT) : (DT_TOP|DT_LEFT),true);
+   fill(dc,cost_x,by+34,cost_w,24,RGB(20,46,64));
+   outline(dc,cost_x,by+34,cost_w,24,bd_col,1);
+   label(dc,spb.cost_pill_text,cost_x+6,by+37,cost_w-12,18,13,spb.affordable ? RGB(180,248,208) : RGB(255,176,168),true,centered,true);
+
+   label(dc,spb.cutscene_strip,tx,by+bh-24,tw,18,12,paper,false,aligned,true);
+  }
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.extras.campaign_loop().intro_active())render_classic_campaign_intro_overlay(dc,app,language,pitch_left);
@@ -4915,7 +4967,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4962,6 +5014,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-frontend" && !launch_frontend_preview)launch_frontend_preview=true;
    else if(option==L"--preview-password" && !launch_password_preview)launch_password_preview=true;
    else if(option==L"--preview-set-piece" && !launch_set_piece_preview)launch_set_piece_preview=true;
+   else if(option==L"--preview-special-banner" && !launch_special_banner_preview)launch_special_banner_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -5114,6 +5167,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(launch_keybinds_preview)app->extras.mutable_keybind_help().open();
   if(launch_set_piece_preview)app->extras.set_preview_set_piece(true);
+  if(launch_special_banner_preview)app->extras.set_preview_special_banner(true);
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;
