@@ -1,6 +1,7 @@
 #include "captain/keeper_session.hpp"
 #include "captain/area_shot_continuation.hpp"
 #include "opponent_area_shot_session_tests.hpp"
+#include <memory>
 
 namespace {
 using namespace captain;
@@ -97,36 +98,36 @@ void validates_area_shot_keeper_decisions() {
     }
 }
 
-void verifies_cursor_lifetime_and_stunned_decisions() {
-    auto data = content();
-    for (const auto side : {std::uint8_t{0}, std::uint8_t{11}}) {
-        auto pending = entry(side, false);
-        pending.area_defender_cursor = 5;
-        auto ready = prepare_session_keeper_entry(pending);
-        require(ready.area_defender_cursor == 5, "Normal entry reset the cursor before comparison");
-        const auto compared = resolve_prepared_session_keeper(ready, 0, 0, 3, data);
-        require(!compared.area_defender_cursor, "Normal keeper comparison retained an earlier cursor");
-        roundtrip(compared);
-        for (const auto roll : {std::uint8_t{15}, std::uint8_t{16}}) {
-            auto stunned = pending;
-            stunned.current.field.keepers[side == 0 ? 1 : 0].stun = 7;
-            stunned.current.field.random_first = roll;
-            auto start = prepare_session_keeper_entry(stunned);
-            require(start.area_defender_cursor == 5, "Stunned entry reset the cursor before comparison");
-            const auto decided = resolve_session_stunned_keeper(start, {16, 0});
-            require(decided.phase == FieldSessionPhase::stunned_keeper_decided &&
-                decided.keeper_decision->result_code == (roll == 15) && !decided.area_defender_cursor &&
-                decided.current.field.roster[side ^ 11u].stamina == 60,
-                "Stunned comparison changed stamina or used the wrong threshold/cursor");
-            roundtrip(decided);
-            auto stale = decided;
-            stale.area_defender_cursor = 1;
-            bool rejected = false;
-            try { roundtrip(stale); } catch (const std::invalid_argument&) { rejected = true; }
-            require(rejected, "Completed stunned decision retained a pre-comparison cursor in its snapshot");
-            rejects_unchanged(decided, [&] { resolve_session_stunned_keeper(decided, {16, 0}); });
-        }
+void verifies_stunned_side(std::uint8_t side, const ShotContent& data) {
+    auto pending = entry(side, false);
+    pending.area_defender_cursor = 5;
+    auto ready = prepare_session_keeper_entry(pending);
+    require(ready.area_defender_cursor == 5, "Normal entry reset the cursor before comparison");
+    const auto compared = resolve_prepared_session_keeper(ready, 0, 0, 3, data);
+    require(!compared.area_defender_cursor, "Normal keeper comparison retained an earlier cursor");
+    roundtrip(compared);
+    for (const auto roll : {std::uint8_t{15}, std::uint8_t{16}}) {
+        auto stunned = pending;
+        stunned.current.field.keepers[side == 0 ? 1 : 0].stun = 7;
+        stunned.current.field.random_first = roll;
+        auto start = prepare_session_keeper_entry(stunned);
+        require(start.area_defender_cursor == 5, "Stunned entry reset the cursor before comparison");
+        const auto decided = resolve_session_stunned_keeper(start, {16, 0});
+        require(decided.phase == FieldSessionPhase::stunned_keeper_decided &&
+            decided.keeper_decision->result_code == (roll == 15) && !decided.area_defender_cursor &&
+            decided.current.field.roster[side ^ 11u].stamina == 60,
+            "Stunned comparison changed stamina or used the wrong threshold/cursor");
+        roundtrip(decided);
+        auto stale = decided;
+        stale.area_defender_cursor = 1;
+        bool rejected = false;
+        try { roundtrip(stale); } catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "Completed stunned decision retained a pre-comparison cursor in its snapshot");
+        rejects_unchanged(decided, [&] { resolve_session_stunned_keeper(decided, {16, 0}); });
     }
+}
+
+void verifies_stunned_area() {
     auto area = entry(11, true);
     area.current.field.keepers[0].stun = 9;
     const auto ready = prepare_session_keeper_entry(area);
@@ -134,6 +135,14 @@ void verifies_cursor_lifetime_and_stunned_decisions() {
     require(decided.area_defender_cursor == 0 && decided.action->cursor == 2 &&
         decided.area_sequence_result == 0, "Stunned comparison discarded the completed area prefix");
     roundtrip(decided);
+}
+
+void verifies_cursor_lifetime_and_stunned_decisions() {
+    auto data = std::make_unique<ShotContent>(content());
+    for (const auto side : {std::uint8_t{0}, std::uint8_t{11}}) {
+        verifies_stunned_side(side, *data);
+    }
+    verifies_stunned_area();
 }
 
 void resolves_ai_choice_and_preserves_critical_bit() {

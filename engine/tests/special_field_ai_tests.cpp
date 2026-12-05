@@ -2,6 +2,7 @@
 #include "captain/defender_selection.hpp"
 #include "captain/phase_session_io.hpp"
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -135,14 +136,19 @@ void generic_carrier_preserves_raw_catalog_namespace() {
         "Generic carrier used the resolved candidate type for catalog admission");
 }
 void legacy_ordinary_path_and_action_only_wrapper_remain_explicit() {
-    auto c=content(3);c.special_moves.reset();c.ai_field_choice->empty_action2_options=std::array<std::uint8_t,118>{};
-    c.ai_field_choice->empty_action2_options->fill(1);const auto s=state();
-    const auto ordinary=choose_field_encounter_attack(s,c).state;
+    auto c=std::make_unique<ShotContent>(content(3));c->special_moves.reset();
+    c->ai_field_choice->empty_action2_options=std::array<std::uint8_t,118>{};
+    c->ai_field_choice->empty_action2_options->fill(1);
+    const auto s=std::make_unique<PhaseSessionState>(state());
+    const auto ordinary=choose_field_encounter_attack(*s,*c).state;
     require(ordinary.action->action==2 && ordinary.recovery->attack_subtype==0,"Old ordinary pack admission changed");
-    auto defense=state(true);auto ordinary_content=content(0);ordinary_content.special_moves.reset();
-    require(choose_field_encounter_defense(defense,12,ordinary_content)==1,"Old ordinary defense wrapper changed");
-    rejects([&]{(void)choose_field_encounter_defense(defense,12,content(0));});
-    rejects([&]{(void)choose_field_encounter_attack(s,content(9u));});
+    auto defense=std::make_unique<PhaseSessionState>(state(true));
+    auto ordinary_content=std::make_unique<ShotContent>(content(0));ordinary_content->special_moves.reset();
+    require(choose_field_encounter_defense(*defense,12,*ordinary_content)==1,"Old ordinary defense wrapper changed");
+    c=std::make_unique<ShotContent>(content(0));
+    rejects([&]{(void)choose_field_encounter_defense(*defense,12,*c);});
+    c=std::make_unique<ShotContent>(content(9u));
+    rejects([&]{(void)choose_field_encounter_attack(*s,*c);});
 }
 ShotContent scratch_content() {
     auto c=content(3);c.field_players.ordinary.fill(0);c.field_players.skills.resize(1);
@@ -166,98 +172,101 @@ void seed_scratch(PhaseSessionState& s) {
     c.defense_subtype43e=std::uint8_t{211};c.defense_effect445=std::uint8_t{223};
 }
 void attack_preparation_updates_owned_strength_and_adjusted_cost_aliases() {
-    const auto c=scratch_content();auto s=state();seed_scratch(s);s.recovery->attack_subtype=3;
-    const auto prepared=prepare_field_encounter_attack(s,c).state;
+    const auto c=std::make_unique<ShotContent>(scratch_content());
+    auto s=std::make_unique<PhaseSessionState>(state());seed_scratch(*s);s->recovery->attack_subtype=3;
+    const auto prepared=prepare_field_encounter_attack(*s,*c).state;
     require(prepared.special_move_context->prepared_strength32==60 && prepared.special_move_context->move_cost43f==273,
         "Attack preparation retained old D717 strength/cost instead of actual8F72 writes");
     require(prepared.special_move_context->defense_subtype43e==211 && prepared.special_move_context->defense_effect445==223,
         "Attack preparation overwrote defensive scratch");
-    auto home=state(true);seed_scratch(home);home.action->action=1;home.current.field.roster[6].type=32;
-    home.current.field.roster[6].stamina=100;
-    const auto weak=prepare_field_encounter_attack(home,c).state;
+    auto home=std::make_unique<PhaseSessionState>(state(true));seed_scratch(*home);home->action->action=1;home->current.field.roster[6].type=32;
+    home->current.field.roster[6].stamina=100;
+    const auto weak=prepare_field_encounter_attack(*home,*c).state;
     require(weak.special_move_context->move_cost43f==409 && weak.special_move_context->prepared_strength32==3,
         "Physical attack scratch lost adjusted cost or four-bit weakened-base shift");
-    auto old=home;old.special_move_context.reset();auto legacy=c;legacy.special_moves.reset();
-    require(!prepare_field_encounter_attack(old,legacy).state.special_move_context,
+    auto old=std::make_unique<PhaseSessionState>(*home);old->special_move_context.reset();
+    auto legacy=std::make_unique<ShotContent>(*c);legacy->special_moves.reset();
+    require(!prepare_field_encounter_attack(*old,*legacy).state.special_move_context,
         "An old ordinary context unexpectedly acquired a new snapshot envelope");
 }
 void defender_preparation_updates_445_raw_subtype_and_cost_without_attack_writes() {
-    auto s=state(true);seed_scratch(s);s.phase=FieldSessionPhase::field_contact_ready;
-    s.control->last_carrier_cell=128;s.human_defense_choices->actions[0]=1;s.human_defense_choices->subtypes[0]=5;
-    s.action->move_effect=91;s.action->move_flags=17;const auto c=scratch_content();
-    const auto prepared=prepare_field_encounter_contact(s,c).state;
+    auto s=std::make_unique<PhaseSessionState>(state(true));seed_scratch(*s);s->phase=FieldSessionPhase::field_contact_ready;
+    s->control->last_carrier_cell=128;s->human_defense_choices->actions[0]=1;s->human_defense_choices->subtypes[0]=5;
+    s->action->move_effect=91;s->action->move_flags=17;const auto c=std::make_unique<ShotContent>(scratch_content());
+    const auto prepared=prepare_field_encounter_contact(*s,*c).state;
     require(prepared.special_move_context->prepared_strength32==57 && prepared.special_move_context->move_cost43f==259 &&
         prepared.special_move_context->defense_subtype43e==5 && prepared.special_move_context->defense_effect445==67,
         "Selector7/contact preparation retained stale physical scratch");
     require(prepared.action->move_effect==91 && prepared.action->move_flags==17,
         "Defensive selector7 overwrote attack444/443");
-    auto home_defender=state();seed_scratch(home_defender);home_defender.phase=FieldSessionPhase::field_contact_ready;
-    home_defender.control->last_carrier_cell=128;home_defender.human_defense_choices->actions[0]=1;
-    home_defender.human_defense_choices->subtypes[0]=5;home_defender.current.field.roster[5].type=32;
-    home_defender.current.field.roster[5].stamina=100;
-    const auto weak=prepare_field_encounter_contact(home_defender,c).state;
+    auto home_defender=std::make_unique<PhaseSessionState>(state());seed_scratch(*home_defender);
+    home_defender->phase=FieldSessionPhase::field_contact_ready;
+    home_defender->control->last_carrier_cell=128;home_defender->human_defense_choices->actions[0]=1;
+    home_defender->human_defense_choices->subtypes[0]=5;home_defender->current.field.roster[5].type=32;
+    home_defender->current.field.roster[5].stamina=100;
+    const auto weak=prepare_field_encounter_contact(*home_defender,*c).state;
     require(weak.area_contact->weakened && weak.special_move_context->move_cost43f==388 &&
         weak.special_move_context->prepared_strength32==57,
         "Defender energy failed to adjust cost or shifted32 before actual comparison");
 }
 void defender_comparison_owns_weakened_base_and_critical_subtype_aliases() {
-    auto s=state(true);seed_scratch(s);s.phase=FieldSessionPhase::field_contact_ready;
-    s.control->last_carrier_cell=128;s.human_defense_choices->actions[0]=1;s.human_defense_choices->subtypes[0]=5;
-    const auto c=scratch_content();auto prepared=prepare_field_encounter_contact(s,c).state;
+    auto s=std::make_unique<PhaseSessionState>(state(true));seed_scratch(*s);s->phase=FieldSessionPhase::field_contact_ready;
+    s->control->last_carrier_cell=128;s->human_defense_choices->actions[0]=1;s->human_defense_choices->subtypes[0]=5;
+    const auto c=std::make_unique<ShotContent>(scratch_content());auto prepared=prepare_field_encounter_contact(*s,*c).state;
     prepared.special_move_context->prepared_strength32=std::uint16_t{57};
     prepared.special_move_context->defense_subtype43e=std::uint8_t{5};
     prepared.current.field.random_second=248;
-    const auto critical=compare_field_encounter_contact(prepared,c).state;
+    const auto critical=compare_field_encounter_contact(prepared,*c).state;
     require(critical.special_move_context->prepared_strength32==57 && critical.special_move_context->defense_subtype43e==133,
         "Comparison did not retain its actual critical43E write");
     prepared.area_contact->weakened=true;
-    const auto weakened=compare_field_encounter_contact(prepared,c).state;
+    const auto weakened=compare_field_encounter_contact(prepared,*c).state;
     require(weakened.special_move_context->prepared_strength32==3 && weakened.special_move_context->defense_subtype43e==5,
         "Comparison scratch confused loader base with weakened base or invented a critical subtype");
     require(weakened.human_defense_choices->subtypes[0]==5,
         "Comparison rewrote the original selected606 subtype");
 }
 void nonshot_block_subtype_one_uses_temporary_row_zero_then_restores_before_comparison() {
-    auto s=state(true);seed_scratch(s);s.phase=FieldSessionPhase::field_contact_ready;
-    s.control->last_carrier_cell=128;s.recovery->ball_variant=2;s.action->action=1;
-    s.human_defense_choices->actions[0]=0;s.human_defense_choices->subtypes[0]=1;
-    auto c=scratch_content();c.defense.moves[0][0]={31,2,3,0};c.defense.moves[0][1]={61,9,7,1};
-    const auto pass=prepare_field_encounter_contact(s,c).state;
+    auto s=std::make_unique<PhaseSessionState>(state(true));seed_scratch(*s);s->phase=FieldSessionPhase::field_contact_ready;
+    s->control->last_carrier_cell=128;s->recovery->ball_variant=2;s->action->action=1;
+    s->human_defense_choices->actions[0]=0;s->human_defense_choices->subtypes[0]=1;
+    auto c=std::make_unique<ShotContent>(scratch_content());c->defense.moves[0][0]={31,2,3,0};c->defense.moves[0][1]={61,9,7,1};
+    const auto pass=prepare_field_encounter_contact(*s,*c).state;
     require(pass.special_move_context->defense_subtype43e==1 && pass.special_move_context->move_cost43f==3 &&
         pass.special_move_context->prepared_strength32==57 && pass.special_move_context->defense_effect445==31,
         "Nonshot block subtype1 failed row0 inspection or80BF raw restoration");
     require(pass.area_contact->defense_subtype==1 && pass.human_defense_choices->subtypes[0]==1,
         "Temporary stat-row substitution erased the selected subtype");
-    const auto restored=compare_field_encounter_contact(pass,c).state;
+    const auto restored=compare_field_encounter_contact(pass,*c).state;
     require(restored.special_move_context->defense_subtype43e==1,"Comparison did not own80BF raw-subtype restoration");
-    s.action->action=0;const auto shot=prepare_field_encounter_contact(s,c).state;
+    s->action->action=0;const auto shot=prepare_field_encounter_contact(*s,*c).state;
     require(shot.special_move_context->defense_subtype43e==1 && shot.special_move_context->move_cost43f==263 &&
         shot.special_move_context->prepared_strength32==64 && shot.special_move_context->defense_effect445==61,
         "Shot block subtype1 was incorrectly redirected to row0");
 }
 void movement_handoff_retires_strength_pointer_knownness_without_inventing_a_value() {
-    auto s=state(true);seed_scratch(s);s.phase=FieldSessionPhase::field_contact_result;
-    s.control->last_carrier_cell=128;s.human_defense_choices->actions[0]=1;s.human_defense_choices->subtypes[0]=5;
-    s.recovery->opposing_player=12;s.area_sequence_result=3;
-    s.area_contact=AreaContactContext{0,1,5,67,57,259,20,5,10,3,false};
-    s.special_move_context->prepared_strength32=std::uint16_t{57};s.special_move_context->move_cost43f=std::uint16_t{259};
-    s.special_move_context->defense_subtype43e=std::uint8_t{5};s.special_move_context->defense_effect445=std::uint8_t{67};
-    auto c=scratch_content();c.experience=ExperienceContent{};c.contact=ContactPreludeContent{};
-    c.contact->field_elapsed.fill(1);c.movement=FieldPhaseContent{};
-    c.movement->profiles.speeds.push_back({0,0});c.movement->geometry.direction_thresholds.fill(65535);
-    for(auto& row:c.movement->targets.on_ball)row.fill(240);
-    for(auto& row:c.movement->targets.off_ball)row.fill(240);
-    const auto moved=finish_field_encounter_contact(s,c).state;
+    auto s=std::make_unique<PhaseSessionState>(state(true));seed_scratch(*s);s->phase=FieldSessionPhase::field_contact_result;
+    s->control->last_carrier_cell=128;s->human_defense_choices->actions[0]=1;s->human_defense_choices->subtypes[0]=5;
+    s->recovery->opposing_player=12;s->area_sequence_result=3;
+    s->area_contact=AreaContactContext{0,1,5,67,57,259,20,5,10,3,false};
+    s->special_move_context->prepared_strength32=std::uint16_t{57};s->special_move_context->move_cost43f=std::uint16_t{259};
+    s->special_move_context->defense_subtype43e=std::uint8_t{5};s->special_move_context->defense_effect445=std::uint8_t{67};
+    auto c=std::make_unique<ShotContent>(scratch_content());c->experience=ExperienceContent{};c->contact=ContactPreludeContent{};
+    c->contact->field_elapsed.fill(1);c->movement=FieldPhaseContent{};
+    c->movement->profiles.speeds.push_back({0,0});c->movement->geometry.direction_thresholds.fill(65535);
+    for(auto& row:c->movement->targets.on_ball)row.fill(240);
+    for(auto& row:c->movement->targets.off_ball)row.fill(240);
+    const auto moved=finish_field_encounter_contact(*s,*c).state;
     require(moved.phase==FieldSessionPhase::player_control && !moved.special_move_context->prepared_strength32,
         "C606 handoff retained a prepared strength after physical32 became unmodeled pointer scratch");
     require(moved.special_move_context->move_cost43f==259 && moved.special_move_context->defense_subtype43e==5 &&
         moved.special_move_context->defense_effect445==67,"Movement discarded independently retained aliases");
     std::istringstream input(snapshot(moved),std::ios::binary);const auto restored=load_phase_session(input);
     require(!restored.special_move_context->prepared_strength32,"Snapshot reload fabricated retired32 knownness");
-    auto dispatch=state(true);seed_scratch(dispatch);dispatch.phase=FieldSessionPhase::field_dispatch_ready;
-    dispatch.area_defender_cursor=1;dispatch.area_sequence_result=0;dispatch.control->last_carrier_cell=128;
-    dispatch.current.field.elapsed=1;
-    const auto handed=dispatch_field_encounter(dispatch,c).state;
+    auto dispatch=std::make_unique<PhaseSessionState>(state(true));seed_scratch(*dispatch);dispatch->phase=FieldSessionPhase::field_dispatch_ready;
+    dispatch->area_defender_cursor=1;dispatch->area_sequence_result=0;dispatch->control->last_carrier_cell=128;
+    dispatch->current.field.elapsed=1;
+    const auto handed=dispatch_field_encounter(*dispatch,*c).state;
     require(!handed.special_move_context->prepared_strength32,
         "Dispatch C606 retained prepared strength after the movement pointer handoff");
 }

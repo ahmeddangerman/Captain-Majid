@@ -134,7 +134,7 @@ def compute_rom_expectations(prg):
             for rng in range(8):
                 packed = stats[0xBA2E + 12 * row + 4 * cat + (rng >> 1)]
                 act = (packed & 15) if (rng & 1) else (packed >> 4)
-                if act > 3 and not (route == 3 and act in (5, 6) and gk_raw == 0):
+                if act > 3 and not (route == 3 and act in (5, 6)):
                     gk_expected.append("U")
                 else:
                     sub = 0
