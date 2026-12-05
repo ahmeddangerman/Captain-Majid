@@ -369,6 +369,7 @@ struct App {
  ClassicTacticsUiState tactics_ui{};
  ClassicPasswordUiState password_ui{};
  bool interval_confirmed=false;
+ bool tactics_overlay=false;
  bool debug_overlay=false;
  // Deterministic native-window QA can supply WM_TIMER explicitly.
  bool manual_classic_ticks=false;
@@ -684,6 +685,7 @@ bool is_classic_halftime_interval(const PhaseSessionState& s) noexcept {
 }
 bool is_classic_tactics_active(const App& app) noexcept {
  if(app.practice || app.practice_setup || app.classic_playback || app.playback || app.password_ui.active)return false;
+ if(app.tactics_overlay)return true;
  if(app.state.session.phase==FieldSessionPhase::restart_tactics)return true;
  return is_classic_halftime_interval(app.state.session) && !app.interval_confirmed;
 }
@@ -1029,6 +1031,7 @@ void handle_classic_tactics_key(HWND window,App& app,WPARAM key) {
       app.clear_buttons();
      } else {
       app.interval_confirmed=true;
+      app.tactics_overlay=false;
       ui.feedback.clear();
       app.clear_buttons();
      }
@@ -1038,6 +1041,10 @@ void handle_classic_tactics_key(HWND window,App& app,WPARAM key) {
      field=apply_classic_team_tactics(field,0u,ui.saved_shape);
      app.state.session=complete_classic_restart_tactics(app.state.session,ui.saved_shape,true);
      ui.initialized_for_restart=false;
+     ui.feedback.clear();
+     app.clear_buttons();
+    } else if(app.tactics_overlay) {
+     app.tactics_overlay=false;
      ui.feedback.clear();
      app.clear_buttons();
     } else if(ui.menu_cursor!=4u) {
@@ -1221,33 +1228,33 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
   label(dc,classic_pick(language,L"Swap outfield slots (Z pick, X back)",L"اختر لاعبين للتبديل (Z اختيار، X رجوع)",L"交代する2選手を選択 (Z決定 / X戻る)"),
         panel_x,350,285,24,15,ink,true,aligned);
   const unsigned cursor=ui.swap_cursor>=1u ? ui.swap_cursor-1u : 0u;
-  const unsigned first=cursor>3u ? std::min<unsigned>(cursor-3u,4u) : 0u;
-  for(unsigned idx=first;idx<first+6u && idx<10u;++idx) {
+  const unsigned first=cursor>2u ? std::min<unsigned>(cursor-2u,5u) : 0u;
+  for(unsigned idx=first;idx<first+5u && idx<10u;++idx) {
    const std::uint8_t slot=static_cast<std::uint8_t>(idx+1u);
    const auto& p=field.roster[slot];
    const bool picked=ui.swap_first_slot && *ui.swap_first_slot==slot;
    std::wstring row=classic_roster_entry_text(slot,classic_player_type_name(p.type,language,app.mod_manager.name_overrides(language)),language)+
     L" · Lv"+classic_ltr_num(p.level,rtl);
    if(picked)row+=L" [*]";
-   row_label(378+static_cast<int>(idx-first)*26,ui.swap_cursor==slot,row,picked ? home : 0);
+   row_label(376+static_cast<int>(idx-first)*24,ui.swap_cursor==slot,row,picked ? home : 0);
   }
  } else if(ui.mode==ClassicTacticsSubMode::bench_active) {
   label(dc,classic_pick(language,L"Pick active player to sub out",L"اختر اللاعب الخارج للتبديل",L"交代で下げる選手を選択"),
         panel_x,350,285,24,15,ink,true,aligned);
-  const unsigned first=ui.sub_active_slot>3u ? std::min<unsigned>(ui.sub_active_slot-3u,5u) : 0u;
-  for(unsigned idx=first;idx<first+6u && idx<11u;++idx) {
+  const unsigned first=ui.sub_active_slot>2u ? std::min<unsigned>(ui.sub_active_slot-2u,6u) : 0u;
+  for(unsigned idx=first;idx<first+5u && idx<11u;++idx) {
    const auto& p=field.roster[idx];
    std::wstring row=classic_roster_entry_text(static_cast<std::uint8_t>(idx),classic_player_type_name(p.type,language,app.mod_manager.name_overrides(language)),language)+
     L" ("+classic_ltr_num(p.stamina,rtl)+L")";
-   row_label(378+static_cast<int>(idx-first)*26,ui.sub_active_slot==idx,row);
+   row_label(376+static_cast<int>(idx-first)*24,ui.sub_active_slot==idx,row);
   }
  } else if(ui.mode==ClassicTacticsSubMode::bench_reserve) {
   label(dc,
    std::wstring(classic_pick(language,L"Replace ",L"بديل ",L"交代枠: "))+classic_player_slot_text(ui.sub_active_slot,language),
    panel_x,350,285,24,15,ink,true,aligned);
   const unsigned cursor=static_cast<unsigned>(ui.sub_bench_index);
-  const unsigned first=cursor>3u ? std::min<unsigned>(cursor-3u,4u) : 0u;
-  for(unsigned idx=first;idx<first+6u && idx<kClassicBenchSlotCount;++idx) {
+  const unsigned first=cursor>2u ? std::min<unsigned>(cursor-2u,5u) : 0u;
+  for(unsigned idx=first;idx<first+5u && idx<kClassicBenchSlotCount;++idx) {
    const auto& b=app.classic_bench.slots[idx];
    const bool eligible=is_classic_bench_slot_eligible(app.classic_bench,ui.sub_active_slot,idx);
    const bool subbed_out=b.type!=0u &&
@@ -1257,35 +1264,63 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
    if(b.type==0u)row+=classic_pick(language,L"Empty",L"فارغ",L"空き");
    else row+=classic_player_type_name(b.type,language,app.mod_manager.name_overrides(language))+L" · Lv"+classic_ltr_num(b.level,rtl)+L" ("+classic_ltr_num(b.stamina,rtl)+L")";
    if(subbed_out)row+=classic_pick(language,L" [OUT]",L" [خرج]",L" [交代済]");
-   row_label(378+static_cast<int>(idx-first)*26,ui.sub_bench_index==idx,row,eligible ? 0 : RGB(120,128,124));
+   row_label(376+static_cast<int>(idx-first)*24,ui.sub_bench_index==idx,row,eligible ? 0 : RGB(120,128,124));
   }
  }
  if(!ui.feedback.empty())
-  label(dc,ui.feedback,panel_x,542,285,28,15,RGB(147,72,20),true,aligned,true);
- // Player Specs panel in remaining sidebar space during meeting/tactics view.
+  label(dc,ui.feedback,panel_x,500,285,22,13,RGB(147,72,20),true,aligned,true);
+ // 11-player mini-pitch formation diagram + Player Specs panel.
  {
   const bool show_reserve=(ui.mode==ClassicTacticsSubMode::bench_reserve);
   const std::uint8_t inspect_slot=(ui.mode==ClassicTacticsSubMode::swap) ? ui.swap_cursor
    : (ui.mode==ClassicTacticsSubMode::bench_active || show_reserve) ? ui.sub_active_slot
    : (field.ball_owner<=10u ? field.ball_owner : std::uint8_t{10});
+  {
+   const int my=504,mw=285,mh=76;
+   fill(dc,panel_x,my,mw,mh,RGB(16,40,52));
+   outline(dc,panel_x,my,mw,mh,ink,1);
+   const int p_w=192,p_h=66;
+   const int p_x=rtl ? (panel_x+6) : (panel_x+mw-p_w-6);
+   const int p_y=my+5;
+   const int info_x=rtl ? (p_x+p_w+6) : (panel_x+6);
+   const int info_w=mw-p_w-18;
+   fill(dc,p_x,p_y,p_w,p_h,RGB(26,92,60));
+   outline(dc,p_x,p_y,p_w,p_h,paper,1);
+   fill(dc,p_x+p_w/2,p_y+1,1,p_h-2,RGB(190,224,204));
+   outline(dc,p_x+1,p_y+p_h/4,22,p_h/2,RGB(190,224,204),1);
+   outline(dc,p_x+p_w-23,p_y+p_h/4,22,p_h/2,RGB(190,224,204),1);
+   const auto dots=classic_formation_diagram_dots(shape.formation,rtl);
+   for(const auto& d : dots) {
+    const int dx=p_x+4+static_cast<int>(d.nx*static_cast<float>(p_w-8));
+    const int dy=p_y+4+static_cast<int>(d.ny*static_cast<float>(p_h-8));
+    const bool hi=(d.slot==inspect_slot);
+    const int r=hi ? 5 : 4;
+    const COLORREF fill_col=hi ? gold : (d.is_gk ? RGB(72,216,174) : RGB(88,188,246));
+    fill(dc,dx-r,dy-r,r*2,r*2,fill_col);
+    outline(dc,dx-r,dy-r,r*2,r*2,hi ? RGB(255,255,255) : ink,1);
+   }
+   const UINT mp_center=DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0);
+   label(dc,classic_pick(language,L"Formation",L"الخطة",L"陣形"),info_x,my+10,info_w,18,12,gold,true,mp_center);
+   label(dc,classic_formation_code_label(shape.formation),info_x,my+32,info_w,22,16,paper,true,mp_center);
+  }
   const auto& active_p=field.roster[std::min<std::size_t>(inspect_slot,10u)];
   const auto& reserve_b=app.classic_bench.slots[std::min(ui.sub_bench_index,kClassicBenchSlotCount-1u)];
   const auto spec_type=show_reserve && reserve_b.type!=0u ? reserve_b.type : active_p.type;
   const auto spec_lvl=show_reserve && reserve_b.type!=0u ? reserve_b.level : active_p.level;
   const auto spec_stam=show_reserve && reserve_b.type!=0u ? reserve_b.stamina : active_p.stamina;
-  fill(dc,panel_x,574,285,96,paper);
-  outline(dc,panel_x,574,285,96,ink,2);
+  fill(dc,panel_x,584,285,88,paper);
+  outline(dc,panel_x,584,285,88,ink,2);
   label(dc,classic_pick(language,L"Player Specs",L"مواصفات اللاعب",L"選手ステータス"),
-        panel_x+10,580,265,22,14,RGB(147,72,20),true,aligned);
+        panel_x+10,589,265,20,14,RGB(147,72,20),true,aligned);
   label(dc,classic_roster_entry_text(show_reserve ? static_cast<std::uint8_t>(ui.sub_bench_index+1u) : inspect_slot,
                                      classic_player_type_name(spec_type,language,app.mod_manager.name_overrides(language)),language),
-        panel_x+10,604,265,22,15,ink,true,aligned);
+        panel_x+10,610,265,20,14,ink,true,aligned);
   const std::wstring stats_line=std::wstring(classic_pick(language,L"Lv ",L"المستوى ",L"Lv "))+
    classic_ltr_num(spec_lvl,rtl)+L" · "+std::wstring(classic_pick(language,L"Stamina ",L"اللياقة ",L"ガッツ "))+
    classic_ltr_num(spec_stam,rtl);
-  label(dc,stats_line,panel_x+10,628,265,20,14,ink,false,aligned);
+  label(dc,stats_line,panel_x+10,632,265,18,13,ink,false,aligned);
   label(dc,classic_pick(language,L"Z:Confirm  X/Bksp:Back",L"Z: تأكيد  X/رجوع: عودة",L"Z:決定  X/戻る"),
-        panel_x+10,649,265,18,12,RGB(71,94,82),false,aligned);
+        panel_x+10,652,265,16,11,RGB(71,94,82),false,aligned);
  }
 }
 constexpr ClassicDifficulty to_classic_difficulty(agy::DifficultyProfileId id) noexcept {
@@ -1756,6 +1791,71 @@ void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage langu
  label(dc,classic_story_utf8_to_wide(shell.current_hint()),bx+24,by+bh-68,bw-48,24,14,RGB(185,212,196),false,aligned);
  label(dc,app.extras.frontend_controls_line(language),bx+18,by+bh-34,bw-36,22,12,RGB(210,224,218),false,centered);
 }
+void render_classic_mod_browser_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
+ const auto& mb=app.extras.mod_browser();
+ const bool rtl=is_classic_rtl(language);
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=pitch_h-28;
+ fill(dc,bx,by,bw,bh,ink);
+ outline(dc,bx,by,bw,bh,gold,3);
+ outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
+ label(dc,mb.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered);
+ const std::wstring active_line=std::wstring(classic_pick(language,L"Active Mod: ",L"\u0627\u0644\u0625\u0636\u0627\u0641\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629: ",L"\u6709\u52B9MOD: "))+
+  (app.mod_manager.has_mod() ? app.mod_manager.active_mod_title(language) : std::wstring(classic_pick(language,L"None (Classic)",L"\u0644\u0627 \u064A\u0648\u062C\u062F (\u0643\u0644\u0627\u0633\u064A\u0643)",L"\u306A\u3057 (\u30AF\u30E9\u30B7\u30C3\u30AF)")));
+ label(dc,active_line,bx+22,by+42,bw-44,22,14,RGB(185,224,202),true,centered);
+ fill(dc,bx+22,by+68,bw-44,1,RGB(80,104,116));
+ const auto& entries=mb.entries();
+ const std::string active_id=app.mod_manager.has_mod() ? app.mod_manager.manifest().pack_id : std::string{};
+ if(entries.empty()) {
+  label(dc,mb.empty_hint_text(language),bx+28,by+130,bw-56,48,16,paper,false,centered);
+ } else {
+  const std::size_t first=mb.cursor()>=4u ? std::min<std::size_t>(mb.cursor()-4u,entries.size()-1u) : 0u;
+  const int row_h=44;
+  for(std::size_t idx=first;idx<entries.size() && idx<first+5u;++idx) {
+   const int ry=by+76+static_cast<int>(idx-first)*row_h;
+   const bool sel=(idx==mb.cursor());
+   fill(dc,bx+22,ry,bw-44,row_h-6,sel ? RGB(36,74,94) : RGB(22,48,64));
+   if(sel)outline(dc,bx+22,ry,bw-44,row_h-6,gold,1);
+   const auto line=classic_menu_item_text(mb.format_entry_line(idx,active_id,language),sel,language);
+   label(dc,line,bx+30,ry+3,bw-60,20,14,sel ? gold : paper,sel,aligned);
+   label(dc,mb.format_layers_line(entries[idx],language),bx+30,ry+22,bw-60,16,12,RGB(178,214,196),false,aligned);
+  }
+ }
+ if(!mb.status_message().empty()) {
+  label(dc,mb.status_message(),bx+20,by+bh-52,bw-40,20,13,gold,true,centered);
+ }
+ label(dc,mb.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered);
+}
+bool activate_classic_mod_pack_from_browser(App& app,const std::filesystem::path& dir) {
+ const auto lang=app.classic_language;
+ try {
+  app.mod_manager.load_mod_pack(dir,app.story,app.audio_mixer,app.extras,app.sprite_renderer);
+  app.extras.mutable_mod_browser().set_status_message(
+   std::wstring(classic_pick(lang,L"Activated: ",L"\u062A\u0645 \u062A\u0641\u0639\u064A\u0644: ",L"\u6709\u52B9\u5316: "))+
+   app.mod_manager.active_mod_title(lang));
+  if(app.mod_manager.has_scripts()) {
+   (void)fire_classic_mod_hook(
+    app.mod_manager,app.extras,app.state,classic_period_number(app.state,app.classic_flow),
+    agy::ScriptHook::on_kickoff,app.mod_hook_banner,app.mod_banner_ticks);
+  }
+  return true;
+ } catch(const std::exception& err) {
+  app.extras.mutable_mod_browser().set_status_message(widen(err.what()));
+  return false;
+ }
+}
+void clear_classic_mod_pack_from_browser(App& app) {
+ const auto lang=app.classic_language;
+ app.mod_manager=ClassicHostModManager{};
+ app.story=ClassicHostStoryController{};
+ (void)app.extras.set_shader_by_name("crisp_pixel");
+ app.mod_hook_banner.reset();
+ app.mod_banner_ticks=0u;
+ app.extras.mutable_mod_browser().set_status_message(
+  std::wstring(classic_pick(lang,L"Cleared mod pack (Classic defaults)",L"\u062A\u0645 \u0625\u0644\u063A\u0627\u0621 \u0627\u0644\u0625\u0636\u0627\u0641\u0629 (\u0627\u0644\u0648\u0636\u0639 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A)",L"MOD\u3092\u89E3\u9664\u3057\u307E\u3057\u305F")));
+}
 void render_classic_stamina_card(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int panel_x) {
  const auto& field=state.session.current.field;
  const auto pid=field.ball_owner<22u ? field.ball_owner : (field.side<22u ? field.side : std::uint8_t{0});
@@ -2052,6 +2152,7 @@ void render(HDC dc,const App& app) {
   label(dc,status,panel_x,570,285,64,18,ink,true,wrapped);
  } else if(app.paused && !app.story.active() && !app.extras.replay_theater().active() &&
            !app.extras.keybind_help().active() && !app.extras.stats_drawer().active() &&
+           !app.extras.mod_browser().active() &&
            !app.extras.save_browser().active() && !app.extras.frontend_active()){
   fill(dc,288,292,520,158,ink);outline(dc,288,292,520,158,gold,3);
   const auto status_banner=app.problem.empty() ? Banner::paused : Banner::play_stopped;
@@ -2067,6 +2168,7 @@ void render(HDC dc,const App& app) {
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.story.active())render_classic_story_box(dc,app,language,pitch_left);
  if(app.extras.frontend_active())render_classic_frontend_overlay(dc,app,language,pitch_left);
+ if(app.extras.mod_browser().active())render_classic_mod_browser_overlay(dc,app,language,pitch_left);
  if(app.extras.save_browser().active())render_classic_save_browser_overlay(dc,app,language,pitch_left);
  if(app.extras.replay_theater().active()) {
   const auto& rt=app.extras.replay_theater();
@@ -2169,7 +2271,10 @@ void render(HDC dc,const App& app) {
   }
   label(dc,snap.controls_hint,bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered);
  }
- if(app.mod_hook_banner && app.mod_hook_banner->has_notification && app.mod_banner_ticks>0u) {
+ if(app.mod_hook_banner && app.mod_hook_banner->has_notification && app.mod_banner_ticks>0u &&
+    !app.extras.frontend_active() && !app.extras.mod_browser().active() &&
+    !app.extras.save_browser().active() && !app.extras.keybind_help().active() &&
+    !app.extras.stats_drawer().active()) {
   const auto banner_msg=app.mod_manager.format_hook_banner(*app.mod_hook_banner,language);
   if(!banner_msg.empty()) {
    const int toast_w=std::min(580,pitch_w-28),toast_h=30;
@@ -3025,6 +3130,36 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
+  if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && app->extras.mod_browser().active()) {
+   if(!repeated) {
+    auto& mb=app->extras.mutable_mod_browser();
+    const auto& kb=app->extras.custom_keybinds();
+    if(wparam==VK_F2) {
+     cycle_classic_language(window,*app);
+     mb.scan(app->extras,app->mod_manager.mod_root(),app->classic_language);
+    } else if(wparam==VK_ESCAPE) {
+     mb.close();
+     if(app->extras.frontend_active() &&
+        app->extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu) {
+      (void)app->extras.handle_frontend_input(agy::NavInput::Cancel,app->classic_language);
+     }
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    } else if(wparam==VK_UP || wparam==VK_DOWN) {
+     mb.move_cursor(wparam==VK_UP ? -1 : 1);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    } else if(wparam==VK_RETURN || wparam=='Z' || wparam==kb.confirm_vk) {
+     if(const auto* sel=mb.selected_entry()) {
+      if(activate_classic_mod_pack_from_browser(*app,sel->pack_dir))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+      else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+     }
+    } else if(wparam=='X' || wparam==kb.cancel_vk || wparam==VK_DELETE || wparam==VK_BACK) {
+     clear_classic_mod_pack_from_browser(*app);
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    }
+    InvalidateRect(window,nullptr,FALSE);
+   }
+   return 0;
+  }
   if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && app->extras.frontend_active()) {
    if(!repeated) {
     const auto& kb=app->extras.custom_keybinds();
@@ -3079,6 +3214,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
        static_cast<std::size_t>(act.payload_index),app->state,app->identity,app->classic_language);
       refresh_classic_flow(*app,app->state);
       sync_bench_slots_from_state(*app,true);
+     } else if(act.kind==agy::ShellActionKind::ToggleModPack ||
+               app->extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu) {
+      app->extras.mutable_mod_browser().open(app->extras,app->mod_manager.mod_root(),app->classic_language);
      }
      InvalidateRect(window,nullptr,FALSE);
     }
@@ -3389,7 +3527,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       if(app->story.active())app->story.tick(&app->audio_mixer);
       else if(app->extras.replay_theater().active())app->extras.mutable_replay_theater().advance_tick();
       else if(!app->extras.frontend_active() && !app->extras.save_browser().active() &&
-              !app->extras.keybind_help().active() && !app->extras.stats_drawer().active()) {
+              !app->extras.keybind_help().active() && !app->extras.stats_drawer().active() &&
+              !app->extras.mod_browser().active()) {
        if(app->story.current_screen_fx().flash_active() || app->story.current_screen_fx().shake_active())
         app->story.tick(&app->audio_mixer);
        advance_classic(*app);
@@ -3419,7 +3558,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
        for(unsigned f=0;f<paced.nmi_frames && app->story.active();++f)
         app->story.tick(&app->audio_mixer);
       } else if(!app->extras.frontend_active() && !app->extras.save_browser().active() &&
-                !app->extras.keybind_help().active() && !app->extras.stats_drawer().active()) {
+                !app->extras.keybind_help().active() && !app->extras.stats_drawer().active() &&
+                !app->extras.mod_browser().active()) {
        if(had_fx) {
         for(unsigned f=0;f<paced.nmi_frames;++f)
          app->story.tick(&app->audio_mixer);
@@ -3733,6 +3873,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_frontend=false;
   std::optional<std::uint8_t> frontend_stage_arg;
   bool launch_save_browser=false,launch_replay_theater=false,launch_help_card=false,launch_stats_drawer=false;
+  bool launch_mod_browser=false,launch_tactics_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -3760,6 +3901,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--replay-theater" && !launch_replay_theater)launch_replay_theater=true;
    else if(option==L"--help-card" && !launch_help_card)launch_help_card=true;
    else if(option==L"--stats-drawer" && !launch_stats_drawer)launch_stats_drawer=true;
+   else if(option==L"--mod-browser" && !launch_mod_browser)launch_mod_browser=true;
+   else if(option==L"--tactics-preview" && !launch_tactics_preview)launch_tactics_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -3893,6 +4036,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   else if(launch_replay_theater)(void)app->extras.open_replay_theater(app->state,app->classic_language);
   else if(launch_help_card)app->extras.mutable_keybind_help().open();
   else if(launch_stats_drawer)app->extras.mutable_stats_drawer().open();
+  else if(launch_mod_browser)app->extras.mutable_mod_browser().open(app->extras,app->mod_manager.mod_root(),app->classic_language);
+  if(launch_tactics_preview)app->tactics_overlay=true;
   if(!watch && app->mod_manager.has_scripts()) {
    (void)fire_classic_mod_hook(
     app->mod_manager,app->extras,app->state,classic_period_number(app->state,app->classic_flow),

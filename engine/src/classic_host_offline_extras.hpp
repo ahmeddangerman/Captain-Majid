@@ -5,6 +5,7 @@
 #include "captain/classic_agy_input_map.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_match_stats.hpp"
+#include "captain/classic_agy_mod_manifest.hpp"
 #include "captain/classic_agy_replay_theater.hpp"
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
@@ -481,6 +482,136 @@ public:
 
 private:
     bool active_ = false;
+};
+
+struct ClassicMiniPitchDot {
+    std::uint8_t slot = 0u;
+    float nx = 0.5f;
+    float ny = 0.5f;
+    bool is_gk = false;
+};
+
+inline std::wstring_view classic_formation_code_label(std::uint8_t formation) noexcept {
+    switch (formation % 4u) {
+    case 0u: return L"4-4-2";
+    case 1u: return L"4-3-3";
+    case 2u: return L"3-5-2";
+    case 3u:
+    default: return L"3-4-3";
+    }
+}
+
+inline std::array<ClassicMiniPitchDot, 11u> classic_formation_diagram_dots(std::uint8_t formation, bool rtl) noexcept {
+    std::array<ClassicMiniPitchDot, 11u> dots{};
+    dots[0] = {0u, 0.09f, 0.50f, true};
+
+    const auto fill_line = [&](std::size_t start_slot, float x, std::initializer_list<float> ys) {
+        std::size_t idx = start_slot;
+        for (const float y : ys) {
+            if (idx < 11u) {
+                dots[idx] = {static_cast<std::uint8_t>(idx), x, y, false};
+                ++idx;
+            }
+        }
+    };
+
+    switch (formation % 4u) {
+    case 1u: // 4-3-3
+        fill_line(1u, 0.28f, {0.16f, 0.38f, 0.62f, 0.84f});
+        fill_line(5u, 0.54f, {0.24f, 0.50f, 0.76f});
+        fill_line(8u, 0.81f, {0.20f, 0.50f, 0.80f});
+        break;
+    case 2u: // 3-5-2
+        fill_line(1u, 0.28f, {0.24f, 0.50f, 0.76f});
+        fill_line(4u, 0.54f, {0.12f, 0.31f, 0.50f, 0.69f, 0.88f});
+        fill_line(9u, 0.81f, {0.34f, 0.66f});
+        break;
+    case 3u: // 3-4-3
+        fill_line(1u, 0.28f, {0.24f, 0.50f, 0.76f});
+        fill_line(4u, 0.54f, {0.16f, 0.38f, 0.62f, 0.84f});
+        fill_line(8u, 0.81f, {0.20f, 0.50f, 0.80f});
+        break;
+    case 0u: // 4-4-2
+    default:
+        fill_line(1u, 0.28f, {0.16f, 0.38f, 0.62f, 0.84f});
+        fill_line(5u, 0.54f, {0.16f, 0.38f, 0.62f, 0.84f});
+        fill_line(9u, 0.81f, {0.34f, 0.66f});
+        break;
+    }
+
+    if (rtl) {
+        for (auto& d : dots) {
+            d.nx = 1.0f - d.nx;
+        }
+    }
+    return dots;
+}
+
+struct ClassicModBrowserEntry {
+    std::filesystem::path pack_dir{};
+    std::string pack_id{};
+    std::string version{};
+    std::string author{};
+    std::wstring title_en{};
+    std::wstring title_ar{};
+    std::wstring title_ja{};
+    std::vector<std::string> layers{};
+
+    std::wstring title_for(ClassicLanguage lang) const {
+        if (lang == ClassicLanguage::arabic && !title_ar.empty()) {
+            return title_ar;
+        }
+        if (lang == ClassicLanguage::japanese && !title_ja.empty()) {
+            return title_ja;
+        }
+        if (!title_en.empty()) {
+            return title_en;
+        }
+        return classic_story_utf8_to_wide(pack_id);
+    }
+};
+
+class ClassicModBrowserOverlay {
+public:
+    bool active() const noexcept { return active_; }
+    std::size_t cursor() const noexcept { return cursor_; }
+    const std::vector<ClassicModBrowserEntry>& entries() const noexcept { return entries_; }
+    const ClassicModBrowserEntry* selected_entry() const noexcept {
+        return cursor_ < entries_.size() ? &entries_[cursor_] : nullptr;
+    }
+    const std::wstring& status_message() const noexcept { return status_message_; }
+    void set_status_message(std::wstring msg) { status_message_ = std::move(msg); }
+
+    void open(const ClassicHostOfflineExtras& extras,
+              const std::filesystem::path& active_root,
+              ClassicLanguage lang);
+    void close() noexcept { active_ = false; }
+
+    void move_cursor(int delta) noexcept {
+        if (entries_.empty() || delta == 0) {
+            return;
+        }
+        const int n = static_cast<int>(entries_.size());
+        cursor_ = static_cast<std::size_t>(((static_cast<int>(cursor_) + delta) % n + n) % n);
+    }
+
+    void scan(const ClassicHostOfflineExtras& extras,
+              const std::filesystem::path& active_root,
+              ClassicLanguage lang);
+
+    std::wstring title_text(ClassicLanguage lang) const;
+    std::wstring empty_hint_text(ClassicLanguage lang) const;
+    std::wstring controls_hint_text(ClassicLanguage lang) const;
+    std::wstring format_entry_line(std::size_t index,
+                                   std::string_view active_pack_id,
+                                   ClassicLanguage lang) const;
+    std::wstring format_layers_line(const ClassicModBrowserEntry& entry, ClassicLanguage lang) const;
+
+private:
+    bool active_ = false;
+    std::size_t cursor_ = 0u;
+    std::vector<ClassicModBrowserEntry> entries_{};
+    std::wstring status_message_{};
 };
 
 class ClassicSaveBrowserOverlay {
@@ -1240,6 +1371,9 @@ public:
     const ClassicStatsDrawerOverlay& stats_drawer() const noexcept { return stats_drawer_; }
     ClassicStatsDrawerOverlay& mutable_stats_drawer() noexcept { return stats_drawer_; }
 
+    const ClassicModBrowserOverlay& mod_browser() const noexcept { return mod_browser_; }
+    ClassicModBrowserOverlay& mutable_mod_browser() noexcept { return mod_browser_; }
+
     const ClassicHostCustomKeybinds& custom_keybinds() const noexcept { return custom_keybinds_; }
     ClassicHostCustomKeybinds& mutable_custom_keybinds() noexcept { return custom_keybinds_; }
 
@@ -1366,6 +1500,7 @@ private:
     ClassicReplayTheaterOverlay replay_theater_{};
     ClassicKeybindHelpOverlay keybind_help_{};
     ClassicStatsDrawerOverlay stats_drawer_{};
+    ClassicModBrowserOverlay mod_browser_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     std::uint8_t selected_stage_ = 0u;
     bool frontend_active_ = false;
@@ -2340,6 +2475,173 @@ inline ClassicStatsDrawerOverlay::Snapshot ClassicStatsDrawerOverlay::build_snap
         L"F12 / Esc \u0625\u063A\u0644\u0627\u0642  \u00B7  F2 \u0644\u063A\u0629",
         L"F12 / Esc \u9589\u3058\u308B  \u00B7  F2 \u8A00\u8A9E"));
     return out;
+}
+
+inline void ClassicModBrowserOverlay::open(const ClassicHostOfflineExtras& extras,
+                                           const std::filesystem::path& active_root,
+                                           ClassicLanguage lang) {
+    active_ = true;
+    status_message_.clear();
+    scan(extras, active_root, lang);
+}
+
+inline void ClassicModBrowserOverlay::scan(const ClassicHostOfflineExtras& extras,
+                                           const std::filesystem::path& active_root,
+                                           ClassicLanguage lang) {
+    entries_.clear();
+    std::vector<std::filesystem::path> search_roots;
+    std::error_code ec;
+    const auto add_root = [&](const std::filesystem::path& p) {
+        if (!p.empty() && std::filesystem::exists(p, ec) && std::filesystem::is_directory(p, ec)) {
+            search_roots.push_back(p);
+        }
+    };
+    add_root(std::filesystem::path("examples"));
+    add_root(std::filesystem::path("mods"));
+    if (extras.save_directory()) {
+        add_root(extras.save_directory()->parent_path() / "mods");
+    }
+    if (!active_root.empty()) {
+        add_root(active_root);
+    }
+
+    std::vector<std::filesystem::path> seen_dirs;
+    const auto probe_pack_dir = [&](const std::filesystem::path& dir) {
+        const auto mpath = dir / "manifest.json";
+        if (!std::filesystem::exists(mpath, ec) || !std::filesystem::is_regular_file(mpath, ec)) {
+            return;
+        }
+        const auto canon = std::filesystem::weakly_canonical(dir, ec);
+        const auto norm = ec ? dir.lexically_normal() : canon;
+        for (const auto& prev : seen_dirs) {
+            if (prev == norm) {
+                return;
+            }
+        }
+        std::ifstream in(mpath, std::ios::binary);
+        if (!in) {
+            return;
+        }
+        std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        agy::ModPackManifest manifest{};
+        std::string err;
+        if (!agy::parse_manifest_json(raw, manifest, err) || !agy::validate_manifest(manifest, err)) {
+            return;
+        }
+        seen_dirs.push_back(norm);
+
+        ClassicModBrowserEntry e{};
+        e.pack_dir = dir;
+        e.pack_id = manifest.pack_id;
+        e.version = manifest.version.to_string();
+        e.author = manifest.author;
+        e.title_en = classic_story_utf8_to_wide(manifest.title.en);
+        e.title_ar = classic_story_utf8_to_wide(manifest.title.ar);
+        e.title_ja = classic_story_utf8_to_wide(manifest.title.ja);
+        if (!manifest.layers.dialogue_path.empty()) e.layers.push_back("Story");
+        if (!manifest.layers.events_path.empty()) e.layers.push_back("Events");
+        if (std::filesystem::exists(dir / "scripts.json", ec)) e.layers.push_back("Scripts");
+        if (!manifest.layers.roster_path.empty()) e.layers.push_back("Roster");
+        if (!manifest.layers.shader_path.empty()) e.layers.push_back("Shader");
+        if (!manifest.layers.audio_path.empty()) e.layers.push_back("Audio");
+        if (!manifest.layers.rules_path.empty()) e.layers.push_back("Rules");
+        if (!manifest.layers.sprites_path.empty()) e.layers.push_back("Sprites");
+        entries_.push_back(std::move(e));
+    };
+
+    for (const auto& root : search_roots) {
+        probe_pack_dir(root);
+        for (const auto& it : std::filesystem::directory_iterator(root, ec)) {
+            if (it.is_directory(ec)) {
+                probe_pack_dir(it.path());
+            }
+        }
+    }
+
+    std::sort(entries_.begin(), entries_.end(),
+              [](const ClassicModBrowserEntry& a, const ClassicModBrowserEntry& b) {
+                  if (a.pack_id != b.pack_id) {
+                      return a.pack_id < b.pack_id;
+                  }
+                  return a.pack_dir.u8string() < b.pack_dir.u8string();
+              });
+    if (cursor_ >= entries_.size()) {
+        cursor_ = 0u;
+    }
+    (void)lang;
+}
+
+inline std::wstring ClassicModBrowserOverlay::title_text(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"MOD PACK BROWSER",
+        L"\u0645\u062A\u0635\u0641\u062D \u062D\u0632\u0645 \u0627\u0644\u062A\u0639\u062F\u064A\u0644\u0627\u062A",
+        L"MOD\u30D1\u30C3\u30AF\u4E00\u89A7"));
+}
+
+inline std::wstring ClassicModBrowserOverlay::empty_hint_text(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"No mod packs found under examples/ or mods/.",
+        L"\u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u062D\u0632\u0645 \u062A\u0639\u062F\u064A\u0644 \u0641\u064A examples/ \u0623\u0648 mods/.",
+        L"examples/ \u307E\u305F\u306F mods/ \u306BMOD\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002"));
+}
+
+inline std::wstring ClassicModBrowserOverlay::controls_hint_text(ClassicLanguage lang) const {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"\u2191/\u2193 Select \u00B7 Enter/Z Activate \u00B7 X/Del Clear \u00B7 Esc Back \u00B7 F2 Lang",
+        L"\u2191/\u2193 \u0627\u062E\u062A\u064A\u0627\u0631 \u00B7 Enter/Z \u062A\u0641\u0639\u064A\u0644 \u00B7 X/Del \u0625\u0644\u063A\u0627\u0621 \u00B7 Esc \u0631\u062C\u0648\u0639 \u00B7 F2 \u0644\u063A\u0629",
+        L"\u2191/\u2193 \u9078\u629E \u00B7 Enter/Z \u6709\u52B9 \u00B7 X/Del \u89E3\u9664 \u00B7 Esc \u623B\u308B \u00B7 F2 \u8A00\u8A9E"));
+}
+
+inline std::wstring ClassicModBrowserOverlay::format_entry_line(std::size_t index,
+                                                                 std::string_view active_pack_id,
+                                                                 ClassicLanguage lang) const {
+    if (index >= entries_.size()) {
+        return {};
+    }
+    const auto& e = entries_[index];
+    const bool rtl = is_classic_rtl(lang);
+    const bool active_here = !active_pack_id.empty() && e.pack_id == active_pack_id;
+    const std::wstring active_tag = active_here
+        ? std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L" [ACTIVE]", L" [\u0645\u0641\u0639\u0651\u0644]", L" [\u6709\u52B9]"))
+        : std::wstring{};
+    const std::wstring ver_s = rtl
+        ? (L"\u202Av" + classic_story_utf8_to_wide(e.version) + L"\u202C")
+        : (L"v" + classic_story_utf8_to_wide(e.version));
+    const std::wstring by_s = e.author.empty() ? std::wstring{} : (L" \u00B7 " + classic_story_utf8_to_wide(e.author));
+    return e.title_for(lang) + L" (" + ver_s + by_s + L")" + active_tag;
+}
+
+inline std::wstring ClassicModBrowserOverlay::format_layers_line(const ClassicModBrowserEntry& entry,
+                                                                   ClassicLanguage lang) const {
+    const auto localized_layer = [&](std::string_view key) -> std::wstring_view {
+        if (key == "Story") return ClassicHostOfflineExtras::extras_pick(lang, L"Story", L"\u0642\u0635\u0629", L"\u7269\u8A9E");
+        if (key == "Events") return ClassicHostOfflineExtras::extras_pick(lang, L"Events", L"\u0623\u062D\u062F\u0627\u062B", L"\u30A4\u30D9\u30F3\u30C8");
+        if (key == "Scripts") return ClassicHostOfflineExtras::extras_pick(lang, L"Scripts", L"\u0628\u0631\u0645\u062C\u0629", L"\u30B9\u30AF\u30EA\u30D7\u30C8");
+        if (key == "Roster") return ClassicHostOfflineExtras::extras_pick(lang, L"Roster", L"\u062A\u0634\u0643\u064A\u0644\u0629", L"\u9078\u624B");
+        if (key == "Shader") return ClassicHostOfflineExtras::extras_pick(lang, L"Shader", L"\u0645\u0638\u0647\u0631", L"\u30B7\u30A7\u30FC\u30C0\u30FC");
+        if (key == "Audio") return ClassicHostOfflineExtras::extras_pick(lang, L"Audio", L"\u0635\u0648\u062A", L"\u97F3\u58F0");
+        if (key == "Rules") return ClassicHostOfflineExtras::extras_pick(lang, L"Rules", L"\u0642\u0648\u0627\u0639\u062F", L"\u30EB\u30FC\u30EB");
+        if (key == "Sprites") return ClassicHostOfflineExtras::extras_pick(lang, L"Sprites", L"\u0631\u0633\u0648\u0645", L"\u30B9\u30D7\u30E9\u30A4\u30C8");
+        return L"Layer";
+    };
+    std::wstring prefix(ClassicHostOfflineExtras::extras_pick(
+        lang, L"Layers: ", L"\u0627\u0644\u0637\u0628\u0642\u0627\u062A: ", L"\u30EC\u30A4\u30E4\u30FC: "));
+    if (entry.layers.empty()) {
+        return prefix + std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Manifest only", L"\u0628\u064A\u0627\u0646 \u0641\u0642\u0637", L"\u30DE\u30CB\u30D5\u30A7\u30B9\u30C8\u306E\u307F"));
+    }
+    std::wstring joined = prefix;
+    for (std::size_t i = 0u; i < entry.layers.size(); ++i) {
+        if (i > 0u) {
+            joined += L" \u00B7 ";
+        }
+        joined += std::wstring(localized_layer(entry.layers[i]));
+    }
+    return joined;
 }
 
 } // namespace captain

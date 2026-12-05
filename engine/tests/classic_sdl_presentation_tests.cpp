@@ -590,6 +590,32 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     present(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,930,570,gold),"F12 stats drawer did not draw in SDL");
     match->extras.mutable_stats_drawer().close();
+
+    // 4. Tactics 11-player mini-pitch formation diagram + Frontend Mod Browser overlay in SDL.
+    match->tactics_overlay=true;
+    match->tactics_ui.tab=ClassicTacticsTab::formation_defense;
+    match->tactics_ui.formation=1u; // 4-3-3
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,20,330,360,460,grass),"Tactics mini-pitch diagram did not draw grass in SDL");
+    match->tactics_overlay=false;
+
+    const auto mod_base=fs::temp_directory_path()/"cmj_block26_sdl_mod_test";
+    fs::remove_all(mod_base,ec);
+    fs::create_directories(mod_base/"saves",ec);
+    fs::create_directories(mod_base/"mods"/"sdl_pack",ec);
+    {
+        std::ofstream mf(mod_base/"mods"/"sdl_pack"/"manifest.json",std::ios::binary);
+        mf<<"{\"schema_version\":1,\"pack_id\":\"sdl_mod_pack\",\"version\":\"1.0.0\","
+          <<"\"target_engine_api\":\"1.0.0\",\"author\":\"QA\",\"license\":\"MIT\","
+          <<"\"layers\":{},\"title\":{\"en\":\"SDL Mod\",\"ar\":\"\\u0625\\u0636\\u0627\\u0641\\u0629\"}}";
+    }
+    match->extras.configure_save_directory(mod_base/"saves");
+    match->extras.mutable_mod_browser().open(match->extras,match->mod_manager.mod_root(),match->language);
+    require(!match->extras.mod_browser().entries().empty(),"SDL Mod Browser found no packs");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,160,930,570,gold),"SDL Mod Browser overlay did not draw gold border");
+    match->extras.mutable_mod_browser().close();
+    fs::remove_all(mod_base,ec);
 }
 }
 

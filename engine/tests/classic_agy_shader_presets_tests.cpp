@@ -1210,6 +1210,90 @@ void test_stats_drawer_and_keybind_gamepad_labels() {
     CHECK(!snap_ja.controls_hint.empty());
 }
 
+void test_mod_browser_and_tactics_formation_diagram() {
+    ++g_groups;
+
+    // 1. Tactics 11-player mini-pitch formation dots & Arabic RTL mirroring across 0..3.
+    for (std::uint8_t f = 0u; f < 4u; ++f) {
+        const auto ltr = captain::classic_formation_diagram_dots(f, false);
+        const auto rtl = captain::classic_formation_diagram_dots(f, true);
+        CHECK(ltr[0].slot == 0u && ltr[0].is_gk);
+        CHECK(rtl[0].slot == 0u && rtl[0].is_gk);
+        for (std::size_t i = 0u; i < 11u; ++i) {
+            CHECK(ltr[i].slot == i && rtl[i].slot == i);
+            CHECK(ltr[i].nx > 0.0f && ltr[i].nx < 1.0f);
+            CHECK(ltr[i].ny > 0.0f && ltr[i].ny < 1.0f);
+            CHECK_NEAR(ltr[i].nx + rtl[i].nx, 1.0f, 1e-5f);
+            CHECK_NEAR(ltr[i].ny, rtl[i].ny, 1e-5f);
+        }
+        CHECK(!captain::classic_formation_code_label(f).empty());
+    }
+    CHECK(captain::classic_formation_code_label(0u) == L"4-4-2");
+    CHECK(captain::classic_formation_code_label(1u) == L"4-3-3");
+    CHECK(captain::classic_formation_code_label(2u) == L"3-5-2");
+    CHECK(captain::classic_formation_code_label(3u) == L"3-4-3");
+
+    // 2. ClassicModBrowserOverlay scans --save-dir/../mods and parses manifest + layers cleanly.
+    const auto base = std::filesystem::temp_directory_path() / "cmj_block26_mod_browser_test";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    const auto save_dir = base / "saves";
+    const auto mods_dir = base / "mods";
+    const auto pack_dir = mods_dir / "test_pack";
+    std::filesystem::create_directories(save_dir, ec);
+    std::filesystem::create_directories(pack_dir, ec);
+    {
+        std::ofstream mf(pack_dir / "manifest.json", std::ios::binary);
+        mf << "{\n"
+           << "  \"schema_version\": 1,\n"
+           << "  \"pack_id\": \"aaa_test_mod_pack\",\n"
+           << "  \"version\": \"1.0.0\",\n"
+           << "  \"target_engine_api\": \"1.0.0\",\n"
+           << "  \"title\": {\"en\": \"Test Mod\", \"ar\": \"\\u062A\\u0639\\u062F\\u064A\\u0644\", \"ja\": \"\\u30C6\\u30B9\\u30C8\"},\n"
+           << "  \"author\": \"QA\",\n"
+           << "  \"license\": \"MIT\",\n"
+           << "  \"layers\": {\"shader\": \"shader.json\"}\n"
+           << "}\n";
+    }
+    {
+        std::ofstream sf(pack_dir / "scripts.json", std::ios::binary);
+        sf << "{\"scripts\":[]}\n";
+    }
+
+    captain::ClassicHostOfflineExtras extras;
+    extras.configure_save_directory(save_dir);
+    auto& mb = extras.mutable_mod_browser();
+    CHECK(!mb.active());
+    mb.open(extras, {}, captain::ClassicLanguage::english);
+    CHECK(mb.active());
+    CHECK(!mb.entries().empty());
+
+    bool found_test_pack = false;
+    for (std::size_t idx = 0u; idx < mb.entries().size(); ++idx) {
+        if (mb.entries()[idx].pack_id == "aaa_test_mod_pack") {
+            found_test_pack = true;
+            const auto& e = mb.entries()[idx];
+            CHECK(e.version == "1.0.0");
+            CHECK(std::find(e.layers.begin(), e.layers.end(), "Shader") != e.layers.end());
+            CHECK(std::find(e.layers.begin(), e.layers.end(), "Scripts") != e.layers.end());
+            CHECK(mb.format_entry_line(idx, "aaa_test_mod_pack", captain::ClassicLanguage::english).find(L"[ACTIVE]") != std::wstring::npos);
+            CHECK(!mb.format_entry_line(idx, "aaa_test_mod_pack", captain::ClassicLanguage::arabic).empty());
+            CHECK(!mb.format_layers_line(e, captain::ClassicLanguage::japanese).empty());
+        }
+    }
+    CHECK(found_test_pack);
+    mb.move_cursor(1);
+    mb.move_cursor(-1);
+    CHECK(mb.selected_entry() != nullptr);
+    CHECK(!mb.title_text(captain::ClassicLanguage::arabic).empty());
+    CHECK(!mb.controls_hint_text(captain::ClassicLanguage::japanese).empty());
+    CHECK(!mb.empty_hint_text(captain::ClassicLanguage::arabic).empty());
+    mb.close();
+    CHECK(!mb.active());
+
+    std::filesystem::remove_all(base, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1228,6 +1312,7 @@ int main() {
         test_replay_theater_and_keybind_help_overlays();
         test_keybind_rebinding_and_frontend_stage_selector();
         test_stats_drawer_and_keybind_gamepad_labels();
+        test_mod_browser_and_tactics_formation_diagram();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
