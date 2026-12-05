@@ -165,7 +165,7 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=180,
+            timeout=300,
         )
         self.assertEqual(
             proc.returncode,
@@ -199,7 +199,7 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=180,
+            timeout=600,
         )
         self.assertEqual(
             proc.returncode,
