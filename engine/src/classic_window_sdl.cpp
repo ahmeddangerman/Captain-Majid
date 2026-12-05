@@ -3739,8 +3739,14 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const int cw=std::max(150,bw-32-(p_size+12)*2);
         cache.draw_label(renderer,intro.stage_cup_line,"Stage",cx,by+46,cw,24,16,gold,true,rtl,true,false);
         cache.draw_label(renderer,intro.rival_line,"Rival",cx,by+74,cw,24,16,paper,true,rtl,true,false);
-        cache.draw_label(renderer,intro.difficulty_line,"Difficulty",cx,by+104,cw,20,13,SDL_Color{168,232,184,255},true,rtl,true,false);
-        cache.draw_label(renderer,intro.record_line,"Record",cx,by+128,cw,18,12,SDL_Color{187,212,198,255},false,rtl,true,false);
+        cache.draw_label(renderer,intro.difficulty_line,"Difficulty",cx,by+100,cw,18,13,SDL_Color{168,232,184,255},true,rtl,true,false);
+        if(!intro.difficulty_effect_hint.empty()) {
+            fill(renderer,cx+8,by+121,cw-16,20,SDL_Color{20,56,48,255});
+            outline(renderer,{cx+8,by+121,cw-16,20},SDL_Color{88,196,144,255});
+            cache.draw_label(renderer,intro.difficulty_effect_hint,"Difficulty Effect",
+                             cx+12,by+123,cw-24,16,11,SDL_Color{206,248,220,255},false,rtl,true,false);
+        }
+        cache.draw_label(renderer,intro.record_line,"Record",cx,by+144,cw,16,12,SDL_Color{187,212,198,255},false,rtl,true,false);
         if(!intro.password_line.empty()) {
             fill(renderer,bx+20,by+164,bw-40,26,SDL_Color{22,48,64,255});
             outline(renderer,{bx+20,by+164,bw-40,26},gold);

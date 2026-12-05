@@ -3861,6 +3861,42 @@ void test_block96_save_slot_badges_and_lineup_footer() {
     CHECK(lv_ja.controls_hint.find(L"Esc: \u623B\u308B") != std::wstring::npos);
 }
 
+void test_block98_rival_intro_difficulty_effect_pill() {
+    ++g_groups;
+
+    captain::ClassicCampaignLoopController loop;
+    loop.open_pre_match_intro(14u, captain::agy::DifficultyProfileId::original, std::nullopt);
+    CHECK(loop.intro_active());
+
+    // 1. Original / Story / Hard / Custom in English
+    const auto orig_en = loop.build_intro_view(captain::ClassicLanguage::english, captain::agy::DifficultyProfileId::original);
+    const auto story_en = loop.build_intro_view(captain::ClassicLanguage::english, captain::agy::DifficultyProfileId::story);
+    const auto hard_en = loop.build_intro_view(captain::ClassicLanguage::english, captain::agy::DifficultyProfileId::hard);
+    const auto cust_en = loop.build_intro_view(captain::ClassicLanguage::english, captain::agy::DifficultyProfileId::custom);
+    CHECK(!orig_en.right_to_left && orig_en.difficulty_effect_hint == L"Faithful 1990 Balance & AI");
+    CHECK(story_en.difficulty_effect_hint == L"Relaxed Rival Press & Steady Flow");
+    CHECK(hard_en.difficulty_effect_hint == L"High AI Press & Tight Margins");
+    CHECK(cust_en.difficulty_effect_hint == L"Custom Mod Tuning Active");
+
+    // 2. Arabic RTL
+    const auto orig_ar = loop.build_intro_view(captain::ClassicLanguage::arabic, captain::agy::DifficultyProfileId::original);
+    const auto story_ar = loop.build_intro_view(captain::ClassicLanguage::arabic, captain::agy::DifficultyProfileId::story);
+    const auto hard_ar = loop.build_intro_view(captain::ClassicLanguage::arabic, captain::agy::DifficultyProfileId::hard);
+    CHECK(orig_ar.right_to_left && orig_ar.difficulty_effect_hint.find(L"1990") != std::wstring::npos);
+    CHECK(story_ar.right_to_left && !story_ar.difficulty_effect_hint.empty());
+    CHECK(hard_ar.right_to_left && !hard_ar.difficulty_effect_hint.empty());
+    CHECK(orig_ar.difficulty_effect_hint != story_ar.difficulty_effect_hint);
+    CHECK(story_ar.difficulty_effect_hint != hard_ar.difficulty_effect_hint);
+
+    // 3. Japanese
+    const auto orig_ja = loop.build_intro_view(captain::ClassicLanguage::japanese, captain::agy::DifficultyProfileId::original);
+    const auto story_ja = loop.build_intro_view(captain::ClassicLanguage::japanese, captain::agy::DifficultyProfileId::story);
+    const auto hard_ja = loop.build_intro_view(captain::ClassicLanguage::japanese, captain::agy::DifficultyProfileId::hard);
+    CHECK(!orig_ja.right_to_left && orig_ja.difficulty_effect_hint.find(L"1990") != std::wstring::npos);
+    CHECK(!story_ja.difficulty_effect_hint.empty() && !hard_ja.difficulty_effect_hint.empty());
+    CHECK(orig_ja.difficulty_effect_hint != hard_ja.difficulty_effect_hint);
+}
+
 } // namespace
 
 int main() {
@@ -3914,6 +3950,7 @@ int main() {
         test_block92_shot_accuracy_and_sub_freshness_tiers();
         test_block94_tactics_strategy_effect_and_pause_config_strip();
         test_block96_save_slot_badges_and_lineup_footer();
+        test_block98_rival_intro_difficulty_effect_pill();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

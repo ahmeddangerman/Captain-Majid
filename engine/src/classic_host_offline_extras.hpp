@@ -676,6 +676,7 @@ public:
         std::wstring stage_cup_line{};
         std::wstring rival_line{};
         std::wstring difficulty_line{};
+        std::wstring difficulty_effect_hint{};
         std::wstring record_line{};
         std::wstring password_line{};
         std::wstring controls_hint{};
@@ -10049,6 +10050,38 @@ inline ClassicCampaignLoopController::IntroView ClassicCampaignLoopController::b
         out.difficulty_line = L"Difficulty: " + diff_s;
         out.record_line = L"Wins: " + std::to_wstring(progress_.total_wins) +
                           L"  \u00B7  Matches: " + std::to_wstring(progress_.campaign.total_matches_played);
+        break;
+    }
+
+    switch (diff_id) {
+    case agy::DifficultyProfileId::story:
+        out.difficulty_effect_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Relaxed Rival Press & Steady Flow",
+            L"\u0636\u063A\u0637 \u062E\u0635\u0645 \u0645\u062E\u0641\u0641 \u0648\u0625\u064A\u0642\u0627\u0639 \u0647\u0627\u062F\u0626",
+            L"\u76F8\u624B\u5727\u529B\u7DE9\u548C\u30FB\u5B89\u5B9A\u5C55\u958B"));
+        break;
+    case agy::DifficultyProfileId::hard:
+        out.difficulty_effect_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"High AI Press & Tight Margins",
+            L"\u0636\u063A\u0637 \u0630\u0643\u0627\u0621 \u0639\u0627\u0644\u064D \u0648\u0641\u0648\u0627\u0631\u0642 \u0636\u064A\u0642\u0629",
+            L"\u9AD8\u5727AI\u30FB\u63B2\u6226\u30D0\u30E9\u30F3\u30B9"));
+        break;
+    case agy::DifficultyProfileId::custom:
+        out.difficulty_effect_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Custom Mod Tuning Active",
+            L"\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u062A\u0639\u062F\u064A\u0644 \u0645\u062E\u0635\u0635\u0629 \u0645\u0641\u0639\u0651\u0644\u0629",
+            L"\u30AB\u30B9\u30BF\u30E0MOD\u8ABF\u6574\u6709\u52B9"));
+        break;
+    case agy::DifficultyProfileId::original:
+    default:
+        out.difficulty_effect_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Faithful 1990 Balance & AI",
+            L"\u062A\u0648\u0627\u0632\u0646 \u0648\u0630\u0643\u0627\u0621 1990 \u0627\u0644\u0623\u0635\u0644\u064A",
+            L"1990\u5E74\u539F\u4F5C\u30D0\u30E9\u30F3\u30B9 & AI"));
         break;
     }
 

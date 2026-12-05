@@ -2193,8 +2193,13 @@ void render_classic_campaign_intro_overlay(HDC dc,const App& app,ClassicLanguage
  const int cw=std::max(200,bw-48-(p_size+16)*2);
  label(dc,intro.stage_cup_line,cx,by+68,cw,28,20,gold,true,centered,true);
  label(dc,intro.rival_line,cx,by+104,cw,28,20,paper,true,centered,true);
- label(dc,intro.difficulty_line,cx,by+142,cw,24,16,RGB(168,232,184),true,centered,true);
- label(dc,intro.record_line,cx,by+172,cw,22,14,RGB(187,212,198),false,centered,true);
+ label(dc,intro.difficulty_line,cx,by+136,cw,20,15,RGB(168,232,184),true,centered,true);
+ if(!intro.difficulty_effect_hint.empty()) {
+  fill(dc,cx+12,by+160,cw-24,22,RGB(20,56,48));
+  outline(dc,cx+12,by+160,cw-24,22,RGB(88,196,144),1);
+  label(dc,intro.difficulty_effect_hint,cx+18,by+163,cw-36,16,12,RGB(206,248,220),false,centered,true);
+ }
+ label(dc,intro.record_line,cx,by+188,cw,20,14,RGB(187,212,198),false,centered,true);
 
  if(!intro.password_line.empty()) {
   fill(dc,bx+28,by+216,bw-56,34,RGB(22,48,64));
