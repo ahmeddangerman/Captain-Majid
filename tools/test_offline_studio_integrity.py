@@ -1900,6 +1900,94 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             with self.assertRaises(studio.ValidationError):
                 studio.restore_studio_draft_snapshot(ws)
 
+    def test_block79_stage_ai_tactics_and_dual_csv_summary(self) -> None:
+        # 1. Valid Rival AI formation stances preserved cleanly under strict=True
+        for stance in ("balanced", "pressing", "counter", "defensive", "all_out_attack"):
+            res = studio.normalize_stage_ai_tactics_profile(
+                {
+                    "stage_id": 4,
+                    "formation_stance": stance,
+                    "pressure_intensity_pct": 165,
+                    "keeper_aggression_bias": 25,
+                    "signature_move_freq_pct": 140,
+                },
+                strict=True,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["clamped_fields"], [])
+            self.assertEqual(res["profile"]["formation_stance"], stance)
+            self.assertEqual(res["profile"]["pressure_intensity_pct"], 165)
+
+        # 2. strict=False clamps out-of-range inputs; strict=True rejects them
+        bad_profile = {
+            "stage_id": 99,
+            "formation_stance": "unknown_stance",
+            "pressure_intensity_pct": 999,
+            "keeper_aggression_bias": -200,
+            "signature_move_freq_pct": -10,
+        }
+        clamped = studio.normalize_stage_ai_tactics_profile(bad_profile, strict=False)
+        self.assertTrue(clamped["ok"])
+        self.assertEqual(clamped["profile"]["stage_id"], 33)
+        self.assertEqual(clamped["profile"]["formation_stance"], "balanced")
+        self.assertEqual(clamped["profile"]["pressure_intensity_pct"], 300)
+        self.assertEqual(clamped["profile"]["keeper_aggression_bias"], -50)
+        self.assertEqual(clamped["profile"]["signature_move_freq_pct"], 0)
+        self.assertEqual(
+            set(clamped["clamped_fields"]),
+            {"stage_id", "formation_stance", "pressure_intensity_pct", "keeper_aggression_bias", "signature_move_freq_pct"},
+        )
+
+        with self.assertRaises(studio.ValidationError):
+            studio.normalize_stage_ai_tactics_profile({"formation_stance": "unknown_stance"}, strict=True)
+        with self.assertRaises(studio.ValidationError):
+            studio.normalize_stage_ai_tactics_profile({"pressure_intensity_pct": 999}, strict=True)
+
+        # 3. summarize_arabic_translation_bundle read-only aggregation on starter kit & temp reviewed kit
+        starter_kit = REPO_ROOT / "examples" / "classic_mod_kit"
+        dub_before = (starter_kit / "arabic_dub_template.csv").read_bytes()
+        rev_before = (starter_kit / "arabic_moves_and_ui_review.csv").read_bytes()
+
+        base_sum = studio.summarize_arabic_translation_bundle(starter_kit)
+        self.assertTrue(base_sum["ok"])
+        self.assertEqual(base_sum["totals"]["total"], 123)
+        self.assertEqual(base_sum["totals"]["reviewed"], 0)
+        self.assertEqual(base_sum["totals"]["human_pending"], 123)
+        self.assertEqual(
+            [g["group"] for g in base_sum["groups"]],
+            ["Actors", "Special Moves", "Menus", "HUD", "Cutscene & Campaign"],
+        )
+        # Read-only guarantee on starter CSVs
+        self.assertEqual((starter_kit / "arabic_dub_template.csv").read_bytes(), dub_before)
+        self.assertEqual((starter_kit / "arabic_moves_and_ui_review.csv").read_bytes(), rev_before)
+
+        with tempfile.TemporaryDirectory(prefix="captain_b79_dual_csv_") as tmp:
+            ws = Path(tmp) / "dual_csv_ws"
+            shutil.copytree(starter_kit, ws)
+
+            with (ws / "arabic_dub_template.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                dub_rows = list(csv.DictReader(fh))
+            dub_rows[0]["human_arabic_dub"] = "كابتن ماجد"
+            studio.save_arabic_dub_template_csv(dub_rows, ws / "arabic_dub_template.csv", create_backup=False)
+
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(ws / "arabic_moves_and_ui_review.csv")
+            rev_rows[0]["human_approved_arabic_dub"] = "التسديدة اللولبية المعتمدة"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, ws / "arabic_moves_and_ui_review.csv", create_backup=False)
+
+            ws_dub_bytes = (ws / "arabic_dub_template.csv").read_bytes()
+            ws_rev_bytes = (ws / "arabic_moves_and_ui_review.csv").read_bytes()
+
+            up_sum = studio.summarize_arabic_translation_bundle(ws)
+            self.assertTrue(up_sum["ok"])
+            self.assertEqual(up_sum["totals"]["total"], 123)
+            self.assertEqual(up_sum["totals"]["reviewed"], 2)
+            self.assertEqual(up_sum["totals"]["human_pending"], 121)
+            by_grp = {g["group"]: g for g in up_sum["groups"]}
+            self.assertEqual(by_grp["Actors"]["reviewed"], 1)
+            self.assertEqual(by_grp["Special Moves"]["reviewed"], 1)
+            self.assertEqual((ws / "arabic_dub_template.csv").read_bytes(), ws_dub_bytes)
+            self.assertEqual((ws / "arabic_moves_and_ui_review.csv").read_bytes(), ws_rev_bytes)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

@@ -184,6 +184,7 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
             "classic-agy-shader-presets-tests",
             "classic-localization-tests",
             "classic-agy-audio-mixer-tests",
+            "classic-endurance-stress-tests",
         )
         for stem in required_stems:
             exe = BUILD_DIR / f"{stem}{suffix}"
@@ -207,7 +208,9 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                 if stem == "classic-agy-shader-presets-tests":
                     m = re.search(r"PASS\s+\((\d+)\s+test groups", proc.stdout)
                     self.assertIsNotNone(m, f"Expected PASS group count in {exe.name}: {proc.stdout}")
-                    self.assertGreaterEqual(int(m.group(1)), 42)
+                    self.assertGreaterEqual(int(m.group(1)), 43)
+                elif stem == "classic-endurance-stress-tests":
+                    self.assertIn("PASS", proc.stdout)
 
         optional_save_tests = BUILD_DIR / f"classic-campaign-save-tests{suffix}"
         if optional_save_tests.is_file():
