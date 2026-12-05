@@ -360,6 +360,10 @@ def run_duels_keeper_differential_if_available(repo_root: pathlib.Path, build_di
     return _run_optional_6502_script(repo_root, build_dir, "check_duels_and_keeper_original.py")
 
 
+def run_shot_and_goal_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_shot_and_goal_original.py")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -536,7 +540,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         summary_rows.append(("8. Passwords/Specials 6502 Parity", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
         print(f"ERROR in 8. Passwords/Specials 6502 Parity: {exc}", file=sys.stderr)
 
-    # 9. Trilingual AR(RTL) / EN / JA & Glyph Coverage Audit
+    # 9. Trilingual AR(RTL) / EN / JA, Glyph & Arabic Review CSV Audit
     def gate_trilingual_audit() -> str:
         proc = run_step(
             [
@@ -553,7 +557,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         errors_line = next((ln for ln in lines if ln.startswith("Hard errors:")), "")
         advisories_line = next((ln for ln in lines if ln.startswith("Actionable UI / Glyph / RTL Advisories:")), "")
         result_line = lines[-1] if lines else "OK"
-        summary = f"{result_line} ({tuples_line}; {errors_line}; {advisories_line})".strip()
+
+        csv_proc = run_step(
+            [
+                sys.executable,
+                repo_root / "tools" / "test_arabic_review_csvs.py",
+            ],
+            cwd=repo_root,
+            timeout=60,
+        )
+        csv_lines = [ln.strip() for ln in (csv_proc.stderr + "\n" + csv_proc.stdout).splitlines() if ln.strip()]
+        csv_summary = next((ln for ln in reversed(csv_lines) if ln.startswith("OK") or ln.startswith("Ran ")), "CSV OK")
+        summary = f"{result_line} ({tuples_line}; {errors_line}; {advisories_line}); CSVs: {csv_summary}".strip()
         print(f"  [i18n] {summary}")
         return summary
 
@@ -616,6 +631,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return last
 
     record("13. Host Shader/Lang/Mod Matrix", gate_host_matrix)
+
+    # 14. Optional Shots & Goals 6502 Parity
+    t0 = time.monotonic()
+    try:
+        status, detail = run_shot_and_goal_differential_if_available(repo_root, build_dir)
+        summary_rows.append(("14. Shots & Goals 6502 Parity", status, time.monotonic() - t0, detail))
+        print(f"  [diff] Shots & Goals 6502 parity: {status} ({detail})")
+    except Exception as exc:
+        overall_ok = False
+        summary_rows.append(("14. Shots & Goals 6502 Parity", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+        print(f"ERROR in 14. Shots & Goals 6502 Parity: {exc}", file=sys.stderr)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
