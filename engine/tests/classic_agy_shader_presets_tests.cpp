@@ -1645,6 +1645,76 @@ void test_duel_action_overlay_and_34stage_campaign_loop() {
     std::filesystem::remove_all(base, ec);
 }
 
+void test_block34_live_playtest_polish() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras;
+
+    // 1. Low-Guts threshold & preview override across EN / AR / JA.
+    const auto normal_sd = extras.stamina_display(180u, captain::ClassicLanguage::english);
+    CHECK(!normal_sd.low_guts);
+    CHECK(normal_sd.warning_badge.empty());
+    CHECK(normal_sd.stamina == 180u);
+
+    const auto low_sd_ar = extras.stamina_display(99u, captain::ClassicLanguage::arabic);
+    CHECK(low_sd_ar.low_guts);
+    CHECK(!low_sd_ar.warning_badge.empty());
+
+    extras.set_preview_low_guts(true);
+    const auto preview_sd_ja = extras.stamina_display(400u, captain::ClassicLanguage::japanese);
+    CHECK(preview_sd_ja.low_guts);
+    CHECK(preview_sd_ja.stamina == 64u);
+    CHECK(!preview_sd_ja.warning_badge.empty());
+    extras.set_preview_low_guts(false);
+
+    // 2. Focus-loss pause banner texts & toggle.
+    CHECK(!extras.focus_loss_paused());
+    extras.set_focus_loss_paused(true);
+    CHECK(extras.focus_loss_paused());
+    const auto [ft_en, fh_en] = captain::ClassicHostOfflineExtras::focus_loss_pause_texts(captain::ClassicLanguage::english);
+    const auto [ft_ar, fh_ar] = captain::ClassicHostOfflineExtras::focus_loss_pause_texts(captain::ClassicLanguage::arabic);
+    const auto [ft_ja, fh_ja] = captain::ClassicHostOfflineExtras::focus_loss_pause_texts(captain::ClassicLanguage::japanese);
+    CHECK(!ft_en.empty() && !fh_en.empty());
+    CHECK(!ft_ar.empty() && !fh_ar.empty() && ft_ar != ft_en);
+    CHECK(!ft_ja.empty() && !fh_ja.empty() && ft_ja != ft_en);
+    extras.set_focus_loss_paused(false);
+
+    // 3. Pass-target highlight indicator (live candidate view + preview hook).
+    captain::MatchRuntimeState state{};
+    state.session.phase = captain::FieldSessionPhase::ordinary_human_pass_target;
+    state.session.current.field.ball_owner = 10u;
+    state.session.current.field.roster[7].type = 7u;
+    state.session.current.field.motion[captain::field_motion_index(7u)] = {140u << 8u, 118u << 8u};
+    state.target_chooser = captain::MatchTargetChooser{1u};
+    state.session.ordinary_pass_candidates.emplace();
+    state.session.ordinary_pass_candidates->candidates.allied_count = 3u;
+    state.session.ordinary_pass_candidates->candidates.ids = {4u, 7u, 9u};
+    const auto hl_live = extras.pass_target_highlight(state, captain::ClassicLanguage::arabic);
+    CHECK(hl_live.active);
+    CHECK(hl_live.right_to_left);
+    CHECK(hl_live.slot_id == 7u);
+    CHECK(hl_live.world_x_8_8 == (140u << 8u));
+    CHECK(hl_live.world_y_8_8 == (118u << 8u));
+    CHECK(!hl_live.receiver_badge.empty());
+
+    captain::MatchRuntimeState idle_state{};
+    CHECK(!extras.pass_target_highlight(idle_state, captain::ClassicLanguage::english).active);
+    extras.set_preview_pass_target(true);
+    const auto hl_prev = extras.pass_target_highlight(idle_state, captain::ClassicLanguage::english);
+    CHECK(hl_prev.active);
+    CHECK(!hl_prev.receiver_badge.empty());
+    extras.set_preview_pass_target(false);
+
+    // 4. Shared gamepad navigation tracker edge + directional repeat + reset.
+    auto& nav = extras.gamepad_nav();
+    CHECK(nav.update(captain::gp_down | captain::gp_confirm, 1000u) == (captain::gp_down | captain::gp_confirm));
+    CHECK(nav.update(captain::gp_down | captain::gp_confirm, 1100u) == 0u);
+    CHECK(nav.update(captain::gp_down, 1320u) == captain::gp_down);
+    CHECK(nav.update(captain::gp_down, 1360u) == 0u);
+    CHECK(nav.update(captain::gp_down, 1415u) == captain::gp_down);
+    nav.reset();
+    CHECK(nav.update(captain::gp_cancel, 1500u) == captain::gp_cancel);
+}
+
 } // namespace
 
 int main() {
@@ -1666,6 +1736,7 @@ int main() {
         test_mod_browser_and_tactics_formation_diagram();
         test_settings_card_audio_persistence_and_replay_clip_meta();
         test_duel_action_overlay_and_34stage_campaign_loop();
+        test_block34_live_playtest_polish();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

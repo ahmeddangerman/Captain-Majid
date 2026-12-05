@@ -256,6 +256,70 @@ private:
     bool preview_enabled_ = false;
 };
 
+struct ClassicPassTargetHighlight {
+    bool active = false;
+    bool right_to_left = false;
+    std::uint8_t slot_id = 0u;
+    std::uint8_t player_type = 0u;
+    std::uint16_t world_x_8_8 = 0u;
+    std::uint16_t world_y_8_8 = 0u;
+    std::wstring receiver_badge{};
+};
+
+inline constexpr std::uint16_t kClassicLowGutsThreshold = 100u;
+
+struct ClassicStaminaDisplayInfo {
+    std::uint16_t stamina = 0u;
+    bool low_guts = false;
+    std::wstring warning_badge{};
+};
+
+enum ClassicGamepadNavBits : std::uint16_t {
+    gp_up       = 1u << 0,
+    gp_down     = 1u << 1,
+    gp_left     = 1u << 2,
+    gp_right    = 1u << 3,
+    gp_confirm  = 1u << 4,
+    gp_cancel   = 1u << 5,
+    gp_pause    = 1u << 6,
+    gp_tab_prev = 1u << 7,
+    gp_tab_next = 1u << 8,
+    gp_extra    = 1u << 9,
+    gp_select   = 1u << 10
+};
+
+class ClassicGamepadNavTracker {
+public:
+    void reset() noexcept {
+        prev_mask_ = 0u;
+        repeat_dir_mask_ = 0u;
+        next_repeat_ms_ = 0u;
+    }
+
+    std::uint16_t update(std::uint16_t current_mask, std::uint64_t now_ms) noexcept {
+        constexpr std::uint16_t kDirMask = gp_up | gp_down | gp_left | gp_right;
+        std::uint16_t pressed = static_cast<std::uint16_t>(current_mask & ~prev_mask_);
+        const std::uint16_t held_dirs = static_cast<std::uint16_t>(current_mask & kDirMask);
+        if (held_dirs == 0u) {
+            repeat_dir_mask_ = 0u;
+            next_repeat_ms_ = 0u;
+        } else if (held_dirs != repeat_dir_mask_) {
+            repeat_dir_mask_ = held_dirs;
+            next_repeat_ms_ = now_ms + 320u;
+        } else if (now_ms >= next_repeat_ms_) {
+            pressed = static_cast<std::uint16_t>(pressed | held_dirs);
+            next_repeat_ms_ = now_ms + 95u;
+        }
+        prev_mask_ = current_mask;
+        return pressed;
+    }
+
+private:
+    std::uint16_t prev_mask_ = 0u;
+    std::uint16_t repeat_dir_mask_ = 0u;
+    std::uint64_t next_repeat_ms_ = 0u;
+};
+
 class ClassicCampaignLoopController {
 public:
     enum class Phase : std::uint8_t {
@@ -1872,6 +1936,102 @@ public:
     const ClassicCampaignLoopController& campaign_loop() const noexcept { return campaign_loop_; }
     ClassicCampaignLoopController& mutable_campaign_loop() noexcept { return campaign_loop_; }
 
+    bool focus_loss_paused() const noexcept { return focus_loss_paused_; }
+    void set_focus_loss_paused(bool paused) noexcept { focus_loss_paused_ = paused; }
+
+    bool preview_low_guts() const noexcept { return preview_low_guts_; }
+    void set_preview_low_guts(bool preview) noexcept { preview_low_guts_ = preview; }
+
+    bool preview_pass_target() const noexcept { return preview_pass_target_; }
+    void set_preview_pass_target(bool preview) noexcept { preview_pass_target_ = preview; }
+
+    ClassicGamepadNavTracker& gamepad_nav() noexcept { return gamepad_nav_; }
+    const ClassicGamepadNavTracker& gamepad_nav() const noexcept { return gamepad_nav_; }
+
+    static std::pair<std::wstring_view, std::wstring_view> focus_loss_pause_texts(ClassicLanguage lang) noexcept {
+        return {
+            extras_pick(
+                lang,
+                L"Paused (window unfocused)",
+                L"\u0625\u064A\u0642\u0627\u0641 \u0645\u0624\u0642\u062A (\u0627\u0644\u0646\u0627\u0641\u0630\u0629 \u063A\u064A\u0631 \u0646\u0634\u0637\u0629)",
+                L"\u4E00\u6642\u505C\u6B62 (\u30A6\u30A3\u30F3\u30C9\u30A6\u975E\u30A2\u30AF\u30C6\u30A3\u30D6)"),
+            extras_pick(
+                lang,
+                L"Press Space or click window to resume",
+                L"\u0627\u0636\u063A\u0637 Space \u0623\u0648 \u0627\u0646\u0642\u0631 \u0639\u0644\u0649 \u0627\u0644\u0646\u0627\u0641\u0630\u0629 \u0644\u0644\u0645\u062A\u0627\u0628\u0639\u0629",
+                L"Space\u30AD\u30FC\u307E\u305F\u306F\u30AF\u30EA\u30C3\u30AF\u3067\u518D\u958B")
+        };
+    }
+
+    ClassicStaminaDisplayInfo stamina_display(std::uint16_t raw_stamina, ClassicLanguage lang) const {
+        ClassicStaminaDisplayInfo out{};
+        out.stamina = preview_low_guts_ ? std::min<std::uint16_t>(raw_stamina, 64u) : raw_stamina;
+        out.low_guts = (out.stamina < kClassicLowGutsThreshold);
+        if (out.low_guts) {
+            out.warning_badge = std::wstring(extras_pick(
+                lang,
+                L"LOW GUTS!",
+                L"\u0644\u064A\u0627\u0642\u0629 \u0645\u0646\u062E\u0641\u0636\u0629!",
+                L"\u30AC\u30C3\u30C4\u4E0D\u8DB3!"));
+        }
+        return out;
+    }
+
+    ClassicPassTargetHighlight pass_target_highlight(
+        const MatchRuntimeState& state,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* custom_names = nullptr) const {
+        ClassicPassTargetHighlight out{};
+        out.right_to_left = is_classic_rtl(lang);
+        const auto& session = state.session;
+        const auto& field = session.current.field;
+        const bool is_target_phase =
+            session.phase == FieldSessionPhase::ordinary_human_pass_target ||
+            session.phase == FieldSessionPhase::field_one_two_partner ||
+            (!field.side && (session.phase == FieldSessionPhase::restart_target_poll ||
+                             session.phase == FieldSessionPhase::restart_target_choice)) ||
+            (session.phase == FieldSessionPhase::ordinary_pass_defender_compared &&
+             session.area_sequence_result == 4u);
+        if (!is_target_phase && !preview_pass_target_) {
+            return out;
+        }
+        std::optional<std::uint8_t> target_slot{};
+        if (const auto view = match_teammate_target_view(state); view && view->count > 0u) {
+            const std::size_t idx = std::min<std::size_t>(view->index, view->count - 1u);
+            target_slot = view->ids[idx];
+        } else if (preview_pass_target_) {
+            target_slot = (field.ball_owner == 2u) ? std::uint8_t{3u} : std::uint8_t{2u};
+        }
+        if (!target_slot || *target_slot >= 11u) {
+            return out;
+        }
+        const std::uint8_t pid = *target_slot;
+        out.active = true;
+        out.slot_id = pid;
+        out.player_type = field.roster[pid].type;
+        if (pid == 0u) {
+            out.world_x_8_8 = static_cast<std::uint16_t>(50u << 8u);
+            out.world_y_8_8 = static_cast<std::uint16_t>(static_cast<unsigned>(state.home_keeper_y.value_or(128u)) << 8u);
+        } else {
+            const auto& m = field.motion[field_motion_index(pid)];
+            out.world_x_8_8 = m.x;
+            out.world_y_8_8 = m.y;
+        }
+        if (preview_pass_target_ &&
+            ((out.world_x_8_8 >> 8u) < 48u || (out.world_x_8_8 >> 8u) > 208u ||
+             (out.world_y_8_8 >> 8u) < 80u || (out.world_y_8_8 >> 8u) > 176u)) {
+            out.world_x_8_8 = static_cast<std::uint16_t>(156u << 8u);
+            out.world_y_8_8 = static_cast<std::uint16_t>(124u << 8u);
+        }
+        const auto pname = classic_player_type_name(out.player_type, lang, custom_names);
+        out.receiver_badge = std::wstring(extras_pick(
+            lang,
+            L"Pass Target: ",
+            L"\u0647\u062F\u0641 \u0627\u0644\u062A\u0645\u0631\u064A\u0631: ",
+            L"\u30D1\u30B9\u5148: ")) + classic_roster_entry_text(pid, pname, lang);
+        return out;
+    }
+
     bool save_campaign_progress_if_configured() const {
         if (!save_dir_) {
             return false;
@@ -2010,6 +2170,10 @@ private:
     ClassicModBrowserOverlay mod_browser_{};
     ClassicDuelActionOverlay duel_overlay_{};
     ClassicCampaignLoopController campaign_loop_{};
+    ClassicGamepadNavTracker gamepad_nav_{};
+    bool focus_loss_paused_ = false;
+    bool preview_low_guts_ = false;
+    bool preview_pass_target_ = false;
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};
     std::uint8_t selected_stage_ = 0u;

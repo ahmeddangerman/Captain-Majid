@@ -2000,24 +2000,79 @@ void render_classic_stamina_card(HDC dc,const App& app,const MatchRuntimeState& 
  const auto& field=state.session.current.field;
  const auto pid=field.ball_owner<22u ? field.ball_owner : (field.side<22u ? field.side : std::uint8_t{0});
  const auto& p=field.roster[pid];
+ const auto sd=app.extras.stamina_display(p.stamina,language);
  const bool rtl=is_classic_rtl(language);
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT opp_align=DT_TOP|reading|(rtl ? DT_LEFT : DT_RIGHT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
  const int cy=560;
  fill(dc,panel_x,cy,285,60,RGB(252,253,245));
- outline(dc,panel_x,cy,285,60,ink,1);
+ outline(dc,panel_x,cy,285,60,sd.low_guts ? away : ink,sd.low_guts ? 2 : 1);
  const auto pname=classic_roster_entry_text(pid,classic_player_type_name(p.type,language,app.mod_manager.name_overrides(language)),language);
- label(dc,pname,rtl ? (panel_x+67) : (panel_x+8),cy+5,210,22,14,pid<11u ? ink : away,true,aligned,true);
- label(dc,std::wstring(classic_pick(language,L"Lv",L"\u0645.",L"Lv"))+classic_ltr_num(p.level,rtl),rtl ? (panel_x+8) : (panel_x+222),cy+5,54,20,13,RGB(71,94,82),true,opp_align);
- const int bar_x=rtl ? (panel_x+105) : (panel_x+8),bar_y=cy+30,bar_w=172,bar_h=12;
+ label(dc,pname,rtl ? (panel_x+67) : (panel_x+8),cy+4,210,22,14,pid<11u ? ink : away,true,aligned,true);
+ label(dc,std::wstring(classic_pick(language,L"Lv",L"\u0645.",L"Lv"))+classic_ltr_num(p.level,rtl),rtl ? (panel_x+8) : (panel_x+222),cy+4,54,20,13,RGB(71,94,82),true,opp_align);
+ const int bar_x=rtl ? (panel_x+105) : (panel_x+8),bar_y=cy+27,bar_w=172,bar_h=11;
  fill(dc,bar_x,bar_y,bar_w,bar_h,RGB(214,220,210));
- const int fill_w=std::min<int>(bar_w,std::max<int>(0,static_cast<int>(p.stamina)*bar_w/999));
- const COLORREF bar_col=p.stamina>=500u ? RGB(42,157,92) : (p.stamina>=200u ? gold : away);
+ const int fill_w=std::min<int>(bar_w,std::max<int>(0,static_cast<int>(sd.stamina)*bar_w/999));
+ const COLORREF bar_col=sd.low_guts ? away : (sd.stamina>=500u ? RGB(42,157,92) : (sd.stamina>=200u ? gold : away));
  if(fill_w>0)fill(dc,rtl ? (bar_x+bar_w-fill_w) : bar_x,bar_y,fill_w,bar_h,bar_col);
  outline(dc,bar_x,bar_y,bar_w,bar_h,ink,1);
- const std::wstring stam=std::wstring(classic_pick(language,L"Guts ",L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 ",L"\u30AC\u30C3\u30C4 "))+classic_ltr_num(p.stamina,rtl);
- label(dc,stam,rtl ? (panel_x+8) : (panel_x+186),cy+26,90,22,13,ink,true,opp_align,true);
+ const std::wstring stam=std::wstring(classic_pick(language,L"Guts ",L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 ",L"\u30AC\u30C3\u30C4 "))+classic_ltr_num(sd.stamina,rtl);
+ label(dc,stam,rtl ? (panel_x+8) : (panel_x+186),cy+23,90,20,13,sd.low_guts ? away : ink,true,opp_align,true);
+ if(sd.low_guts && !sd.warning_badge.empty()) {
+  fill(dc,panel_x+6,cy+43,273,15,away);
+  label(dc,sd.warning_badge,panel_x+10,cy+43,265,15,11,RGB(255,255,255),true,centered,true);
+ }
+}
+void render_classic_pass_target_highlight(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
+ const auto hl=app.extras.pass_target_highlight(state,language,app.mod_manager.name_overrides(language));
+ if(!hl.active)return;
+ const bool rtl=hl.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ int sx=pitch_left+pitch_w/2,sy=pitch_y+pitch_h/2;
+ if(app.sprite_renderer) {
+  ClassicViewportSpec spec{};
+  spec.aspect=(app.aspect && *app.aspect==MatchDisplayAspect::wide)
+   ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
+  spec.camera_mode=app.camera_mode;
+  spec.render_scale=2;
+  spec.rtl_hud=rtl;
+  const auto ball=match_ball_view(state);
+  const std::uint16_t focus_x_8_8=(ball.x>=48u && ball.x<=209u)
+   ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u)
+   : static_cast<std::uint16_t>(128u<<8u);
+  const auto vp=ClassicPitchViewport::create(spec,focus_x_8_8);
+  const auto pt=vp.project_8_8(hl.world_x_8_8,hl.world_y_8_8);
+  sx=pitch_left+3+pt.x*(pitch_w-6)/std::max(1,vp.canvas_width);
+  sy=pitch_y+3+pt.y*(pitch_h-6)/std::max(1,vp.canvas_height);
+ } else {
+  sx=px(hl.world_x_8_8>>8u)+(rtl ? rtl_pitch_shift : 0);
+  sy=py(hl.world_y_8_8>>8u);
+ }
+ if(sx>=pitch_left+12 && sx<=pitch_left+pitch_w-12 && sy>=pitch_y+12 && sy<=pitch_y+pitch_h-12) {
+  outline(dc,sx-22,sy-22,44,44,gold,2);
+  outline(dc,sx-17,sy-17,34,34,RGB(72,224,255),2);
+  const std::array<POINT,3> arrow{{{sx-7,sy-34},{sx+7,sy-34},{sx,sy-24}}};
+  const auto br=CreateSolidBrush(gold);
+  const auto old_br=SelectObject(dc,br);
+  const auto pen=CreatePen(PS_SOLID,1,ink);
+  const auto old_pen=SelectObject(dc,pen);
+  Polygon(dc,arrow.data(),3);
+  SelectObject(dc,old_pen);
+  SelectObject(dc,old_br);
+  DeleteObject(pen);
+  DeleteObject(br);
+ }
+ if(!hl.receiver_badge.empty()) {
+  const int bw=std::min(300,pitch_w-28),bh=28;
+  const int bx=rtl ? (pitch_left+pitch_w-bw-14) : (pitch_left+14);
+  const int by=pitch_y+pitch_h-bh-10;
+  fill(dc,bx,by,bw,bh,ink);
+  outline(dc,bx,by,bw,bh,gold,2);
+  label(dc,hl.receiver_badge,bx+10,by+4,bw-20,20,14,gold,true,centered,true);
+ }
 }
 void render(HDC dc,const App& app) {
  if(app.practice_setup){render_practice_setup(dc,app);return;}
@@ -2114,6 +2169,7 @@ void render(HDC dc,const App& app) {
   const auto ball=match_ball_view(state);const int bx=player_x(ball.x),by=py(ball.y);
   if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
  }
+ render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
  if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
   const int banner_width=banner.right-banner.left;
@@ -2295,16 +2351,23 @@ void render(HDC dc,const App& app) {
            !app.extras.settings_card().active() && !app.extras.mod_browser().active() &&
            !app.extras.save_browser().active() && !app.extras.frontend_active() &&
            !app.extras.campaign_loop().intro_active()){
-  fill(dc,288,292,520,158,ink);outline(dc,288,292,520,158,gold,3);
-  const auto status_banner=app.problem.empty() ? Banner::paused : Banner::play_stopped;
-  label(dc,classic_banner_text(status_banner,language),312,309,470,38,27,paper,true,aligned);
-  auto message=app.checkpoint_message;
-  if(!app.problem.empty()) {
-   if(!message.empty())message+=L"\n";
-   message+=app.problem;
+  const int pause_x=pitch_left+(pitch_w-520)/2;
+  fill(dc,pause_x,292,520,158,ink);outline(dc,pause_x,292,520,158,gold,3);
+  if(app.problem.empty() && app.extras.focus_loss_paused()) {
+   const auto [ftitle,fhelp]=ClassicHostOfflineExtras::focus_loss_pause_texts(language);
+   label(dc,ftitle,pause_x+24,309,472,40,24,gold,true,centered,true);
+   label(dc,fhelp,pause_x+24,358,472,76,18,paper,false,centered|DT_WORDBREAK,true);
+  } else {
+   const auto status_banner=app.problem.empty() ? Banner::paused : Banner::play_stopped;
+   label(dc,classic_banner_text(status_banner,language),pause_x+24,309,472,38,27,paper,true,aligned);
+   auto message=app.checkpoint_message;
+   if(!app.problem.empty()) {
+    if(!message.empty())message+=L"\n";
+    message+=app.problem;
+   }
+   if(message.empty())message=classic_pause_text(language).resume_help;
+   label(dc,message,pause_x+24,354,472,80,18,paper,false,wrapped);
   }
-  if(message.empty())message=classic_pause_text(language).resume_help;
-  label(dc,message,312,354,470,80,18,paper,false,wrapped);
  }
  if(!app.password_ui.active && !app.story.active() && !app.extras.frontend_active() &&
     !app.extras.mod_browser().active() && !app.extras.save_browser().active() &&
@@ -2812,6 +2875,7 @@ void toggle_pause(HWND window,App& app) {
   return;
  }
  app.paused=!app.paused;
+ if(!app.paused || app.paused)app.extras.set_focus_loss_paused(false);
  app.clear_buttons();
  if(!app.paused) {
   app.problem.clear();
@@ -2859,7 +2923,219 @@ std::uint8_t classic_xinput_axis(SHORT value,std::uint8_t positive,std::uint8_t 
  if(value<=-threshold)return negative;
  return 0;
 }
-bool poll_classic_xinput(App& app,bool active) {
+void cycle_classic_language(HWND window,App& app) {
+ switch(app.classic_language) {
+ case ClassicLanguage::english:app.classic_language=ClassicLanguage::arabic;break;
+ case ClassicLanguage::arabic:app.classic_language=ClassicLanguage::japanese;break;
+ case ClassicLanguage::japanese:app.classic_language=ClassicLanguage::english;break;
+ }
+ SetWindowTextW(window,classic_window_title(app).data());
+ InvalidateRect(window,nullptr,FALSE);
+}
+bool classic_gamepad_overlay_active(const App& app) noexcept {
+ return app.extras.save_browser().active() || app.extras.stats_drawer().active() ||
+        app.extras.keybind_help().active() || app.extras.replay_theater().active() ||
+        app.extras.settings_card().active() || app.extras.mod_browser().active() ||
+        app.extras.frontend_active() || app.extras.campaign_loop().intro_active() ||
+        is_classic_result_overlay_active(app,app.state) || app.story.active() ||
+        is_classic_tactics_active(app) || app.paused;
+}
+void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
+ if(pressed==0u)return;
+ const bool up=(pressed&gp_up)!=0u,dn=(pressed&gp_down)!=0u;
+ const bool lf=(pressed&gp_left)!=0u,rt=(pressed&gp_right)!=0u;
+ const bool ok=(pressed&gp_confirm)!=0u,no=(pressed&gp_cancel)!=0u;
+ const bool st=(pressed&gp_pause)!=0u,ex=(pressed&gp_extra)!=0u;
+ const bool tp=(pressed&gp_tab_prev)!=0u,tn=(pressed&gp_tab_next)!=0u;
+ const bool sel_btn=(pressed&gp_select)!=0u;
+ auto redraw=[&]{InvalidateRect(window,nullptr,FALSE);};
+
+ if(app.extras.save_browser().active()) {
+  auto& b=app.extras.mutable_save_browser();
+  ClassicCampaignState camp{};
+  if(app.classic_continue_state)camp=app.classic_continue_state->campaign;
+  else if(app.classic_flow.original.stage<34u)camp.current_stage=app.classic_flow.original.stage;
+  if(up){b.move_cursor(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  if(dn){b.move_cursor(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  if(lf||rt){b.toggle_action();ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  if(no||st){b.close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  else if(ok) {
+   const auto res=b.confirm_selected(app.extras,app.state,app.identity,camp,app.classic_language);
+   app.checkpoint_message=b.status_message();
+   if(res==ClassicSaveBrowserResult::loaded){refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);}
+   if(res==ClassicSaveBrowserResult::loaded || res==ClassicSaveBrowserResult::saved)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+  }
+  redraw();return;
+ }
+ if(app.extras.stats_drawer().active()) {
+  if(ex||sel_btn)cycle_classic_language(window,app);
+  if(no||st){app.extras.mutable_stats_drawer().close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  redraw();return;
+ }
+ if(app.extras.keybind_help().active()) {
+  auto& help=app.extras.mutable_keybind_help();
+  if(ex||sel_btn)cycle_classic_language(window,app);
+  if(up||dn){help.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  if(no||st){if(help.listening())help.cancel_listening();else help.close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  else if(ok){help.begin_listening(app.classic_language);ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);}
+  redraw();return;
+ }
+ if(app.extras.replay_theater().active()) {
+  auto& theater=app.extras.mutable_replay_theater();
+  if(sel_btn)cycle_classic_language(window,app);
+  if(no||st){if(auto live=app.extras.close_replay_theater()){app.state=*live;refresh_classic_flow(app,app.state);}ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  else if(ok){theater.toggle_play();ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);}
+  else if(lf){theater.step_frame(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  else if(rt){theater.step_frame(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  else if(up||tp){theater.jump_bookmark_or_page(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  else if(dn||tn){theater.jump_bookmark_or_page(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  else if(ex){theater.cycle_speed();ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  redraw();return;
+ }
+ if(app.extras.settings_card().active()) {
+  auto& scard=app.extras.mutable_settings_card();
+  if(sel_btn)cycle_classic_language(window,app);
+  if(no||st) {
+   scard.close();
+   if(app.extras.frontend_active() && app.extras.frontend_shell().current_screen()==agy::FrontEndScreen::SettingsMenu)
+    (void)app.extras.handle_frontend_input(agy::NavInput::Cancel,app.classic_language);
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+  } else if(up||dn){scard.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  else if(lf||rt) {
+   const auto before_lang=app.classic_language;
+   if(scard.adjust_or_activate(lf?-1:1,app.extras,app.audio_mixer,app.classic_language)) {
+    if(app.classic_language!=before_lang)SetWindowTextW(window,classic_window_title(app).data());
+    ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+   }
+  } else if(ok) {
+   const auto before_lang=app.classic_language;
+   if(scard.adjust_or_activate(0,app.extras,app.audio_mixer,app.classic_language)) {
+    if(app.classic_language!=before_lang)SetWindowTextW(window,classic_window_title(app).data());
+    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   }
+  }
+  redraw();return;
+ }
+ if(app.extras.mod_browser().active()) {
+  auto& mb=app.extras.mutable_mod_browser();
+  if(sel_btn){cycle_classic_language(window,app);mb.scan(app.extras,app.mod_manager.mod_root(),app.classic_language);}
+  if(no||st) {
+   mb.close();
+   if(app.extras.frontend_active() && app.extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu)
+    (void)app.extras.handle_frontend_input(agy::NavInput::Cancel,app.classic_language);
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+  } else if(up||dn){mb.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  else if(ok) {
+   if(const auto* sel=mb.selected_entry()) {
+    if(activate_classic_mod_pack_from_browser(app,sel->pack_dir))ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+    else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   }
+  } else if(ex){clear_classic_mod_pack_from_browser(app);ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  redraw();return;
+ }
+ if(app.extras.frontend_active()) {
+  const auto& shell=app.extras.frontend_shell();
+  const bool stage_row=(shell.current_screen()==agy::FrontEndScreen::TitleScreen ||
+   (shell.current_screen()==agy::FrontEndScreen::CampaignMenu && shell.focused_index()==0u));
+  if(tp||(stage_row&&lf)){app.extras.cycle_selected_campaign_stage(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
+  if(tn||(stage_row&&rt)){app.extras.cycle_selected_campaign_stage(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
+  if(ex){app.extras.cycle_difficulty(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
+  if(sel_btn){cycle_classic_language(window,app);return;}
+  std::optional<agy::NavInput> nav;
+  if(up)nav=agy::NavInput::Up;
+  else if(dn)nav=agy::NavInput::Down;
+  else if(lf)nav=agy::NavInput::Left;
+  else if(rt)nav=agy::NavInput::Right;
+  else if(ok||st)nav=agy::NavInput::Confirm;
+  else if(no)nav=agy::NavInput::Cancel;
+  if(nav) {
+   const auto act=app.extras.handle_frontend_input(*nav,app.classic_language);
+   if(*nav==agy::NavInput::Confirm)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   else if(*nav==agy::NavInput::Cancel)ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   else ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+   if(act.kind==agy::ShellActionKind::ExitApplication){DestroyWindow(window);return;}
+   if(act.kind==agy::ShellActionKind::OpenPasswordEntry){app.extras.close_frontend_shell();app.password_ui.active=true;app.password_ui.ignore_next_char=true;}
+   else if(act.kind==agy::ShellActionKind::StartNewCampaign || act.kind==agy::ShellActionKind::LaunchExhibitionMatch) {
+    if(apply_classic_frontend_stage_selection(app.extras.selected_campaign_stage(),app.content,app.state)) {
+     app.classic_stats=ClassicMatchStats{};
+     refresh_classic_flow(app,app.state);
+     sync_bench_slots_from_state(app,true);
+     app.extras.push_highlight_frame(app.state);
+     if(act.kind==agy::ShellActionKind::StartNewCampaign) {
+      app.extras.mutable_campaign_loop().open_pre_match_intro(
+       app.extras.selected_campaign_stage(),app.extras.difficulty().id,app.extras.save_directory());
+     }
+    }
+   } else if(act.kind==agy::ShellActionKind::ContinueCampaignSlot && app.extras.has_save_directory()) {
+    app.checkpoint_message=app.extras.quick_load_slot(static_cast<std::size_t>(act.payload_index),app.state,app.identity,app.classic_language);
+    refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);
+   } else if(act.kind==agy::ShellActionKind::ToggleModPack ||
+             app.extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu) {
+    app.extras.mutable_mod_browser().open(app.extras,app.mod_manager.mod_root(),app.classic_language);
+   } else if(app.extras.frontend_shell().current_screen()==agy::FrontEndScreen::SettingsMenu) {
+    app.extras.mutable_settings_card().open();
+   }
+   redraw();
+  }
+  return;
+ }
+ if(app.extras.campaign_loop().intro_active()) {
+  if(sel_btn)cycle_classic_language(window,app);
+  else if(ex) {
+   app.extras.cycle_difficulty(1);
+   app.extras.mutable_campaign_loop().mutable_progress().difficulty_id=app.extras.difficulty().id;
+   (void)app.extras.save_campaign_progress_if_configured();
+   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+  } else if(ok||st) {
+   app.extras.mutable_campaign_loop().dismiss_intro_start_match();
+   app.paused=false;app.extras.set_focus_loss_paused(false);app.clear_buttons();
+   app.classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+  } else if(no) {
+   app.extras.mutable_campaign_loop().close_intro();
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+  }
+  redraw();return;
+ }
+ if(!app.password_ui.active && is_classic_result_overlay_active(app,app.state)) {
+  if(ok||st) {
+   if(app.extras.mutable_campaign_loop().advance_from_post_match(
+       app.state,app.content,app.original_password_content,
+       app.extras.difficulty().id,app.extras.save_directory(),app.classic_flow.result_route)) {
+    app.classic_stats=ClassicMatchStats{};app.classic_flow=ClassicMatchFlowState{};
+    refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);
+    app.extras.push_highlight_frame(app.state);app.clear_buttons();
+    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+    redraw();
+   }
+  }
+  return;
+ }
+ if(app.story.active()) {
+  if(tn||ex){app.story.cycle_speed_mode();redraw();return;}
+  if(ok){app.story.confirm();ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);redraw();return;}
+  if(no){(void)app.story.skip_scene();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);redraw();return;}
+  if(up||lf||dn||rt){app.story.move_choice((up||lf)?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
+  if(st){toggle_pause(window,app);}
+  return;
+ }
+ if(is_classic_tactics_active(app)) {
+  if(st){toggle_pause(window,app);return;}
+  if(up)handle_classic_tactics_key(window,app,VK_UP);
+  else if(dn)handle_classic_tactics_key(window,app,VK_DOWN);
+  else if(lf)handle_classic_tactics_key(window,app,VK_LEFT);
+  else if(rt)handle_classic_tactics_key(window,app,VK_RIGHT);
+  else if(tn||tp)handle_classic_tactics_key(window,app,VK_TAB);
+  else if(ok){ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);handle_classic_tactics_key(window,app,'Z');}
+  else if(no){ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);handle_classic_tactics_key(window,app,'X');}
+  return;
+ }
+ if(app.paused && (st || (ok && app.extras.focus_loss_paused()))) {
+  toggle_pause(window,app);
+ }
+}
+bool poll_classic_xinput(HWND window,App& app,bool focused) {
  if(!app.xinput.read)return false;
  auto poll_state=[&](DWORD id,XINPUT_STATE& state){return app.xinput.read(id,&state)==ERROR_SUCCESS;};
  XINPUT_STATE state{};
@@ -2868,22 +3144,46 @@ bool poll_classic_xinput(App& app,bool active) {
   app.classic_xinput_held=0;
   app.classic_xinput_stick=0;
   app.classic_xinput_start_down=false;
+  app.extras.gamepad_nav().reset();
   classic_sync_buttons(app);
  }
  if(!app.classic_xinput_id) {
   for(DWORD id=0;id<XUSER_MAX_COUNT;++id) {
-   if(poll_state(id,state)) {app.classic_xinput_id=id;break;}
+   if(poll_state(id,state)){app.classic_xinput_id=id;break;}
   }
  }
  if(!app.classic_xinput_id || !poll_state(*app.classic_xinput_id,state))return false;
+ if(!focused) {
+  app.classic_xinput_held=0;
+  app.classic_xinput_stick=0;
+  app.classic_xinput_start_down=false;
+  app.extras.gamepad_nav().reset();
+  classic_sync_buttons(app);
+  return false;
+ }
  const auto raw_buttons=state.Gamepad.wButtons;
+ std::uint16_t nav_mask=0u;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_UP)!=0 || state.Gamepad.sThumbLY>=16000)nav_mask|=gp_up;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_DOWN)!=0 || state.Gamepad.sThumbLY<=-16000)nav_mask|=gp_down;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_LEFT)!=0 || state.Gamepad.sThumbLX<=-16000)nav_mask|=gp_left;
+ if((raw_buttons&XINPUT_GAMEPAD_DPAD_RIGHT)!=0 || state.Gamepad.sThumbLX>=16000)nav_mask|=gp_right;
+ if((raw_buttons&XINPUT_GAMEPAD_A)!=0)nav_mask|=gp_confirm;
+ if((raw_buttons&(XINPUT_GAMEPAD_B|XINPUT_GAMEPAD_X))!=0)nav_mask|=gp_cancel;
+ if((raw_buttons&XINPUT_GAMEPAD_START)!=0)nav_mask|=gp_pause;
+ if((raw_buttons&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0)nav_mask|=gp_tab_prev;
+ if((raw_buttons&XINPUT_GAMEPAD_RIGHT_SHOULDER)!=0)nav_mask|=gp_tab_next;
+ if((raw_buttons&XINPUT_GAMEPAD_Y)!=0)nav_mask|=gp_extra;
+ if((raw_buttons&XINPUT_GAMEPAD_BACK)!=0)nav_mask|=gp_select;
+ const auto pressed=app.extras.gamepad_nav().update(nav_mask,GetTickCount64());
  const bool start_down=(raw_buttons&XINPUT_GAMEPAD_START)!=0;
  const bool fresh_start=start_down && !app.classic_xinput_start_down;
  app.classic_xinput_start_down=start_down;
- if(!active) {
+ const bool overlay_nav=!app.password_ui.active && classic_gamepad_overlay_active(app);
+ if(overlay_nav || app.paused || app.password_ui.active) {
   app.classic_xinput_held=0;
   app.classic_xinput_stick=0;
   classic_sync_buttons(app);
+  if(overlay_nav && pressed!=0u)dispatch_classic_gamepad_nav(window,app,pressed);
   return false;
  }
  std::uint8_t held=0;
@@ -2901,15 +3201,6 @@ bool poll_classic_xinput(App& app,bool active) {
  app.classic_xinput_stick=stick;
  classic_sync_buttons(app);
  return fresh_start;
-}
-void cycle_classic_language(HWND window,App& app) {
- switch(app.classic_language) {
- case ClassicLanguage::english:app.classic_language=ClassicLanguage::arabic;break;
- case ClassicLanguage::arabic:app.classic_language=ClassicLanguage::japanese;break;
- case ClassicLanguage::japanese:app.classic_language=ClassicLanguage::english;break;
- }
- SetWindowTextW(window,classic_window_title(app).data());
- InvalidateRect(window,nullptr,FALSE);
 }
 void enable_per_monitor_v2_dpi() {
  if(const auto user32=GetModuleHandleW(L"user32.dll")) {
@@ -2963,9 +3254,27 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   app->clear_buttons();
   if(app->playback)app->playback->pause();
   if(app->classic_playback)app->classic_playback->pause();
-  if(!app->practice_setup && !app->loopback)app->paused=true;
+  if(!app->practice_setup && !app->loopback) {
+   if(!app->playback && !app->classic_playback && !app->paused) {
+    app->extras.set_focus_loss_paused(true);
+   }
+   app->paused=true;
+  }
+  app->extras.gamepad_nav().reset();
   app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
   InvalidateRect(window,nullptr,FALSE);return 0;
+ case WM_LBUTTONDOWN:
+  if(!app->practice_setup && !app->loopback && !app->playback && !app->classic_playback &&
+     app->paused && app->extras.focus_loss_paused() &&
+     !app->extras.frontend_active() && !app->extras.campaign_loop().intro_active() &&
+     !app->extras.save_browser().active() && !app->extras.mod_browser().active() &&
+     !app->extras.settings_card().active() && !app->extras.keybind_help().active() &&
+     !app->extras.stats_drawer().active() && !app->extras.replay_theater().active() &&
+     !app->password_ui.active) {
+   toggle_pause(window,*app);
+   return 0;
+  }
+  return 0;
  case WM_CHAR:{
   if(!app->practice && !app->practice_setup && !app->classic_playback && !app->playback && app->password_ui.active) {
    if(app->password_ui.ignore_next_char) {
@@ -3726,8 +4035,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    if(focused && pause)toggle_pause(window,*app);
   } else if(!app->playback && !app->classic_playback) {
    const bool focused=GetFocus()==window;
-   const bool playing=focused && !app->paused && !app->password_ui.active;
-   if(poll_classic_xinput(*app,playing) && focused)toggle_pause(window,*app);
+   if(poll_classic_xinput(window,*app,focused) && focused)toggle_pause(window,*app);
   }
   if(app->loopback_options) {
    if(!app->loopback)return 0;
@@ -4151,6 +4459,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_save_browser=false,launch_replay_theater=false,launch_help_card=false,launch_stats_drawer=false;
   bool launch_mod_browser=false,launch_tactics_preview=false,launch_settings_card=false;
   bool launch_duel_preview=false,launch_campaign_intro=false;
+  bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4183,6 +4492,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--settings-card" && !launch_settings_card)launch_settings_card=true;
    else if(option==L"--duel-preview" && !launch_duel_preview)launch_duel_preview=true;
    else if(option==L"--campaign-intro" && !launch_campaign_intro)launch_campaign_intro=true;
+   else if(option==L"--preview-focus-pause" && !launch_focus_pause_preview)launch_focus_pause_preview=true;
+   else if(option==L"--preview-low-guts" && !launch_low_guts_preview)launch_low_guts_preview=true;
+   else if(option==L"--preview-pass-target" && !launch_pass_target_preview)launch_pass_target_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4321,6 +4633,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   else if(launch_settings_card)app->extras.mutable_settings_card().open();
   if(launch_tactics_preview)app->tactics_overlay=true;
   if(launch_duel_preview)app->extras.mutable_duel_overlay().set_preview_enabled(true);
+  if(launch_low_guts_preview)app->extras.set_preview_low_guts(true);
+  if(launch_pass_target_preview)app->extras.set_preview_pass_target(true);
+  if(launch_focus_pause_preview){app->paused=true;app->extras.set_focus_loss_paused(true);}
   if(launch_campaign_intro) {
    app->extras.mutable_campaign_loop().open_pre_match_intro(
     app->extras.selected_campaign_stage(),app->extras.difficulty().id,app->extras.save_directory());
@@ -4334,7 +4649,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
     agy::ScriptHook::on_kickoff,app->mod_hook_banner,app->mod_banner_ticks);
   }
   }
-  if(render_output){app->paused=false;render_check(*app,*render_output);LocalFree(argv);return 0;}
+  if(render_output){app->paused=app->extras.focus_loss_paused();render_check(*app,*render_output);LocalFree(argv);return 0;}
   WNDCLASSW type{};type.lpfnWndProc=window_proc;type.hInstance=instance;type.hCursor=LoadCursor(nullptr,IDC_ARROW);type.lpszClassName=L"CaptainMajidMatchWindow";
   if(!RegisterClassW(&type))throw std::runtime_error("Cannot register window class");
   std::wstring title(app->classic_playback ? classic_window_title(*app)
