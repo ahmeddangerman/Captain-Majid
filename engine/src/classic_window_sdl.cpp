@@ -2335,7 +2335,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
 
             const auto stepper=match.extras.build_campaign_cup_stepper(
                 camp.stage_zero_based,camp.campaign_complete,match.language);
-            const int step_y=by+250,step_h=34,step_bx=bx+16,step_bw=bw-32;
+            const int step_y=by+246,step_h=32,step_bx=bx+16,step_bw=bw-32;
             constexpr int step_gap=6;
             const int node_w=(step_bw-step_gap*4)/5;
             fill(renderer,step_bx,step_y+step_h/2-1,step_bw,2,SDL_Color{72,96,112,255});
@@ -2347,7 +2347,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 const SDL_Color fg=st.active ? gold : (st.completed ? SDL_Color{178,242,204,255} : SDL_Color{150,174,186,255});
                 fill(renderer,nx,step_y,node_w,step_h,bg);
                 outline(renderer,{nx,step_y,node_w,step_h},bd);
-                cache.draw_label(renderer,st.label,"Cup",nx+4,step_y+9,node_w-8,step_h-14,11,fg,
+                cache.draw_label(renderer,st.label,"Cup",nx+4,step_y+8,node_w-8,step_h-12,11,fg,
                                  st.active || st.completed,rtl,true,false);
             }
 
@@ -2355,8 +2355,15 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             if(!post_view.continue_password_line.empty()) {
                 cache.draw_label(renderer,post_view.continue_password_line,
                                  "CMJPWD01: "+post_view.continue_password_ascii,
-                                 bx+16,by+294,bw-32,20,13,gold,true,rtl,true,false);
+                                 bx+16,by+284,bw-32,18,12,gold,true,rtl,true,false);
             }
+            cache.draw_label(renderer,
+                             pick_wide(match.language,
+                                       L"F10: Save Campaign Progress   |   F11: Replay Theater",
+                                       L"F10: \u062D\u0641\u0638 \u062A\u0642\u062F\u0645 \u0627\u0644\u0628\u0637\u0648\u0644\u0629   |   F11: \u0645\u0633\u0631\u062D \u0627\u0644\u0625\u0639\u0627\u062F\u0629",
+                                       L"F10: \u30AD\u30E3\u30F3\u30DA\u30FC\u30F3\u4FDD\u5B58   |   F11: \u30EA\u30D7\u30EC\u30A4\u30B7\u30A2\u30BF\u30FC"),
+                             "F10 Save | F11 Replay",
+                             bx+16,by+305,bw-32,16,11,SDL_Color{174,218,236,255},false,rtl,true,false);
             const auto footer=camp.campaign_complete
                 ? pick_wide(match.language,
                             L"Z / Enter: Finish   |   X: Back   |   P: Password",
@@ -2367,7 +2374,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                             L"Z / Enter: \u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629   |   X: \u0631\u062C\u0648\u0639   |   P: \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",
                             L"Z / Enter: \u6B21\u306E\u30B9\u30C6\u30FC\u30B8   |   X: \u623B\u308B   |   P: \u30D1\u30B9\u30EF\u30FC\u30C9");
             cache.draw_label(renderer,footer,"Z/Enter Next Stage | X Back",
-                             bx+16,by+bh-32,bw-32,20,14,paper,true,rtl,true,false);
+                             bx+16,by+bh-27,bw-32,19,13,paper,true,rtl,true,false);
         } else {
         const auto title=camp.campaign_complete
             ? pick_wide(match.language,L"CAMPAIGN COMPLETE",L"\u0627\u0643\u062A\u0645\u0644\u062A \u0627\u0644\u0628\u0637\u0648\u0644\u0629",L"\u5927\u4F1A\u30AF\u30EA\u30A2\uFF01")
@@ -3478,6 +3485,29 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     cache.draw_label(renderer,sc.continue_prompt,"Z/Enter Next",
                                      bx+16,bot_y+bot_h-22,bw-32,16,11,gold,true,rtl,true,false);
                 }
+            }
+        }
+        {
+            const auto etoast=match.extras.build_event_toast_view(state,match.flow,match.language);
+            if(etoast.active && !duel.active && !pbanner.active && !spb.active && !match.extras.preview_xp_card() &&
+               !match.extras.preview_match_stats() && !match.extras.preview_subs() && !match.extras.preview_tactics() &&
+               !match.extras.preview_lineup() && !match.extras.preview_action_menu() &&
+               !match.extras.preview_pk_shootout() && !match.extras.preview_story_cutscene()) {
+                constexpr int tw=256,th=24;
+                const int tx=rtl ? (pitch.x+pitch.w-tw-10) : (pitch.x+10);
+                const int ty=pitch.y+8;
+                const bool is_alert=(etoast.kind==ClassicEventToastKind::keeper_stun);
+                const bool is_et=(etoast.kind==ClassicEventToastKind::extra_time);
+                const SDL_Color bg=is_alert ? SDL_Color{92,26,30,255}
+                    : (is_et ? SDL_Color{42,46,20,255} : SDL_Color{18,58,48,255});
+                const SDL_Color bd=is_alert ? SDL_Color{242,102,102,255}
+                    : (is_et ? gold : SDL_Color{96,214,152,255});
+                const SDL_Color fg=is_alert ? SDL_Color{255,216,216,255}
+                    : (is_et ? gold : SDL_Color{204,255,220,255});
+                fill(renderer,tx,ty,tw,th,bg);
+                outline(renderer,{tx,ty,tw,th},bd);
+                cache.draw_label(renderer,etoast.label,ascii_text(etoast.label),
+                                 tx+6,ty+4,tw-12,16,11,fg,true,rtl,true,false);
             }
         }
     }
@@ -4955,6 +4985,7 @@ int play(const Options& options,Match& match) {
                     match.audio_mixer.set_muted(!match.audio_mixer.is_muted());
                     match.extras.mutable_audio_settings().muted=match.audio_mixer.is_muted();
                     (void)match.extras.save_audio_settings_if_configured();
+                    match.extras.notify_audio_toggled(match.audio_mixer.is_muted(),match.language);
                     redraw=true;
                     continue;
                 }
@@ -5034,6 +5065,7 @@ int play(const Options& options,Match& match) {
                     match.debug_overlay=!match.debug_overlay;
                 } else if(scancode==SDL_SCANCODE_F6) {
                     match.extras.cycle_shader();
+                    match.extras.notify_shader_switched(match.language);
                 } else if(scancode==SDL_SCANCODE_F8) {
                     if(match.extras.is_rewinding()) {
                         if(auto live=match.extras.stop_instant_replay())match.state=*live;
@@ -5263,6 +5295,7 @@ int play(const Options& options,Match& match) {
             }
             if(event.type==SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode==SDL_SCANCODE_F5 && !recording && match.extras.has_save_directory()) {
                 (void)match.extras.quick_save_slot(0u,match.state,match.identity,match.campaign_continue.campaign,match.language);
+                match.extras.notify_quick_saved(0u,match.language);
                 redraw=true;
             }
             if(event.type==SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode==SDL_SCANCODE_F5 && recording) {
@@ -5399,6 +5432,10 @@ int play(const Options& options,Match& match) {
                     redraw=true;
                 }
             }
+        }
+        if(match.extras.event_toast_active() && paced.nmi_frames>0u) {
+            for(unsigned f=0;f<paced.nmi_frames;++f)match.extras.tick_event_toast();
+            if(!match.extras.event_toast_active())redraw=true;
         }
         if(!replay && !match.no_audio) {
             match.extras.sync_host_audio_state(match.view_state(),match.flow,match.story.active(),std::nullopt,match.audio_mixer);

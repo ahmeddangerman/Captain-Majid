@@ -2509,15 +2509,21 @@ void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRunti
  if(const auto pwd_str=build_current_original_password_string(app,state)) {
   const std::wstring line=std::wstring(classic_pick(language,L"Password: ",L"كلمة المرور: ",L"パスワード: "))+
    classic_ltr(widen(*pwd_str),rtl);
-  label(dc,line,box_x+28,box_y+356,box_w-56,24,15,gold,true,centered,true);
+  label(dc,line,box_x+28,box_y+348,box_w-56,22,15,gold,true,centered,true);
  } else if(const auto post=app.extras.campaign_loop().build_post_match_view(state,flow,language); !post.continue_password_line.empty()) {
-  label(dc,post.continue_password_line,box_x+28,box_y+356,box_w-56,24,15,gold,true,centered,true);
+  label(dc,post.continue_password_line,box_x+28,box_y+348,box_w-56,22,15,gold,true,centered,true);
  }
+
+ label(dc,classic_pick(language,
+  L"F10: Save Campaign Progress   |   F11: Replay Theater",
+  L"F10: حفظ تقدم البطولة   |   F11: مسرح الإعادة",
+  L"F10: セーブ・キャンペーン保存   |   F11: リプレイシアター"),
+  box_x+24,box_y+374,box_w-48,18,12,RGB(174,218,236),false,centered,true);
 
  const auto footer=ending
   ? classic_pick(language,L"Z / Enter: Finish   |   X: Back   |   P: Password",L"Z / Enter: إنهاء   |   X: رجوع   |   P: كلمة المرور",L"Z / Enter: 終了   |   X: 戻る   |   P: パスワード")
   : classic_pick(language,L"Z / Enter: Next Stage   |   X: Back   |   P: Password",L"Z / Enter: المرحلة التالية   |   X: رجوع   |   P: كلمة المرور",L"Z / Enter: 次のステージ   |   X: 戻る   |   P: パスワード");
- label(dc,footer,box_x+24,box_y+396,box_w-48,24,15,paper,true,centered,true);
+ label(dc,footer,box_x+24,box_y+400,box_w-48,24,15,paper,true,centered,true);
 }
 void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
@@ -3706,6 +3712,28 @@ void render(HDC dc,const App& app) {
      label(dc,sc.continue_prompt,prm_x,bot_y+bot_h-29,half_ft,18,13,gold,true,aligned,true);
      label(dc,sc.controls_hint,ctl_x,bot_y+bot_h-29,half_ft,18,12,RGB(187,212,198),false,opp_align,true);
     }
+   }
+  }
+  {
+   const auto etoast=app.extras.build_event_toast_view(state,app.classic_flow,language);
+   if(etoast.active && !duel_active && !pbanner.active && !spb.active && !app.extras.preview_xp_card() &&
+      !app.extras.preview_match_stats() && !app.extras.preview_subs() && !app.extras.preview_tactics() &&
+      !app.extras.preview_lineup() && !app.extras.preview_action_menu() && !app.extras.preview_pk_shootout() &&
+      !app.extras.preview_story_cutscene()) {
+    const bool rtl=etoast.right_to_left;
+    const UINT reading=rtl ? DT_RTLREADING : 0;
+    const UINT centered=DT_TOP|DT_CENTER|reading;
+    constexpr int tw=286,th=26;
+    const int tx=rtl ? (pitch_left+pitch_w-tw-12) : (pitch_left+12);
+    const int ty=pitch_y+10;
+    const bool is_alert=(etoast.kind==ClassicEventToastKind::keeper_stun);
+    const bool is_et=(etoast.kind==ClassicEventToastKind::extra_time);
+    const COLORREF bg=is_alert ? RGB(92,26,30) : (is_et ? RGB(42,46,20) : RGB(18,58,48));
+    const COLORREF bd=is_alert ? RGB(242,102,102) : (is_et ? gold : RGB(96,214,152));
+    const COLORREF fg=is_alert ? RGB(255,216,216) : (is_et ? gold : RGB(204,255,220));
+    fill(dc,tx,ty,tw,th,bg);
+    outline(dc,tx,ty,tw,th,bd,2);
+    label(dc,etoast.label,tx+8,ty+5,tw-16,16,12,fg,true,centered,true);
    }
   }
  }
@@ -4978,6 +5006,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     app->audio_mixer.set_muted(!app->audio_mixer.is_muted());
     app->extras.mutable_audio_settings().muted=app->audio_mixer.is_muted();
     (void)app->extras.save_audio_settings_if_configured();
+    app->extras.notify_audio_toggled(app->audio_mixer.is_muted(),app->classic_language);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -5054,6 +5083,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   }
   if(wparam==VK_F6 && !repeated && !app->practice && !app->practice_setup && !app->playback) {
    app->extras.cycle_shader();
+   app->extras.notify_shader_switched(app->classic_language);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -5271,6 +5301,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    if(app->classic_continue_state)camp=app->classic_continue_state->campaign;
    else if(app->classic_flow.original.stage<34u)camp.current_stage=app->classic_flow.original.stage;
    app->checkpoint_message=app->extras.quick_save_slot(0u,app->state,app->identity,camp,app->classic_language);
+   app->extras.notify_quick_saved(0u,app->classic_language);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -5595,8 +5626,12 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       const auto fx_before=app->story.current_screen_fx();
       const bool had_fx=fx_before.flash_active() || fx_before.shake_active();
       const bool was_goal_fx=app->extras.goal_fx().active();
+      const bool was_toast_fx=app->extras.event_toast_active();
       if(was_goal_fx && paced.nmi_frames>0u) {
        for(unsigned f=0;f<paced.nmi_frames;++f)app->extras.goal_fx().tick();
+      }
+      if(was_toast_fx && paced.nmi_frames>0u) {
+       for(unsigned f=0;f<paced.nmi_frames;++f)app->extras.tick_event_toast();
       }
       if(was_theater) {
        for(unsigned f=0;f<paced.nmi_frames;++f)
@@ -5630,7 +5665,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       }
       app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),app->last_pass,app->audio_mixer);
       app->wave_out.pump(app->audio_mixer);
-      if(!paced.logic_steps && !((was_story_active || had_fx || was_theater || was_goal_fx) && paced.nmi_frames>0u))return 0;
+      if(!paced.logic_steps && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
      }
     }
    } catch(const std::exception& error){app->paused=true;app->clear_buttons();app->problem=std::wstring(classic_pick(app->classic_language,L"Stopped: ",L"\u062A\u0648\u0642\u0641: ",L"\u505C\u6B62: "))+widen(error.what());}

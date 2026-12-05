@@ -1750,6 +1750,23 @@ struct ClassicHostAudioSelection {
     std::optional<ClassicAudioCue> one_shot_sfx{};
 };
 
+enum class ClassicEventToastKind : std::uint8_t {
+    none = 0u,
+    extra_time = 1u,
+    keeper_stun = 2u,
+    shader_switched = 3u,
+    audio_toggled = 4u,
+    quick_saved = 5u,
+    sub_confirmed = 6u
+};
+
+struct ClassicEventToastView {
+    bool active = false;
+    bool right_to_left = false;
+    ClassicEventToastKind kind = ClassicEventToastKind::none;
+    std::wstring label{};
+};
+
 struct ClassicTacticsPitchMarker {
     std::uint8_t slot = 0u;
     bool is_gk = false;
@@ -3074,6 +3091,7 @@ public:
             }
             sub_toast_text_ = res.toast_text;
             sub_toast_is_error_ = false;
+            notify_sub_confirmed(res.subs_remaining, bench.max_substitutions, lang);
             ClassicAudioEventRouter::play_menu_confirm(mixer);
         } catch (const std::exception& err) {
             res.error_text = err.what();
@@ -3405,6 +3423,165 @@ public:
                 : ClassicAudioCue::ball_kick_pass);
         }
         return sel;
+    }
+
+    bool event_toast_active() const noexcept { return toast_ttl_frames_ > 0u && !toast_custom_label_.empty(); }
+
+    void tick_event_toast() noexcept {
+        if (toast_ttl_frames_ > 0u) {
+            --toast_ttl_frames_;
+            if (toast_ttl_frames_ == 0u) {
+                toast_kind_ = ClassicEventToastKind::none;
+                toast_custom_label_.clear();
+            }
+        }
+    }
+
+    void notify_shader_switched(ClassicLanguage lang) {
+        const auto sname = shader_label(lang);
+        toast_kind_ = ClassicEventToastKind::shader_switched;
+        toast_ttl_frames_ = 150u;
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            toast_custom_label_ = L"\u0627\u0644\u0645\u0638\u0647\u0631: " + sname;
+            break;
+        case ClassicLanguage::japanese:
+            toast_custom_label_ = L"\u63CF\u753B: " + sname;
+            break;
+        case ClassicLanguage::english:
+        default:
+            toast_custom_label_ = L"Shader: " + sname;
+            break;
+        }
+    }
+
+    void notify_audio_toggled(bool muted, ClassicLanguage lang) {
+        toast_kind_ = ClassicEventToastKind::audio_toggled;
+        toast_ttl_frames_ = 150u;
+        if (muted) {
+            toast_custom_label_ = std::wstring(extras_pick(
+                lang,
+                L"Audio: Muted (M)",
+                L"\u0627\u0644\u0635\u0648\u062A: \u0645\u0643\u062A\u0648\u0645 (M)",
+                L"\u30B5\u30A6\u30F3\u30C9: \u6D88\u97F3 (M)"));
+        } else {
+            toast_custom_label_ = std::wstring(extras_pick(
+                lang,
+                L"Audio: On (M)",
+                L"\u0627\u0644\u0635\u0648\u062A: \u0645\u0641\u0639\u0651\u0644 (M)",
+                L"\u30B5\u30A6\u30F3\u30C9: ON (M)"));
+        }
+    }
+
+    void notify_quick_saved(std::size_t slot_index, ClassicLanguage lang) {
+        toast_kind_ = ClassicEventToastKind::quick_saved;
+        toast_ttl_frames_ = 150u;
+        const std::wstring s_num = std::to_wstring(slot_index + 1u);
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            toast_custom_label_ = L"\u062A\u0645 \u0627\u0644\u062D\u0641\u0638 \u0627\u0644\u0633\u0631\u064A\u0639 \u00B7 \u0627\u0644\u062E\u0627\u0646\u0629 \u202A" + s_num + L"\u202C";
+            break;
+        case ClassicLanguage::japanese:
+            toast_custom_label_ = L"\u30AF\u30A4\u30C3\u30AF\u4FDD\u5B58: \u30B9\u30ED\u30C3\u30C8 " + s_num;
+            break;
+        case ClassicLanguage::english:
+        default:
+            toast_custom_label_ = L"Quick-Saved Slot " + s_num;
+            break;
+        }
+    }
+
+    void notify_sub_confirmed(std::uint8_t subs_remaining, std::uint8_t max_subs, ClassicLanguage lang) {
+        toast_kind_ = ClassicEventToastKind::sub_confirmed;
+        toast_ttl_frames_ = 150u;
+        const std::wstring ratio = std::to_wstring(subs_remaining) + L"/" + std::to_wstring(max_subs);
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            toast_custom_label_ = L"\u062A\u0623\u0643\u064A\u062F \u0627\u0644\u062A\u0628\u062F\u064A\u0644 \u00B7 \u0627\u0644\u0645\u062A\u0628\u0642\u064A \u202A" + ratio + L"\u202C";
+            break;
+        case ClassicLanguage::japanese:
+            toast_custom_label_ = L"\u4EA4\u4EE3\u78BA\u5B9A \u00B7 \u6B8B\u308A " + ratio;
+            break;
+        case ClassicLanguage::english:
+        default:
+            toast_custom_label_ = L"Sub Confirmed \u00B7 Left " + ratio;
+            break;
+        }
+    }
+
+    ClassicEventToastView build_event_toast_view(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang) const {
+        ClassicEventToastView out{};
+        const bool rtl = is_classic_rtl(lang);
+        out.right_to_left = rtl;
+        if (toast_ttl_frames_ > 0u && !toast_custom_label_.empty()) {
+            out.active = true;
+            out.kind = toast_kind_;
+            out.label = toast_custom_label_;
+            return out;
+        }
+        const auto& session = state.session;
+        const bool away_stun = session.current.field.keepers[1].stun > 0u ||
+            session.phase == FieldSessionPhase::stunned_keeper_pending ||
+            session.phase == FieldSessionPhase::stunned_keeper_decided;
+        const bool home_stun = session.current.field.keepers[0].stun > 0u;
+        const bool punch_rebound = session.phase == FieldSessionPhase::keeper_punch_recovery;
+        const bool keeper_caught = session.phase == FieldSessionPhase::keeper_possession ||
+            session.phase == FieldSessionPhase::direct_keeper_possession;
+        if (away_stun || home_stun) {
+            out.active = true;
+            out.kind = ClassicEventToastKind::keeper_stun;
+            out.label = std::wstring(away_stun
+                ? extras_pick(lang, L"GK STUNNED \u00B7 OPEN NET!", L"\u0627\u0644\u062D\u0627\u0631\u0633 \u0645\u0630\u0647\u0648\u0644 \u00B7 \u0627\u0644\u0645\u0631\u0645\u0649 \u0645\u0641\u062A\u0648\u062D!", L"GK\u5439\u304D\u98DB\u3073 \u00B7 \u30C1\u30E3\u30F3\u30B9!")
+                : extras_pick(lang, L"HOME GK STUNNED!", L"\u0627\u0631\u062A\u0628\u0627\u0643 \u062D\u0627\u0631\u0633 \u0641\u0631\u064A\u0642\u0643!", L"\u5473\u65B9GK\u30C0\u30A6\u30F3!"));
+            return out;
+        }
+        if (punch_rebound) {
+            out.active = true;
+            out.kind = ClassicEventToastKind::keeper_stun;
+            out.label = std::wstring(extras_pick(
+                lang,
+                L"REBOUND \u00B7 LOOSE BALL!",
+                L"\u0643\u0631\u0629 \u0645\u0631\u062A\u062F\u0629 \u00B7 \u0641\u0631\u0635\u0629 \u062C\u062F\u064A\u062F\u0629!",
+                L"\u30D1\u30F3\u30C1\u30F3\u30B0\u306E\u3053\u307C\u308C\u7403!"));
+            return out;
+        }
+        if (keeper_caught) {
+            out.active = true;
+            out.kind = ClassicEventToastKind::keeper_stun;
+            out.label = std::wstring(extras_pick(
+                lang,
+                L"GK CATCH \u00B7 POSSESSION",
+                L"\u062A\u0635\u062F\u064A \u0648\u0627\u0644\u062A\u0642\u0627\u0637 \u0627\u0644\u062D\u0627\u0631\u0633",
+                L"GK\u30AD\u30E3\u30C3\u30C1"));
+            return out;
+        }
+        const std::uint8_t p_raw = (session.lifecycle && session.lifecycle->period27)
+            ? *session.lifecycle->period27
+            : static_cast<std::uint8_t>(flow.period);
+        const bool et1 = (p_raw == 2u || flow.period == ClassicMatchPeriod::extra_first_half);
+        const bool et2 = (p_raw == 3u || flow.period == ClassicMatchPeriod::extra_second_half);
+        if (flow.stage == ClassicMatchFlowStage::playing && (et1 || et2)) {
+            out.active = true;
+            out.kind = ClassicEventToastKind::extra_time;
+            out.label = std::wstring(et2
+                ? extras_pick(lang, L"EXTRA TIME 2ND \u00B7 SUDDEN DEATH", L"\u0627\u0644\u0634\u0648\u0637 \u0627\u0644\u0625\u0636\u0627\u0641\u064A \u0627\u0644\u062B\u0627\u0646\u064A \u00B7 \u062D\u0633\u0645", L"\u5EF6\u9577\u5F8C\u534A \u00B7 \u6C7A\u7740")
+                : extras_pick(lang, L"EXTRA TIME 1ST HALF", L"\u0627\u0644\u0634\u0648\u0637 \u0627\u0644\u0625\u0636\u0627\u0641\u064A \u0627\u0644\u0623\u0648\u0644", L"\u5EF6\u9577\u524D\u534A"));
+            return out;
+        }
+        if (preview_muted_ && preview_urgent_clock_) {
+            out.active = true;
+            out.kind = ClassicEventToastKind::audio_toggled;
+            out.label = std::wstring(extras_pick(
+                lang,
+                L"Audio: Muted (M) \u00B7 Shader Ready",
+                L"\u0627\u0644\u0635\u0648\u062A: \u0645\u0643\u062A\u0648\u0645 (M) \u00B7 \u0627\u0644\u0645\u0638\u0647\u0631 \u062C\u0627\u0647\u0632",
+                L"\u30B5\u30A6\u30F3\u30C9: \u6D88\u97F3 (M) \u00B7 \u63CF\u753B\u6E96\u5099\u5B8C\u4E86"));
+            return out;
+        }
+        return out;
     }
 
     bool preview_story_cutscene() const noexcept { return preview_story_cutscene_; }
@@ -5097,6 +5274,9 @@ private:
     std::optional<std::uint8_t> last_audio_home_goals_{};
     std::optional<std::uint8_t> last_audio_away_goals_{};
     bool was_audio_shot_flight_ = false;
+    ClassicEventToastKind toast_kind_ = ClassicEventToastKind::none;
+    std::uint16_t toast_ttl_frames_ = 0u;
+    std::wstring toast_custom_label_{};
 };
 
 inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extras,

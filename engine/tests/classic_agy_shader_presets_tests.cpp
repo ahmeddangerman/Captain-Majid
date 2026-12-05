@@ -3156,6 +3156,71 @@ void test_block76_halftime_briefing_and_audio_state_routing() {
     CHECK(mixer.is_headless_silent());
 }
 
+void test_block78_event_toasts_and_post_match_hints() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchFlowState flow{};
+    flow.stage = captain::ClassicMatchFlowStage::playing;
+    flow.period = captain::ClassicMatchPeriod::first_half;
+    st.session.phase = captain::FieldSessionPhase::kickoff_control_pending;
+
+    // 1. Normal kickoff has no toast active (preserves unflagged --render-check frames).
+    CHECK(!extras.build_event_toast_view(st, flow, captain::ClassicLanguage::english).active);
+
+    // 2. Extra-Time 1st & 2nd half toasts across EN / AR(RTL) / JA.
+    flow.period = captain::ClassicMatchPeriod::extra_first_half;
+    const auto et1_en = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::english);
+    CHECK(et1_en.active && et1_en.kind == captain::ClassicEventToastKind::extra_time);
+    CHECK(et1_en.label.find(L"EXTRA TIME 1ST") != std::wstring::npos);
+
+    flow.period = captain::ClassicMatchPeriod::extra_second_half;
+    const auto et2_ar = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::arabic);
+    const auto et2_ja = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::japanese);
+    CHECK(et2_ar.active && et2_ar.right_to_left && et2_ar.kind == captain::ClassicEventToastKind::extra_time);
+    CHECK(et2_ja.active && !et2_ja.right_to_left && et2_ja.label.find(L"\u5EF6\u9577\u5F8C\u534A") != std::wstring::npos);
+
+    // 3. Keeper stun / rebound / catch telemetry toast derived strictly from field/phase state.
+    flow.period = captain::ClassicMatchPeriod::first_half;
+    st.session.current.field.keepers[1].stun = 3u;
+    const auto stun_en = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::english);
+    CHECK(stun_en.active && stun_en.kind == captain::ClassicEventToastKind::keeper_stun);
+    CHECK(stun_en.label.find(L"GK STUNNED") != std::wstring::npos);
+
+    st.session.current.field.keepers[1].stun = 0u;
+    st.session.phase = captain::FieldSessionPhase::keeper_punch_recovery;
+    const auto reb_ar = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::arabic);
+    CHECK(reb_ar.active && reb_ar.right_to_left && reb_ar.kind == captain::ClassicEventToastKind::keeper_stun);
+
+    st.session.phase = captain::FieldSessionPhase::keeper_possession;
+    const auto catch_ja = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::japanese);
+    CHECK(catch_ja.active && catch_ja.kind == captain::ClassicEventToastKind::keeper_stun);
+    st.session.phase = captain::FieldSessionPhase::kickoff_control_pending;
+
+    // 4. Quick-action feedback toasts (Shader, Audio Mute/Unmute, Quick-Save, Sub Confirmed) & TTL expiry.
+    extras.cycle_shader();
+    extras.notify_shader_switched(captain::ClassicLanguage::english);
+    const auto sh_toast = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::english);
+    CHECK(sh_toast.active && sh_toast.kind == captain::ClassicEventToastKind::shader_switched);
+    CHECK(sh_toast.label.find(L"Shader:") != std::wstring::npos);
+
+    extras.notify_audio_toggled(true, captain::ClassicLanguage::japanese);
+    const auto mut_toast = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::japanese);
+    CHECK(mut_toast.active && mut_toast.kind == captain::ClassicEventToastKind::audio_toggled);
+
+    extras.notify_quick_saved(0u, captain::ClassicLanguage::arabic);
+    const auto sav_toast = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::arabic);
+    CHECK(sav_toast.active && sav_toast.right_to_left && sav_toast.kind == captain::ClassicEventToastKind::quick_saved);
+    CHECK(sav_toast.label.find(L"\u202A" L"1\u202C") != std::wstring::npos);
+
+    for (unsigned f = 0u; f < 160u; ++f) {
+        extras.tick_event_toast();
+    }
+    CHECK(!extras.event_toast_active());
+    CHECK(!extras.build_event_toast_view(st, flow, captain::ClassicLanguage::english).active);
+}
+
 } // namespace
 
 int main() {
@@ -3199,6 +3264,7 @@ int main() {
         test_block72_ergonomics_multipage_tactics_audio();
         test_block74_interactive_subs_and_post_match_flow();
         test_block76_halftime_briefing_and_audio_state_routing();
+        test_block78_event_toasts_and_post_match_hints();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
