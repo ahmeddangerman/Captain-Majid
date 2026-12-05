@@ -1715,6 +1715,79 @@ void test_block34_live_playtest_polish() {
     CHECK(nav.update(captain::gp_cancel, 1500u) == captain::gp_cancel);
 }
 
+void test_block36_match_atmosphere_and_hud_polish() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState state{};
+    state.session.current.clock.remaining = 180u;
+    state.session.score = captain::MatchScoreContext{2u, 1u, 0u};
+    captain::ClassicMatchFlowState flow{};
+    flow.stage = captain::ClassicMatchFlowStage::playing;
+    flow.period = captain::ClassicMatchPeriod::first_half;
+
+    // 1. Default kickoff: no period banner, no urgent clock, no goal flash.
+    CHECK(!extras.build_period_banner(state, flow, captain::ClassicLanguage::english).active);
+    const auto hud_normal = extras.build_clock_hud(state, flow, captain::ClassicLanguage::arabic);
+    CHECK(!hud_normal.urgent && !hud_normal.added_or_ot && !hud_normal.shootout);
+    CHECK(hud_normal.badge_label.empty());
+    CHECK(!extras.goal_fx().active());
+
+    // 2. Urgent final 15 seconds & extra time / penalty shootout clock badges.
+    state.session.current.clock.remaining = 14u;
+    const auto hud_urgent = extras.build_clock_hud(state, flow, captain::ClassicLanguage::arabic);
+    CHECK(hud_urgent.urgent);
+    CHECK(hud_urgent.remaining == 14u);
+    CHECK(!hud_urgent.badge_label.empty());
+
+    extras.set_preview_urgent_clock(true);
+    state.session.current.clock.remaining = 180u;
+    const auto hud_prev = extras.build_clock_hud(state, flow, captain::ClassicLanguage::japanese);
+    CHECK(hud_prev.urgent && hud_prev.remaining == 12u && !hud_prev.badge_label.empty());
+    extras.set_preview_urgent_clock(false);
+
+    flow.stage = captain::ClassicMatchFlowStage::penalties;
+    const auto hud_pk = extras.build_clock_hud(state, flow, captain::ClassicLanguage::arabic);
+    CHECK(hud_pk.shootout && !hud_pk.badge_label.empty());
+
+    // 3. Period banners across Halftime, Extra Time, PK Shootout, Full Time & preview flag.
+    const auto pk_banner = extras.build_period_banner(state, flow, captain::ClassicLanguage::arabic);
+    CHECK(pk_banner.active && pk_banner.is_shootout && pk_banner.right_to_left);
+    CHECK(!pk_banner.period_title.empty() && !pk_banner.score_line.empty() && !pk_banner.continue_hint.empty());
+
+    flow.stage = captain::ClassicMatchFlowStage::interval;
+    flow.period = captain::ClassicMatchPeriod::extra_first_half;
+    const auto et_banner = extras.build_period_banner(state, flow, captain::ClassicLanguage::japanese);
+    CHECK(et_banner.active && et_banner.is_extra_time && !et_banner.right_to_left);
+
+    flow.stage = captain::ClassicMatchFlowStage::finished;
+    const auto ft_banner = extras.build_period_banner(state, flow, captain::ClassicLanguage::english);
+    CHECK(ft_banner.active && ft_banner.is_full_time);
+
+    flow.stage = captain::ClassicMatchFlowStage::playing;
+    extras.set_preview_period_banner(true);
+    CHECK(extras.build_period_banner(state, flow, captain::ClassicLanguage::english).active);
+    extras.set_preview_period_banner(false);
+
+    // 4. Goal-scored frame flash & pulse decay + preview mode.
+    auto& fx = extras.goal_fx();
+    fx.observe(captain::FieldSessionPhase::kickoff_control_pending,
+               captain::FieldSessionPhase::goal_celebration_pending,
+               1u, 1u, 2u, 1u);
+    CHECK(fx.active());
+    CHECK(fx.ticks_remaining() == captain::ClassicGoalAtmosphereFx::kDefaultFlashTicks);
+    for (unsigned i = 0; i < captain::ClassicGoalAtmosphereFx::kDefaultFlashTicks; ++i) {
+        fx.tick();
+    }
+    CHECK(!fx.active());
+
+    fx.set_preview(true);
+    CHECK(fx.active());
+    fx.tick();
+    CHECK(fx.active());
+    fx.clear();
+    CHECK(!fx.active());
+}
+
 } // namespace
 
 int main() {
@@ -1737,6 +1810,7 @@ int main() {
         test_settings_card_audio_persistence_and_replay_clip_meta();
         test_duel_action_overlay_and_34stage_campaign_loop();
         test_block34_live_playtest_polish();
+        test_block36_match_atmosphere_and_hud_polish();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -2126,11 +2126,33 @@ void render(HDC dc,const App& app) {
  }
  const auto score=classic_score_text(state.session.score ? std::optional{state.session.score->left_goals} : std::nullopt,
                                      state.session.score ? std::optional{state.session.score->right_goals} : std::nullopt,language);
- label(dc,score,rtl ? 465 : 630,24,210,50,36,paper,true,centered);
- label(dc,classic_hud_clock_text(state,language),rtl ? 40 : 880,38,260,40,21,
-       paper,true,DT_RIGHT|DT_TOP|reading);
+ const auto clock_hud=app.extras.build_clock_hud(state,app.classic_flow,language);
+ const bool goal_pulse=app.extras.goal_fx().active();
+ const COLORREF pulse_col=(app.extras.goal_fx().border_pulse_phase()==0u) ? gold : RGB(255,248,192);
+ if(goal_pulse) {
+  fill(dc,0,114,width,4,pulse_col);
+  outline(dc,rtl ? 465 : 630,22,210,52,pulse_col,2);
+ }
+ label(dc,score,rtl ? 465 : 630,24,210,50,36,goal_pulse ? gold : paper,true,centered);
+ const bool show_clock_pill=clock_hud.urgent || clock_hud.added_or_ot || clock_hud.shootout;
+ if(show_clock_pill) {
+  const int pill_x=rtl ? 36 : 876,pill_w=270;
+  const COLORREF pill_bg=(clock_hud.urgent || clock_hud.shootout) ? RGB(132,32,36) : RGB(132,84,20);
+  fill(dc,pill_x,32,pill_w,46,pill_bg);
+  outline(dc,pill_x,32,pill_w,46,gold,1);
+  if(!clock_hud.badge_label.empty()) {
+   label(dc,clock_hud.badge_label,pill_x+8,82,pill_w-16,20,13,gold,true,centered,true);
+  }
+ }
+ auto clock_state=state;
+ if(app.extras.preview_urgent_clock())clock_state.session.current.clock.remaining=clock_hud.remaining;
+ label(dc,classic_hud_clock_text(clock_state,language),rtl ? 40 : 880,38,260,40,21,
+       paper,true,show_clock_pill ? centered : (DT_RIGHT|DT_TOP|reading));
  fill(dc,pitch_left,pitch_y,pitch_w,pitch_h,grass);
- outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,paper,3);
+ outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,goal_pulse ? pulse_col : paper,goal_pulse ? 4 : 3);
+ if(goal_pulse) {
+  outline(dc,pitch_left+4,pitch_y+4,pitch_w-8,pitch_h-8,gold,2);
+ }
  if(app.sprite_renderer) {
   render_classic_sprite_pitch(dc,app,state,pitch_left+3,pitch_y+3,pitch_w-6,pitch_h-6,rtl);
  } else {
@@ -2330,10 +2352,21 @@ void render(HDC dc,const App& app) {
   const bool in_halftime_interval=app.classic_flow.stage==ClassicMatchFlowStage::interval ||
    (state.session.phase>=FieldSessionPhase::observed_period_display &&
     state.session.phase<=FieldSessionPhase::observed_interval_restart);
+  const auto pbanner=app.extras.build_period_banner(state,app.classic_flow,language);
   if(is_classic_result_overlay_active(app,state))
    render_classic_result_overlay(dc,app,state,language);
   else if(in_halftime_interval)
    render_classic_halftime_banner(dc,app,state,language);
+  else if(pbanner.active) {
+   const int bx=pitch_left+36,by=pitch_y+18,bw=pitch_w-72,bh=136;
+   fill(dc,bx,by,bw,bh,ink);
+   outline(dc,bx,by,bw,bh,gold,3);
+   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
+   label(dc,pbanner.period_title,bx+16,by+12,bw-32,28,20,gold,true,centered,true);
+   label(dc,pbanner.score_line,bx+16,by+44,bw-32,30,22,paper,true,centered,true);
+   label(dc,pbanner.detail_line,bx+16,by+78,bw-32,22,14,RGB(187,212,198),false,centered,true);
+   label(dc,pbanner.continue_hint,bx+16,by+104,bw-32,20,13,gold,true,centered,true);
+  }
  }
  label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
  label(dc,chrome.placeholder_Subline,pitch_left,688,780,24,16,RGB(71,94,82),false,aligned);
@@ -2491,6 +2524,7 @@ void render(HDC dc,const App& app) {
     !app.extras.save_browser().active() && !app.extras.keybind_help().active() &&
     !app.extras.stats_drawer().active() && !app.extras.settings_card().active() &&
     !app.extras.campaign_loop().intro_active() &&
+    !app.extras.build_period_banner(state,app.classic_flow,language).active &&
     !app.extras.duel_overlay().build_snapshot(state,language).active) {
   const auto banner_msg=app.mod_manager.format_hook_banner(*app.mod_hook_banner,language);
   if(!banner_msg.empty()) {
@@ -2732,6 +2766,12 @@ void advance_classic(App& app) {
       app.state.session.phase>FieldSessionPhase::observed_interval_restart)
     app.interval_confirmed=false;
   if(result->pass_outcome)app.show_pass(*result->pass_outcome);
+  app.extras.goal_fx().observe(
+   previous->session.phase,app.state.session.phase,
+   previous->session.score ? previous->session.score->left_goals : 0u,
+   previous->session.score ? previous->session.score->right_goals : 0u,
+   app.state.session.score ? app.state.session.score->left_goals : 0u,
+   app.state.session.score ? app.state.session.score->right_goals : 0u);
   app.extras.push_highlight_frame(app.state);
   app.audio_router.observe(app.state,result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
@@ -4123,6 +4163,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       const bool was_story_active=app->story.active();
       const auto fx_before=app->story.current_screen_fx();
       const bool had_fx=fx_before.flash_active() || fx_before.shake_active();
+      const bool was_goal_fx=app->extras.goal_fx().active();
+      if(was_goal_fx && paced.nmi_frames>0u) {
+       for(unsigned f=0;f<paced.nmi_frames;++f)app->extras.goal_fx().tick();
+      }
       if(was_theater) {
        for(unsigned f=0;f<paced.nmi_frames;++f)
         app->extras.mutable_replay_theater().advance_tick();
@@ -4155,7 +4199,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       }
       app->audio_router.observe(app->state,app->last_pass,app->audio_mixer);
       app->wave_out.pump(app->audio_mixer);
-      if(!paced.logic_steps && !((was_story_active || had_fx || was_theater) && paced.nmi_frames>0u))return 0;
+      if(!paced.logic_steps && !((was_story_active || had_fx || was_theater || was_goal_fx) && paced.nmi_frames>0u))return 0;
      }
     }
    } catch(const std::exception& error){app->paused=true;app->clear_buttons();app->problem=std::wstring(classic_pick(app->classic_language,L"Stopped: ",L"\u062A\u0648\u0642\u0641: ",L"\u505C\u6B62: "))+widen(error.what());}
@@ -4460,6 +4504,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_mod_browser=false,launch_tactics_preview=false,launch_settings_card=false;
   bool launch_duel_preview=false,launch_campaign_intro=false;
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
+  bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4495,6 +4540,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-focus-pause" && !launch_focus_pause_preview)launch_focus_pause_preview=true;
    else if(option==L"--preview-low-guts" && !launch_low_guts_preview)launch_low_guts_preview=true;
    else if(option==L"--preview-pass-target" && !launch_pass_target_preview)launch_pass_target_preview=true;
+   else if(option==L"--preview-period-banner" && !launch_period_banner_preview)launch_period_banner_preview=true;
+   else if(option==L"--preview-urgent-clock" && !launch_urgent_clock_preview)launch_urgent_clock_preview=true;
+   else if(option==L"--preview-goal-flash" && !launch_goal_flash_preview)launch_goal_flash_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4635,6 +4683,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_duel_preview)app->extras.mutable_duel_overlay().set_preview_enabled(true);
   if(launch_low_guts_preview)app->extras.set_preview_low_guts(true);
   if(launch_pass_target_preview)app->extras.set_preview_pass_target(true);
+  if(launch_period_banner_preview)app->extras.set_preview_period_banner(true);
+  if(launch_urgent_clock_preview)app->extras.set_preview_urgent_clock(true);
+  if(launch_goal_flash_preview)app->extras.goal_fx().set_preview(true);
   if(launch_focus_pause_preview){app->paused=true;app->extras.set_focus_loss_paused(true);}
   if(launch_campaign_intro) {
    app->extras.mutable_campaign_loop().open_pre_match_intro(

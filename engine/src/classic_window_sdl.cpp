@@ -100,6 +100,9 @@ struct Options {
     bool focus_pause_preview=false;
     bool low_guts_preview=false;
     bool pass_target_preview=false;
+    bool period_banner_preview=false;
+    bool urgent_clock_preview=false;
+    bool goal_flash_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -181,6 +184,18 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-pass-target" && !result.pass_target_preview) {
             result.pass_target_preview=true;
+            continue;
+        }
+        if(option=="--preview-period-banner" && !result.period_banner_preview) {
+            result.period_banner_preview=true;
+            continue;
+        }
+        if(option=="--preview-urgent-clock" && !result.urgent_clock_preview) {
+            result.urgent_clock_preview=true;
+            continue;
+        }
+        if(option=="--preview-goal-flash" && !result.goal_flash_preview) {
+            result.goal_flash_preview=true;
             continue;
         }
         if(i==argc)throw std::invalid_argument("Missing value for "+option);
@@ -631,6 +646,15 @@ void load(Match& match,const Options& options) {
     }
     if(options.pass_target_preview) {
         match.extras.set_preview_pass_target(true);
+    }
+    if(options.period_banner_preview) {
+        match.extras.set_preview_period_banner(true);
+    }
+    if(options.urgent_clock_preview) {
+        match.extras.set_preview_urgent_clock(true);
+    }
+    if(options.goal_flash_preview) {
+        match.extras.goal_fx().set_preview(true);
     }
     if(options.focus_pause_preview) {
         match.extras.set_focus_loss_paused(true);
@@ -1692,10 +1716,29 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         session.score ? std::optional{session.score->right_goals} : std::nullopt,
         match.language);
     const auto ascii_score=session.score ? std::to_string(session.score->left_goals)+" : "+std::to_string(session.score->right_goals) : "? : ?";
-    cache.draw_label(renderer,score,ascii_score,width/2-80,30,160,46,32,paper,true,rtl,true,false);
-    const auto wclock=classic_hud_clock_wide(session,match.language);
-    cache.draw_label(renderer,wclock,"Clock "+std::to_string(session.current.clock.remaining),
-                     rtl ? 26 : (width-266),36,240,34,20,paper,true,rtl,false,false);
+    const auto clock_hud=match.extras.build_clock_hud(state,match.flow,match.language);
+    const bool goal_pulse=match.extras.goal_fx().active();
+    const SDL_Color pulse_col=(match.extras.goal_fx().border_pulse_phase()==0u) ? gold : SDL_Color{255,248,192,255};
+    if(goal_pulse) {
+        fill(renderer,0,106,width,4,pulse_col);
+        outline(renderer,{width/2-86,26,172,52},pulse_col);
+    }
+    cache.draw_label(renderer,score,ascii_score,width/2-80,30,160,46,32,goal_pulse ? gold : paper,true,rtl,true,false);
+    const bool show_clock_pill=clock_hud.urgent || clock_hud.added_or_ot || clock_hud.shootout;
+    if(show_clock_pill) {
+        const int pill_x=rtl ? 20 : (width-272),pill_w=252;
+        const SDL_Color pill_bg=(clock_hud.urgent || clock_hud.shootout) ? SDL_Color{132,32,36,255} : SDL_Color{132,84,20,255};
+        fill(renderer,pill_x,30,pill_w,44,pill_bg);
+        outline(renderer,{pill_x,30,pill_w,44},gold);
+        if(!clock_hud.badge_label.empty()) {
+            cache.draw_label(renderer,clock_hud.badge_label,"URGENT",pill_x+8,78,pill_w-16,20,12,gold,true,rtl,true,false);
+        }
+    }
+    auto clock_session=session;
+    if(match.extras.preview_urgent_clock())clock_session.current.clock.remaining=clock_hud.remaining;
+    const auto wclock=classic_hud_clock_wide(clock_session,match.language);
+    cache.draw_label(renderer,wclock,"Clock "+std::to_string(clock_hud.remaining),
+                     rtl ? 26 : (width-266),36,240,34,20,paper,true,rtl,show_clock_pill,false);
 
     if(match.sprite_renderer) {
         fill(renderer,pitch.x,pitch.y,pitch.w,pitch.h,grass);
@@ -1723,6 +1766,12 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             // Fall through cleanly with grass background if kit lookup is out of bounds.
         }
         outline(renderer,pitch,paper);
+    }
+    if(match.extras.goal_fx().active()) {
+        const SDL_Color pulse_col=(match.extras.goal_fx().border_pulse_phase()==0u) ? gold : SDL_Color{255,248,192,255};
+        outline(renderer,{pitch.x-2,pitch.y-2,pitch.w+4,pitch.h+4},pulse_col);
+        outline(renderer,{pitch.x-1,pitch.y-1,pitch.w+2,pitch.h+2},pulse_col);
+        outline(renderer,{pitch.x+2,pitch.y+2,pitch.w-4,pitch.h-4},gold);
     } else {
         fill(renderer,pitch.x,pitch.y,pitch.w,pitch.h,grass);
         for(int i=0;i<10;i+=2)
@@ -1972,6 +2021,24 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,footer,"Enter/Z/N Advance | P Password",
                          bx+16,post_view.continue_password_line.empty() ? footer_y : (by+bh-32),
                          bw-32,20,14,paper,false,rtl,true,false);
+    }
+    if(match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
+       !match.story.active() && !match.extras.frontend_active() &&
+       !match.extras.mod_browser().active() && !match.extras.save_browser().active() &&
+       !match.extras.keybind_help().active() && !match.extras.stats_drawer().active() &&
+       !match.extras.settings_card().active() && !match.extras.campaign_loop().intro_active() &&
+       !(match.flow.stage==ClassicMatchFlowStage::finished || session.phase==FieldSessionPhase::match_result_pending)) {
+        const auto pbanner=match.extras.build_period_banner(state,match.flow,match.language);
+        if(pbanner.active) {
+            const int bx=pitch.x+24,by=pitch.y+16,bw=pitch.w-48,bh=132;
+            fill(renderer,bx,by,bw,bh,ink);
+            outline(renderer,{bx,by,bw,bh},gold);
+            outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
+            cache.draw_label(renderer,pbanner.period_title,"PERIOD",bx+14,by+10,bw-28,26,18,gold,true,rtl,true,false);
+            cache.draw_label(renderer,pbanner.score_line,"Score",bx+14,by+40,bw-28,28,20,paper,true,rtl,true,false);
+            cache.draw_label(renderer,pbanner.detail_line,"Period Detail",bx+14,by+74,bw-28,22,13,SDL_Color{187,212,198,255},false,rtl,true,false);
+            cache.draw_label(renderer,pbanner.continue_hint,"Continue",bx+14,by+100,bw-28,20,12,gold,true,rtl,true,false);
+        }
     }
     if(match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
        !match.story.active() && !match.extras.frontend_active() &&
@@ -2410,6 +2477,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
        !match.extras.save_browser().active() && !match.extras.keybind_help().active() &&
        !match.extras.stats_drawer().active() && !match.extras.settings_card().active() &&
        !match.extras.campaign_loop().intro_active() &&
+       !match.extras.build_period_banner(match.state,match.flow,match.language).active &&
        !match.extras.duel_overlay().build_snapshot(match.state,match.language).active) {
         const auto banner_msg=match.mod_manager.format_hook_banner(*match.mod_hook_banner,match.language);
         if(!banner_msg.empty()) {
@@ -3388,6 +3456,11 @@ int play(const Options& options,Match& match) {
             match.extras.gamepad_nav().reset();
         }
         const auto paced=nmi_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+        if(match.extras.goal_fx().active() && (paced.nmi_frames>0u || paced.logic_steps>0u)) {
+            const unsigned dec=std::max(1u,paced.nmi_frames);
+            for(unsigned f=0;f<dec;++f)match.extras.goal_fx().tick();
+            redraw=true;
+        }
         if(match.mod_banner_ticks>0u && (paced.logic_steps>0u || paced.nmi_frames>0u)) {
             const unsigned dec=std::max(1u,paced.nmi_frames);
             match.mod_banner_ticks=dec>=match.mod_banner_ticks ? 0u : (match.mod_banner_ticks-dec);
@@ -3459,11 +3532,19 @@ int play(const Options& options,Match& match) {
                             if(match.extras.audio_settings().auto_replay_on_goal) {
                                 pre_goal_state=std::make_unique<MatchRuntimeState>(match.state);
                             }
+                            const auto prev_phase=match.state.session.phase;
+                            const std::uint8_t prev_hg=match.state.session.score ? match.state.session.score->left_goals : 0u;
+                            const std::uint8_t prev_ag=match.state.session.score ? match.state.session.score->right_goals : 0u;
                             auto result=apply_live_step(match,selected->action);
                             if(result.unsupported) {
                                 message=std::string("Play stopped: ")+capability_name(*result.unsupported);
                                 detail=std::move(result.diagnostic);
                             } else {
+                                match.extras.goal_fx().observe(
+                                    prev_phase,match.state.session.phase,
+                                    prev_hg,prev_ag,
+                                    match.state.session.score ? match.state.session.score->left_goals : 0u,
+                                    match.state.session.score ? match.state.session.score->right_goals : 0u);
                                 match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
                                 match.audio_router.observe(match.state,result.pass_outcome,match.audio_mixer);
                                 match.story.observe_match_state(match.state.session,match.stats,&match.audio_mixer);

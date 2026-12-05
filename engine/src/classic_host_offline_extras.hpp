@@ -320,6 +320,83 @@ private:
     std::uint64_t next_repeat_ms_ = 0u;
 };
 
+struct ClassicPeriodBannerView {
+    bool active = false;
+    bool right_to_left = false;
+    bool is_shootout = false;
+    bool is_extra_time = false;
+    bool is_full_time = false;
+    std::wstring period_title{};
+    std::wstring score_line{};
+    std::wstring detail_line{};
+    std::wstring continue_hint{};
+};
+
+struct ClassicClockHudView {
+    bool urgent = false;
+    bool added_or_ot = false;
+    bool shootout = false;
+    std::uint16_t remaining = 0u;
+    std::wstring badge_label{};
+};
+
+class ClassicGoalAtmosphereFx {
+public:
+    static constexpr unsigned kDefaultFlashTicks = 28u;
+
+    void trigger(unsigned ticks = kDefaultFlashTicks) noexcept {
+        ticks_remaining_ = ticks > 0u ? ticks : 1u;
+        total_ticks_ = ticks_remaining_;
+    }
+
+    void set_preview(bool enabled) noexcept {
+        preview_ = enabled;
+        if (preview_ && ticks_remaining_ == 0u) {
+            trigger(kDefaultFlashTicks);
+        } else if (!preview_) {
+            ticks_remaining_ = 0u;
+        }
+    }
+
+    void clear() noexcept {
+        preview_ = false;
+        ticks_remaining_ = 0u;
+    }
+
+    void observe(FieldSessionPhase prev_phase,
+                 FieldSessionPhase curr_phase,
+                 std::uint8_t prev_home,
+                 std::uint8_t prev_away,
+                 std::uint8_t curr_home,
+                 std::uint8_t curr_away) noexcept {
+        const bool entered_goal =
+            (curr_phase == FieldSessionPhase::goal_celebration_pending &&
+             prev_phase != FieldSessionPhase::goal_celebration_pending) ||
+            (curr_home > prev_home) || (curr_away > prev_away);
+        if (entered_goal) {
+            trigger();
+        }
+    }
+
+    void tick() noexcept {
+        if (!preview_ && ticks_remaining_ > 0u) {
+            --ticks_remaining_;
+        }
+    }
+
+    bool active() const noexcept { return preview_ || ticks_remaining_ > 0u; }
+    bool preview_enabled() const noexcept { return preview_; }
+    unsigned ticks_remaining() const noexcept { return ticks_remaining_; }
+    std::uint8_t border_pulse_phase() const noexcept {
+        return static_cast<std::uint8_t>((ticks_remaining_ >> 2u) & 1u);
+    }
+
+private:
+    bool preview_ = false;
+    unsigned ticks_remaining_ = 0u;
+    unsigned total_ticks_ = kDefaultFlashTicks;
+};
+
 class ClassicCampaignLoopController {
 public:
     enum class Phase : std::uint8_t {
@@ -2099,6 +2176,133 @@ public:
 
     const agy::CampaignSaveSlots& save_slots() const noexcept { return save_slots_; }
 
+    bool preview_period_banner() const noexcept { return preview_period_banner_; }
+    void set_preview_period_banner(bool enabled) noexcept { preview_period_banner_ = enabled; }
+
+    bool preview_urgent_clock() const noexcept { return preview_urgent_clock_; }
+    void set_preview_urgent_clock(bool enabled) noexcept { preview_urgent_clock_ = enabled; }
+
+    ClassicGoalAtmosphereFx& goal_fx() noexcept { return goal_fx_; }
+    const ClassicGoalAtmosphereFx& goal_fx() const noexcept { return goal_fx_; }
+
+    ClassicClockHudView build_clock_hud(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang) const {
+        ClassicClockHudView out{};
+        const auto& session = state.session;
+        const std::uint8_t p_raw = (session.lifecycle && session.lifecycle->period27)
+            ? *session.lifecycle->period27
+            : static_cast<std::uint8_t>(flow.period);
+        const auto period = (p_raw <= 3u)
+            ? static_cast<ClassicMatchPeriod>(p_raw)
+            : flow.period;
+        const std::uint16_t rem = preview_urgent_clock_
+            ? std::min<std::uint16_t>(session.current.clock.remaining, 12u)
+            : session.current.clock.remaining;
+        out.remaining = rem;
+        out.shootout = (flow.stage == ClassicMatchFlowStage::penalties);
+        out.added_or_ot =
+            (period == ClassicMatchPeriod::extra_first_half ||
+             period == ClassicMatchPeriod::extra_second_half) ||
+            (rem == 0u && flow.stage == ClassicMatchFlowStage::playing) ||
+            (session.phase >= FieldSessionPhase::observed_period_display &&
+             session.phase <= FieldSessionPhase::observed_interval_restart);
+        out.urgent = (rem <= 15u) || preview_urgent_clock_;
+
+        if (out.shootout) {
+            out.badge_label = std::wstring(extras_pick(
+                lang, L"PENALTY SHOOTOUT", L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D", L"PK\u6226"));
+        } else if (out.urgent) {
+            out.badge_label = std::wstring(extras_pick(
+                lang, L"FINAL SECONDS", L"\u0627\u0644\u062B\u0648\u0627\u0646\u064A \u0627\u0644\u0623\u062E\u064A\u0631\u0629", L"\u7D42\u4E86\u9593\u8FD1"));
+        } else if (out.added_or_ot) {
+            out.badge_label = std::wstring(extras_pick(
+                lang, L"EXTRA TIME", L"\u0627\u0644\u0648\u0642\u062A \u0627\u0644\u0625\u0636\u0627\u0641\u064A", L"\u5EF6\u9577\u6226"));
+        }
+        return out;
+    }
+
+    ClassicPeriodBannerView build_period_banner(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang) const {
+        ClassicPeriodBannerView out{};
+        out.right_to_left = is_classic_rtl(lang);
+        const auto& session = state.session;
+        const bool in_interval =
+            flow.stage == ClassicMatchFlowStage::interval ||
+            (session.phase >= FieldSessionPhase::observed_period_display &&
+             session.phase <= FieldSessionPhase::observed_interval_restart);
+        const bool in_shootout = (flow.stage == ClassicMatchFlowStage::penalties);
+        const bool in_finished =
+            (flow.stage == ClassicMatchFlowStage::finished ||
+             session.phase == FieldSessionPhase::match_result_pending);
+        if (!in_interval && !in_shootout && !in_finished && !preview_period_banner_) {
+            return out;
+        }
+        out.active = true;
+        out.is_shootout = in_shootout;
+        out.is_full_time = in_finished;
+        out.is_extra_time =
+            (flow.period == ClassicMatchPeriod::extra_first_half ||
+             flow.period == ClassicMatchPeriod::extra_second_half) ||
+            (flow.last_resolution && flow.last_resolution->next_period &&
+             (*flow.last_resolution->next_period == ClassicMatchPeriod::extra_first_half ||
+              *flow.last_resolution->next_period == ClassicMatchPeriod::extra_second_half));
+
+        const std::uint8_t hg = session.score ? session.score->left_goals : flow.home_goals;
+        const std::uint8_t ag = session.score ? session.score->right_goals : flow.away_goals;
+        out.score_line = classic_score_text(hg, ag, lang);
+
+        if (out.is_shootout) {
+            out.period_title = std::wstring(extras_pick(
+                lang, L"PENALTY SHOOTOUT", L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D", L"PK\u6226"));
+            out.detail_line = std::wstring(extras_pick(
+                lang,
+                L"Sudden-death tiebreaker after Extra Time",
+                L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062D\u0633\u0645 \u0628\u0639\u062F \u0627\u0644\u0648\u0642\u062A \u0627\u0644\u0625\u0636\u0627\u0641\u064A",
+                L"\u5EF6\u9577\u6226\u5F8C\u306EPK\u6C7A\u7740"));
+            out.continue_hint = std::wstring(extras_pick(
+                lang, L"Z: Kick / Save", L"Z: \u062A\u0633\u062F\u064A\u062F / \u062A\u0635\u062F\u064A", L"Z: \u30AD\u30C3\u30AF / \u30BB\u30FC\u30D6"));
+        } else if (out.is_full_time) {
+            out.period_title = std::wstring(classic_banner_text(ClassicBannerKind::full_time, lang));
+            out.detail_line = std::wstring(extras_pick(
+                lang,
+                L"Final Whistle",
+                L"\u0635\u0627\u0641\u0631\u0629 \u0627\u0644\u0646\u0647\u0627\u064A\u0629",
+                L"\u8A66\u5408\u7D42\u4E86\u306E\u30DB\u30A4\u30C3\u30B9\u30EB"));
+            out.continue_hint = std::wstring(extras_pick(
+                lang, L"Enter/Z: Continue", L"Enter/Z: \u0645\u062A\u0627\u0628\u0639\u0629", L"Enter/Z: \u6B21\u3078"));
+        } else if (out.is_extra_time) {
+            out.period_title = std::wstring(extras_pick(
+                lang, L"EXTRA TIME INTERVAL", L"\u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u0627\u0644\u0648\u0642\u062A \u0627\u0644\u0625\u0636\u0627\u0641\u064A", L"\u5EF6\u9577\u6226\u30A4\u30F3\u30BF\u30FC\u30D0\u30EB"));
+            out.detail_line = std::wstring(extras_pick(
+                lang,
+                L"Prepare squad & stamina for Extra Time",
+                L"\u062C\u0647\u0651\u0632 \u0627\u0644\u062A\u0634\u0643\u064A\u0644\u0629 \u0648\u0627\u0644\u0644\u064A\u0627\u0642\u0629 \u0644\u0644\u0634\u0648\u0637 \u0627\u0644\u0625\u0636\u0627\u0641\u064A",
+                L"\u5EF6\u9577\u6226\u306B\u5411\u3051\u3066\u4F5C\u6226\u30FB\u4EA4\u4EE3\u3092\u8ABF\u6574"));
+            out.continue_hint = std::wstring(extras_pick(
+                lang,
+                L"Z/Enter: Resume  \u00B7  T: Tactics",
+                L"Z/Enter: \u0645\u062A\u0627\u0628\u0639\u0629  \u00B7  T: \u0627\u0644\u062E\u0637\u0637",
+                L"Z/Enter: \u518D\u958B  \u00B7  T: \u4F5C\u6226"));
+        } else {
+            out.period_title = std::wstring(classic_banner_text(ClassicBannerKind::halftime, lang));
+            out.detail_line = std::wstring(extras_pick(
+                lang,
+                L"First Half Complete \u2014 Team Talk & Tactics",
+                L"\u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0634\u0648\u0637 \u0627\u0644\u0623\u0648\u0644 \u2014 \u0627\u0644\u062A\u062C\u0647\u064A\u0632 \u0648\u0627\u0644\u062E\u0637\u0637",
+                L"\u524D\u534A\u7D42\u4E86 \u2014 \u4F5C\u6226\u4F1A\u8B70\u30FB\u9078\u624B\u4EA4\u4EE3"));
+            out.continue_hint = std::wstring(extras_pick(
+                lang,
+                L"Z/Enter: Start 2nd Half  \u00B7  T: Tactics",
+                L"Z/Enter: \u0628\u062F\u0621 \u0627\u0644\u0634\u0648\u0637 \u0627\u0644\u062B\u0627\u0646\u064A  \u00B7  T: \u0627\u0644\u062E\u0637\u0637",
+                L"Z/Enter: \u5F8C\u534A\u958B\u59CB  \u00B7  T: \u4F5C\u6226"));
+        }
+        return out;
+    }
+
     // -----------------------------------------------------------------------
     // Optional Front-End Shell Overlay (--frontend; no network action launch)
     // -----------------------------------------------------------------------
@@ -2174,6 +2378,9 @@ private:
     bool focus_loss_paused_ = false;
     bool preview_low_guts_ = false;
     bool preview_pass_target_ = false;
+    bool preview_period_banner_ = false;
+    bool preview_urgent_clock_ = false;
+    ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};
     std::uint8_t selected_stage_ = 0u;
