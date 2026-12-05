@@ -1,0 +1,147 @@
+# Engine Foundation & Rebirth Modding Architecture
+
+## Plain-English Overview (For Project Owners)
+
+Captain Majid runs **Classic Mode** and **Rebirth Mode** on top of the same core C++17 match simulation (`captain_core`) and shared trilingual (Arabic RTL, English, Japanese) assets. The additive foundation layer described here provides:
+
+1. **Predictable Memory & Zero Frame-Time Allocation Stutter**: Match data across all 34 campaign stages is indexed once per match, while per-frame rendering commands use a fixed scratch buffer that resets in constant time every frame.
+2. **Strict Separation Between Classic Rules and Visual Effects**: Visual effects (stadium lighting, point lights, additive particles, weather, camera shake, and Boss-Like Moment auras) live in a read-only presentation layer (`PresentationEcsWorld`) that observes match events without ever changing Classic gameplay math, RNG, or physics. When Classic `Original` mode is active, all Rebirth visual mutations and live supervisory edits are locked out automatically.
+3. **Flexible Rendering (`sw` / `gl` / `auto`)**: A pure C++17 software reference renderer (`SoftwareRenderBackend`) guarantees deterministic pixel-accurate rendering on every platform, while `OpenGl33RenderBackend` compiles GLSL 3.30 Core shaders for GPU-accelerated lighting, additive particles, and CRT/NTSC post-processing—falling back seamlessly to software if no OpenGL 3.3 Core context exists.
+4. **Live Creator Studio Inspection**: A localhost-only (`127.0.0.1`) JSON-RPC 2.0 supervisory bridge lets Creator Studio inspect live memory watermarks, FPS, and match phase telemetry in real time, and preview Rebirth lighting/weather/boss-moment effects when not locked by Classic `Original` rules.
+
+---
+
+## 1. Memory Arena Architecture
+
+Header: `engine/include/captain/memory_arena.hpp`  
+Implementation: `engine/src/memory_arena.cpp`  
+Tests: `engine/tests/memory_arena_tests.cpp`
+
+- **`LinearArena`**:
+  - Deterministic bump allocator backed by a 64-byte (`kCacheLineBytes = 64`) cache-line-aligned buffer (owning via aligned `::operator new` or wrapping an external non-owning buffer).
+  - Supports `allocate`, `allocate_zeroed`, `allocate_array<T>`, `emplace<T>` (trivially destructible types), `allocate_string`, and rollback markers (`save_marker()` / `restore_marker()`).
+  - Tracks `ArenaTelemetry`: `capacity_bytes`, `used_bytes`, `peak_bytes`, `allocation_count`, `peak_allocation_count`, `reset_count`, and `failed_allocations`.
+- **`FrameScratchArena`**:
+  - Per-frame transient arena with `O(1)` `begin_frame()` reset and `end_frame()` watermark recording (`FrameScratchTelemetry`: `frame_index`, `last_frame_bytes`, `peak_frame_bytes`, `frame_overflow_count`), plus `ScopedFrameScratchMarker` RAII scope rollback.
+- **`MatchPersistentArena` & 34-Stage `MatchContent` Slice Cache**:
+  - `build_stage_slice_cache(const MatchContent&)` atomically indexes all 34 campaign stages (`kMatchStageSliceCount = 34`) inside persistent match memory (`MatchStageSliceCache` + `MatchStageSliceEntry` per stage, storing fixture record slice bytes, `campaign_id`, `loss_destination`, `win_event`, and FNV-1a slice fingerprint). Rolls back atomically via marker if capacity is insufficient.
+  - `find_stage_slice(stage)` and `populate_stage_match_content(stage, template_content, out_content)` resolve stage-selected `MatchContent` without mutating the source template.
+
+---
+
+## 2. Data-Oriented SoA Presentation ECS & Simulation Boundary
+
+Header: `engine/include/captain/presentation_ecs.hpp`  
+Implementation: `engine/src/presentation_ecs.cpp`  
+Tests: `engine/tests/presentation_ecs_tests.cpp`
+
+`PresentationEcsWorld` stores components in cache-contiguous Struct-of-Arrays (SoA) column pools with O(1) swap-and-pop removal:
+
+- `Transform2DPool` (`Transform2D`: `x`, `y`, `scale_x`, `scale_y`, `rotation_rad`, `z_layer`)
+- `Velocity2DPool` (`Velocity2D`: `vx`, `vy`, `damping`)
+- `SpriteQuadPool` (`SpriteQuad`: `sprite_key_hash`, `width`, `height`, `anchor_x`, `anchor_y`, `tint_rgba`, `team_id`, `flip_x`, `flip_y`, `visible`)
+- `ParticleEmitter2DPool` (`ParticleEmitter2D`: `spawn_rate_hz`, `burst_remaining`, `lifetime_sec`, `speed_min`, `speed_max`, `spread_rad`, `size_px`, `color_start_rgba`, `color_end_rgba`, `additive`, `active`)
+- `PointLight2DPool` (`PointLight2D`: `offset_x`, `offset_y`, `radius`, `intensity`, `r`, `g`, `b`, `active`)
+- `EnvironmentLightingPool` (`EnvironmentLightingState`: `ambient_r/g/b`, `ambient_intensity`, `flash_alpha`, `flash_r/g/b`, `vignette_boost`, `desaturate`)
+- `CameraImpulsePool` (`CameraImpulse`: `shake_x`, `shake_y`, `trauma`, `decay_per_sec`, `zoom_bias`)
+- `BossMomentAuraPool` (`BossMomentAura`: `active`, `actor_id`, `tier`, `intensity`, `pulse_hz`, `phase_sec`, `radius`, `primary_rgba`, `secondary_rgba`)
+- `ParticlePoolSoA`: bounded active particle pool (`kMaxActivePresentationParticles = 1024`)
+- `StadiumWeatherState`: `StadiumWeatherKind` (`clear`, `stadium_rain`, `dusk_floodlights`, `golden_overdrive`) via `apply_weather_effect(kind, intensity, allow_rebirth_fx)`
+
+### Simulation Boundary & Classic `Original` Lockout
+- `sync_from_simulation(const MatchRuntimeState&, const std::vector<MatchEvent>&, float dt_sec, bool allow_rebirth_fx)` and `sync_from_step_result(const MatchStepResult&, ...)` accept strictly `const` references and **never mutate** `MatchRuntimeState`, `demo_rng`, `random_memory`, or `ClassicLogicRuleset`.
+- When `allow_rebirth_fx == false` (Classic `Original` mode), `EnvironmentLightingState` resets to neutral `(1,1,1,1)`, `CameraImpulse` resets to zero trauma, `BossMomentAura` and `StadiumWeatherState` are cleared, and `apply_weather_effect` returns `false`.
+
+---
+
+## 3. Lightweight Render Backends (`SoftwareRenderBackend` & `OpenGl33RenderBackend`)
+
+Header: `engine/include/captain/render_backend.hpp`  
+Implementations: `engine/src/render_backend_software.cpp`, `engine/src/render_backend_opengl33.cpp`  
+Tests: `engine/tests/render_backend_tests.cpp`
+
+- **`RenderCommandList`**: Frame-scoped command buffer allocated exclusively in `FrameScratchArena` using intrusive `RenderCommandChunk` blocks (`clear`, `draw_rect`, `draw_sprite_quad`, `set_environment_lighting`, `add_point_light`, `draw_particle`, `draw_boss_aura`, `set_camera_offset`, `set_shader_params`). `populate_render_commands(...)` translates `PresentationEcsWorld` into a `RenderCommandList`.
+- **`SoftwareRenderBackend`** (`IRenderBackend`):
+  - Wraps `ClassicRgbaSurface`, executes base geometry, applies software 2D ambient tint, radial `PointLight2D` accumulation (up to `kMaxGpuPointLights = 16`), desaturation/vignette/flash, additive and alpha-blended particles, and `apply_software_postprocess_rgba` when a non-crisp `ClassicShaderPreset` is active.
+- **`OpenGl33RenderBackend`** (`IRenderBackend`):
+  - Zero Vulkan SDK dependency. Probes an active OpenGL 3.3 Core context via `probe_current_gl33_table(...)` (or accepts an explicit `Gl33FunctionTable`).
+  - Compiles three `#version 330 core` pipelines:
+    1. **2D Ambient & Multi-Point-Light Pass** (`emit_glsl_330_lighting_vertex_shader` / `emit_glsl_330_lighting_fragment_shader`) rendering into `lit_fbo_` (`lit_texture_`).
+    2. **Additive Particle Pass** (`emit_glsl_330_particle_vertex_shader` / `emit_glsl_330_particle_fragment_shader`) using `GL_PROGRAM_POINT_SIZE` and `GL_SRC_ALPHA, GL_ONE` additive blending into `lit_fbo_`.
+    3. **Shader Preset Post-Process Pass** (`emit_glsl_330_vertex_shader` / `emit_glsl_330_fragment_shader(preset)` from `classic_agy_shader_presets.hpp`) into `post_fbo_`, with `glReadPixels` readback and `glGetError()` check.
+  - **Graceful Software Fallback**: If no OpenGL 3.3 Core context is available or shader compilation/FBO setup fails, automatically delegates to an owned `SoftwareRenderBackend` (`capabilities().fell_back_to_software == true`).
+
+### Unified Host Adapter (`ClassicHostFoundationRuntime`)
+
+Header: `engine/include/captain/classic_host_foundation_runtime.hpp`  
+Implementation: `engine/src/classic_host_foundation_runtime.cpp`  
+Tests: `engine/tests/classic_host_foundation_runtime_tests.cpp`
+
+- Combines `MatchPersistentArena`, `FrameScratchArena`, `PresentationEcsWorld`, `IRenderBackend`, `SupervisoryBridge`, and `boss_moment_bindings` behind `initialize`, `begin_frame`, `end_frame`, `cache_match_content`, `resolve_cached_stage_content`, `consume_match_step`, `poll_supervisory`, `render_fx_and_lighting`, `trigger_boss_moment_archetype`, and `trigger_weather_effect`.
+- CLI parsing helpers (`parse_classic_foundation_cli_args` / `parse_classic_foundation_cli_tokens`) handle `--supervisory-port <0..65535>` and `--renderer sw|gl|auto`, defaulting to `sw` with zero pixel distortion when crisp shader and no FX are active (`--render-check` invariant).
+
+---
+
+## 4. Script VM Boss-Moment Registers & Showcase Kit
+
+Header: `engine/include/captain/boss_moment_bindings.hpp`  
+Tests: `engine/tests/boss_moment_bindings_tests.cpp`  
+Showcase Kit: `examples/rebirth_showcase_kit/`
+
+Compatible with `captain::agy::ScriptHookRegistry` (`classic_agy_script_vm.hpp`). `boss_moment_script_schema()` defines 23 lexicographically ordered variables:
+
+- **Read-Only Simulation Inputs (`writable = false`)**:
+  - `sim_actor_id` (`integer`, `0..255`)
+  - `sim_ball_x` (`integer`, `0..255`)
+  - `sim_ball_y` (`integer`, `0..255`)
+  - `sim_clock` (`integer`, `0..9999`)
+  - `sim_is_boss_stage` (`boolean`, `0..1`)
+  - `sim_is_duel` (`boolean`, `0..1`)
+  - `sim_is_special_shot` (`boolean`, `0..1`)
+  - `sim_score_diff` (`integer`, `-99..99`)
+- **Writable Presentation Outputs (`writable = true`)**:
+  - `boss_ambient_intensity_bp` (`basis_points`, `1000..20000`, default `10000`)
+  - `boss_ambient_tint_r_bp`, `boss_ambient_tint_g_bp`, `boss_ambient_tint_b_bp` (`basis_points`, `0..20000`, default `10000`)
+  - `boss_aura_active` (`boolean`, `0..1`)
+  - `boss_aura_intensity_bp` (`basis_points`, `0..30000`)
+  - `boss_aura_radius_px` (`integer`, `8..256`, default `32`)
+  - `boss_aura_tier` (`integer`, `0..5`)
+  - `boss_burst_particles` (`integer`, `0..256`)
+  - `boss_camera_trauma_bp` (`basis_points`, `0..10000`)
+  - `boss_camera_zoom_bias_bp` (`basis_points`, `-5000..5000`)
+  - `boss_flash_alpha_bp` (`basis_points`, `0..10000`)
+  - `boss_point_light_intensity_bp` (`basis_points`, `0..30000`)
+  - `boss_point_light_radius_px` (`integer`, `8..256`, default `48`)
+  - `boss_vignette_boost_bp` (`basis_points`, `0..10000`)
+
+### Built-in Boss-Moment & Weather Archetypes (`BossMomentArchetype`)
+1. `overdrive_aura` — Golden aura + warm overdrive lighting + burst particles (`golden_overdrive` weather)
+2. `floodlight_surge` — High-intensity cool stadium floodlight flare (`dusk_floodlights` weather)
+3. `keeper_iron_wall` — Cyan defensive shockwave aura + high camera trauma
+4. `stadium_rain` — Night rain streaks + cool desaturated stadium ambient (`stadium_rain` weather)
+
+Each archetype includes trilingual EN / AR (RTL) / JA `BossMomentBannerText` metadata (`ar_is_rtl = true`) and is locked out unless `allow_rebirth_fx == true`. See `examples/rebirth_showcase_kit/` (`manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `rules.json`, `roster_override.json`) for a validated zero-ROM bundle.
+
+---
+
+## 5. Localhost JSON-RPC 2.0 Supervisory Bridge Protocol
+
+Header: `engine/include/captain/supervisory_bridge.hpp`  
+Implementation: `engine/src/supervisory_bridge.cpp`  
+Tests: `engine/tests/supervisory_bridge_tests.cpp`  
+Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
+
+- **Transport**: Non-blocking TCP bound strictly to `127.0.0.1:<port>` (`INADDR_LOOPBACK`), newline-delimited (`\n`) UTF-8 JSON-RPC 2.0 objects (`kMaxSupervisoryLineBytes = 65536`, max `8` concurrent clients).
+- **Read-Only Telemetry Methods (always permitted)**:
+  - `ping` -> `{"pong":true,"protocol_version":1,"original_rules_locked":<bool>}`
+  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), and `ecs` (`transforms`, `point_lights`, `emitters`, `particles`, `boss_auras`).
+  - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications.
+  - `unsubscribe_telemetry` -> stops streaming notifications.
+- **Live Presentation Mutation Methods (locked out with `-32001` when `original_rules_locked == true`)**:
+  - `set_environment_lighting`: `ambient_r`, `ambient_g`, `ambient_b`, `ambient_intensity`, `flash_alpha`, `flash_r`, `flash_g`, `flash_b`, `vignette_boost`, `desaturate`
+  - `spawn_point_light`: `entity_id`, `x`, `y`, `radius`, `intensity`, `r`, `g`, `b`, `active`
+  - `clear_point_lights`
+  - `trigger_particle_burst`: `x`, `y`, `count` (`1..256`), `lifetime_sec`, `speed_min`, `speed_max`, `size_px`, `color_start_rgba`, `color_end_rgba`, `additive`
+  - `set_shader_preset`: `preset` (`crisp_pixel`, `crt_scanlines`, `crt_aperture_grille`, `ntsc_warm`, `lcd_handheld`) plus optional numeric overrides
+  - `trigger_boss_moment`: `archetype` (`overdrive_aura`, `floodlight_surge`, `keeper_iron_wall`, `stadium_rain`), optional `entity_id`; returns `{"accepted":true,"archetype":"...","banner":{"en":"...","ar":"...","ja":"...","ar_is_rtl":true}}`
+- **Standard JSON-RPC 2.0 Error Codes**: `-32700` (Parse error), `-32600` (Invalid Request), `-32601` (Method not found), `-32602` (Invalid params), `-32001` (Locked out in Classic `Original` gameplay rules mode).
