@@ -117,6 +117,7 @@ struct Options {
     bool subs_preview=false;
     bool tactics_card_preview=false;
     bool lineup_preview=false;
+    bool action_menu_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -210,6 +211,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-lineup" && !result.lineup_preview) {
             result.lineup_preview=true;
+            continue;
+        }
+        if(option=="--preview-action-menu" && !result.action_menu_preview) {
+            result.action_menu_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -764,6 +769,9 @@ void load(Match& match,const Options& options) {
     }
     if(options.lineup_preview) {
         match.extras.set_preview_lineup(true);
+    }
+    if(options.action_menu_preview) {
+        match.extras.set_preview_action_menu(true);
     }
     if(options.focus_pause_preview) {
         match.extras.set_focus_loss_paused(true);
@@ -2904,6 +2912,135 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
 
                     cache.draw_label(renderer,lv.controls_hint,"Kickoff/Tactics",bx+10,by+bh-17,bw-20,14,10,
                                      SDL_Color{187,212,198,255},false,rtl,true,false);
+                }
+            }
+        }
+        {
+            if(!duel.active && !pbanner.active && !spb.active && !match.extras.preview_xp_card() &&
+               !match.extras.preview_match_stats() && !match.extras.preview_subs() &&
+               !match.extras.preview_tactics() && !match.extras.preview_lineup()) {
+                const auto amv=match.extras.build_action_menu_card_view(
+                    state,match.content,match.language,match.mod_manager.name_overrides(match.language));
+                if(amv.active) {
+                    const int bx=pitch.x+8,by=pitch.y+6,bw=pitch.w-16,bh=pitch.h-12;
+                    fill(renderer,bx,by,bw,bh,ink);
+                    outline(renderer,{bx,by,bw,bh},gold);
+                    outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{78,128,148,255});
+
+                    constexpr int st_pill_w=124;
+                    const int hdr_x=rtl ? (bx+10+st_pill_w+6) : (bx+10);
+                    const int hdr_w=std::max(140,bw-20-st_pill_w-6);
+                    const int pill_x=rtl ? (bx+10) : (bx+bw-10-st_pill_w);
+                    cache.draw_label(renderer,amv.title,"Action Menu",hdr_x,by+4,hdr_w,18,12,gold,true,rtl,false,false);
+                    const SDL_Color st_bg=amv.selected_affordable ? SDL_Color{22,82,56,255} : SDL_Color{104,28,34,255};
+                    const SDL_Color st_bd=amv.selected_affordable ? SDL_Color{96,224,152,255} : SDL_Color{240,108,104,255};
+                    const SDL_Color st_fg=amv.selected_affordable ? SDL_Color{196,255,214,255} : SDL_Color{255,198,196,255};
+                    fill(renderer,pill_x,by+4,st_pill_w,18,st_bg);
+                    outline(renderer,{pill_x,by+4,st_pill_w,18},st_bd);
+                    cache.draw_label(renderer,amv.guts_status_badge,ascii_text(amv.guts_status_badge),
+                                     pill_x+3,by+5,st_pill_w-6,15,10,st_fg,true,rtl,true,false);
+                    fill(renderer,bx+10,by+24,bw-20,1,SDL_Color{62,102,122,255});
+
+                    // Carrier vs Defender Clash Strip
+                    const int clash_y=by+27,clash_h=56;
+                    const int side_w=(bw-24)/2;
+                    const int lx=bx+10,rx=bx+bw-10-side_w;
+                    const auto* spr=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
+                    const auto draw_actor=[&](int sx,bool is_carrier_box,bool portrait_on_left,unsigned cache_slot,
+                                              const std::wstring& badge,const std::wstring& name,const std::wstring& lv_guts,
+                                              const ClassicStoryPortraitSlotView& port) {
+                        const SDL_Color bg=is_carrier_box ? SDL_Color{18,46,66,255} : SDL_Color{56,26,34,255};
+                        const SDL_Color bd=is_carrier_box ? SDL_Color{96,196,246,255} : SDL_Color{236,118,112,255};
+                        fill(renderer,sx,clash_y,side_w,clash_h,bg);
+                        outline(renderer,{sx,clash_y,side_w,clash_h},bd);
+                        constexpr int p_sz=44;
+                        const int px=portrait_on_left ? (sx+5) : (sx+side_w-5-p_sz);
+                        cache.draw_portrait_surface(
+                            renderer,cache_slot,
+                            match.story.render_portrait_surface(port,ClassicPixelFormat::bgra8888,2,spr),
+                            px,clash_y+6,p_sz);
+                        const int tx=portrait_on_left ? (px+p_sz+7) : (sx+5);
+                        const int tw=std::max(60,side_w-p_sz-17);
+                        cache.draw_label(renderer,badge,is_carrier_box ? "Carrier" : "Defender",
+                                         tx,clash_y+4,tw,14,9,
+                                         is_carrier_box ? SDL_Color{142,218,255,255} : SDL_Color{255,176,168,255},
+                                         true,rtl,false,false);
+                        cache.draw_label(renderer,name,"Player",tx,clash_y+19,tw,17,11,paper,true,rtl,false,false);
+                        cache.draw_label(renderer,lv_guts,"Lv Guts",tx,clash_y+38,tw,14,9,gold,false,rtl,false,false);
+                    };
+                    draw_actor(lx,amv.display_left_is_carrier,true,4u,
+                               amv.display_left_badge,amv.display_left_name,amv.display_left_lv_guts,amv.display_left_portrait);
+                    draw_actor(rx,!amv.display_left_is_carrier,false,5u,
+                               amv.display_right_badge,amv.display_right_name,amv.display_right_lv_guts,amv.display_right_portrait);
+
+                    // Action Power vs Defense Pressure Dual-Fill Comparison Bar
+                    const int pwr_y=by+86;
+                    cache.draw_label(renderer,amv.power_ratio_label,"Power Clash",
+                                     bx+12,pwr_y,bw-24,15,10,gold,true,rtl,true,false);
+                    const int pbar_x=bx+12,pbar_y=pwr_y+17,pbar_w=bw-24,pbar_h=13;
+                    const int left_fill=std::clamp((pbar_w*static_cast<int>(amv.left_power_pct))/100,10,pbar_w-10);
+                    const SDL_Color car_bar{66,174,244,255},def_bar{224,96,92,255};
+                    fill(renderer,pbar_x,pbar_y,left_fill,pbar_h,amv.display_left_is_carrier ? car_bar : def_bar);
+                    fill(renderer,pbar_x+left_fill,pbar_y,pbar_w-left_fill,pbar_h,amv.display_left_is_carrier ? def_bar : car_bar);
+                    outline(renderer,{pbar_x,pbar_y,pbar_w,pbar_h},SDL_Color{178,208,224,255});
+                    fill(renderer,pbar_x+left_fill-1,pbar_y-1,2,pbar_h+2,paper);
+
+                    // 5 Action Options
+                    const int opt_hdr_y=by+121;
+                    cache.draw_label(renderer,amv.options_header,"Action Commands",
+                                     bx+12,opt_hdr_y,bw-24,14,10,SDL_Color{168,224,240,255},true,rtl,false,false);
+                    const int row_top=opt_hdr_y+16;
+                    constexpr int row_stride=25,rh=22;
+                    for(std::size_t idx=0u;idx<amv.options.size() && idx<5u;++idx) {
+                        const auto& r=amv.options[idx];
+                        const int ry=row_top+static_cast<int>(idx)*row_stride;
+                        const SDL_Color rbg=r.selected
+                            ? (r.affordable ? SDL_Color{28,68,58,255} : SDL_Color{86,28,34,255})
+                            : (r.affordable ? SDL_Color{16,38,52,255} : SDL_Color{44,24,30,255});
+                        const SDL_Color rbd=r.selected ? gold
+                            : (r.affordable ? SDL_Color{58,98,118,255} : SDL_Color{154,68,72,255});
+                        fill(renderer,bx+12,ry,bw-24,rh,rbg);
+                        outline(renderer,{bx+12,ry,bw-24,rh},rbd);
+
+                        constexpr int pw_w=78,cost_w=92,bdg_w=82;
+                        const int row_x=bx+16,row_w=bw-32;
+                        const int lbl_x=rtl ? (row_x+bdg_w+cost_w+pw_w+10) : row_x;
+                        const int pw_x=rtl ? (row_x+bdg_w+cost_w+6) : (row_x+row_w-bdg_w-cost_w-pw_w-6);
+                        const int cost_x=rtl ? (row_x+bdg_w+3) : (row_x+row_w-bdg_w-cost_w-3);
+                        const int bdg_x=rtl ? row_x : (row_x+row_w-bdg_w);
+                        const int lbl_w=std::max(100,row_w-pw_w-cost_w-bdg_w-12);
+                        const std::wstring prefix=r.selected ? L"\u25B6 " : L"  ";
+                        cache.draw_label(renderer,prefix+r.label,ascii_text(r.label),
+                                         lbl_x,ry+3,lbl_w,rh-6,10,r.selected ? gold : paper,r.selected,rtl,false,false);
+                        cache.draw_label(renderer,r.power_label,ascii_text(r.power_label),
+                                         pw_x,ry+4,pw_w,rh-8,9,SDL_Color{154,218,248,255},r.selected,rtl,true,false);
+                        cache.draw_label(renderer,r.cost_label,ascii_text(r.cost_label),
+                                         cost_x,ry+4,cost_w,rh-8,9,SDL_Color{224,230,210,255},false,rtl,true,false);
+                        const SDL_Color obg=r.affordable ? SDL_Color{22,74,52,255} : SDL_Color{96,28,34,255};
+                        const SDL_Color ofg=r.affordable ? SDL_Color{182,250,204,255} : SDL_Color{255,192,192,255};
+                        fill(renderer,bdg_x,ry+2,bdg_w,rh-4,obg);
+                        outline(renderer,{bdg_x,ry+2,bdg_w,rh-4},
+                                r.affordable ? SDL_Color{84,196,136,255} : SDL_Color{224,96,96,255});
+                        cache.draw_label(renderer,r.status_badge,ascii_text(r.status_badge),
+                                         bdg_x+2,ry+4,bdg_w-4,rh-8,9,ofg,true,rtl,true,false);
+                    }
+
+                    // Guts Cost vs Remaining Guts Meter
+                    const int gm_y=by+267;
+                    cache.draw_label(renderer,amv.guts_meter_label,"Guts Meter",
+                                     bx+12,gm_y,bw-24,15,10,paper,true,rtl,false,false);
+                    const int gbar_x=bx+12,gbar_y=gm_y+18,gbar_w=bw-24,gbar_h=13;
+                    fill(renderer,gbar_x,gbar_y,gbar_w,gbar_h,SDL_Color{14,28,38,255});
+                    const int gfill=std::clamp((gbar_w*static_cast<int>(amv.remaining_guts_pct))/100,0,gbar_w);
+                    if(gfill>0) {
+                        const int gfx=rtl ? (gbar_x+gbar_w-gfill) : gbar_x;
+                        fill(renderer,gfx,gbar_y,gfill,gbar_h,
+                             amv.selected_affordable ? SDL_Color{72,212,138,255} : SDL_Color{222,92,92,255});
+                    }
+                    outline(renderer,{gbar_x,gbar_y,gbar_w,gbar_h},SDL_Color{128,168,188,255});
+
+                    cache.draw_label(renderer,amv.controls_hint,"Up/Down Select",
+                                     bx+10,by+bh-18,bw-20,14,10,SDL_Color{187,212,198,255},false,rtl,true,false);
                 }
             }
         }

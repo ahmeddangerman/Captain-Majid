@@ -1762,6 +1762,58 @@ struct ClassicMatchLineupScoutingView {
     std::vector<ClassicLineupScoutRow> display_right_xi{};
 };
 
+struct ClassicActionOptionRow {
+    std::uint8_t action_code = 0u;
+    bool is_special = false;
+    bool selected = false;
+    bool affordable = true;
+    std::uint16_t guts_cost = 0u;
+    std::uint16_t action_power = 0u;
+    std::wstring label{};
+    std::wstring power_label{};
+    std::wstring cost_label{};
+    std::wstring status_badge{};
+};
+
+struct ClassicActionMenuCardView {
+    bool active = false;
+    bool right_to_left = false;
+    std::uint8_t carrier_slot = 10u;
+    std::uint8_t defender_slot = 12u;
+    std::uint16_t carrier_guts = 0u;
+    std::uint16_t selected_cost = 0u;
+    std::uint16_t remaining_guts = 0u;
+    std::uint8_t remaining_guts_pct = 0u;
+    bool selected_affordable = true;
+    std::uint16_t action_power = 0u;
+    std::uint16_t defense_pressure = 0u;
+    std::uint8_t left_power_pct = 50u;
+    bool display_left_is_carrier = true;
+    std::wstring title{};
+    std::wstring carrier_badge{};
+    std::wstring defender_badge{};
+    std::wstring carrier_name{};
+    std::wstring defender_name{};
+    std::wstring carrier_lv_guts{};
+    std::wstring defender_lv_guts{};
+    std::wstring display_left_badge{};
+    std::wstring display_right_badge{};
+    std::wstring display_left_name{};
+    std::wstring display_right_name{};
+    std::wstring display_left_lv_guts{};
+    std::wstring display_right_lv_guts{};
+    std::wstring power_ratio_label{};
+    std::wstring options_header{};
+    std::wstring guts_meter_label{};
+    std::wstring guts_status_badge{};
+    std::wstring controls_hint{};
+    ClassicStoryPortraitSlotView carrier_portrait{};
+    ClassicStoryPortraitSlotView defender_portrait{};
+    ClassicStoryPortraitSlotView display_left_portrait{};
+    ClassicStoryPortraitSlotView display_right_portrait{};
+    std::vector<ClassicActionOptionRow> options{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2762,6 +2814,9 @@ public:
 
     bool lineup_scouting_open() const noexcept { return lineup_scouting_open_; }
     void set_lineup_scouting_open(bool enabled) noexcept { lineup_scouting_open_ = enabled; }
+
+    bool preview_action_menu() const noexcept { return preview_action_menu_; }
+    void set_preview_action_menu(bool enabled) noexcept { preview_action_menu_ = enabled; }
 
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
@@ -3862,6 +3917,12 @@ public:
         return out;
     }
 
+    ClassicActionMenuCardView build_action_menu_card_view(
+        const MatchRuntimeState& state,
+        const MatchContent& content,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr) const;
+
     static std::wstring_view set_piece_kind_label(ClassicSetPieceKind kind, ClassicLanguage lang) noexcept {
         switch (kind) {
         case ClassicSetPieceKind::corner_kick:
@@ -4305,6 +4366,7 @@ private:
     bool preview_tactics_ = false;
     bool preview_lineup_ = false;
     bool lineup_scouting_open_ = false;
+    bool preview_action_menu_ = false;
     std::uint8_t wing_focus_ = 0u;
     bool offside_trap_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
@@ -5833,6 +5895,342 @@ inline ClassicPlayerCompareView ClassicHostOfflineExtras::build_match_player_com
     const auto base_side = make_roster_side(baseline_slot, base_tag, base_stats);
 
     return build_player_compare(cand_side, cand_stats, base_side, base_stats, lang);
+}
+
+inline ClassicActionMenuCardView ClassicHostOfflineExtras::build_action_menu_card_view(
+    const MatchRuntimeState& state,
+    const MatchContent& content,
+    ClassicLanguage lang,
+    const ClassicNameBankOverride* name_overrides) const {
+    ClassicActionMenuCardView out{};
+    const auto& session = state.session;
+    const bool has_special_menu =
+        session.special_move_context.has_value() && session.special_move_context->menu.has_value();
+    const bool live_action_menu =
+        (session.phase == FieldSessionPhase::human_action_menu && session.action.has_value()) ||
+        has_special_menu;
+    if (!preview_action_menu_ && !live_action_menu) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+    out.display_left_is_carrier = !rtl;
+
+    const auto& field = session.current.field;
+    const std::uint8_t stage0 = (session.experience && session.experience->opponent_stage < 34u)
+        ? session.experience->opponent_stage
+        : std::uint8_t{0u};
+    const std::uint8_t away_team_id =
+        static_cast<std::uint8_t>((static_cast<unsigned>(stage0) + 3u) % classic_team_kit_count);
+
+    std::uint8_t carrier_slot = (field.ball_owner < 22u)
+        ? field.ball_owner
+        : (field.side == 0u ? std::uint8_t{10u} : std::uint8_t{20u});
+    if (has_special_menu && session.special_move_context->menu->actor_slot < 22u) {
+        carrier_slot = session.special_move_context->menu->actor_slot;
+    } else if (preview_action_menu_ && !live_action_menu && carrier_slot == 0u && field.roster[10].type != 0u) {
+        carrier_slot = 10u;
+    }
+    const bool carrier_is_home = (carrier_slot < 11u);
+
+    std::uint8_t defender_slot = carrier_is_home ? std::uint8_t{12u} : std::uint8_t{2u};
+    if (session.recovery && session.recovery->opposing_player < 22u &&
+        session.recovery->opposing_player != carrier_slot) {
+        defender_slot = session.recovery->opposing_player;
+    } else if (session.shot_progress && session.shot_progress->defender_id < 22u &&
+               session.shot_progress->defender_id != carrier_slot) {
+        defender_slot = session.shot_progress->defender_id;
+    } else if (session.scheduling && session.scheduling->selected_ids[0] >= 1u &&
+               session.scheduling->selected_ids[0] < 22u &&
+               session.scheduling->selected_ids[0] != carrier_slot) {
+        defender_slot = session.scheduling->selected_ids[0];
+    } else if (session.keeper_decision || session.keeper_menu_action) {
+        defender_slot = carrier_is_home ? std::uint8_t{11u} : std::uint8_t{0u};
+    }
+
+    out.carrier_slot = carrier_slot;
+    out.defender_slot = defender_slot;
+
+    const auto& carrier = field.roster[carrier_slot < 22u ? carrier_slot : 0u];
+    const auto& defender = field.roster[defender_slot < 22u ? defender_slot : 12u];
+    const std::uint16_t carrier_guts = preview_low_guts_ ? std::uint16_t{120u} : carrier.stamina;
+    out.carrier_guts = carrier_guts;
+
+    const auto rtl_wrap = [&](const std::wstring& s) -> std::wstring {
+        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    };
+    const auto num_str = [&](unsigned v) -> std::wstring {
+        return rtl_wrap(std::to_wstring(v));
+    };
+    const auto shirt_num_of = [](std::uint8_t slot) -> unsigned {
+        if (slot == 0u || slot == 11u) {
+            return 1u;
+        }
+        return slot < 11u ? unsigned(slot) : unsigned(slot - 10u);
+    };
+
+    const std::wstring carrier_num = std::to_wstring(shirt_num_of(carrier_slot));
+    const std::wstring defender_num = std::to_wstring(shirt_num_of(defender_slot));
+    const bool defender_is_gk = (defender_slot == 0u || defender_slot == 11u);
+
+    out.carrier_name = (carrier.type != 0u)
+        ? classic_player_type_name(carrier.type, lang, name_overrides)
+        : classic_player_slot_text(carrier_slot, lang);
+    out.defender_name = (defender.type != 0u)
+        ? classic_player_type_name(defender.type, lang, name_overrides)
+        : classic_player_slot_text(defender_slot, lang);
+
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        out.title = L"\u0642\u0627\u0626\u0645\u0629 \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u0644\u0639\u0628  \u00B7  \u062A\u062D\u062F\u064A \u0627\u0644\u0645\u0648\u0627\u062C\u0647\u0629";
+        out.carrier_badge = L"\u062D\u0627\u0645\u0644 \u0627\u0644\u0643\u0631\u0629 \u00B7 " + num_str(shirt_num_of(carrier_slot));
+        out.defender_badge = (defender_is_gk ? std::wstring(L"\u0627\u0644\u062D\u0627\u0631\u0633 \u00B7 ") : std::wstring(L"\u0627\u0644\u0645\u062F\u0627\u0641\u0639 \u00B7 ")) +
+                             num_str(shirt_num_of(defender_slot));
+        out.carrier_lv_guts = L"\u0645." + num_str(carrier.level) + L"  \u00B7  \u0627\u0644\u0644\u064A\u0627\u0642\u0629 " + num_str(carrier_guts);
+        out.defender_lv_guts = L"\u0645." + num_str(defender.level) + L"  \u00B7  \u0627\u0644\u0644\u064A\u0627\u0642\u0629 " + num_str(defender.stamina);
+        out.options_header = L"\u062E\u064A\u0627\u0631\u0627\u062A \u0627\u0644\u0623\u062F\u0627\u0621";
+        out.controls_hint = L"\u0623\u0639\u0644\u0649/\u0623\u0633\u0641\u0644 \u0644\u0644\u0627\u062E\u062A\u064A\u0627\u0631  \u00B7  " +
+                            rtl_wrap(L"Z/Enter") + L" \u0644\u0644\u062A\u0623\u0643\u064A\u062F";
+        break;
+    case ClassicLanguage::japanese:
+        out.title = L"\u30B3\u30DE\u30F3\u30C9\u9078\u629E  \u00B7  \u5BFE\u6C7A\u30B9\u30C6\u30FC\u30BF\u30B9";
+        out.carrier_badge = L"#" + carrier_num + L" \u30DC\u30FC\u30EB\u4FDD\u6301\u8005";
+        out.defender_badge = (defender_is_gk ? std::wstring(L"\u30AD\u30FC\u30D1\u30FC #") : std::wstring(L"\u30C7\u30A3\u30D5\u30A7\u30F3\u30C0\u30FC #")) +
+                             defender_num;
+        out.carrier_lv_guts = L"\u30EC\u30D9\u30EB" + std::to_wstring(carrier.level) + L"  \u00B7  \u30AC\u30C3\u30C4 " + std::to_wstring(carrier_guts);
+        out.defender_lv_guts = L"\u30EC\u30D9\u30EB" + std::to_wstring(defender.level) + L"  \u00B7  \u30AC\u30C3\u30C4 " + std::to_wstring(defender.stamina);
+        out.options_header = L"\u30A2\u30AF\u30B7\u30E7\u30F3\u4E00\u89A7";
+        out.controls_hint = L"\u4E0A\u4E0B \u9078\u629E  \u00B7  Z/Enter \u6C7A\u5B9A  \u00B7  \u30D1\u30EF\u30FC\uFF06\u30AC\u30C3\u30C4\u78BA\u8A8D";
+        break;
+    case ClassicLanguage::english:
+    default:
+        out.title = L"ACTION COMMAND MENU  \u00B7  DUEL CLASH";
+        out.carrier_badge = L"#" + carrier_num + L" BALL CARRIER";
+        out.defender_badge = (defender_is_gk ? std::wstring(L"KEEPER #") : std::wstring(L"DEFENDER #")) + defender_num;
+        out.carrier_lv_guts = L"Lv" + std::to_wstring(carrier.level) + L"  \u00B7  Guts " + std::to_wstring(carrier_guts);
+        out.defender_lv_guts = L"Lv" + std::to_wstring(defender.level) + L"  \u00B7  Guts " + std::to_wstring(defender.stamina);
+        out.options_header = L"ACTION COMMANDS";
+        out.controls_hint = L"Up/Down Select  \u00B7  Z/Enter Confirm  \u00B7  Compare Power & Guts";
+        break;
+    }
+
+    const auto make_portrait = [&](std::uint8_t slot, std::uint8_t type, bool is_carrier) {
+        ClassicStoryPortraitSlotView p{};
+        std::uint8_t aid = type;
+        if (aid == 0u) {
+            aid = static_cast<std::uint8_t>(shirt_num_of(slot));
+        }
+        p.visible = true;
+        p.active = is_carrier;
+        p.actor_id = aid;
+        p.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(aid));
+        p.expression = is_carrier ? "determined" : "focused";
+        p.team_id = (slot < 11u) ? std::uint8_t{0u} : away_team_id;
+        p.away_kit = (slot >= 11u);
+        p.mirror_horizontal = is_carrier ? rtl : !rtl;
+        return p;
+    };
+    out.carrier_portrait = make_portrait(carrier_slot, carrier.type, true);
+    out.defender_portrait = make_portrait(defender_slot, defender.type, false);
+
+    if (rtl) {
+        out.display_left_badge = out.defender_badge;
+        out.display_right_badge = out.carrier_badge;
+        out.display_left_name = out.defender_name;
+        out.display_right_name = out.carrier_name;
+        out.display_left_lv_guts = out.defender_lv_guts;
+        out.display_right_lv_guts = out.carrier_lv_guts;
+        out.display_left_portrait = out.defender_portrait;
+        out.display_right_portrait = out.carrier_portrait;
+    } else {
+        out.display_left_badge = out.carrier_badge;
+        out.display_right_badge = out.defender_badge;
+        out.display_left_name = out.carrier_name;
+        out.display_right_name = out.defender_name;
+        out.display_left_lv_guts = out.carrier_lv_guts;
+        out.display_right_lv_guts = out.defender_lv_guts;
+        out.display_left_portrait = out.carrier_portrait;
+        out.display_right_portrait = out.defender_portrait;
+    }
+
+    const ShotContent* shot_ptr = content.data ? &(*content.data) : nullptr;
+    const auto carrier_metrics = classic_resolve_player_compare_metrics(
+        carrier_slot, carrier.type, 0u, 0u, carrier.level, carrier_guts,
+        (carrier_slot == 0u || carrier_slot == 11u), shot_ptr);
+    const auto defender_metrics = classic_resolve_player_compare_metrics(
+        defender_slot, defender.type, 0u, 0u, defender.level, defender.stamina,
+        defender_is_gk, shot_ptr);
+
+    std::uint8_t selected_code = 6u;
+    if (has_special_menu) {
+        selected_code = 6u;
+    } else if (session.action) {
+        selected_code = session.action->action;
+        if (content.data) {
+            if (const auto mv = match_action_menu_view(session, *content.data)) {
+                const std::uint8_t dir_act = mv->directions[session.action->cursor & 3u];
+                if (dir_act != 255u) {
+                    selected_code = dir_act;
+                }
+            }
+        }
+    }
+
+    unsigned sp_ordinal = 1u;
+    if (has_special_menu) {
+        sp_ordinal = static_cast<unsigned>(session.special_move_context->menu->chooser.cursor);
+        if (sp_ordinal == 0u) {
+            sp_ordinal = 1u;
+        }
+    }
+
+    const auto lookup_attack_cost = [&](std::uint8_t act_code, std::uint8_t raw_idx) -> std::uint16_t {
+        if (act_code == 6u && has_special_menu && session.special_move_context->menu->inspection) {
+            return session.special_move_context->menu->inspection->raw_cost;
+        }
+        std::uint16_t cost = 0u;
+        if (content.data) {
+            const std::uint8_t table_act = (act_code == 6u) ? std::uint8_t{0u} : act_code;
+            const auto& table = content.data->attack;
+            if (table_act < table.moves.size() && raw_idx < table.moves[table_act].size()) {
+                const auto& row = table.moves[table_act][raw_idx];
+                cost = static_cast<std::uint16_t>(
+                    unsigned(row.cost_low) | ((unsigned(row.cost_high_flags) & 3u) << 8u));
+            }
+        }
+        if (cost == 0u) {
+            switch (act_code) {
+            case 6u: return std::uint16_t{240u};
+            case 3u: return std::uint16_t{80u};
+            case 0u: return content.data ? std::uint16_t{0u} : std::uint16_t{60u};
+            default: return std::uint16_t{0u};
+            }
+        }
+        return cost;
+    };
+
+    const auto action_power_for = [&](std::uint8_t act_code) -> std::uint16_t {
+        std::uint16_t pw = 0u;
+        switch (act_code) {
+        case 2u: pw = carrier_metrics[1]; break;
+        case 1u: pw = carrier_metrics[2]; break;
+        case 3u: pw = static_cast<std::uint16_t>((unsigned(carrier_metrics[1]) + unsigned(carrier_metrics[2]) + 1u) / 2u + 14u); break;
+        case 0u: pw = carrier_metrics[0]; break;
+        case 6u:
+        default: pw = static_cast<std::uint16_t>(unsigned(carrier_metrics[0]) + 42u); break;
+        }
+        if (session.action && session.action->power > 0u && act_code == selected_code) {
+            pw = session.action->power;
+        }
+        return std::max<std::uint16_t>(1u, pw);
+    };
+
+    const std::array<std::uint8_t, 5> kOrder{{2u, 1u, 3u, 0u, 6u}};
+    out.options.reserve(kOrder.size());
+    bool any_selected = false;
+    for (std::size_t idx = 0u; idx < kOrder.size(); ++idx) {
+        const std::uint8_t code = kOrder[idx];
+        ClassicActionOptionRow row{};
+        row.action_code = code;
+        row.is_special = (code == 6u);
+        row.selected = (code == selected_code);
+        any_selected = any_selected || row.selected;
+        row.guts_cost = lookup_attack_cost(code, code == 6u ? std::uint8_t{1u} : std::uint8_t{0u});
+        row.affordable = (carrier_guts >= row.guts_cost);
+        if (code == 6u && has_special_menu &&
+            session.special_move_context->menu->stage == SpecialMoveMenuStage::denied) {
+            row.affordable = false;
+        }
+        row.action_power = action_power_for(code);
+
+        row.label = classic_action_label(ClassicActionMenuKind::attack, code, lang);
+        if (row.is_special) {
+            row.label += L" \u00B7 " + classic_special_move_label(sp_ordinal, lang);
+        }
+
+        const std::wstring pw_s = num_str(row.action_power);
+        const std::wstring cost_s = num_str(row.guts_cost);
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            row.power_label = L"\u0642\u0648\u0629 " + pw_s;
+            row.cost_label = cost_s + L" \u0644\u064A\u0627\u0642\u0629";
+            row.status_badge = row.affordable ? L"\u062C\u0627\u0647\u0632" : L"\u0645\u0646\u062E\u0641\u0636";
+            break;
+        case ClassicLanguage::japanese:
+            row.power_label = L"\u5A01\u529B " + pw_s;
+            row.cost_label = cost_s + L" \u30AC\u30C3\u30C4";
+            row.status_badge = row.affordable ? L"\u767A\u52D5\u53EF" : L"\u30AC\u30C3\u30C4\u4E0D\u8DB3";
+            break;
+        case ClassicLanguage::english:
+        default:
+            row.power_label = L"Pw " + pw_s;
+            row.cost_label = cost_s + L" Guts";
+            row.status_badge = row.affordable ? L"READY" : L"LOW GUTS";
+            break;
+        }
+        out.options.push_back(std::move(row));
+    }
+    if (!any_selected && !out.options.empty()) {
+        out.options.back().selected = true;
+    }
+
+    const ClassicActionOptionRow* sel_row = &out.options.back();
+    for (const auto& r : out.options) {
+        if (r.selected) {
+            sel_row = &r;
+            break;
+        }
+    }
+
+    out.selected_cost = sel_row->guts_cost;
+    out.selected_affordable = sel_row->affordable;
+    out.remaining_guts = (out.selected_affordable && carrier_guts >= out.selected_cost)
+        ? static_cast<std::uint16_t>(carrier_guts - out.selected_cost)
+        : std::uint16_t{0u};
+    const unsigned max_guts_ref = std::max<unsigned>({999u, carrier_guts, out.selected_cost, 1u});
+    out.remaining_guts_pct = static_cast<std::uint8_t>(
+        std::clamp<unsigned>((unsigned(out.remaining_guts) * 100u) / max_guts_ref, 0u, 100u));
+
+    out.action_power = sel_row->action_power;
+    out.defense_pressure = (session.area_contact && session.area_contact->defender_power > 0u)
+        ? session.area_contact->defender_power
+        : std::max<std::uint16_t>(1u, defender_metrics[3]);
+
+    const unsigned left_val = rtl ? out.defense_pressure : out.action_power;
+    const unsigned total_pw = std::max<unsigned>(1u, unsigned(out.action_power) + unsigned(out.defense_pressure));
+    out.left_power_pct = static_cast<std::uint8_t>(
+        std::clamp<int>(static_cast<int>((left_val * 100u) / total_pw), 12, 88));
+
+    const std::wstring ap_s = num_str(out.action_power);
+    const std::wstring dp_s = num_str(out.defense_pressure);
+    const std::wstring cost_s = num_str(out.selected_cost);
+    const std::wstring rem_s = num_str(out.remaining_guts);
+    const std::wstring cur_s = num_str(carrier_guts);
+
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        out.power_ratio_label = L"\u0636\u063A\u0637 \u0627\u0644\u062F\u0641\u0627\u0639 " + dp_s +
+                                L"  \u0645\u0642\u0627\u0628\u0644  \u0642\u0648\u0629 \u0627\u0644\u062D\u0631\u0643\u0629 " + ap_s;
+        out.guts_meter_label = L"\u062A\u0643\u0644\u0641\u0629 \u0627\u0644\u0644\u064A\u0627\u0642\u0629 " + cost_s +
+                               L"  \u00B7  \u0627\u0644\u0645\u062A\u0628\u0642\u064A " +
+                               rtl_wrap(std::to_wstring(out.remaining_guts) + L"/" + std::to_wstring(carrier_guts));
+        out.guts_status_badge = out.selected_affordable ? L"\u062C\u0627\u0647\u0632" : L"\u0644\u064A\u0627\u0642\u0629 \u0645\u0646\u062E\u0641\u0636\u0629";
+        break;
+    case ClassicLanguage::japanese:
+        out.power_ratio_label = L"\u884C\u52D5\u30D1\u30EF\u30FC " + ap_s + L"  vs  \u5B88\u5099\u5727 " + dp_s;
+        out.guts_meter_label = L"\u6D88\u8CBB\u30AC\u30C3\u30C4 " + cost_s + L"  \u00B7  \u6B8B\u308A " + rem_s + L" / " + cur_s;
+        out.guts_status_badge = out.selected_affordable ? L"\u767A\u52D5\u53EF" : L"\u30AC\u30C3\u30C4\u4E0D\u8DB3";
+        break;
+    case ClassicLanguage::english:
+    default:
+        out.power_ratio_label = L"Action Power " + ap_s + L"  vs  Defense Pressure " + dp_s;
+        out.guts_meter_label = L"Guts Cost " + cost_s + L"  \u00B7  Remaining " + rem_s + L" / " + cur_s;
+        out.guts_status_badge = out.selected_affordable ? L"READY" : L"LOW GUTS";
+        break;
+    }
+    return out;
 }
 
 inline ClassicHotkeyFooterView ClassicHostOfflineExtras::build_hotkey_footer_bar(ClassicLanguage lang) const {

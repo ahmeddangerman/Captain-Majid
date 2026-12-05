@@ -2613,6 +2613,80 @@ void test_block64_lineup_scouting_overlay() {
     CHECK(ja.active && !ja.right_to_left && ja.home_xi[10].role_or_move == L"\u4E3B\u5C06");
 }
 
+void test_block66_action_menu_clash_card() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::MatchContent content{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.roster[10].type = 1u;
+    st.session.current.field.roster[10].level = 5u;
+    st.session.current.field.roster[10].stamina = 900u;
+    st.session.current.field.roster[12].type = 12u;
+    st.session.current.field.roster[12].level = 3u;
+    st.session.current.field.roster[12].stamina = 420u;
+
+    // 1. Inactive in open-field phase without --preview-action-menu.
+    const auto idle = extras.build_action_menu_card_view(st, content, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Live human_action_menu with Shot selected.
+    st.session.phase = captain::FieldSessionPhase::human_action_menu;
+    st.session.action = captain::ActionContext{};
+    st.session.action->action = 0u; // Shot
+    st.session.action->power = 96u;
+    st.session.scheduling.emplace();
+    st.session.scheduling->selected_ids[0] = 12u;
+
+    const auto en_live = extras.build_action_menu_card_view(st, content, captain::ClassicLanguage::english);
+    CHECK(en_live.active && !en_live.right_to_left);
+    CHECK(en_live.carrier_slot == 10u && en_live.defender_slot == 12u);
+    CHECK(en_live.options.size() == 5u);
+    CHECK(en_live.options[0].action_code == 2u && !en_live.options[0].selected);
+    CHECK(en_live.options[3].action_code == 0u && en_live.options[3].selected);
+    CHECK(en_live.action_power == 96u && en_live.defense_pressure > 0u);
+    CHECK(en_live.selected_affordable && en_live.guts_status_badge == L"READY");
+    CHECK(en_live.remaining_guts == static_cast<std::uint16_t>(900u - en_live.selected_cost));
+
+    // 3. SpecialMoveSessionContext denied -> LOW GUTS.
+    st.session.phase = captain::FieldSessionPhase::field;
+    st.session.action.reset();
+    st.session.special_move_context = captain::SpecialMoveSessionContext{};
+    st.session.special_move_context->menu = captain::SpecialMoveMenuState{};
+    st.session.special_move_context->menu->actor_slot = 10u;
+    st.session.special_move_context->menu->chooser.cursor = 1u;
+    st.session.special_move_context->menu->stage = captain::SpecialMoveMenuStage::denied;
+    st.session.special_move_context->menu->inspection.emplace();
+    st.session.special_move_context->menu->inspection->raw_cost = 240u;
+    st.session.special_move_context->menu->inspection->affordable = false;
+    st.session.current.field.roster[10].stamina = 120u;
+
+    const auto en_denied = extras.build_action_menu_card_view(st, content, captain::ClassicLanguage::english);
+    CHECK(en_denied.active && !en_denied.selected_affordable);
+    CHECK(en_denied.guts_status_badge == L"LOW GUTS");
+    CHECK(en_denied.remaining_guts == 0u);
+    CHECK(en_denied.options[4].action_code == 6u && en_denied.options[4].selected && !en_denied.options[4].affordable);
+
+    // 4. Arabic RTL mirroring + --preview-action-menu flag + Japanese labels.
+    st.session.special_move_context.reset();
+    st.session.current.field.roster[10].stamina = 900u;
+    extras.set_preview_action_menu(true);
+    CHECK(extras.preview_action_menu());
+    const auto ar = extras.build_action_menu_card_view(st, content, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left);
+    CHECK(!ar.display_left_is_carrier);
+    CHECK(ar.display_left_badge == ar.defender_badge && ar.display_right_badge == ar.carrier_badge);
+    CHECK(ar.display_left_portrait.actor_id == ar.defender_portrait.actor_id);
+    CHECK(ar.display_right_portrait.actor_id == ar.carrier_portrait.actor_id);
+
+    const auto ja = extras.build_action_menu_card_view(st, content, captain::ClassicLanguage::japanese);
+    CHECK(ja.active && !ja.right_to_left && ja.selected_affordable);
+    CHECK(ja.guts_status_badge == L"\u767A\u52D5\u53EF");
+    CHECK(ja.options[0].label == captain::classic_action_label(
+        captain::ClassicActionMenuKind::attack, 2u, captain::ClassicLanguage::japanese));
+}
+
 } // namespace
 
 int main() {
@@ -2650,6 +2724,7 @@ int main() {
         test_block60_substitution_and_bench_stamina_overlay();
         test_block62_tactics_formation_and_strategy_card();
         test_block64_lineup_scouting_overlay();
+        test_block66_action_menu_clash_card();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

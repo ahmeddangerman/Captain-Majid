@@ -3208,6 +3208,119 @@ void render(HDC dc,const App& app) {
     }
    }
   }
+  {
+   if(!duel_active && !pbanner.active && !spb.active && !app.extras.preview_xp_card() &&
+      !app.extras.preview_match_stats() && !app.extras.preview_subs() && !app.extras.preview_tactics() &&
+      !app.extras.preview_lineup()) {
+    const auto amv=app.extras.build_action_menu_card_view(
+     state,app.content,language,app.mod_manager.name_overrides(language));
+    if(amv.active) {
+     const bool rtl=amv.right_to_left;
+     const UINT reading=rtl ? DT_RTLREADING : 0;
+     const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+     const UINT centered=DT_TOP|DT_CENTER|reading;
+     const int bx=pitch_left+20,by=pitch_y+14,bw=pitch_w-40,bh=pitch_h-28;
+     fill(dc,bx,by,bw,bh,ink);
+     outline(dc,bx,by,bw,bh,gold,2);
+     outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
+
+     constexpr int st_pill_w=156;
+     const int hdr_x=rtl ? (bx+14+st_pill_w+8) : (bx+14);
+     const int hdr_w=std::max(180,bw-28-st_pill_w-8);
+     const int pill_x=rtl ? (bx+14) : (bx+bw-14-st_pill_w);
+     label(dc,amv.title,hdr_x,by+8,hdr_w,22,15,gold,true,aligned,true);
+     const COLORREF st_bg=amv.selected_affordable ? RGB(22,82,56) : RGB(104,28,34);
+     const COLORREF st_bd=amv.selected_affordable ? RGB(96,224,152) : RGB(240,108,104);
+     const COLORREF st_fg=amv.selected_affordable ? RGB(196,255,214) : RGB(255,198,196);
+     fill(dc,pill_x,by+7,st_pill_w,22,st_bg);
+     outline(dc,pill_x,by+7,st_pill_w,22,st_bd,1);
+     label(dc,amv.guts_status_badge,pill_x+4,by+10,st_pill_w-8,16,12,st_fg,true,centered,true);
+     fill(dc,bx+12,by+33,bw-24,1,RGB(62,102,122));
+
+     // Carrier vs Defender Clash Strip
+     const int clash_y=by+38,clash_h=74;
+     const int side_w=(bw-44)/2;
+     const int lx=bx+14,rx=bx+bw-14-side_w;
+     const auto draw_actor=[&](int sx,bool is_carrier_box,bool portrait_on_left,
+                               const std::wstring& badge,const std::wstring& name,const std::wstring& lv_guts,
+                               const ClassicStoryPortraitSlotView& port) {
+      const COLORREF bg=is_carrier_box ? RGB(18,46,66) : RGB(56,26,34);
+      const COLORREF bd=is_carrier_box ? RGB(96,196,246) : RGB(236,118,112);
+      fill(dc,sx,clash_y,side_w,clash_h,bg);
+      outline(dc,sx,clash_y,side_w,clash_h,bd,1);
+      constexpr int p_sz=56;
+      const int px=portrait_on_left ? (sx+8) : (sx+side_w-8-p_sz);
+      render_classic_story_portrait_card(dc,app,port,px,clash_y+9,p_sz);
+      const int tx=portrait_on_left ? (px+p_sz+10) : (sx+8);
+      const int tw=std::max(80,side_w-p_sz-26);
+      label(dc,badge,tx,clash_y+7,tw,16,11,is_carrier_box ? RGB(142,218,255) : RGB(255,176,168),true,aligned,true);
+      label(dc,name,tx,clash_y+25,tw,20,14,paper,true,aligned,true);
+      label(dc,lv_guts,tx,clash_y+47,tw,16,11,gold,false,aligned,true);
+     };
+     draw_actor(lx,amv.display_left_is_carrier,true,
+                amv.display_left_badge,amv.display_left_name,amv.display_left_lv_guts,amv.display_left_portrait);
+     draw_actor(rx,!amv.display_left_is_carrier,false,
+                amv.display_right_badge,amv.display_right_name,amv.display_right_lv_guts,amv.display_right_portrait);
+
+     // Action Power vs Defense Pressure Dual-Fill Comparison Bar
+     const int pwr_y=by+118;
+     label(dc,amv.power_ratio_label,bx+16,pwr_y,bw-32,18,12,gold,true,centered,true);
+     const int pbar_x=bx+18,pbar_y=pwr_y+21,pbar_w=bw-36,pbar_h=18;
+     const int left_fill=std::clamp((pbar_w*static_cast<int>(amv.left_power_pct))/100,12,pbar_w-12);
+     const COLORREF car_bar=RGB(66,174,244),def_bar=RGB(224,96,92);
+     fill(dc,pbar_x,pbar_y,left_fill,pbar_h,amv.display_left_is_carrier ? car_bar : def_bar);
+     fill(dc,pbar_x+left_fill,pbar_y,pbar_w-left_fill,pbar_h,amv.display_left_is_carrier ? def_bar : car_bar);
+     outline(dc,pbar_x,pbar_y,pbar_w,pbar_h,RGB(178,208,224),1);
+     fill(dc,pbar_x+left_fill-1,pbar_y-2,2,pbar_h+4,paper);
+
+     // 5 Action Options (Dribble / Pass / One-Two / Shot / Special Move)
+     const int opt_hdr_y=by+164;
+     label(dc,amv.options_header,bx+18,opt_hdr_y,bw-36,18,12,RGB(168,224,240),true,aligned,true);
+     const int row_top=opt_hdr_y+21;
+     constexpr int row_stride=33,rh=29;
+     for(std::size_t idx=0u;idx<amv.options.size() && idx<5u;++idx) {
+      const auto& r=amv.options[idx];
+      const int ry=row_top+static_cast<int>(idx)*row_stride;
+      const COLORREF rbg=r.selected ? (r.affordable ? RGB(28,68,58) : RGB(86,28,34))
+                                    : (r.affordable ? RGB(16,38,52) : RGB(44,24,30));
+      const COLORREF rbd=r.selected ? gold : (r.affordable ? RGB(58,98,118) : RGB(154,68,72));
+      fill(dc,bx+18,ry,bw-36,rh,rbg);
+      outline(dc,bx+18,ry,bw-36,rh,rbd,r.selected ? 2 : 1);
+
+      constexpr int pw_w=104,cost_w=118,bdg_w=108;
+      const int row_x=bx+24,row_w=bw-48;
+      const int lbl_x=rtl ? (row_x+bdg_w+cost_w+pw_w+12) : row_x;
+      const int pw_x=rtl ? (row_x+bdg_w+cost_w+8) : (row_x+row_w-bdg_w-cost_w-pw_w-8);
+      const int cost_x=rtl ? (row_x+bdg_w+4) : (row_x+row_w-bdg_w-cost_w-4);
+      const int bdg_x=rtl ? row_x : (row_x+row_w-bdg_w);
+      const int lbl_w=std::max(140,row_w-pw_w-cost_w-bdg_w-16);
+      const std::wstring prefix=r.selected ? L"\u25B6 " : L"  ";
+      label(dc,prefix+r.label,lbl_x,ry+5,lbl_w,rh-10,13,r.selected ? gold : paper,r.selected,aligned,true);
+      label(dc,r.power_label,pw_x,ry+6,pw_w,rh-12,12,RGB(154,218,248),r.selected,centered,true);
+      label(dc,r.cost_label,cost_x,ry+6,cost_w,rh-12,12,RGB(224,230,210),false,centered,true);
+      const COLORREF obg=r.affordable ? RGB(22,74,52) : RGB(96,28,34);
+      const COLORREF ofg=r.affordable ? RGB(182,250,204) : RGB(255,192,192);
+      fill(dc,bdg_x,ry+4,bdg_w,rh-8,obg);
+      outline(dc,bdg_x,ry+4,bdg_w,rh-8,r.affordable ? RGB(84,196,136) : RGB(224,96,96),1);
+      label(dc,r.status_badge,bdg_x+3,ry+6,bdg_w-6,rh-12,11,ofg,true,centered,true);
+     }
+
+     // Guts Cost vs Remaining Guts Meter
+     const int gm_y=by+362;
+     label(dc,amv.guts_meter_label,bx+18,gm_y,bw-36,18,12,paper,true,aligned,true);
+     const int gbar_x=bx+18,gbar_y=gm_y+21,gbar_w=bw-36,gbar_h=16;
+     fill(dc,gbar_x,gbar_y,gbar_w,gbar_h,RGB(14,28,38));
+     const int gfill=std::clamp((gbar_w*static_cast<int>(amv.remaining_guts_pct))/100,0,gbar_w);
+     if(gfill>0) {
+      const int gfx=rtl ? (gbar_x+gbar_w-gfill) : gbar_x;
+      fill(dc,gfx,gbar_y,gfill,gbar_h,amv.selected_affordable ? RGB(72,212,138) : RGB(222,92,92));
+     }
+     outline(dc,gbar_x,gbar_y,gbar_w,gbar_h,RGB(128,168,188),1);
+
+     label(dc,amv.controls_hint,bx+16,by+bh-21,bw-32,16,11,RGB(187,212,198),false,centered,true);
+    }
+   }
+  }
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.extras.campaign_loop().intro_active())render_classic_campaign_intro_overlay(dc,app,language,pitch_left);
@@ -5383,7 +5496,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -5436,6 +5549,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-subs" && !launch_subs_preview)launch_subs_preview=true;
    else if(option==L"--preview-tactics" && !launch_tactics_card_preview)launch_tactics_card_preview=true;
    else if(option==L"--preview-lineup" && !launch_lineup_preview)launch_lineup_preview=true;
+   else if(option==L"--preview-action-menu" && !launch_action_menu_preview)launch_action_menu_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -5594,6 +5708,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_subs_preview)app->extras.set_preview_subs(true);
   if(launch_tactics_card_preview)app->extras.set_preview_tactics(true);
   if(launch_lineup_preview)app->extras.set_preview_lineup(true);
+  if(launch_action_menu_preview)app->extras.set_preview_action_menu(true);
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;
