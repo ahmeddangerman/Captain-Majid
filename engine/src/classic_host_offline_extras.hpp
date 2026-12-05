@@ -1000,6 +1000,7 @@ public:
     std::vector<Row> build_rows(const ClassicInputMap* input_map, ClassicLanguage lang) const {
         return build_rows(input_map, nullptr, lang);
     }
+    std::array<std::wstring, 5> gamepad_strip_pills(ClassicLanguage lang) const;
     std::wstring title_text(ClassicLanguage lang) const;
     std::wstring controls_hint_text(ClassicLanguage lang) const;
 
@@ -3076,6 +3077,26 @@ inline std::vector<ClassicKeybindHelpOverlay::Row> ClassicKeybindHelpOverlay::bu
                 lang, L"Start+Back: Help", L"\u202AStart+Back\u202C: \u0645\u0633\u0627\u0639\u062F\u0629", L"Start+Back: \u30D8\u30EB\u30D7")),
             false, false},
     };
+}
+
+inline std::array<std::wstring, 5> ClassicKeybindHelpOverlay::gamepad_strip_pills(ClassicLanguage lang) const {
+    const bool rtl = is_classic_rtl(lang);
+    const std::array<std::wstring, 5> ordered{{
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"D-Pad Move/Menu", L"\u0623\u0633\u0647\u0645 \u0627\u0644\u064A\u062F: \u062A\u062D\u0631\u0643", L"\u5341\u5B57\u30AD\u30FC: \u79FB\u52D5")),
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"A Confirm", L"\u062A\u0623\u0643\u064A\u062F \u202AA\u202C", L"A \u6C7A\u5B9A")),
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"B Back/Cancel", L"\u0631\u062C\u0648\u0639 \u202AB\u202C", L"B \u623B\u308B")),
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"X Tactics", L"\u0627\u0644\u062E\u0637\u0637 \u202AX\u202C", L"X \u4F5C\u6226")),
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Start Pause", L"\u0625\u064A\u0642\u0627\u0641 \u202AStart\u202C", L"Start \u505C\u6B62")),
+    }};
+    if (!rtl) {
+        return ordered;
+    }
+    return {ordered[4], ordered[3], ordered[2], ordered[1], ordered[0]};
 }
 
 inline std::wstring ClassicKeybindHelpOverlay::title_text(ClassicLanguage lang) const {

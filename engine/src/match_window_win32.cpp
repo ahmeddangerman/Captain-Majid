@@ -2566,12 +2566,12 @@ void render(HDC dc,const App& app) {
   fill(dc,bx,by,bw,bh,ink);
   outline(dc,bx,by,bw,bh,gold,3);
   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
-  label(dc,help.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered);
+  label(dc,help.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered,true);
   fill(dc,bx+22,by+44,bw-44,1,RGB(80,104,116));
   const auto rows=help.build_rows(&app.classic_input_map,&app.extras.custom_keybinds(),language);
-  const int row_h=30,key_w=154,pad_w=112;
+  const int row_h=29,key_w=154,pad_w=112;
   for(std::size_t idx=0;idx<rows.size() && idx<9u;++idx) {
-   const int ry=by+50+static_cast<int>(idx)*row_h;
+   const int ry=by+48+static_cast<int>(idx)*row_h;
    const int kx=rtl ? (bx+bw-22-key_w) : (bx+22);
    const int px=rtl ? (kx-6-pad_w) : (kx+key_w+6);
    const int ax=rtl ? (bx+22) : (px+pad_w+10);
@@ -2582,17 +2582,29 @@ void render(HDC dc,const App& app) {
    const COLORREF kfg=wait_key ? RGB(255,220,120) : gold;
    fill(dc,kx,ry+2,key_w,row_h-5,kfill);
    outline(dc,kx,ry+2,key_w,row_h-5,kfg,sel ? 2 : 1);
-   label(dc,rows[idx].key_label,kx+5,ry+4,key_w-10,row_h-9,13,kfg,true,centered);
+   label(dc,rows[idx].key_label,kx+5,ry+4,key_w-10,row_h-9,13,kfg,true,centered,true);
    fill(dc,px,ry+2,pad_w,row_h-5,RGB(22,72,62));
    outline(dc,px,ry+2,pad_w,row_h-5,RGB(130,214,178),1);
-   label(dc,rows[idx].gamepad_label,px+4,ry+4,pad_w-8,row_h-9,12,RGB(185,240,214),true,centered);
+   label(dc,rows[idx].gamepad_label,px+4,ry+4,pad_w-8,row_h-9,12,RGB(185,240,214),true,centered,true);
    const auto act_txt=sel ? classic_menu_item_text(rows[idx].action_label,true,language) : rows[idx].action_label;
-   label(dc,act_txt,ax,ry+4,aw,row_h-9,14,sel ? kfg : paper,sel,aligned);
+   label(dc,act_txt,ax,ry+4,aw,row_h-9,14,sel ? kfg : paper,sel,aligned,true);
+  }
+  {
+   const auto pads=help.gamepad_strip_pills(language);
+   const int sy=by+316,sh=30,sbx=bx+22,sbw=bw-44;
+   constexpr int sgap=6;
+   const int pw=(sbw-sgap*4)/5;
+   for(std::size_t col=0;col<5u;++col) {
+    const int px_pill=sbx+static_cast<int>(col)*(pw+sgap);
+    fill(dc,px_pill,sy,pw,sh,RGB(18,54,48));
+    outline(dc,px_pill,sy,pw,sh,RGB(96,214,152),1);
+    label(dc,pads[col],px_pill+4,sy+6,pw-8,sh-12,12,RGB(185,240,214),true,centered,true);
+   }
   }
   if(!help.status_message().empty()) {
-   label(dc,help.status_message(),bx+18,by+bh-52,bw-36,20,13,gold,true,centered);
+   label(dc,help.status_message(),bx+18,by+bh-52,bw-36,20,13,gold,true,centered,true);
   }
-  label(dc,help.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered);
+  label(dc,help.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered,true);
  }
  if(app.extras.stats_drawer().active()) {
   const auto snap=app.extras.stats_drawer().build_snapshot(state,app.classic_stats,app.classic_flow,language);
@@ -4659,7 +4671,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_duel_preview=false,launch_campaign_intro=false;
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
-  bool launch_muted_preview=false,launch_stats_compare_preview=false;
+  bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4700,6 +4712,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-goal-flash" && !launch_goal_flash_preview)launch_goal_flash_preview=true;
    else if(option==L"--preview-muted" && !launch_muted_preview)launch_muted_preview=true;
    else if(option==L"--preview-stats-compare" && !launch_stats_compare_preview)launch_stats_compare_preview=true;
+   else if(option==L"--preview-keybinds" && !launch_keybinds_preview)launch_keybinds_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4848,6 +4861,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    app->extras.set_preview_stats_compare(true);
    app->extras.mutable_stats_drawer().open();
   }
+  if(launch_keybinds_preview)app->extras.mutable_keybind_help().open();
   if(launch_focus_pause_preview){app->paused=true;app->extras.set_focus_loss_paused(true);}
   if(launch_campaign_intro) {
    app->extras.mutable_campaign_loop().open_pre_match_intro(

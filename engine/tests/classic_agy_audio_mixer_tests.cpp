@@ -951,6 +951,23 @@ void test_external_audio_pack_and_atomicity() {
     CHECK(!mixer.has_override(ClassicAudioCue::title_theme));
     CHECK(mixer.has_override(ClassicAudioCue::referee_whistle_short));
 
+    // Starter-kit style audio_manifest.json discovery
+    const auto pack_c = pack_b.parent_path() / "pack_c";
+    std::filesystem::create_directories(pack_c);
+    write_bytes_file(pack_c / "blip.wav", build_wav_pcm16(44100u, 1u, {3000, -3000, 3000, -3000}));
+    write_text_file(pack_c / "audio_manifest.json", R"({
+        "format_version": 1,
+        "pack_name": "Starter Audio Manifest Pack",
+        "track_overrides": {
+            "text_typewriter_blip": { "path": "blip.wav" }
+        }
+    })");
+    mixer.load_audio_pack_from_directory(pack_c);
+    CHECK(mixer.loaded_pack_info().has_value());
+    CHECK(mixer.loaded_pack_info()->pack_name == "Starter Audio Manifest Pack");
+    CHECK(mixer.has_override(ClassicAudioCue::text_typewriter_blip));
+    CHECK(!mixer.has_override(ClassicAudioCue::referee_whistle_short));
+
     // clear_audio_pack reverts active BGM and clears pack info
     mixer.play_bgm(ClassicAudioCue::title_theme, 0u);
     mixer.clear_audio_pack();

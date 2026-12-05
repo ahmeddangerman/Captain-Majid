@@ -1961,6 +1961,37 @@ void test_block40_player_compare_and_hotkey_footer() {
     CHECK(hk_rebound.pills[3].key_text == L"Y");
 }
 
+void test_block42_keybind_gamepad_strip() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    auto input_map = captain::default_classic_keyboard_map();
+    extras.mutable_custom_keybinds().confirm_vk = 'K';
+    extras.mutable_custom_keybinds().tactics_vk = 'Y';
+    extras.custom_keybinds().apply_to_input_map(input_map);
+
+    const auto& help = extras.keybind_help();
+    const auto rows_en = help.build_rows(&input_map, &extras.custom_keybinds(), captain::ClassicLanguage::english);
+    const auto rows_ar = help.build_rows(&input_map, &extras.custom_keybinds(), captain::ClassicLanguage::arabic);
+    const auto rows_ja = help.build_rows(&input_map, &extras.custom_keybinds(), captain::ClassicLanguage::japanese);
+    CHECK(rows_en.size() == 9u && rows_ar.size() == 9u && rows_ja.size() == 9u);
+    CHECK(rows_en[0].key_label.find(L"K") != std::wstring::npos);
+    CHECK(rows_en[4].key_label == L"Y");
+    CHECK(rows_ar[4].key_label == L"Y");
+    CHECK(rows_ja[4].key_label == L"Y");
+
+    const auto strip_en = help.gamepad_strip_pills(captain::ClassicLanguage::english);
+    const auto strip_ar = help.gamepad_strip_pills(captain::ClassicLanguage::arabic);
+    const auto strip_ja = help.gamepad_strip_pills(captain::ClassicLanguage::japanese);
+    CHECK(strip_en[0].find(L"D-Pad") != std::wstring::npos);
+    CHECK(strip_en[4].find(L"Start") != std::wstring::npos);
+    CHECK(strip_ar[0].find(L"Start") != std::wstring::npos);
+    CHECK(strip_ar[4].find(L"\u0623\u0633\u0647\u0645") != std::wstring::npos);
+    for (std::size_t idx = 0u; idx < 5u; ++idx) {
+        CHECK(!strip_en[idx].empty() && !strip_ar[idx].empty() && !strip_ja[idx].empty());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1986,6 +2017,7 @@ int main() {
         test_block36_match_atmosphere_and_hud_polish();
         test_block38_cup_stepper_and_audio_mute_polish();
         test_block40_player_compare_and_hotkey_footer();
+        test_block42_keybind_gamepad_strip();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

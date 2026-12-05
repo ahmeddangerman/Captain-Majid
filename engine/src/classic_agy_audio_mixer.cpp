@@ -2661,12 +2661,18 @@ void ClassicAudioMixer::load_audio_pack_from_directory(const std::filesystem::pa
         load_audio_pack(primary);
         return;
     }
+    const std::filesystem::path secondary = pack_directory / "audio_manifest.json";
+    if (std::filesystem::exists(secondary, ec) && !ec) {
+        load_audio_pack(secondary);
+        return;
+    }
     const std::filesystem::path fallback = pack_directory / "manifest.json";
     if (std::filesystem::exists(fallback, ec) && !ec) {
         load_audio_pack(fallback);
         return;
     }
-    throw std::invalid_argument("Audio pack directory lacks audio_pack.json or manifest.json");
+    throw std::invalid_argument(
+        "Audio pack directory lacks audio_pack.json, audio_manifest.json, or manifest.json");
 }
 
 void ClassicAudioMixer::clear_audio_pack() noexcept {

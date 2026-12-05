@@ -105,6 +105,7 @@ struct Options {
     bool goal_flash_preview=false;
     bool muted_preview=false;
     bool stats_compare_preview=false;
+    bool keybinds_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -150,6 +151,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--help-card" && !result.help_card) {
             result.help_card=true;
+            continue;
+        }
+        if(option=="--preview-keybinds" && !result.keybinds_preview) {
+            result.keybinds_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -672,6 +677,9 @@ void load(Match& match,const Options& options) {
     if(options.stats_compare_preview) {
         match.extras.set_preview_stats_compare(true);
         match.extras.mutable_stats_drawer().open();
+    }
+    if(options.keybinds_preview) {
+        match.extras.mutable_keybind_help().open();
     }
     if(options.focus_pause_preview) {
         match.extras.set_focus_loss_paused(true);
@@ -2438,11 +2446,11 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
         cache.draw_label(renderer,help.title_text(match.language),"KEYBIND & REBIND (F1)",
-                         bx+14,by+10,bw-28,24,18,gold,true,rtl,true,false);
+                         bx+14,by+8,bw-28,20,15,gold,true,rtl,true,false);
         const auto rows=help.build_rows(&match.input_map,&match.extras.custom_keybinds(),match.language);
-        const int row_h=25,key_w=122,pad_w=94;
+        const int row_h=22,key_w=122,pad_w=94;
         for(std::size_t idx=0;idx<rows.size() && idx<9u;++idx) {
-            const int ry=by+38+static_cast<int>(idx)*row_h;
+            const int ry=by+30+static_cast<int>(idx)*row_h;
             const int kx=rtl ? (bx+bw-14-key_w) : (bx+14);
             const int px=rtl ? (kx-4-pad_w) : (kx+key_w+4);
             const int ax=rtl ? (bx+14) : (px+pad_w+8);
@@ -2451,15 +2459,28 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const bool wait_key=sel && help.listening();
             const SDL_Color kfill=wait_key ? SDL_Color{96,52,28,255} : (sel ? SDL_Color{44,88,112,255} : SDL_Color{28,62,82,255});
             const SDL_Color kfg=wait_key ? SDL_Color{255,220,120,255} : gold;
-            fill(renderer,kx,ry+2,key_w,row_h-4,kfill);
-            outline(renderer,{kx,ry+2,key_w,row_h-4},kfg);
-            cache.draw_label(renderer,rows[idx].key_label,"Key",kx+4,ry+3,key_w-8,row_h-7,11,kfg,true,false,true,false);
-            fill(renderer,px,ry+2,pad_w,row_h-4,SDL_Color{22,72,62,255});
-            outline(renderer,{px,ry+2,pad_w,row_h-4},SDL_Color{130,214,178,255});
-            cache.draw_label(renderer,rows[idx].gamepad_label,"Pad",px+3,ry+3,pad_w-6,row_h-7,10,
+            fill(renderer,kx,ry+1,key_w,row_h-3,kfill);
+            outline(renderer,{kx,ry+1,key_w,row_h-3},kfg);
+            cache.draw_label(renderer,rows[idx].key_label,"Key",kx+4,ry+2,key_w-8,row_h-5,10,kfg,true,false,true,false);
+            fill(renderer,px,ry+1,pad_w,row_h-3,SDL_Color{22,72,62,255});
+            outline(renderer,{px,ry+1,pad_w,row_h-3},SDL_Color{130,214,178,255});
+            cache.draw_label(renderer,rows[idx].gamepad_label,"Pad",px+3,ry+2,pad_w-6,row_h-5,10,
                              SDL_Color{185,240,214,255},true,rtl,true,false);
             const auto act_txt=sel ? classic_menu_item_text(rows[idx].action_label,true,match.language) : rows[idx].action_label;
-            cache.draw_label(renderer,act_txt,"Action",ax,ry+3,aw,row_h-7,12,sel ? kfg : paper,sel,rtl,false,false);
+            cache.draw_label(renderer,act_txt,"Action",ax,ry+2,aw,row_h-5,11,sel ? kfg : paper,sel,rtl,false,false);
+        }
+        {
+            const auto pads=help.gamepad_strip_pills(match.language);
+            const int sy=by+234,sh=24,sbx=bx+14,sbw=bw-28;
+            constexpr int sgap=5;
+            const int pw=(sbw-sgap*4)/5;
+            for(std::size_t col=0;col<5u;++col) {
+                const int px_pill=sbx+static_cast<int>(col)*(pw+sgap);
+                fill(renderer,px_pill,sy,pw,sh,SDL_Color{18,54,48,255});
+                outline(renderer,{px_pill,sy,pw,sh},SDL_Color{96,214,152,255});
+                cache.draw_label(renderer,pads[col],ascii_text(pads[col]),
+                                 px_pill+3,sy+4,pw-6,sh-8,10,SDL_Color{185,240,214,255},true,rtl,true,false);
+            }
         }
         if(!help.status_message().empty()) {
             cache.draw_label(renderer,help.status_message(),"Status",bx+14,by+bh-42,bw-28,16,11,gold,true,rtl,true,false);
