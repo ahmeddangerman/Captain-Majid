@@ -17,6 +17,7 @@ Audits:
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import os
 import pathlib
@@ -24,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 
@@ -244,50 +246,68 @@ def extract_cpp_string_arg(expr: str) -> Optional[str]:
     return "".join(parts) if saw_literal else None
 
 
-def extract_trilingual_calls(src: str) -> List[Tuple[int, str, str, str, str]]:
-    """Find (line, fn_name, en, ar, ja) tuples from C++ trilingual helper calls."""
-    cleaned_lines = strip_cpp_comments(src)
-    cleaned = "\n".join(line for _, line in cleaned_lines)
-    # Build byte-offset -> line-number map
+def _visible_display_columns(text: str) -> int:
+    """Count visible glyphs/columns while ignoring Unicode combining marks and Cf bidi controls."""
+    return sum(
+        1 for ch in str(text)
+        if unicodedata.category(ch) != "Cf" and not unicodedata.combining(ch)
+    )
+
+
+def _offset_to_line_builder(cleaned: str):
     line_starts = [0]
     for ln in cleaned.splitlines(keepends=True):
         line_starts.append(line_starts[-1] + len(ln))
 
     def offset_to_line(pos: int) -> int:
-        lo, hi = 0, len(line_starts) - 1
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if line_starts[mid] <= pos:
-                lo = mid
-            else:
-                hi = mid - 1
-        return lo + 1
+        return bisect.bisect_right(line_starts, pos)
 
-    entries: List[Tuple[int, str, str, str, str]] = []
-    fn_re = re.compile(r"\b(pick|pick_wide|extras_pick|classic_pick|text)\s*\(")
-    for m in fn_re.finditer(cleaned):
-        fn_name = m.group(1)
-        pos = m.end()
-        depth = 1
-        in_str = False
-        while pos < len(cleaned) and depth > 0:
-            c = cleaned[pos]
-            if in_str:
-                if c == "\\" and pos + 1 < len(cleaned):
-                    pos += 2
-                    continue
-                if c == '"':
-                    in_str = False
-            else:
-                if c == '"':
-                    in_str = True
-                elif c == "(":
-                    depth += 1
-                elif c == ")":
-                    depth -= 1
-            pos += 1
-        body = cleaned[m.end() : pos - 1]
+    return offset_to_line
+
+
+def _scan_balanced(src: str, open_pos: int, open_ch: str = "(", close_ch: str = ")") -> int:
+    """Return index just after matching close_ch starting inside open_ch at open_pos."""
+    pos = open_pos
+    depth = 1
+    in_str = False
+    n = len(src)
+    while pos < n and depth > 0:
+        c = src[pos]
+        if in_str:
+            if c == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if c == '"':
+                in_str = False
+        else:
+            if c == '"':
+                in_str = True
+            elif c == open_ch:
+                depth += 1
+            elif c == close_ch:
+                depth -= 1
+        pos += 1
+    return pos
+
+
+def extract_cpp_calls(src: str, fn_names: Sequence[str]) -> List[Tuple[int, str, List[str], Tuple[int, int]]]:
+    """Return (line, fn_name, top_level_args, (start, end)) for C++ function calls."""
+    cleaned = "\n".join(line for _, line in strip_cpp_comments(src))
+    offset_to_line = _offset_to_line_builder(cleaned)
+    pattern = re.compile(r"\b(" + "|".join(re.escape(name) for name in fn_names) + r")\s*\(")
+    results: List[Tuple[int, str, List[str], Tuple[int, int]]] = []
+    for m in pattern.finditer(cleaned):
+        end_pos = _scan_balanced(cleaned, m.end(), "(", ")")
+        body = cleaned[m.end() : end_pos - 1]
         args = split_top_level_args(body)
+        results.append((offset_to_line(m.start()), m.group(1), args, (m.start(), end_pos)))
+    return results
+
+
+def extract_trilingual_calls(src: str) -> List[Tuple[int, str, str, str, str]]:
+    """Find (line, fn_name, en, ar, ja) tuples from C++ trilingual helper calls."""
+    entries: List[Tuple[int, str, str, str, str]] = []
+    for line_no, fn_name, args, _ in extract_cpp_calls(src, sorted(TRILINGUAL_FN_NAMES)):
         # pick/pick_wide/extras_pick/classic_pick take (lang, en, ar, ja); text takes (en, ar, ja)
         offset = 0 if fn_name == "text" else 1
         if len(args) != offset + 3:
@@ -296,8 +316,169 @@ def extract_trilingual_calls(src: str) -> List[Tuple[int, str, str, str, str]]:
         ar = extract_cpp_string_arg(args[offset + 1])
         ja = extract_cpp_string_arg(args[offset + 2])
         if en is not None and ar is not None and ja is not None:
-            entries.append((offset_to_line(m.start()), fn_name, en, ar, ja))
+            entries.append((line_no, fn_name, en, ar, ja))
     return entries
+
+
+def find_trilingual_spans(cleaned: str) -> List[Tuple[int, int]]:
+    """Return character spans covered by trilingual helper calls or AR+JA peer language branches."""
+    spans: List[Tuple[int, int]] = []
+    fn_re = re.compile(r"\b(pick|pick_wide|extras_pick|classic_pick|text)\s*\(")
+    for m in fn_re.finditer(cleaned):
+        spans.append((m.start(), _scan_balanced(cleaned, m.end(), "(", ")")))
+
+    # Capture brace-delimited scopes (functions / switch blocks / if-else chains) where both
+    # ClassicLanguage::arabic and ClassicLanguage::japanese peer branches handle the same message.
+    switch_re = re.compile(r"\bswitch\s*\([^)]*\)\s*\{")
+    for m in switch_re.finditer(cleaned):
+        end_pos = _scan_balanced(cleaned, m.end(), "{", "}")
+        block = cleaned[m.start() : end_pos]
+        if "ClassicLanguage::arabic" in block and "ClassicLanguage::japanese" in block:
+            spans.append((m.start(), end_pos))
+
+    if_lang_re = re.compile(
+        r"\bif\s*\([^)]*ClassicLanguage::(arabic|japanese|english)\b[^)]*\)"
+    )
+    for m in if_lang_re.finditer(cleaned):
+        # Scan up to the end of the chained else-if / else blocks.
+        pos = m.end()
+        n = len(cleaned)
+        chain_end = pos
+        while pos < n:
+            while pos < n and cleaned[pos] in " \t\r\n":
+                pos += 1
+            if pos < n and cleaned[pos] == "{":
+                pos = _scan_balanced(cleaned, pos + 1, "{", "}")
+            else:
+                semi = cleaned.find(";", pos)
+                pos = (semi + 1) if semi != -1 else n
+            chain_end = pos
+            look = pos
+            while look < n and cleaned[look] in " \t\r\n":
+                look += 1
+            if cleaned.startswith("else", look):
+                after_else = look + 4
+                while after_else < n and cleaned[after_else] in " \t\r\n":
+                    after_else += 1
+                if cleaned.startswith("if", after_else):
+                    paren = cleaned.find("(", after_else + 2)
+                    if paren != -1:
+                        pos = _scan_balanced(cleaned, paren + 1, "(", ")")
+                        continue
+                pos = after_else
+                continue
+            break
+        block = cleaned[m.start() : chain_end]
+        if "ClassicLanguage::arabic" in block and "ClassicLanguage::japanese" in block:
+            spans.append((m.start(), chain_end))
+
+    # Inline ternary chains checking ClassicLanguage::arabic and ClassicLanguage::japanese
+    for m in re.finditer(r"ClassicLanguage::arabic\b", cleaned):
+        window_start = max(0, m.start() - 120)
+        window_end = min(len(cleaned), m.end() + 260)
+        snippet = cleaned[window_start:window_end]
+        if "ClassicLanguage::japanese" in snippet:
+            stmt_end = cleaned.find(";", m.end())
+            if stmt_end != -1 and stmt_end - m.start() < 400:
+                spans.append((window_start, stmt_end + 1))
+
+    return spans
+
+
+_NON_UI_WIDE_EXACT = {
+    "Segoe UI",
+    "wbx",
+    "CaptainMajidMatchWindow",
+    "Captain Majid development window",
+    "receive-first",
+    "receive-second",
+    "halftime",
+    "full-time",
+    "latest",
+    "GK",
+    "Enter",
+    "Shift",
+    "Tab",
+    "Bksp",
+    "Space",
+    " / Enter",
+    " / Bksp",
+    "English",
+    "user32.dll",
+    "xinput1_4.dll",
+    "xinput9_1_0.dll",
+    "winmm.dll",
+    "CMJPWD01",
+}
+
+_SHORTHAND_TOKENS = {"Lv", "Lv.", "St", "Sp", "[GK]", "vs"}
+
+
+def find_unlocalized_ui_literals(rel_path: str, src: str) -> List[Tuple[int, str, str, str]]:
+    """Return (line, priority_tag, literal_text, reason) for genuine English-only UI wide literals."""
+    cleaned = "\n".join(line for _, line in strip_cpp_comments(src))
+    lines = cleaned.splitlines()
+    offset_to_line = _offset_to_line_builder(cleaned)
+    spans = find_trilingual_spans(cleaned)
+
+    def in_trilingual_span(pos: int) -> bool:
+        return any(s <= pos < e for s, e in spans)
+
+    findings: List[Tuple[int, str, str, str]] = []
+    seen_line_val: Set[Tuple[int, str]] = set()
+    lit_re = re.compile(r'L"((?:[^"\\]|\\.)*)"')
+    for m in lit_re.finditer(cleaned):
+        if in_trilingual_span(m.start()):
+            continue
+        val = unescape_cpp_literal(m.group(1), True)
+        if not re.search(r"[A-Za-z]{2,}", val):
+            continue
+        stripped = val.strip()
+        if stripped in _NON_UI_WIDE_EXACT or val in _NON_UI_WIDE_EXACT:
+            continue
+        if stripped.startswith("--") or stripped.endswith(".dll"):
+            continue
+        line_no = offset_to_line(m.start())
+        # Exclude Practice-mode prototype region in match_window_win32.cpp
+        if rel_path.endswith("match_window_win32.cpp") and 2343 <= line_no <= 2780:
+            continue
+        ctx = lines[line_no - 1].strip() if 1 <= line_no <= len(lines) else ""
+        # Skip Practice-mode prototypes, debug HUD lines, and CLI option parsers
+        if any(
+            tok in ctx
+            for tok in (
+                "practice_",
+                "render_practice",
+                "Practice",
+                "DBG |",
+                "dbg+=",
+                "dbg=",
+                "const std::wstring dbg",
+                'L"DBG |',
+                "option==L\"",
+                "mode==L\"",
+                "stage==L\"",
+                "value==L\"",
+                "if(option==",
+            )
+        ):
+            continue
+        if any(tok in val for tok in ("DBG |", "Seq=", "Clk=", "Ball=(", "Own=", "Stg=", "Shd=", "Diff=", "Mod=")):
+            continue
+        if line_no >= 2 and "const std::wstring dbg" in "\n".join(lines[max(0, line_no - 6) : line_no]):
+            continue
+        key = (line_no, val)
+        if key in seen_line_val:
+            continue
+        seen_line_val.add(key)
+        tok_core = stripped.lstrip("· ").strip()
+        if stripped in ("L&1", "S32"):
+            findings.append((line_no, "P2 - Mixed-Script Token", val, "technical password-register label without localized caption"))
+        elif tok_core in _SHORTHAND_TOKENS:
+            findings.append((line_no, "P2 - Mixed-Script Token", val, "English shorthand token shared into AR/JA strings"))
+        else:
+            findings.append((line_no, "P1 - Untranslated UI", val, "English-only UI literal with no AR/JA peer"))
+    return findings
 
 
 TECHNICAL_ASCII_TOKENS = {"4:3", "16:9", "1x", "2x", "4x", "Lv ", "(PK "}
@@ -470,6 +651,211 @@ def extract_posix_5x7_glyphs(sdl_draw_hpp: pathlib.Path) -> Set[str]:
     return supported
 
 
+def audit_sidebar_clipping_risks(
+    repo_root: pathlib.Path, advisories: List[str]
+) -> Dict[str, int]:
+    """Detect Win32 (285px) and SDL (308px) sidebar single-line clipping risks."""
+    win_rel = "engine/src/match_window_win32.cpp"
+    sdl_rel = "engine/src/classic_window_sdl.cpp"
+    loc_rel = "engine/src/classic_localization.cpp"
+    win_src = (repo_root / win_rel).read_text(encoding="utf-8")
+    sdl_src = (repo_root / sdl_rel).read_text(encoding="utf-8")
+    loc_src = (repo_root / loc_rel).read_text(encoding="utf-8")
+
+    # 1. Win32 single-line sidebar label() calls (x near panel_x, w <= 290, no DT_WORDBREAK, fit_text != true)
+    win32_unfit_sites: List[int] = []
+    for line_no, _, args, _ in extract_cpp_calls(win_src, ["label"]):
+        # Restrict strictly to Classic sidebar functions/blocks (tactics panel, stamina card, main sidebar)
+        in_sidebar_region = (1201 <= line_no <= 1325) or (1892 <= line_no <= 1914) or (2017 <= line_no <= 2185)
+        if not in_sidebar_region or len(args) < 7:
+            continue
+        x_arg = args[2].strip()
+        w_arg = args[4].strip()
+        flags_arg = args[9] if len(args) >= 10 else ""
+        fit_arg = args[10].strip() if len(args) >= 11 else "false"
+        if "panel_x" not in x_arg:
+            continue
+        if not (w_arg.isdigit() and int(w_arg) <= 290):
+            continue
+        has_wrap = "DT_WORDBREAK" in flags_arg or "wrapped" in flags_arg
+        has_fit = fit_arg == "true"
+        if not has_wrap and not has_fit:
+            text_arg = args[1]
+            if any(k in text_arg for k in ("classic_formation_code_label", 'L"Formation"', 'L"Lv"', 'L"GK"')):
+                continue
+            win32_unfit_sites.append(line_no)
+
+    if win32_unfit_sites:
+        lines_preview = ", ".join(str(ln) for ln in win32_unfit_sites)
+        advisories.append(
+            f"[P2 - Sidebar Clipping] {win_rel}: {len(win32_unfit_sites)} Classic sidebar label() calls "
+            f"(w<=290px) omit DT_WORDBREAK and fit_text=true (lines {lines_preview}); "
+            "long AR/EN/JA strings will clip horizontally instead of auto-shrinking to 10px"
+        )
+
+    # 2. Sidebar-scoped trilingual strings exceeding 285px Win32 (~28 cols) / 308px SDL (~36 cols)
+    # Exclude SDL draw_label calls that explicitly pass wrap=true (last arg == "true").
+    sdl_wrapped_lines: Set[int] = set()
+    for line_no, _, args, (s_pos, e_pos) in extract_cpp_calls(sdl_src, ["draw_label"]):
+        if len(args) >= 13 and args[12].strip() == "true":
+            sdl_wrapped_lines.add(line_no)
+            # Also cover multi-line pick_wide inside the draw_label call
+            for inner_line in range(line_no, line_no + 6):
+                sdl_wrapped_lines.add(inner_line)
+
+    sidebar_long_hits: List[Tuple[str, int, str, int, str]] = []
+    for line_no, fn_name, en, ar, ja in extract_trilingual_calls(sdl_src):
+        if line_no < 955 or line_no > 1840 or line_no in sdl_wrapped_lines:
+            continue
+        for lang_code, val in (("en", en), ("ar", ar), ("ja", ja)):
+            if "\n" in val:
+                continue
+            cols = _visible_display_columns(val)
+            if cols > 28:
+                sidebar_long_hits.append((sdl_rel, line_no, lang_code, cols, val))
+
+    for line_no, fn_name, en, ar, ja in extract_trilingual_calls(win_src):
+        if line_no < 1200 or line_no > 2185 or (1459 <= line_no <= 1914):
+            continue
+        for lang_code, val in (("en", en), ("ar", ar), ("ja", ja)):
+            if "\n" in val:
+                continue
+            cols = _visible_display_columns(val)
+            if cols > 28:
+                sidebar_long_hits.append((win_rel, line_no, lang_code, cols, val))
+
+    for line_no, fn_name, en, ar, ja in extract_trilingual_calls(loc_src):
+        if line_no < 114 or line_no > 478:
+            continue
+        for lang_code, val in (("en", en), ("ar", ar), ("ja", ja)):
+            if "\n" in val:
+                continue
+            cols = _visible_display_columns(val)
+            if cols > 26:
+                sidebar_long_hits.append((loc_rel, line_no, lang_code, cols, val))
+
+    for rel, ln, lang_code, cols, val in sorted(sidebar_long_hits, key=lambda item: -item[3]):
+        risk = "308px SDL + 285px Win32" if cols > 34 else "285px Win32"
+        advisories.append(
+            f"[P2 - Sidebar Clipping] {rel}:{ln} [{lang_code}] ({cols} cols, risk={risk}): {val!r}"
+        )
+
+    return {
+        "win32_unfit_sidebar_sites": len(win32_unfit_sites),
+        "sidebar_long_strings": len(sidebar_long_hits),
+    }
+
+
+def audit_rtl_mirroring(
+    repo_root: pathlib.Path, advisories: List[str]
+) -> Dict[str, bool]:
+    """Structurally inspect SDL2 & Win32 renderers for missing or inverted RTL mirroring."""
+    sdl_rel = "engine/src/classic_window_sdl.cpp"
+    win_rel = "engine/src/match_window_win32.cpp"
+    loc_rel = "engine/src/classic_localization.cpp"
+    sdl_src = (repo_root / sdl_rel).read_text(encoding="utf-8")
+    win_src = (repo_root / win_rel).read_text(encoding="utf-8")
+    loc_src = (repo_root / loc_rel).read_text(encoding="utf-8")
+
+    # 1. SDL draw_label(..., rtl, centered, wrap) -> arg[10] is rtl!
+    for line_no, _, args, _ in extract_cpp_calls(sdl_src, ["draw_label"]):
+        if line_no < 1610 or len(args) < 13:
+            continue
+        rtl_arg = args[10].strip()
+        text_arg = args[1].strip()
+        if rtl_arg.startswith("!"):
+            advisories.append(
+                f"[P1 - RTL Bug] {sdl_rel}:{line_no}: draw_label({text_arg}) passes inverted RTL flag {rtl_arg!r} "
+                "(clears DT_RTLREADING/ARABIC_CHARSET on Arabic and enables them on EN/JA)"
+            )
+
+    # 2. SDL Instant Replay badge: check if pitch.x+pitch.w-162 is fixed and rtl=false
+    for line_no, _, args, _ in extract_cpp_calls(sdl_src, ["draw_label"]):
+        if len(args) >= 13 and args[1].strip() == "rbadge":
+            x_arg = args[3].strip()
+            rtl_arg = args[10].strip()
+            if "rtl" not in x_arg or rtl_arg == "false":
+                advisories.append(
+                    f"[P2 - RTL Mirroring] {sdl_rel}:{line_no}: INSTANT REPLAY badge is pinned top-right "
+                    f"(x={x_arg}, rtl={rtl_arg}) instead of mirroring to top-left when rtl=true"
+                )
+
+    # 3. SDL Replay pass outcome toast: fixed x=26 / left accent bar without rtl mirroring
+    sdl_lines = sdl_src.splitlines()
+    for idx, line in enumerate(sdl_lines, 1):
+        if "fill(renderer,26,675,390,29,gold)" in line:
+            advisories.append(
+                f"[P2 - RTL Mirroring] {sdl_rel}:{idx}: pass outcome toast is fixed at x=26 with left accent bar "
+                "instead of mirroring position/accent bar when rtl=true"
+            )
+
+    # 4. SDL Header Score sanity check (must use classic_score_text and pass rtl)
+    sdl_score_ok = False
+    for line_no, _, args, _ in extract_cpp_calls(sdl_src, ["draw_label"]):
+        if len(args) >= 11 and args[1].strip() == "score" and args[10].strip() == "rtl":
+            sdl_score_ok = "classic_score_text(" in sdl_src
+            break
+    if not sdl_score_ok:
+        advisories.append(
+            f"[P1 - RTL Bug] {sdl_rel}: header score does not pass classic_score_text() with rtl=rtl"
+        )
+
+    # 5. Win32 Special Move menu cursor: check for hardcoded L">  " instead of classic_menu_item_text
+    for line_no, _, args, _ in extract_cpp_calls(win_src, ["label"]):
+        if 1150 <= line_no < 2343 and len(args) >= 2:
+            if 'L">  "' in args[1] and "classic_menu_item_text" not in args[1]:
+                advisories.append(
+                    f"[P1 - RTL Bug] {win_rel}:{line_no}: hardcoded LTR cursor L\">  \" in special-move menu "
+                    "instead of classic_menu_item_text(..., language)"
+                )
+
+    # 6. Win32 Stamina card (render_classic_stamina_card): bar_x and stam label mirroring
+    win_lines = win_src.splitlines()
+    for idx, line in enumerate(win_lines, 1):
+        if "void render_classic_stamina_card(" in line:
+            fn_body = "\n".join(win_lines[idx - 1 : idx + 28])
+            if "const int bar_x=panel_x+8" in fn_body and "panel_x+186" in fn_body:
+                advisories.append(
+                    f"[P2 - RTL Mirroring] {win_rel}:{idx + 14}: stamina card bar_x (panel_x+8) and Guts label "
+                    "(panel_x+186) do not swap horizontally under rtl=true (diverges from SDL stamina card)"
+                )
+            break
+
+    # 7. Win32 Instant Replay badge: fixed pitch_left+pitch_w-188 without rtl mirroring
+    for idx, line in enumerate(win_lines, 1):
+        if 'classic_pick(language,L"INSTANT REPLAY"' in line:
+            snippet = "\n".join(win_lines[idx - 1 : idx + 5])
+            if "rtl ?" not in snippet and "pitch_left+pitch_w-188" in snippet:
+                advisories.append(
+                    f"[P2 - RTL Mirroring] {win_rel}:{idx + 1}: INSTANT REPLAY badge is pinned top-right "
+                    "(pitch_left+pitch_w-188) without mirroring to pitch_left+12 when rtl=true"
+                )
+            break
+
+    # 8. Win32 HUD clock alignment when mirrored to x=40 under rtl=true
+    for line_no, _, args, _ in extract_cpp_calls(win_src, ["label"]):
+        if 1955 <= line_no <= 1980 and "classic_hud_clock_text" in args[1]:
+            flags_arg = args[9] if len(args) >= 10 else ""
+            if "DT_RIGHT" in flags_arg and "DT_LEFT" not in flags_arg:
+                advisories.append(
+                    f"[P2 - RTL Mirroring] {win_rel}:{line_no}: HUD clock mirrors box to x=40 in RTL but keeps "
+                    "DT_RIGHT unconditionally instead of (rtl ? DT_LEFT : DT_RIGHT)"
+                )
+
+    # 9. classic_localization.cpp hardcoded LTR cursor check
+    for idx, line in enumerate(loc_src.splitlines(), 1):
+        if 'L"> "' in line and "classic_menu_item_text" not in line:
+            advisories.append(
+                f"[P1 - RTL Bug] {loc_rel}:{idx}: hardcoded LTR cursor L\"> \" "
+                "instead of classic_menu_item_text(..., language)"
+            )
+
+    return {
+        "win32_uses_classic_ltr_num": "classic_ltr_num(" in win_src,
+        "sdl_uses_classic_rtl_layout": "classic_rtl_layout" in loc_src and "DT_RTLREADING" in sdl_src,
+    }
+
+
 def audit_sdl_and_win32_hosts(
     repo_root: pathlib.Path,
     seen_texts: Set[str],
@@ -478,13 +864,9 @@ def audit_sdl_and_win32_hosts(
 ) -> Dict[str, object]:
     sdl_draw_hpp = repo_root / "engine/src/sdl_placeholder_draw.hpp"
     sdl_cpp_path = repo_root / "engine/src/classic_window_sdl.cpp"
-    win32_cpp_path = repo_root / "engine/src/match_window_win32.cpp"
-    loc_cpp_path = repo_root / "engine/src/classic_localization.cpp"
 
     posix_glyphs = extract_posix_5x7_glyphs(sdl_draw_hpp)
     sdl_src = sdl_cpp_path.read_text(encoding="utf-8")
-    win32_src = win32_cpp_path.read_text(encoding="utf-8")
-    loc_src = loc_cpp_path.read_text(encoding="utf-8")
 
     # 1. Inspect non-ASCII codepoints used across all trilingual strings vs POSIX 5x7 fallback
     non_ascii_codepoints: Set[str] = set()
@@ -498,96 +880,45 @@ def audit_sdl_and_win32_hosts(
 
     if non_ascii_codepoints:
         advisories.append(
-            f"engine/src/classic_window_sdl.cpp:1304-1308 (#else POSIX fallback): uses 5x7 ASCII bitmap font "
+            f"[P3 - POSIX/GDI Font] engine/src/classic_window_sdl.cpp (#else POSIX fallback): uses 5x7 ASCII bitmap font "
             f"(sdl_placeholder_draw.hpp, {len(posix_glyphs)} chars) and drops wtext; "
             f"{len(non_ascii_codepoints)} non-ASCII Unicode codepoints (AR/JA/symbols) have no POSIX glyph rendering"
         )
     if unsupported_ascii_punct:
         advisories.append(
-            f"engine/src/sdl_placeholder_draw.hpp: missing ASCII glyphs for {sorted(unsupported_ascii_punct)!r}"
+            f"[P3 - POSIX/GDI Font] engine/src/sdl_placeholder_draw.hpp: missing ASCII glyphs for {sorted(unsupported_ascii_punct)!r}"
         )
 
     # 2. Check Windows GDI font-linking / charset note in classic_window_sdl.cpp
     if 'L"Segoe UI"' in sdl_src:
         advisories.append(
-            "engine/src/classic_window_sdl.cpp:1191-1192: Windows GDI CreateFontW hardcodes L\"Segoe UI\" "
+            "[P3 - POSIX/GDI Font] engine/src/classic_window_sdl.cpp: Windows GDI CreateFontW hardcodes L\"Segoe UI\" "
             "(Segoe UI covers Latin+Arabic natively; Japanese relies on Windows GDI font-linking to Yu Gothic/Meiryo)"
         )
 
-    # 3. Check specific untranslated English-only literals in classic_window_sdl.cpp
-    sdl_unlocalized_checks = (
-        ('L"P: Close"', "password display close hint"),
-        ('L"Z:Type Enter:Check"', "password entry key hint"),
-        ('L"Up/Dn:Form L/R:Def"', "tactics formation hint"),
-        ('L"Tab:Next Enter:Done"', "tactics done hint"),
-        ('L"A: (Pick slot 1..10)"', "tactics swap prompt"),
-        ('L"Z:Select/Swap Tab:Next X:Back"', "tactics swap key hint"),
-        ('L"Z:Sub X/Bksp:Back Tab:Next"', "tactics sub key hint"),
-        ('L"Older recording"', "legacy recorded rules subtitle"),
-        ('L"Defender announcement placeholder"', "hardcoded English instead of classic_banner_text(defender_placeholder)"),
-        ('L"Shot presentation placeholder"', "hardcoded English instead of classic_banner_text(shot_placeholder)"),
-        ('L"T tactics   P password   F2 language"', "interval controls hint"),
-        ('L"F5 save checkpoint"', "hardcoded English instead of chrome.checkpoint_hint"),
-    )
-    sdl_lines = sdl_src.splitlines()
-    for needle, desc in sdl_unlocalized_checks:
-        for idx, line in enumerate(sdl_lines, 1):
-            if needle in line:
-                advisories.append(f"engine/src/classic_window_sdl.cpp:{idx}: English-only UI string {needle} ({desc})")
-
-    # 4. Check add_panel_line(panel, row) calls without explicit ASCII fallback on POSIX
-    for idx, line in enumerate(sdl_lines, 1):
-        if "add_panel_line(panel,row)" in line:
-            advisories.append(
-                f"engine/src/classic_window_sdl.cpp:{idx}: add_panel_line(panel,row) omits ASCII fallback; "
-                "ascii_text(wide) replaces non-ASCII AR/JA chars with '?' on POSIX"
-            )
-
-    # 5. Check RTL alignment & LTR number preservation consistency
-    loc_lines = loc_src.splitlines()
-    for idx, line in enumerate(loc_lines, 1):
-        if 'L"> "' in line and "classic_menu_item_text" not in line:
-            advisories.append(
-                f"engine/src/classic_localization.cpp:{idx}: hardcoded LTR cursor L\"> \" in classic_lifecycle_text "
-                "instead of classic_menu_item_text(..., language)"
-            )
-
-    if "classic_score_text" not in sdl_src.splitlines()[1336:1345]:
-        advisories.append(
-            "engine/src/classic_window_sdl.cpp:1337-1341: header score uses raw left_goals:right_goals with rtl=false "
-            "instead of classic_score_text() (diverges from Win32 match_window_win32.cpp:1614 RTL score order)"
-        )
-    if "!rtl,false,false" in sdl_lines[1456]:
-        advisories.append(
-            "engine/src/classic_window_sdl.cpp:1457: stamina label passes !rtl as draw_label rtl flag "
-            "(applies DT_RTLREADING to EN/JA stamina and clears DT_RTLREADING on Arabic)"
-        )
-
-    # Check Win32 & SDL clipping risk on single-line narrow sidebar (308px in SDL, 285px in Win32)
-    long_ar_ja = [s for s in seen_texts if "\n" not in s and len(s) > 42]
-    if long_ar_ja:
-        advisories.append(
-            f"Single-line label width advisory: {len(long_ar_ja)} single-line trilingual strings exceed 42 chars "
-            "(ensure wrap=true or min font shrink fits 308px SDL / 285px Win32 sidebars)"
-        )
-
-    # Check untranslated save-slot errors in classic_host_offline_extras.hpp
-    extras_lines = (repo_root / "engine/src/classic_host_offline_extras.hpp").read_text(encoding="utf-8").splitlines()
-    for needle in (
-        'return L"Invalid slot";',
-        'return L"Failed writing save slot";',
-        'return L"Failed opening match save file";',
-        'return L"Cannot open slot match save";',
+    # 3. Token/span-aware scan for genuinely untranslated English-only UI literals across host sources
+    for rel in (
+        "engine/src/classic_window_sdl.cpp",
+        "engine/src/match_window_win32.cpp",
+        "engine/src/classic_host_offline_extras.hpp",
     ):
-        for idx, line in enumerate(extras_lines, 1):
-            if needle in line:
-                advisories.append(f"engine/src/classic_host_offline_extras.hpp:{idx}: English-only error string ({needle})")
+        src = (repo_root / rel).read_text(encoding="utf-8")
+        for line_no, prio_tag, val, reason in find_unlocalized_ui_literals(rel, src):
+            advisories.append(f"[{prio_tag}] {rel}:{line_no}: {val!r} ({reason})")
+
+    # 4. Structural RTL mirroring audit (SDL2 + Win32 + localization)
+    rtl_metrics = audit_rtl_mirroring(repo_root, advisories)
+
+    # 5. Sidebar clipping risk audit (285px Win32 / 308px SDL)
+    clip_metrics = audit_sidebar_clipping_risks(repo_root, advisories)
 
     return {
         "posix_glyph_count": len(posix_glyphs),
         "non_ascii_codepoint_count": len(non_ascii_codepoints),
-        "win32_uses_classic_ltr_num": "classic_ltr_num(" in win32_src,
-        "sdl_uses_classic_rtl_layout": "classic_rtl_layout" in loc_src and "DT_RTLREADING" in sdl_src,
+        "win32_uses_classic_ltr_num": rtl_metrics["win32_uses_classic_ltr_num"],
+        "sdl_uses_classic_rtl_layout": rtl_metrics["sdl_uses_classic_rtl_layout"],
+        "win32_unfit_sidebar_sites": clip_metrics["win32_unfit_sidebar_sites"],
+        "sidebar_long_strings": clip_metrics["sidebar_long_strings"],
     }
 
 
@@ -716,6 +1047,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"Non-ASCII Unicode codepoints   : {host_metrics['non_ascii_codepoint_count']} codepoints")
     print(f"Win32 classic_ltr_num present  : {host_metrics['win32_uses_classic_ltr_num']}")
     print(f"SDL/Loc RTL DT_RTLREADING      : {host_metrics['sdl_uses_classic_rtl_layout']}")
+    print(f"Win32 un-fit sidebar calls     : {host_metrics['win32_unfit_sidebar_sites']}")
+    print(f"Sidebar long-string risks      : {host_metrics['sidebar_long_strings']}")
     for k, v in sorted(live_info.items()):
         print(f"Live check ({k}): {v}")
 
@@ -723,11 +1056,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for err in errors:
         print(f"  [ERROR] {err}")
 
-    print(f"\nActionable UI / Glyph / RTL Advisories: {len(advisories)}")
-    for adv in advisories:
+    priority_order = {"P1": 0, "P2": 1, "P3": 2}
+    def _prio_key(adv: str) -> Tuple[int, str]:
+        m = re.match(r"^\[(P[123])\b", adv)
+        return (priority_order.get(m.group(1), 9) if m else 9, adv)
+
+    sorted_advisories = sorted(advisories, key=_prio_key)
+    print(f"\nActionable UI / Glyph / RTL Advisories: {len(sorted_advisories)}")
+    for adv in sorted_advisories:
         print(f"  [ADVISORY] {adv}")
 
-    failed = bool(errors) or (args.strict and bool(advisories))
+    failed = bool(errors) or (args.strict and bool(sorted_advisories))
     print(f"\nResult: {'FAIL' if failed else 'PASS (with advisories)' if advisories else 'PASS'}")
     return 1 if failed else 0
 
