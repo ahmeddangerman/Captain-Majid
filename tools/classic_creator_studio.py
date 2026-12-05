@@ -1708,6 +1708,151 @@ def evaluate_scene(scene: SceneDocument, tick: int) -> dict:
                          for cue in data["dialogue_cues"] if cue["start_tick"] <= tick < cue["end_tick"]]}
 
 
+CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS: dict[str, dict[str, Any]] = {
+    "drive_shot": {
+        "actor_id": 1,
+        "speaker": {"en": "Tsubasa Oozora", "ar": "تسوباسا أوزورا", "ja": "大空翼"},
+        "setup_text": {
+            "en": "Here comes the curve... Drive Shot!",
+            "ar": "تتجه الكرة بدوران حاد... التسديدة اللولبية!",
+            "ja": "いくぞ……ドライブシュート！",
+        },
+        "release_text": {
+            "en": "Drive Shot!! Watch it dip!",
+            "ar": "التسديدة اللولبية!! انطلقي نحو المرمى!",
+            "ja": "ドライブシュート！！落ちろ！",
+        },
+    },
+    "twin_shot": {
+        "actor_id": 1,
+        "speaker": {"en": "Tsubasa & Misaki", "ar": "تسوباسا وميساكي", "ja": "翼＆岬"},
+        "setup_text": {
+            "en": "Now, Misaki! On three!",
+            "ar": "الآن يا ميساكي! لنسدد معاً!",
+            "ja": "いくよ、岬くん！呼吸を合わせて！",
+        },
+        "release_text": {
+            "en": "Twin Shot!!",
+            "ar": "التسديدة المزدوجة!!",
+            "ja": "ツインシュート！！",
+        },
+    },
+    "tiger_shot": {
+        "actor_id": 4,
+        "speaker": {"en": "Kojiro Hyuga", "ar": "كوجيرو هيوغا", "ja": "日向小次郎"},
+        "setup_text": {
+            "en": "Blast straight through the wall!",
+            "ar": "سأخترق الدفاع بهذه التسديدة!",
+            "ja": "壁ごとぶち抜くぜ！",
+        },
+        "release_text": {
+            "en": "Tiger Shot!!",
+            "ar": "تسديدة النمر!!",
+            "ja": "タイガーショット！！",
+        },
+    },
+    "sggk_catch": {
+        "actor_id": 3,
+        "speaker": {"en": "Wakabayashi", "ar": "واكاباياشي", "ja": "若林源三"},
+        "setup_text": {
+            "en": "Not inside my penalty box!",
+            "ar": "لن تمر الكرة من منطقة الجزاء!",
+            "ja": "ペナルティエリア外からは止められる！",
+        },
+        "release_text": {
+            "en": "S.G.G.K. Catch!",
+            "ar": "الصد الخارق!",
+            "ja": "S.G.G.K.キャッチ！",
+        },
+    },
+}
+
+
+def build_special_move_preview_scene(move_id: str = "drive_shot",
+                                     *,
+                                     actor_id: int | None = None,
+                                     duration_ticks: int = 60,
+                                     fps: int = 30) -> SceneDocument:
+    """Build a deterministic Special-Move cutscene with portrait swaps, flash/shake FX, and Arabic RTL text."""
+    _require(move_id in CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS, f"Unknown special move preview preset: {move_id}")
+    _integer(duration_ticks, 20, 600, "duration_ticks")
+    _integer(fps, 1, 120, "fps")
+    spec = CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS[move_id]
+    aid = spec["actor_id"] if actor_id is None else _integer(actor_id, 1, MAX_CLASSIC_ACTOR_ID, "actor_id")
+    mid = duration_ticks // 2
+    flash_peak = min(duration_ticks - 1, mid + 2)
+    tail_tick = min(duration_ticks - 1, mid + max(4, duration_ticks // 4))
+
+    return SceneDocument.from_dict({
+        "format_version": 1,
+        "id": f"special_move_{move_id}",
+        "duration_ticks": duration_ticks,
+        "fps": fps,
+        "layers": [
+            {
+                "id": "bg_stadium",
+                "kind": "background",
+                "asset_path": "assets/scenes/stadium.png",
+                "keyframes": [new_layer_key(0)],
+            },
+            {
+                "id": "fx_speed_lines",
+                "kind": "speed_lines",
+                "asset_path": "assets/scenes/speed_lines.png",
+                "keyframes": [
+                    dict(new_layer_key(0), opacity_bp=2500),
+                    dict(new_layer_key(mid), opacity_bp=9500, easing="linear"),
+                ],
+            },
+            {
+                "id": f"character:{aid}:portrait:determined",
+                "kind": "portrait",
+                "asset_path": f"assets/portraits/actor_{aid}_determined.png",
+                "keyframes": [
+                    dict(new_layer_key(0), x=12, y=36, opacity_bp=10000),
+                    dict(new_layer_key(mid), x=12, y=36, opacity_bp=0),
+                ],
+            },
+            {
+                "id": f"character:{aid}:portrait:shouting",
+                "kind": "portrait",
+                "asset_path": f"assets/portraits/actor_{aid}_shouting.png",
+                "keyframes": [
+                    dict(new_layer_key(0), x=12, y=36, opacity_bp=0),
+                    dict(new_layer_key(mid), x=12, y=36, opacity_bp=10000),
+                ],
+            },
+        ],
+        "camera_track": [
+            dict(new_camera_key(0), zoom_bp=10000, shake_amplitude=0, flash_alpha=0, easing="linear"),
+            dict(new_camera_key(max(1, mid - 4)), zoom_bp=11500, shake_amplitude=3, flash_alpha=2500, easing="linear"),
+            dict(new_camera_key(mid), zoom_bp=12500, shake_amplitude=6, flash_alpha=8500, easing="linear"),
+            dict(new_camera_key(flash_peak), zoom_bp=12200, shake_amplitude=5, flash_alpha=4500, easing="linear"),
+            dict(new_camera_key(tail_tick), zoom_bp=10800, shake_amplitude=1, flash_alpha=0, easing="step"),
+        ],
+        "audio_cues": [],
+        "dialogue_cues": [
+            {
+                "id": "move_setup",
+                "start_tick": 0,
+                "end_tick": mid,
+                "speaker": dict(spec["speaker"]),
+                "text": dict(spec["setup_text"]),
+                "choices": [],
+            },
+            {
+                "id": "move_release",
+                "start_tick": mid,
+                "end_tick": duration_ticks,
+                "speaker": dict(spec["speaker"]),
+                "text": dict(spec["release_text"]),
+                "choices": [],
+            },
+        ],
+        "markers": [],
+    })
+
+
 class ScenePreviewController:
     def __init__(self, scene: SceneDocument):
         self.scene = copy.deepcopy(scene)
@@ -3869,7 +4014,13 @@ def export_name_bank_csv(source: StudioProject | list[dict[str, Any]] | tuple[di
 
 
 def import_name_bank_csv(source: str | Path) -> list[dict[str, Any]]:
-    """Parse and validate a Classic actor dub name bank CSV string or file path."""
+    """Parse and validate a Classic actor dub name bank CSV string or file path.
+
+    Supports both exported ``actor_id,en,ar,ja`` CSVs and review template CSVs
+    (``type_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes``),
+    preferring ``human_arabic_dub`` when non-empty and falling back to
+    ``current_arabic_default`` (or ``ar``).
+    """
     if isinstance(source, Path):
         _reject_links(source)
         text = source.read_text(encoding="utf-8-sig")
@@ -3889,15 +4040,30 @@ def import_name_bank_csv(source: str | Path) -> list[dict[str, Any]]:
     headers = {h.strip() for h in reader.fieldnames if h is not None}
     _require("actor_id" in headers or "type_id" in headers,
              "Name bank CSV header must include 'actor_id' (or 'type_id')")
-    _require(all(lang in headers for lang in LANGUAGES),
-             "Name bank CSV header must include columns 'en', 'ar', 'ja'")
+    _require("en" in headers or "english" in headers,
+             "Name bank CSV header must include 'en' (or 'english')")
+    _require("ja" in headers or "japanese" in headers,
+             "Name bank CSV header must include 'ja' (or 'japanese')")
+    _require("ar" in headers or "human_arabic_dub" in headers or "current_arabic_default" in headers,
+             "Name bank CSV header must include 'ar' or 'current_arabic_default'/'human_arabic_dub'")
 
     parsed: list[dict[str, Any]] = []
     for raw_row in reader:
         cleaned = {k.strip(): (v or "") for k, v in raw_row.items() if k is not None}
         if not any(val.strip() for val in cleaned.values()):
             continue
-        parsed.append(cleaned)
+        row: dict[str, Any] = {}
+        if cleaned.get("actor_id", "").strip():
+            row["actor_id"] = cleaned["actor_id"].strip()
+        elif cleaned.get("type_id", "").strip():
+            row["type_id"] = cleaned["type_id"].strip()
+        row["en"] = (cleaned.get("en") if cleaned.get("en", "").strip() else cleaned.get("english", "")).strip()
+        row["ja"] = (cleaned.get("ja") if cleaned.get("ja", "").strip() else cleaned.get("japanese", "")).strip()
+        human_dub = cleaned.get("human_arabic_dub", "").strip()
+        ar_col = cleaned.get("ar", "").strip()
+        ar_default = cleaned.get("current_arabic_default", "").strip()
+        row["ar"] = human_dub or ar_col or ar_default
+        parsed.append(row)
     report = validate_name_bank_entries(parsed)
     if not report["ok"]:
         raise ValidationError(report["diagnostics"][0]["message"])
@@ -4501,6 +4667,13 @@ def _qt_types():
             self.button("New scene", self.new_scene, toolbar)
             self.button("Scene settings", self.scene_settings, toolbar)
             self.button("Delete scene", self.delete_scene, toolbar)
+            toolbar.addWidget(QLabel("Special Move:"))
+            self.special_move_combo = QComboBox()
+            self.special_move_combo.setAccessibleName("Special move preview preset")
+            for move_id in CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS:
+                self.special_move_combo.addItem(move_id, move_id)
+            toolbar.addWidget(self.special_move_combo)
+            self.preview_move_button = self.button("Preview Move", self.load_special_move_preview, toolbar)
             toolbar.addStretch()
             layout.addLayout(toolbar)
             splitter = QSplitter()
@@ -4545,12 +4718,40 @@ def _qt_types():
             preview_stage = QHBoxLayout()
             self.canvas = SceneCanvas()
             preview_stage.addWidget(self.canvas, 1)
+            side_preview = QVBoxLayout()
             self.rendered_preview_label = QLabel("Frame preview")
             self.rendered_preview_label.setFixedSize(160, 120)
             self.rendered_preview_label.setAlignment(Qt.AlignCenter)
             self.rendered_preview_label.setStyleSheet("border: 1px solid #385366; background: #0e1c29;")
-            preview_stage.addWidget(self.rendered_preview_label)
+            side_preview.addWidget(self.rendered_preview_label)
+
+            portrait_row = QHBoxLayout()
+            self.playback_portrait_label = QLabel("Portrait")
+            self.playback_portrait_label.setFixedSize(64, 64)
+            self.playback_portrait_label.setAlignment(Qt.AlignCenter)
+            self.playback_portrait_label.setStyleSheet("border: 1px solid #385366; background: #0e1c29;")
+            portrait_row.addWidget(self.playback_portrait_label)
+            portrait_meta = QVBoxLayout()
+            self.playback_portrait_info = QLabel("Portrait: —")
+            self.playback_portrait_info.setWordWrap(True)
+            portrait_meta.addWidget(self.playback_portrait_info)
+            self.fx_indicator_label = QLabel("FX: Steady")
+            self.fx_indicator_label.setWordWrap(True)
+            self.fx_indicator_label.setStyleSheet("padding: 2px 6px; border: 1px solid #385366; background: #10202e;")
+            portrait_meta.addWidget(self.fx_indicator_label)
+            portrait_row.addLayout(portrait_meta, 1)
+            side_preview.addLayout(portrait_row)
+            preview_stage.addLayout(side_preview)
             right_layout.addLayout(preview_stage, 1)
+
+            self.rtl_live_banner = QLabel()
+            self.rtl_live_banner.setTextFormat(Qt.PlainText)
+            self.rtl_live_banner.setWordWrap(True)
+            self.rtl_live_banner.setMinimumHeight(34)
+            self.rtl_live_banner.setLayoutDirection(Qt.RightToLeft)
+            self.rtl_live_banner.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.rtl_live_banner.setStyleSheet("border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; color: #f6eedc;")
+            right_layout.addWidget(self.rtl_live_banner)
 
             self.dialogue_labels = {}
             for lang in LANGUAGES:
@@ -4576,7 +4777,7 @@ def _qt_types():
             self.timeline.scrub.connect(lambda tick: self.scrubber.setValue(tick))
             layout.addWidget(timeline_scroll)
             playback = QHBoxLayout()
-            self.play_button = self.button("Play / pause", self.toggle_play, playback)
+            self.play_button = self.button("Play", self.toggle_play, playback)
             self.button("◀", lambda: self.scrubber.setValue(self.scrubber.value() - 1), playback)
             self.scrubber = QSlider(Qt.Horizontal)
             self.scrubber.valueChanged.connect(self.scrub)
@@ -4587,6 +4788,8 @@ def _qt_types():
             self.tick_spinbox.valueChanged.connect(self._on_tick_spinbox)
             playback.addWidget(self.tick_spinbox)
             self.button("▶", lambda: self.scrubber.setValue(self.scrubber.value() + 1), playback)
+            self.loop_checkbox = QCheckBox("Loop")
+            playback.addWidget(self.loop_checkbox)
             layout.addLayout(playback)
 
         def selected_document(self):
@@ -4607,6 +4810,7 @@ def _qt_types():
 
         def select_scene(self, *args):
             self.timer.stop()
+            self.play_button.setText("Play")
             self.tree.clear()
             document = self.selected_document()
             self.preview = ScenePreviewController(document) if document else None
@@ -4618,6 +4822,12 @@ def _qt_types():
                 self.canvas.scene().clear()
                 self.rendered_preview_label.clear()
                 self.rendered_preview_label.setText("No scene")
+                self.playback_portrait_label.clear()
+                self.playback_portrait_label.setText("Portrait")
+                self.playback_portrait_info.setText("Portrait: —")
+                self.fx_indicator_label.setText("FX: Steady")
+                self.fx_indicator_label.setStyleSheet("padding: 2px 6px; border: 1px solid #385366; background: #10202e;")
+                self.rtl_live_banner.clear()
                 self.tick_spinbox.blockSignals(True)
                 self.tick_spinbox.setRange(0, 0)
                 self.tick_spinbox.setValue(0)
@@ -4672,8 +4882,26 @@ def _qt_types():
                 label.setText("\n".join(lines))
             duration = self.preview.scene.to_dict()["duration_ticks"]
             camera = snapshot["camera"]["value"]
-            self.frame_info.setText(f"Frame {snapshot['tick']} / {duration - 1}  ·  "
-                                   f"Zoom {camera['zoom_bp'] / 100:g}%  ·  BGM {snapshot['active_bgm'] or '—'}")
+            flash_pct = round(camera["flash_alpha"] / 100)
+            shake_amp = camera["shake_amplitude"]
+            fx_parts = []
+            if flash_pct > 0:
+                fx_parts.append(f"FLASH {flash_pct}%")
+            if shake_amp > 0:
+                fx_parts.append(f"SHAKE ±{shake_amp}px ({snapshot['camera']['shake_x']},{snapshot['camera']['shake_y']})")
+            if fx_parts:
+                self.fx_indicator_label.setText(" · ".join(fx_parts))
+                self.fx_indicator_label.setStyleSheet(
+                    "padding: 2px 6px; border: 1px solid #ffbe6f; background: #5a2824; color: #fff3b0; font-weight: bold;"
+                )
+            else:
+                self.fx_indicator_label.setText("FX: Steady")
+                self.fx_indicator_label.setStyleSheet("padding: 2px 6px; border: 1px solid #385366; background: #10202e;")
+            fx_summary = " · ".join(fx_parts) if fx_parts else "Steady"
+            self.frame_info.setText(
+                f"Frame {snapshot['tick']} / {duration - 1}  ·  "
+                f"Zoom {camera['zoom_bp'] / 100:g}%  ·  {fx_summary}  ·  BGM {snapshot['active_bgm'] or '—'}"
+            )
             self.timeline.tick = snapshot["tick"]
             self.timeline.update()
             self.tick_spinbox.blockSignals(True)
@@ -4685,6 +4913,41 @@ def _qt_types():
             if self.scrubber.value() != value:
                 self.scrubber.setValue(value)
 
+        def _update_live_rtl_and_portrait(self, document, tick: int, lang: str, shader):
+            snapshot = evaluate_scene(document, tick)
+            is_rtl = (lang == "ar")
+            self.rtl_live_banner.setLayoutDirection(Qt.RightToLeft if is_rtl else Qt.LeftToRight)
+            self.rtl_live_banner.setAlignment((Qt.AlignRight if is_rtl else Qt.AlignLeft) | Qt.AlignVCenter)
+            live_lines = []
+            for item in snapshot["dialogue"]:
+                cue = item["cue"]
+                speaker = cue["speaker"].get(lang, "")
+                live_lines.append((speaker + ": " if speaker else "") + cue["text"].get(lang, ""))
+            self.rtl_live_banner.setText("\n".join(live_lines) if live_lines else "—")
+
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            staged = getattr(self.controller.project, "_staged_assets", None)
+            portrait_info = renderer_mod.resolve_scene_portrait_for_tick(
+                document.to_dict(),
+                catalog=self.controller.project.characters.to_dict(),
+                tick=tick,
+                asset_root=self.window.asset_root,
+                language=lang,
+                shader_preset=shader,
+                staged_assets=staged,
+                size=64,
+                allow_pillow=False,
+            )
+            if portrait_info is not None:
+                self.playback_portrait_label.setPixmap(QPixmap.fromImage(QImage.fromData(portrait_info["png"], "PNG")))
+                self.playback_portrait_info.setText(
+                    f"{portrait_info['label'] or ('Actor #' + str(portrait_info['actor_id']))} · {portrait_info['expression']}"
+                )
+            else:
+                self.playback_portrait_label.clear()
+                self.playback_portrait_label.setText("No portrait")
+                self.playback_portrait_info.setText("Portrait: —")
+
         def render_scrubbed_frame_png(self, tick=None) -> bytes | None:
             document = self.selected_document()
             if not document:
@@ -4693,6 +4956,7 @@ def _qt_types():
             renderer_mod = _import_tool_sibling("classic_scene_renderer")
             shader = self.shader_preset_combo.currentData() or None
             lang = self.preview_language.currentData() or "ar"
+            staged = getattr(self.controller.project, "_staged_assets", None)
             doc_dict = document.to_dict()
             try:
                 return renderer_mod.render_scene_thumbnail_png(
@@ -4705,6 +4969,7 @@ def _qt_types():
                     catalog=self.controller.project.characters.to_dict(),
                     allow_pillow=False,
                     shader_preset=shader,
+                    staged_assets=staged,
                 )
             except renderer_mod.ValidationError as exc:
                 if "frame_index" not in str(exc):
@@ -4723,11 +4988,18 @@ def _qt_types():
                     catalog=self.controller.project.characters.to_dict(),
                     allow_pillow=False,
                     shader_preset=shader,
+                    staged_assets=staged,
                 )
 
         def update_rendered_thumbnail(self, tick=None):
+            document = self.selected_document()
+            t = int(self.scrubber.value() if tick is None else tick)
+            lang = self.preview_language.currentData() or "ar"
+            shader = self.shader_preset_combo.currentData() or None
+            if document is not None:
+                self._update_live_rtl_and_portrait(document, t, lang, shader)
             try:
-                png = self.render_scrubbed_frame_png(tick)
+                png = self.render_scrubbed_frame_png(t)
             except (ValidationError, OSError, ValueError):
                 png = None
             if not png:
@@ -4739,6 +5011,7 @@ def _qt_types():
         def scrub(self, tick):
             if self.preview:
                 self.timer.stop()
+                self.play_button.setText("Play")
                 self.show_snapshot(self.preview.seek(tick))
 
         def toggle_play(self):
@@ -4747,19 +5020,66 @@ def _qt_types():
             if self.preview.playing:
                 self.timer.stop()
                 self.preview.pause()
+                self.play_button.setText("Play")
             else:
+                duration = self.preview.scene.to_dict()["duration_ticks"]
+                if self.preview.tick + 1 >= duration:
+                    self.preview.seek(0)
+                    self.scrubber.blockSignals(True)
+                    self.scrubber.setValue(0)
+                    self.scrubber.blockSignals(False)
                 self.show_snapshot(self.preview.play())
+                self.play_button.setText("Pause")
                 self.timer.start()
 
         def advance(self):
             if self.preview:
-                snapshot = self.preview.advance()
+                duration = self.preview.scene.to_dict()["duration_ticks"]
+                if self.preview.tick + 1 >= duration and self.loop_checkbox.isChecked():
+                    self.preview.seek(0)
+                    snapshot = self.preview.play()
+                else:
+                    snapshot = self.preview.advance()
                 self.scrubber.blockSignals(True)
                 self.scrubber.setValue(snapshot["tick"])
                 self.scrubber.blockSignals(False)
                 self.show_snapshot(snapshot)
                 if not self.preview.playing:
                     self.timer.stop()
+                    self.play_button.setText("Play")
+
+        def load_special_move_preview(self, move_id: str | None = None, *, autoplay: bool = False):
+            chosen = move_id if isinstance(move_id, str) and move_id else (self.special_move_combo.currentData() or "drive_shot")
+            scene_doc = build_special_move_preview_scene(chosen)
+            scene_id = scene_doc.to_dict()["id"]
+            aid = CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS[chosen]["actor_id"]
+            existing_chars = self.controller.project.characters.to_dict().get("characters", [])
+            if not any(int(c["id"]) == aid for c in existing_chars):
+                spec_speaker = CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS[chosen]["speaker"]
+                dub = next((row for row in CLASSIC_DEFAULT_DUB_ACTORS if row["actor_id"] == aid), None)
+                char_entry = new_character(aid)
+                if dub:
+                    char_entry["names"] = {
+                        "en": dub["en"],
+                        "ar": spec_speaker["ar"] if aid != 1 or chosen != "twin_shot" else "تسوباسا أوزورا",
+                        "ja": dub["ja"],
+                    }
+                else:
+                    char_entry["names"] = dict(spec_speaker)
+                updated_project = copy.deepcopy(self.controller.project)
+                existing_chars.append(char_entry)
+                existing_chars.sort(key=lambda c: int(c["id"]))
+                updated_project.characters = CharacterCatalog.from_dict({"version": 1, "characters": existing_chars})
+                self.controller.replace_project(updated_project)
+            if any(s.to_dict()["id"] == scene_id for s in self.controller.project.scenes):
+                self.controller.replace_scene(scene_id, scene_doc)
+            else:
+                self.controller.add_scene(scene_doc)
+            self.refresh()
+            self.scenes.setCurrentText(scene_id)
+            if autoplay:
+                self.toggle_play()
+            return scene_doc
 
         def new_scene(self):
             identity, ok = QInputDialog.getText(self, "New scene", "Scene ID")

@@ -309,6 +309,37 @@ class ValidatorTests(unittest.TestCase):
                 (self.root / "scripts.json").write_text(json.dumps(bad_script), encoding="utf-8")
                 self.rejected("script_schema")
 
+    def test_arabic_review_csv_validation_accepts_valid_bom_and_rejects_malformed(self):
+        (self.root / "arabic_dub_template.csv").write_text(
+            "\ufefftype_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes\n"
+            "1,FW,Tsubasa Oozora,大空翼,تسوباسا أوزورا,,Transliterated default\n"
+            "32,MF,Jun Misugi,三杉淳,جون ميسوغي,,Classic type 32\n",
+            encoding="utf-8",
+        )
+        (self.root / "arabic_moves_and_ui_review.csv").write_text(
+            "\ufeffid,category,english,japanese,current_arabic_draft,human_approved_arabic_dub,notes\n"
+            "move_drive_shot,special_move,Drive Shot,ドライブシュート,التسديدة اللولبية,,Review\n",
+            encoding="utf-8",
+        )
+        report = self.report()
+        paths = {f["path"] for f in report["files"]}
+        self.assertIn("arabic_dub_template.csv", paths)
+        self.assertIn("arabic_moves_and_ui_review.csv", paths)
+
+        # Missing required column fails csv_schema.
+        (self.root / "arabic_dub_template.csv").write_text(
+            "\ufefftype_id,english,japanese\n1,Tsubasa,大空翼\n", encoding="utf-8"
+        )
+        self.rejected("csv_schema")
+
+        # Out-of-range type_id fails csv_schema.
+        (self.root / "arabic_dub_template.csv").write_text(
+            "\ufefftype_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes\n"
+            "0,FW,Zero,ゼロ,صفر,,Invalid ID 0\n",
+            encoding="utf-8",
+        )
+        self.rejected("csv_schema")
+
 
 if __name__ == "__main__":
     unittest.main()

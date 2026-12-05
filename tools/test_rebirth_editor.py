@@ -984,6 +984,30 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_imports_classic_arabic_dub_template_csv_with_human_dub_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            template_csv = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit" / "arabic_dub_template.csv"
+            imported = window.import_name_bank_csv_from(template_csv)
+            self.assertEqual(len(imported), 63)
+            self.assertEqual(window.character_names["ar"].text(), "جون ميسوغي")
+
+            custom_csv = root / "edited_dub.csv"
+            custom_csv.write_text(
+                "\ufefftype_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes\n"
+                "1,FW,Tsubasa Oozora,大空翼,تسوباسا أوزورا,,Fallback to transliterated\n"
+                "32,MF,Jun Misugi,三杉淳,جون ميسوغي,مازن المعتمد,Human approved dub\n",
+                encoding="utf-8",
+            )
+            edited = {r["actor_id"]: r for r in window.import_name_bank_csv_from(custom_csv)}
+            self.assertEqual(edited[1]["ar"], "تسوباسا أوزورا")
+            self.assertEqual(edited[32]["ar"], "مازن المعتمد")
+            self.assertEqual(window.character_names["ar"].text(), "مازن المعتمد")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

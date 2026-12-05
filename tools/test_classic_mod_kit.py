@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import subprocess
@@ -101,6 +102,64 @@ class ClassicModKitTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, f"Host failed: {proc.stderr or proc.stdout}")
             self.assertTrue(win_bmp.is_file() and win_bmp.stat().st_size > 10000)
             self.assertTrue(sdl_bmp.is_file() and sdl_bmp.stat().st_size > 10000)
+
+    def test_arabic_dub_and_moves_review_csvs_present_utf8_bom_and_transliterated_defaults(self):
+        dub_csv = KIT / "arabic_dub_template.csv"
+        moves_csv = KIT / "arabic_moves_and_ui_review.csv"
+        self.assertTrue(dub_csv.is_file())
+        self.assertTrue(moves_csv.is_file())
+
+        # Both review CSVs must start with UTF-8 BOM for Excel / Google Sheets compatibility.
+        self.assertTrue(dub_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertTrue(moves_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+        with dub_csv.open("r", encoding="utf-8-sig", newline="") as f:
+            dub_reader = csv.DictReader(f)
+            self.assertEqual(
+                dub_reader.fieldnames,
+                ["type_id", "role_hint", "english", "japanese", "current_arabic_default", "human_arabic_dub", "notes"],
+            )
+            dub_rows = list(dub_reader)
+
+        self.assertEqual([int(r["type_id"]) for r in dub_rows], list(range(1, 64)))
+        for row in dub_rows:
+            self.assertTrue(row["english"].strip())
+            self.assertTrue(row["japanese"].strip())
+            self.assertTrue(row["current_arabic_default"].strip())
+            self.assertEqual(row["human_arabic_dub"], "", f"human_arabic_dub must remain empty for {row['type_id']}")
+        by_id = {int(r["type_id"]): r for r in dub_rows}
+        self.assertEqual(by_id[1]["current_arabic_default"], "تسوباسا أوزورا")
+        self.assertEqual(by_id[32]["current_arabic_default"], "جون ميسوغي")
+
+        imported = studio.import_name_bank_csv(dub_csv)
+        self.assertEqual(len(imported), 63)
+        validation = studio.validate_name_bank_entries(imported)
+        self.assertTrue(validation["ok"])
+        self.assertEqual(validation["errors"], 0)
+        self.assertEqual(validation["warnings"], 0)
+
+        with moves_csv.open("r", encoding="utf-8-sig", newline="") as f:
+            moves_reader = csv.DictReader(f)
+            self.assertEqual(
+                moves_reader.fieldnames,
+                ["id", "category", "english", "japanese", "current_arabic_draft", "human_approved_arabic_dub", "notes"],
+            )
+            moves_rows = list(moves_reader)
+
+        self.assertGreaterEqual(len(moves_rows), 40)
+        ids = {r["id"] for r in moves_rows}
+        self.assertTrue({"move_drive_shot", "move_twin_shot", "move_tiger_shot", "move_sggk_catch", "tactics_title"}.issubset(ids))
+        for row in moves_rows:
+            self.assertTrue(row["id"].strip())
+            self.assertTrue(row["category"].strip())
+            self.assertTrue(row["english"].strip())
+            self.assertTrue(row["japanese"].strip())
+            self.assertTrue(row["current_arabic_draft"].strip())
+            self.assertEqual(row["human_approved_arabic_dub"], "", f"human_approved_arabic_dub must remain empty for {row['id']}")
+
+        pack_report = validator.validate_pack(KIT)
+        self.assertTrue(pack_report["valid"], pack_report["errors"])
+        self.assertEqual(pack_report["errors"], [])
 
 
 if __name__ == "__main__":

@@ -1079,7 +1079,8 @@ class SceneRenderer:
 
     def __init__(self, document, catalog=None, layout_config=None, *, width=640, height=480,
                  is_rtl=False, language="en", asset_root=".", allow_pillow=True,
-                 placeholders=False, frame_size=None, sprite_sheets=None, font_path=None):
+                 placeholders=False, frame_size=None, sprite_sheets=None, font_path=None,
+                 staged_assets=None):
         self._document = copy.deepcopy(validate_scene_document(document))
         catalog = {"version": 1, "characters": []} if catalog is None else catalog
         self._characters = {p["id"]: copy.deepcopy(p) for p in validate_character_asset_catalog(catalog)["characters"]}
@@ -1099,6 +1100,12 @@ class SceneRenderer:
         self.sprite_sheets = {}
         for path, size in (sprite_sheets or {}).items():
             self.sprite_sheets[_asset_path(path)] = self._frame_size(size)
+        self._staged_assets = {}
+        if staged_assets is not None:
+            _require(isinstance(staged_assets, dict), "staged_assets must be a mapping")
+            for spath, sdata in staged_assets.items():
+                if isinstance(spath, str) and isinstance(sdata, (bytes, bytearray)):
+                    self._staged_assets[_asset_path(spath)] = bytes(sdata)
         self._images = {}
         self._cached_pixels = 0
         self._source_paths = set()
@@ -1155,7 +1162,11 @@ class SceneRenderer:
         cache_key = (path, kind)
         if cache_key in self._images:
             return self._images[cache_key]
-        if not candidate.is_file():
+        if path in self._staged_assets:
+            data = self._staged_assets[path]
+            _require(len(data) <= MAX_IMAGE_BYTES, "image file exceeds byte budget")
+            result = _decode_image(data, self.allow_pillow)
+        elif not candidate.is_file():
             _require(self.placeholders, f"missing image asset: {path}")
             digest = hashlib.sha256(path.encode("ascii")).digest()
             size = (320, 240) if kind == "background" else (32, 48) if kind == "character_sprite" else (64, 64)
@@ -1232,6 +1243,41 @@ class SceneRenderer:
                       fill=color, anchor="rt" if rtl else "lt", **kwargs)
         canvas.blit(ImageRGBA(rect.width, rect.height, image.tobytes()), rect, rect)
 
+    def _resolve_dialogue_portrait(self, snapshot, cue, portrait_rect):
+        target_size = max(16, min(256, min(portrait_rect.width, portrait_rect.height)))
+        for layer in reversed(snapshot.get("layers", [])):
+            if not layer.get("visible") or layer.get("kind") != "portrait":
+                continue
+            match = re.fullmatch(r"character:(0|[1-9][0-9]{0,9}):portrait:([A-Za-z0-9_-]+)", layer["id"])
+            if match is not None:
+                cid, expr = int(match.group(1)), match.group(2)
+                if expr in EXPRESSIONS:
+                    profile = self._characters.get(cid)
+                    if profile is not None:
+                        return render_character_thumbnail_rgba(
+                            profile, self.asset_root, expression=expr, size=target_size,
+                            show_swatches=False, allow_pillow=self.allow_pillow,
+                            staged_assets=self._staged_assets,
+                        )
+            path = layer.get("asset_path", "")
+            if path and (path in self._staged_assets or (self.asset_root / path).is_file()):
+                return self._load_asset(path, "portrait")
+        speaker = cue.get("speaker", {})
+        speaker_names = {str(speaker.get(lang, "")).strip().casefold() for lang in LANGUAGES if speaker.get(lang, "").strip()}
+        if speaker_names:
+            cam = snapshot.get("camera", {}).get("value", {})
+            expr = "shouting" if (cam.get("flash_alpha", 0) > 0 or cam.get("shake_amplitude", 0) > 0) else "determined"
+            for cid in sorted(self._characters):
+                profile = self._characters[cid]
+                names = profile.get("names", {})
+                if any(str(names.get(lang, "")).strip().casefold() in speaker_names for lang in LANGUAGES):
+                    return render_character_thumbnail_rgba(
+                        profile, self.asset_root, expression=expr, size=target_size,
+                        show_swatches=False, allow_pillow=self.allow_pillow,
+                        staged_assets=self._staged_assets,
+                    )
+        return None
+
     def render_frame(self, tick):
         snapshot = self.evaluate(tick)
         prepared = self._prepare(snapshot)
@@ -1264,6 +1310,12 @@ class SceneRenderer:
             canvas.fill(box, (218, 226, 242, 255))
             canvas.fill(box.inset(1, 1), (16, 24, 40, 255))
             canvas.fill(portrait, (30, 44, 66, 255))
+            portrait_img = self._resolve_dialogue_portrait(snapshot, cue, portrait)
+            if portrait_img is not None:
+                canvas.fill(portrait, (218, 226, 242, 255))
+                inner_portrait = portrait.inset(1, 1)
+                if inner_portrait.width > 0 and inner_portrait.height > 0:
+                    canvas.blit(portrait_img, inner_portrait, portrait)
             padding = max(1, cinema.viewport.height // 80)
             interior = box.inset(padding, padding)
             if interior.width > 0 and interior.height > 0:
@@ -1701,14 +1753,79 @@ def render_character_thumbnail_png(profile, asset_root=None, *, expression="neut
     ).to_png()
 
 
+def resolve_scene_portrait_for_tick(document, catalog=None, *, tick=0, asset_root=None,
+                                    language="ar", shader_preset=None, staged_assets=None,
+                                    size=64, allow_pillow=False):
+    """Resolve the active portrait swap PNG and metadata at a given scene tick."""
+    doc = validate_scene_document(document)
+    snapshot = _evaluate_validated(doc, tick)
+    cat = {"version": 1, "characters": []} if catalog is None else validate_character_asset_catalog(catalog)
+    chars = {int(p["id"]): p for p in cat.get("characters", [])}
+    cam = snapshot.get("camera", {}).get("value", {})
+    default_expr = "shouting" if (cam.get("flash_alpha", 0) > 0 or cam.get("shake_amplitude", 0) > 0) else "determined"
+
+    chosen_profile = None
+    chosen_expr = default_expr
+    chosen_label = ""
+    for layer in reversed(snapshot.get("layers", [])):
+        if not layer.get("visible") or layer.get("kind") != "portrait":
+            continue
+        match = re.fullmatch(r"character:(0|[1-9][0-9]{0,9}):portrait:([A-Za-z0-9_-]+)", layer["id"])
+        if match is not None:
+            cid, expr = int(match.group(1)), match.group(2)
+            if expr in EXPRESSIONS:
+                chosen_expr = expr
+                chosen_profile = chars.get(cid) or {"id": cid, "names": {}, "kit_palette": {}, "portraits": {}}
+                names = chosen_profile.get("names", {})
+                chosen_label = names.get(language) or names.get("en") or f"Actor #{cid}"
+                break
+        else:
+            chosen_label = layer["id"]
+            chosen_profile = {"id": 0, "names": {language: chosen_label}, "kit_palette": {}, "portraits": {"neutral": layer["asset_path"]}}
+            chosen_expr = "neutral"
+            break
+
+    if chosen_profile is None and snapshot.get("dialogue"):
+        cue = snapshot["dialogue"][0]
+        sp = cue.get("speaker", {})
+        sp_names = {str(sp.get(lang, "")).strip().casefold() for lang in LANGUAGES if sp.get(lang, "").strip()}
+        for cid in sorted(chars):
+            prof = chars[cid]
+            pnames = prof.get("names", {})
+            if any(str(pnames.get(lang, "")).strip().casefold() in sp_names for lang in LANGUAGES):
+                chosen_profile = prof
+                chosen_label = sp.get(language) or pnames.get(language) or pnames.get("en") or f"Actor #{cid}"
+                break
+
+    if chosen_profile is None:
+        return None
+
+    png = render_character_thumbnail_png(
+        chosen_profile,
+        asset_root,
+        expression=chosen_expr,
+        size=size,
+        show_swatches=False,
+        allow_pillow=allow_pillow,
+        shader_preset=shader_preset,
+        staged_assets=staged_assets,
+    )
+    return {
+        "png": png,
+        "actor_id": int(chosen_profile.get("id", 0)),
+        "expression": chosen_expr,
+        "label": chosen_label,
+    }
+
+
 def render_scene_thumbnail_png(document, asset_root, *, tick=0, width=160, height=120,
                                language="en", catalog=None, allow_pillow=False,
-                               shader_preset=None):
+                               shader_preset=None, staged_assets=None):
     """Render a deterministic SceneDocument thumbnail PNG cleanly via SceneRenderer."""
     renderer = SceneRenderer(
         document, catalog=catalog, width=width, height=height,
         is_rtl=(language == "ar"), language=language, asset_root=asset_root,
-        allow_pillow=allow_pillow, placeholders=True,
+        allow_pillow=allow_pillow, placeholders=True, staged_assets=staged_assets,
     )
     frame = renderer.render_frame(tick)
     if shader_preset is not None:

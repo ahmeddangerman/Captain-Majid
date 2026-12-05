@@ -1,0 +1,61 @@
+﻿id,category,english,japanese,current_arabic_draft,human_approved_arabic_dub,notes
+move_drive_shot,special_move,Drive Shot,ドライブシュート,التسديدة اللولبية,,classic_studio_schema.py; review Arabic dub phrasing vs literal
+move_twin_shot,special_move,Twin Shot,ツインシュート,التسديدة المزدوجة,,classic_studio_schema.py; review Arabic dub phrasing vs literal
+move_golden_combi,special_move,Golden Combi,ゴールデンコンビ,الثنائي الذهبي,,classic_studio_schema.py; review Arabic dub phrasing vs literal
+move_tiger_shot,special_move,Tiger Shot,タイガーショット,تسديدة النمر,,classic_studio_schema.py; review Arabic dub phrasing vs literal
+move_sggk_catch,special_move,S.G.G.K. Catch,S.G.G.K.キャッチ,الصد الخارق,,classic_studio_schema.py; review Arabic dub phrasing vs literal
+move_face_block,special_move,Face Block,顔面ブロック,صد الوجه البطولي,,classic_studio_schema.py; review Arabic dub phrasing vs literal
+special_move_normal,special_move,Normal move,通常の技,حركة عادية,,classic_localization.cpp classic_special_move_label(0)
+special_move_numbered,special_move,Special move,必殺技,حركة خاصة,,classic_localization.cpp classic_special_move_label(n)
+action_attack_0_shot,action_menu,Shot,シュート,تسديدة,,classic_localization.cpp ClassicActionMenuKind::attack[0]
+action_attack_1_pass,action_menu,Pass,パス,تمريرة,,classic_localization.cpp ClassicActionMenuKind::attack[1]
+action_attack_2_dribble,action_menu,Dribble,ドリブル,مراوغة,,classic_localization.cpp ClassicActionMenuKind::attack[2]
+action_attack_3_one_two,action_menu,One-Two,ワンツー,هجمة ثنائية (ون-تو),,classic_localization.cpp ClassicActionMenuKind::attack[3]; review Arabic dub vs literal
+action_attack_4_clear,action_menu,Clear,クリア,تشتيت,,classic_localization.cpp ClassicActionMenuKind::attack[4]
+action_attack_5_volley,action_menu,Volley / Header,ダイレクト,تسديدة مباشرة,,classic_localization.cpp ClassicActionMenuKind::attack[5]
+action_attack_6_special,action_menu,Special Move,必殺技,حركة خاصة,,classic_localization.cpp ClassicActionMenuKind::attack[6]
+action_keeper_0_catch,action_menu,Catch,キャッチ,إمساك الكرة,,classic_localization.cpp ClassicActionMenuKind::keeper_save[0]
+action_keeper_1_punch,action_menu,Punch,パンチング,إبعاد بالقبضة,,classic_localization.cpp ClassicActionMenuKind::keeper_save[1]
+action_keeper_2_special_save,action_menu,Special Save,必殺セービング,تصدٍ خاص,,classic_localization.cpp ClassicActionMenuKind::keeper_save[2]
+action_defense_0_tackle,action_menu,Tackle,タックル,زحلقة (افتكاك),,classic_localization.cpp ClassicActionMenuKind::field_defense[0]; review dub term
+action_defense_1_intercept,action_menu,Intercept,パスカット,قطع التمريرة,,classic_localization.cpp ClassicActionMenuKind::field_defense[1]
+action_defense_2_block,action_menu,Block,ブロック,اعتراض (صد),,classic_localization.cpp ClassicActionMenuKind::field_defense[2]
+action_defense_6_nothing,action_menu,Do Nothing,なにもしない,عدم التدخل,,classic_localization.cpp ClassicActionMenuKind::field_defense[6]
+action_area_def_3_block,action_menu,Block,ブロック,اعتراض التسديدة,,classic_localization.cpp ClassicActionMenuKind::area_field_defense[3]
+action_area_def_5_mark,action_menu,Mark / Clear,マーク,تغطية / تشتيت,,classic_localization.cpp ClassicActionMenuKind::area_field_defense[5]
+action_area_gk_3_charge,action_menu,Charge Out,とびだす,خروج الحارس,,classic_localization.cpp ClassicActionMenuKind::area_keeper_defense[3]
+action_area_gk_4_stay,action_menu,Stay in Goal,キーパー待機,البقاء في المرمى,,classic_localization.cpp ClassicActionMenuKind::area_keeper_defense[4]
+action_area_gk_5_ant_dribble,action_menu,Anticipate Dribble,ドリブルに備える,توقّع المراوغة,,classic_localization.cpp ClassicActionMenuKind::area_keeper_defense[5]
+action_area_gk_6_ant_shot,action_menu,Anticipate Shot,シュートに備える,توقّع التسديد,,classic_localization.cpp ClassicActionMenuKind::area_keeper_defense[6]
+ui_game_title,ui_chrome,Captain Majid,キャプテン翼II,الكابتن ماجد,,classic_localization.cpp classic_chrome_text.game_title
+ui_clock_prefix,ui_hud,Clock,残り時間,الوقت,,classic_localization.cpp classic_chrome_text.clock_prefix
+ui_guts_stamina,ui_hud,Guts,ガッツ,اللياقة,,Win32/SDL HUD label; insufficient_stamina uses الطاقة; review consistency
+banner_kickoff,ui_banner,Kickoff,キックオフ,ضربة البداية,,classic_localization.cpp ClassicBannerKind::kickoff
+banner_your_possession,ui_banner,Your possession,味方ボール,الكرة مع فريقك,,classic_localization.cpp ClassicBannerKind::your_possession
+banner_opponent_possession,ui_banner,Opponent possession,相手ボール,الكرة مع الخصم,,classic_localization.cpp ClassicBannerKind::opponent_possession
+banner_choose_action,ui_banner,Choose an action,コマンドを選択,اختر إجراءً,,classic_localization.cpp ClassicBannerKind::choose_action
+banner_choose_move,ui_banner,Choose a move,技を選択,اختر الحركة,,classic_localization.cpp ClassicBannerKind::choose_move
+banner_insufficient_stamina,ui_banner,Not enough stamina,ガッツが足りない,الطاقة غير كافية,,classic_localization.cpp ClassicBannerKind::insufficient_stamina; review الطاقة vs اللياقة
+banner_goal,ui_banner,Goal!,ゴール！,هدف!,,classic_localization.cpp ClassicBannerKind::goal
+banner_halftime,ui_banner,Halftime,ハーフタイム,نهاية الشوط الأول,,classic_localization.cpp ClassicBannerKind::halftime
+banner_full_time,ui_banner,Full Time,試合終了,نهاية المباراة,,classic_localization.cpp ClassicBannerKind::full_time
+banner_extra_time,ui_banner,Extra time,延長戦,الوقت الإضافي,,classic_localization.cpp classic_lifecycle_text
+banner_penalty_shootout,ui_banner,Penalty shootout,PK戦,ركلات الترجيح,,classic_localization.cpp classic_lifecycle_text
+banner_shot_placeholder,ui_banner,Shot presentation placeholder,シュート演出（仮）,مشهد التسديدة (مؤقت),,classic_localization.cpp ClassicBannerKind::shot_placeholder
+banner_defender_placeholder,ui_banner,Defender announcement placeholder,ディフェンダー表示（仮）,إعلان المدافع (مؤقت),,classic_localization.cpp ClassicBannerKind::defender_placeholder
+tactics_title,tactics,Team tactics,チーム戦術,خطط الفريق,,classic_localization.cpp ClassicBannerKind::restart_tactics
+tactics_formation_def,tactics,[1/3] Formation & Def,[1/3] フォーメーション,[1/3] الخطة والدفاع,,classic_window_sdl.cpp tactics_panel_for
+tactics_position_swap,tactics,[2/3] Position Swap,[2/3] ポジション変更,[2/3] تبديل المراكز,,classic_window_sdl.cpp tactics_panel_for
+tactics_substitutions,tactics,[3/3] Substitutions,[3/3] 選手交代,[3/3] التبديلات,,classic_window_sdl.cpp tactics_panel_for
+tactics_player_specs,tactics,--- Player Specs ---,--- 選手スペック ---,--- مواصفات اللاعب ---,,classic_window_sdl.cpp tactics_panel_for
+menu_campaign,menu,Campaign,シナリオ,القصة,,classic_agy_frontend_shell.cpp title_entries; review القصة vs البطولة
+menu_exhibition,menu,Exhibition,エキシビション,مباراة ودية,,classic_agy_frontend_shell.cpp title_entries
+menu_online,menu,Online,オンライン,اللعب عبر الإنترنت,,classic_agy_frontend_shell.cpp title_entries
+menu_replay_theater,menu,Replay theater,リプレイ,إعادة المباريات,,classic_agy_frontend_shell.cpp title_entries
+menu_settings,menu,Settings,設定,الإعدادات,,classic_agy_frontend_shell.cpp title_entries
+menu_mod_manager,menu,Mod manager,追加パック,إدارة الإضافات,,classic_agy_frontend_shell.cpp title_entries
+campaign_rio_cup,campaign,Rio Cup,リオカップ,كأس ريو,,classic_host_offline_extras.hpp classic_campaign_act_label(0)
+campaign_high_school,campaign,High School,全国大会,بطولة المدارس,,classic_host_offline_extras.hpp classic_campaign_act_label(1)
+campaign_world_youth,campaign,World Youth,ワールドユース,بطولة العالم,,classic_host_offline_extras.hpp classic_campaign_act_label(2)
+ui_original_password,menu,Original Password,パスワード,كلمة المرور الأصلية,,classic_window_sdl.cpp password_panel_for
+ui_special_moves_stat,ui_hud,Special Moves,必殺技,الحركات الخاصة,,classic_host_offline_extras.hpp ClassicStatsDrawerOverlay

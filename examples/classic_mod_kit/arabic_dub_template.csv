@@ -1,0 +1,64 @@
+﻿type_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes
+1,FW / Captain (Studio actor 1),Tsubasa Oozora,大空翼,تسوباسا أوزورا,,Transliterated Japanese default (classic_host_story.hpp / story_pack.json); fill human_arabic_dub for Arabic dub review
+2,MF (Studio actor 2),Taro Misaki,岬太郎,تارو ميساكي,,Transliterated Japanese default (classic_host_story.hpp); fill human_arabic_dub for Arabic dub review
+3,GK (Studio actor 3),Wakabayashi,若林源三,واكاباياشي,,Transliterated Japanese default (classic_localization_studio.py); fill human_arabic_dub for Arabic dub review
+4,FW (Studio actor 4),Kojiro Hyuga,日向小次郎,كوجيرو هيوغا,,Transliterated Japanese default (classic_localization_studio.py); fill human_arabic_dub for Arabic dub review
+5,GK (Studio actor 5),Ken Wakashimazu,若島津健,كين واكاشيمازو,,Transliterated Japanese default (classic_localization_studio.py); fill human_arabic_dub for Arabic dub review
+6,MF (Studio actor 6),Jun Misugi,三杉淳,جون ميسوغي,,Transliterated Japanese default (classic_host_story.hpp / roster_override.json); Classic NES type_id is 32
+7,MF (Studio actor 7),Hikaru Matsuyama,松山光,هيكارو ماتسوياما,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+8,DF (Studio actor 8),Ryo Ishizaki,石崎了,ريو إيشيزاكي,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+9,FW (Studio actor 9),Shun Nitta,新田瞬,شون نيتا,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+10,DF (Studio actor 10),Makoto Soda,早田誠,ماكوتو سودا,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+11,DF (Studio actor 11),Hiroshi Jito,次藤洋,هيروشي جيتو,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+12,FW/MF (Studio actor 12),Kazuo Tachibana,立花和夫,كازوو تاتشيبانا,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+13,FW/MF (Studio actor 13),Masao Tachibana,立花政夫,ماساو تاتشيبانا,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+14,GK (Studio actor 14),Yuzo Morisaki,森崎有三,يوزو موريساكي,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+15,FW (Studio actor 15),Teppei Kisugi,来生哲兵,تيبي كيسوغي,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+16,FW/MF (Studio actor 16),Hajime Taki,滝一,هاجيمي تاكي,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+17,MF (Studio actor 17),Mamoru Izawa,井沢守,مامورو إيزاوا,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+18,DF (Studio actor 18),Shingo Takasugi,高杉真吾,شينغو تاكاسوغي,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+19,FW / Rival (Studio actor 19),Carlos Santana,サンターナ,كارلوس سانتانا,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+20,FW / Rival (Studio actor 20),Karl Schneider,シュナイダー,كارل شنايدر,,Transliterated Japanese default; fill human_arabic_dub for Arabic dub review
+21,Home / Reserve / GK roster type (1..34),Type 21,選手 (タイプ 21),اللاعب (نوع 21),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+22,Home / Reserve / GK roster type (1..34),Type 22,選手 (タイプ 22),اللاعب (نوع 22),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+23,Home / Reserve / GK roster type (1..34),Type 23,選手 (タイプ 23),اللاعب (نوع 23),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+24,Home / Reserve / GK roster type (1..34),Type 24,選手 (タイプ 24),اللاعب (نوع 24),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+25,Home / Reserve / GK roster type (1..34),Type 25,選手 (タイプ 25),اللاعب (نوع 25),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+26,Home / Reserve / GK roster type (1..34),Type 26,選手 (タイプ 26),اللاعب (نوع 26),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+27,Home / Reserve / GK roster type (1..34),Type 27,選手 (タイプ 27),اللاعب (نوع 27),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+28,Home / Reserve / GK roster type (1..34),Type 28,選手 (タイプ 28),اللاعب (نوع 28),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+29,Home / Reserve / GK roster type (1..34),Type 29,選手 (タイプ 29),اللاعب (نوع 29),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+30,Home / Reserve / GK roster type (1..34),Type 30,選手 (タイプ 30),اللاعب (نوع 30),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+31,Home / Reserve / GK roster type (1..34),Type 31,選手 (タイプ 31),اللاعب (نوع 31),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+32,MF / Classic type 32 (fragile stamina),Jun Misugi,三杉淳,جون ميسوغي,,Verified Classic type 32 (classic_localization.cpp: ميسوغي; roster_override.json: جون ميسوغي)
+33,Home / Reserve / GK roster type (1..34),Type 33,選手 (タイプ 33),اللاعب (نوع 33),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+34,Home / Reserve / GK roster type (1..34),Type 34,選手 (タイプ 34),اللاعب (نوع 34),,classic_localization.cpp default type placeholder; fill human_arabic_dub after review
+35,Opponent / GK roster type (35..63),Type 35,選手 (タイプ 35),اللاعب (نوع 35),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+36,Opponent / GK roster type (35..63),Type 36,選手 (タイプ 36),اللاعب (نوع 36),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+37,Opponent / GK roster type (35..63),Type 37,選手 (タイプ 37),اللاعب (نوع 37),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+38,Opponent GK roster type (35..63),Type 38,選手 (タイプ 38),اللاعب (نوع 38),,Opponent GK override type 38 in classic_fixture_roster.cpp; classic_localization.cpp default until reviewed
+39,Opponent / GK roster type (35..63),Type 39,選手 (タイプ 39),اللاعب (نوع 39),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+40,Opponent / GK roster type (35..63),Type 40,選手 (タイプ 40),اللاعب (نوع 40),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+41,Opponent / GK roster type (35..63),Type 41,選手 (タイプ 41),اللاعب (نوع 41),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+42,Opponent / GK roster type (35..63),Type 42,選手 (タイプ 42),اللاعب (نوع 42),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+43,Opponent / GK roster type (35..63),Type 43,選手 (タイプ 43),اللاعب (نوع 43),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+44,Opponent / GK roster type (35..63),Type 44,選手 (タイプ 44),اللاعب (نوع 44),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+45,Opponent / GK roster type (35..63),Type 45,選手 (タイプ 45),اللاعب (نوع 45),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+46,Opponent / GK roster type (35..63),Type 46,選手 (タイプ 46),اللاعب (نوع 46),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+47,Opponent / GK roster type (35..63),Type 47,選手 (タイプ 47),اللاعب (نوع 47),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+48,Opponent / GK roster type (35..63),Type 48,選手 (タイプ 48),اللاعب (نوع 48),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+49,Opponent / GK roster type (35..63),Type 49,選手 (タイプ 49),اللاعب (نوع 49),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+50,Opponent / GK roster type (35..63),Type 50,選手 (タイプ 50),اللاعب (نوع 50),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+51,Opponent / GK roster type (35..63),Type 51,選手 (タイプ 51),اللاعب (نوع 51),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+52,Opponent / GK roster type (35..63),Type 52,選手 (タイプ 52),اللاعب (نوع 52),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+53,Opponent / GK roster type (35..63),Type 53,選手 (タイプ 53),اللاعب (نوع 53),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+54,Opponent / GK roster type (35..63),Type 54,選手 (タイプ 54),اللاعب (نوع 54),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+55,Opponent / GK roster type (35..63),Type 55,選手 (タイプ 55),اللاعب (نوع 55),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+56,Opponent / GK roster type (35..63),Type 56,選手 (タイプ 56),اللاعب (نوع 56),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+57,Opponent / GK roster type (35..63),Type 57,選手 (タイプ 57),اللاعب (نوع 57),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+58,Opponent / GK roster type (35..63),Type 58,選手 (タイプ 58),اللاعب (نوع 58),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+59,Opponent / GK roster type (35..63),Type 59,選手 (タイプ 59),اللاعب (نوع 59),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+60,Opponent / GK roster type (35..63),Type 60,選手 (タイプ 60),اللاعب (نوع 60),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+61,Opponent / GK roster type (35..63),Type 61,選手 (タイプ 61),اللاعب (نوع 61),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+62,Opponent / GK roster type (35..63),Type 62,選手 (タイプ 62),اللاعب (نوع 62),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed
+63,Opponent / GK roster type (35..63),Type 63,選手 (タイプ 63),اللاعب (نوع 63),,Opponent/GK roster type (35..63); classic_localization.cpp default until reviewed

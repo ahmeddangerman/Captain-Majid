@@ -1300,6 +1300,68 @@ class CLITests(unittest.TestCase):
             self.assertTrue((dest2 / "audio_pack" / "ball_kick_shot.wav").is_file())
             self.assertTrue(validator.validate_pack(dest2)["valid"])
 
+    def test_block31_import_name_bank_review_csv_and_special_move_preview_scene(self):
+        import classic_scene_renderer as renderer
+
+        template_csv = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit" / "arabic_dub_template.csv"
+        imported = studio.import_name_bank_csv(template_csv)
+        self.assertEqual(len(imported), 63)
+        by_id = {row["actor_id"]: row for row in imported}
+        self.assertEqual(by_id[1]["ar"], "تسوباسا أوزورا")
+        self.assertEqual(by_id[32]["ar"], "جون ميسوغي")
+
+        # Prefer human_arabic_dub when non-empty, fall back cleanly to current_arabic_default when empty.
+        edited_csv = (
+            "\ufefftype_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes\n"
+            "1,FW,Tsubasa Oozora,大空翼,تسوباسا أوزورا,ماجد,Approved dub\n"
+            "4,FW,Kojiro Hyuga,日向小次郎,كوجيرو هيوغا,,Keep transliterated default\n"
+            "32,MF,Jun Misugi,三杉淳,جون ميسوغي,مازن,Approved dub\n"
+        )
+        merged = {row["actor_id"]: row for row in studio.import_name_bank_csv(edited_csv)}
+        self.assertEqual(merged[1]["ar"], "ماجد")
+        self.assertEqual(merged[4]["ar"], "كوجيرو هيوغا")
+        self.assertEqual(merged[32]["ar"], "مازن")
+
+        # Special-move cutscene preview scene swaps portraits & renders Arabic RTL + shader filter.
+        doc = studio.build_special_move_preview_scene("drive_shot")
+        doc_dict = doc.to_dict()
+        cat = {
+            "version": 1,
+            "characters": [
+                {
+                    "id": 1,
+                    "names": {"en": "Tsubasa Oozora", "ar": "تسوباسا أوزورا", "ja": "大空翼"},
+                    "kit_palette": {"jersey": 0x1E6BD6FF, "trim": 0xFFFFFFFF},
+                    "field_clips": {},
+                    "portraits": {},
+                    "cinema_layers": {},
+                    "special_moves": {},
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            p0 = renderer.resolve_scene_portrait_for_tick(doc_dict, cat, tick=0, asset_root=root, language="ar")
+            p30 = renderer.resolve_scene_portrait_for_tick(doc_dict, cat, tick=30, asset_root=root, language="ar")
+            self.assertIsNotNone(p0)
+            self.assertIsNotNone(p30)
+            self.assertEqual(p0["expression"], "determined")
+            self.assertEqual(p30["expression"], "shouting")
+            self.assertNotEqual(p0["png"], p30["png"])
+
+            snap30 = studio.evaluate_scene(doc, 30)
+            self.assertGreater(snap30["camera"]["value"]["flash_alpha"], 0)
+            self.assertGreater(snap30["camera"]["value"]["shake_amplitude"], 0)
+            self.assertIn("التسديدة اللولبية", snap30["dialogue"][0]["cue"]["text"]["ar"])
+
+            png_crisp = renderer.render_scene_thumbnail_png(
+                doc_dict, root, tick=30, language="ar", catalog=cat, shader_preset="crisp_pixel"
+            )
+            png_crt = renderer.render_scene_thumbnail_png(
+                doc_dict, root, tick=30, language="ar", catalog=cat, shader_preset="crt_scanlines"
+            )
+            self.assertNotEqual(png_crisp, png_crt)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -1847,6 +1909,51 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue((dest / "audio_pack" / "pre_match_briefing.wav").is_file())
             self.assertTrue((dest / "audio_pack" / "ball_kick_shot.wav").is_file())
             self.assertTrue(validator.validate_pack(dest)["valid"])
+
+    def test_qt_block31_live_special_move_playback_previewer(self):
+        from PySide6.QtCore import Qt
+
+        window = self.window
+        window.tabs.setCurrentWidget(window.scene_tab)
+        window.scene_tab.preview_language.setCurrentIndex(window.scene_tab.preview_language.findData("ar"))
+        window.scene_tab.shader_preset_combo.setCurrentIndex(
+            window.scene_tab.shader_preset_combo.findData("crisp_pixel")
+        )
+        window.scene_tab.load_special_move_preview("drive_shot")
+
+        self.assertEqual(window.scene_tab.scrubber.value(), 0)
+        self.assertIn("determined", window.scene_tab.playback_portrait_info.text())
+        self.assertFalse(window.scene_tab.playback_portrait_label.pixmap().isNull())
+        self.assertEqual(window.scene_tab.rtl_live_banner.layoutDirection(), Qt.RightToLeft)
+        self.assertIn("التسديدة اللولبية", window.scene_tab.rtl_live_banner.text())
+        self.assertEqual(window.scene_tab.fx_indicator_label.text(), "FX: Steady")
+
+        # Start playback and step through ticks 0..30..duration_ticks - 1.
+        window.scene_tab.toggle_play()
+        self.assertTrue(window.scene_tab.preview.playing)
+        self.assertEqual(window.scene_tab.play_button.text(), "Pause")
+
+        for _ in range(30):
+            window.scene_tab.advance()
+        self.assertEqual(window.scene_tab.scrubber.value(), 30)
+        self.assertIn("shouting", window.scene_tab.playback_portrait_info.text())
+        self.assertIn("FLASH", window.scene_tab.fx_indicator_label.text())
+        self.assertIn("SHAKE", window.scene_tab.fx_indicator_label.text())
+        self.assertIn("التسديدة اللولبية!!", window.scene_tab.rtl_live_banner.text())
+
+        png_crisp = window.scene_tab.render_scrubbed_frame_png(30)
+        window.scene_tab.shader_preset_combo.setCurrentIndex(
+            window.scene_tab.shader_preset_combo.findData("crt_scanlines")
+        )
+        png_crt = window.scene_tab.render_scrubbed_frame_png(30)
+        self.assertNotEqual(png_crisp, png_crt)
+        self.assertFalse(window.scene_tab.rendered_preview_label.pixmap().isNull())
+
+        # Advance to end of cutscene (tick 59) -> stops cleanly and resets button to Play.
+        while window.scene_tab.preview.playing:
+            window.scene_tab.advance()
+        self.assertEqual(window.scene_tab.scrubber.value(), 59)
+        self.assertEqual(window.scene_tab.play_button.text(), "Play")
 
 
 if __name__ == "__main__":

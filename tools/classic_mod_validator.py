@@ -29,7 +29,9 @@ discover system dependencies, qualify gameplay, sign, archive, or publish.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import io
 import json
 import math
 import os
@@ -249,6 +251,48 @@ def check_manifest(data, files, errors):
             issue(errors, "forbidden_extension", label, "Private/ROM/executable asset is forbidden")
 
 
+def check_review_csv(text, relative, errors):
+    """Validate optional Arabic dub / moves review CSVs when included in a pack."""
+    stripped = text.lstrip("\ufeff")
+    try:
+        reader = csv.DictReader(io.StringIO(stripped))
+        fieldnames = reader.fieldnames or []
+        rows = list(reader)
+    except csv.Error as exc:
+        issue(errors, "csv_schema", relative, f"Malformed CSV: {exc}")
+        return
+    headers = [h.strip() for h in fieldnames if h is not None]
+    if relative == "arabic_dub_template.csv":
+        required = ("type_id", "role_hint", "english", "japanese", "current_arabic_default", "human_arabic_dub", "notes")
+        id_col, ar_col = "type_id", "current_arabic_default"
+    else:
+        required = ("id", "category", "english", "japanese", "current_arabic_draft", "human_approved_arabic_dub", "notes")
+        id_col, ar_col = "id", "current_arabic_draft"
+    missing = [col for col in required if col not in headers]
+    if missing:
+        issue(errors, "csv_schema", relative, f"Missing required CSV column(s): {', '.join(missing)}")
+        return
+    if not rows:
+        issue(errors, "csv_schema", relative, "Review CSV must contain at least one row")
+        return
+    for idx, raw in enumerate(rows, start=2):
+        cleaned = {k.strip(): (v or "").strip() for k, v in raw.items() if k is not None}
+        if not any(cleaned.values()):
+            continue
+        if not cleaned.get(id_col) or not cleaned.get("english") or not cleaned.get("japanese") or not cleaned.get(ar_col):
+            issue(errors, "csv_schema", f"{relative}:{idx}", f"Row {idx} is missing required {id_col}/english/japanese/{ar_col}")
+            return
+        if id_col == "type_id":
+            try:
+                tid = int(cleaned["type_id"])
+            except ValueError:
+                issue(errors, "csv_schema", f"{relative}:{idx}", f"Row {idx} has non-integer type_id")
+                return
+            if not (1 <= tid <= 255):
+                issue(errors, "csv_schema", f"{relative}:{idx}", f"Row {idx} type_id {tid} out of range 1..255")
+                return
+
+
 def audit_file(path, relative, errors, native=None):
     """Hash bytes and apply privacy policy, with an explicit native-build exception."""
     if private_path(relative):
@@ -284,6 +328,8 @@ def audit_file(path, relative, errors, native=None):
                     except (ValueError, RecursionError):
                         issue(errors, "manifest_json" if relative == "manifest.json" else "json",
                               relative, "Invalid JSON, duplicate keys, or unsupported nesting/number")
+                elif ext == ".csv" and relative in ("arabic_dub_template.csv", "arabic_moves_and_ui_review.csv"):
+                    check_review_csv(text, relative, errors)
     entry = {"path": relative, "size": len(contents), "sha256": hashlib.sha256(contents).hexdigest()}
     return entry, data
 
