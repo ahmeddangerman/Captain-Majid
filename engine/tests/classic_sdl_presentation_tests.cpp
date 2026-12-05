@@ -751,6 +751,88 @@ void check_duel_cutin_presenter_beats(SDL_Renderer* renderer,SDL_Surface* surfac
             pv_match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_duel,
             "Options::cutin_preview did not activate deterministic preview beat");
 }
+
+void check_foundation_host_cli_lockout_and_boss_preview(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. CLI parser supports --renderer, --supervisory-port, and --preview-boss-moment.
+    {
+        const std::string pack_s=options.pack.u8string();
+        const std::string res_s=options.resume->u8string();
+        std::array<std::string,9> storage{
+            "captain-classic-sdl",pack_s,"--resume",res_s,
+            "--renderer","auto","--supervisory-port=0","--preview-boss-moment","--difficulty"
+        };
+        std::vector<char*> argv_vec;
+        for(auto& s:storage)argv_vec.push_back(s.data());
+        std::string diff_val="story";
+        argv_vec.push_back(diff_val.data());
+        const auto parsed=parse(static_cast<int>(argv_vec.size()),argv_vec.data());
+        require(parsed.foundation.renderer_mode==ClassicFoundationRendererMode::auto_select,
+                "SDL CLI did not parse --renderer auto");
+        require(parsed.foundation.supervisory_port.has_value() && *parsed.foundation.supervisory_port==0u,
+                "SDL CLI did not parse --supervisory-port=0");
+        require(parsed.boss_moment_preview,"SDL CLI did not parse --preview-boss-moment");
+        require(parsed.difficulty && *parsed.difficulty=="story","SDL CLI did not parse --difficulty story");
+    }
+
+    auto read_surface_bytes=[](SDL_Surface* s) {
+        if(SDL_MUSTLOCK(s))SDL_LockSurface(s);
+        const std::size_t row_bytes=static_cast<std::size_t>(s->w)*4u;
+        std::vector<std::uint8_t> buf(row_bytes*static_cast<std::size_t>(s->h));
+        const auto* src=static_cast<const std::uint8_t*>(s->pixels);
+        for(int y=0;y<s->h;++y) {
+            std::memcpy(buf.data()+static_cast<std::size_t>(y)*row_bytes,
+                        src+static_cast<std::size_t>(y)*static_cast<std::size_t>(s->pitch),
+                        row_bytes);
+        }
+        if(SDL_MUSTLOCK(s))SDL_UnlockSurface(s);
+        return buf;
+    };
+
+    // 2. Classic Original lockout keeps boss_moment_preview disabled and surface bytes 100% invariant.
+    Options orig_base_opts=options;
+    orig_base_opts.difficulty="original";
+    auto orig_base=std::make_unique<Match>();
+    load(*orig_base,orig_base_opts);
+    present(renderer,960,*orig_base,true,{},false);
+    const auto base_bytes=read_surface_bytes(surface);
+
+    Options orig_boss_opts=orig_base_opts;
+    orig_boss_opts.boss_moment_preview=true;
+    auto orig_boss=std::make_unique<Match>();
+    load(*orig_boss,orig_boss_opts);
+    require(orig_boss->foundation.original_rules_locked(),"Original difficulty did not lock foundation rules");
+    require(!classic_foundation_has_active_fx(orig_boss->foundation),"Original lockout leaked foundation FX");
+    require(!build_classic_boss_moment_banner_view(
+        orig_boss->foundation,orig_boss->state,ClassicLanguage::english,false).active,
+        "Original lockout rendered Boss Moment banner");
+    present(renderer,960,*orig_boss,true,{},false);
+    const auto locked_bytes=read_surface_bytes(surface);
+    require(locked_bytes==base_bytes,"Classic Original --preview-boss-moment altered pixels");
+
+    // 3. Rebirth story mode unlocks Boss Moment FX, lighting, and trilingual EN/AR(RTL) banners.
+    Options rb_opts=options;
+    rb_opts.difficulty="story";
+    rb_opts.boss_moment_preview=true;
+    auto rb_en=std::make_unique<Match>();
+    load(*rb_en,rb_opts);
+    require(!rb_en->foundation.original_rules_locked(),"Rebirth difficulty did not unlock foundation rules");
+    require(classic_foundation_has_active_fx(rb_en->foundation),"Rebirth boss preview did not activate FX");
+    require(rb_en->foundation.active_boss_banner().has_value(),"Rebirth boss preview missing active banner");
+    present(renderer,960,*rb_en,true,{},false);
+    const auto rb_en_bytes=read_surface_bytes(surface);
+    require(rb_en_bytes!=base_bytes,"Rebirth Boss Moment preview did not render FX onto SDL surface");
+
+    rb_opts.language=ClassicLanguage::arabic;
+    auto rb_ar=std::make_unique<Match>();
+    load(*rb_ar,rb_opts);
+    const auto bm_ar=build_classic_boss_moment_banner_view(
+        rb_ar->foundation,rb_ar->state,ClassicLanguage::arabic,true);
+    require(bm_ar.active && bm_ar.right_to_left,"AR Boss Moment banner not RTL");
+    present(renderer,960,*rb_ar,true,{},false);
+    const auto rb_ar_bytes=read_surface_bytes(surface);
+    require(rb_ar_bytes!=rb_en_bytes,"AR(RTL) Boss Moment render matched EN frame");
+}
 }
 
 int main(int argc,char** argv) {
@@ -825,6 +907,7 @@ int main(int argc,char** argv) {
         check_keybind_rebind_and_frontend_stage_jump(renderer.get(),surface.get(),options);
         check_duel_action_card_and_campaign_loop(renderer.get(),surface.get(),options);
         check_duel_cutin_presenter_beats(renderer.get(),surface.get(),options);
+        check_foundation_host_cli_lockout_and_boss_preview(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

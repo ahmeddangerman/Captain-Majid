@@ -10,6 +10,7 @@
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_fixture_content.hpp"
 #include "captain/classic_fixture_roster.hpp"
+#include "captain/classic_host_foundation_runtime.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/classic_original_password.hpp"
 #include "captain/classic_result.hpp"
@@ -43,6 +44,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -400,6 +402,9 @@ struct App {
  ClassicDuelCutInPresenter duel_cutin{};
  ClassicHostOfflineExtras extras{};
  ClassicHostModManager mod_manager{};
+ ClassicFoundationHostConfig foundation_config{};
+ mutable ClassicHostFoundationRuntime foundation{};
+ bool foundation_boss_preview=false;
  std::optional<ClassicModHookResult> mod_hook_banner{};
  unsigned mod_banner_ticks=0u;
  ClassicAudioMixer audio_mixer{};
@@ -2635,6 +2640,51 @@ void render_classic_pass_target_highlight(HDC dc,const App& app,const MatchRunti
   label(dc,hl.receiver_badge,bx+10,by+4,bw-20,20,14,gold,true,centered,true);
  }
 }
+void render_classic_boss_moment_banner(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
+ const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+ const auto bm=build_classic_boss_moment_banner_view(
+  app.foundation,state,language,rebirth_fx,app.mod_manager.name_overrides(language));
+ if(!bm.active)return;
+ const bool rtl=bm.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const bool top_busy=app.duel_cutin.active() ||
+                     app.extras.duel_overlay().build_snapshot(state,language).active ||
+                     app.extras.build_period_banner(state,app.classic_flow,language).active;
+ const int bw=top_busy ? 410 : std::min(560,pitch_w-32);
+ const int bh=52;
+ const int bx=pitch_left+(pitch_w-bw)/2;
+ const int by=top_busy ? (pitch_y+pitch_h-bh-68) : (pitch_y+10);
+ const COLORREF bg=RGB(22,18,46);
+ const COLORREF bd=bm.tier>=2u ? gold : RGB(96,214,255);
+ fill(dc,bx,by,bw,bh,bg);
+ outline(dc,bx,by,bw,bh,bd,2);
+ outline(dc,bx+3,by+3,bw-6,bh-6,RGB(96,196,255),1);
+ constexpr int badge_w=172;
+ const int badge_x=rtl ? (bx+bw-12-badge_w) : (bx+12);
+ const int title_x=rtl ? (bx+12) : (badge_x+badge_w+10);
+ const int title_w=std::max(120,bw-24-badge_w-10);
+ fill(dc,badge_x,by+7,badge_w,20,RGB(88,36,96));
+ outline(dc,badge_x,by+7,badge_w,20,bd,1);
+ label(dc,bm.badge_label,badge_x+4,by+9,badge_w-8,16,11,gold,true,centered,true);
+ label(dc,bm.title_line,title_x,by+7,title_w,20,14,RGB(255,244,196),true,aligned,true);
+ label(dc,bm.detail_line,bx+12,by+30,bw-24,16,12,RGB(178,232,255),false,aligned,true);
+}
+ClassicPresentViewport classic_foundation_viewport(
+  int pitch_left,int org_x,int org_y,double scale_x,double scale_y) noexcept {
+ ClassicPresentViewport vp{};
+ vp.content_x=org_x+static_cast<int>(std::lround(static_cast<double>(pitch_left)*scale_x));
+ vp.content_y=org_y+static_cast<int>(std::lround(static_cast<double>(pitch_y)*scale_y));
+ vp.content_width=std::max(1,static_cast<int>(std::lround(static_cast<double>(pitch_w)*scale_x)));
+ vp.content_height=std::max(1,static_cast<int>(std::lround(static_cast<double>(pitch_h)*scale_y)));
+ vp.logical_width=256;
+ vp.logical_height=240;
+ return vp;
+}
+const agy::ScriptHookRegistry* classic_foundation_script_registry(const App& app) noexcept {
+ return app.mod_manager.has_scripts() ? &app.mod_manager.script_registry() : nullptr;
+}
 void render_classic_radar_minimap(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
  const auto radar=app.extras.build_radar_minimap_view(state,language,app.mod_manager.name_overrides(language));
  const bool rtl=is_classic_rtl(language);
@@ -3052,6 +3102,7 @@ void render(HDC dc,const App& app) {
  }
  render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
  render_classic_radar_minimap(dc,app,state,language,pitch_left);
+ render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
  if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
   const int banner_width=banner.right-banner.left;
@@ -4354,6 +4405,9 @@ void render(HDC dc,const App& app) {
     !app.extras.campaign_loop().intro_active() &&
     !app.extras.build_period_banner(state,app.classic_flow,language).active &&
     !app.duel_cutin.active() &&
+    !build_classic_boss_moment_banner_view(
+      app.foundation,state,language,app.extras.difficulty().id!=agy::DifficultyProfileId::original,
+      app.mod_manager.name_overrides(language)).active &&
     !app.extras.duel_overlay().build_snapshot(state,language).active) {
   const auto banner_msg=app.mod_manager.format_hook_banner(*app.mod_hook_banner,language);
   if(!banner_msg.empty()) {
@@ -4556,18 +4610,32 @@ void render_check(const App& app,const std::filesystem::path& destination) {
  const auto previous=SelectObject(dc,bitmap);
  const auto fx=app.story.current_screen_fx();
  const auto cfx=app.duel_cutin.current_screen_fx();
- const int sx=fx.shake_active() ? fx.shake_offset_x : cfx.shake_offset_x;
- const int sy=fx.shake_active() ? fx.shake_offset_y : cfx.shake_offset_y;
+ const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+ const auto fcam=(app.foundation.is_initialized() && rebirth_fx)
+  ? app.foundation.ecs().active_camera_impulse()
+  : CameraImpulse{};
+ const int sx=fx.shake_active() ? fx.shake_offset_x : (cfx.shake_active() ? cfx.shake_offset_x : static_cast<int>(std::lround(fcam.shake_x)));
+ const int sy=fx.shake_active() ? fx.shake_offset_y : (cfx.shake_active() ? cfx.shake_offset_y : static_cast<int>(std::lround(fcam.shake_y)));
  const auto flash_a=std::max(fx.flash_alpha,cfx.flash_alpha);
+ const int ox=(app.aspect ? (frame.width-width)/2 : 0)+sx;
+ const int oy=(app.aspect ? (frame.height-height)/2 : 0)+sy;
  if(app.aspect || sx!=0 || sy!=0) {
   fill(dc,0,0,frame.width,frame.height,RGB(0,0,0));
-  const int ox=(app.aspect ? (frame.width-width)/2 : 0)+sx;
-  const int oy=(app.aspect ? (frame.height-height)/2 : 0)+sy;
   SetViewportOrgEx(dc,ox,oy,nullptr);
  }
  render(dc,app);
  SetViewportOrgEx(dc,0,0,nullptr);
  GdiFlush();
+ if(!app.practice && !app.playback && app.foundation.is_initialized() &&
+    (classic_foundation_has_active_fx(app.foundation) ||
+     app.foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+  const int pleft=pitch_x+(is_classic_rtl(app.classic_language) ? rtl_pitch_shift : 0);
+  auto fx_surface=ClassicRgbaSurface::wrap_external(
+   pixels,frame.width,frame.height,frame.width*4,ClassicPixelFormat::bgra8888);
+  const auto vp=classic_foundation_viewport(pleft,ox,oy,1.0,1.0);
+  (void)app.foundation.render_fx_and_lighting(
+   fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
+ }
  if(!app.practice && !app.playback && flash_a>0u) {
   apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(pixels),frame.width,frame.height,flash_a);
  }
@@ -4635,6 +4703,12 @@ void advance_classic(App& app) {
    app.state);
   app.extras.push_highlight_frame(app.state);
   app.duel_cutin.observe_step(result->events,*previous,app.state,&app.audio_mixer);
+  const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+  app.foundation.set_original_rules_locked(!rebirth_fx);
+  app.foundation.consume_match_step(
+   app.state,*result,classic_foundation_script_registry(app),rebirth_fx,1.0f/60.0f,
+   rebirth_fx && app.extras.selected_campaign_stage()>0u);
+  clamp_classic_foundation_fx_transforms_to_pitch(app.foundation,app.state,rebirth_fx);
   app.extras.sync_host_audio_state(app.state,app.classic_flow,app.story.active(),result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
   app.extras.mutable_campaign_loop().observe_match_state(
@@ -6163,6 +6237,15 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       }
      } else {
       const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+      const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
+      app->foundation.set_original_rules_locked(!rebirth_fx);
+      app->foundation.begin_frame();
+      const bool sup_changed=app->foundation.poll_supervisory()>0u;
+      bool foundation_ticked=sup_changed;
+      if(paced.nmi_frames>0u && rebirth_fx && classic_foundation_has_active_fx(app->foundation)) {
+       app->foundation.ecs().step_presentation(static_cast<float>(paced.nmi_frames)/60.0f);
+       foundation_ticked=true;
+      }
       const bool was_rewinding=app->extras.is_rewinding();
       const bool was_theater=app->extras.replay_theater().active();
       const bool was_story_active=app->story.active();
@@ -6215,7 +6298,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       }
       app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),app->last_pass,app->audio_mixer);
       app->wave_out.pump(app->audio_mixer);
-      if(!paced.logic_steps && !cutin_ticked && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
+      app->foundation.end_frame(60.0);
+      if(!paced.logic_steps && !cutin_ticked && !foundation_ticked && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
      }
     }
    } catch(const std::exception& error){app->paused=true;app->clear_buttons();app->problem=std::wstring(classic_pick(app->classic_language,L"Stopped: ",L"\u062A\u0648\u0642\u0641: ",L"\u505C\u6B62: "))+widen(error.what());}
@@ -6238,10 +6322,16 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     const int view_w=std::max(1,static_cast<int>(width*scale)),view_h=std::max(1,static_cast<int>(height*scale));
     const auto fx=app->story.current_screen_fx();
     const auto cfx=app->duel_cutin.current_screen_fx();
-    const int sx=fx.shake_active() ? fx.shake_offset_x : cfx.shake_offset_x;
-    const int sy=fx.shake_active() ? fx.shake_offset_y : cfx.shake_offset_y;
+    const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
+    const auto fcam=(app->foundation.is_initialized() && rebirth_fx)
+     ? app->foundation.ecs().active_camera_impulse()
+     : CameraImpulse{};
+    const int sx=fx.shake_active() ? fx.shake_offset_x : (cfx.shake_active() ? cfx.shake_offset_x : static_cast<int>(std::lround(fcam.shake_x)));
+    const int sy=fx.shake_active() ? fx.shake_offset_y : (cfx.shake_active() ? cfx.shake_offset_y : static_cast<int>(std::lround(fcam.shake_y)));
     const auto flash_a=std::max(fx.flash_alpha,cfx.flash_alpha);
-    SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,(w-view_w)/2+sx,(h-view_h)/2+sy,nullptr);
+    const int org_x=(w-view_w)/2+sx;
+    const int org_y=(h-view_h)/2+sy;
+    SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,org_x,org_y,nullptr);
     render(memory,*app);
     POINT banner_pixels[2]{};
     bool have_banner=false;
@@ -6253,6 +6343,19 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     }
     SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
     GdiFlush();
+    if(!app->practice && !app->playback && app->foundation.is_initialized() &&
+       app->backbuffer_cache.back_bits &&
+       (classic_foundation_has_active_fx(app->foundation) ||
+        app->foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+     const int pleft=pitch_x+(is_classic_rtl(app->classic_language) ? rtl_pitch_shift : 0);
+     auto fx_surface=ClassicRgbaSurface::wrap_external(
+      app->backbuffer_cache.back_bits,w,h,w*4,ClassicPixelFormat::bgra8888);
+     const double sc_x=static_cast<double>(view_w)/static_cast<double>(width);
+     const double sc_y=static_cast<double>(view_h)/static_cast<double>(height);
+     const auto vp=classic_foundation_viewport(pleft,org_x,org_y,sc_x,sc_y);
+     (void)app->foundation.render_fx_and_lighting(
+      fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
+    }
     if(!app->practice && !app->playback && flash_a>0u && app->backbuffer_cache.back_bits) {
      apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(app->backbuffer_cache.back_bits),w,h,flash_a);
     }
@@ -6590,6 +6693,27 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-pk-shootout" && !launch_pk_shootout_preview)launch_pk_shootout_preview=true;
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
+   else if(option==L"--preview-boss-moment" && !app->foundation_boss_preview)app->foundation_boss_preview=true;
+   else if(option==L"--supervisory-port" || option.rfind(L"--supervisory-port=",0)==0u) {
+    std::vector<std::string> ftoks{narrow_ascii(option.c_str())};
+    if(option==L"--supervisory-port") {
+     if(i>=argc)throw std::invalid_argument("Missing value after --supervisory-port");
+     ftoks.push_back(narrow_ascii(argv[i++]));
+    }
+    std::string ferr;
+    if(!parse_classic_foundation_cli_tokens(ftoks,app->foundation_config,ferr))
+     throw std::invalid_argument(ferr);
+   }
+   else if(option==L"--renderer" || option.rfind(L"--renderer=",0)==0u) {
+    std::vector<std::string> ftoks{narrow_ascii(option.c_str())};
+    if(option==L"--renderer") {
+     if(i>=argc)throw std::invalid_argument("Missing value after --renderer");
+     ftoks.push_back(narrow_ascii(argv[i++]));
+    }
+    std::string ferr;
+    if(!parse_classic_foundation_cli_tokens(ftoks,app->foundation_config,ferr))
+     throw std::invalid_argument(ferr);
+   }
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
     if(mode==L"fit")camera_mode=ClassicCameraMode::fit_pitch;
@@ -6773,6 +6897,24 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    (void)fire_classic_mod_hook(
     app->mod_manager,app->extras,app->state,classic_period_number(app->state,app->classic_flow),
     agy::ScriptHook::on_kickoff,app->mod_hook_banner,app->mod_banner_ticks);
+  }
+  app->foundation_config.canvas_width=width;
+  app->foundation_config.canvas_height=height;
+  app->foundation_config.pixel_format=ClassicPixelFormat::bgra8888;
+  app->foundation_config.original_rules_locked=(app->extras.difficulty().id==agy::DifficultyProfileId::original);
+  if(!app->foundation.initialize(app->foundation_config))
+   throw std::runtime_error("Cannot initialize Classic host foundation runtime");
+  (void)app->foundation.cache_match_content(app->content);
+  if(app->foundation.stage_cache()!=nullptr && app->extras.selected_campaign_stage()<34u) {
+   MatchContent stage_cached=app->content;
+   (void)app->foundation.resolve_cached_stage_content(
+    app->extras.selected_campaign_stage(),app->content,stage_cached);
+  }
+  if(app->foundation_boss_preview) {
+   const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
+   trigger_classic_foundation_boss_moment_preview(
+    app->foundation,app->state,classic_foundation_script_registry(*app),
+    rebirth_fx,true);
   }
   }
   if(render_output){app->paused=app->extras.focus_loss_paused();render_check(*app,*render_output);LocalFree(argv);return 0;}

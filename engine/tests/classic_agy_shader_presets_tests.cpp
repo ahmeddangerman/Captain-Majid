@@ -4128,6 +4128,90 @@ void test_duel_cutin_presenter_and_sfx() {
     CHECK(!captain::classic_duel_cutin_has_interactive_menu(next_state.session));
 }
 
+void test_foundation_host_boss_moment_and_lockout() {
+    ++g_groups;
+
+    // CLI parser accepts --renderer sw|gl|auto and --supervisory-port while rejecting bad values.
+    {
+        captain::ClassicFoundationHostConfig cfg{};
+        std::string err;
+        CHECK(captain::parse_classic_foundation_cli_tokens(
+            {"--renderer", "auto", "--supervisory-port", "47812"}, cfg, err));
+        CHECK(err.empty());
+        CHECK(cfg.renderer_mode == captain::ClassicFoundationRendererMode::auto_select);
+        CHECK(cfg.supervisory_port.has_value() && *cfg.supervisory_port == 47812u);
+
+        CHECK(captain::parse_classic_foundation_cli_tokens(
+            {"--renderer=sw", "--supervisory-port=0"}, cfg, err));
+        CHECK(cfg.renderer_mode == captain::ClassicFoundationRendererMode::sw);
+        CHECK(cfg.supervisory_port.has_value() && *cfg.supervisory_port == 0u);
+
+        CHECK(!captain::parse_classic_foundation_cli_tokens({"--renderer", "vulkan"}, cfg, err));
+        CHECK(!err.empty());
+    }
+
+    auto state = std::make_unique<captain::MatchRuntimeState>();
+    state->session.phase = captain::FieldSessionPhase::control_ready;
+    state->session.current.field.ball_owner = 10u;
+    state->session.current.field.ball_x = 128u;
+    state->session.current.field.ball_y = 128u;
+    state->session.current.field.roster[10].type = 1u;
+
+    captain::ClassicHostFoundationRuntime runtime;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.canvas_width = 640;
+    cfg.canvas_height = 480;
+    cfg.pixel_format = captain::ClassicPixelFormat::bgra8888;
+    cfg.original_rules_locked = true;
+    CHECK(runtime.initialize(cfg));
+
+    // Classic Original lockout prevents Boss Moment FX & banner while keeping crisp surface byte-identical.
+    captain::trigger_classic_foundation_boss_moment_preview(runtime, *state, nullptr, false, true);
+    CHECK(runtime.original_rules_locked());
+    CHECK(!captain::classic_foundation_has_active_fx(runtime));
+    CHECK(runtime.ecs().boss_auras().size() == 0u);
+    CHECK(!runtime.active_boss_banner().has_value());
+    CHECK(!captain::build_classic_boss_moment_banner_view(
+        runtime, *state, captain::ClassicLanguage::english, false).active);
+
+    auto baseline = captain::ClassicRgbaSurface::create(160, 120, captain::ClassicPixelFormat::bgra8888);
+    baseline.clear(captain::ClassicRgbaColor{33u, 101u, 70u, 255u});
+    const std::vector<std::uint8_t> expected_bytes = baseline.pixels;
+    captain::ClassicPresentViewport vp{};
+    vp.content_x = 0;
+    vp.content_y = 0;
+    vp.content_width = 160;
+    vp.content_height = 120;
+    vp.logical_width = 256;
+    vp.logical_height = 240;
+    const auto crisp = captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel);
+    CHECK(runtime.render_fx_and_lighting(baseline, vp, crisp));
+    CHECK(baseline.pixels == expected_bytes);
+
+    // Unlocking Rebirth mode activates Boss Moment archetype FX, active_boss_banner, and pixel output.
+    captain::trigger_classic_foundation_boss_moment_preview(runtime, *state, nullptr, true, true);
+    CHECK(!runtime.original_rules_locked());
+    CHECK(captain::classic_foundation_has_active_fx(runtime));
+    CHECK(runtime.ecs().boss_auras().size() > 0u);
+    CHECK(runtime.ecs().point_lights().size() > 0u);
+    CHECK(runtime.ecs().particles().size() > 0u);
+    CHECK(runtime.active_boss_banner().has_value());
+
+    const auto bm_en = captain::build_classic_boss_moment_banner_view(
+        runtime, *state, captain::ClassicLanguage::english, true);
+    const auto bm_ar = captain::build_classic_boss_moment_banner_view(
+        runtime, *state, captain::ClassicLanguage::arabic, true);
+    const auto bm_ja = captain::build_classic_boss_moment_banner_view(
+        runtime, *state, captain::ClassicLanguage::japanese, true);
+    CHECK(bm_en.active && !bm_en.right_to_left && !bm_en.title_line.empty());
+    CHECK(bm_ar.active && bm_ar.right_to_left && bm_ar.badge_label.find(L'\u200e') != std::wstring::npos);
+    CHECK(bm_ja.active && !bm_ja.right_to_left && !bm_ja.title_line.empty());
+    CHECK(bm_en.title_line != bm_ar.title_line && bm_ar.title_line != bm_ja.title_line);
+
+    CHECK(runtime.render_fx_and_lighting(baseline, vp, crisp));
+    CHECK(baseline.pixels != expected_bytes);
+}
+
 } // namespace
 
 int main() {
@@ -4184,6 +4268,7 @@ int main() {
         test_block98_rival_intro_difficulty_effect_pill();
         test_block100_post_match_milestone_badges();
         test_duel_cutin_presenter_and_sfx();
+        test_foundation_host_boss_moment_and_lockout();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "captain/classic_agy_sprite_pack.hpp"
+#include "captain/classic_host_foundation_runtime.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/control_session.hpp"
 #include "captain/match_runtime.hpp"
@@ -963,5 +964,192 @@ private:
     std::optional<BeatRecord> active_beat_{};
     std::deque<BeatRecord> queue_{};
 };
+
+struct ClassicBossMomentBannerView {
+    bool active = false;
+    bool right_to_left = false;
+    std::uint8_t tier = 1u;
+    std::uint8_t actor_id = 0u;
+    std::wstring badge_label{};
+    std::wstring title_line{};
+    std::wstring detail_line{};
+};
+
+inline bool classic_foundation_has_active_fx(const ClassicHostFoundationRuntime& foundation) noexcept {
+    if (!foundation.is_initialized()) {
+        return false;
+    }
+    const auto& ecs = foundation.ecs();
+    const EnvironmentLightingState env = ecs.active_environment_lighting();
+    const bool env_active =
+        std::abs(env.ambient_r - 1.0f) > 0.001f ||
+        std::abs(env.ambient_g - 1.0f) > 0.001f ||
+        std::abs(env.ambient_b - 1.0f) > 0.001f ||
+        std::abs(env.ambient_intensity - 1.0f) > 0.001f ||
+        env.flash_alpha > 0.001f ||
+        env.vignette_boost > 0.001f ||
+        env.desaturate > 0.001f;
+    return env_active ||
+           ecs.point_lights().size() > 0u ||
+           ecs.particles().size() > 0u ||
+           ecs.boss_auras().size() > 0u;
+}
+
+inline void trigger_classic_foundation_boss_moment_preview(
+    ClassicHostFoundationRuntime& foundation,
+    const MatchRuntimeState& state,
+    const agy::ScriptHookRegistry* script_registry,
+    bool allow_rebirth_fx,
+    bool is_boss_stage = true) {
+    if (!foundation.is_initialized()) {
+        return;
+    }
+    foundation.set_original_rules_locked(!allow_rebirth_fx);
+
+    MatchStepResult preview_step{};
+    preview_step.state = state;
+    MatchEvent ev{};
+    ev.presentation.kind = ControlPresentationKind::script;
+    ev.presentation.id = 50u;
+    preview_step.events.push_back(ev);
+
+    foundation.consume_match_step(
+        state, preview_step, script_registry, allow_rebirth_fx, 0.016f, is_boss_stage);
+
+    if (!allow_rebirth_fx || foundation.original_rules_locked()) {
+        foundation.ecs().point_lights().clear();
+        foundation.ecs().particles().clear();
+        foundation.ecs().boss_auras().clear();
+        return;
+    }
+
+    auto& ecs = foundation.ecs();
+    const auto& field = state.session.current.field;
+    const std::uint8_t owner = (field.ball_owner >= 1u && field.ball_owner <= 21u)
+        ? field.ball_owner
+        : std::uint8_t{10u};
+    const EntityId target_entity = (owner >= 1u && owner <= 21u)
+        ? (kFieldPlayerEntityBase + static_cast<EntityId>(owner))
+        : kBallEntityId;
+
+    float fx_x = (field.ball_x >= 48u && field.ball_x <= 208u)
+        ? static_cast<float>(field.ball_x)
+        : 128.0f;
+    float fx_y = (field.ball_y >= 80u && field.ball_y <= 176u)
+        ? static_cast<float>(field.ball_y)
+        : 120.0f;
+    if (const auto tx = ecs.transforms().read(target_entity);
+        tx.has_value() && tx->x >= 48.0f && tx->x <= 208.0f && tx->y >= 80.0f && tx->y <= 176.0f) {
+        fx_x = tx->x;
+        fx_y = tx->y;
+    }
+
+    ecs.boss_auras().clear();
+    ecs.point_lights().clear();
+    ecs.particles().clear();
+    ecs.transforms().upsert(target_entity, Transform2D{fx_x, fx_y, 1.0f, 1.0f, 0.0f, 20u});
+
+    (void)foundation.trigger_boss_moment_archetype(
+        agy::BossMomentArchetype::overdrive_aura, target_entity);
+    ecs.step_presentation(0.06f);
+}
+
+inline void clamp_classic_foundation_fx_transforms_to_pitch(
+    ClassicHostFoundationRuntime& foundation,
+    const MatchRuntimeState& state,
+    bool allow_rebirth_fx) {
+    if (!allow_rebirth_fx || foundation.original_rules_locked() || !foundation.is_initialized()) {
+        return;
+    }
+    auto& ecs = foundation.ecs();
+    const auto& field = state.session.current.field;
+    const float fallback_x = (field.ball_x >= 48u && field.ball_x <= 208u)
+        ? static_cast<float>(field.ball_x)
+        : 128.0f;
+    const float fallback_y = (field.ball_y >= 80u && field.ball_y <= 176u)
+        ? static_cast<float>(field.ball_y)
+        : 120.0f;
+    const auto ensure_in_pitch = [&](EntityId entity) {
+        const auto tx = ecs.transforms().read(entity);
+        if (!tx.has_value() || tx->x < 48.0f || tx->x > 208.0f || tx->y < 80.0f || tx->y > 176.0f) {
+            ecs.transforms().upsert(entity, Transform2D{fallback_x, fallback_y, 1.0f, 1.0f, 0.0f, 20u});
+        }
+    };
+    for (const EntityId e : ecs.boss_auras().entities) {
+        ensure_in_pitch(e);
+    }
+    for (const EntityId e : ecs.point_lights().entities) {
+        ensure_in_pitch(e);
+    }
+}
+
+inline ClassicBossMomentBannerView build_classic_boss_moment_banner_view(
+    const ClassicHostFoundationRuntime& foundation,
+    const MatchRuntimeState& state,
+    ClassicLanguage language,
+    bool allow_rebirth_fx,
+    const ClassicNameBankOverride* name_overrides = nullptr) {
+    ClassicBossMomentBannerView out{};
+    if (!allow_rebirth_fx || foundation.original_rules_locked() || !foundation.is_initialized()) {
+        return out;
+    }
+    const auto active_banner = foundation.active_boss_banner();
+    const auto& auras = foundation.ecs().boss_auras();
+    std::size_t active_idx = auras.size();
+    for (std::size_t i = 0u; i < auras.size(); ++i) {
+        if (auras.active[i] != 0u &&
+            (active_idx >= auras.size() || auras.tier[i] > auras.tier[active_idx])) {
+            active_idx = i;
+        }
+    }
+    if (!active_banner.has_value() && active_idx >= auras.size()) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(language);
+    const std::uint8_t tier = active_idx < auras.size()
+        ? std::max<std::uint8_t>(1u, auras.tier[active_idx])
+        : std::uint8_t{3u};
+    std::uint8_t actor_id = active_idx < auras.size() ? auras.actor_id[active_idx] : std::uint8_t{255u};
+    if (actor_id >= 22u) {
+        actor_id = (state.session.current.field.ball_owner >= 1u &&
+                    state.session.current.field.ball_owner < 22u)
+            ? state.session.current.field.ball_owner
+            : std::uint8_t{10u};
+    }
+
+    const auto& player = state.session.current.field.roster[actor_id];
+    const std::wstring pname(classic_player_type_name(player.type, language, name_overrides));
+
+    out.active = true;
+    out.right_to_left = rtl;
+    out.tier = tier;
+    out.actor_id = actor_id;
+    out.badge_label = std::wstring(classic_cutin_pick(
+        language,
+        L"BOSS MOMENT \x00B7 TIER ",
+        L"\u0644\u062D\u0638\u0629 \u062D\u0627\u0633\u0645\u0629 \x00B7 \u0645\u0633\u062A\u0648\u0649 ",
+        L"\u30DC\u30B9\u6F14\u51FA \x00B7 TIER ")) +
+        classic_cutin_rtl_num(tier, rtl);
+    if (active_banner.has_value()) {
+        const std::string_view utf8_banner =
+            language == ClassicLanguage::arabic ? active_banner->ar :
+            (language == ClassicLanguage::japanese ? active_banner->ja : active_banner->en);
+        const std::wstring wbanner = classic_story_utf8_to_wide(utf8_banner);
+        out.title_line = pname + L" \x2014 " + wbanner;
+    } else {
+        out.title_line = pname + std::wstring(classic_cutin_pick(
+            language,
+            L" \x2014 Awoken Surge",
+            L" \x2014 \u0627\u0646\u062F\u0641\u0627\u0639 \u0627\u0644\u0642\u0648\u0629 \u0627\u0644\u0643\u0627\u0645\u0646\u0629",
+            L" \x2014 \u899A\u9192\u30AA\u30FC\u30E9\u767A\u52D5"));
+    }
+    out.detail_line = std::wstring(classic_cutin_pick(
+        language,
+        L"Rebirth Aura & Dynamic Stadium Lighting Active",
+        L"\u0647\u0627\u0644\u0629 \u0627\u0644\u062A\u062D\u062F\u064A \u0648\u0625\u0636\u0627\u0621\u0629 \u0627\u0644\u0645\u0644\u0639\u0628 \u0627\u0644\u062F\u064A\u0646\u0627\u0645\u064A\u0643\u064A\u0629 \u0646\u0634\u0637\u0629",
+        L"\u30EA\u30D0\u30FC\u30B9\u30AA\u30FC\u30E9\uFF06\u30B9\u30BF\u30B8\u30A2\u30E0\u52D5\u7684\u30E9\u30A4\u30C6\u30A3\u30F3\u30B0\u6709\u52B9"));
+    return out;
+}
 
 } // namespace captain
