@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -637,43 +638,463 @@ std::string run_single_campaign_sweep(const EnduranceFixture& fx, std::vector<st
     return last_camp;
 }
 
-void test_corrupt_save_containers_reject_atomically() {
-    auto fx = std::make_unique<EnduranceFixture>();
-    auto rt = make_period_end_runtime(5u, 1u, 1u);
-    const auto raw_match = serialize_runtime(*rt, 31u);
-    const auto raw_session = serialize_session(rt->session);
+std::uint32_t match_save_crc32(const std::string& data) {
+    std::uint32_t crc = 0xffffffffu;
+    for (unsigned char c : data) {
+        crc ^= c;
+        for (unsigned i = 0; i < 8u; ++i) {
+            crc = (crc >> 1u) ^ (0xedb88320u & static_cast<std::uint32_t>(-static_cast<std::int32_t>(crc & 1u)));
+        }
+    }
+    return ~crc;
+}
 
-    // Wrong identity must throw on CMJMATCH load.
+void write_le32(std::string& buf, std::size_t offset, std::uint32_t value) {
+    for (std::size_t i = 0; i < 4u; ++i) {
+        buf[offset + i] = static_cast<char>((value >> (8u * i)) & 0xffu);
+    }
+}
+
+std::string build_match_save_packet(std::uint8_t version, const std::string& payload) {
+    std::string out = "CMJMATCH";
+    out.push_back(static_cast<char>(version));
+    out.resize(17u, '\0');
+    write_le32(out, 9u, static_cast<std::uint32_t>(payload.size()));
+    write_le32(out, 13u, match_save_crc32(payload));
+    out.append(payload);
+    return out;
+}
+
+std::string serialize_password_content(const ClassicOriginalPasswordContent& c) {
+    std::string out = "CMJPWD01";
+    const auto byte = [&](std::uint8_t v) { out.push_back(static_cast<char>(v)); };
+    const auto word = [&](std::uint16_t v) {
+        byte(static_cast<std::uint8_t>(v & 0xffu));
+        byte(static_cast<std::uint8_t>(v >> 8u));
+    };
+    for (const auto v : c.level_thresholds) word(v);
+    word(c.encoder_adjacent_cap_word);
+    for (const auto v : c.permutation) byte(v);
+    for (const auto v : c.packed_offsets) byte(v);
+    word(c.checksum_bias);
+    byte(c.mode_threshold);
+    byte(c.restored_mode);
+    byte(c.confirmation_marker);
+    for (const auto v : c.glyph_keys) byte(v);
+    for (const auto v : c.keyboard_positions) byte(v);
+    for (const auto v : c.cursor_styles) byte(v);
+    for (const auto v : c.caret_positions) byte(v);
+    for (const auto v : c.output_positions) byte(v);
+    for (const auto v : c.movement_raw) byte(v);
+    return out;
+}
+
+void assert_match_save_rejected_atomically(
+    const std::string& raw,
+    const MatchContentIdentity& identity,
+    const std::string& baseline_bytes,
+    MatchRuntimeState& target,
+    const char* message,
+    std::uint8_t baseline_identity_byte = 31u) {
     expect_invalid([&] {
-        std::istringstream in(raw_match, std::ios::binary);
-        (void)load_match_save(in, MatchContentIdentity{{99u}});
-    }, "CMJMATCH load accepted mismatched content identity");
+        std::istringstream in(raw, std::ios::binary);
+        target = load_match_save(in, identity);
+    }, message);
+    require(serialize_runtime(target, baseline_identity_byte) == baseline_bytes,
+            "Rejected CMJMATCH load mutated target MatchRuntimeState");
+}
 
-    // Truncated CMJMATCH & CMJSESSION streams must throw cleanly.
-    for (std::size_t len = 0; len < raw_match.size(); len += 47u) {
-        expect_invalid([&] {
-            std::istringstream in(raw_match.substr(0u, len), std::ios::binary);
-            (void)load_match_save(in, MatchContentIdentity{{31u}});
-        }, "Truncated CMJMATCH load was accepted");
-    }
-    for (std::size_t len = 0; len < raw_session.size(); len += 31u) {
-        expect_invalid([&] {
-            std::istringstream in(raw_session.substr(0u, len), std::ios::binary);
-            (void)load_phase_session(in);
-        }, "Truncated CMJSESSION load was accepted");
-    }
+void assert_session_rejected_atomically(
+    const std::string& raw,
+    const std::string& baseline_bytes,
+    PhaseSessionState& target,
+    const char* message) {
+    expect_invalid([&] {
+        std::istringstream in(raw, std::ios::binary);
+        target = load_phase_session(in);
+    }, message);
+    require(serialize_session(target) == baseline_bytes,
+            "Rejected CMJSESSION load mutated target PhaseSessionState");
+}
 
-    // Corrupted CMJCAMP1 magic and stage >= 34 must throw cleanly.
-    ClassicCampaignState camp{};
-    auto raw_camp = serialize_classic_campaign(camp);
-    raw_camp[0] = 'X';
-    expect_invalid([&] { (void)deserialize_classic_campaign(raw_camp); },
-                   "Corrupted CMJCAMP1 magic was accepted");
-    raw_camp = serialize_classic_campaign(camp);
-    raw_camp.pop_back();
-    expect_invalid([&] { (void)deserialize_classic_campaign(raw_camp); },
-                   "Truncated CMJCAMP1 payload was accepted");
+void test_fuzz_match_save_and_phase_session_invariants() {
+    auto fx = std::make_unique<EnduranceFixture>();
+    auto base_rt = make_period_end_runtime(5u, 2u, 1u);
+    auto comp_rt = make_completion_runtime(18u, 1u, 3u, 1u, {}, 5u);
+    const std::array<const MatchRuntimeState*, 2> samples{base_rt.get(), comp_rt.get()};
+
+    auto target_rt = std::make_unique<MatchRuntimeState>(*base_rt);
+    const auto target_rt_bytes = serialize_runtime(*target_rt, 31u);
+    auto target_sess = std::make_unique<PhaseSessionState>(base_rt->session);
+    const auto target_sess_bytes = serialize_session(*target_sess);
+
+    std::mt19937 rng(0x5A17C0DEu);
+
+    for (const auto* sample : samples) {
+        const auto raw_match = serialize_runtime(*sample, 31u);
+        const auto raw_session = serialize_session(sample->session);
+        require(raw_match.size() > 17u + 36u, "Unexpected tiny CMJMATCH sample");
+
+        // 1. Wrong content identity & zero identity rejections.
+        assert_match_save_rejected_atomically(
+            raw_match, MatchContentIdentity{{99u}}, target_rt_bytes, *target_rt,
+            "CMJMATCH load accepted mismatched content identity");
+        expect_invalid([&] {
+            std::istringstream in(raw_match, std::ios::binary);
+            (void)load_match_save(in, MatchContentIdentity{});
+        }, "CMJMATCH load accepted all-zero identity");
+
+        // 2. Every magic byte flip, bad versions, declared size mismatches, truncations, trailing bytes.
+        for (std::size_t i = 0; i < 8u; ++i) {
+            auto bad = raw_match;
+            bad[i] ^= 0x5Au;
+            assert_match_save_rejected_atomically(
+                bad, MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "CMJMATCH load accepted corrupted magic header");
+        }
+        for (std::uint8_t bad_ver : {std::uint8_t{0}, std::uint8_t{22}, std::uint8_t{255}}) {
+            auto bad = raw_match;
+            bad[8] = static_cast<char>(bad_ver);
+            assert_match_save_rejected_atomically(
+                bad, MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "CMJMATCH load accepted unsupported format version");
+        }
+        for (std::uint32_t bad_size : {std::uint32_t{0}, std::uint32_t{15}, std::uint32_t{1024u * 1024u + 1u}, std::uint32_t{0xFFFFFFFFu}}) {
+            auto bad = raw_match;
+            write_le32(bad, 9u, bad_size);
+            assert_match_save_rejected_atomically(
+                bad, MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "CMJMATCH load accepted out-of-bounds declared payload size");
+        }
+        for (std::size_t len = 0; len < raw_match.size(); len += (len < 24u ? 1u : 19u)) {
+            assert_match_save_rejected_atomically(
+                raw_match.substr(0u, len), MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "Truncated CMJMATCH stream was accepted");
+        }
+        assert_match_save_rejected_atomically(
+            raw_match + '\x00', MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+            "CMJMATCH stream with trailing byte was accepted");
+
+        // 3. Single-byte bit flips across header & payload WITHOUT CRC update.
+        for (std::size_t pos = 0; pos < raw_match.size(); pos += 7u) {
+            auto flipped = raw_match;
+            flipped[pos] ^= static_cast<char>(1u << (pos % 8u));
+            assert_match_save_rejected_atomically(
+                flipped, MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "CMJMATCH CRC check failed to reject single-bit corruption");
+        }
+
+        // 4. Adversarial payload mutations WITH valid recomputed CRC32 (bypassing CRC to test structural validators!).
+        const std::uint8_t ver = static_cast<std::uint8_t>(raw_match[8]);
+        const std::string valid_payload = raw_match.substr(17u);
+        {
+            // Zero/oversized session_size inside valid CRC wrapper.
+            auto p0 = valid_payload;
+            write_le32(p0, 32u, 0u);
+            assert_match_save_rejected_atomically(
+                build_match_save_packet(ver, p0), MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "CMJMATCH accepted zero embedded session size");
+
+            auto p_over = valid_payload;
+            write_le32(p_over, 32u, static_cast<std::uint32_t>(valid_payload.size()));
+            assert_match_save_rejected_atomically(
+                build_match_save_packet(ver, p_over), MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "CMJMATCH accepted embedded session size exceeding payload");
+
+            auto p_max = valid_payload;
+            write_le32(p_max, 32u, 0xFFFFFFFFu);
+            assert_match_save_rejected_atomically(
+                build_match_save_packet(ver, p_max), MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "CMJMATCH accepted 0xFFFFFFFF embedded session size");
+        }
+
+        // 4b. Fuzz outer runtime fields (after identity + session) with valid CRC32.
+        const std::size_t outer_offset = 36u + raw_session.size();
+        for (unsigned iter = 0; iter < 300u; ++iter) {
+            auto mutated = valid_payload;
+            const unsigned flips = 1u + (rng() % 4u);
+            for (unsigned f = 0; f < flips; ++f) {
+                const std::size_t idx = outer_offset + (rng() % (mutated.size() - outer_offset));
+                mutated[idx] = static_cast<char>(rng() & 0xffu);
+            }
+            const auto pkt = build_match_save_packet(ver, mutated);
+            try {
+                std::istringstream in(pkt, std::ios::binary);
+                auto loaded = std::make_unique<MatchRuntimeState>(load_match_save(in, MatchContentIdentity{{31u}}));
+                // If an accidental valid structural variant passed, it must re-serialize cleanly.
+                const auto re_bytes = serialize_runtime(*loaded, 31u);
+                require(!re_bytes.empty(), "Valid fuzzed CMJMATCH failed re-serialization");
+            } catch (const std::invalid_argument&) {
+                // Expected clean rejection.
+            }
+            require(serialize_runtime(*target_rt, 31u) == target_rt_bytes,
+                    "CMJMATCH fuzz iteration mutated caller target state");
+        }
+
+        // 5. CMJSESSION direct fuzzing: magic, versions, truncations, trailing bytes, field/slot bounds.
+        for (std::size_t i = 0; i < 10u; ++i) {
+            auto bad = raw_session;
+            bad[i] ^= 0x3Cu;
+            assert_session_rejected_atomically(
+                bad, target_sess_bytes, *target_sess,
+                "CMJSESSION accepted corrupted magic header");
+        }
+        for (std::uint8_t bad_ver : {std::uint8_t{0}, std::uint8_t{'0'}, std::uint8_t{'@'}, std::uint8_t{163}, std::uint8_t{255}}) {
+            auto bad = raw_session;
+            bad[10] = static_cast<char>(bad_ver);
+            assert_session_rejected_atomically(
+                bad, target_sess_bytes, *target_sess,
+                "CMJSESSION accepted unsupported session version");
+        }
+        for (std::size_t len = 0; len < raw_session.size(); len += (len < 20u ? 1u : 17u)) {
+            assert_session_rejected_atomically(
+                raw_session.substr(0u, len), target_sess_bytes, *target_sess,
+                "Truncated CMJSESSION stream was accepted");
+        }
+        assert_session_rejected_atomically(
+            raw_session + '\x01', target_sess_bytes, *target_sess,
+            "CMJSESSION stream with trailing byte was accepted");
+
+        // Nested envelope / invalid envelope length attack on CMJSESSION v158/v159/v162.
+        for (std::uint8_t env_ver : {std::uint8_t{158}, std::uint8_t{159}}) {
+            for (std::uint32_t bad_len : {std::uint32_t{0}, std::uint32_t{4097}, std::uint32_t{0xFFFFFFFFu}}) {
+                std::string crafted = "CMJSESSION";
+                crafted.push_back(static_cast<char>(env_ver));
+                crafted.resize(15u, '\0');
+                write_le32(crafted, 11u, bad_len);
+                assert_session_rejected_atomically(
+                    crafted, target_sess_bytes, *target_sess,
+                    "CMJSESSION envelope accepted out-of-bounds context length");
+            }
+        }
+        {
+            std::string nested162 = "CMJSESSION";
+            nested162.push_back(static_cast<char>(162u));
+            nested162.push_back('\x05');
+            nested162.resize(16u, '\0');
+            write_le32(nested162, 12u, static_cast<std::uint32_t>(raw_session.size()));
+            nested162.append(raw_session);
+            // If raw_session itself starts with v162, nested 162 must be rejected; otherwise force inner 162.
+            std::string inner162 = "CMJSESSION";
+            inner162.push_back(static_cast<char>(162u));
+            inner162.resize(32u, '\0');
+            std::string outer162 = "CMJSESSION";
+            outer162.push_back(static_cast<char>(162u));
+            outer162.push_back('\x03');
+            outer162.resize(16u, '\0');
+            write_le32(outer162, 12u, static_cast<std::uint32_t>(inner162.size()));
+            outer162.append(inner162);
+            assert_session_rejected_atomically(
+                outer162, target_sess_bytes, *target_sess,
+                "CMJSESSION accepted nested v162 physical distance envelope");
+        }
+
+        for (unsigned iter = 0; iter < 500u; ++iter) {
+            auto mutated = raw_session;
+            const unsigned flips = 1u + (rng() % 5u);
+            for (unsigned f = 0; f < flips; ++f) {
+                const std::size_t idx = 10u + (rng() % (mutated.size() - 10u));
+                mutated[idx] = static_cast<char>(rng() & 0xffu);
+            }
+            try {
+                std::istringstream in(mutated, std::ios::binary);
+                auto loaded = std::make_unique<PhaseSessionState>(load_phase_session(in));
+                const auto re_bytes = serialize_session(*loaded);
+                require(!re_bytes.empty(), "Valid fuzzed CMJSESSION failed re-serialization");
+            } catch (const std::invalid_argument&) {
+                // Expected clean rejection.
+            }
+            require(serialize_session(*target_sess) == target_sess_bytes,
+                    "CMJSESSION fuzz iteration mutated caller target state");
+        }
+    }
     (void)fx;
+}
+
+void test_fuzz_campaign_and_original_password_atomicity() {
+    auto fx = std::make_unique<EnduranceFixture>();
+
+    // 1. CMJCAMP1 binary fuzzing with atomic target preservation.
+    ClassicCampaignState valid_camp{};
+    valid_camp.current_stage = 17u;
+    valid_camp.total_matches_played = 17u;
+    valid_camp.retries = 2u;
+    valid_camp.player_levels.fill(5u);
+    valid_camp.player_levels[0] = 0u;
+    const auto raw_camp = serialize_classic_campaign(valid_camp);
+    ClassicCampaignState target_camp = valid_camp;
+    const auto target_camp_bytes = serialize_classic_campaign(target_camp);
+
+    for (std::size_t len = 0; len < raw_camp.size(); ++len) {
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(std::vector<std::uint8_t>(raw_camp.begin(), raw_camp.begin() + static_cast<std::ptrdiff_t>(len))); },
+                       "Truncated CMJCAMP1 was accepted");
+        require(serialize_classic_campaign(target_camp) == target_camp_bytes, "Truncated CMJCAMP1 mutated target");
+    }
+    {
+        auto extended = raw_camp;
+        extended.push_back(0u);
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(extended); },
+                       "Oversized CMJCAMP1 was accepted");
+        require(serialize_classic_campaign(target_camp) == target_camp_bytes, "Oversized CMJCAMP1 mutated target");
+    }
+    for (std::size_t i = 0; i < 8u; ++i) {
+        auto bad = raw_camp;
+        bad[i] ^= 0xFFu;
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(bad); }, "Bad CMJCAMP1 magic accepted");
+    }
+    for (std::uint8_t bad_ver : {std::uint8_t{0}, std::uint8_t{2}, std::uint8_t{255}}) {
+        auto bad = raw_camp;
+        bad[8] = bad_ver;
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(bad); }, "Bad CMJCAMP1 version accepted");
+    }
+    for (std::uint8_t bad_stage : {std::uint8_t{34}, std::uint8_t{63}, std::uint8_t{255}}) {
+        auto bad = raw_camp;
+        bad[9] = bad_stage;
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(bad); }, "Out-of-range CMJCAMP1 stage accepted");
+    }
+    for (std::uint8_t bad_done : {std::uint8_t{2}, std::uint8_t{255}}) {
+        auto bad = raw_camp;
+        bad[10] = bad_done;
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(bad); }, "Invalid CMJCAMP1 completed flag accepted");
+    }
+    {
+        auto bad_p0 = raw_camp;
+        bad_p0[15] = 1u;
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(bad_p0); }, "Nonzero player_type 0 level accepted");
+        auto bad_lvl = raw_camp;
+        bad_lvl[16] = 128u;
+        expect_invalid([&] { target_camp = deserialize_classic_campaign(bad_lvl); }, "Over-7-bit player level accepted");
+        require(serialize_classic_campaign(target_camp) == target_camp_bytes, "Invalid CMJCAMP1 mutated target");
+    }
+    std::mt19937 rng(0xCA391101u);
+    for (unsigned iter = 0; iter < 500u; ++iter) {
+        auto mutated = raw_camp;
+        const unsigned flips = 1u + (rng() % 3u);
+        for (unsigned f = 0; f < flips; ++f) {
+            mutated[rng() % mutated.size()] = static_cast<std::uint8_t>(rng() & 0xffu);
+        }
+        try {
+            target_camp = deserialize_classic_campaign(mutated);
+            const auto re = serialize_classic_campaign(target_camp);
+            require(re == mutated, "Valid mutated CMJCAMP1 failed roundtrip parity");
+            target_camp = valid_camp;
+        } catch (const std::invalid_argument&) {
+            require(serialize_classic_campaign(target_camp) == target_camp_bytes,
+                    "Failed CMJCAMP1 mutated target");
+        }
+    }
+
+    // 2. CMJPWD01 content wire + symbol codec + out-of-range stage >= 34 atomicity.
+    const auto pwd_wire = serialize_password_content(fx->password);
+    require(pwd_wire.size() == 411u, "CMJPWD01 wire length mismatch");
+    for (std::size_t len = 0; len < pwd_wire.size(); len += (len < 16u ? 1u : 29u)) {
+        expect_invalid([&] {
+            std::istringstream in(pwd_wire.substr(0u, len), std::ios::binary);
+            (void)read_classic_original_password_content(in);
+        }, "Truncated CMJPWD01 wire accepted");
+    }
+    expect_invalid([&] {
+        std::istringstream in(pwd_wire + '\x00', std::ios::binary);
+        (void)read_classic_original_password_content(in);
+    }, "Trailing CMJPWD01 wire accepted");
+    for (std::size_t i = 0; i < 8u; ++i) {
+        auto bad = pwd_wire;
+        bad[i] ^= 0x55u;
+        expect_invalid([&] {
+            std::istringstream in(bad, std::ios::binary);
+            (void)read_classic_original_password_content(in);
+        }, "Corrupted CMJPWD01 magic accepted");
+    }
+
+    // Wrong symbol vector lengths and alphabet overflows (>= 64).
+    for (std::size_t len = 0; len <= 22u; ++len) {
+        if (len == 18u) continue;
+        std::vector<std::uint8_t> bad_len(len, 0u);
+        expect_invalid([&] { (void)decode_classic_original_password(bad_len, fx->password); },
+                       "Invalid CMJPWD01 symbol vector length accepted");
+    }
+    for (std::size_t idx = 0; idx < 18u; ++idx) {
+        std::vector<std::uint8_t> bad_sym(18u, 0u);
+        bad_sym[idx] = 64u;
+        expect_invalid([&] { (void)decode_classic_original_password(bad_sym, fx->password); },
+                       "Out-of-alphabet CMJPWD01 symbol accepted");
+    }
+
+    // Valid-checksum CMJPWD01 encoding stage26 in 34..63: mechanical decoder accepts 0..63,
+    // while apply_classic_original_password must reject and preserve target state atomically!
+    ClassicOriginalCampaignContinueState continue_state{};
+    continue_state.campaign = valid_camp;
+    continue_state.campaign_act = 2u;
+    continue_state.opponent_team = 20u;
+    continue_state.home_formation = 1u;
+    continue_state.mode446 = 5u;
+    continue_state.flags448 = 1u;
+    continue_state.misugi44d = 1u;
+    continue_state.home_players.fill({4u, 7u});
+    continue_state.reserve_players.fill({12u, 6u});
+    const auto continue_camp_before = serialize_classic_campaign(continue_state.campaign);
+
+    for (std::uint8_t bad_stage : {std::uint8_t{34}, std::uint8_t{45}, std::uint8_t{63}}) {
+        ClassicOriginalPasswordEncodeInput oob_input{};
+        oob_input.stage26 = bad_stage;
+        oob_input.entropy_e1_e2 = std::array<std::uint8_t, 2>{0x20u, 0x90u};
+        const auto oob_symbols = encode_classic_original_password(oob_input, fx->password);
+        const auto oob_decoded = decode_classic_original_password(
+            std::vector<std::uint8_t>(oob_symbols.begin(), oob_symbols.end()), fx->password);
+        require(oob_decoded && oob_decoded->stage26 == bad_stage,
+                "Mechanical password codec did not roundtrip out-of-campaign stage");
+        expect_invalid([&] {
+            (void)apply_classic_original_password(
+                continue_state, oob_symbols, fx->password, *fx->progression,
+                *fx->match_content.data->experience, *fx->catalog);
+        }, "apply_classic_original_password accepted stage >= 34");
+        require(serialize_classic_campaign(continue_state.campaign) == continue_camp_before &&
+                    continue_state.campaign_act == 2u &&
+                    continue_state.opponent_team == 20u &&
+                    continue_state.home_formation == 1u &&
+                    continue_state.mode446 == 5u &&
+                    continue_state.flags448 == 1u &&
+                    continue_state.misugi44d == 1u &&
+                    continue_state.home_players[0].type == 4u &&
+                    continue_state.reserve_players[0].type == 12u,
+                "Rejected stage >= 34 CMJPWD01 password mutated continue_state");
+    }
+
+    // Valid stage 33 password must succeed, and 300 random symbol corruptions must never mutate on failure.
+    ClassicOriginalPasswordEncodeInput base_pwd{};
+    base_pwd.stage26 = 33u;
+    base_pwd.entropy_e1_e2 = std::array<std::uint8_t, 2>{0x40u, 0xA0u};
+    const auto valid_syms = encode_classic_original_password(base_pwd, fx->password);
+    for (unsigned iter = 0; iter < 300u; ++iter) {
+        auto mutated = valid_syms;
+        const unsigned flips = 1u + (rng() % 3u);
+        for (unsigned f = 0; f < flips; ++f) {
+            const std::size_t pos = rng() % mutated.size();
+            mutated[pos] = static_cast<std::uint8_t>((mutated[pos] + 1u + (rng() % 63u)) % 64u);
+        }
+        const auto saved_camp = serialize_classic_campaign(continue_state.campaign);
+        const auto saved_team = continue_state.opponent_team;
+        const auto saved_act = continue_state.campaign_act;
+        try {
+            const bool accepted = apply_classic_original_password(
+                continue_state, mutated, fx->password, *fx->progression,
+                *fx->match_content.data->experience, *fx->catalog);
+            if (!accepted) {
+                require(serialize_classic_campaign(continue_state.campaign) == saved_camp &&
+                            continue_state.opponent_team == saved_team &&
+                            continue_state.campaign_act == saved_act,
+                        "Checksum-rejected fuzzed CMJPWD01 mutated continue_state");
+            } else {
+                require(continue_state.campaign.current_stage < 34u,
+                        "Accepted fuzzed CMJPWD01 exceeded stage 33");
+            }
+        } catch (const std::invalid_argument&) {
+            require(serialize_classic_campaign(continue_state.campaign) == saved_camp &&
+                        continue_state.opponent_team == saved_team &&
+                        continue_state.campaign_act == saved_act,
+                    "Rejected fuzzed CMJPWD01 mutated continue_state");
+        }
+    }
 }
 
 void run_all_checks() {
@@ -684,7 +1105,8 @@ void run_all_checks() {
     const auto final_b = run_single_campaign_sweep(*fx, run_b_trace);
     require(final_a == final_b && run_a_trace == run_b_trace,
             "Multi-run 34-stage endurance replay drifted across identical runs");
-    test_corrupt_save_containers_reject_atomically();
+    test_fuzz_match_save_and_phase_session_invariants();
+    test_fuzz_campaign_and_original_password_atomicity();
 }
 
 } // namespace
