@@ -334,6 +334,8 @@ class Editor(QMainWindow):
         self.diff_baseline_button.clicked.connect(lambda: self.diff_against_baseline())
         self.import_mod_button = QPushButton("Import Classic Mod…")
         self.import_mod_button.clicked.connect(lambda: self.import_classic_mod())
+        self.load_exported_pack_button = QPushButton("Load Exported Pack…")
+        self.load_exported_pack_button.clicked.connect(lambda: self.load_exported_mod_pack())
         self.dry_run_difficulty = QComboBox()
         for diff_name in ("story", "original", "hard"):
             self.dry_run_difficulty.addItem(diff_name, diff_name)
@@ -394,6 +396,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.diff_baseline_button)
         mod_actions.addWidget(self.mod_diff_summary_button)
         mod_actions.addWidget(self.import_mod_button)
+        mod_actions.addWidget(self.load_exported_pack_button)
         mod_actions.addWidget(self.arabic_review_button)
         mod_actions.addWidget(self.batch_sync_button)
         mod_actions.addWidget(self.template_gallery_button)
@@ -1033,7 +1036,7 @@ class Editor(QMainWindow):
             if not chosen:
                 return None
             folder = chosen
-        bundle = studio.import_classic_mod_bundle(folder)
+        bundle = studio.load_exported_mod_pack_into_project(folder)
         project = bundle["project"]
         mdata = project.manifest.to_dict()
         self.mod_pack_id.setText(mdata.get("pack_id", "rebirth.classic.mod"))
@@ -1091,10 +1094,15 @@ class Editor(QMainWindow):
             if ch.get("portraits")
         }
         self.audio_routes = dict(bundle.get("audio_routes") or {})
+        self.campaign_bracket_stages = copy.deepcopy(bundle.get("campaign_bracket") or [])
+        self.arabic_csv_refs = dict(bundle.get("arabic_csv_refs") or {})
         self.validate_classic_script()
         self.update_character_preview()
-        self.status.setText(f"Imported Classic Mod Pack from {Path(folder).name}.")
+        self.status.setText(bundle.get("summary") or f"Imported Classic Mod Pack from {Path(folder).name}.")
         return bundle
+
+    def load_exported_mod_pack(self, folder=None):
+        return self.import_classic_mod(folder)
 
     def build_classic_stage_overrides(self):
         if not self.stage_override_enabled.isChecked():

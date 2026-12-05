@@ -1697,6 +1697,37 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_load_exported_pack_roundtrip(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.load_exported_pack_button.text(), "Load Exported Pack…")
+            window.mod_pack_id.setText("rebirth.block73.roundtrip")
+            window.campaign_bracket_stages = list(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+            exported = root / "rebirth_b73_pack"
+            window.export_classic_mod_to(exported)
+
+            window.mod_pack_id.setText("temporary.dirty.id")
+            window.campaign_bracket_stages = []
+            loaded = window.load_exported_mod_pack(exported)
+            self.assertTrue(loaded["validator_report"]["valid"])
+            self.assertEqual(window.mod_pack_id.text(), "rebirth.block73.roundtrip")
+            self.assertEqual(len(window.campaign_bracket_stages), len(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
+
+            corrupt = root / "bad_rebirth_pack"
+            corrupt.mkdir()
+            with self.assertRaises(studio.ValidationError):
+                window.load_exported_mod_pack(corrupt)
+            self.assertEqual(window.mod_pack_id.text(), "rebirth.block73.roundtrip")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

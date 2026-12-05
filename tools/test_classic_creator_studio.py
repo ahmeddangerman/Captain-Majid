@@ -3127,6 +3127,80 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             batch_fit = studio.preview_arabic_line_fit_diagnostics("", rows=rev_rows)
             self.assertEqual(batch_fit["checked_count"], len(rev_rows))
 
+    def test_block73_safe_exported_mod_reimport_and_batch_approve(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            proj = make_project(True)
+            manifest_dict = proj.manifest.to_dict()
+            manifest_dict["description"] = {"en": "Roundtrip test mod", "ar": "تعديل اختبار", "ja": "テスト"}
+            proj = studio.StudioProject(
+                manifest=studio.ModManifest.from_dict(manifest_dict),
+                scenes=proj.scenes,
+                characters=proj.characters,
+                scripts=proj.scripts,
+                asset_root=proj.asset_root,
+            )
+            lineup = studio.default_team_lineup()
+            kit_res = studio.apply_team_kit_palette_to_project(
+                proj,
+                {"home_primary": "#A51C30", "home_trim": "#FFFFFF"},
+                team_lineup=lineup,
+            )
+            rules = studio.normalize_and_clamp_rules_config(
+                {"preset": "hard", "halftime_recovery_percent": 65, "carrier_speed_scale_permille": 1250}
+            )["rules"]
+            stages = [studio.validate_stage_override({"stage_id": 0, "opponent_team_id": 4, "half_length_ticks": 210})]
+            wav_bytes, _ = studio.synthesize_classic_cue_wav("keeper_catch", sample_rate=44100)
+            routes = {"keeper_catch": {"mode": "wav", "wav_path": "audio_pack/keeper_catch.wav", "wav_bytes": wav_bytes}}
+            exported = root / "roundtrip_exported"
+            studio.export_classic_mod_pack(
+                proj,
+                exported,
+                root,
+                team_lineup=kit_res["team_lineup"],
+                rules_config=rules,
+                stage_overrides=stages,
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+                audio_routes=routes,
+            )
+
+            reloaded = studio.load_exported_mod_pack_into_project(exported)
+            self.assertEqual(reloaded["project"].manifest.to_dict()["pack_id"], proj.manifest.to_dict()["pack_id"])
+            self.assertEqual(reloaded["team_lineup"]["primary_rgb"], {"r": 165, "g": 28, "b": 48})
+            self.assertEqual(reloaded["rules_config"]["halftime_recovery_percent"], 65)
+            self.assertEqual(len(reloaded["stage_overrides"]), 1)
+            self.assertEqual(len(reloaded["campaign_bracket"]), len(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
+            self.assertIn("keeper_catch", reloaded["audio_routes"])
+            self.assertTrue(reloaded["validator_report"]["valid"])
+
+            # Traversal & corrupt pack rejection without mutating disk
+            bad_trav = root / "bad_traversal"
+            studio.clone_starter_kit_workspace(bad_trav, project_name="Bad Trav", preset_id="classic_mod_kit")
+            manifest_path = bad_trav / "manifest.json"
+            mdoc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            mdoc["layers"]["rules"] = "../secret.json"
+            before_bytes = json.dumps(mdoc, ensure_ascii=False, indent=2).encode("utf-8")
+            manifest_path.write_bytes(before_bytes)
+            with self.assertRaises(studio.ValidationError):
+                studio.load_exported_mod_pack_into_project(bad_trav)
+            self.assertEqual(manifest_path.read_bytes(), before_bytes)
+
+            # Atomic Arabic batch approve validation without filling empty rows
+            sample_rows = [
+                {"id": "m1", "category": "special_move", "english": "Drive Shot", "japanese": "ドライブ",
+                 "current_arabic_draft": "التسديدة اللولبية", "human_approved_arabic_dub": "", "notes": ""},
+                {"id": "m2", "category": "special_move", "english": "Tiger Shot", "japanese": "タイガー",
+                 "current_arabic_draft": "تسديدة النمر", "human_approved_arabic_dub": "", "notes": ""},
+            ]
+            with self.assertRaises(studio.ValidationError):
+                studio.validate_and_batch_approve_arabic_rows(sample_rows, {"m1": "Latin Only"})
+            updated, rep = studio.validate_and_batch_approve_arabic_rows(sample_rows, {"m1": "الضربة اللولبية"})
+            self.assertEqual(rep["approved_count"], 1)
+            self.assertEqual(rep["preserved_empty_count"], 1)
+            self.assertEqual(updated[0]["human_approved_arabic_dub"], "الضربة اللولبية")
+            self.assertEqual(updated[1]["human_approved_arabic_dub"], "")
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4562,6 +4636,64 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue(rel["validator_valid"])
             self.assertTrue((out_dir / "MOD_RELEASE_SUMMARY.md").is_file())
             self.assertIn(rel["validator_sha256"], window.exporter_tab.report.toPlainText())
+
+    def test_qt_block73_reimport_and_arabic_completion_meter_filter(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        rev_widget = window.arabic_review_tab.review_widget
+        total_rows = len(rev_widget.rows())
+        self.assertGreater(total_rows, 0)
+        self.assertIn("Actors Reviewed:", rev_widget.completion_meter_label.text())
+        self.assertIn("RTL Fit Warnings:", rev_widget.completion_meter_label.text())
+
+        # Batch approve valid Arabic entry with undo-backed restoration + RTL wrap filter
+        target_id = rev_widget.rows()[0]["id"]
+        long_wrap_ar = "التسديدة اللولبية الخارقة المزدوجة في الوقت الإضافي الطويل جدا"
+        res_batch = rev_widget.batch_approve_valid_rows({target_id: long_wrap_ar}, save_to_disk=False)
+        self.assertTrue(res_batch["ok"])
+        self.assertEqual(res_batch["approved_count"], 1)
+        self.assertTrue(rev_widget.undo_batch_button.isEnabled())
+
+        idx_wrap = rev_widget.status_filter.findData("rtl_likely_wrap")
+        self.assertGreaterEqual(idx_wrap, 0)
+        rev_widget.status_filter.setCurrentIndex(idx_wrap)
+        self.assertIn(target_id, rev_widget.visible_row_ids())
+
+        undone = rev_widget.undo_last_batch_approve(save_to_disk=False)
+        self.assertTrue(undone["undone"])
+        rev_widget.status_filter.setCurrentIndex(0)
+        self.assertEqual(rev_widget.rows()[0]["human_approved_arabic_dub"], "")
+
+        # Export -> reset -> re-import cleanly + invalid pack rejection preserves state
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            exported = root / "qt_block73_exported"
+            window.exporter_tab.asset_root_field.setText(str(root))
+            window.asset_root = root
+            for code, txt in (("en", "Roundtrip mod"), ("ar", "اختبار إعادة التحميل"), ("ja", "ラウンドトリップ")):
+                fld = window.exporter_tab.fields[f"description_{code}"]
+                if hasattr(fld, "setPlainText"):
+                    fld.setPlainText(txt)
+                else:
+                    fld.setText(txt)
+            window.exporter_tab.output_field.setText(str(exported))
+            window.exporter_tab.campaign_bracket_stages = list(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+            window.exporter_tab.export_classic_mod()
+
+            window.replace_project(studio.StudioProject.new())
+            window.exporter_tab.campaign_bracket_stages = []
+            loaded = window.load_exported_mod_pack(exported)
+            self.assertTrue(loaded["validator_report"]["valid"])
+            self.assertEqual(len(window.exporter_tab.campaign_bracket_stages), len(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
+            saved_pid = window.controller.project.manifest.to_dict()["pack_id"]
+
+            corrupt = root / "corrupt_pack"
+            corrupt.mkdir()
+            (corrupt / "manifest.json").write_text("{broken json", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.load_exported_mod_pack_into_project(corrupt)
+            self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], saved_pid)
 
 
 if __name__ == "__main__":

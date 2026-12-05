@@ -4609,16 +4609,20 @@ def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
                 })
             raw_stages = roster_doc.get("stage_overrides", [])
             if raw_stages:
-                stage_overrides = validate_campaign_stage_overrides([
-                    {
+                stage_inputs: list[dict[str, Any]] = []
+                for st in raw_stages:
+                    s_entry: dict[str, Any] = {
                         "stage_id": int(st["stage_index"]),
                         "opponent_team_id": int(st["opponent_team_id"]),
                         "half_length_ticks": int(st["half_length_ticks"]),
                         "tie_policy": st.get("tie_policy", "extra_time_and_penalties"),
                         "bgm_track_id": st.get("bgm_track_id", ""),
                     }
-                    for st in raw_stages
-                ])
+                    for opt_k in ("enemy_scale_bps", "halftime_recovery_percent", "xp_multiplier_bps", "cutscene_id"):
+                        if opt_k in st:
+                            s_entry[opt_k] = st[opt_k]
+                    stage_inputs.append(s_entry)
+                stage_overrides = validate_campaign_stage_overrides(stage_inputs)
 
     # 3. Scripts
     scripts = ScriptPack.new()
@@ -4707,10 +4711,28 @@ def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
                 staged_assets[asset_rel] = _asset_bytes(root, asset_rel)
     if staged_assets:
         object.__setattr__(project, "_staged_assets", staged_assets)
+    # Optional campaign_bracket / approved_arabic_overrides from story_pack.json
+    campaign_bracket: list[dict[str, Any]] | None = None
+    approved_arabic_overrides: dict[str, Any] | None = None
+    if dialogue_rel:
+        story_path_extra = _safe_pack_member(root, dialogue_rel)
+        if story_path_extra.is_file():
+            try:
+                sdoc_extra = strict_json_loads(story_path_extra.read_bytes(), SceneDocument.max_bytes, 200000)
+                if isinstance(sdoc_extra, dict):
+                    if isinstance(sdoc_extra.get("campaign_bracket"), list) and sdoc_extra["campaign_bracket"]:
+                        campaign_bracket = validate_campaign_schedule_graph(sdoc_extra["campaign_bracket"])["stages"]
+                    if isinstance(sdoc_extra.get("approved_arabic_overrides"), dict):
+                        approved_arabic_overrides = dict(sdoc_extra["approved_arabic_overrides"])
+            except ValidationError:
+                pass
+
     extras = {
         "team_lineup": team_lineup,
         "rules_config": rules_config,
         "stage_overrides": stage_overrides,
+        "campaign_bracket": campaign_bracket,
+        "approved_arabic_overrides": approved_arabic_overrides,
         "shader_preset": shader_preset,
         "synth_audio_cues": synth_audio_cues,
         "audio_routes": audio_routes,
@@ -10890,6 +10912,163 @@ def generate_mod_release_summary_markdown(
     }
 
 
+def load_exported_mod_pack_into_project(folder: str | Path) -> dict[str, Any]:
+    """Safely validate schema + path safety first, then re-import an exported mod-pack folder without disk mutation."""
+    raw_dir = Path(folder)
+    _reject_links(raw_dir)
+    _require(raw_dir.is_dir(), f"Exported mod pack folder does not exist: {folder}")
+    root = raw_dir.resolve()
+    _reject_links(root)
+
+    val_report = inspect_classic_mod_pack(root)
+    if not val_report["valid"]:
+        first_errs = "; ".join(f"{e.get('path', '.')}: {e.get('message', '')}" for e in val_report["errors"][:3])
+        raise ValidationError(f"Exported mod pack failed validation: {first_errs}")
+
+    manifest_file = root / "manifest.json"
+    _require(manifest_file.is_file(), "Exported mod pack is missing manifest.json")
+    manifest_raw = strict_json_loads(manifest_file.read_bytes(), ModManifest.max_bytes, 100000)
+    layers = manifest_raw.get("layers", {}) if isinstance(manifest_raw, dict) else {}
+    _require(isinstance(layers, dict), "manifest.layers must be an object")
+    for layer_name, layer_rel in layers.items():
+        if isinstance(layer_rel, str) and layer_rel.strip():
+            _safe_pack_member(root, layer_rel.strip())
+
+    bundle = import_classic_mod_bundle(root)
+    project = bundle["project"]
+    kit_palette = extract_team_kit_palette(project, team_lineup=bundle.get("team_lineup"))
+
+    arabic_csv_refs: dict[str, Any] = {
+        "dub_template_csv": None,
+        "review_csv": None,
+        "dub_template_rows": [],
+        "review_rows": [],
+    }
+    dub_path = root / "arabic_dub_template.csv"
+    if dub_path.is_file():
+        _safe_pack_member(root, "arabic_dub_template.csv")
+        enc_dub = detect_csv_encoding_and_mojibake(dub_path)
+        _require(not enc_dub["mojibake_lines"], "arabic_dub_template.csv contains mojibake markers")
+        with dub_path.open("r", encoding="utf-8-sig", newline="") as fh:
+            dub_rows = [
+                {str(k).strip(): str(v or "").strip() for k, v in row.items() if k is not None}
+                for row in csv.DictReader(fh)
+            ]
+        arabic_csv_refs["dub_template_csv"] = str(dub_path)
+        arabic_csv_refs["dub_template_rows"] = dub_rows
+
+    rev_path = root / "arabic_moves_and_ui_review.csv"
+    if rev_path.is_file():
+        _safe_pack_member(root, "arabic_moves_and_ui_review.csv")
+        enc_rev = detect_csv_encoding_and_mojibake(rev_path)
+        _require(not enc_rev["mojibake_lines"], "arabic_moves_and_ui_review.csv contains mojibake markers")
+        rev_rows = load_arabic_moves_and_ui_review_csv(rev_path)
+        arabic_csv_refs["review_csv"] = str(rev_path)
+        arabic_csv_refs["review_rows"] = rev_rows
+
+    extras = getattr(project, "_mod_extras", None) or {}
+    extras["kit_palette"] = kit_palette
+    extras["arabic_csv_refs"] = arabic_csv_refs
+    extras["validator_sha256"] = val_report["sha256"]
+    object.__setattr__(project, "_mod_extras", extras)
+
+    mdata = project.manifest.to_dict()
+    stages_n = len(bundle.get("campaign_bracket") or bundle.get("stage_overrides") or ())
+    audio_n = len(bundle.get("audio_routes") or {})
+    summary = (
+        f"Loaded Exported Pack [{mdata.get('pack_id', root.name)}] · "
+        f"SHA-256={val_report['sha256'][:12]} · "
+        f"{len(project.scenes)} scene(s), {len(project.characters.to_dict().get('characters', []))} actor(s), "
+        f"{stages_n} stage entry(ies), {audio_n} custom audio route(s)."
+    )
+    return {
+        **bundle,
+        "kit_palette": kit_palette,
+        "arabic_csv_refs": arabic_csv_refs,
+        "validator_report": val_report,
+        "validator_sha256": val_report["sha256"],
+        "summary": summary,
+    }
+
+
+def validate_and_batch_approve_arabic_rows(
+    rows: list[dict[str, str]] | tuple[dict[str, str], ...],
+    candidate_translations: dict[str, str] | None = None,
+    *,
+    mark_verified_note: bool = False,
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Atomically validate non-empty human Arabic translations without inventing/filling empty rows."""
+    updated = [dict(r) for r in rows]
+    by_id = {r.get("id", ""): idx for idx, r in enumerate(updated) if r.get("id")}
+
+    newly_applied_ids: list[str] = []
+    verified_existing_ids: list[str] = []
+    rejected: list[dict[str, str]] = []
+
+    def _check_ar_text(rid: str, text: str) -> str:
+        clean = str(text or "").strip()
+        if not clean:
+            return ""
+        _require("\x00" not in clean and "\ufffd" not in clean, f"{rid}: invalid control/replacement character")
+        has_mojibake = any(
+            pair in clean for pair in ("Ã˜", "Ã™", "Ø§", "Ø¨", "Øª", "Ù„", "Ù…", "ÙŠ")
+        )
+        _require(not has_mojibake, f"{rid}: possible UTF-8 mojibake in Arabic translation")
+        _require(bool(_ARABIC_SCRIPT_RE.search(clean)), f"{rid}: human Arabic translation must contain Arabic script")
+        return clean
+
+    if candidate_translations is not None:
+        # Validate all candidates atomically before modifying updated rows.
+        staged_updates: list[tuple[int, str, str]] = []
+        for rid, raw_val in candidate_translations.items():
+            clean_id = str(rid).strip()
+            _require(clean_id in by_id, f"Unknown review row id {clean_id!r}")
+            clean_val = _check_ar_text(clean_id, raw_val)
+            if not clean_val:
+                continue  # Never blank or fill empty rows automatically.
+            staged_updates.append((by_id[clean_id], clean_id, clean_val))
+        for idx, rid, val in staged_updates:
+            updated[idx]["human_approved_arabic_dub"] = val
+            if mark_verified_note:
+                prev_note = updated[idx].get("notes", "").strip()
+                if "[batch-approved]" not in prev_note:
+                    updated[idx]["notes"] = f"{prev_note}; [batch-approved]".strip("; ")
+            newly_applied_ids.append(rid)
+    else:
+        for row in updated:
+            rid = row.get("id", "")
+            val = row.get("human_approved_arabic_dub", "").strip()
+            if not val:
+                continue  # Leave empty defaults completely untouched.
+            try:
+                _check_ar_text(rid, val)
+            except ValidationError as exc:
+                rejected.append({"id": rid, "reason": str(exc)})
+            else:
+                if mark_verified_note:
+                    prev_note = row.get("notes", "").strip()
+                    if "[batch-approved]" not in prev_note:
+                        row["notes"] = f"{prev_note}; [batch-approved]".strip("; ")
+                verified_existing_ids.append(rid)
+
+    _require(not rejected, "Invalid human Arabic entries: " + "; ".join(r["reason"] for r in rejected[:3]))
+    approved_count = sum(1 for r in updated if r.get("human_approved_arabic_dub", "").strip())
+    empty_count = len(updated) - approved_count
+    summary = (
+        f"Batch Approve: {len(newly_applied_ids)} applied, {len(verified_existing_ids)} verified · "
+        f"{approved_count}/{len(updated)} approved ({empty_count} empty defaults preserved)."
+    )
+    return updated, {
+        "ok": True,
+        "approved_count": approved_count,
+        "preserved_empty_count": empty_count,
+        "newly_applied_ids": newly_applied_ids,
+        "verified_existing_ids": verified_existing_ids,
+        "rejected": rejected,
+        "summary": summary,
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -11871,7 +12050,7 @@ def _qt_types():
             QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
             QFormLayout, QFrame, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-            QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
+            QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox,
             QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QTreeWidget, QTreeWidgetItem,
             QVBoxLayout, QWidget,
         )
@@ -13744,6 +13923,7 @@ def _qt_types():
                 self.template_combo.addItem(tspec["label"], tid)
             self.new_from_template_button = self.button("New From Template…", self.load_starter_template, tmpl_row)
             self.import_mod_button = self.button("Import Classic Mod…", self.import_classic_mod, tmpl_row)
+            self.load_exported_pack_button = self.button("Load Exported Pack…", self.load_exported_mod_pack, tmpl_row)
             tmpl_row.insertWidget(0, self.template_combo, 1)
             shader_col.addRow("Templates / Import", tmpl_row)
             mod_tools_row.addLayout(shader_col, 1)
@@ -13949,15 +14129,15 @@ def _qt_types():
             else:
                 target = str(folder)
             def do_import():
-                bundle = import_classic_mod_bundle(target)
+                bundle = load_exported_mod_pack_into_project(target)
                 self.window.load_mod_bundle(bundle)
                 self.last_exported_pack = Path(target)
-                self.report.setPlainText(
-                    f"PASS · Imported Classic Mod Pack from {target} "
-                    f"({len(bundle['project'].scenes)} scenes, {len(bundle['project'].characters.to_dict()['characters'])} characters)."
-                )
+                self.report.setPlainText(bundle["summary"])
                 return bundle
             return self.run(do_import, refresh=False)
+
+        def load_exported_mod_pack(self, folder=None):
+            return self.import_classic_mod(folder)
 
         def refresh(self):
             manifest = self.controller.project.manifest.to_dict()
@@ -14601,6 +14781,8 @@ def _qt_types():
             super().__init__(parent)
             self._rows: list[dict[str, str]] = []
             self._filtered_indices: list[int] = []
+            self._batch_undo_stack: list[list[dict[str, str]]] = []
+            self._dub_template_path: Path | None = None
             self._updating_table = False
             self.csv_path: Path | None = None
 
@@ -14622,11 +14804,17 @@ def _qt_types():
             self.batch_sync_button.clicked.connect(lambda: self.open_batch_sync())
             self.merge_csv_button = QPushButton("Merge External CSV…")
             self.merge_csv_button.clicked.connect(lambda: self.open_merge_csv_wizard())
+            self.batch_approve_button = QPushButton("Batch Approve Valid…")
+            self.batch_approve_button.clicked.connect(lambda: self.batch_approve_valid_rows())
+            self.undo_batch_button = QPushButton("Undo Batch")
+            self.undo_batch_button.setEnabled(False)
+            self.undo_batch_button.clicked.connect(lambda: self.undo_last_batch_approve())
             self.restore_backup_button = QPushButton("Restore Backup…")
             self.restore_backup_button.clicked.connect(lambda: self.restore_backup())
             for btn in (self.load_button, self.save_button, self.save_as_button,
                         self.export_overrides_button, self.batch_sync_button,
-                        self.merge_csv_button, self.restore_backup_button):
+                        self.merge_csv_button, self.batch_approve_button,
+                        self.undo_batch_button, self.restore_backup_button):
                 file_row.addWidget(btn)
             outer.addLayout(file_row)
 
@@ -14641,6 +14829,9 @@ def _qt_types():
                 ("Needs Translation", "needs_translation"),
                 ("Approved Custom", "approved_custom"),
                 ("Japanese Default", "japanese_default"),
+                ("RTL Fit Warnings (Tight + Wrap)", "rtl_fit_warnings"),
+                ("RTL Fit: Likely Wrap", "rtl_likely_wrap"),
+                ("RTL Fit: Tight", "rtl_tight"),
             ):
                 self.status_filter.addItem(label, code)
             self.status_filter.currentIndexChanged.connect(lambda *_: self._populate_table())
@@ -14700,6 +14891,21 @@ def _qt_types():
             preview_layout.addRow("RTL Fit (960×720 / 1200×760)", self.rtl_fit_hint_label)
             outer.addWidget(preview_box)
 
+            meter_row = QHBoxLayout()
+            self.completion_meter_label = QLabel(
+                "Actors Reviewed: 0/0 · Moves/UI Approved: 0/0 · RTL Fit Warnings: 0"
+            )
+            self.completion_meter_label.setStyleSheet(
+                "border: 1px solid #385366; background: #0e1c29; padding: 3px 8px; border-radius: 4px; color: #b7d7e8;"
+            )
+            self.completion_progress_bar = QProgressBar()
+            self.completion_progress_bar.setRange(0, 100)
+            self.completion_progress_bar.setValue(0)
+            self.completion_progress_bar.setMaximumWidth(180)
+            meter_row.addWidget(self.completion_meter_label, 1)
+            meter_row.addWidget(self.completion_progress_bar)
+            outer.addLayout(meter_row)
+
             self.readiness_box = QGroupBox("Arabic Dub & Mod-Kit Readiness")
             readiness_layout = QVBoxLayout(self.readiness_box)
             self.readiness_summary_label = QLabel("Arabic Dub Readiness: ready")
@@ -14736,7 +14942,10 @@ def _qt_types():
             )
 
         def refresh_readiness(self, *, dub_template_rows=None, dub_template_path=None) -> dict[str, Any]:
-            report = self.readiness_report(dub_template_rows=dub_template_rows, dub_template_path=dub_template_path)
+            if dub_template_path is not None:
+                self._dub_template_path = Path(dub_template_path)
+            eff_dub_path = dub_template_path if dub_template_path is not None else self._dub_template_path
+            report = self.readiness_report(dub_template_rows=dub_template_rows, dub_template_path=eff_dub_path)
             self.readiness_summary_label.setText(report["summary"])
             if report["diagnostics"]:
                 self.readiness_detail_label.setText(
@@ -14871,7 +15080,73 @@ def _qt_types():
                 return approved
             if status_code in ("needs_translation", "japanese_default"):
                 return not approved
+            if status_code in ("rtl_fit_warnings", "rtl_likely_wrap", "rtl_tight"):
+                effective = row.get("human_approved_arabic_dub", "").strip() or row.get("current_arabic_draft", "").strip()
+                fit = preview_arabic_line_fit_diagnostics(effective, category=row.get("category", "ui"))
+                if status_code == "rtl_likely_wrap":
+                    return fit["status"] == "likely_wrap"
+                if status_code == "rtl_tight":
+                    return fit["status"] == "tight"
+                return fit["status"] in ("tight", "likely_wrap")
             return True
+
+        def completion_stats(self, *, dub_template_rows=None, dub_template_path=None) -> dict[str, Any]:
+            eff_dub_path = dub_template_path if dub_template_path is not None else self._dub_template_path
+            readiness = self.readiness_report(dub_template_rows=dub_template_rows, dub_template_path=eff_dub_path)
+            fit = self.line_fit_summary(dub_template_rows=dub_template_rows)
+            actors_rev = int(readiness["actors"]["approved_custom"])
+            actors_tot = int(readiness["actors"]["total"])
+            moves_app = int(readiness["moves_and_ui"]["approved_custom"])
+            moves_tot = int(readiness["moves_and_ui"]["total"])
+            rtl_warns = int(fit.get("tight_count", 0)) + int(fit.get("likely_wrap_count", 0))
+            denom = max(1, actors_tot + moves_tot)
+            pct = int(round(((actors_rev + moves_app) * 100.0) / denom))
+            return {
+                "actors_reviewed": actors_rev,
+                "actors_total": actors_tot,
+                "moves_ui_approved": moves_app,
+                "moves_ui_total": moves_tot,
+                "rtl_fit_warnings": rtl_warns,
+                "tight_count": int(fit.get("tight_count", 0)),
+                "likely_wrap_count": int(fit.get("likely_wrap_count", 0)),
+                "percent": max(0, min(100, pct)),
+                "summary": (
+                    f"Actors Reviewed: {actors_rev}/{actors_tot} · "
+                    f"Moves/UI Approved: {moves_app}/{moves_tot} · "
+                    f"RTL Fit Warnings: {rtl_warns}"
+                ),
+            }
+
+        def batch_approve_valid_rows(self,
+                                     candidate_translations: dict[str, str] | None = None,
+                                     *,
+                                     save_to_disk: bool = True,
+                                     mark_verified_note: bool = False) -> dict[str, Any]:
+            snapshot = [dict(r) for r in self._rows]
+            updated, report = validate_and_batch_approve_arabic_rows(
+                self._rows,
+                candidate_translations,
+                mark_verified_note=mark_verified_note,
+            )
+            self._batch_undo_stack.append(snapshot)
+            self._rows = updated
+            if save_to_disk and self.csv_path is not None:
+                save_arabic_moves_and_ui_review_csv(self._rows, self.csv_path, create_backup=True)
+            self.undo_batch_button.setEnabled(bool(self._batch_undo_stack))
+            self._populate_table()
+            self._update_status(report["summary"])
+            return {**report, "undo_depth": len(self._batch_undo_stack)}
+
+        def undo_last_batch_approve(self, *, save_to_disk: bool = True) -> dict[str, Any]:
+            _require(bool(self._batch_undo_stack), "No batch approval to undo")
+            prev = self._batch_undo_stack.pop()
+            self._rows = [dict(r) for r in prev]
+            if save_to_disk and self.csv_path is not None:
+                save_arabic_moves_and_ui_review_csv(self._rows, self.csv_path, create_backup=True)
+            self.undo_batch_button.setEnabled(bool(self._batch_undo_stack))
+            self._populate_table()
+            self._update_status("Undid last batch Arabic approval.")
+            return {"ok": True, "undone": True, "undo_depth": len(self._batch_undo_stack)}
 
         def visible_row_ids(self) -> list[str]:
             return [self._rows[idx]["id"] for idx in self._filtered_indices]
@@ -15059,6 +15334,9 @@ def _qt_types():
             )
             self.status_label.setText(f"{prefix} · {base}" if prefix else base)
             self.refresh_readiness()
+            stats = self.completion_stats()
+            self.completion_meter_label.setText(stats["summary"])
+            self.completion_progress_bar.setValue(stats["percent"])
 
         def open_merge_csv_wizard(self,
                                   base_csv: str | Path | None = None,
@@ -19050,6 +19328,7 @@ def _qt_types():
                                             ("Template Gallery…", "", self.open_template_gallery),
                                             ("Open…", "Ctrl+O", self.open_project),
                                             ("Import Classic Mod…", "", self.import_classic_mod),
+                                            ("Import / Load Exported Pack…", "", self.load_exported_mod_pack),
                                             ("Classic Mod Wizard…", "", self.open_classic_mod_wizard),
                                             ("Search Mod Workspace…", "Ctrl+F", self.open_workspace_search),
                                             ("Rules & Campaign Preset Inspector…", "", self.open_rules_campaign_inspector),
@@ -19163,6 +19442,17 @@ def _qt_types():
                 extras.get("audio_routes"),
                 synth_audio_cues=extras.get("synth_audio_cues"),
             )
+            self.exporter_tab.campaign_bracket_stages = copy.deepcopy(extras.get("campaign_bracket") or [])
+            if extras.get("source_dir") and Path(str(extras["source_dir"])).is_dir():
+                self.exporter_tab.last_exported_pack = Path(str(extras["source_dir"]))
+            csv_refs = extras.get("arabic_csv_refs") or {}
+            rev_csv = csv_refs.get("review_csv")
+            dub_csv = csv_refs.get("dub_template_csv")
+            if rev_csv and Path(str(rev_csv)).is_file():
+                self.arabic_review_tab.review_widget.load_csv(rev_csv)
+            if dub_csv and Path(str(dub_csv)).is_file():
+                self.arabic_review_tab.review_widget.refresh_readiness(dub_template_path=dub_csv)
+                self.arabic_review_tab._refresh_fit_summary()
 
         def new_from_template(self, template_id=None):
             if not template_id or isinstance(template_id, bool):
@@ -19175,6 +19465,9 @@ def _qt_types():
 
         def import_classic_mod(self, folder=None):
             return self.exporter_tab.import_classic_mod(folder)
+
+        def load_exported_mod_pack(self, folder=None):
+            return self.exporter_tab.load_exported_mod_pack(folder)
 
         def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
             return self.exporter_tab.open_mod_wizard(
