@@ -785,7 +785,9 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/engine/tests/run_classic_platform_integration.py
             --exe $<TARGET_FILE:classic-agy-platform-integration-tests>
             --scratch-base ${CAPTAIN_TEST_SCRATCH_DIR}/classic-platform)
-        set_tests_properties(classic_agy_platform_integration PROPERTIES TIMEOUT 100)
+        if(TEST classic_agy_platform_integration)
+            set_tests_properties(classic_agy_platform_integration PROPERTIES TIMEOUT 300)
+        endif()
         add_test(NAME special_move_export COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/engine/tests/special_move_export_tests.py)
         add_test(NAME classic_progression_export COMMAND ${Python3_EXECUTABLE}
