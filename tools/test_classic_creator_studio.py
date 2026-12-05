@@ -3962,6 +3962,67 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
         with self.assertRaises(studio.ValidationError):
             studio.filter_campaign_stages_by_tier(sample_stages, "unknown_cup")
 
+    def test_block95_portable_mod_zip_export_and_verifier(self):
+        import zipfile
+
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        with self.assertRaises(studio.ValidationError):
+            studio.export_mod_pack_zip(kit_dir, kit_dir.parent / "forbidden_pack.zip")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "zip_ws"
+            studio.clone_starter_mod_template(
+                kit_dir, ws, pack_id="studio.zip.test", name="Portable Zip Test", version="1.1.0"
+            )
+            out_zip = root / "portable_mod.zip"
+            exp = studio.export_mod_pack_zip(
+                ws, out_zip, rules_config={"preset": "custom", "halftime_recovery_percent": 80}
+            )
+            self.assertTrue(exp["ok"])
+            self.assertTrue(out_zip.is_file())
+            self.assertEqual(len(exp["sha256"]), 64)
+            self.assertGreaterEqual(exp["entry_count"], 12)
+
+            ver = studio.verify_mod_pack_zip(out_zip)
+            self.assertTrue(ver["valid"], ver["formatted_report"])
+            self.assertTrue(ver["has_export_audit"])
+            self.assertTrue(ver["has_release_summary"])
+            self.assertGreaterEqual(ver["verified_sha256sums"], 12)
+            self.assertEqual(ver["sha256"], exp["sha256"])
+            self.assertIn("EXPORT_AUDIT_REPORT.json", ver["entries"])
+            self.assertIn("MOD_RELEASE_SUMMARY.md", ver["entries"])
+
+            # Forbidden ROM/patch extension in source workspace rejected cleanly
+            bad_ws = root / "bad_rom_ws"
+            studio.clone_starter_mod_template(kit_dir, bad_ws, pack_id="bad.rom.zip", name="Bad ROM")
+            (bad_ws / "illegal.ips").write_bytes(b"PATCH\x00")
+            with self.assertRaises(studio.ValidationError):
+                studio.export_mod_pack_zip(bad_ws, root / "should_fail.zip")
+
+            # Corrupt zip rejected cleanly by verifier without crashing
+            corrupt_zip = root / "corrupt.zip"
+            corrupt_zip.write_bytes(b"NOT_A_VALID_ZIP_FILE")
+            ver_corrupt = studio.verify_mod_pack_zip(corrupt_zip)
+            self.assertFalse(ver_corrupt["valid"])
+            self.assertTrue(bool(ver_corrupt["errors"]))
+
+            # Zip Slip traversal rejected cleanly
+            slip_zip = root / "slip.zip"
+            with zipfile.ZipFile(slip_zip, "w") as zf:
+                zf.writestr("../escape.txt", b"oops")
+            ver_slip = studio.verify_mod_pack_zip(slip_zip)
+            self.assertFalse(ver_slip["valid"])
+            self.assertTrue(any("traversal" in e.lower() or "zip slip" in e.lower() for e in ver_slip["errors"]))
+
+            # Forbidden .nes entry inside archive rejected cleanly
+            nes_zip = root / "nes.zip"
+            with zipfile.ZipFile(nes_zip, "w") as zf:
+                zf.writestr("dump.nes", b"NES\x1a")
+            ver_nes = studio.verify_mod_pack_zip(nes_zip)
+            self.assertFalse(ver_nes["valid"])
+            self.assertTrue(any(".nes" in e.lower() for e in ver_nes["errors"]))
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -5811,6 +5872,32 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(res["kept_count"], 2)
             self.assertEqual(res["removed_count"], 2)
             self.assertIn("Backup Pruner", window.exporter_tab.report.toPlainText())
+
+    def test_qt_block95_portable_mod_zip_export_and_verify(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        self.assertEqual(window.exporter_tab.export_zip_button.text(), "Export Mod .zip…")
+        self.assertEqual(window.exporter_tab.verify_zip_button.text(), "Verify Mod .zip…")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "qt_zip_ws"
+            out_zip = root / "qt_portable.zip"
+            studio.clone_starter_mod_template(
+                Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit",
+                ws,
+                pack_id="qt.zip.bundle",
+                name="Qt Zip Bundle",
+            )
+            exp = window.export_mod_zip(ws, out_zip)
+            self.assertTrue(exp["ok"])
+            self.assertTrue(out_zip.is_file())
+            self.assertIn("SHA-256", window.exporter_tab.report.toPlainText())
+
+            ver = window.verify_mod_zip(out_zip)
+            self.assertTrue(ver["valid"])
+            self.assertTrue(ver["has_export_audit"])
+            self.assertIn("PASS", window.exporter_tab.report.toPlainText())
 
 
 if __name__ == "__main__":

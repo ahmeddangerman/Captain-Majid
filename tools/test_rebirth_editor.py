@@ -2086,6 +2086,39 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_portable_mod_zip_export_and_verify(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_zip_ws"
+            out_zip = root / "rebirth_portable.zip"
+            studio.clone_starter_mod_template(
+                Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit",
+                ws,
+                pack_id="rebirth.zip.bundle",
+                name="Rebirth Zip Bundle",
+            )
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.export_zip_button.text(), "Export Mod .zip…")
+            self.assertEqual(window.verify_zip_button.text(), "Verify Mod .zip…")
+
+            exp = window.export_mod_zip(ws, out_zip)
+            self.assertTrue(exp["ok"])
+            self.assertTrue(out_zip.is_file())
+            self.assertIn("exported portable mod .zip", window.script_diagnostics.text())
+
+            ver = window.verify_mod_zip(out_zip)
+            self.assertTrue(ver["valid"])
+            self.assertTrue(ver["has_export_audit"])
+            self.assertIn("PASS", window.script_diagnostics.text())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

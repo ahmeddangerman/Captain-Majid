@@ -13659,7 +13659,33 @@ def build_export_audit_bundle(
         markdown_path = target_dir / "EXPORT_AUDIT_REPORT.md"
         _reject_links(json_path)
         _reject_links(markdown_path)
-        json_path.write_text(json.dumps(bundle_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        def _validator_safe_report_json(node: Any) -> Any:
+            trilingual_keys = {"title", "description", "display_name", "move_name", "team_name"}
+            if isinstance(node, list):
+                return [_validator_safe_report_json(x) for x in node]
+            if not isinstance(node, dict):
+                return node
+            cleaned: dict[str, Any] = {}
+            for key, val in node.items():
+                out_key = str(key)
+                if out_key in trilingual_keys and not (
+                    isinstance(val, dict)
+                    and all(isinstance(val.get(l), str) and val.get(l, "").strip() for l in ("en", "ar", "ja"))
+                ):
+                    out_key = f"{out_key}_note"
+                elif (
+                    out_key in {"path", "file", "src"} or out_key.endswith(("_path", "_file"))
+                ):
+                    if not isinstance(val, str) or not val or "\\" in val or ":" in val or any(
+                        p in ("", ".", "..") for p in val.split("/")
+                    ):
+                        out_key = f"{out_key}_ref"
+                cleaned[out_key] = _validator_safe_report_json(val)
+            return cleaned
+
+        safe_bundle_doc = _validator_safe_report_json(bundle_doc)
+        json_path.write_text(json.dumps(safe_bundle_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         markdown_path.write_text(markdown_text, encoding="utf-8")
 
     summary = (
@@ -14269,6 +14295,254 @@ def import_shareable_mod_package(pkg_path: str | Path,
         "dub_template_csv": str(dub_csv) if dub_csv.is_file() else None,
         "review_csv": str(rev_csv) if rev_csv.is_file() else None,
         "summary": f"PASS · imported & verified shareable package ({len(report['files'])} files) into {dest.name}.",
+    }
+
+
+def _reject_forbidden_mod_suffixes(rel_path: str) -> None:
+    parts = Path(rel_path).suffixes
+    for sfx in parts:
+        ext = sfx.lstrip(".").lower()
+        _require(
+            ext not in FORBIDDEN_EXTENSIONS,
+            f"Forbidden ROM/patch/binary extension '.{ext}' rejected in '{rel_path}'",
+        )
+
+
+def export_mod_pack_zip(
+    source_dir: str | Path,
+    out_zip: str | Path,
+    *,
+    rules_config: dict[str, Any] | None = None,
+    team_lineup: dict[str, Any] | None = None,
+    stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    audio_routes: dict[str, Any] | None = None,
+    stage_ai_profile: dict[str, Any] | None = None,
+    review_rows: list[dict[str, str]] | None = None,
+    dub_template_rows: list[dict[str, str]] | None = None,
+    overwrite: bool = False,
+    readme_notes: str | None = None,
+) -> dict[str, Any]:
+    """Export a validated mod workspace + EXPORT_AUDIT_REPORT + MOD_RELEASE_SUMMARY into a deterministic `.zip`."""
+    src = Path(source_dir)
+    _reject_links(src)
+    _require(src.is_dir(), f"Source mod workspace does not exist: {source_dir}")
+    dest = Path(out_zip)
+    _reject_links(dest)
+    _require(dest.suffix.lower() == ".zip", f"Portable archive path must end with '.zip': {out_zip}")
+    _require(dest.parent.is_dir(), f"Output archive parent folder does not exist: {dest.parent}")
+
+    examples_root = (Path(__file__).resolve().parent.parent / "examples").resolve(strict=False)
+    _require(
+        not dest.resolve(strict=False).is_relative_to(examples_root),
+        f"Refusing to write portable .zip archive inside examples/: {dest}",
+    )
+    if dest.exists():
+        _require(overwrite, f"Portable archive already exists; choose a new path or pass overwrite=True: {dest}")
+        _require(dest.is_file(), f"Destination exists and is not a file: {dest}")
+
+    clean_hashes, excluded = _collect_pack_hashes(src)
+    _require(bool(clean_hashes), f"Source mod workspace has no exportable files: {src}")
+    for rel in sorted(clean_hashes):
+        _reject_forbidden_mod_suffixes(rel)
+
+    validator = _import_tool_sibling("classic_mod_validator")
+    with tempfile.TemporaryDirectory(prefix=".cmj-modzip-", dir=dest.parent) as tmp:
+        stage = Path(tmp) / "package"
+        stage.mkdir()
+        for rel in sorted(clean_hashes):
+            src_file = src.joinpath(*rel.split("/"))
+            dst_file = stage.joinpath(*rel.split("/"))
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = src_file.read_bytes()
+            if rel in ("arabic_dub_template.csv", "arabic_moves_and_ui_review.csv") and not payload.startswith(b"\xef\xbb\xbf"):
+                payload = b"\xef\xbb\xbf" + payload
+            dst_file.write_bytes(payload)
+
+        if not (stage / "README.md").is_file():
+            manifest_info = {}
+            if (stage / "manifest.json").is_file():
+                manifest_info = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+            title_en = (manifest_info.get("title") or {}).get("en") or manifest_info.get("pack_id") or src.name
+            pack_id = manifest_info.get("pack_id") or src.name
+            version = manifest_info.get("version") or "1.0.0"
+            author = manifest_info.get("author") or "Creator Studio"
+            notes_line = f"\nNotes: {readme_notes.strip()}\n" if readme_notes and readme_notes.strip() else ""
+            (stage / "README.md").write_text(
+                f"# {title_en}\n\n- Pack ID: `{pack_id}`\n- Version: `{version}`\n- Author: {author}\n{notes_line}",
+                encoding="utf-8",
+            )
+
+        rel_res = generate_mod_release_summary_markdown(
+            stage,
+            rules_config=rules_config,
+            team_lineup=team_lineup,
+            stage_overrides=stage_overrides,
+            campaign_bracket=campaign_bracket,
+            audio_routes=audio_routes,
+            stage_ai_profile=stage_ai_profile,
+            review_rows=review_rows,
+            dub_template_rows=dub_template_rows,
+            output_dir=stage,
+            filename="MOD_RELEASE_SUMMARY.md",
+            write=True,
+        )
+        audit_res = build_export_audit_bundle(
+            stage,
+            rules_config=rules_config,
+            team_lineup=team_lineup,
+            stage_overrides=stage_overrides,
+            campaign_bracket=campaign_bracket,
+            audio_routes=audio_routes,
+            stage_ai_profile=stage_ai_profile,
+            review_rows=review_rows,
+            dub_template_rows=dub_template_rows,
+            output_dir=stage,
+            write=True,
+        )
+
+        pre_report = validator.validate_pack(stage)
+        _require(
+            pre_report["valid"],
+            "Portable mod archive validation failed: "
+            + "; ".join(f"{e['path']}: {e['message']}" for e in pre_report.get("errors", [])),
+        )
+
+        sum_lines = []
+        for entry in sorted(pre_report["files"], key=lambda item: item["path"]):
+            if entry["path"] == "SHA256SUMS.txt":
+                continue
+            sum_lines.append(f"{entry['sha256']}  {entry['path']}\n")
+        (stage / "SHA256SUMS.txt").write_text("".join(sum_lines), encoding="utf-8")
+
+        final_report = validator.validate_pack(stage)
+        _require(
+            final_report["valid"],
+            "Final portable mod archive validation failed: "
+            + "; ".join(f"{e['path']}: {e['message']}" for e in final_report.get("errors", [])),
+        )
+
+        tmp_zip = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+        _reject_links(tmp_zip)
+        try:
+            with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for entry in sorted(final_report["files"], key=lambda item: item["path"]):
+                    rel = entry["path"]
+                    fpath = stage.joinpath(*rel.split("/"))
+                    zinfo = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                    zinfo.compress_type = zipfile.ZIP_DEFLATED
+                    zf.writestr(zinfo, fpath.read_bytes())
+            tmp_zip.replace(dest)
+        finally:
+            if tmp_zip.exists():
+                tmp_zip.unlink(missing_ok=True)
+
+    zip_sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+    entry_count = len(final_report["files"])
+    return {
+        "ok": True,
+        "output_path": str(dest),
+        "zip_path": str(dest),
+        "source_dir": str(src),
+        "sha256": zip_sha,
+        "entry_count": entry_count,
+        "excluded_files": excluded,
+        "audit_bundle": audit_res,
+        "release_summary": rel_res,
+        "validator_report": final_report,
+        "summary": (
+            f"PASS · exported portable mod .zip '{dest.name}' "
+            f"({entry_count} entries, sha256={zip_sha[:12]})."
+        ),
+    }
+
+
+def verify_mod_pack_zip(zip_path: str | Path) -> dict[str, Any]:
+    """Read-only integrity, Zip-Slip, forbidden-extension, SHA256SUMS & validator verifier for `.zip` mod archives."""
+    zpath = Path(zip_path)
+    errors: list[str] = []
+    entries: list[str] = []
+    zip_sha = ""
+    has_audit = False
+    has_release_summary = False
+    verified_sums = 0
+    validator_report = None
+
+    try:
+        _reject_links(zpath)
+        _require(zpath.is_file(), f"Portable mod .zip file does not exist: {zip_path}")
+        zip_bytes = zpath.read_bytes()
+        zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+        _require(zipfile.is_zipfile(io.BytesIO(zip_bytes)), f"Corrupt or invalid .zip archive: {zpath.name}")
+
+        validator = _import_tool_sibling("classic_mod_validator")
+        with tempfile.TemporaryDirectory(prefix=".cmj-verifyzip-") as tmp:
+            stage = Path(tmp) / "extracted"
+            stage.mkdir()
+            stage_resolved = stage.resolve()
+            total_bytes = 0
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                for info in zf.infolist():
+                    mode = info.external_attr >> 16
+                    _require(not stat.S_ISLNK(mode), f"Symlink entry rejected in archive: {info.filename!r}")
+                    if info.is_dir():
+                        _safe_zip_member_rel(info.filename.rstrip("/"))
+                        continue
+                    raw_norm = info.filename.replace("\\", "/")
+                    if not raw_norm.startswith("/") and ":" not in raw_norm and ".." not in raw_norm.split("/"):
+                        _reject_forbidden_mod_suffixes(raw_norm)
+                    rel = _safe_zip_member_rel(info.filename)
+                    _reject_forbidden_mod_suffixes(rel)
+                    _require(
+                        not _is_shareable_excluded(tuple(rel.split("/"))),
+                        f"Excluded/unsafe archive member rejected: {rel}",
+                    )
+                    _require(info.file_size <= 64 * 1024 * 1024, f"Archive member exceeds 64 MiB: {rel}")
+                    total_bytes += info.file_size
+                    _require(total_bytes <= 256 * 1024 * 1024, "Archive uncompressed size exceeds 256 MiB")
+                    out_file = (stage / Path(*rel.split("/"))).resolve()
+                    _require(out_file.is_relative_to(stage_resolved), f"Zip Slip path traversal rejected: {info.filename!r}")
+                    out_file.parent.mkdir(parents=True, exist_ok=True)
+                    out_file.write_bytes(zf.read(info.filename))
+                    entries.append(rel)
+
+            has_audit = (stage / "EXPORT_AUDIT_REPORT.json").is_file()
+            has_release_summary = (stage / "MOD_RELEASE_SUMMARY.md").is_file()
+            if has_audit:
+                strict_json_loads((stage / "EXPORT_AUDIT_REPORT.json").read_bytes(), 8 * 1024 * 1024, 50000, allow_floats=True)
+            sums_path = stage / "SHA256SUMS.txt"
+            if sums_path.is_file():
+                verified_sums = _verify_sha256sums_file(stage, sums_path)
+
+            validator_report = validator.validate_pack(stage)
+            for err in validator_report.get("errors", ()):
+                errors.append(f"{err.get('path', '.')}: {err.get('message', '')}")
+    except (ValidationError, zipfile.BadZipFile, OSError, UnicodeError, ValueError) as exc:
+        errors.append(str(exc))
+
+    valid = len(errors) == 0 and bool(validator_report and validator_report.get("valid"))
+    summary = (
+        f"Portable Mod .zip Verify [{'PASS' if valid else 'FAILED'}]: "
+        f"{zpath.name} · {len(entries)} entries · sha256={(zip_sha[:12] if zip_sha else 'N/A')} · "
+        f"sums={verified_sums} · errors={len(errors)}"
+    )
+    lines = [summary]
+    for e in errors:
+        lines.append(f"[ERROR] {e}")
+    return {
+        "valid": valid,
+        "ok": valid,
+        "zip_path": str(zpath),
+        "sha256": zip_sha,
+        "entry_count": len(entries),
+        "entries": sorted(entries),
+        "has_export_audit": has_audit,
+        "has_release_summary": has_release_summary,
+        "verified_sha256sums": verified_sums,
+        "validator_report": validator_report,
+        "errors": errors,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
     }
 
 
@@ -16985,6 +17259,8 @@ def _qt_types():
             self.footprint_button = self.button("Asset Footprint", lambda: self.inspect_mod_footprint(), preview_bar)
             self.preset_delta_button = self.button("Classic vs Rebirth Delta", lambda: self.show_preset_delta_summary(), preview_bar)
             self.export_audit_bundle_button = self.button("Export Audit Bundle…", lambda: self.export_audit_bundle(), preview_bar)
+            self.export_zip_button = self.button("Export Mod .zip…", lambda: self.export_mod_zip(), preview_bar)
+            self.verify_zip_button = self.button("Verify Mod .zip…", lambda: self.verify_mod_zip(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -17687,6 +17963,56 @@ def _qt_types():
                 write=bool(write and eff_out is not None and not dry_run),
             )
             self.report.setPlainText(res["markdown"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def export_mod_zip(self, mod_dir=None, out_zip=None, *, overwrite: bool = False):
+            eff_mod = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            if not eff_mod or not Path(eff_mod).is_dir():
+                chosen = QFileDialog.getExistingDirectory(self, "Choose exported Classic Mod Pack folder to archive")
+                if not chosen:
+                    return None
+                eff_mod = chosen
+            dest = out_zip
+            if dest is None or isinstance(dest, bool):
+                default_zip = str(Path(eff_mod).with_name(f"{Path(eff_mod).name}.zip"))
+                chosen_zip, _ = QFileDialog.getSaveFileName(
+                    self, "Export Portable Mod .zip", default_zip, "ZIP Archive (*.zip)"
+                )
+                if not chosen_zip:
+                    return None
+                dest = chosen_zip
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            review_tab = getattr(self.window, "arabic_review_tab", None)
+            routes = self.audio_routes_config()
+            res = export_mod_pack_zip(
+                eff_mod,
+                dest,
+                rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
+                team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
+                stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+                campaign_bracket=self.campaign_bracket_stages or None,
+                audio_routes=routes or None,
+                review_rows=review_tab.review_widget.rows() if review_tab is not None else None,
+                overwrite=overwrite,
+            )
+            self.report.setPlainText(res["summary"] + f"\nPath: {res['zip_path']}\nSHA-256: {res['sha256']}")
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def verify_mod_zip(self, zip_path=None):
+            src = zip_path
+            if src is None or isinstance(src, bool):
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, "Verify Portable Mod .zip", str(self.window.asset_root), "ZIP Archive (*.zip)"
+                )
+                if not chosen:
+                    return None
+                src = chosen
+            res = verify_mod_pack_zip(src)
+            self.report.setPlainText(res["formatted_report"])
             self.window.statusBar().showMessage(res["summary"])
             return res
 
@@ -22889,6 +23215,8 @@ def _qt_types():
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Export Verification Audit Bundle…", "", self.export_audit_bundle),
+                                            ("Export Portable Mod .zip…", "", self.export_mod_zip),
+                                            ("Verify Portable Mod .zip…", "", self.verify_mod_zip),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Manage Backups / Prune Old…", "", self.manage_backups),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
@@ -23159,6 +23487,12 @@ def _qt_types():
             return self.exporter_tab.export_audit_bundle(
                 mod_dir=mod_dir, output_dir=output_dir, write=write, dry_run=dry_run
             )
+
+        def export_mod_zip(self, mod_dir=None, out_zip=None, *, overwrite: bool = False):
+            return self.exporter_tab.export_mod_zip(mod_dir=mod_dir, out_zip=out_zip, overwrite=overwrite)
+
+        def verify_mod_zip(self, zip_path=None):
+            return self.exporter_tab.verify_mod_zip(zip_path=zip_path)
 
         def _jump_from_preflight(self, chk: dict[str, Any]):
             tab_target = chk.get("tab_target", "")

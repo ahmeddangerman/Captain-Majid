@@ -515,6 +515,10 @@ class Editor(QMainWindow):
         self.audio_pcm_button.clicked.connect(lambda: self.inspect_audio_pack_pcm())
         self.manage_backups_button = QPushButton("Manage Backups")
         self.manage_backups_button.clicked.connect(lambda: self.manage_backups())
+        self.export_zip_button = QPushButton("Export Mod .zip…")
+        self.export_zip_button.clicked.connect(lambda: self.export_mod_zip())
+        self.verify_zip_button = QPushButton("Verify Mod .zip…")
+        self.verify_zip_button.clicked.connect(lambda: self.verify_mod_zip())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -538,6 +542,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.export_audit_bundle_button)
         mod_actions.addWidget(self.audio_pcm_button)
         mod_actions.addWidget(self.manage_backups_button)
+        mod_actions.addWidget(self.export_zip_button)
+        mod_actions.addWidget(self.verify_zip_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -2174,6 +2180,54 @@ class Editor(QMainWindow):
             self.stage_index.setValue(int(res["stages"][0].get("stage_id", 0)))
         self.script_diagnostics.setText(res["summary"])
         self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def export_mod_zip(self, mod_dir=None, out_zip=None, *, overwrite=False):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        if eff_mod is None or not Path(eff_mod).is_dir():
+            chosen = QFileDialog.getExistingDirectory(self, "Choose exported Classic Mod Pack folder to archive", str(ROOT))
+            if not chosen:
+                return None
+            eff_mod = chosen
+        dest = out_zip
+        if dest is None or isinstance(dest, bool):
+            default_zip = str(Path(eff_mod).with_name(f"{Path(eff_mod).name}.zip"))
+            chosen_zip, _ = QFileDialog.getSaveFileName(self, "Export Portable Mod .zip", default_zip, "ZIP Archive (*.zip)")
+            if not chosen_zip:
+                return None
+            dest = chosen_zip
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        routes, _cues = self.effective_audio_config()
+        ai_profile = self.build_stage_ai_tactics_profile(strict=False)["profile"]
+        rev_rows = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        res = studio.export_mod_pack_zip(
+            eff_mod,
+            dest,
+            rules_config=rules_config,
+            team_lineup=team_lineup,
+            stage_overrides=self.build_classic_stage_overrides(),
+            campaign_bracket=self.campaign_bracket_stages or None,
+            audio_routes=routes or None,
+            stage_ai_profile=ai_profile,
+            review_rows=rev_rows,
+            overwrite=overwrite,
+        )
+        self.script_diagnostics.setText(res["summary"] + f"\nPath: {res['zip_path']}")
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def verify_mod_zip(self, zip_path=None):
+        src = zip_path
+        if src is None or isinstance(src, bool):
+            chosen, _ = QFileDialog.getOpenFileName(self, "Verify Portable Mod .zip", str(ROOT), "ZIP Archive (*.zip)")
+            if not chosen:
+                return None
+            src = chosen
+        res = studio.verify_mod_pack_zip(src)
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["valid"] else "color: #9e2a2b")
         self.status.setText(res["summary"])
         return res
 
