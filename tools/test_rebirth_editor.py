@@ -1056,6 +1056,29 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_arabic_dub_readiness_card_and_nonblocking_japanese_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            review_widget = window.open_arabic_moves_review(show=False)
+            report = review_widget.readiness_report()
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["totals"]["approved_custom"], 0)
+            self.assertEqual(report["totals"]["japanese_default"], 63)
+            self.assertEqual(report["totals"]["pending_review"], 60)
+            self.assertIn("READY", review_widget.readiness_summary_label.text())
+
+            # Wizard succeeds even with 0 approved overrides (Japanese-default packs export cleanly).
+            window.mod_pack_id.setText("rebirth.jpdefault.mod")
+            good_dir = root / "rebirth_jp_default_pack"
+            res = window.open_classic_mod_wizard(output_dir=str(good_dir), dry_run=True)
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["readiness"]["ok"])
+            self.assertFalse((good_dir / "roster_override.json").exists())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

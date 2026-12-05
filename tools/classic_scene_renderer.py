@@ -1833,6 +1833,32 @@ def render_scene_thumbnail_png(document, asset_root, *, tick=0, width=160, heigh
     return frame.to_png()
 
 
+def render_trilingual_scene_preview(document, asset_root, *, tick=0, width=160, height=120,
+                                    catalog=None, allow_pillow=False,
+                                    shader_preset=None, staged_assets=None):
+    """Render AR (RTL), EN (LTR), and JA (LTR) scene frames alongside mirrored slot geometry."""
+    previews = {}
+    for lang in ("ar", "en", "ja"):
+        renderer = SceneRenderer(
+            document, catalog=catalog, width=width, height=height,
+            is_rtl=(lang == "ar"), language=lang, asset_root=asset_root,
+            allow_pillow=allow_pillow, placeholders=True, staged_assets=staged_assets,
+        )
+        frame = renderer.render_frame(tick)
+        if shader_preset is not None:
+            frame = apply_shader_preview_rgba(frame, shader_preset)
+        portrait = renderer.layout.cinema.portrait
+        dialogue = renderer.layout.cinema.dialogue
+        previews[lang] = {
+            "language": lang,
+            "is_rtl": renderer.layout.is_rtl,
+            "portrait_rect": (portrait.x, portrait.y, portrait.width, portrait.height),
+            "dialogue_rect": (dialogue.x, dialogue.y, dialogue.width, dialogue.height),
+            "png": frame.to_png(),
+        }
+    return previews
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scene", type=Path)

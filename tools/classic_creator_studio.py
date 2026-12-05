@@ -4211,10 +4211,240 @@ CLASSIC_REVIEW_MOVE_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
+def default_arabic_dub_template_csv_path(repo_root: str | Path | None = None) -> Path:
+    """Return the default repo path for `examples/classic_mod_kit/arabic_dub_template.csv`."""
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    return root / "examples" / "classic_mod_kit" / "arabic_dub_template.csv"
+
+
 def default_arabic_moves_review_csv_path(repo_root: str | Path | None = None) -> Path:
     """Return the default repo path for `examples/classic_mod_kit/arabic_moves_and_ui_review.csv`."""
     root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
     return root / "examples" / "classic_mod_kit" / "arabic_moves_and_ui_review.csv"
+
+
+_ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+_JAPANESE_SCRIPT_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]")
+_TECHNICAL_REVIEW_TOKENS = frozenset({"4:3", "16:9", "1x", "2x", "4x"})
+
+
+def _read_review_csv_raw(path: Path, expected_cols: tuple[str, ...], source_label: str,
+                         diagnostics: list[dict[str, Any]]) -> list[dict[str, str]] | None:
+    """Read a UTF-8-BOM CSV safely into raw row dicts, appending schema/corruption diagnostics on failure."""
+    try:
+        _reject_links(path)
+    except ValidationError as exc:
+        diagnostics.append({"severity": "error", "code": "unsafe_csv_path", "source": source_label, "message": str(exc)})
+        return None
+    if not path.is_file():
+        diagnostics.append({"severity": "error", "code": "missing_csv", "source": source_label,
+                            "message": f"Missing review CSV: {path}"})
+        return None
+    raw = path.read_bytes()
+    if not raw.startswith(b"\xef\xbb\xbf"):
+        diagnostics.append({"severity": "error", "code": "missing_utf8_bom", "source": source_label,
+                            "message": f"{path.name} is missing UTF-8 BOM (EF BB BF)"})
+    try:
+        text = raw.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as exc:
+        diagnostics.append({"severity": "error", "code": "invalid_utf8", "source": source_label,
+                            "message": f"{path.name}: invalid UTF-8 encoding ({exc})"})
+        return None
+    if "\ufffd" in text or "\x00" in text:
+        diagnostics.append({"severity": "error", "code": "corrupted_bytes", "source": source_label,
+                            "message": f"{path.name}: contains replacement or NUL bytes"})
+        return None
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        diagnostics.append({"severity": "error", "code": "missing_header", "source": source_label,
+                            "message": f"{path.name}: missing CSV header row"})
+        return None
+    headers = [h.strip() for h in reader.fieldnames if h is not None]
+    missing = [col for col in expected_cols if col not in headers]
+    if missing:
+        diagnostics.append({"severity": "error", "code": "missing_columns", "source": source_label,
+                            "message": f"{path.name}: missing columns {', '.join(missing)}"})
+        return None
+    rows: list[dict[str, str]] = []
+    for raw_row in reader:
+        if None in raw_row:
+            diagnostics.append({"severity": "error", "code": "extra_columns", "source": source_label,
+                                "message": f"{path.name}: row has extra unmapped columns"})
+            return None
+        cleaned = {k.strip(): (v or "") for k, v in raw_row.items() if k is not None}
+        if any(val.strip() for val in cleaned.values()):
+            rows.append(cleaned)
+    if not rows:
+        diagnostics.append({"severity": "error", "code": "empty_csv", "source": source_label,
+                            "message": f"{path.name}: CSV contains zero data rows"})
+        return None
+    return rows
+
+
+def analyze_arabic_dub_readiness(*,
+                                 dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                 review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                 dub_template_path: str | Path | None = None,
+                                 review_csv_path: str | Path | None = None,
+                                 custom_name_bank: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                 repo_root: str | Path | None = None,
+                                 require_files: bool = False) -> dict[str, Any]:
+    """Compute Arabic dub & mod-kit readiness counts and flag corruption/duplicates without blocking Japanese defaults."""
+    diagnostics: list[dict[str, Any]] = []
+    dub_cols = ("type_id", "role_hint", "english", "japanese", "current_arabic_default", "human_arabic_dub", "notes")
+
+    eff_dub_rows = list(dub_template_rows) if dub_template_rows is not None else None
+    if eff_dub_rows is None:
+        dpath = Path(dub_template_path) if dub_template_path is not None else default_arabic_dub_template_csv_path(repo_root)
+        if dub_template_path is not None or require_files or dpath.is_file():
+            eff_dub_rows = _read_review_csv_raw(dpath, dub_cols, "arabic_dub_template.csv", diagnostics)
+
+    eff_review_rows = list(review_rows) if review_rows is not None else None
+    if eff_review_rows is None:
+        rpath = Path(review_csv_path) if review_csv_path is not None else default_arabic_moves_review_csv_path(repo_root)
+        if review_csv_path is not None or require_files or rpath.is_file():
+            eff_review_rows = _read_review_csv_raw(
+                rpath, ARABIC_MOVES_UI_REVIEW_COLUMNS, "arabic_moves_and_ui_review.csv", diagnostics
+            )
+
+    actors_stats = {"total": 0, "approved_custom": 0, "japanese_default": 0, "pending_review": 0}
+    if eff_dub_rows is not None:
+        seen_type_ids: set[int] = set()
+        seen_custom_ar: dict[str, int] = {}
+        for idx, raw in enumerate(eff_dub_rows, start=1):
+            if not isinstance(raw, dict):
+                diagnostics.append({"severity": "error", "code": "invalid_row", "source": "arabic_dub_template.csv",
+                                    "message": f"Actor row {idx} is not an object"})
+                continue
+            actors_stats["total"] += 1
+            tid_raw = str(raw.get("type_id", raw.get("actor_id", ""))).strip()
+            try:
+                tid = int(tid_raw)
+                if not (1 <= tid <= MAX_CLASSIC_ACTOR_ID):
+                    raise ValueError("range")
+            except ValueError:
+                diagnostics.append({"severity": "error", "code": "invalid_type_id", "source": "arabic_dub_template.csv",
+                                    "message": f"Actor row {idx} has invalid type_id {tid_raw!r}"})
+                continue
+            if tid in seen_type_ids:
+                diagnostics.append({"severity": "error", "code": "duplicate_id", "source": "arabic_dub_template.csv",
+                                    "message": f"Duplicate actor type_id {tid}"})
+            seen_type_ids.add(tid)
+            en_val = str(raw.get("english", raw.get("en", ""))).strip()
+            ja_val = str(raw.get("japanese", raw.get("ja", ""))).strip()
+            ar_default = str(raw.get("current_arabic_default", raw.get("ar", ""))).strip()
+            if not en_val or not ja_val or not ar_default:
+                diagnostics.append({"severity": "error", "code": "empty_required_field", "source": "arabic_dub_template.csv",
+                                    "message": f"Actor type_id {tid} is missing english/japanese/current_arabic_default"})
+            elif not _ARABIC_SCRIPT_RE.search(ar_default):
+                diagnostics.append({"severity": "error", "code": "malformed_arabic_default", "source": "arabic_dub_template.csv",
+                                    "message": f"Actor type_id {tid} current_arabic_default lacks Arabic script"})
+            human_dub = str(raw.get("human_arabic_dub", "")).strip()
+            if human_dub:
+                actors_stats["approved_custom"] += 1
+                if not _ARABIC_SCRIPT_RE.search(human_dub):
+                    diagnostics.append({"severity": "error", "code": "malformed_arabic_override", "source": "arabic_dub_template.csv",
+                                        "message": f"Actor type_id {tid} human_arabic_dub {human_dub!r} lacks Arabic script"})
+                else:
+                    if _visible_display_columns(human_dub) > MAX_CLASSIC_HUD_NAME_COLUMNS:
+                        diagnostics.append({"severity": "warning", "code": "hud_width_overflow", "source": "arabic_dub_template.csv",
+                                            "message": f"Actor type_id {tid} Arabic dub exceeds {MAX_CLASSIC_HUD_NAME_COLUMNS} HUD columns"})
+                    folded = human_dub.casefold()
+                    if folded in seen_custom_ar:
+                        diagnostics.append({"severity": "warning", "code": "duplicate_override_name", "source": "arabic_dub_template.csv",
+                                            "message": f"Actor type_id {tid} duplicates custom Arabic dub used by type_id {seen_custom_ar[folded]}"})
+                    else:
+                        seen_custom_ar[folded] = tid
+            else:
+                actors_stats["japanese_default"] += 1
+
+    moves_stats = {"total": 0, "approved_custom": 0, "japanese_default": 0, "pending_review": 0}
+    if eff_review_rows is not None:
+        seen_ids: set[str] = set()
+        seen_category_ar: dict[tuple[str, str], str] = {}
+        for idx, raw in enumerate(eff_review_rows, start=1):
+            if not isinstance(raw, dict):
+                diagnostics.append({"severity": "error", "code": "invalid_row", "source": "arabic_moves_and_ui_review.csv",
+                                    "message": f"Review row {idx} is not an object"})
+                continue
+            moves_stats["total"] += 1
+            rid = str(raw.get("id", "")).strip()
+            cat = str(raw.get("category", "")).strip()
+            en_val = str(raw.get("english", "")).strip()
+            ja_val = str(raw.get("japanese", "")).strip()
+            ar_draft = str(raw.get("current_arabic_draft", "")).strip()
+            if not rid:
+                diagnostics.append({"severity": "error", "code": "empty_id", "source": "arabic_moves_and_ui_review.csv",
+                                    "message": f"Review row {idx} has empty 'id'"})
+                continue
+            if rid in seen_ids:
+                diagnostics.append({"severity": "error", "code": "duplicate_id", "source": "arabic_moves_and_ui_review.csv",
+                                    "message": f"Duplicate review row id {rid!r}"})
+            seen_ids.add(rid)
+            if not cat or not en_val or not ja_val or not ar_draft:
+                diagnostics.append({"severity": "error", "code": "empty_required_field", "source": "arabic_moves_and_ui_review.csv",
+                                    "message": f"Review row {rid!r} is missing category/english/japanese/current_arabic_draft"})
+            elif en_val not in _TECHNICAL_REVIEW_TOKENS and not _ARABIC_SCRIPT_RE.search(ar_draft):
+                diagnostics.append({"severity": "error", "code": "malformed_arabic_draft", "source": "arabic_moves_and_ui_review.csv",
+                                    "message": f"Review row {rid!r} current_arabic_draft lacks Arabic script"})
+            approved = str(raw.get("human_approved_arabic_dub", "")).strip()
+            if approved:
+                moves_stats["approved_custom"] += 1
+                if en_val not in _TECHNICAL_REVIEW_TOKENS and not _ARABIC_SCRIPT_RE.search(approved):
+                    diagnostics.append({"severity": "error", "code": "malformed_arabic_override", "source": "arabic_moves_and_ui_review.csv",
+                                        "message": f"Review row {rid!r} human_approved_arabic_dub {approved!r} lacks Arabic script"})
+                else:
+                    ckey = (cat.casefold(), approved.casefold())
+                    if ckey in seen_category_ar:
+                        diagnostics.append({"severity": "warning", "code": "duplicate_override_phrase", "source": "arabic_moves_and_ui_review.csv",
+                                            "message": f"Review row {rid!r} duplicates custom Arabic phrase used by {seen_category_ar[ckey]!r}"})
+                    else:
+                        seen_category_ar[ckey] = rid
+            else:
+                moves_stats["pending_review"] += 1
+
+    if custom_name_bank is not None:
+        nb_report = validate_name_bank_entries(custom_name_bank)
+        for d in nb_report.get("diagnostics", []):
+            diagnostics.append({
+                "severity": d["severity"],
+                "code": d["code"],
+                "source": "custom_name_bank",
+                "message": d["message"],
+            })
+
+    totals = {
+        "total": actors_stats["total"] + moves_stats["total"],
+        "approved_custom": actors_stats["approved_custom"] + moves_stats["approved_custom"],
+        "japanese_default": actors_stats["japanese_default"] + moves_stats["japanese_default"],
+        "pending_review": actors_stats["pending_review"] + moves_stats["pending_review"],
+    }
+    error_count = sum(1 for d in diagnostics if d["severity"] == "error")
+    warning_count = sum(1 for d in diagnostics if d["severity"] == "warning")
+    ok = error_count == 0
+    status_word = "READY" if ok else "BLOCKED"
+    summary = (
+        f"Arabic Dub Readiness [{status_word}]: "
+        f"{totals['approved_custom']} approved_custom · "
+        f"{totals['japanese_default']} japanese_default · "
+        f"{totals['pending_review']} pending_review "
+        f"(total {totals['total']}, {error_count} error(s), {warning_count} warning(s))."
+    )
+    lines = [summary]
+    for d in diagnostics[:20]:
+        lines.append(f"[{d['severity'].upper()}] {d['source']} ({d['code']}): {d['message']}")
+    return {
+        "ok": ok,
+        "ready_for_export": ok,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "actors": actors_stats,
+        "moves_and_ui": moves_stats,
+        "totals": totals,
+        "diagnostics": diagnostics,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
 
 
 def normalize_arabic_moves_review_rows(rows: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> list[dict[str, str]]:
@@ -4603,6 +4833,9 @@ def run_classic_mod_wizard(project: StudioProject,
                            stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
                            review_csv_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
                            dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                           dub_template_path: str | Path | None = None,
+                           review_csv_path: str | Path | None = None,
+                           custom_name_bank: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
                            repo_root: str | Path | None = None,
                            host: str = "sdl",
                            language: str = "ar",
@@ -4613,6 +4846,7 @@ def run_classic_mod_wizard(project: StudioProject,
     """One-click Validate -> Export -> Validate Pack -> Launch Classic pipeline (blocking on any error)."""
     errors: list[str] = []
     audit: dict[str, Any] | None = None
+    readiness: dict[str, Any] | None = None
     dest = Path(output_dir)
 
     try:
@@ -4637,6 +4871,17 @@ def run_classic_mod_wizard(project: StudioProject,
         for diag in audit.get("findings", []):
             if diag.get("severity") == "error":
                 errors.append(f"{diag.get('code')}: {diag.get('message')}")
+        readiness = analyze_arabic_dub_readiness(
+            dub_template_rows=dub_template_rows,
+            review_rows=review_csv_rows,
+            dub_template_path=dub_template_path,
+            review_csv_path=review_csv_path,
+            custom_name_bank=custom_name_bank,
+            repo_root=repo_root,
+        )
+        for diag in readiness.get("diagnostics", []):
+            if diag.get("severity") == "error":
+                errors.append(f"{diag['source']} ({diag['code']}): {diag['message']}")
     except (ValidationError, OSError, ValueError) as exc:
         errors.append(str(exc))
 
@@ -4647,6 +4892,7 @@ def run_classic_mod_wizard(project: StudioProject,
             "errors": errors,
             "summary": f"Wizard blocked at Validate ({len(errors)} error(s)): {errors[0]}",
             "audit": audit,
+            "readiness": readiness,
             "exported_dir": None,
             "validator_report": None,
             "override_report": None,
@@ -4686,6 +4932,7 @@ def run_classic_mod_wizard(project: StudioProject,
             "errors": pack_errors,
             "summary": f"Wizard blocked by classic_mod_validator ({len(pack_errors)} error(s)).",
             "audit": audit,
+            "readiness": readiness,
             "exported_dir": str(exported),
             "validator_report": validator_report,
             "override_report": override_report,
@@ -4722,6 +4969,7 @@ def run_classic_mod_wizard(project: StudioProject,
             + (" -> launched Classic" if launched else " -> command ready")
         ),
         "audit": audit,
+        "readiness": readiness,
         "exported_dir": str(exported),
         "validator_report": validator_report,
         "override_report": override_report,
@@ -5309,8 +5557,9 @@ def _qt_types():
             preview_bar.addWidget(QLabel("Shader"))
             preview_bar.addWidget(self.shader_preset_combo)
             self.preview_language = QComboBox()
-            for lang_code in LANGUAGES:
-                self.preview_language.addItem(lang_code.upper(), lang_code)
+            self.preview_language.setAccessibleName("Preview language direction")
+            for lang_code, lang_label in (("en", "EN (LTR)"), ("ar", "AR (RTL)"), ("ja", "JA (LTR)")):
+                self.preview_language.addItem(lang_label, lang_code)
             self.preview_language.setCurrentIndex(self.preview_language.findData("ar"))
             self.preview_language.currentIndexChanged.connect(lambda *_: self.update_rendered_thumbnail())
             preview_bar.addWidget(self.preview_language)
@@ -5326,7 +5575,9 @@ def _qt_types():
             self.rendered_preview_label.setStyleSheet("border: 1px solid #385366; background: #0e1c29;")
             side_preview.addWidget(self.rendered_preview_label)
 
-            portrait_row = QHBoxLayout()
+            self.portrait_slot_container = QWidget()
+            portrait_row = QHBoxLayout(self.portrait_slot_container)
+            portrait_row.setContentsMargins(0, 0, 0, 0)
             self.playback_portrait_label = QLabel("Portrait")
             self.playback_portrait_label.setFixedSize(64, 64)
             self.playback_portrait_label.setAlignment(Qt.AlignCenter)
@@ -5341,7 +5592,8 @@ def _qt_types():
             self.fx_indicator_label.setStyleSheet("padding: 2px 6px; border: 1px solid #385366; background: #10202e;")
             portrait_meta.addWidget(self.fx_indicator_label)
             portrait_row.addLayout(portrait_meta, 1)
-            side_preview.addLayout(portrait_row)
+            self.portrait_slot_container.setLayoutDirection(Qt.RightToLeft)
+            side_preview.addWidget(self.portrait_slot_container)
             preview_stage.addLayout(side_preview)
             right_layout.addLayout(preview_stage, 1)
 
@@ -5514,11 +5766,20 @@ def _qt_types():
             if self.scrubber.value() != value:
                 self.scrubber.setValue(value)
 
-        def _update_live_rtl_and_portrait(self, document, tick: int, lang: str, shader):
-            snapshot = evaluate_scene(document, tick)
+        def _apply_preview_direction(self, lang: str):
             is_rtl = (lang == "ar")
             self.rtl_live_banner.setLayoutDirection(Qt.RightToLeft if is_rtl else Qt.LeftToRight)
             self.rtl_live_banner.setAlignment((Qt.AlignRight if is_rtl else Qt.AlignLeft) | Qt.AlignVCenter)
+            self.portrait_slot_container.setLayoutDirection(Qt.RightToLeft if is_rtl else Qt.LeftToRight)
+            for code, lbl in self.dialogue_labels.items():
+                if code == lang:
+                    lbl.setStyleSheet("border: 1px solid #65d3b6; background: #162b3b; padding: 3px 6px; border-radius: 3px;")
+                else:
+                    lbl.setStyleSheet("")
+
+        def _update_live_rtl_and_portrait(self, document, tick: int, lang: str, shader):
+            snapshot = evaluate_scene(document, tick)
+            self._apply_preview_direction(lang)
             live_lines = []
             for item in snapshot["dialogue"]:
                 cue = item["cue"]
@@ -5597,6 +5858,7 @@ def _qt_types():
             t = int(self.scrubber.value() if tick is None else tick)
             lang = self.preview_language.currentData() or "ar"
             shader = self.shader_preset_combo.currentData() or None
+            self._apply_preview_direction(lang)
             if document is not None:
                 self._update_live_rtl_and_portrait(document, t, lang, shader)
             try:
@@ -6013,6 +6275,10 @@ def _qt_types():
             self.export_name_bank_button = self.button("Export CSV…", self.export_name_bank, nb_buttons)
             self.apply_name_bank_button = self.button("Apply Name Bank", self.apply_name_bank, nb_buttons)
             nb_layout.addLayout(nb_buttons)
+            self.dub_readiness_label = QLabel("Arabic Dub Readiness: checking…")
+            self.dub_readiness_label.setWordWrap(True)
+            nb_layout.addWidget(self.dub_readiness_label)
+            self.name_bank_table.itemChanged.connect(lambda *_: self._refresh_dub_readiness())
             right.addWidget(name_bank_group)
 
             self.safety = QLabel("Relative paths only · no ROM, patches, private packs, or executable assets")
@@ -6040,6 +6306,12 @@ def _qt_types():
             self.characters.blockSignals(False)
             self.select_character()
             self.name_bank_widget.load_entries(extract_name_bank_from_project(self.controller.project))
+            self._refresh_dub_readiness()
+
+        def _refresh_dub_readiness(self):
+            report = analyze_arabic_dub_readiness(custom_name_bank=self.name_bank_widget.raw_entries())
+            self.dub_readiness_label.setText(report["summary"])
+            return report
 
         def load_classic_name_bank_defaults(self):
             existing = {r["actor_id"]: r for r in validate_name_bank_entries(self.name_bank_widget.raw_entries())["entries"]}
@@ -7280,6 +7552,16 @@ def _qt_types():
             preview_layout.addRow("Arabic RTL", self.rtl_preview_label)
             outer.addWidget(preview_box)
 
+            self.readiness_box = QGroupBox("Arabic Dub & Mod-Kit Readiness")
+            readiness_layout = QVBoxLayout(self.readiness_box)
+            self.readiness_summary_label = QLabel("Arabic Dub Readiness: ready")
+            self.readiness_summary_label.setWordWrap(True)
+            self.readiness_detail_label = QLabel("")
+            self.readiness_detail_label.setWordWrap(True)
+            readiness_layout.addWidget(self.readiness_summary_label)
+            readiness_layout.addWidget(self.readiness_detail_label)
+            outer.addWidget(self.readiness_box)
+
             self.status_label = QLabel("Ready · empty 'Approved Arabic Dub' cells preserve C++ Japanese defaults.")
             self.status_label.setWordWrap(True)
             outer.addWidget(self.status_label)
@@ -7290,12 +7572,35 @@ def _qt_types():
                     self.load_csv(candidate)
                 except (ValidationError, OSError):
                     pass
+            self.refresh_readiness()
 
         def rows(self) -> list[dict[str, str]]:
             return [dict(r) for r in self._rows]
 
         def approved_rows(self) -> list[dict[str, str]]:
             return [dict(r) for r in self._rows if r.get("human_approved_arabic_dub", "").strip()]
+
+        def readiness_report(self, *, dub_template_rows=None, dub_template_path=None) -> dict[str, Any]:
+            return analyze_arabic_dub_readiness(
+                dub_template_rows=dub_template_rows,
+                review_rows=self._rows if self._rows else None,
+                dub_template_path=dub_template_path,
+            )
+
+        def refresh_readiness(self, *, dub_template_rows=None, dub_template_path=None) -> dict[str, Any]:
+            report = self.readiness_report(dub_template_rows=dub_template_rows, dub_template_path=dub_template_path)
+            self.readiness_summary_label.setText(report["summary"])
+            if report["diagnostics"]:
+                self.readiness_detail_label.setText(
+                    " · ".join(f"[{d['severity'].upper()}] {d['message']}" for d in report["diagnostics"][:3])
+                )
+            else:
+                self.readiness_detail_label.setText(
+                    "Japanese-transliterated defaults stay intact until human Arabic approvals are entered."
+                )
+            border = "#65d3b6" if report["ok"] else "#d9534f"
+            self.readiness_box.setStyleSheet(f"QGroupBox {{ border: 1px solid {border}; border-radius: 4px; margin-top: 6px; padding-top: 8px; }}")
+            return report
 
         def load_csv(self, file_path=None):
             if file_path is None or isinstance(file_path, bool):
@@ -7461,6 +7766,7 @@ def _qt_types():
                 f"{len(self._rows) - approved} empty (defaults preserved)."
             )
             self.status_label.setText(f"{prefix} · {base}" if prefix else base)
+            self.refresh_readiness()
 
     class ArabicDubReviewTab(Page):
         """Dedicated Classic Creator Studio tab for side-by-side Arabic moves & UI review."""
@@ -7542,12 +7848,16 @@ def _qt_types():
 
             steps_box = QGroupBox("Pipeline Steps")
             steps_layout = QVBoxLayout(steps_box)
+            self.readiness_card_label = QLabel()
+            self.readiness_card_label.setWordWrap(True)
+            self.readiness_card_label.setStyleSheet("padding: 4px 6px; border: 1px solid #385366; background: #0e1c29;")
             self.step_validate_label = QLabel("1. Validate: pending")
             self.step_export_label = QLabel("2. Export + classic_mod_validator: pending")
             self.step_launch_label = QLabel("3. Launch Classic: pending")
-            for lbl in (self.step_validate_label, self.step_export_label, self.step_launch_label):
+            for lbl in (self.readiness_card_label, self.step_validate_label, self.step_export_label, self.step_launch_label):
                 steps_layout.addWidget(lbl)
             layout.addWidget(steps_box)
+            self.refresh_readiness_card()
 
             self.command_preview_edit = QPlainTextEdit()
             self.command_preview_edit.setReadOnly(True)
@@ -7572,6 +7882,20 @@ def _qt_types():
             btns.addWidget(self.launch_button)
             btns.addWidget(self.close_button)
             layout.addLayout(btns)
+
+        def refresh_readiness_card(self, readiness: dict[str, Any] | None = None) -> dict[str, Any]:
+            if readiness is None:
+                extras = self._extras_provider() or {}
+                readiness = analyze_arabic_dub_readiness(
+                    dub_template_rows=extras.get("dub_template_rows"),
+                    review_rows=extras.get("review_csv_rows"),
+                    dub_template_path=extras.get("dub_template_path"),
+                    review_csv_path=extras.get("review_csv_path"),
+                )
+            self.readiness_card_label.setText(readiness["summary"])
+            border = "#65d3b6" if readiness["ok"] else "#d9534f"
+            self.readiness_card_label.setStyleSheet(f"padding: 4px 6px; border: 1px solid {border}; background: #0e1c29;")
+            return readiness
 
         def _choose_output(self):
             parent = QFileDialog.getExistingDirectory(self, "Choose parent folder for wizard export")
@@ -7628,6 +7952,8 @@ def _qt_types():
                     stage_overrides=extras.get("stage_overrides"),
                     review_csv_rows=review_rows,
                     dub_template_rows=extras.get("dub_template_rows"),
+                    dub_template_path=extras.get("dub_template_path"),
+                    review_csv_path=extras.get("review_csv_path"),
                     host=self.host_combo.currentData() or "sdl",
                     language=self.language_combo.currentData() or "ar",
                     story_preview=self.story_preview_check.isChecked(),
@@ -7653,6 +7979,8 @@ def _qt_types():
 
         def _apply_result(self, res: dict[str, Any]):
             self.last_result = res
+            if res.get("readiness"):
+                self.refresh_readiness_card(res["readiness"])
             stage = res.get("stage")
             if stage == "validate" and not res.get("ok"):
                 self.step_validate_label.setText("1. Validate: BLOCKED")

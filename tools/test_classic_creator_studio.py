@@ -1521,6 +1521,135 @@ class ArabicMovesReviewAndWizardTests(unittest.TestCase):
             self.assertIn("captain-match-window.exe", called[0][0])
 
 
+@unittest.skipIf(studio is None, "classic_creator_studio failed to import")
+class Block35ReadinessAndRtlPreviewTests(unittest.TestCase):
+    def test_arabic_dub_readiness_counts_and_japanese_default_non_blocking(self):
+        report = studio.analyze_arabic_dub_readiness()
+        self.assertTrue(report["ok"], report["formatted_report"])
+        self.assertTrue(report["ready_for_export"])
+        self.assertEqual(report["error_count"], 0)
+        self.assertEqual(report["actors"]["total"], 63)
+        self.assertEqual(report["actors"]["japanese_default"], 63)
+        self.assertEqual(report["moves_and_ui"]["total"], 60)
+        self.assertEqual(report["moves_and_ui"]["pending_review"], 60)
+        self.assertEqual(report["totals"]["approved_custom"], 0)
+        self.assertEqual(report["totals"]["japanese_default"], 63)
+        self.assertEqual(report["totals"]["pending_review"], 60)
+        self.assertEqual(report["totals"]["total"], 123)
+
+        # Customize 2 actor rows and 1 move row -> exact partition updates.
+        review_rows = studio.load_arabic_moves_and_ui_review_csv(studio.default_arabic_moves_review_csv_path())
+        review_rows[0]["human_approved_arabic_dub"] = "الضربة اللولبية"
+        dub_rows = [
+            {
+                "type_id": str(i),
+                "role_hint": "FW",
+                "english": f"Player {i}",
+                "japanese": f"選手{i}",
+                "current_arabic_default": f"لاعب {i}",
+                "human_arabic_dub": "ماجد المعتمد" if i == 1 else ("بسام المعتمد" if i == 4 else ""),
+                "notes": "",
+            }
+            for i in range(1, 11)
+        ]
+        custom = studio.analyze_arabic_dub_readiness(dub_template_rows=dub_rows, review_rows=review_rows)
+        self.assertTrue(custom["ok"], custom["formatted_report"])
+        self.assertEqual(custom["totals"]["approved_custom"], 3)
+        self.assertEqual(custom["totals"]["japanese_default"], 8)
+        self.assertEqual(custom["totals"]["pending_review"], 59)
+
+        # Japanese-default-only packs export cleanly through wizard without blocking.
+        bundle = studio.get_starter_template_bundle("arabic_story_episode")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            out_dir = root / "jp_default_pack"
+            res = studio.run_classic_mod_wizard(bundle["project"], out_dir, source, launch=False)
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["readiness"]["ok"])
+            self.assertEqual(res["readiness"]["totals"]["japanese_default"], 63)
+
+    def test_arabic_dub_readiness_flags_corruption_duplicates_and_empty_custom_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bad_dub = root / "bad_dub.csv"
+            # Missing UTF-8 BOM + duplicate type_id + non-Arabic override + duplicate actor override.
+            bad_dub.write_text(
+                "type_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes\n"
+                "1,FW,Tsubasa,大空翼,تسوباسا,NotArabic,\n"
+                "1,FW,Dup,重複,مكرر,ماجد,\n"
+                "2,MF,Misaki,岬太郎,ميساكي,ماجد,\n",
+                encoding="utf-8",
+            )
+            bad_review = root / "bad_review.csv"
+            bad_review.write_bytes(
+                "\ufeffid,category,english,japanese,current_arabic_draft,human_approved_arabic_dub,notes\n"
+                "m1,special_move,Drive Shot,ドライブ,تسديدة,AsciiNotArabic,\n"
+                "m1,special_move,Twin Shot,ツイン,مزدوجة,,\n".encode("utf-8")
+            )
+            res = studio.analyze_arabic_dub_readiness(
+                dub_template_path=bad_dub,
+                review_csv_path=bad_review,
+                custom_name_bank=[{"actor_id": 1, "en": "Tsubasa", "ar": "", "ja": "翼"}],
+            )
+            self.assertFalse(res["ok"])
+            self.assertGreaterEqual(res["error_count"], 5)
+            codes = {d["code"] for d in res["diagnostics"]}
+            self.assertIn("missing_utf8_bom", codes)
+            self.assertIn("duplicate_id", codes)
+            self.assertIn("malformed_arabic_override", codes)
+            self.assertIn("duplicate_override_name", codes)
+
+            # Wizard blocks export cleanly when supplied corrupted review CSVs.
+            bundle = studio.get_starter_template_bundle("arabic_story_episode")
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            blocked_dir = root / "blocked_pack"
+            wizard = studio.run_classic_mod_wizard(
+                bundle["project"],
+                blocked_dir,
+                source,
+                dub_template_path=bad_dub,
+                review_csv_path=bad_review,
+                launch=False,
+            )
+            self.assertFalse(wizard["ok"])
+            self.assertEqual(wizard["stage"], "validate")
+            self.assertFalse(blocked_dir.exists())
+
+    def test_render_trilingual_scene_preview_ar_rtl_en_ja_distinctness_and_mirroring(self):
+        import classic_scene_renderer as renderer
+
+        doc = studio.build_special_move_preview_scene("drive_shot").to_dict()
+        cat = {
+            "version": 1,
+            "characters": [
+                {"id": 1, "names": {"en": "Tsubasa", "ar": "ماجد", "ja": "翼"}, "kit_palette": {}, "portraits": {}, "field_clips": {}, "cinema_layers": {}, "special_moves": {}},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            previews = renderer.render_trilingual_scene_preview(
+                doc, root, tick=30, width=160, height=120, catalog=cat, allow_pillow=False
+            )
+            self.assertTrue(previews["ar"]["is_rtl"])
+            self.assertFalse(previews["en"]["is_rtl"])
+            self.assertFalse(previews["ja"]["is_rtl"])
+            # Portrait rect mirrors to the right of dialogue rect in AR RTL vs left in EN/JA LTR.
+            self.assertGreater(previews["ar"]["portrait_rect"][0], previews["ar"]["dialogue_rect"][0])
+            self.assertLess(previews["en"]["portrait_rect"][0], previews["en"]["dialogue_rect"][0])
+            self.assertLess(previews["ja"]["portrait_rect"][0], previews["ja"]["dialogue_rect"][0])
+            # All 3 rendered frames are valid PNGs and pairwise byte-distinct.
+            for lang in ("ar", "en", "ja"):
+                self.assertTrue(previews[lang]["png"].startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertNotEqual(previews["ar"]["png"], previews["en"]["png"])
+            self.assertNotEqual(previews["en"]["png"], previews["ja"]["png"])
+            self.assertNotEqual(previews["ar"]["png"], previews["ja"]["png"])
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -2200,6 +2329,63 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn(str(good_out), res["launch_info"]["command"])
             roster_doc = json.loads((good_out / "roster_override.json").read_text(encoding="utf-8"))
             self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "زئير النمر")
+
+    def test_qt_block35_readiness_cards_and_trilingual_rtl_ltr_scene_toggle(self):
+        from PySide6.QtCore import Qt
+
+        window = self.window
+        window.tabs.setCurrentWidget(window.arabic_review_tab)
+        widget = window.arabic_review_tab.review_widget
+        self.assertIn("63 japanese_default", widget.readiness_summary_label.text())
+        self.assertIn("60 pending_review", widget.readiness_summary_label.text())
+        self.assertIn("READY", widget.readiness_summary_label.text())
+
+        widget.set_row_approval("move_drive_shot", "الضربة اللولبية الخاصة")
+        self.assertIn("1 approved_custom", widget.readiness_summary_label.text())
+        self.assertIn("59 pending_review", widget.readiness_summary_label.text())
+        self.assertIn("Arabic Dub Readiness", window.character_tab.dub_readiness_label.text())
+
+        # Wizard dialog shows readiness card cleanly even before running export.
+        qt_types = studio._qt_types()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            bad_csv = root / "corrupt.csv"
+            bad_csv.write_text("bad_header\n1\n", encoding="utf-8")
+            dlg = qt_types["ClassicModWizardDialog"](
+                project_provider=lambda: studio.get_starter_template_bundle("arabic_story_episode")["project"],
+                asset_root_provider=lambda: source,
+                extras_provider=lambda: {"review_csv_path": bad_csv},
+                default_output=str(root / "w_out"),
+                parent=window,
+            )
+            self.assertIn("BLOCKED", dlg.readiness_card_label.text())
+            blocked = dlg.run_wizard(launch=False)
+            self.assertFalse(blocked["ok"])
+            self.assertFalse((root / "w_out").exists())
+
+        # SceneBuilderTab AR (RTL) / EN (LTR) / JA (LTR) toggle mirrors layout + produces distinct frames.
+        window.tabs.setCurrentWidget(window.scene_tab)
+        window.scene_tab.load_special_move_preview("drive_shot")
+        window.scene_tab.scrubber.setValue(30)
+        rendered_by_lang = {}
+        for code, expected_dir, expected_label in (
+            ("ar", Qt.RightToLeft, "AR (RTL)"),
+            ("en", Qt.LeftToRight, "EN (LTR)"),
+            ("ja", Qt.LeftToRight, "JA (LTR)"),
+        ):
+            idx = window.scene_tab.preview_language.findData(code)
+            self.assertEqual(window.scene_tab.preview_language.itemText(idx), expected_label)
+            window.scene_tab.preview_language.setCurrentIndex(idx)
+            self.app.processEvents()
+            self.assertEqual(window.scene_tab.portrait_slot_container.layoutDirection(), expected_dir)
+            self.assertEqual(window.scene_tab.rtl_live_banner.layoutDirection(), expected_dir)
+            rendered_by_lang[code] = window.scene_tab.render_scrubbed_frame_png(30)
+        self.assertNotEqual(rendered_by_lang["ar"], rendered_by_lang["en"])
+        self.assertNotEqual(rendered_by_lang["en"], rendered_by_lang["ja"])
+        self.assertNotEqual(rendered_by_lang["ar"], rendered_by_lang["ja"])
 
 
 if __name__ == "__main__":
