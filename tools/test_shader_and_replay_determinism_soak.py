@@ -204,7 +204,7 @@ class ShaderAndReplayDeterminismSoakTests(unittest.TestCase):
     def test_replay_theater_determinism_and_crt_readback_soak(self) -> None:
         for hname, exe, lang_flag, env in self._hosts():
             lang_digests: dict[str, str] = {}
-            for lang in LANGUAGES:
+            for lang in ("en", "ar", "ja"):
                 with self.subTest(host=hname, mode="replay_theater", lang=lang):
                     digests: list[str] = []
                     for it in range(REPLAY_ITERATIONS):
@@ -229,8 +229,12 @@ class ShaderAndReplayDeterminismSoakTests(unittest.TestCase):
                     )
                     lang_digests[lang] = digests[0]
 
-            with self.subTest(host=hname, mode="replay_theater", check="ar_distinct_from_en"):
-                self.assertNotEqual(lang_digests["ar"], lang_digests["en"])
+            with self.subTest(host=hname, mode="replay_theater", check="en_ar_ja_all_distinct"):
+                self.assertEqual(
+                    len(set(lang_digests.values())),
+                    3,
+                    f"{hname} --replay-theater EN/AR/JA collided: {lang_digests}",
+                )
 
             with self.subTest(host=hname, mode="replay_theater_crt_ar"):
                 crt_digests: list[str] = []
@@ -255,6 +259,56 @@ class ShaderAndReplayDeterminismSoakTests(unittest.TestCase):
                     f"{hname} --replay-theater ar crt_scanlines drifted across {SHADER_ITERATIONS} runs",
                 )
                 self.assertNotEqual(crt_digests[0], lang_digests["ar"])
+
+    def test_difficulty_profiles_determinism_and_default_frame_parity(self) -> None:
+        for hname, exe, lang_flag, env in self._hosts():
+            default_frames: dict[str, str] = {}
+            for lang in ("en", "ar", "ja"):
+                with self.subTest(host=hname, mode="default_frame", lang=lang):
+                    bmp_def = self.work / f"diff_def_{hname}_{lang}.bmp"
+                    p_def = self._run_host_render(
+                        exe,
+                        [lang_flag, lang],
+                        env=env,
+                        out_bmp=bmp_def,
+                    )
+                    self.assertEqual(p_def.returncode, 0, f"{hname} default {lang} failed: {p_def.stderr}")
+                    offline.verify_bmp(bmp_def)
+                    default_frames[lang] = _sha256(bmp_def)
+
+            for profile in ("original", "story", "hard"):
+                prof_hashes: dict[str, str] = {}
+                for lang in ("en", "ar", "ja"):
+                    with self.subTest(host=hname, difficulty=profile, lang=lang):
+                        bmp1 = self.work / f"diff_{profile}_{hname}_{lang}_1.bmp"
+                        bmp2 = self.work / f"diff_{profile}_{hname}_{lang}_2.bmp"
+                        args = ["--difficulty", profile, lang_flag, lang]
+
+                        p1 = self._run_host_render(exe, args, env=env, out_bmp=bmp1)
+                        self.assertEqual(p1.returncode, 0, f"{hname} --difficulty {profile} {lang} run1 failed: {p1.stderr}")
+                        offline.verify_bmp(bmp1)
+
+                        p2 = self._run_host_render(exe, args, env=env, out_bmp=bmp2)
+                        self.assertEqual(p2.returncode, 0, f"{hname} --difficulty {profile} {lang} run2 failed: {p2.stderr}")
+                        offline.verify_bmp(bmp2)
+
+                        sha1 = _sha256(bmp1)
+                        sha2 = _sha256(bmp2)
+                        self.assertEqual(sha1, sha2, f"{hname} --difficulty {profile} {lang} non-deterministic")
+                        if profile == "original":
+                            self.assertEqual(
+                                sha1,
+                                default_frames[lang],
+                                f"{hname} --difficulty original {lang} altered default render frame",
+                            )
+                        prof_hashes[lang] = sha1
+
+                with self.subTest(host=hname, difficulty=profile, check="en_ar_ja_all_distinct"):
+                    self.assertEqual(
+                        len(set(prof_hashes.values())),
+                        3,
+                        f"{hname} --difficulty {profile} EN/AR/JA collided: {prof_hashes}",
+                    )
 
 
 def main(argv: list[str] | None = None) -> int:
