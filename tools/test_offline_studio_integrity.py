@@ -276,6 +276,34 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
                 self.assertTrue(zf.read("arabic_dub_template.csv").startswith(b"\xef\xbb\xbf"))
                 self.assertTrue(zf.read("arabic_moves_and_ui_review.csv").startswith(b"\xef\xbb\xbf"))
 
+            # Block 41: safe shareable folder & .zip import + Zip-Slip + SHA256SUMS tamper rejection
+            imported_from_folder = work / "imported_from_folder"
+            rep_folder = studio.import_shareable_mod_package(share_folder, imported_from_folder)
+            self.assertTrue(rep_folder["sha256_verified"])
+            self.assertTrue(rep_folder["validator_report"]["valid"])
+            self.assertTrue(rep_folder["readiness"]["ok"])
+
+            imported_from_zip = work / "imported_from_zip"
+            rep_zip = studio.import_shareable_mod_package(share_zip, imported_from_zip)
+            self.assertTrue(rep_zip["sha256_verified"])
+            self.assertTrue(rep_zip["validator_report"]["valid"])
+            self.assertTrue(rep_zip["readiness"]["ok"])
+
+            evil_zip = work / "zip_slip.zip"
+            with zipfile.ZipFile(evil_zip, "w") as zf:
+                zf.writestr("../escape.txt", "pwned")
+            with self.assertRaises(studio.ValidationError):
+                studio.import_shareable_mod_package(evil_zip, work / "evil_dest")
+            self.assertFalse((work / "escape.txt").exists())
+            self.assertFalse((work / "evil_dest").exists())
+
+            tampered_folder = work / "tampered_folder"
+            shutil.copytree(share_folder, tampered_folder)
+            (tampered_folder / "README.md").write_text("# Tampered\n", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.import_shareable_mod_package(tampered_folder, work / "tampered_dest")
+            self.assertFalse((work / "tampered_dest").exists())
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

@@ -148,7 +148,12 @@ class RepoDocsAndAudioIntegrityTests(unittest.TestCase):
         if not (sdl_exe.is_file() and win_exe.is_file() and rt_exe.is_file() and lab_exe.is_file()):
             self.skipTest(f"Host or runtime/lab binaries missing in {BUILD_DIR}")
 
-        audio_manifest = REPO_ROOT / "examples" / "classic_mod_kit" / "audio_pack" / "audio_manifest.json"
+        audio_dir = REPO_ROOT / "examples" / "classic_mod_kit" / "audio_pack"
+        audio_manifest = audio_dir / "audio_manifest.json"
+        audio_modes = (
+            ("dir", audio_dir),
+            ("manifest", audio_manifest),
+        )
         with tempfile.TemporaryDirectory(prefix="captain_audio_pack_host_") as tmp:
             work = Path(tmp)
             pack = work / "syn.cmjpack"
@@ -177,48 +182,49 @@ class RepoDocsAndAudioIntegrityTests(unittest.TestCase):
                 ("sdl", sdl_exe, "--lang", dict(os.environ, SDL_VIDEODRIVER="dummy")),
                 ("win32", win_exe, "--language", None),
             )
-            for hname, exe, lang_flag, env in hosts:
-                digests: dict[str, str] = {}
-                for lang in ("en", "ar"):
-                    with self.subTest(host=hname, lang=lang):
-                        out_bmp = work / f"audio_{hname}_{lang}.bmp"
-                        # Place --no-audio --render-check <bmp> first
-                        cmd = [
-                            str(exe),
-                            str(pack),
-                            "--resume",
-                            str(save),
-                            "--no-audio",
-                            "--render-check",
-                            str(out_bmp),
-                            "--audio-pack",
-                            str(audio_manifest),
-                            lang_flag,
-                            lang,
-                        ]
-                        proc = subprocess.run(
-                            cmd,
-                            cwd=str(REPO_ROOT),
-                            env=env,
-                            startupinfo=_win32_hidden_startupinfo(),
-                            capture_output=True,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
-                            timeout=30,
-                        )
-                        self.assertEqual(
-                            proc.returncode,
-                            0,
-                            f"{hname} --audio-pack {lang} failed:\n{proc.stdout}\n{proc.stderr}",
-                        )
-                        w, h, nbytes = offline.verify_bmp(out_bmp)
-                        self.assertGreater(w, 0)
-                        self.assertGreater(h, 0)
-                        self.assertGreater(nbytes, 10_000)
-                        digests[lang] = _sha256(out_bmp)
-                with self.subTest(host=hname, check="en_distinct_from_ar"):
-                    self.assertNotEqual(digests["en"], digests["ar"])
+            for mode_name, audio_arg in audio_modes:
+                for hname, exe, lang_flag, env in hosts:
+                    digests: dict[str, str] = {}
+                    for lang in ("en", "ar"):
+                        with self.subTest(mode=mode_name, host=hname, lang=lang):
+                            out_bmp = work / f"audio_{mode_name}_{hname}_{lang}.bmp"
+                            # Place --no-audio --render-check <bmp> first
+                            cmd = [
+                                str(exe),
+                                str(pack),
+                                "--resume",
+                                str(save),
+                                "--no-audio",
+                                "--render-check",
+                                str(out_bmp),
+                                "--audio-pack",
+                                str(audio_arg),
+                                lang_flag,
+                                lang,
+                            ]
+                            proc = subprocess.run(
+                                cmd,
+                                cwd=str(REPO_ROOT),
+                                env=env,
+                                startupinfo=_win32_hidden_startupinfo(),
+                                capture_output=True,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=30,
+                            )
+                            self.assertEqual(
+                                proc.returncode,
+                                0,
+                                f"{hname} --audio-pack ({mode_name}) {lang} failed:\n{proc.stdout}\n{proc.stderr}",
+                            )
+                            w, h, nbytes = offline.verify_bmp(out_bmp)
+                            self.assertGreater(w, 0)
+                            self.assertGreater(h, 0)
+                            self.assertGreater(nbytes, 10_000)
+                            digests[lang] = _sha256(out_bmp)
+                    with self.subTest(mode=mode_name, host=hname, check="en_distinct_from_ar"):
+                        self.assertNotEqual(digests["en"], digests["ar"])
 
     def test_repo_docs_and_git_hygiene_invariants(self) -> None:
         for rel in REQUIRED_DOC_PATHS:

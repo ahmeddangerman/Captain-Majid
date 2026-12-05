@@ -333,6 +333,8 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
             "--preview-urgent-clock",
             "--preview-goal-flash",
             "--preview-muted",
+            "--preview-stats-compare",
+            "--preview-keybinds",
         )
         for hname, exe, lang_flag, env in self._hosts():
             baseline: dict[str, str] = {}
