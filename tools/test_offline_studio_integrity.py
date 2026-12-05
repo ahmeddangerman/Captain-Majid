@@ -1988,6 +1988,202 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertEqual((ws / "arabic_dub_template.csv").read_bytes(), ws_dub_bytes)
             self.assertEqual((ws / "arabic_moves_and_ui_review.csv").read_bytes(), ws_rev_bytes)
 
+    def test_block81_pre_export_readiness_and_cleanup_retry(self) -> None:
+        import ast
+        from unittest import mock
+
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        before_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+        report = studio.build_pre_export_readiness_report(kit_dir)
+        self.assertTrue(report["ok"], report.get("formatted_report"))
+        self.assertTrue(report["ready"], report.get("formatted_report"))
+        self.assertIn(report["status"], ("ready", "warnings"))
+        self.assertIsInstance(report["checks"], list)
+        self.assertGreaterEqual(len(report["checks"]), 4)
+        self.assertTrue(str(report.get("formatted_report", "")).strip())
+        check_ids = {c["id"] for c in report["checks"]}
+        self.assertTrue(
+            {"cross_references", "balance_pacing", "arabic_dual_csv", "stage_ai_tactics"}.issubset(check_ids)
+        )
+        after_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+        self.assertEqual(before_snapshot, after_snapshot, "build_pre_export_readiness_report mutated starter kit")
+
+        with tempfile.TemporaryDirectory(prefix="captain_block81_qa_") as tmp:
+            kit_copy = Path(tmp) / "kit_copy"
+            shutil.copytree(kit_dir, kit_copy)
+            broken_triggers = {
+                "format_version": 1,
+                "rules": [
+                    {
+                        "rule_id": "qa_broken_cross_ref",
+                        "when": {"event": "kickoff"},
+                        "then": [
+                            {"kind": "play_cutscene", "scene_id": "qa_missing_scene"},
+                            {"kind": "run_script", "script_id": "qa_missing_script"},
+                            {"kind": "play_audio", "cue_id": "qa_missing_cue"},
+                        ],
+                    }
+                ],
+            }
+            (kit_copy / "triggers.json").write_text(json.dumps(broken_triggers, indent=2), encoding="utf-8")
+
+            blocked = studio.build_pre_export_readiness_report(kit_copy)
+            self.assertFalse(blocked["ok"])
+            self.assertFalse(blocked["ready"])
+            self.assertEqual(blocked["status"], "blocked")
+            self.assertGreaterEqual(blocked["cross_references"]["errors_count"], 3)
+            self.assertTrue(
+                any(c["id"] == "cross_references" and c["status"] == "error" for c in blocked["checks"])
+            )
+            self.assertTrue(any("[Cross-Ref]" in item for item in blocked["action_items"]))
+            self.assertIn("BLOCKED", blocked["formatted_report"])
+
+        def _verify_cleanup_with_class(playtest_cls: type) -> None:
+            real_rmtree = shutil.rmtree
+            with tempfile.TemporaryDirectory(prefix="captain_cleanup_retry_") as tmp:
+                base = Path(tmp)
+                pd_transient = playtest_cls(base)
+                target_transient = Path(pd_transient.name)
+                (target_transient / "last-playtest.cmjpractice").write_bytes(b"transient-lock")
+
+                transient_calls = 0
+
+                def flaky_rmtree(path, *args, **kwargs):
+                    nonlocal transient_calls
+                    transient_calls += 1
+                    if transient_calls <= 2 and not kwargs.get("ignore_errors", False):
+                        err = PermissionError(13, "The process cannot access the file because it is being used by another process")
+                        err.winerror = 32
+                        raise err
+                    return real_rmtree(path, *args, **kwargs)
+
+                with mock.patch("shutil.rmtree", side_effect=flaky_rmtree), mock.patch("time.sleep") as mock_sleep:
+                    pd_transient.cleanup(max_attempts=5, retry_delay=0.001)
+                self.assertEqual(transient_calls, 3)
+                self.assertEqual(mock_sleep.call_count, 2)
+                self.assertFalse(target_transient.exists())
+
+                pd_locked = playtest_cls(base)
+                locked_dir = Path(pd_locked.name)
+                (locked_dir / "locked.cmjpractice").write_bytes(b"locked")
+
+                locked_calls = 0
+
+                def always_locked_rmtree(path, *args, **kwargs):
+                    nonlocal locked_calls
+                    locked_calls += 1
+                    if kwargs.get("ignore_errors", False):
+                        return None
+                    err = PermissionError(13, "Sharing violation")
+                    err.winerror = 32
+                    raise err
+
+                with mock.patch("shutil.rmtree", side_effect=always_locked_rmtree), mock.patch("time.sleep") as mock_sleep2:
+                    pd_locked.cleanup(max_attempts=3, retry_delay=0.001)
+                self.assertEqual(locked_calls, 4)  # 3 bounded attempts + 1 final ignore_errors fallback
+                self.assertEqual(mock_sleep2.call_count, 2)
+                real_rmtree(locked_dir, ignore_errors=True)
+
+        try:
+            from tools.rebirth_editor import PlaytestDirectory as DirectPlaytestDirectory  # type: ignore
+        except ImportError:
+            DirectPlaytestDirectory = None
+
+        if DirectPlaytestDirectory is not None:
+            _verify_cleanup_with_class(DirectPlaytestDirectory)
+            return
+
+        editor_py = _detect_editor_python()
+        if editor_py is not None:
+            script = """
+import shutil, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+from tools.rebirth_editor import PlaytestDirectory
+
+real_rmtree = shutil.rmtree
+with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
+    base = Path(tmp)
+    pd = PlaytestDirectory(base)
+    target = Path(pd.name)
+    (target / "last-playtest.cmjpractice").write_bytes(b"transient-lock")
+    calls = 0
+    def flaky_rmtree(path, *args, **kwargs):
+        global calls
+        calls += 1
+        if calls <= 2 and not kwargs.get("ignore_errors", False):
+            err = PermissionError(13, "Sharing violation")
+            err.winerror = 32
+            raise err
+        return real_rmtree(path, *args, **kwargs)
+    with mock.patch("shutil.rmtree", side_effect=flaky_rmtree), mock.patch("time.sleep") as slp:
+        pd.cleanup(max_attempts=5, retry_delay=0.001)
+    assert calls == 3, calls
+    assert slp.call_count == 2, slp.call_count
+    assert not target.exists()
+
+    pd2 = PlaytestDirectory(base)
+    target2 = Path(pd2.name)
+    (target2 / "locked.cmjpractice").write_bytes(b"locked")
+    calls2 = 0
+    def locked_rmtree(path, *args, **kwargs):
+        global calls2
+        calls2 += 1
+        if kwargs.get("ignore_errors", False):
+            return None
+        err = PermissionError(13, "Sharing violation")
+        err.winerror = 32
+        raise err
+    with mock.patch("shutil.rmtree", side_effect=locked_rmtree), mock.patch("time.sleep") as slp2:
+        pd2.cleanup(max_attempts=3, retry_delay=0.001)
+    assert calls2 == 4, calls2
+    assert slp2.call_count == 2, slp2.call_count
+    real_rmtree(target2, ignore_errors=True)
+"""
+            env = dict(os.environ)
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            existing_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = os.pathsep.join([str(TOOLS_DIR), str(REPO_ROOT)] + ([existing_pp] if existing_pp else []))
+            proc = subprocess.run(
+                [str(editor_py), "-c", script],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"PlaytestDirectory.cleanup check in rebirth-editor-python failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
+            )
+        else:
+            src_path = REPO_ROOT / "tools" / "rebirth_editor.py"
+            tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+            cls_node = next(
+                (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PlaytestDirectory"),
+                None,
+            )
+            self.assertIsNotNone(cls_node, "PlaytestDirectory class not found in tools/rebirth_editor.py")
+            mod = ast.Module(body=[cls_node], type_ignores=[])
+            ast.fix_missing_locations(mod)
+            import stat as _stat
+            import time as _time
+
+            ns = {"os": os, "shutil": shutil, "stat": _stat, "tempfile": tempfile, "time": _time}
+            exec(compile(mod, str(src_path), "exec"), ns)
+            _verify_cleanup_with_class(ns["PlaytestDirectory"])
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
