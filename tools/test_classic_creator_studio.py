@@ -2588,6 +2588,93 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             )
             self.assertEqual(len(seen_cmds), 2)
 
+    def test_block59_workspace_search_and_rules_preset_inspector(self):
+        project = make_project(True)
+        md = project.manifest.to_dict()
+        md["description"] = {"en": "Rules test mod", "ar": "حزمة اختبار القواعد", "ja": "ルール確認モッド"}
+        project.manifest = studio.ModManifest.from_dict(md)
+        # Ensure character 10 and trilingual scene exist in project
+        chars = project.characters.to_dict()["characters"]
+        if not any(int(c["id"]) == 10 for c in chars):
+            chars.append({
+                "id": 10,
+                "names": {"en": "Majid", "ar": "ماجد", "ja": "翼"},
+                "kit_palette": {},
+                "field_clips": {},
+                "portraits": {},
+                "cinema_layers": {},
+                "special_moves": {},
+            })
+            project.characters = studio.CharacterCatalog.from_dict({"version": 1, "characters": chars})
+
+        # Search across AR, EN, JA, numeric ID, and Audio cues
+        res_ar = studio.search_mod_workspace_entries("ماجد", project)
+        self.assertGreaterEqual(res_ar["count"], 1)
+        self.assertTrue(any(r["category"] in ("player", "arabic_dub_csv") for r in res_ar["results"]))
+
+        res_en = studio.search_mod_workspace_entries("Drive", project)
+        self.assertTrue(any(r["category"] in ("special_move", "arabic_review_csv") for r in res_en["results"]))
+
+        res_ja = studio.search_mod_workspace_entries("翼", project)
+        self.assertTrue(any(r["category"] in ("player", "arabic_dub_csv") for r in res_ja["results"]))
+
+        res_id = studio.search_mod_workspace_entries("10", project)
+        self.assertEqual(res_id["results"][0]["numeric_id"], 10)
+
+        res_audio = studio.search_mod_workspace_entries("whistle", project)
+        self.assertTrue(any(r["category"] == "audio" and r["id"] == "referee_whistle_short" for r in res_audio["results"]))
+
+        # Invalid/negative rules fail strict inspection and clamp cleanly when normalized
+        bad_rules = {
+            "preset": "custom",
+            "halftime_recovery_percent": -25,
+            "carrier_speed_scale_permille": 99999,
+            "defender_speed_scale_permille": 10,
+            "pass_speed_scale_permille": 1000,
+        }
+        insp_bad = studio.inspect_rules_and_campaign_presets(bad_rules, project=project)
+        self.assertFalse(insp_bad["valid"])
+        self.assertTrue(insp_bad["errors"])
+        self.assertIn("halftime_recovery_percent", insp_bad["clamped_fields"])
+        self.assertEqual(insp_bad["clamped_rules"]["halftime_recovery_percent"], 0)
+        self.assertEqual(insp_bad["clamped_rules"]["carrier_speed_scale_permille"], 5000)
+        self.assertEqual(insp_bad["clamped_rules"]["defender_speed_scale_permille"], 100)
+
+        with self.assertRaises(studio.ValidationError):
+            studio.normalize_and_clamp_rules_config(bad_rules, strict=True)
+
+        # Clamped rules + stage override export into a validator-clean mod pack
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            out_dir = root / "rules_mod_pack"
+            stage = studio.validate_stage_override({
+                "stage_id": 0,
+                "opponent_team_id": 2,
+                "half_length_ticks": 180,
+                "tie_policy": "extra_time_and_penalties",
+                "enemy_scale_bps": 12000,
+                "halftime_recovery_percent": 80,
+                "xp_multiplier_bps": 13000,
+            })
+            insp_ok = studio.inspect_rules_and_campaign_presets(
+                insp_bad["clamped_rules"],
+                stage_overrides=[stage],
+                shader_preset="crt_scanlines",
+                project=project,
+            )
+            self.assertTrue(insp_ok["valid"])
+            self.assertEqual(insp_ok["rebirth_wrapper_preview"]["stage_override_count"], 1)
+            studio.export_classic_mod_pack(
+                project,
+                out_dir,
+                root,
+                shader_preset="crt_scanlines",
+                rules_config=insp_ok["rules"],
+                stage_overrides=[stage],
+            )
+            self.assertTrue(studio.inspect_classic_mod_pack(out_dir)["valid"])
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3793,6 +3880,48 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn("--language", win_dry["command"])
             self.assertIn("en", win_dry["command"])
             self.assertIn("--preview-set-piece", win_dry["command"])
+
+    def test_qt_block59_global_search_jump_and_rules_campaign_inspector(self):
+        window = self.window
+        # Search scenes & jump
+        scenes = [s.to_dict() for s in window.controller.project.scenes]
+        first_scene_id = scenes[0]["id"]
+        dlg = window.open_workspace_search(first_scene_id, show=False)
+        sw = dlg.search_widget
+        self.assertGreaterEqual(sw.results_table.rowCount(), 1)
+        scene_hit = next(r for r in sw.last_report["results"] if r["category"] == "scene")
+        self.assertTrue(window.jump_to_search_result(scene_hit))
+        self.assertEqual(window.tabs.currentWidget(), window.scene_tab)
+
+        # Search Arabic review row & jump
+        review_rows = window.arabic_review_tab.review_widget.rows()
+        if review_rows:
+            rid = review_rows[0]["id"]
+            sw.run_search(rid)
+            rev_hit = next(r for r in sw.last_report["results"] if r["category"] == "arabic_review_csv")
+            self.assertTrue(window.jump_to_search_result(rev_hit))
+            self.assertEqual(window.tabs.currentWidget(), window.arabic_review_tab)
+
+        # Search audio cue & jump
+        sw.run_search("whistle")
+        audio_hit = next(r for r in sw.last_report["results"] if r["category"] == "audio")
+        self.assertTrue(window.jump_to_search_result(audio_hit))
+        self.assertEqual(window.tabs.currentWidget(), window.audio_pack_tab)
+
+        # Rules & Campaign Preset Inspector clamps out-of-range inputs and applies cleanly
+        idlg = window.open_rules_campaign_inspector(show=False)
+        iw = idlg.inspector_widget
+        iw.halftime_spin.setValue(-50)
+        iw.carrier_speed_spin.setValue(9000)
+        bad_report = iw.refresh_inspection()
+        self.assertFalse(bad_report["valid"])
+
+        applied = iw.apply_to_workspace()
+        self.assertEqual(applied["rules_config"]["halftime_recovery_percent"], 0)
+        self.assertEqual(applied["rules_config"]["carrier_speed_scale_permille"], 5000)
+        self.assertTrue(window.lineup_tab.include_rules.isChecked())
+        self.assertEqual(window.lineup_tab.build_rules_dict()["halftime_recovery_percent"], 0)
+        self.assertEqual(window.lineup_tab.build_rules_dict()["carrier_speed_scale_permille"], 5000)
 
 
 if __name__ == "__main__":

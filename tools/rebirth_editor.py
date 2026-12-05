@@ -277,7 +277,7 @@ class Editor(QMainWindow):
             self.team_tactic.addItem(f"{tid}: {tname}", tid)
         self.team_tactic.currentIndexChanged.connect(self.edited)
         self.rules_preset = QComboBox()
-        for preset_name in ("original", "story", "hard"):
+        for preset_name in ("original", "story", "hard", "custom"):
             self.rules_preset.addItem(preset_name, preset_name)
         self.rules_preset.currentIndexChanged.connect(self.edited)
         lineup_row.addWidget(self.include_lineup_rules)
@@ -369,6 +369,10 @@ class Editor(QMainWindow):
         self.clone_workspace_button.clicked.connect(lambda: self.clone_starter_workspace())
         self.snapshot_diff_button = QPushButton("Snapshot Diff / Restore…")
         self.snapshot_diff_button.clicked.connect(lambda: self.open_snapshot_diff_restore())
+        self.workspace_search_button = QPushButton("Search Workspace…")
+        self.workspace_search_button.clicked.connect(lambda: self.open_workspace_search())
+        self.rules_inspector_button = QPushButton("Rules & Presets…")
+        self.rules_inspector_button.clicked.connect(lambda: self.open_rules_campaign_inspector())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -397,6 +401,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.preflight_button)
         mod_actions.addWidget(self.clone_workspace_button)
         mod_actions.addWidget(self.snapshot_diff_button)
+        mod_actions.addWidget(self.workspace_search_button)
+        mod_actions.addWidget(self.rules_inspector_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         self.preview_host_combo = QComboBox()
@@ -431,7 +437,10 @@ class Editor(QMainWindow):
         self.move_balance_dialog = None
         self.preflight_dialog = None
         self.snapshot_diff_dialog = None
+        self.workspace_search_dialog = None
+        self.rules_inspector_dialog = None
         self.team_lineup_override = None
+        self.rules_config_overrides = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
         char_row = QHBoxLayout()
@@ -960,7 +969,9 @@ class Editor(QMainWindow):
         lineup = copy.deepcopy(self.team_lineup_override) if self.team_lineup_override is not None else studio.default_team_lineup()
         lineup["formation_id"] = int(self.team_formation.currentData() or 0)
         lineup["ai_strategy_id"] = int(self.team_tactic.currentData() or 0)
-        rules = {"preset": self.rules_preset.currentData() or "original"}
+        rules = dict(self.rules_config_overrides or {})
+        rules["preset"] = self.rules_preset.currentData() or "original"
+        rules = studio.normalize_and_clamp_rules_config(rules, strict=False)["rules"]
         return lineup, rules
 
     def import_classic_mod(self, folder=None):
@@ -1000,10 +1011,13 @@ class Editor(QMainWindow):
                 self.team_lineup_override = copy.deepcopy(lineup)
                 self.team_formation.setCurrentIndex(max(0, self.team_formation.findData(int(lineup["formation_id"]))))
                 self.team_tactic.setCurrentIndex(max(0, self.team_tactic.findData(int(lineup["ai_strategy_id"]))))
-            if rules is not None and rules.get("preset") in ("original", "story", "hard"):
-                self.rules_preset.setCurrentIndex(max(0, self.rules_preset.findData(rules["preset"])))
+            if rules is not None:
+                self.rules_config_overrides = studio.normalize_and_clamp_rules_config(rules, strict=False)["rules"]
+                if rules.get("preset") in ("original", "story", "hard", "custom"):
+                    self.rules_preset.setCurrentIndex(max(0, self.rules_preset.findData(rules["preset"])))
         else:
             self.team_lineup_override = None
+            self.rules_config_overrides = None
             self.include_lineup_rules.setChecked(False)
         stages = bundle.get("stage_overrides") or []
         if stages:
@@ -1442,6 +1456,101 @@ class Editor(QMainWindow):
         if show:
             self.snapshot_diff_dialog.exec()
         return self.snapshot_diff_dialog
+
+    def _jump_from_workspace_search(self, entry):
+        tab_target = str(entry.get("tab_target", ""))
+        payload = entry.get("jump_payload") or {}
+        if tab_target == "Arabic Dub Review":
+            dlg = self.open_arabic_review(show=True)
+            rid = str(payload.get("row_id") or entry.get("id") or "")
+            if rid and self.arabic_review_widget is not None:
+                self.arabic_review_widget.select_row(rid)
+            return dlg
+        if tab_target == "Audio Pack":
+            dlg = self.open_audio_pack_editor(show=True)
+            cue_id = str(payload.get("cue_id") or entry.get("id") or "")
+            if cue_id and self.audio_pack_widget is not None:
+                self.audio_pack_widget.select_cue(cue_id)
+            return dlg
+        if tab_target == "Special Move Balance Tuner":
+            dlg = self.open_move_balance_tuner(show=True)
+            mkey = payload.get("move_key") or payload.get("move_id")
+            if mkey is not None:
+                dlg.balance_widget.select_move(mkey)
+            return dlg
+        self.status.setText(f"Search hit [{entry.get('category', '')}] {entry.get('id', '')} -> {tab_target}")
+        return entry
+
+    def open_workspace_search(self, query="", *, show=True):
+        qt_types = studio._qt_types()
+        q = "" if isinstance(query, bool) else str(query or "")
+        project = self.build_classic_mod_project()
+        lineup, _ = self.build_classic_lineup_and_rules()
+        routes, _ = self.effective_audio_config()
+        rev_rows = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        if self.workspace_search_dialog is None:
+            self.workspace_search_dialog = qt_types["GlobalWorkspaceSearchDialog"](
+                project,
+                mod_dir=self.last_exported_mod_dir,
+                team_lineup=lineup,
+                review_rows=rev_rows,
+                audio_routes=routes,
+                on_jump_to_result=self._jump_from_workspace_search,
+                parent=self,
+            )
+        self.workspace_search_dialog.search_widget.run_search(
+            q,
+            project=project,
+            mod_dir=self.last_exported_mod_dir,
+            team_lineup=lineup,
+            review_rows=rev_rows,
+            audio_routes=routes,
+        )
+        if show:
+            self.workspace_search_dialog.exec()
+        return self.workspace_search_dialog
+
+    def _apply_rules_inspector(self, payload):
+        rules = payload.get("rules_config")
+        if rules:
+            self.include_lineup_rules.setChecked(True)
+            self.rules_config_overrides = copy.deepcopy(rules)
+            pidx = self.rules_preset.findData(rules.get("preset", "original"))
+            if pidx >= 0:
+                self.rules_preset.setCurrentIndex(pidx)
+        shader_id = payload.get("shader_preset")
+        if shader_id is not None:
+            sidx = self.shader_preset.findData(shader_id)
+            self.shader_preset.setCurrentIndex(max(0, sidx) if shader_id else 0)
+        self.edited()
+        self.status.setText(f"Applied rules preset '{(rules or {}).get('preset', 'original')}' to Rebirth Classic mod.")
+
+    def open_rules_campaign_inspector(self, *, show=True):
+        qt_types = studio._qt_types()
+        _, rules_cfg = self.build_classic_lineup_and_rules()
+        eff_rules = rules_cfg or dict(self.rules_config_overrides or {"preset": self.rules_preset.currentData() or "original"})
+        stages = self.build_classic_stage_overrides()
+        shader = self.shader_preset.currentData() or ""
+        project = self.build_classic_mod_project()
+        if self.rules_inspector_dialog is None:
+            self.rules_inspector_dialog = qt_types["RulesCampaignInspectorDialog"](
+                eff_rules,
+                stage_overrides=stages,
+                shader_preset=shader,
+                project=project,
+                on_apply=self._apply_rules_inspector,
+                parent=self,
+            )
+        else:
+            self.rules_inspector_dialog.inspector_widget.load_state(
+                rules_config=eff_rules,
+                stage_overrides=stages,
+                shader_preset=shader,
+                project=project,
+            )
+        if show:
+            self.rules_inspector_dialog.exec()
+        return self.rules_inspector_dialog
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")

@@ -7919,6 +7919,556 @@ def restore_mod_file_from_snapshot(mod_dir: str | Path,
     }
 
 
+CLASSIC_RULES_BOUNDS: dict[str, tuple[int, int, int]] = {
+    "halftime_recovery_percent": (0, 200, 100),
+    "carrier_speed_scale_permille": (100, 5000, 1000),
+    "defender_speed_scale_permille": (100, 5000, 1000),
+    "pass_speed_scale_permille": (100, 5000, 1000),
+}
+
+
+CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "original",
+        "label_en": "Original NES Classic (1990 Balance)",
+        "label_ar": "النسخة الكلاسيكية الأصلية (توازن 1990)",
+        "label_ja": "オリジナルクラシック (1990バランス)",
+        "rules": {
+            "preset": "original",
+            "halftime_recovery_percent": 100,
+            "enable_extra_time": True,
+            "enable_penalty_shootout": True,
+            "carrier_speed_scale_permille": 1000,
+            "defender_speed_scale_permille": 1000,
+            "pass_speed_scale_permille": 1000,
+        },
+        "shader_preset": "crisp_pixel",
+        "recommended_enemy_bps": 10000,
+        "recommended_xp_bps": 10000,
+    },
+    {
+        "id": "story",
+        "label_en": "Story Showcase (Faster Progression & Full Recovery)",
+        "label_ar": "طور القصة (تعافٍ كامل وتقدم أسرع)",
+        "label_ja": "ストーリー重視 (全回復・成長優遇)",
+        "rules": {
+            "preset": "story",
+            "halftime_recovery_percent": 150,
+            "enable_extra_time": True,
+            "enable_penalty_shootout": True,
+            "carrier_speed_scale_permille": 1080,
+            "defender_speed_scale_permille": 920,
+            "pass_speed_scale_permille": 1050,
+        },
+        "shader_preset": "crt_scanlines",
+        "recommended_enemy_bps": 9000,
+        "recommended_xp_bps": 15000,
+    },
+    {
+        "id": "hard",
+        "label_en": "World Tournament Challenge (Tight Guts & High Press)",
+        "label_ar": "تحدي البطولة العالمية (ضغط دفاعي واستنزاف أعلى)",
+        "label_ja": "ワールドトーナメント高難度 (回復制限・高プレス)",
+        "rules": {
+            "preset": "hard",
+            "halftime_recovery_percent": 65,
+            "enable_extra_time": True,
+            "enable_penalty_shootout": True,
+            "carrier_speed_scale_permille": 960,
+            "defender_speed_scale_permille": 1180,
+            "pass_speed_scale_permille": 1000,
+        },
+        "shader_preset": "ntsc_warm",
+        "recommended_enemy_bps": 12500,
+        "recommended_xp_bps": 12500,
+    },
+    {
+        "id": "custom",
+        "label_en": "Custom Ruleset (Manual Bounded Tuning)",
+        "label_ar": "قواعد مخصصة (ضبط يدوي مضبوط الحدود)",
+        "label_ja": "カスタムルール (範囲保証の手動調整)",
+        "rules": {
+            "preset": "custom",
+            "halftime_recovery_percent": 100,
+            "enable_extra_time": True,
+            "enable_penalty_shootout": True,
+            "carrier_speed_scale_permille": 1000,
+            "defender_speed_scale_permille": 1000,
+            "pass_speed_scale_permille": 1000,
+        },
+        "shader_preset": "crisp_pixel",
+        "recommended_enemy_bps": 10000,
+        "recommended_xp_bps": 10000,
+    },
+)
+
+
+def normalize_and_clamp_rules_config(rules_config: dict[str, Any] | str | None = None,
+                                     *,
+                                     strict: bool = False) -> dict[str, Any]:
+    """Normalize Classic rules.json config; strictly validate or safely clamp out-of-range numeric values."""
+    if rules_config is None:
+        raw: dict[str, Any] = {"preset": "original"}
+    elif isinstance(rules_config, str):
+        raw = {"preset": rules_config.strip() or "original"}
+    else:
+        _require(isinstance(rules_config, dict), "rules_config must be a preset string or mapping")
+        raw = copy.deepcopy(rules_config)
+
+    if strict:
+        validated = json.loads(build_classic_rules_json(raw).decode("utf-8"))
+        return {
+            "ok": True,
+            "rules": validated,
+            "clamped_fields": [],
+            "warnings": [],
+            "serialized_json": build_classic_rules_json(validated).decode("utf-8"),
+        }
+
+    warnings: list[str] = []
+    clamped_fields: list[str] = []
+    preset = str(raw.get("preset", "original") or "original").strip().lower()
+    if preset not in ("original", "story", "hard", "custom"):
+        warnings.append(f"Unknown rules preset {preset!r}; fell back to 'custom'")
+        clamped_fields.append("preset")
+        preset = "custom"
+
+    out: dict[str, Any] = {"preset": preset}
+    for key, (lo, hi, default_val) in CLASSIC_RULES_BOUNDS.items():
+        if key not in raw or raw[key] is None:
+            continue
+        val = raw[key]
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            try:
+                num = int(str(val).strip())
+            except (TypeError, ValueError):
+                warnings.append(f"{key}={val!r} is non-numeric; reset to {default_val}")
+                clamped_fields.append(key)
+                out[key] = default_val
+                continue
+        else:
+            num = int(val)
+        clamped = max(lo, min(hi, num))
+        if clamped != num:
+            warnings.append(f"{key}={num} clamped into valid Classic range [{lo}..{hi}] -> {clamped}")
+            clamped_fields.append(key)
+        out[key] = clamped
+
+    for bkey in ("enable_extra_time", "enable_penalty_shootout"):
+        if bkey in raw and raw[bkey] is not None:
+            out[bkey] = bool(raw[bkey])
+
+    serialized = build_classic_rules_json(out).decode("utf-8")
+    normalized = json.loads(serialized)
+    return {
+        "ok": True,
+        "rules": normalized,
+        "clamped_fields": clamped_fields,
+        "warnings": warnings,
+        "serialized_json": serialized,
+    }
+
+
+def inspect_rules_and_campaign_presets(rules_config: dict[str, Any] | str | None = None,
+                                       *,
+                                       stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                       shader_preset: str | dict | None = None,
+                                       project: StudioProject | None = None) -> dict[str, Any]:
+    """Validate rules.json + stage overrides + shader metadata and preview Classic/Rebirth serialization."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    strict_rules: dict[str, Any] | None = None
+    serialized_rules = ""
+    try:
+        strict_res = normalize_and_clamp_rules_config(rules_config, strict=True)
+        strict_rules = strict_res["rules"]
+        serialized_rules = strict_res["serialized_json"]
+    except ValidationError as exc:
+        errors.append(f"rules.json: {exc}")
+
+    clamped_res = normalize_and_clamp_rules_config(rules_config, strict=False)
+    warnings.extend(clamped_res["warnings"])
+
+    validated_stages: list[dict[str, Any]] = []
+    for idx, raw_st in enumerate(stage_overrides or ()):
+        try:
+            validated_stages.append(validate_stage_override(raw_st))
+        except ValidationError as exc:
+            errors.append(f"stage[{idx}]: {exc}")
+
+    shader_id = shader_preset.get("id") if isinstance(shader_preset, dict) else shader_preset
+    shader_doc: dict[str, Any] | None = None
+    if shader_id:
+        try:
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            if shader_id in renderer_mod.CLASSIC_SHADER_PRESETS:
+                shader_doc = {"id": shader_id, **renderer_mod.CLASSIC_SHADER_PRESETS[shader_id]}
+            elif isinstance(shader_preset, dict):
+                shader_doc = dict(shader_preset)
+            else:
+                errors.append(f"shader_preset: unknown preset {shader_id!r}")
+        except Exception as exc:
+            errors.append(f"shader_preset: {exc}")
+
+    manifest_summary = project.manifest.to_dict() if project is not None else {}
+    effective_rules = strict_rules or clamped_res["rules"]
+    rebirth_wrapper = {
+        "pack_id": manifest_summary.get("pack_id", "rebirth.classic.mod"),
+        "title": manifest_summary.get("title", {}),
+        "rules": effective_rules,
+        "shader_preset": shader_id or "crisp_pixel",
+        "stage_override_count": len(validated_stages),
+        "stage_overrides": validated_stages,
+        "layers": {
+            "rules": "rules.json",
+            "scripts": "scripts.json" if validated_stages else manifest_summary.get("layers", {}).get("scripts", ""),
+            "shader": "shader_preset.json" if shader_doc else "",
+        },
+    }
+
+    lines = [
+        f"Rules & Campaign Inspector: {'PASS' if not errors else 'INVALID'} · preset={effective_rules.get('preset', 'original')}",
+        f"Stage overrides: {len(validated_stages)} · Shader: {shader_id or 'default'}",
+    ]
+    for warn in warnings:
+        lines.append(f"[WARN] {warn}")
+    for err in errors:
+        lines.append(f"[ERROR] {err}")
+
+    return {
+        "ok": not errors,
+        "valid": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "rules": effective_rules,
+        "clamped_rules": clamped_res["rules"],
+        "clamped_fields": clamped_res["clamped_fields"],
+        "serialized_rules_json": serialized_rules or clamped_res["serialized_json"],
+        "validated_stages": validated_stages,
+        "shader_preset": shader_doc,
+        "rebirth_wrapper_preview": rebirth_wrapper,
+        "summary": lines[0],
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def search_mod_workspace_entries(query: str,
+                                 project: StudioProject | None = None,
+                                 *,
+                                 mod_dir: str | Path | None = None,
+                                 team_lineup: dict[str, Any] | None = None,
+                                 review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                 dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                 audio_routes: dict[str, Any] | None = None,
+                                 limit: int = 100) -> dict[str, Any]:
+    """Search Teams/Players, Special Moves, Audio/Triggers, Scenes, and Arabic CSVs by EN/AR/JA text or numeric ID."""
+    q = str(query or "").strip()
+    q_cf = q.casefold()
+    q_is_num = q.isdecimal()
+    q_num = int(q) if q_is_num else None
+
+    entries: list[dict[str, Any]] = []
+
+    def _maybe_add(*,
+                   category: str,
+                   item_id: str,
+                   numeric_id: int | None,
+                   title_en: str = "",
+                   title_ar: str = "",
+                   title_ja: str = "",
+                   extra_text: str = "",
+                   tab_target: str,
+                   action: str,
+                   jump_payload: dict[str, Any] | None = None):
+        hay_fields = (item_id, str(numeric_id) if numeric_id is not None else "", title_en, title_ar, title_ja, extra_text)
+        score = 1
+        if q_cf:
+            matched = False
+            if q_is_num and numeric_id == q_num:
+                score = 120
+                matched = True
+            elif item_id.casefold() == q_cf:
+                score = 110
+                matched = True
+            else:
+                for idx, val in enumerate(hay_fields):
+                    s = str(val or "")
+                    scf = s.casefold()
+                    if not scf:
+                        continue
+                    if scf == q_cf:
+                        score = max(score, 100 - idx)
+                        matched = True
+                    elif q_cf in scf:
+                        score = max(score, 70 - idx)
+                        matched = True
+            if not matched:
+                return
+        entries.append({
+            "category": category,
+            "id": item_id,
+            "numeric_id": numeric_id,
+            "en": title_en,
+            "ar": title_ar,
+            "ja": title_ja,
+            "preview": extra_text,
+            "tab_target": tab_target,
+            "action": action,
+            "jump_payload": dict(jump_payload or {}),
+            "score": score,
+        })
+
+    # 1. Teams & Characters + custom Special Moves
+    if team_lineup:
+        tname = team_lineup.get("team_name") or {}
+        tid = int(team_lineup.get("team_id", 0))
+        _maybe_add(
+            category="team",
+            item_id=f"team:{tid}",
+            numeric_id=tid,
+            title_en=str(tname.get("en", f"Team #{tid}")),
+            title_ar=str(tname.get("ar", "")),
+            title_ja=str(tname.get("ja", "")),
+            extra_text=f"formation={team_lineup.get('formation_id', 0)} tactic={team_lineup.get('ai_strategy_id', 0)}",
+            tab_target="Team Lineup & Tactics",
+            action="select_lineup",
+            jump_payload={"team_id": tid},
+        )
+
+    seen_move_keys: set[tuple[int, int]] = set()
+    if project is not None:
+        for ch in project.characters.to_dict().get("characters", []):
+            aid = int(ch.get("id", 0))
+            names = ch.get("names") or {}
+            _maybe_add(
+                category="player",
+                item_id=str(aid),
+                numeric_id=aid,
+                title_en=str(names.get("en", f"Actor #{aid}")),
+                title_ar=str(names.get("ar", "")),
+                title_ja=str(names.get("ja", "")),
+                extra_text=f"actor_id={aid}",
+                tab_target="Character Asset Manager",
+                action="select_character",
+                jump_payload={"actor_id": aid},
+            )
+            for mid_raw, mspec in (ch.get("special_moves") or {}).items():
+                try:
+                    mid = int(mid_raw)
+                except (TypeError, ValueError):
+                    continue
+                seen_move_keys.add((aid, mid))
+                mnames = (mspec.get("names") if isinstance(mspec, dict) else None) or {}
+                spec_bits = " ".join(
+                    str(mspec.get(k) or "") for k in ("visual", "sfx", "bgm")
+                ).strip() if isinstance(mspec, dict) else ""
+                _maybe_add(
+                    category="special_move",
+                    item_id=f"{aid}:{mid}",
+                    numeric_id=mid,
+                    title_en=str(mnames.get("en") or (mspec.get("label") if isinstance(mspec, dict) else "") or f"Move #{mid}"),
+                    title_ar=str(mnames.get("ar") or ""),
+                    title_ja=str(mnames.get("ja") or ""),
+                    extra_text=f"actor_id={aid} move_id={mid} {spec_bits}".strip(),
+                    tab_target="Character Asset Manager",
+                    action="select_move",
+                    jump_payload={"actor_id": aid, "move_id": mid},
+                )
+
+        # 2. Story scenes, lines, choices & attached triggers
+        for scene_doc in project.scenes:
+            sc = scene_doc.to_dict() if hasattr(scene_doc, "to_dict") else dict(scene_doc)
+            sid = str(sc.get("id", ""))
+            lines_list = sc.get("lines") or []
+            en_texts = []
+            ar_texts = []
+            ja_texts = []
+            for ln in lines_list:
+                txt = ln.get("text") or {}
+                if txt.get("en"):
+                    en_texts.append(str(txt["en"]))
+                if txt.get("ar"):
+                    ar_texts.append(str(txt["ar"]))
+                if txt.get("ja"):
+                    ja_texts.append(str(txt["ja"]))
+                for ch_item in (ln.get("choices") or []):
+                    clbl = ch_item.get("label") or {}
+                    if clbl.get("en"):
+                        en_texts.append(str(clbl["en"]))
+                    if clbl.get("ar"):
+                        ar_texts.append(str(clbl["ar"]))
+                    if clbl.get("ja"):
+                        ja_texts.append(str(clbl["ja"]))
+            trig = sc.get("trigger")
+            trig_label = json.dumps(trig, ensure_ascii=False) if isinstance(trig, dict) else str(trig or "")
+            _maybe_add(
+                category="scene",
+                item_id=sid,
+                numeric_id=None,
+                title_en=" / ".join(en_texts[:2]) or sid,
+                title_ar=" / ".join(ar_texts[:2]),
+                title_ja=" / ".join(ja_texts[:2]),
+                extra_text=f"scene={sid} trigger={trig_label} lines={len(lines_list)}",
+                tab_target="Scene Builder",
+                action="select_scene",
+                jump_payload={"scene_id": sid},
+            )
+            if trig:
+                _maybe_add(
+                    category="trigger",
+                    item_id=f"trigger:{sid}",
+                    numeric_id=None,
+                    title_en=trig.get("hook", sid) if isinstance(trig, dict) else str(trig),
+                    extra_text=f"scene={sid} trigger={trig_label}",
+                    tab_target="Scene Builder",
+                    action="select_scene",
+                    jump_payload={"scene_id": sid},
+                )
+
+        # 3. Scripts
+        for scr in project.scripts.to_dict().get("scripts", []):
+            sid_str = str(scr.get("id", ""))
+            _maybe_add(
+                category="script",
+                item_id=sid_str,
+                numeric_id=None,
+                title_en=sid_str,
+                extra_text=f"hook={scr.get('hook', '')} {scr.get('source', '')[:120]}",
+                tab_target="Script & Logic Editor",
+                action="select_script",
+                jump_payload={"entry_id": sid_str},
+            )
+
+    # 4. Canonical Special Moves catalog
+    for move_key, spec in CLASSIC_REVIEW_MOVE_SPECS.items():
+        mid = int(spec["move_id"])
+        aid = int(spec.get("required_actor_id", 1))
+        if (aid, mid) not in seen_move_keys:
+            _maybe_add(
+                category="special_move",
+                item_id=move_key,
+                numeric_id=mid,
+                title_en=move_key.replace("move_", "").replace("_", " ").title(),
+                extra_text=f"move_id={mid} category={spec.get('category', '')} power={spec.get('base_power')} guts={spec.get('stamina_cost')}",
+                tab_target="Special Move Balance Tuner",
+                action="open_move_tuner",
+                jump_payload={"move_key": move_key, "move_id": mid, "actor_id": aid},
+            )
+
+    # 5. Audio Pack cues & active routes
+    routes_map = dict(audio_routes or {})
+    for slot in CLASSIC_AUDIO_PACK_SLOTS:
+        cue_id = str(slot["cue_id"])
+        route = routes_map.get(cue_id) or {}
+        _maybe_add(
+            category="audio",
+            item_id=cue_id,
+            numeric_id=None,
+            title_en=str(slot.get("label", cue_id)),
+            extra_text=f"kind={slot.get('kind', '')} route={route.get('mode', 'default')} {route.get('wav_path', route.get('preset', ''))}".strip(),
+            tab_target="Audio Pack",
+            action="select_cue",
+            jump_payload={"cue_id": cue_id},
+        )
+
+    # 6. Arabic Dub Actor Template CSV
+    mod_root = Path(mod_dir) if mod_dir else None
+    dub_rows: list[dict[str, str]] = []
+    if dub_template_rows is not None:
+        dub_rows = [dict(r) for r in dub_template_rows]
+    else:
+        dub_candidates = []
+        if mod_root is not None:
+            dub_candidates.append(mod_root / "arabic_dub_template.csv")
+        dub_candidates.append(default_arabic_dub_template_csv_path())
+        for cand in dub_candidates:
+            if cand.is_file():
+                try:
+                    dub_rows = _load_dub_template_rows_strict(cand)
+                    break
+                except (OSError, ValidationError):
+                    pass
+    if not dub_rows:
+        for actor in CLASSIC_DEFAULT_DUB_ACTORS:
+            dub_rows.append({
+                "type_id": str(actor["actor_id"]),
+                "role_hint": str(actor.get("role_hint", "")),
+                "english": str(actor.get("en", "")),
+                "japanese": str(actor.get("ja", "")),
+                "current_arabic_default": str(actor.get("ar", "")),
+                "human_arabic_dub": "",
+                "notes": "",
+            })
+    for row in dub_rows:
+        tid_raw = str(row.get("type_id", "")).strip()
+        tid_num = int(tid_raw) if tid_raw.isdigit() else None
+        ar_txt = str(row.get("human_arabic_dub") or row.get("current_arabic_default") or "").strip()
+        _maybe_add(
+            category="arabic_dub_csv",
+            item_id=f"dub:{tid_raw}",
+            numeric_id=tid_num,
+            title_en=str(row.get("english", "")),
+            title_ar=ar_txt,
+            title_ja=str(row.get("japanese", "")),
+            extra_text=f"type_id={tid_raw} role={row.get('role_hint', '')} draft={row.get('current_arabic_default', '')}",
+            tab_target="Character Asset Manager",
+            action="select_character",
+            jump_payload={"actor_id": tid_num if tid_num is not None else tid_raw, "type_id": tid_raw},
+        )
+
+    # 7. Arabic Moves & UI Review CSV
+    rev_rows: list[dict[str, str]] = []
+    if review_rows is not None:
+        rev_rows = [dict(r) for r in review_rows]
+    else:
+        rev_candidates = []
+        if mod_root is not None:
+            rev_candidates.append(mod_root / "arabic_moves_and_ui_review.csv")
+        rev_candidates.append(default_arabic_moves_review_csv_path())
+        for cand in rev_candidates:
+            if cand.is_file():
+                try:
+                    rev_rows = load_arabic_moves_and_ui_review_csv(cand)
+                    break
+                except (OSError, ValidationError):
+                    pass
+    for row in rev_rows:
+        rid = str(row.get("id", "")).strip()
+        if not rid:
+            continue
+        ar_txt = str(row.get("human_approved_arabic_dub") or row.get("current_arabic_draft") or "").strip()
+        _maybe_add(
+            category="arabic_review_csv",
+            item_id=rid,
+            numeric_id=None,
+            title_en=str(row.get("english", "")),
+            title_ar=ar_txt,
+            title_ja=str(row.get("japanese", "")),
+            extra_text=f"category={row.get('category', '')} draft={row.get('current_arabic_draft', '')}",
+            tab_target="Arabic Dub Review",
+            action="select_review_row",
+            jump_payload={"row_id": rid},
+        )
+
+    entries.sort(key=lambda item: (-item["score"], item["category"], item["id"]))
+    if limit > 0:
+        entries = entries[:limit]
+
+    by_category: dict[str, int] = {}
+    for item in entries:
+        cat = item["category"]
+        by_category[cat] = by_category.get(cat, 0) + 1
+
+    return {
+        "ok": True,
+        "query": q,
+        "count": len(entries),
+        "by_category": by_category,
+        "results": entries,
+        "summary": f"Found {len(entries)} workspace match(es)" + (f" for {q!r}" if q else ""),
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -8898,7 +9448,7 @@ def _qt_types():
             QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
             QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
-            QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem,
+            QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QTreeWidget, QTreeWidgetItem,
             QVBoxLayout, QWidget,
         )
     except ImportError as error:
@@ -10388,6 +10938,21 @@ def _qt_types():
                 found = True
             return found
 
+        def select_special_move(self, actor_id: int | str, move_id: int | str | None = None) -> bool:
+            found = self.select_character_by_id(actor_id)
+            if move_id is None:
+                return found
+            try:
+                target_mid = str(int(str(move_id).strip()))
+            except ValueError:
+                target_mid = str(move_id).strip()
+            for idx in range(self.special_moves_tree.topLevelItemCount()):
+                item = self.special_moves_tree.topLevelItem(idx)
+                if item and str(item.data(0, Qt.UserRole)) == target_mid:
+                    self.special_moves_tree.setCurrentItem(item)
+                    return True
+            return found
+
         def open_move_balance_tuner(self, *, show: bool = True):
             return self.window.open_move_balance_tuner(show=show)
 
@@ -10528,6 +11093,17 @@ def _qt_types():
         def pending_scripts(self):
             self.capture_draft()
             return list(self._drafts.items())
+
+        def select_script_by_id(self, script_id: str) -> bool:
+            target = str(script_id or "").strip()
+            if not target:
+                return False
+            for row in range(self.entries.count()):
+                item = self.entries.item(row)
+                if item and str(item.data(Qt.UserRole)) == target:
+                    self.entries.setCurrentRow(row)
+                    return True
+            return False
 
         def schedule_validation(self):
             self.validation_timer.start()
@@ -12407,6 +12983,32 @@ def _qt_types():
             rules_row.addWidget(self.extra_time_check)
             rules_row.addWidget(self.penalties_check)
             bench_form.addRow("Classic rules.json", rules_row)
+
+            rules_speed_row = QHBoxLayout()
+            self.carrier_speed_spin = QSpinBox()
+            self.carrier_speed_spin.setRange(100, 5000)
+            self.carrier_speed_spin.setSingleStep(50)
+            self.carrier_speed_spin.setValue(1000)
+            self.defender_speed_spin = QSpinBox()
+            self.defender_speed_spin.setRange(100, 5000)
+            self.defender_speed_spin.setSingleStep(50)
+            self.defender_speed_spin.setValue(1000)
+            self.pass_speed_spin = QSpinBox()
+            self.pass_speed_spin.setRange(100, 5000)
+            self.pass_speed_spin.setSingleStep(50)
+            self.pass_speed_spin.setValue(1000)
+            self.rules_inspector_button = self.button(
+                "Rules & Campaign Inspector…",
+                lambda: self.window.open_rules_campaign_inspector(),
+                rules_speed_row,
+            )
+            rules_speed_row.insertWidget(0, QLabel("Pass ‰"))
+            rules_speed_row.insertWidget(1, self.pass_speed_spin)
+            rules_speed_row.insertWidget(0, QLabel("Defender ‰"))
+            rules_speed_row.insertWidget(1, self.defender_speed_spin)
+            rules_speed_row.insertWidget(0, QLabel("Carrier ‰"))
+            rules_speed_row.insertWidget(1, self.carrier_speed_spin)
+            bench_form.addRow("Speed scale (100..5000‰)", rules_speed_row)
             form_root.addLayout(bench_form)
 
             actions = QHBoxLayout()
@@ -12570,6 +13172,9 @@ def _qt_types():
                 "halftime_recovery_percent": int(self.halftime_recovery_spin.value()),
                 "enable_extra_time": self.extra_time_check.isChecked(),
                 "enable_penalty_shootout": self.penalties_check.isChecked(),
+                "carrier_speed_scale_permille": int(self.carrier_speed_spin.value()),
+                "defender_speed_scale_permille": int(self.defender_speed_spin.value()),
+                "pass_speed_scale_permille": int(self.pass_speed_spin.value()),
             }
 
         def lineup_config(self) -> dict[str, Any] | None:
@@ -12625,6 +13230,9 @@ def _qt_types():
                     self.extra_time_check.setChecked(bool(rules_config["enable_extra_time"]))
                 if "enable_penalty_shootout" in rules_config:
                     self.penalties_check.setChecked(bool(rules_config["enable_penalty_shootout"]))
+                self.carrier_speed_spin.setValue(int(rules_config.get("carrier_speed_scale_permille", 1000)))
+                self.defender_speed_spin.setValue(int(rules_config.get("defender_speed_scale_permille", 1000)))
+                self.pass_speed_spin.setValue(int(rules_config.get("pass_speed_scale_permille", 1000)))
             else:
                 self.include_rules.setChecked(False)
 
@@ -14586,6 +15194,356 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class GlobalWorkspaceSearchWidget(QWidget):
+        """Unified search panel across Players/Teams, Moves, Scenes, Triggers, Audio & Arabic CSVs."""
+
+        resultActivated = Signal(dict)
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     *,
+                     mod_dir: str | Path | None = None,
+                     team_lineup: dict[str, Any] | None = None,
+                     review_rows=None,
+                     audio_routes=None,
+                     on_jump_to_result=None,
+                     parent=None):
+            super().__init__(parent)
+            self._project = project
+            self._mod_dir = mod_dir
+            self._team_lineup = team_lineup
+            self._review_rows = review_rows
+            self._audio_routes = audio_routes
+            self._on_jump_to_result = on_jump_to_result
+            self.last_report: dict[str, Any] | None = None
+            self._rows: list[dict[str, Any]] = []
+
+            layout = QVBoxLayout(self)
+            top = QHBoxLayout()
+            self.query_edit = QLineEdit()
+            self.query_edit.setPlaceholderText("Search EN / AR / JA text or numeric ID (e.g. ماجد, Drive, 10, whistle)…")
+            self.query_edit.returnPressed.connect(lambda: self.run_search())
+            self.search_button = QPushButton("Search")
+            self.search_button.clicked.connect(lambda: self.run_search())
+            self.jump_button = QPushButton("Jump to Selected")
+            self.jump_button.clicked.connect(lambda: self.jump_to_selected())
+            top.addWidget(self.query_edit, 1)
+            top.addWidget(self.search_button)
+            top.addWidget(self.jump_button)
+            layout.addLayout(top)
+
+            self.summary_label = QLabel("Enter EN/AR/JA text or numeric ID to search workspace items.")
+            self.summary_label.setWordWrap(True)
+            self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.summary_label)
+
+            self.results_table = QTableWidget(0, 6)
+            self.results_table.setHorizontalHeaderLabels(["Category", "ID", "EN", "AR", "JA", "Target Tab / Details"])
+            self.results_table.setColumnWidth(0, 115)
+            self.results_table.setColumnWidth(1, 125)
+            self.results_table.setColumnWidth(2, 165)
+            self.results_table.setColumnWidth(3, 165)
+            self.results_table.setColumnWidth(4, 145)
+            self.results_table.setColumnWidth(5, 220)
+            self.results_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+            self.results_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            self.results_table.itemDoubleClicked.connect(lambda *_: self.jump_to_selected())
+            layout.addWidget(self.results_table, 1)
+
+        def run_search(self,
+                       query: str | None = None,
+                       *,
+                       project: StudioProject | None = None,
+                       mod_dir: str | Path | None = None,
+                       team_lineup: dict[str, Any] | None = None,
+                       review_rows=None,
+                       audio_routes=None) -> dict[str, Any]:
+            if query is not None:
+                self.query_edit.setText(str(query))
+            if project is not None:
+                self._project = project
+            if mod_dir is not None:
+                self._mod_dir = mod_dir
+            if team_lineup is not None:
+                self._team_lineup = team_lineup
+            if review_rows is not None:
+                self._review_rows = review_rows
+            if audio_routes is not None:
+                self._audio_routes = audio_routes
+
+            report = search_mod_workspace_entries(
+                self.query_edit.text(),
+                self._project,
+                mod_dir=self._mod_dir,
+                team_lineup=self._team_lineup,
+                review_rows=self._review_rows,
+                audio_routes=self._audio_routes,
+            )
+            self.last_report = report
+            self._rows = list(report["results"])
+            self.summary_label.setText(report["summary"])
+            self.results_table.setRowCount(len(self._rows))
+            for ridx, entry in enumerate(self._rows):
+                target_note = f"{entry['tab_target']} · {entry['preview']}".strip(" ·")
+                vals = (entry["category"], entry["id"], entry["en"], entry["ar"], entry["ja"], target_note)
+                for cidx, val in enumerate(vals):
+                    item = QTableWidgetItem(str(val or ""))
+                    if cidx == 3:
+                        item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    self.results_table.setItem(ridx, cidx, item)
+            if self._rows:
+                self.results_table.selectRow(0)
+            return report
+
+        def jump_to_selected(self, row: int | None = None) -> dict[str, Any] | None:
+            ridx = self.results_table.currentRow() if row is None else int(row)
+            if not (0 <= ridx < len(self._rows)):
+                return None
+            entry = copy.deepcopy(self._rows[ridx])
+            self.resultActivated.emit(entry)
+            if callable(self._on_jump_to_result):
+                self._on_jump_to_result(entry)
+            return entry
+
+    class GlobalWorkspaceSearchDialog(QDialog):
+        """Dialog wrapping GlobalWorkspaceSearchWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     *,
+                     mod_dir: str | Path | None = None,
+                     team_lineup: dict[str, Any] | None = None,
+                     review_rows=None,
+                     audio_routes=None,
+                     on_jump_to_result=None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Global Mod Content Search & Quick-Jump")
+            self.resize(980, 560)
+            layout = QVBoxLayout(self)
+            self.search_widget = GlobalWorkspaceSearchWidget(
+                project,
+                mod_dir=mod_dir,
+                team_lineup=team_lineup,
+                review_rows=review_rows,
+                audio_routes=audio_routes,
+                on_jump_to_result=on_jump_to_result,
+                parent=self,
+            )
+            layout.addWidget(self.search_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
+    class RulesCampaignInspectorWidget(QWidget):
+        """Bounded Classic rules.json & Campaign Difficulty Preset Inspector for Studio & Rebirth Editor."""
+
+        rulesApplied = Signal(dict)
+
+        def __init__(self,
+                     rules_config: dict[str, Any] | None = None,
+                     *,
+                     stage_overrides=None,
+                     shader_preset: str | dict | None = None,
+                     project: StudioProject | None = None,
+                     on_apply=None,
+                     parent=None):
+            super().__init__(parent)
+            self._project = project
+            self._stage_overrides = list(stage_overrides or ())
+            self._on_apply = on_apply
+            self.last_inspection: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+            form = QFormLayout()
+
+            preset_row = QHBoxLayout()
+            self.preset_combo = QComboBox()
+            for spec in CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS:
+                self.preset_combo.addItem(f"{spec['id']} — {spec['label_en']}", spec["id"])
+            self.apply_preset_button = QPushButton("Load Preset Defaults")
+            self.apply_preset_button.clicked.connect(lambda: self.load_preset_defaults())
+            preset_row.addWidget(self.preset_combo, 1)
+            preset_row.addWidget(self.apply_preset_button)
+            form.addRow("Campaign / Rules Preset", preset_row)
+
+            self.halftime_spin = QSpinBox()
+            self.halftime_spin.setRange(-999, 999)
+            self.halftime_spin.setValue(100)
+            self.extra_time_check = QCheckBox("Enable Extra Time")
+            self.extra_time_check.setChecked(True)
+            self.penalties_check = QCheckBox("Enable Penalty Shootout")
+            self.penalties_check.setChecked(True)
+            flags_row = QHBoxLayout()
+            flags_row.addWidget(QLabel("Halftime % (0..200)"))
+            flags_row.addWidget(self.halftime_spin)
+            flags_row.addWidget(self.extra_time_check)
+            flags_row.addWidget(self.penalties_check)
+            form.addRow("Match Rules", flags_row)
+
+            speed_row = QHBoxLayout()
+            self.carrier_speed_spin = QSpinBox()
+            self.carrier_speed_spin.setRange(-1000, 9999)
+            self.carrier_speed_spin.setValue(1000)
+            self.defender_speed_spin = QSpinBox()
+            self.defender_speed_spin.setRange(-1000, 9999)
+            self.defender_speed_spin.setValue(1000)
+            self.pass_speed_spin = QSpinBox()
+            self.pass_speed_spin.setRange(-1000, 9999)
+            self.pass_speed_spin.setValue(1000)
+            speed_row.addWidget(QLabel("Carrier ‰"))
+            speed_row.addWidget(self.carrier_speed_spin)
+            speed_row.addWidget(QLabel("Defender ‰"))
+            speed_row.addWidget(self.defender_speed_spin)
+            speed_row.addWidget(QLabel("Pass ‰"))
+            speed_row.addWidget(self.pass_speed_spin)
+            form.addRow("Speed Scaling (100..5000‰)", speed_row)
+
+            self.shader_combo = QComboBox()
+            self.shader_combo.addItem("(default / none)", "")
+            renderer_mod = _import_tool_sibling("classic_scene_renderer")
+            for pid in renderer_mod.CLASSIC_SHADER_PRESETS:
+                self.shader_combo.addItem(pid, pid)
+            form.addRow("Shader Preset", self.shader_combo)
+            layout.addLayout(form)
+
+            actions = QHBoxLayout()
+            self.clamp_button = QPushButton("Clamp to Safe Classic Range")
+            self.clamp_button.clicked.connect(lambda: self.clamp_inputs())
+            self.refresh_button = QPushButton("Inspect & Preview")
+            self.refresh_button.clicked.connect(lambda: self.refresh_inspection())
+            self.apply_button = QPushButton("Apply to Workspace")
+            self.apply_button.clicked.connect(lambda: self.apply_to_workspace())
+            actions.addWidget(self.clamp_button)
+            actions.addWidget(self.refresh_button)
+            actions.addWidget(self.apply_button)
+            actions.addStretch()
+            layout.addLayout(actions)
+
+            self.status_label = QLabel("Inspecting Classic rules.json & Campaign Preset metadata.")
+            self.status_label.setWordWrap(True)
+            self.status_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.status_label)
+
+            self.preview_text = QPlainTextEdit()
+            self.preview_text.setReadOnly(True)
+            self.preview_text.setFont(QFont("Consolas", 10))
+            layout.addWidget(self.preview_text, 1)
+
+            self.load_state(rules_config=rules_config, stage_overrides=stage_overrides, shader_preset=shader_preset, project=project)
+
+        def load_state(self,
+                       *,
+                       rules_config: dict[str, Any] | None = None,
+                       stage_overrides=None,
+                       shader_preset: str | dict | None = None,
+                       project: StudioProject | None = None):
+            if project is not None:
+                self._project = project
+            if stage_overrides is not None:
+                self._stage_overrides = list(stage_overrides)
+            rc = dict(rules_config or {"preset": "original"})
+            pidx = self.preset_combo.findData(rc.get("preset", "original"))
+            self.preset_combo.setCurrentIndex(max(0, pidx))
+            self.halftime_spin.setValue(int(rc.get("halftime_recovery_percent", 100)))
+            self.extra_time_check.setChecked(bool(rc.get("enable_extra_time", True)))
+            self.penalties_check.setChecked(bool(rc.get("enable_penalty_shootout", True)))
+            self.carrier_speed_spin.setValue(int(rc.get("carrier_speed_scale_permille", 1000)))
+            self.defender_speed_spin.setValue(int(rc.get("defender_speed_scale_permille", 1000)))
+            self.pass_speed_spin.setValue(int(rc.get("pass_speed_scale_permille", 1000)))
+            sid = shader_preset.get("id") if isinstance(shader_preset, dict) else (shader_preset or "")
+            sidx = self.shader_combo.findData(sid)
+            self.shader_combo.setCurrentIndex(max(0, sidx) if sid else 0)
+            self.refresh_inspection()
+
+        def current_raw_rules(self) -> dict[str, Any]:
+            return {
+                "preset": self.preset_combo.currentData() or "original",
+                "halftime_recovery_percent": int(self.halftime_spin.value()),
+                "enable_extra_time": self.extra_time_check.isChecked(),
+                "enable_penalty_shootout": self.penalties_check.isChecked(),
+                "carrier_speed_scale_permille": int(self.carrier_speed_spin.value()),
+                "defender_speed_scale_permille": int(self.defender_speed_spin.value()),
+                "pass_speed_scale_permille": int(self.pass_speed_spin.value()),
+            }
+
+        def load_preset_defaults(self, preset_id: str | None = None) -> dict[str, Any]:
+            pid = preset_id or (self.preset_combo.currentData() or "original")
+            spec = next((s for s in CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS if s["id"] == pid), CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS[0])
+            self.load_state(
+                rules_config=spec["rules"],
+                shader_preset=spec.get("shader_preset"),
+                stage_overrides=self._stage_overrides,
+                project=self._project,
+            )
+            return spec
+
+        def clamp_inputs(self) -> dict[str, Any]:
+            res = normalize_and_clamp_rules_config(self.current_raw_rules(), strict=False)
+            self.load_state(
+                rules_config=res["rules"],
+                shader_preset=self.shader_combo.currentData() or "",
+                stage_overrides=self._stage_overrides,
+                project=self._project,
+            )
+            return res
+
+        def refresh_inspection(self) -> dict[str, Any]:
+            report = inspect_rules_and_campaign_presets(
+                self.current_raw_rules(),
+                stage_overrides=self._stage_overrides,
+                shader_preset=self.shader_combo.currentData() or None,
+                project=self._project,
+            )
+            self.last_inspection = report
+            self.status_label.setText(report["formatted_report"])
+            preview_payload = {
+                "rules_json": json.loads(report["serialized_rules_json"]),
+                "rebirth_wrapper": report["rebirth_wrapper_preview"],
+            }
+            self.preview_text.setPlainText(json.dumps(preview_payload, ensure_ascii=False, indent=2))
+            return report
+
+        def apply_to_workspace(self) -> dict[str, Any]:
+            clamped = self.clamp_inputs()
+            payload = {
+                "rules_config": clamped["rules"],
+                "shader_preset": self.shader_combo.currentData() or "",
+                "clamped_fields": clamped["clamped_fields"],
+            }
+            self.rulesApplied.emit(payload)
+            if callable(self._on_apply):
+                self._on_apply(payload)
+            return payload
+
+    class RulesCampaignInspectorDialog(QDialog):
+        """Dialog wrapping RulesCampaignInspectorWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     rules_config: dict[str, Any] | None = None,
+                     *,
+                     stage_overrides=None,
+                     shader_preset: str | dict | None = None,
+                     project: StudioProject | None = None,
+                     on_apply=None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Classic Rules & Campaign Preset Inspector")
+            self.resize(840, 580)
+            layout = QVBoxLayout(self)
+            self.inspector_widget = RulesCampaignInspectorWidget(
+                rules_config,
+                stage_overrides=stage_overrides,
+                shader_preset=shader_preset,
+                project=project,
+                on_apply=on_apply,
+                parent=self,
+            )
+            layout.addWidget(self.inspector_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -14618,6 +15576,8 @@ def _qt_types():
                                             ("Open…", "Ctrl+O", self.open_project),
                                             ("Import Classic Mod…", "", self.import_classic_mod),
                                             ("Classic Mod Wizard…", "", self.open_classic_mod_wizard),
+                                            ("Search Mod Workspace…", "Ctrl+F", self.open_workspace_search),
+                                            ("Rules & Campaign Preset Inspector…", "", self.open_rules_campaign_inspector),
                                             ("Mod Diff / Change Summary…", "", self.open_mod_diff_summary),
                                             ("Snapshot Diff / Selective Restore…", "", self.open_snapshot_diff_restore),
                                             ("Export Shareable Package…", "", self.export_shareable_package),
@@ -14637,6 +15597,21 @@ def _qt_types():
                     item.setShortcut(shortcut)
                 item.triggered.connect(lambda checked=False, callback=action: callback())
                 menu.addAction(item)
+            self.workspace_search_toolbar = QToolBar("Workspace Quick Search")
+            self.workspace_search_toolbar.setMovable(False)
+            self.workspace_search_edit = QLineEdit()
+            self.workspace_search_edit.setPlaceholderText("Quick search EN/AR/JA or ID (Ctrl+F)…")
+            self.workspace_search_edit.setMaximumWidth(320)
+            self.workspace_search_edit.returnPressed.connect(lambda: self.open_workspace_search(self.workspace_search_edit.text()))
+            self.workspace_search_button = QPushButton("Search Workspace…")
+            self.workspace_search_button.clicked.connect(lambda: self.open_workspace_search(self.workspace_search_edit.text()))
+            self.rules_inspector_toolbar_button = QPushButton("Rules & Presets…")
+            self.rules_inspector_toolbar_button.clicked.connect(lambda: self.open_rules_campaign_inspector())
+            self.workspace_search_toolbar.addWidget(QLabel(" Search: "))
+            self.workspace_search_toolbar.addWidget(self.workspace_search_edit)
+            self.workspace_search_toolbar.addWidget(self.workspace_search_button)
+            self.workspace_search_toolbar.addWidget(self.rules_inspector_toolbar_button)
+            self.addToolBar(self.workspace_search_toolbar)
             self.statusBar().showMessage("Classic Creator Studio · save includes pending form edits · authoring preview")
             self.setStyleSheet("""
                 QMainWindow, QWidget { background: #172735; color: #e5edf3; }
@@ -14949,6 +15924,113 @@ def _qt_types():
                 host=host, language=language, preview_scene=preview_scene, dry_run=dry_run, runner=runner
             )
 
+        def jump_to_search_result(self, entry: dict[str, Any]) -> bool:
+            tab_target = str(entry.get("tab_target", ""))
+            action = str(entry.get("action", ""))
+            payload = entry.get("jump_payload") or {}
+            if tab_target == "Scene Builder":
+                self.tabs.setCurrentWidget(self.scene_tab)
+                sid = str(payload.get("scene_id") or entry.get("id") or "")
+                return self.scene_tab.select_scene_by_id(sid) if sid else True
+            if tab_target == "Character Asset Manager":
+                self.tabs.setCurrentWidget(self.character_tab)
+                aid = payload.get("actor_id", entry.get("numeric_id", entry.get("id")))
+                if action == "select_move":
+                    return self.character_tab.select_special_move(aid, payload.get("move_id"))
+                return self.character_tab.select_character_by_id(aid)
+            if tab_target == "Script & Logic Editor":
+                self.tabs.setCurrentWidget(self.script_tab)
+                eid = str(payload.get("entry_id") or entry.get("id") or "")
+                return self.script_tab.select_script_by_id(eid)
+            if tab_target == "Audio Pack":
+                self.tabs.setCurrentWidget(self.audio_pack_tab)
+                cue_id = str(payload.get("cue_id") or entry.get("id") or "")
+                if cue_id:
+                    self.audio_pack_tab.editor_widget.select_cue(cue_id)
+                return True
+            if tab_target == "Arabic Dub Review":
+                self.tabs.setCurrentWidget(self.arabic_review_tab)
+                rid = str(payload.get("row_id") or entry.get("id") or "")
+                return self.arabic_review_tab.review_widget.select_row(rid) if rid else True
+            if tab_target == "Team Lineup & Tactics":
+                self.tabs.setCurrentWidget(self.lineup_tab)
+                return True
+            if tab_target == "Special Move Balance Tuner":
+                dlg = self.open_move_balance_tuner(show=True)
+                mkey = payload.get("move_key") or payload.get("move_id")
+                if mkey is not None:
+                    dlg.balance_widget.select_move(mkey)
+                return True
+            self.tabs.setCurrentWidget(self.exporter_tab)
+            return True
+
+        def open_workspace_search(self, query: str | None = None, *, show: bool = True):
+            q = self.workspace_search_edit.text() if (query is None or isinstance(query, bool)) else str(query)
+            mod_dir = self.exporter_tab.last_exported_pack or (
+                self.asset_root if (self.asset_root / "manifest.json").is_file() else None
+            )
+            routes_now = self.audio_pack_tab.editor_widget.exportable_routes()
+            if getattr(self, "_workspace_search_dialog", None) is None:
+                self._workspace_search_dialog = GlobalWorkspaceSearchDialog(
+                    self.controller.project,
+                    mod_dir=mod_dir,
+                    team_lineup=self.lineup_tab.build_lineup_dict(),
+                    review_rows=self.arabic_review_tab.review_widget.rows(),
+                    audio_routes=routes_now,
+                    on_jump_to_result=self.jump_to_search_result,
+                    parent=self,
+                )
+            self._workspace_search_dialog.search_widget.run_search(
+                q,
+                project=self.controller.project,
+                mod_dir=mod_dir,
+                team_lineup=self.lineup_tab.build_lineup_dict(),
+                review_rows=self.arabic_review_tab.review_widget.rows(),
+                audio_routes=routes_now,
+            )
+            if show:
+                self._workspace_search_dialog.show()
+                self._workspace_search_dialog.raise_()
+            return self._workspace_search_dialog
+
+        def _apply_rules_inspector_to_tabs(self, payload: dict[str, Any]):
+            rules = payload.get("rules_config")
+            if rules:
+                self.lineup_tab.include_rules.setChecked(True)
+                self.lineup_tab.apply_extras(
+                    self.lineup_tab.lineup_config(),
+                    rules,
+                    self.lineup_tab.stage_overrides(),
+                )
+            shader_id = payload.get("shader_preset")
+            if shader_id is not None and hasattr(self.exporter_tab, "shader_combo"):
+                sidx = self.exporter_tab.shader_combo.findData(shader_id)
+                self.exporter_tab.shader_combo.setCurrentIndex(max(0, sidx) if shader_id else 0)
+            self.update_title()
+
+        def open_rules_campaign_inspector(self, *, show: bool = True):
+            shader_id = self.exporter_tab.shader_combo.currentData() if hasattr(self.exporter_tab, "shader_combo") else ""
+            if getattr(self, "_rules_inspector_dialog", None) is None:
+                self._rules_inspector_dialog = RulesCampaignInspectorDialog(
+                    self.lineup_tab.build_rules_dict(),
+                    stage_overrides=self.lineup_tab.stage_overrides(),
+                    shader_preset=shader_id,
+                    project=self.controller.project,
+                    on_apply=self._apply_rules_inspector_to_tabs,
+                    parent=self,
+                )
+            else:
+                self._rules_inspector_dialog.inspector_widget.load_state(
+                    rules_config=self.lineup_tab.build_rules_dict(),
+                    stage_overrides=self.lineup_tab.stage_overrides(),
+                    shader_preset=shader_id,
+                    project=self.controller.project,
+                )
+            if show:
+                self._rules_inspector_dialog.show()
+                self._rules_inspector_dialog.raise_()
+            return self._rules_inspector_dialog
+
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
                 chosen, _ = QFileDialog.getOpenFileName(
@@ -15119,6 +16201,10 @@ def _qt_types():
                  "ModPreflightDialog": ModPreflightDialog,
                  "SnapshotDiffRestoreWidget": SnapshotDiffRestoreWidget,
                  "SnapshotDiffRestoreDialog": SnapshotDiffRestoreDialog,
+                 "GlobalWorkspaceSearchWidget": GlobalWorkspaceSearchWidget,
+                 "GlobalWorkspaceSearchDialog": GlobalWorkspaceSearchDialog,
+                 "RulesCampaignInspectorWidget": RulesCampaignInspectorWidget,
+                 "RulesCampaignInspectorDialog": RulesCampaignInspectorDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,

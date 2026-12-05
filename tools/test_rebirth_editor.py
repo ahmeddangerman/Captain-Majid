@@ -1452,6 +1452,48 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_workspace_search_and_rules_inspector(self):
+        try:
+            import classic_creator_studio as studio
+            import classic_mod_validator as validator
+        except ImportError:
+            from tools import classic_creator_studio as studio
+            from tools import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+
+            # Global search inside Rebirth Editor finds EN/AR/JA & audio entries
+            sdlg = window.open_workspace_search("whistle", show=False)
+            self.assertGreaterEqual(sdlg.search_widget.results_table.rowCount(), 1)
+            self.assertTrue(any(r["category"] == "audio" for r in sdlg.search_widget.last_report["results"]))
+
+            # Rules & Campaign Preset Inspector applies hard preset cleanly to Rebirth lineup/rules + export
+            idlg = window.open_rules_campaign_inspector(show=False)
+            iw = idlg.inspector_widget
+            iw.load_preset_defaults("hard")
+            applied = iw.apply_to_workspace()
+            self.assertEqual(applied["rules_config"]["preset"], "hard")
+            self.assertTrue(window.include_lineup_rules.isChecked())
+            self.assertEqual(window.rules_preset.currentData(), "hard")
+            _, built_rules = window.build_classic_lineup_and_rules()
+            self.assertEqual(built_rules["halftime_recovery_percent"], 65)
+
+            out_pack = root / "rebirth_rules_pack"
+            lineup, rules = window.build_classic_lineup_and_rules()
+            studio.export_classic_mod_pack(
+                window.build_classic_mod_project(),
+                out_pack,
+                root,
+                team_lineup=lineup,
+                rules_config=rules,
+            )
+            self.assertTrue(validator.validate_pack(out_pack)["valid"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
