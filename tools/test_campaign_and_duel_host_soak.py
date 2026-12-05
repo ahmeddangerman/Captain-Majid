@@ -208,7 +208,7 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                 if stem == "classic-agy-shader-presets-tests":
                     m = re.search(r"PASS\s+\((\d+)\s+test groups", proc.stdout)
                     self.assertIsNotNone(m, f"Expected PASS group count in {exe.name}: {proc.stdout}")
-                    self.assertGreaterEqual(int(m.group(1)), 44)
+                    self.assertGreaterEqual(int(m.group(1)), 46)
                 elif stem == "classic-endurance-stress-tests":
                     self.assertIn("PASS", proc.stdout)
 

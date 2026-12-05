@@ -2293,6 +2293,104 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
             self.assertGreaterEqual(bad_fp["error_count"], 1)
             self.assertTrue(any("qa_corrupt.wav" in item["path"] for item in bad_fp["invalid_wavs"]))
 
+    def test_block85_preset_delta_report_and_translator_bookmark(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        before_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+
+        base_rules = dict(studio.CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS[0]["rules"])
+        base_lineup = studio.default_team_lineup()
+        clean_delta = studio.format_preset_delta_summary(
+            rules_config=base_rules,
+            team_lineup=base_lineup,
+            stage_ai_profile={},
+            stage_overrides=[],
+        )
+        self.assertTrue(clean_delta["ok"])
+        self.assertFalse(clean_delta["has_deltas"])
+        self.assertEqual(clean_delta["total_deltas"], 0)
+        self.assertIn("0 differences", clean_delta["summary"])
+        self.assertIn("Classic 1990", clean_delta["markdown"])
+        self.assertIn("Classic 1990", clean_delta["text"])
+
+        custom_rules = dict(base_rules)
+        custom_rules["halftime_recovery_percent"] = 80
+        custom_rules["carrier_speed_scale_permille"] = 1150
+        custom_lineup = copy.deepcopy(base_lineup)
+        custom_lineup["primary_rgb"] = {"r": 210, "g": 24, "b": 42}
+        custom_ai = {"stage_id": 7, "formation_stance": "pressing", "pressure_intensity_pct": 125}
+        custom_stages = [{"stage_id": 7, "enemy_scale_bps": 11500, "halftime_recovery_percent": 90}]
+
+        md_delta = studio.format_preset_delta_summary(
+            rules_config=custom_rules,
+            team_lineup=custom_lineup,
+            stage_ai_profile=custom_ai,
+            stage_overrides=custom_stages,
+            format="markdown",
+        )
+        self.assertTrue(md_delta["ok"])
+        self.assertTrue(md_delta["has_deltas"])
+        self.assertGreaterEqual(md_delta["total_deltas"], 5)
+        self.assertGreaterEqual(len(md_delta["rules_deltas"]), 2)
+        self.assertGreaterEqual(len(md_delta["ai_deltas"]), 2)
+        self.assertGreaterEqual(len(md_delta["kit_deltas"]), 1)
+        self.assertGreaterEqual(len(md_delta["stage_deltas"]), 2)
+        self.assertIn("| Category | Setting | Classic 1990 Baseline | Active Preset |", md_delta["markdown"])
+        self.assertEqual(md_delta["formatted_report"], md_delta["markdown"])
+
+        txt_delta = studio.format_preset_delta_summary(
+            rules_config=custom_rules,
+            team_lineup=custom_lineup,
+            stage_ai_profile=custom_ai,
+            stage_overrides=custom_stages,
+            format="text",
+        )
+        self.assertEqual(txt_delta["formatted_report"], txt_delta["text"])
+        self.assertIn("[RULES]", txt_delta["text"])
+        self.assertIn("[AI TACTICS]", txt_delta["text"])
+        self.assertIn("[KIT / TEAM]", txt_delta["text"])
+        self.assertIn("[CAMPAIGN STAGE]", txt_delta["text"])
+
+        with tempfile.TemporaryDirectory(prefix="captain_block85_bookmark_") as tmp:
+            ws = Path(tmp) / "ws"
+            ws.mkdir()
+            cursor = {
+                "row_id": "move_drive_shot",
+                "category": "Special Moves",
+                "status_filter": "pending",
+                "search_query": "Drive",
+            }
+            saved = studio.save_studio_draft_snapshot(
+                ws,
+                rules_config=custom_rules,
+                team_lineup=custom_lineup,
+                stage_overrides=custom_stages,
+                arabic_review_cursor=cursor,
+                notes="Wave BG QA bookmark test",
+            )
+            self.assertTrue(saved["ok"])
+            snap_file = ws / studio.STUDIO_BACKUP_DIR_NAME / "draft_session.json"
+            self.assertTrue(snap_file.is_file())
+            self.assertEqual(saved["arabic_review_cursor"]["row_id"], "move_drive_shot")
+
+            restored = studio.restore_studio_draft_snapshot(ws)
+            self.assertTrue(restored["ok"])
+            rcur = restored["arabic_review_cursor"]
+            self.assertEqual(rcur["row_id"], "move_drive_shot")
+            self.assertEqual(rcur["category"], "Special Moves")
+            self.assertEqual(rcur["status_filter"], "pending")
+            self.assertEqual(rcur["search_query"], "Drive")
+
+        after_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+        self.assertEqual(before_snapshot, after_snapshot, "Block 85 QA test mutated examples/classic_mod_kit")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
