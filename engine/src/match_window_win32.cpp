@@ -2519,6 +2519,64 @@ void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRunti
   : classic_pick(language,L"Z / Enter: Next Stage   |   X: Back   |   P: Password",L"Z / Enter: المرحلة التالية   |   X: رجوع   |   P: كلمة المرور",L"Z / Enter: 次のステージ   |   X: 戻る   |   P: パスワード");
  label(dc,footer,box_x+24,box_y+396,box_w-48,24,15,paper,true,centered,true);
 }
+void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
+ const bool rtl=is_classic_rtl(language);
+ const int shift=rtl ? rtl_pitch_shift : 0;
+ const int box_x=pitch_x+shift+36,box_y=pitch_y+12,box_w=pitch_w-72,box_h=344;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const UINT wrapped=aligned|DT_WORDBREAK;
+
+ fill(dc,box_x,box_y,box_w,box_h,ink);
+ outline(dc,box_x,box_y,box_w,box_h,gold,2);
+ outline(dc,box_x+3,box_y+3,box_w-6,box_h-6,RGB(78,128,148),1);
+
+ const bool preview_ht=app.extras.preview_period_banner() && app.extras.preview_match_stats();
+ const auto ht=app.extras.build_halftime_briefing_view(
+  state,app.classic_flow,language,app.mod_manager.name_overrides(language),preview_ht);
+ const std::uint8_t stage=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
+ const std::uint8_t seen_story=state.random_memory.known[0xe4] ? state.random_memory.bytes[0xe4] : std::uint8_t{0};
+ const std::wstring title=classic_halftime_commentary_text(stage,language);
+
+ constexpr int pill_w=214;
+ const int hdr_x=rtl ? (box_x+16+pill_w+10) : (box_x+16);
+ const int hdr_w=std::max(160,box_w-32-pill_w-10);
+ const int pill_x=rtl ? (box_x+16) : (box_x+box_w-16-pill_w);
+ label(dc,title,hdr_x,box_y+10,hdr_w,26,18,gold,true,aligned,true);
+ fill(dc,pill_x,box_y+10,pill_w,24,RGB(20,74,54));
+ outline(dc,pill_x,box_y+10,pill_w,24,RGB(96,214,152),1);
+ label(dc,ht.recovery_pill,pill_x+6,box_y+14,pill_w-12,18,12,RGB(196,255,214),true,centered,true);
+
+ int body_y=box_y+42;
+ if(const auto cutscene=classic_halftime_story_cutscene_id(stage,seen_story)) {
+  label(dc,classic_story_cutscene_text(*cutscene,language),box_x+16,body_y,box_w-32,22,14,paper,true,aligned,true);
+  body_y+=24;
+ }
+ const auto ms=app.extras.build_match_stats_summary(state,app.classic_stats,app.classic_flow,language,preview_ht);
+ if(ms.active) {
+  fill(dc,box_x+14,body_y,box_w-28,162,RGB(18,40,54));
+  outline(dc,box_x+14,body_y,box_w-28,162,RGB(78,118,136),1);
+  render_classic_match_stats_table(dc,ms,box_x+24,body_y+5,box_w-48,26,false);
+  body_y+=168;
+ }
+
+ const COLORREF alert_bg=ht.has_fatigue_alert ? RGB(74,26,30) : RGB(18,62,48);
+ const COLORREF alert_bd=ht.has_fatigue_alert ? RGB(236,98,98) : RGB(96,214,152);
+ const COLORREF alert_fg=ht.has_fatigue_alert ? RGB(255,212,212) : RGB(196,255,216);
+ fill(dc,box_x+14,body_y,box_w-28,28,alert_bg);
+ outline(dc,box_x+14,body_y,box_w-28,28,alert_bd,1);
+ label(dc,ht.fatigue_alert_line,box_x+22,body_y+5,box_w-44,18,13,alert_fg,true,centered,true);
+ body_y+=34;
+
+ const auto hint=is_classic_tactics_active(app)
+  ? std::wstring(classic_pick(language,
+     L"Adjust formation, positions, or subs in the tactics panel, then select Continue.",
+     L"عدّل الخطة أو المراكز أو التبديلات في لوحة التكتيك، ثم اختر متابعة.",
+     L"右の戦術パネルでフォーメーション・配置・交代を設定し、「続ける」で再開します。"))
+  : ht.coach_hint;
+ label(dc,hint,box_x+16,body_y,box_w-32,36,14,RGB(197,220,206),false,wrapped,true);
+}
 void render(HDC dc,const App& app) {
  if(app.practice_setup){render_practice_setup(dc,app);return;}
  if(app.practice || app.playback){
@@ -2802,14 +2860,15 @@ void render(HDC dc,const App& app) {
   }
  }
  if(!app.password_ui.active) {
-  const bool in_halftime_interval=app.classic_flow.stage==ClassicMatchFlowStage::interval ||
+  const bool preview_ht_briefing=app.extras.preview_period_banner() && app.extras.preview_match_stats();
+  const bool in_halftime_interval=preview_ht_briefing || app.classic_flow.stage==ClassicMatchFlowStage::interval ||
    (state.session.phase>=FieldSessionPhase::observed_period_display &&
     state.session.phase<=FieldSessionPhase::observed_interval_restart);
   const auto pbanner=app.extras.build_period_banner(state,app.classic_flow,language);
   if(is_classic_result_overlay_active(app,state))
    render_classic_result_overlay(dc,app,state,language);
   else if(in_halftime_interval)
-   render_classic_halftime_banner(dc,app,state,language);
+   render_halftime_briefing_overlay(dc,app,state,language);
   else if(pbanner.active && !app.extras.build_penalty_shootout_view(
    state,app.classic_flow,language,app.mod_manager.name_overrides(language),&app.content).active) {
    const int bx=pitch_left+36,by=pitch_y+18,bw=pitch_w-72,bh=136;
@@ -4053,7 +4112,7 @@ void advance_classic(App& app) {
    app.state.session.score ? app.state.session.score->left_goals : 0u,
    app.state.session.score ? app.state.session.score->right_goals : 0u);
   app.extras.push_highlight_frame(app.state);
-  app.audio_router.observe(app.state,result->pass_outcome,app.audio_mixer);
+  app.extras.sync_host_audio_state(app.state,app.classic_flow,app.story.active(),result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
   app.extras.mutable_campaign_loop().observe_match_state(
    app.state,app.classic_flow,app.content,app.original_password_content,
@@ -4613,7 +4672,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
   if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && !app->no_audio) {
    app->wave_out.open(app->audio_mixer.sample_rate());
-   app->audio_router.observe(app->state,std::nullopt,app->audio_mixer);
+   app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),std::nullopt,app->audio_mixer);
   }
   return SetTimer(window,1,app->loopback ? 8 : 16,nullptr) ? 0 : -1;
  }
@@ -5569,7 +5628,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
         if(app->story.active())break;
        }
       }
-      app->audio_router.observe(app->state,app->last_pass,app->audio_mixer);
+      app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),app->last_pass,app->audio_mixer);
       app->wave_out.pump(app->audio_mixer);
       if(!paced.logic_steps && !((was_story_active || had_fx || was_theater || was_goal_fx) && paced.nmi_frames>0u))return 0;
      }

@@ -1718,6 +1718,38 @@ struct ClassicPostMatchStepOutcome {
     bool campaign_completed = false;
 };
 
+struct ClassicHalftimeBriefingView {
+    bool active = false;
+    bool right_to_left = false;
+    bool has_fatigue_alert = false;
+    std::uint16_t avg_stamina = 0u;
+    std::uint16_t min_stamina = 0u;
+    std::uint8_t low_guts_count = 0u;
+    std::uint8_t most_fatigued_slot = 0u;
+    std::int16_t recovery_bonus_pct = 0;
+    std::wstring title{};
+    std::wstring recovery_pill{};
+    std::wstring fatigue_alert_line{};
+    std::wstring coach_hint{};
+};
+
+enum class ClassicAudioCueState : std::uint8_t {
+    bgm_story = 0u,
+    bgm_match = 1u,
+    bgm_tension = 2u,
+    sfx_special = 3u,
+    bgm_victory = 4u,
+    bgm_halftime = 5u,
+    bgm_shootout = 6u,
+    bgm_defeat = 7u
+};
+
+struct ClassicHostAudioSelection {
+    ClassicAudioCueState state = ClassicAudioCueState::bgm_match;
+    ClassicAudioCue bgm_cue = ClassicAudioCue::home_possession_bgm;
+    std::optional<ClassicAudioCue> one_shot_sfx{};
+};
+
 struct ClassicTacticsPitchMarker {
     std::uint8_t slot = 0u;
     bool is_gk = false;
@@ -3100,6 +3132,279 @@ public:
             ClassicAudioEventRouter::play_menu_confirm(mixer);
         }
         return out;
+    }
+
+    ClassicHalftimeBriefingView build_halftime_briefing_view(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr,
+        bool force_active = false) const {
+        ClassicHalftimeBriefingView out{};
+        const auto& session = state.session;
+        const bool in_interval =
+            flow.stage == ClassicMatchFlowStage::interval ||
+            (session.phase >= FieldSessionPhase::observed_period_display &&
+             session.phase <= FieldSessionPhase::observed_interval_restart);
+        if (!in_interval && !force_active) {
+            return out;
+        }
+        const bool rtl = is_classic_rtl(lang);
+        const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+            return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        out.active = true;
+        out.right_to_left = rtl;
+        out.title = std::wstring(classic_banner_text(ClassicBannerKind::halftime, lang));
+
+        std::uint32_t sum_stam = 0u;
+        std::uint16_t min_stam = 0xFFFFu;
+        std::uint8_t min_slot = 0u;
+        std::uint8_t low_count = 0u;
+        const auto& roster = session.current.field.roster;
+        for (std::uint8_t i = 0u; i < 11u; ++i) {
+            std::uint16_t s = roster[i].stamina;
+            if (preview_low_guts_ && i == 10u && s >= 160u) {
+                s = 64u;
+            }
+            sum_stam += s;
+            if (s < min_stam) {
+                min_stam = s;
+                min_slot = i;
+            }
+            if (s < 160u) {
+                ++low_count;
+            }
+        }
+        out.avg_stamina = static_cast<std::uint16_t>(sum_stam / 11u);
+        out.min_stamina = (min_stam == 0xFFFFu) ? std::uint16_t{0u} : min_stam;
+        out.most_fatigued_slot = min_slot;
+        out.low_guts_count = low_count;
+        out.recovery_bonus_pct = static_cast<std::int16_t>(difficulty().modifiers.halftime_recovery_bonus_bps / 100);
+
+        if (out.recovery_bonus_pct > 0) {
+            const std::wstring pct_txt = L"+" + std::to_wstring(out.recovery_bonus_pct) + L"%";
+            const std::wstring avg_txt = std::to_wstring(out.avg_stamina);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.recovery_pill = L"\u0627\u0633\u062A\u0634\u0641\u0627\u0621 " + rtl_wrap(pct_txt) +
+                    L" \u00B7 \u0645\u062A\u0648\u0633\u0637: " + rtl_wrap(avg_txt);
+                break;
+            case ClassicLanguage::japanese:
+                out.recovery_pill = L"\u5F8C\u534A\u56DE\u5FA9 " + pct_txt + L" \u00B7 \u5E73\u5747: " + avg_txt;
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.recovery_pill = L"HT Rest " + pct_txt + L"  \u00B7  Avg Guts: " + avg_txt;
+                break;
+            }
+        } else {
+            const std::wstring avg_txt = std::to_wstring(out.avg_stamina);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.recovery_pill = L"\u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u0627\u0644\u0634\u0648\u0637 \u00B7 \u0645\u062A\u0648\u0633\u0637: " + rtl_wrap(avg_txt);
+                break;
+            case ClassicLanguage::japanese:
+                out.recovery_pill = L"\u30CF\u30FC\u30D5\u30BF\u30A4\u30E0 \u00B7 \u5E73\u5747\u30AC\u30C3\u30C4: " + avg_txt;
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.recovery_pill = L"HT Rest  \u00B7  Avg Guts: " + avg_txt;
+                break;
+            }
+        }
+
+        if (out.low_guts_count > 0u) {
+            out.has_fatigue_alert = true;
+            const std::uint8_t ptype = roster[min_slot].type;
+            const std::wstring pname = ptype != 0u
+                ? classic_player_type_name(ptype, lang, name_overrides)
+                : classic_player_slot_text(min_slot, lang);
+            const std::wstring entry = classic_roster_entry_text(min_slot, pname, lang);
+            const std::wstring cnt_txt = std::to_wstring(out.low_guts_count);
+            const std::wstring min_txt = std::to_wstring(out.min_stamina);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.fatigue_alert_line = L"\u062A\u0646\u0628\u064A\u0647 \u0625\u0631\u0647\u0627\u0642 [" + rtl_wrap(cnt_txt) +
+                    L"] \u00B7 \u0627\u0644\u0644\u0627\u0639\u0628 " + entry + L" \u00B7 \u0627\u0644\u0644\u064A\u0627\u0642\u0629 " + rtl_wrap(min_txt);
+                break;
+            case ClassicLanguage::japanese:
+                out.fatigue_alert_line = L"\u75B2\u52B4\u8B66\u544A (" + cnt_txt +
+                    L"\u540D): " + entry + L" (\u30AC\u30C3\u30C4 " + min_txt + L")";
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.fatigue_alert_line = L"Fatigue Alert (" + cnt_txt + L"): " + entry + L" (" + min_txt + L" Guts)";
+                break;
+            }
+        } else {
+            out.has_fatigue_alert = false;
+            const std::wstring min_txt = std::to_wstring(out.min_stamina);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.fatigue_alert_line = L"\u0627\u0644\u0641\u0631\u064A\u0642 \u062C\u0627\u0647\u0632 \u00B7 \u0623\u062F\u0646\u0649 \u0644\u064A\u0627\u0642\u0629: " + rtl_wrap(min_txt);
+                break;
+            case ClassicLanguage::japanese:
+                out.fatigue_alert_line = L"\u30B9\u30BF\u30E1\u30F3\u826F\u597D \u00B7 \u6700\u4F4E\u30AC\u30C3\u30C4: " + min_txt;
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.fatigue_alert_line = L"Squad Fit  \u00B7  Min Starter Guts: " + min_txt;
+                break;
+            }
+        }
+
+        out.coach_hint = std::wstring(extras_pick(
+            lang,
+            L"T: Open Subs/Tactics  \u00B7  Z/Enter/A: Start 2nd Half",
+            L"T: \u0641\u062A\u062D \u0627\u0644\u062A\u0628\u062F\u064A\u0644\u0627\u062A/\u0627\u0644\u062A\u0643\u062A\u064A\u0643  \u00B7  Z/Enter/A: \u0628\u062F\u0621 \u0627\u0644\u0634\u0648\u0637 \u0627\u0644\u062B\u0627\u0646\u064A",
+            L"T: \u4EA4\u4EE3\u30FB\u4F5C\u6226\u3092\u958B\u304F  \u00B7  Z/Enter/A: \u5F8C\u534A\u30AD\u30C3\u30AF\u30AA\u30D5"));
+        return out;
+    }
+
+    static ClassicHostAudioSelection select_classic_host_bgm_cue(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        bool story_active,
+        bool intro_active,
+        bool cutscene_preview,
+        bool urgent_clock_override) noexcept {
+        ClassicHostAudioSelection out{};
+        const auto& session = state.session;
+        if (session.phase == FieldSessionPhase::goal_celebration_pending) {
+            out.state = ClassicAudioCueState::bgm_victory;
+            out.bgm_cue = ClassicAudioCue::victory_result_bgm;
+            return out;
+        }
+        if (story_active || intro_active || cutscene_preview) {
+            out.state = ClassicAudioCueState::bgm_story;
+            out.bgm_cue = ClassicAudioCue::pre_match_briefing;
+            return out;
+        }
+        if (flow.stage == ClassicMatchFlowStage::finished ||
+            session.phase == FieldSessionPhase::match_result_pending) {
+            const bool winning = !session.score || session.score->left_goals >= session.score->right_goals;
+            out.state = winning ? ClassicAudioCueState::bgm_victory : ClassicAudioCueState::bgm_defeat;
+            out.bgm_cue = winning ? ClassicAudioCue::victory_result_bgm : ClassicAudioCue::defeat_result_bgm;
+            return out;
+        }
+        if (flow.stage == ClassicMatchFlowStage::penalties || session.original_penalty.has_value()) {
+            out.state = ClassicAudioCueState::bgm_shootout;
+            out.bgm_cue = ClassicAudioCue::penalty_shootout_bgm;
+            return out;
+        }
+        if (session.special_move_context.has_value() ||
+            session.phase == FieldSessionPhase::keeper_presentation_pending) {
+            out.state = ClassicAudioCueState::sfx_special;
+            out.bgm_cue = ClassicAudioCue::special_duel_bgm;
+            out.one_shot_sfx = ClassicAudioCue::special_shot_charge;
+            return out;
+        }
+        if (flow.stage == ClassicMatchFlowStage::interval ||
+            session.phase == FieldSessionPhase::restart_tactics ||
+            session.phase == FieldSessionPhase::period_end ||
+            (session.phase >= FieldSessionPhase::observed_period_display &&
+             session.phase <= FieldSessionPhase::observed_interval_restart)) {
+            out.state = ClassicAudioCueState::bgm_halftime;
+            out.bgm_cue = ClassicAudioCue::halftime_tactics_bgm;
+            return out;
+        }
+        const std::uint8_t p_raw = (session.lifecycle && session.lifecycle->period27)
+            ? *session.lifecycle->period27
+            : static_cast<std::uint8_t>(flow.period);
+        const bool second_half_or_et = (p_raw >= 1u) ||
+            (flow.period == ClassicMatchPeriod::second_half ||
+             flow.period == ClassicMatchPeriod::extra_first_half ||
+             flow.period == ClassicMatchPeriod::extra_second_half);
+        const std::uint16_t rem = urgent_clock_override
+            ? std::min<std::uint16_t>(session.current.clock.remaining, 12u)
+            : session.current.clock.remaining;
+        const bool final_30s = (rem > 0u && rem <= 30u) || urgent_clock_override;
+        const bool trailing_late = second_half_or_et &&
+            session.score && (session.score->left_goals < session.score->right_goals) &&
+            (rem <= 90u) && (flow.stage == ClassicMatchFlowStage::playing || rem > 0u);
+        if (final_30s || trailing_late) {
+            out.state = ClassicAudioCueState::bgm_tension;
+            out.bgm_cue = ClassicAudioCue::penalty_area_tension_bgm;
+            return out;
+        }
+        out.state = ClassicAudioCueState::bgm_match;
+        out.bgm_cue = (session.current.field.side == 0u)
+            ? ClassicAudioCue::home_possession_bgm
+            : ClassicAudioCue::away_possession_bgm;
+        return out;
+    }
+
+    ClassicHostAudioSelection select_classic_host_bgm_cue(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        bool story_active) const noexcept {
+        return select_classic_host_bgm_cue(
+            state, flow, story_active,
+            campaign_loop_.intro_active(),
+            preview_story_cutscene_,
+            preview_urgent_clock_);
+    }
+
+    ClassicHostAudioSelection sync_host_audio_state(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        bool story_active,
+        const std::optional<PassOutcome>& pass_outcome,
+        ClassicAudioMixer& mixer) {
+        const auto sel = select_classic_host_bgm_cue(state, flow, story_active);
+        if (mixer.current_bgm() != sel.bgm_cue) {
+            mixer.play_bgm(sel.bgm_cue, 250u);
+        }
+        if (sel.one_shot_sfx && last_host_audio_state_ != sel.state) {
+            mixer.play_sfx(*sel.one_shot_sfx, 0.0f, 1.0f);
+        }
+        if (last_host_audio_state_ == ClassicAudioCueState::sfx_special &&
+            sel.state != ClassicAudioCueState::sfx_special &&
+            state.session.shot_flight.has_value()) {
+            mixer.play_sfx(ClassicAudioCue::special_shot_roar, 0.0f, 1.0f);
+        }
+        last_host_audio_state_ = sel.state;
+
+        if (state.session.score) {
+            const auto hg = state.session.score->left_goals;
+            const auto ag = state.session.score->right_goals;
+            if ((last_audio_home_goals_ && hg > *last_audio_home_goals_) ||
+                (last_audio_away_goals_ && ag > *last_audio_away_goals_)) {
+                mixer.play_sfx(ClassicAudioCue::crowd_goal_cheer);
+            }
+            last_audio_home_goals_ = hg;
+            last_audio_away_goals_ = ag;
+        }
+        const bool in_shot_flight = state.session.shot_flight.has_value();
+        if (in_shot_flight && !was_audio_shot_flight_) {
+            mixer.play_sfx(ClassicAudioCue::ball_kick_shot);
+        }
+        was_audio_shot_flight_ = in_shot_flight;
+
+        if (last_audio_phase_ != state.session.phase) {
+            last_audio_phase_ = state.session.phase;
+            if (state.session.phase == FieldSessionPhase::goal_celebration_pending) {
+                mixer.play_sfx(ClassicAudioCue::crowd_goal_cheer);
+            } else if (state.session.phase == FieldSessionPhase::period_end ||
+                       state.session.phase == FieldSessionPhase::match_result_pending) {
+                mixer.play_sfx(ClassicAudioCue::referee_whistle_long);
+            } else if (state.session.phase == FieldSessionPhase::goal_kickoff_pending ||
+                       state.session.phase == FieldSessionPhase::restart_action_poll) {
+                mixer.play_sfx(ClassicAudioCue::referee_whistle_short);
+            } else if (state.session.phase == FieldSessionPhase::keeper_possession) {
+                mixer.play_sfx(ClassicAudioCue::keeper_catch);
+            } else if (state.session.phase == FieldSessionPhase::keeper_punch_recovery) {
+                mixer.play_sfx(ClassicAudioCue::keeper_punch);
+            }
+        }
+        if (pass_outcome && last_audio_pass_seq_ != state.last_sequence) {
+            last_audio_pass_seq_ = state.last_sequence;
+            mixer.play_sfx(pass_outcome->kind == PassOutcomeKind::intercepted
+                ? ClassicAudioCue::tackle_impact
+                : ClassicAudioCue::ball_kick_pass);
+        }
+        return sel;
     }
 
     bool preview_story_cutscene() const noexcept { return preview_story_cutscene_; }
@@ -4786,6 +5091,12 @@ private:
     std::wstring sub_toast_text_{};
     bool sub_toast_is_error_ = false;
     ClassicPostMatchFlowStep post_match_flow_step_ = ClassicPostMatchFlowStep::result_summary;
+    std::optional<ClassicAudioCueState> last_host_audio_state_{};
+    std::optional<FieldSessionPhase> last_audio_phase_{};
+    std::optional<std::uint64_t> last_audio_pass_seq_{};
+    std::optional<std::uint8_t> last_audio_home_goals_{};
+    std::optional<std::uint8_t> last_audio_away_goals_{};
+    bool was_audio_shot_flight_ = false;
 };
 
 inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extras,

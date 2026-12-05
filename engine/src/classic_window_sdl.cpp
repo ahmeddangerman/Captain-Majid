@@ -2490,9 +2490,71 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
        !match.extras.settings_card().active() && !match.extras.campaign_loop().intro_active() &&
        !(match.flow.stage==ClassicMatchFlowStage::finished || session.phase==FieldSessionPhase::match_result_pending)) {
         const auto pbanner=match.extras.build_period_banner(state,match.flow,match.language);
+        const bool preview_ht_briefing=match.extras.preview_period_banner() && match.extras.preview_match_stats();
+        const auto ht_view=match.extras.build_halftime_briefing_view(
+            state,match.flow,match.language,match.mod_manager.name_overrides(match.language),preview_ht_briefing);
         const auto pk_card_guard=match.extras.build_penalty_shootout_view(
             state,match.flow,match.language,match.mod_manager.name_overrides(match.language),&match.content);
-        if(pbanner.active && !pk_card_guard.active) {
+        if(ht_view.active && !pk_card_guard.active) {
+            const int bx=pitch.x+16,by=pitch.y+10,bw=pitch.w-32,bh=318;
+            fill(renderer,bx,by,bw,bh,ink);
+            outline(renderer,{bx,by,bw,bh},gold);
+            outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{78,128,148,255});
+
+            constexpr int pill_w=204;
+            const int hdr_x=rtl ? (bx+12+pill_w+8) : (bx+12);
+            const int hdr_w=std::max(140,bw-24-pill_w-8);
+            const int pill_x=rtl ? (bx+12) : (bx+bw-12-pill_w);
+            cache.draw_label(renderer,ht_view.title,"HALFTIME",hdr_x,by+8,hdr_w,22,16,gold,true,rtl,false,false);
+            fill(renderer,pill_x,by+7,pill_w,20,SDL_Color{20,74,54,255});
+            outline(renderer,{pill_x,by+7,pill_w,20},SDL_Color{96,214,152,255});
+            cache.draw_label(renderer,ht_view.recovery_pill,"HT Recovery",pill_x+4,by+8,pill_w-8,18,11,
+                             SDL_Color{196,255,214,255},true,rtl,true,false);
+
+            const auto ms=match.extras.build_match_stats_summary(
+                state,match.stats,match.flow,match.language,preview_ht_briefing || ht_view.active);
+            int body_y=by+34;
+            if(ms.active) {
+                const int ms_h=196;
+                fill(renderer,bx+12,body_y,bw-24,ms_h,SDL_Color{18,40,54,255});
+                outline(renderer,{bx+12,body_y,bw-24,ms_h},SDL_Color{78,118,136,255});
+                cache.draw_label(renderer,ms.subtitle,"Score",bx+16,body_y+4,bw-32,18,13,paper,true,rtl,true,false);
+                const int sx=bx+18,sw=bw-36;
+                const int side_w=std::max(84,(sw-150)/2);
+                const int mid_w=sw-side_w*2-8;
+                const int l_x=sx,m_x=sx+side_w+4,r_x=sx+sw-side_w;
+                const SDL_Color lh_c=rtl ? SDL_Color{255,158,146,255} : SDL_Color{132,212,252,255};
+                const SDL_Color rh_c=rtl ? SDL_Color{132,212,252,255} : SDL_Color{255,158,146,255};
+                const int hdr_y=body_y+24;
+                cache.draw_label(renderer,ms.display_left_header,"LEFT",l_x,hdr_y,side_w,15,11,lh_c,true,rtl,true,false);
+                cache.draw_label(renderer,ms.display_right_header,"RIGHT",r_x,hdr_y,side_w,15,11,rh_c,true,rtl,true,false);
+                fill(renderer,sx,hdr_y+17,sw,1,SDL_Color{80,104,116,255});
+                const SDL_Color l_bar=rtl ? away : home;
+                const SDL_Color r_bar=rtl ? home : away;
+                for(std::size_t ri=0u;ri<5u;++ri) {
+                    const auto& row=ms.rows[ri];
+                    const int ry=hdr_y+22+static_cast<int>(ri)*29;
+                    cache.draw_label(renderer,row.display_left_text,ascii_text(row.display_left_text),l_x,ry,side_w,15,11,paper,true,rtl,true,false);
+                    cache.draw_label(renderer,row.label,"Stat",m_x,ry,mid_w,15,10,SDL_Color{196,222,212,255},false,rtl,true,false);
+                    cache.draw_label(renderer,row.display_right_text,ascii_text(row.display_right_text),r_x,ry,side_w,15,11,paper,true,rtl,true,false);
+                    const int bar_y=ry+16,bar_h=4;
+                    const int lw=(sw*static_cast<int>(row.display_left_pct))/100;
+                    fill(renderer,sx,bar_y,lw,bar_h,l_bar);
+                    fill(renderer,sx+lw,bar_y,sw-lw,bar_h,r_bar);
+                    fill(renderer,sx+sw/2-1,bar_y-1,2,bar_h+2,gold);
+                }
+                body_y+=ms_h+8;
+            }
+            const SDL_Color abg=ht_view.has_fatigue_alert ? SDL_Color{74,26,30,255} : SDL_Color{18,62,48,255};
+            const SDL_Color abd=ht_view.has_fatigue_alert ? SDL_Color{236,98,98,255} : SDL_Color{96,214,152,255};
+            const SDL_Color afg=ht_view.has_fatigue_alert ? SDL_Color{255,212,212,255} : SDL_Color{196,255,216,255};
+            fill(renderer,bx+12,body_y,bw-24,24,abg);
+            outline(renderer,{bx+12,body_y,bw-24,24},abd);
+            cache.draw_label(renderer,ht_view.fatigue_alert_line,"HT Fatigue Alert",bx+16,body_y+4,bw-32,16,12,
+                             afg,true,rtl,true,false);
+            cache.draw_label(renderer,ht_view.coach_hint,"T: Subs | Z/Enter: 2nd Half",
+                             bx+12,by+bh-28,bw-24,18,12,gold,true,rtl,true,false);
+        } else if(pbanner.active && !pk_card_guard.active) {
             const int bx=pitch.x+24,by=pitch.y+16,bw=pitch.w-48,bh=132;
             fill(renderer,bx,by,bw,bh,ink);
             outline(renderer,{bx,by,bw,bh},gold);
@@ -4572,7 +4634,7 @@ int play(const Options& options,Match& match) {
         SDL_AudioSpec have{};
         audio_device=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
         if(audio_device!=0) {
-            match.audio_router.observe(match.view_state(),std::nullopt,match.audio_mixer);
+            match.extras.sync_host_audio_state(match.view_state(),match.flow,match.story.active(),std::nullopt,match.audio_mixer);
             SDL_PauseAudioDevice(audio_device,0);
         }
     }
@@ -5240,7 +5302,7 @@ int play(const Options& options,Match& match) {
         if(replay && replay->playing() && paced.logic_steps>0u) {
             replay->advance(paced.logic_steps);
             sync_classic_match_flow(match.view_state(),match.flow);
-            match.audio_router.observe(match.view_state(),replay->pass_outcome(),match.audio_mixer);
+            match.extras.sync_host_audio_state(match.view_state(),match.flow,match.story.active(),replay->pass_outcome(),match.audio_mixer);
             redraw=true;
         } else if(!replay && !input.paused && match.extras.is_rewinding() && paced.logic_steps>0u) {
             for(unsigned step=0;step<paced.logic_steps;++step) {
@@ -5314,7 +5376,7 @@ int play(const Options& options,Match& match) {
                                     match.state.session.score ? match.state.session.score->left_goals : 0u,
                                     match.state.session.score ? match.state.session.score->right_goals : 0u);
                                 match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
-                                match.audio_router.observe(match.state,result.pass_outcome,match.audio_mixer);
+                                match.extras.sync_host_audio_state(match.state,match.flow,match.story.active(),result.pass_outcome,match.audio_mixer);
                                 match.story.observe_match_state(match.state.session,match.stats,&match.audio_mixer);
                                 match.extras.mutable_campaign_loop().observe_match_state(
                                     match.state,match.flow,match.content,match.password_content,
@@ -5337,6 +5399,9 @@ int play(const Options& options,Match& match) {
                     redraw=true;
                 }
             }
+        }
+        if(!replay && !match.no_audio) {
+            match.extras.sync_host_audio_state(match.view_state(),match.flow,match.story.active(),std::nullopt,match.audio_mixer);
         }
         if(audio_device!=0 && !match.audio_mixer.is_headless_silent() && !match.audio_mixer.is_muted()) {
             const Uint32 target_bytes=4096u*2u*sizeof(std::int16_t);

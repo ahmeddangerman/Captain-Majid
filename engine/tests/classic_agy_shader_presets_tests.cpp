@@ -3044,6 +3044,118 @@ void test_block74_interactive_subs_and_post_match_flow() {
     CHECK(fin.session.experience && fin.session.experience->opponent_stage == 1u);
 }
 
+void test_block76_halftime_briefing_and_audio_state_routing() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchFlowState flow{};
+    for (std::uint8_t i = 0u; i < 11u; ++i) {
+        st.session.current.field.roster[i] = {static_cast<std::uint8_t>(i + 1u), std::uint8_t{2u}, std::uint16_t{420u}};
+    }
+
+    // 1. Inactive during normal kickoff/playing state.
+    flow.stage = captain::ClassicMatchFlowStage::playing;
+    st.session.phase = captain::FieldSessionPhase::kickoff_control_pending;
+    CHECK(!extras.build_halftime_briefing_view(st, flow, captain::ClassicLanguage::english).active);
+
+    // 2. Active during halftime interval with urgent low-guts alert across EN / AR(RTL) / JA.
+    flow.stage = captain::ClassicMatchFlowStage::interval;
+    st.session.phase = captain::FieldSessionPhase::observed_period_display;
+    st.session.current.field.roster[9].stamina = 85u;
+    st.session.current.field.roster[10].stamina = 140u;
+
+    const auto ht_en = extras.build_halftime_briefing_view(st, flow, captain::ClassicLanguage::english);
+    CHECK(ht_en.active && !ht_en.right_to_left && ht_en.has_fatigue_alert);
+    CHECK(ht_en.low_guts_count == 2u && ht_en.most_fatigued_slot == 9u && ht_en.min_stamina == 85u);
+    CHECK(ht_en.fatigue_alert_line.find(L"Fatigue Alert (2)") != std::wstring::npos);
+    CHECK(ht_en.coach_hint.find(L"T: Open Subs/Tactics") != std::wstring::npos);
+
+    const auto ht_ar = extras.build_halftime_briefing_view(st, flow, captain::ClassicLanguage::arabic);
+    CHECK(ht_ar.active && ht_ar.right_to_left && ht_ar.has_fatigue_alert);
+    CHECK(ht_ar.fatigue_alert_line.find(L"\u202A" L"85\u202C") != std::wstring::npos);
+    CHECK(!ht_ar.recovery_pill.empty());
+
+    const auto ht_ja = extras.build_halftime_briefing_view(st, flow, captain::ClassicLanguage::japanese);
+    CHECK(ht_ja.active && !ht_ja.right_to_left && ht_ja.has_fatigue_alert);
+    CHECK(ht_ja.fatigue_alert_line.find(L"\u75B2\u52B4\u8B66\u544A") != std::wstring::npos);
+
+    // Non-original difficulty bonus reflects +N% HT recovery pill and fit squad clears alert.
+    extras.cycle_difficulty(1);
+    CHECK(extras.difficulty().id == captain::agy::DifficultyProfileId::story);
+    st.session.current.field.roster[9].stamina = 340u;
+    st.session.current.field.roster[10].stamina = 360u;
+    const auto ht_fit = extras.build_halftime_briefing_view(st, flow, captain::ClassicLanguage::english);
+    CHECK(ht_fit.active && !ht_fit.has_fatigue_alert && ht_fit.recovery_bonus_pct > 0);
+    CHECK(ht_fit.fatigue_alert_line.find(L"Squad Fit") != std::wstring::npos);
+
+    // 3. State-driven audio cue selection across match phases.
+    captain::MatchRuntimeState aud{};
+    captain::ClassicMatchFlowState aud_flow{};
+    aud_flow.stage = captain::ClassicMatchFlowStage::playing;
+    aud_flow.period = captain::ClassicMatchPeriod::first_half;
+    aud.session.phase = captain::FieldSessionPhase::kickoff_control_pending;
+    aud.session.current.clock.remaining = 200u;
+    aud.session.current.field.side = 0u;
+
+    const auto sel_match = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, false, false, false, false);
+    CHECK(sel_match.state == captain::ClassicAudioCueState::bgm_match &&
+          sel_match.bgm_cue == captain::ClassicAudioCue::home_possession_bgm);
+
+    const auto sel_story = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, true, false, false, false);
+    CHECK(sel_story.state == captain::ClassicAudioCueState::bgm_story &&
+          sel_story.bgm_cue == captain::ClassicAudioCue::pre_match_briefing);
+
+    const auto sel_intro = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, false, true, false, false);
+    CHECK(sel_intro.state == captain::ClassicAudioCueState::bgm_story);
+
+    // Final 30s & trailing late in 2nd half select bgm_tension.
+    aud.session.current.clock.remaining = 24u;
+    const auto sel_final30 = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, false, false, false, false);
+    CHECK(sel_final30.state == captain::ClassicAudioCueState::bgm_tension &&
+          sel_final30.bgm_cue == captain::ClassicAudioCue::penalty_area_tension_bgm);
+
+    aud.session.current.clock.remaining = 75u;
+    aud_flow.period = captain::ClassicMatchPeriod::second_half;
+    aud.session.score = captain::MatchScoreContext{1u, 2u, 1u};
+    const auto sel_trailing = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, false, false, false, false);
+    CHECK(sel_trailing.state == captain::ClassicAudioCueState::bgm_tension);
+
+    // Special Move duel selects sfx_special + special_shot_charge.
+    aud.session.phase = captain::FieldSessionPhase::keeper_presentation_pending;
+    const auto sel_special = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, false, false, false, false);
+    CHECK(sel_special.state == captain::ClassicAudioCueState::sfx_special &&
+          sel_special.bgm_cue == captain::ClassicAudioCue::special_duel_bgm &&
+          sel_special.one_shot_sfx == captain::ClassicAudioCue::special_shot_charge);
+
+    // Goal celebration & Victory/Defeat routing.
+    aud.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    const auto sel_goal = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, false, false, false, false);
+    CHECK(sel_goal.state == captain::ClassicAudioCueState::bgm_victory &&
+          sel_goal.bgm_cue == captain::ClassicAudioCue::victory_result_bgm);
+
+    aud.session.phase = captain::FieldSessionPhase::match_result_pending;
+    aud_flow.stage = captain::ClassicMatchFlowStage::finished;
+    const auto sel_defeat = captain::ClassicHostOfflineExtras::select_classic_host_bgm_cue(
+        aud, aud_flow, false, false, false, false);
+    CHECK(sel_defeat.state == captain::ClassicAudioCueState::bgm_defeat &&
+          sel_defeat.bgm_cue == captain::ClassicAudioCue::defeat_result_bgm);
+
+    // Sync under --no-audio headless silent mixer stays deterministic and silent.
+    captain::ClassicAudioMixer mixer;
+    mixer.set_headless_silent(true);
+    const auto synced = extras.sync_host_audio_state(aud, aud_flow, false, std::nullopt, mixer);
+    CHECK(synced.state == captain::ClassicAudioCueState::bgm_defeat);
+    CHECK(mixer.is_headless_silent());
+}
+
 } // namespace
 
 int main() {
@@ -3086,6 +3198,7 @@ int main() {
         test_block70_story_cutscene_vignette_card();
         test_block72_ergonomics_multipage_tactics_audio();
         test_block74_interactive_subs_and_post_match_flow();
+        test_block76_halftime_briefing_and_audio_state_routing();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
