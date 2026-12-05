@@ -1353,6 +1353,19 @@ private:
     std::wstring status_message_{};
 };
 
+struct ClassicFrontendProfilePill {
+    std::wstring label{};
+    std::wstring value{};
+    bool highlighted = false;
+};
+
+struct ClassicFrontendDashboardView {
+    bool right_to_left = false;
+    std::wstring description_badge{};
+    std::wstring focused_description{};
+    std::array<ClassicFrontendProfilePill, 5> profile_pills{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2300,6 +2313,15 @@ public:
 
     std::wstring frontend_stage_selector_line(ClassicLanguage lang) const;
     std::wstring frontend_controls_line(ClassicLanguage lang) const;
+    static std::wstring_view frontend_action_description_view(
+        agy::FrontEndScreen screen,
+        std::size_t focus_index,
+        ClassicLanguage lang) noexcept;
+    ClassicFrontendDashboardView build_frontend_dashboard(
+        const ClassicAudioMixer& mixer,
+        bool mod_active,
+        const std::wstring& mod_title,
+        ClassicLanguage lang) const;
 
     const agy::CampaignSaveSlots& save_slots() const noexcept { return save_slots_; }
 
@@ -3336,6 +3358,349 @@ inline std::wstring ClassicHostOfflineExtras::frontend_controls_line(ClassicLang
         L"Arrows Move \u00B7 [/] Stage 1-34 \u00B7 D Diff \u00B7 F6 Shader \u00B7 Z/Enter Confirm \u00B7 F2 Lang",
         L"\u0627\u0644\u0623\u0633\u0647\u0645 \u062A\u062D\u0631\u0643 \u00B7 [/] \u0645\u0631\u062D\u0644\u0629 \u202A1-34\u202C \u00B7 D \u0635\u0639\u0648\u0628\u0629 \u00B7 F6 \u0645\u0638\u0647\u0631 \u00B7 Z/\u0625\u062F\u062E\u0627\u0644 \u062A\u0623\u0643\u064A\u062F \u00B7 F2 \u0644\u063A\u0629",
         L"\u5341\u5B57 \u9078\u629E \u00B7 [/] \u30B9\u30C6\u30FC\u30B81-34 \u00B7 D \u96E3\u6613\u5EA6 \u00B7 F6 \u30B7\u30A7\u30FC\u30C0\u30FC \u00B7 Z \u6C7A\u5B9A"));
+}
+
+inline std::wstring_view ClassicHostOfflineExtras::frontend_action_description_view(
+    agy::FrontEndScreen screen,
+    std::size_t focus_index,
+    ClassicLanguage lang) noexcept {
+    switch (screen) {
+    case agy::FrontEndScreen::TitleScreen:
+        switch (focus_index) {
+        case 0u:
+            return extras_pick(
+                lang,
+                L"Start a fresh 34-stage Classic campaign, resume a save slot, or enter a continue password.",
+                L"\u0627\u0628\u062F\u0623 \u0645\u0633\u064A\u0631\u0629 \u0643\u0644\u0627\u0633\u064A\u0643\u064A\u0629 \u0645\u0646 \u202A34\u202C \u0645\u0631\u062D\u0644\u0629\u060C \u0623\u0648 \u062A\u0627\u0628\u0639 \u0645\u0646 \u062E\u0627\u0646\u0629 \u062D\u0641\u0638\u060C \u0623\u0648 \u0623\u062F\u062E\u0644 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631.",
+                L"\u516834\u30B9\u30C6\u30FC\u30B8\u306E\u30B7\u30CA\u30EA\u30AA\u3092\u958B\u59CB\u3001\u30BB\u30FC\u30D6\u30C7\u30FC\u30BF\u518D\u958B\u3001\u307E\u305F\u306F\u30D1\u30B9\u30EF\u30FC\u30C9\u5165\u529B\u3092\u884C\u3044\u307E\u3059\u3002");
+        case 1u:
+            return extras_pick(
+                lang,
+                L"Configure a single quick match with any rival team, difficulty profile, and display ratio.",
+                L"\u062C\u0647\u0651\u0632 \u0645\u0628\u0627\u0631\u0627\u0629 \u0648\u062F\u064A\u0629 \u0633\u0631\u064A\u0639\u0629 \u0645\u0639 \u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0641\u0631\u064A\u0642\u064A\u0646 \u0648\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0639\u0648\u0628\u0629 \u0648\u0646\u0633\u0628\u0629 \u0627\u0644\u0639\u0631\u0636.",
+                L"\u30C1\u30FC\u30E0\u30FB\u96E3\u6613\u5EA6\u30FB\u753B\u9762\u6BD4\u7387\u3092\u9078\u3093\u3067\u5358\u767A\u306E\u30A8\u30AD\u30B7\u30D3\u30B7\u30E7\u30F3\u8A66\u5408\u3092\u958B\u59CB\u3057\u307E\u3059\u3002");
+        case 2u:
+            return extras_pick(
+                lang,
+                L"Host an invite room, join by invite code, enter random matchmaking, or spectate live.",
+                L"\u0627\u0633\u062A\u0636\u0641 \u063A\u0631\u0641\u0629 \u0628\u0631\u0645\u0632 \u062F\u0639\u0648\u0629\u060C \u0623\u0648 \u0627\u0646\u0636\u0645 \u0625\u0644\u0649 \u0645\u0628\u0627\u0631\u0627\u0629 \u0639\u0634\u0648\u0627\u0626\u064A\u0629\u060C \u0623\u0648 \u0634\u0627\u0647\u062F \u0645\u0628\u0627\u0631\u0627\u0629 \u0645\u0628\u0627\u0634\u0631\u0629.",
+                L"\u62DB\u5F85\u5BFE\u6226\u306E\u4F5C\u6210\u30FB\u53C2\u52A0\u3001\u30E9\u30F3\u30C0\u30E0\u5BFE\u6226\u3001\u307E\u305F\u306F\u89B3\u6226\u30ED\u30D3\u30FC\u3092\u958B\u304D\u307E\u3059\u3002");
+        case 3u:
+            return extras_pick(
+                lang,
+                L"Browse recorded Classic match replays and inspect deterministic timeline clips.",
+                L"\u062A\u0635\u0641\u062D \u062A\u0633\u062C\u064A\u0644\u0627\u062A \u0627\u0644\u0645\u0628\u0627\u0631\u064A\u0627\u062A \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629 \u0648\u0623\u0639\u062F \u0645\u0634\u0627\u0647\u062F\u0629 \u0627\u0644\u0644\u062D\u0638\u0627\u062A \u0627\u0644\u062D\u0627\u0633\u0645\u0629.",
+                L"\u4FDD\u5B58\u3055\u308C\u305F\u8A66\u5408\u30EA\u30D7\u30EC\u30A4\u3092\u9078\u629E\u3057\u3001\u30D7\u30EC\u30A4\u8A18\u9332\u3092\u518D\u751F\u3057\u307E\u3059\u3002");
+        case 4u:
+            return extras_pick(
+                lang,
+                L"Adjust language, pixel scaling, shader preset, audio volumes, and control profile.",
+                L"\u0639\u062F\u0651\u0644 \u0627\u0644\u0644\u063A\u0629\u060C \u0648\u0645\u0638\u0647\u0631 \u0627\u0644\u0635\u0648\u0631\u0629\u060C \u0648\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0648\u062A\u060C \u0648\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u062A\u062D\u0643\u0645.",
+                L"\u8A00\u8A9E\u30FB\u753B\u9762\u6BD4\u7387\u30FB\u30B7\u30A7\u30FC\u30C0\u30FC\u30FB\u97F3\u91CF\u30FB\u64CD\u4F5C\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u3092\u8A2D\u5B9A\u3057\u307E\u3059\u3002");
+        case 5u:
+            return extras_pick(
+                lang,
+                L"Enable or inspect community sprite, soundtrack, translation, and ruleset mod packs.",
+                L"\u062A\u0641\u0639\u064A\u0644 \u0623\u0648 \u0627\u0633\u062A\u0639\u0631\u0627\u0636 \u062D\u0632\u0645 \u0627\u0644\u0631\u0633\u0648\u0645 \u0648\u0627\u0644\u0645\u0648\u0633\u064A\u0642\u0649 \u0648\u0627\u0644\u0646\u0635\u0648\u0635 \u0648\u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0625\u0636\u0627\u0641\u064A\u0629.",
+                L"\u30B0\u30E9\u30D5\u30A3\u30C3\u30AF\u30FB\u97F3\u697D\u30FB\u30C6\u30AD\u30B9\u30C8\u30FB\u30EB\u30FC\u30EB\u306E\u8FFD\u52A0\u30D1\u30C3\u30AF\u3092\u7BA1\u7406\u3057\u307E\u3059\u3002");
+        case 6u:
+        default:
+            return extras_pick(
+                lang,
+                L"Close the Classic host cleanly and return to the desktop.",
+                L"\u0625\u063A\u0644\u0627\u0642 \u0627\u0644\u0644\u0639\u0628\u0629 \u0628\u0634\u0643\u0644 \u0622\u0645\u0646 \u0648\u0627\u0644\u0639\u0648\u062F\u0629 \u0625\u0644\u0649 \u0633\u0637\u062D \u0627\u0644\u0645\u0643\u062A\u0628.",
+                L"\u30B2\u30FC\u30E0\u3092\u5B89\u5168\u306B\u7D42\u4E86\u3057\u3066\u30C7\u30B9\u30AF\u30C8\u30C3\u30D7\u306B\u623B\u308A\u307E\u3059\u3002");
+        }
+    case agy::FrontEndScreen::CampaignMenu:
+        switch (focus_index) {
+        case 0u:
+            return extras_pick(
+                lang,
+                L"Kick off Stage 1 from the beginning using the active difficulty profile.",
+                L"\u0628\u062F\u0621 \u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u0623\u0648\u0644\u0649 \u0645\u0646 \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0639\u0648\u0628\u0629 \u0627\u0644\u062D\u0627\u0644\u064A.",
+                L"\u9078\u629E\u4E2D\u306E\u96E3\u6613\u5EA6\u3067\u30B9\u30C6\u30FC\u30B81\u304B\u3089\u65B0\u3057\u304F\u30B7\u30CA\u30EA\u30AA\u3092\u958B\u59CB\u3057\u307E\u3059\u3002");
+        case 1u:
+            return extras_pick(
+                lang,
+                L"Load the highlighted campaign save slot (Left/Right switches between slots).",
+                L"\u062A\u062D\u0645\u064A\u0644 \u062E\u0627\u0646\u0629 \u0627\u0644\u062D\u0641\u0638 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 (\u0627\u0644\u064A\u0645\u064A\u0646 \u0648\u0627\u0644\u064A\u0633\u0627\u0631 \u0644\u062A\u0628\u062F\u064A\u0644 \u0627\u0644\u062E\u0627\u0646\u0629).",
+                L"\u9078\u629E\u4E2D\u306E\u30BB\u30FC\u30D6\u30B9\u30ED\u30C3\u30C8\u304B\u3089\u518D\u958B\u3057\u307E\u3059\uFF08\u5DE6\u53F3\u3067\u30B9\u30ED\u30C3\u30C8\u5207\u66FF\uFF09\u3002");
+        case 2u:
+            return extras_pick(
+                lang,
+                L"Resume Classic progression by entering an original continue password.",
+                L"\u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u062A\u0642\u062F\u0645 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A \u0639\u0628\u0631 \u0625\u062F\u062E\u0627\u0644 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0623\u0635\u0644\u064A\u0629.",
+                L"\u30B3\u30F3\u30C6\u30A3\u30CB\u30E5\u30FC\u30D1\u30B9\u30EF\u30FC\u30C9\u3092\u5165\u529B\u3057\u3066\u9032\u884C\u72B6\u6CC1\u3092\u5FA9\u5143\u3057\u307E\u3059\u3002");
+        case 3u:
+        default:
+            return extras_pick(
+                lang,
+                L"Return to the main title menu.",
+                L"\u0627\u0644\u0639\u0648\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629.",
+                L"\u30BF\u30A4\u30C8\u30EB\u30E1\u30CB\u30E5\u30FC\u306B\u623B\u308A\u307E\u3059\u3002");
+        }
+    case agy::FrontEndScreen::ExhibitionSetup:
+        switch (focus_index) {
+        case 0u:
+            return extras_pick(
+                lang,
+                L"Cycle the home squad across all 34 Classic teams (Left/Right).",
+                L"\u0627\u062E\u062A\u0631 \u0627\u0644\u0641\u0631\u064A\u0642 \u0627\u0644\u0645\u0636\u064A\u0641 \u0645\u0646 \u0628\u064A\u0646 \u202A34\u202C \u0641\u0631\u064A\u0642\u0627\u064B \u0643\u0644\u0627\u0633\u064A\u0643\u064A\u0627\u064B (\u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631).",
+                L"\u30DB\u30FC\u30E0\u30C1\u30FC\u30E0\u3092\u516834\u30C1\u30FC\u30E0\u304B\u3089\u9078\u629E\u3057\u307E\u3059\uFF08\u5DE6\u53F3\u3067\u5207\u66FF\uFF09\u3002");
+        case 1u:
+            return extras_pick(
+                lang,
+                L"Cycle the opponent away squad across all 34 Classic teams (Left/Right).",
+                L"\u0627\u062E\u062A\u0631 \u0627\u0644\u0641\u0631\u064A\u0642 \u0627\u0644\u0636\u064A\u0641 \u0645\u0646 \u0628\u064A\u0646 \u202A34\u202C \u0641\u0631\u064A\u0642\u0627\u064B \u0643\u0644\u0627\u0633\u064A\u0643\u064A\u0627\u064B (\u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631).",
+                L"\u30A2\u30A6\u30A7\u30A4\u30C1\u30FC\u30E0\u3092\u516834\u30C1\u30FC\u30E0\u304B\u3089\u9078\u629E\u3057\u307E\u3059\uFF08\u5DE6\u53F3\u3067\u5207\u66FF\uFF09\u3002");
+        case 2u:
+            return extras_pick(
+                lang,
+                L"Switch match difficulty between Original (100% faithful), Story, and Hard.",
+                L"\u0628\u062F\u0651\u0644 \u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0639\u0648\u0628\u0629 \u0628\u064A\u0646 \u0627\u0644\u0623\u0635\u0644\u064A \u0627\u0644\u0645\u0637\u0627\u0628\u0642 \u0648\u0627\u0644\u0642\u0635\u0629 \u0648\u0627\u0644\u0635\u0639\u0628.",
+                L"\u96E3\u6613\u5EA6\u3092\u539F\u4F5C\u5FE0\u5B9F\u30FB\u30B9\u30C8\u30FC\u30EA\u30FC\u30FB\u30CF\u30FC\u30C9\u304B\u3089\u5207\u308A\u66FF\u3048\u307E\u3059\u3002");
+        case 3u:
+            return extras_pick(
+                lang,
+                L"Toggle viewport ratio between classic 4:3 framing and 16:9 widescreen.",
+                L"\u062A\u0628\u062F\u064A\u0644 \u0646\u0633\u0628\u0629 \u0627\u0644\u0639\u0631\u0636 \u0628\u064A\u0646 \u0627\u0644\u0625\u0637\u0627\u0631 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A \u0648\u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u0639\u0631\u064A\u0636\u0629.",
+                L"\u753B\u9762\u6BD4\u7387\u3092\u30AF\u30E9\u30B7\u30C3\u30AF4:3\u306816:9\u30EF\u30A4\u30C9\u304B\u3089\u5207\u308A\u66FF\u3048\u307E\u3059\u3002");
+        case 4u:
+            return extras_pick(
+                lang,
+                L"Confirm teams and settings to kick off the exhibition match immediately.",
+                L"\u062A\u0623\u0643\u064A\u062F \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0648\u0627\u0646\u0637\u0644\u0627\u0642 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629 \u0627\u0644\u0648\u062F\u064A\u0629 \u0641\u0648\u0631\u0627\u064B.",
+                L"\u8A2D\u5B9A\u3092\u78BA\u5B9A\u3057\u3066\u30A8\u30AD\u30B7\u30D3\u30B7\u30E7\u30F3\u8A66\u5408\u3092\u958B\u59CB\u3057\u307E\u3059\u3002");
+        case 5u:
+        default:
+            return extras_pick(
+                lang,
+                L"Return to the main title menu.",
+                L"\u0627\u0644\u0639\u0648\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629.",
+                L"\u30BF\u30A4\u30C8\u30EB\u30E1\u30CB\u30E5\u30FC\u306B\u623B\u308A\u307E\u3059\u3002");
+        }
+    case agy::FrontEndScreen::OnlineLobbyMenu:
+        switch (focus_index) {
+        case 0u:
+            return extras_pick(
+                lang,
+                L"Create a private match room with a shareable invite code.",
+                L"\u0625\u0646\u0634\u0627\u0621 \u063A\u0631\u0641\u0629 \u0644\u0639\u0628 \u062E\u0627\u0635\u0629 \u0645\u0639 \u0631\u0645\u0632 \u062F\u0639\u0648\u0629 \u0644\u0644\u0645\u0634\u0627\u0631\u0643\u0629.",
+                L"\u53CB\u4EBA\u306B\u5171\u6709\u3067\u304D\u308B\u62DB\u5F85\u30B3\u30FC\u30C9\u4ED8\u304D\u306E\u30EB\u30FC\u30E0\u3092\u4F5C\u6210\u3057\u307E\u3059\u3002");
+        case 1u:
+            return extras_pick(
+                lang,
+                L"Enter an invite code to join a friend's hosted online session.",
+                L"\u0623\u062F\u062E\u0644 \u0631\u0645\u0632 \u0627\u0644\u062F\u0639\u0648\u0629 \u0644\u0644\u0627\u0646\u0636\u0645\u0627\u0645 \u0625\u0644\u0649 \u0645\u0628\u0627\u0631\u0627\u0629 \u0635\u062F\u064A\u0642\u0643 \u0639\u0628\u0631 \u0627\u0644\u0625\u0646\u062A\u0631\u0646\u062A.",
+                L"\u62DB\u5F85\u30B3\u30FC\u30C9\u3092\u5165\u529B\u3057\u3066\u53CB\u4EBA\u306E\u30AA\u30F3\u30E9\u30A4\u30F3\u5BFE\u6226\u306B\u53C2\u52A0\u3057\u307E\u3059\u3002");
+        case 2u:
+            return extras_pick(
+                lang,
+                L"Search for an available online opponent in random matchmaking.",
+                L"\u0627\u0644\u0628\u062D\u062B \u0639\u0646 \u0645\u0646\u0627\u0641\u0633 \u0639\u0634\u0648\u0627\u0626\u064A \u0639\u0628\u0631 \u0627\u0644\u0625\u0646\u062A\u0631\u0646\u062A.",
+                L"\u30E9\u30F3\u30C0\u30E0\u30DE\u30C3\u30C1\u3067\u5BFE\u6226\u76F8\u624B\u3092\u63A2\u3057\u307E\u3059\u3002");
+        case 3u:
+            return extras_pick(
+                lang,
+                L"Watch a live online match in read-only spectator mode.",
+                L"\u0645\u0634\u0627\u0647\u062F\u0629 \u0645\u0628\u0627\u0631\u0627\u0629 \u0645\u0628\u0627\u0634\u0631\u0629 \u0643\u0645\u062A\u0641\u0631\u062C \u0639\u0628\u0631 \u0627\u0644\u0625\u0646\u062A\u0631\u0646\u062A.",
+                L"\u9032\u884C\u4E2D\u306E\u30AA\u30F3\u30E9\u30A4\u30F3\u8A66\u5408\u3092\u89B3\u6226\u3057\u307E\u3059\u3002");
+        case 4u:
+        default:
+            return extras_pick(
+                lang,
+                L"Return to the main title menu.",
+                L"\u0627\u0644\u0639\u0648\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629.",
+                L"\u30BF\u30A4\u30C8\u30EB\u30E1\u30CB\u30E5\u30FC\u306B\u623B\u308A\u307E\u3059\u3002");
+        }
+    case agy::FrontEndScreen::ReplayTheaterMenu:
+        if (focus_index < 4u) {
+            return extras_pick(
+                lang,
+                L"Play the selected recorded match replay from kickoff or saved highlights.",
+                L"\u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u0645\u0646 \u0636\u0631\u0628\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u0623\u0648 \u0627\u0644\u0644\u0642\u0637\u0627\u062A \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629.",
+                L"\u9078\u629E\u3057\u305F\u30EA\u30D7\u30EC\u30A4\u30B9\u30ED\u30C3\u30C8\u3092\u518D\u751F\u3057\u307E\u3059\u3002");
+        }
+        return extras_pick(
+            lang,
+            L"Return to the main title menu.",
+            L"\u0627\u0644\u0639\u0648\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629.",
+            L"\u30BF\u30A4\u30C8\u30EB\u30E1\u30CB\u30E5\u30FC\u306B\u623B\u308A\u307E\u3059\u3002");
+    case agy::FrontEndScreen::SettingsMenu:
+        switch (focus_index) {
+        case 0u:
+            return extras_pick(
+                lang,
+                L"Switch UI text and layout direction between English, Arabic (RTL), and Japanese.",
+                L"\u062A\u0628\u062F\u064A\u0644 \u0644\u063A\u0629 \u0627\u0644\u0648\u0627\u062C\u0647\u0629 \u0648\u0627\u062A\u062C\u0627\u0647\u0647\u0627 \u0628\u064A\u0646 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0648\u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0648\u0627\u0644\u064A\u0627\u0628\u0627\u0646\u064A\u0629.",
+                L"\u8868\u793A\u8A00\u8A9E\u3068\u30EC\u30A4\u30A2\u30A6\u30C8\u3092\u82F1\u8A9E\u30FB\u30A2\u30E9\u30D3\u30A2\u8A9E\u30FB\u65E5\u672C\u8A9E\u3067\u5207\u308A\u66FF\u3048\u307E\u3059\u3002");
+        case 1u:
+        case 2u:
+            return extras_pick(
+                lang,
+                L"Configure display aspect ratio and integer pixel scaling sharpness.",
+                L"\u0636\u0628\u0637 \u0646\u0633\u0628\u0629 \u0627\u0644\u0639\u0631\u0636 \u0648\u062D\u062F\u0651\u0629 \u0627\u0644\u062A\u0643\u0628\u064A\u0631 \u0627\u0644\u0628\u0643\u0633\u0644\u064A.",
+                L"\u753B\u9762\u6BD4\u7387\u3068\u6574\u6570\u500D\u62E1\u5927\u306E\u30C9\u30C3\u30C8\u7CBE\u5EA6\u3092\u8A2D\u5B9A\u3057\u307E\u3059\u3002");
+        case 3u:
+            return extras_pick(
+                lang,
+                L"Cycle classic visual shader filters (Crisp Pixel, CRT Scanlines, Grille, NTSC, LCD).",
+                L"\u062A\u0628\u062F\u064A\u0644 \u0645\u0624\u062B\u0631\u0627\u062A \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A\u0629 \u0644\u0644\u0634\u0627\u0634\u0629.",
+                L"\u30B7\u30A7\u30FC\u30C0\u30FC\u30D5\u30A3\u30EB\u30BF\u30FC\uFF08\u30AF\u30EA\u30B9\u30D7\u30FBCRT\u8D70\u67FB\u7DDA\u306A\u3069\uFF09\u3092\u5207\u308A\u66FF\u3048\u307E\u3059\u3002");
+        case 4u:
+        case 5u:
+        case 6u:
+            return extras_pick(
+                lang,
+                L"Adjust Master, BGM, and SFX audio mixer levels (Left/Right).",
+                L"\u0636\u0628\u0637 \u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0648\u062A \u0627\u0644\u0639\u0627\u0645 \u0648\u0627\u0644\u0645\u0648\u0633\u064A\u0642\u0649 \u0648\u0627\u0644\u0645\u0624\u062B\u0631\u0627\u062A (\u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631).",
+                L"\u5168\u4F53\u30FB\u97F3\u697D\u30FB\u52B9\u679C\u97F3\u306E\u30DF\u30AD\u30B5\u30FC\u97F3\u91CF\u3092\u8ABF\u6574\u3057\u307E\u3059\uFF08\u5DE6\u53F3\uFF09\u3002");
+        case 7u:
+        case 8u:
+        case 9u:
+            return extras_pick(
+                lang,
+                L"Set fast-forward multiplier, cutscene skip rule, and post-match auto-save.",
+                L"\u062A\u062D\u062F\u064A\u062F \u0633\u0631\u0639\u0629 \u0627\u0644\u0644\u0639\u0628 \u0648\u062A\u062E\u0637\u064A \u0627\u0644\u0645\u0634\u0627\u0647\u062F \u0648\u0627\u0644\u062D\u0641\u0638 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A.",
+                L"\u65E9\u9001\u308A\u500D\u7387\u30FB\u6F14\u51FA\u30B9\u30AD\u30C3\u30D7\u30FB\u81EA\u52D5\u30BB\u30FC\u30D6\u3092\u8A2D\u5B9A\u3057\u307E\u3059\u3002");
+        case 10u:
+        case 11u:
+            return extras_pick(
+                lang,
+                L"Tune gamepad stick deadzone and active control binding profile.",
+                L"\u0636\u0628\u0637 \u062D\u0633\u0627\u0633\u064A\u0629 \u0639\u0635\u0627 \u0627\u0644\u062A\u062D\u0643\u0645 \u0648\u0645\u0644\u0641 \u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u0646\u0634\u0637.",
+                L"\u30B9\u30C6\u30A3\u30C3\u30AF\u306E\u904A\u3073\u3068\u64CD\u4F5C\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u3092\u8ABF\u6574\u3057\u307E\u3059\u3002");
+        case 12u:
+            return extras_pick(
+                lang,
+                L"Apply and persist the active shader, audio, and QoL configuration.",
+                L"\u062A\u0637\u0628\u064A\u0642 \u0648\u062D\u0641\u0638 \u062A\u063A\u064A\u064A\u0631\u0627\u062A \u0627\u0644\u0645\u0638\u0647\u0631 \u0648\u0627\u0644\u0635\u0648\u062A \u0648\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u062D\u0627\u0644\u064A\u0629.",
+                L"\u5909\u66F4\u3057\u305F\u30B7\u30A7\u30FC\u30C0\u30FC\u30FB\u97F3\u91CF\u30FB\u5404\u7A2E\u8A2D\u5B9A\u3092\u9069\u7528\u30FB\u4FDD\u5B58\u3057\u307E\u3059\u3002");
+        case 13u:
+            return extras_pick(
+                lang,
+                L"Restore all Quality-of-Life settings to Classic defaults.",
+                L"\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u062C\u0645\u064A\u0639 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0625\u0644\u0649 \u0627\u0644\u0642\u064A\u0645 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A\u0629 \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629.",
+                L"\u3059\u3079\u3066\u306E\u8A2D\u5B9A\u3092\u30AF\u30E9\u30B7\u30C3\u30AF\u6A19\u6E96\u306B\u521D\u671F\u5316\u3057\u307E\u3059\u3002");
+        case 14u:
+        default:
+            return extras_pick(
+                lang,
+                L"Return to the main title menu.",
+                L"\u0627\u0644\u0639\u0648\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629.",
+                L"\u30BF\u30A4\u30C8\u30EB\u30E1\u30CB\u30E5\u30FC\u306B\u623B\u308A\u307E\u3059\u3002");
+        }
+    case agy::FrontEndScreen::ModManagerMenu:
+        switch (focus_index) {
+        case 0u:
+            return extras_pick(
+                lang,
+                L"Toggle external sprite and tile graphics mod layer.",
+                L"\u062A\u0641\u0639\u064A\u0644 \u0623\u0648 \u062A\u0639\u0637\u064A\u0644 \u0637\u0628\u0642\u0629 \u0627\u0644\u0631\u0633\u0648\u0645 \u0627\u0644\u0625\u0636\u0627\u0641\u064A\u0629.",
+                L"\u753B\u50CF\u30FB\u30B9\u30D7\u30E9\u30A4\u30C8\u306E\u8FFD\u52A0\u30D1\u30C3\u30AF\u30EC\u30A4\u30E4\u30FC\u3092\u5207\u308A\u66FF\u3048\u307E\u3059\u3002");
+        case 1u:
+            return extras_pick(
+                lang,
+                L"Toggle external soundtrack and audio mod layer.",
+                L"\u062A\u0641\u0639\u064A\u0644 \u0623\u0648 \u062A\u0639\u0637\u064A\u0644 \u0637\u0628\u0642\u0629 \u0627\u0644\u0645\u0648\u0633\u064A\u0642\u0649 \u0627\u0644\u0625\u0636\u0627\u0641\u064A\u0629.",
+                L"\u97F3\u697D\u30FB\u30B5\u30A6\u30F3\u30C9\u306E\u8FFD\u52A0\u30D1\u30C3\u30AF\u30EC\u30A4\u30E4\u30FC\u3092\u5207\u308A\u66FF\u3048\u307E\u3059\u3002");
+        case 2u:
+            return extras_pick(
+                lang,
+                L"Toggle custom Arabic/English/Japanese story text pack layer.",
+                L"\u062A\u0641\u0639\u064A\u0644 \u0623\u0648 \u062A\u0639\u0637\u064A\u0644 \u0637\u0628\u0642\u0629 \u0627\u0644\u0646\u0635\u0648\u0635 \u0648\u0627\u0644\u062D\u0648\u0627\u0631 \u0627\u0644\u0645\u062E\u0635\u0635\u0629.",
+                L"\u30C6\u30AD\u30B9\u30C8\u30FB\u5B57\u5E55\u306E\u8FFD\u52A0\u30D1\u30C3\u30AF\u30EC\u30A4\u30E4\u30FC\u3092\u5207\u308A\u66FF\u3048\u307E\u3059\u3002");
+        case 3u:
+            return extras_pick(
+                lang,
+                L"Toggle optional ruleset layer (Original Classic rules remain untouched by default).",
+                L"\u062A\u0641\u0639\u064A\u0644 \u0623\u0648 \u062A\u0639\u0637\u064A\u0644 \u0637\u0628\u0642\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0625\u0636\u0627\u0641\u064A\u0629 \u0645\u0639 \u062D\u0641\u0638 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0623\u0635\u0644\u064A\u0629.",
+                L"\u30EB\u30FC\u30EB\u6539\u5909\u30D1\u30C3\u30AF\u3092\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u6A19\u6E96\u306F\u539F\u4F5C\u5FE0\u5B9F\uFF09\u3002");
+        case 4u:
+        default:
+            return extras_pick(
+                lang,
+                L"Return to the main title menu.",
+                L"\u0627\u0644\u0639\u0648\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629.",
+                L"\u30BF\u30A4\u30C8\u30EB\u30E1\u30CB\u30E5\u30FC\u306B\u623B\u308A\u307E\u3059\u3002");
+        }
+    default:
+        return extras_pick(
+            lang,
+            L"Choose a menu option using Up/Down and press Enter/Z to confirm.",
+            L"\u0627\u062E\u062A\u0631 \u0623\u062D\u062F \u0627\u0644\u062E\u064A\u0627\u0631\u0627\u062A \u0628\u0627\u0644\u0623\u0633\u0647\u0645 \u062B\u0645 \u0627\u0636\u063A\u0637 \u0625\u062F\u062E\u0627\u0644 \u0644\u0644\u062A\u0623\u0643\u064A\u062F.",
+            L"\u4E0A\u4E0B\u30AD\u30FC\u3067\u9805\u76EE\u3092\u9078\u3073\u3001Enter/Z\u3067\u6C7A\u5B9A\u3057\u307E\u3059\u3002");
+    }
+}
+
+inline std::wstring classic_mod_display_title(const agy::ModPackManifest& manifest, ClassicLanguage lang) {
+    const std::string* chosen = &manifest.title.en;
+    if (lang == ClassicLanguage::arabic && !manifest.title.ar.empty()) {
+        chosen = &manifest.title.ar;
+    } else if (lang == ClassicLanguage::japanese && !manifest.title.ja.empty()) {
+        chosen = &manifest.title.ja;
+    }
+    if (!chosen->empty()) {
+        return classic_story_utf8_to_wide(*chosen);
+    }
+    if (!manifest.title.en.empty()) {
+        return classic_story_utf8_to_wide(manifest.title.en);
+    }
+    return classic_story_utf8_to_wide(manifest.pack_id);
+}
+
+inline ClassicFrontendDashboardView ClassicHostOfflineExtras::build_frontend_dashboard(
+    const ClassicAudioMixer& mixer,
+    bool mod_active,
+    const std::wstring& mod_title,
+    ClassicLanguage lang) const {
+    ClassicFrontendDashboardView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.description_badge = std::wstring(extras_pick(
+        lang,
+        L"SELECTED ACTION",
+        L"\u0648\u0635\u0641 \u0627\u0644\u062E\u064A\u0627\u0631 \u0627\u0644\u0645\u062D\u062F\u062F",
+        L"\u9078\u629E\u4E2D\u306E\u9805\u76EE"));
+    out.focused_description = std::wstring(frontend_action_description_view(
+        shell_.current_screen(), shell_.focused_index(), lang));
+
+    const bool is_muted = mixer.is_muted() || preview_muted_;
+    const int bgm_pct = std::clamp(static_cast<int>(mixer.bgm_volume() * 100.0f + 0.5f), 0, 100);
+    const std::wstring pct_s = rtl
+        ? (L"\u202A" + std::to_wstring(bgm_pct) + L"%\u202C")
+        : (std::to_wstring(bgm_pct) + L"%");
+    const std::wstring audio_val = is_muted
+        ? std::wstring(extras_pick(lang, L"Muted", L"\u0645\u0643\u062A\u0648\u0645", L"\u30DF\u30E5\u30FC\u30C8"))
+        : (std::wstring(extras_pick(lang, L"On ", L"\u0645\u0641\u0639\u0651\u0644 ", L"\u6709\u52B9 ")) + pct_s);
+
+    const std::wstring mod_val = mod_active
+        ? (!mod_title.empty()
+            ? (mod_title.size() > 12u ? (mod_title.substr(0u, 9u) + L"...") : mod_title)
+            : std::wstring(extras_pick(lang, L"Custom Mod", L"\u0625\u0636\u0627\u0641\u0629 \u0645\u062E\u0635\u0635\u0629", L"\u30AB\u30B9\u30BF\u30E0")))
+        : std::wstring(extras_pick(lang, L"Classic", L"\u0643\u0644\u0627\u0633\u064A\u0643\u064A", L"\u6A19\u6E96"));
+
+    out.profile_pills = {{
+        {std::wstring(extras_pick(lang, L"LANGUAGE", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E")),
+         std::wstring(extras_pick(lang, L"English", L"\u0627\u0644\u0639\u0631\u0628\u064A\u0629", L"\u65E5\u672C\u8A9E")),
+         false},
+        {std::wstring(extras_pick(lang, L"DIFFICULTY", L"\u0627\u0644\u0635\u0639\u0648\u0628\u0629", L"\u96E3\u6613\u5EA6")),
+         difficulty_badge(lang),
+         difficulty_.id != agy::DifficultyProfileId::original},
+        {std::wstring(extras_pick(lang, L"SHADER", L"\u0627\u0644\u0645\u0638\u0647\u0631", L"\u30B7\u30A7\u30FC\u30C0\u30FC")),
+         shader_label(lang),
+         !is_shader_passthrough()},
+        {std::wstring(extras_pick(lang, L"AUDIO", L"\u0627\u0644\u0635\u0648\u062A", L"\u30AA\u30FC\u30C7\u30A3\u30AA")),
+         audio_val,
+         is_muted},
+        {std::wstring(extras_pick(lang, L"ACTIVE MOD", L"\u0627\u0644\u0625\u0636\u0627\u0641\u0629", L"\u30E2\u30C3\u30C9")),
+         mod_val,
+         mod_active},
+    }};
+    if (rtl) {
+        std::reverse(out.profile_pills.begin(), out.profile_pills.end());
+    }
+    return out;
 }
 
 inline bool apply_classic_frontend_stage_selection(std::uint8_t stage0,

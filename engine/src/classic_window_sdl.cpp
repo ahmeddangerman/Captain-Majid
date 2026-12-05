@@ -108,6 +108,7 @@ struct Options {
     bool keybinds_preview=false;
     bool save_browser_preview=false;
     bool mod_browser_preview=false;
+    bool frontend_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -165,6 +166,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-mod-browser" && !result.mod_browser_preview) {
             result.mod_browser_preview=true;
+            continue;
+        }
+        if(option=="--preview-frontend" && !result.frontend_preview) {
+            result.frontend_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -593,7 +598,7 @@ void load(Match& match,const Options& options) {
         match.extras.set_selected_campaign_stage(static_cast<std::uint8_t>(*options.frontend_stage-1u));
     }
     if(options.mod_pack)match.mod_manager.load_mod_pack(*options.mod_pack,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
-    if(options.frontend)match.extras.enable_frontend_shell(match.language);
+    if(options.frontend || options.frontend_preview)match.extras.enable_frontend_shell(match.language);
     match.sprite_renderer.reset();
     if(options.sprite_pack || options.chr_rom) {
         match.sprite_renderer.emplace();
@@ -2327,24 +2332,65 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if(match.extras.frontend_active()) {
         const auto& shell=match.extras.frontend_shell();
-        const int bx=pitch.x+28,by=pitch.y+14,bw=pitch.w-56,bh=pitch.h-28;
+        const std::wstring mod_title=match.mod_manager.has_mod()
+            ? classic_mod_display_title(match.mod_manager.manifest(),match.language)
+            : std::wstring{};
+        const auto dash=match.extras.build_frontend_dashboard(
+            match.audio_mixer,match.mod_manager.has_mod(),mod_title,match.language);
+        const int bx=pitch.x+8,by=pitch.y+4,bw=pitch.w-16,bh=pitch.h-8;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
-        cache.draw_label(renderer,classic_story_utf8_to_wide(shell.current_title()),"Menu",bx+16,by+12,bw-32,26,18,gold,true,rtl,!rtl,false);
+        outline(renderer,{bx+3,by+3,bw-6,bh-6},SDL_Color{64,104,124,255});
+        cache.draw_label(renderer,classic_story_utf8_to_wide(shell.current_title()),"Menu",bx+14,by+6,bw-28,20,15,gold,true,rtl,true,false);
         const auto count=shell.current_option_count();
         const auto focus=shell.focused_index();
-        for(std::size_t idx=0;idx<count && idx<8u;++idx) {
+        constexpr std::size_t kMaxRows=7u;
+        const std::size_t start_idx=(count>kMaxRows && focus>3u)
+            ? std::min(focus-3u,count-kMaxRows)
+            : 0u;
+        for(std::size_t row=0u;row<kMaxRows && (start_idx+row)<count;++row) {
+            const std::size_t idx=start_idx+row;
             const bool sel=(idx==focus);
             const auto line=classic_menu_item_text(classic_story_utf8_to_wide(shell.option_label(idx)),sel,match.language);
-            cache.draw_label(renderer,line,"Item",bx+24,by+46+static_cast<int>(idx)*26,bw-48,22,14,sel?gold:paper,sel,rtl,false,false);
+            cache.draw_label(renderer,line,"Item",bx+18,by+28+static_cast<int>(row)*19,bw-36,18,12,sel?gold:paper,sel,rtl,false,false);
         }
-        fill(renderer,bx+16,by+bh-86,bw-32,22,SDL_Color{16,42,56,255});
-        outline(renderer,{bx+16,by+bh-86,bw-32,22},gold);
+        const int inner_x=bx+10,inner_w=bw-20;
+        const int ctrl_y=by+bh-21;
+        const int hint_y=ctrl_y-20;
+        const int prof_h=35,prof_y=hint_y-prof_h-4;
+        const int stg_h=20,stg_y=prof_y-stg_h-4;
+        const int desc_h=46,desc_y=stg_y-desc_h-4;
+
+        fill(renderer,inner_x,desc_y,inner_w,desc_h,SDL_Color{12,30,44,255});
+        outline(renderer,{inner_x,desc_y,inner_w,desc_h},SDL_Color{76,128,152,255});
+        fill(renderer,rtl ? (inner_x+inner_w-4) : inner_x,desc_y,4,desc_h,gold);
+        cache.draw_label(renderer,dash.description_badge,"SELECTED ACTION",inner_x+10,desc_y+3,inner_w-20,15,10,gold,true,rtl,false,false);
+        cache.draw_label(renderer,dash.focused_description,"Action description",inner_x+10,desc_y+18,inner_w-20,26,11,paper,false,rtl,false,true);
+
+        fill(renderer,inner_x,stg_y,inner_w,stg_h,SDL_Color{16,42,56,255});
+        outline(renderer,{inner_x,stg_y,inner_w,stg_h},gold);
         cache.draw_label(renderer,match.extras.frontend_stage_selector_line(match.language),"Stage Selector",
-                         bx+20,by+bh-84,bw-40,18,12,gold,true,rtl,true,false);
-        cache.draw_label(renderer,classic_story_utf8_to_wide(shell.current_hint()),"Hint",bx+18,by+bh-56,bw-36,20,12,paper,false,rtl,false,false);
+                         inner_x+6,stg_y+2,inner_w-12,16,11,gold,true,rtl,true,false);
+
+        const int gap=4;
+        const int pill_w=(inner_w-gap*4)/5;
+        for(std::size_t p=0u;p<dash.profile_pills.size();++p) {
+            const auto& pill=dash.profile_pills[p];
+            const int px_card=inner_x+static_cast<int>(p)*(pill_w+gap);
+            fill(renderer,px_card,prof_y,pill_w,prof_h,
+                 pill.highlighted ? SDL_Color{42,34,18,255} : SDL_Color{18,46,62,255});
+            outline(renderer,{px_card,prof_y,pill_w,prof_h},
+                    pill.highlighted ? gold : SDL_Color{84,124,144,255});
+            cache.draw_label(renderer,pill.label,"Label",px_card+3,prof_y+2,pill_w-6,15,9,
+                             SDL_Color{178,212,204,255},false,rtl,true,false);
+            cache.draw_label(renderer,pill.value,"Value",px_card+3,prof_y+16,pill_w-6,17,
+                             pill.value.size()>10u ? 9 : 10,
+                             pill.highlighted ? gold : paper,true,rtl,true,false);
+        }
+
+        cache.draw_label(renderer,classic_story_utf8_to_wide(shell.current_hint()),"Hint",inner_x,hint_y,inner_w,18,11,paper,false,rtl,false,false);
         cache.draw_label(renderer,match.extras.frontend_controls_line(match.language),"Controls",
-                         bx+14,by+bh-28,bw-28,18,11,SDL_Color{187,212,198,255},false,rtl,true,false);
+                         bx+8,ctrl_y,bw-16,18,10,SDL_Color{187,212,198,255},false,rtl,true,false);
     }
     if(match.extras.mod_browser().active()) {
         const auto& mb=match.extras.mod_browser();

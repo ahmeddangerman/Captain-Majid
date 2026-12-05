@@ -2059,6 +2059,60 @@ void test_block46_rich_mod_browser_cards() {
     CHECK(!card_ja.right_to_left && !card_ja.title_line.empty() && !card_ja.meta_line.empty());
 }
 
+void test_block48_frontend_dashboard_polish() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicAudioMixer mixer;
+    mixer.set_bgm_volume(0.8f);
+    extras.enable_frontend_shell(captain::ClassicLanguage::english);
+
+    // Default TitleScreen focus 0 (Campaign) -> dynamic description + 5 LTR profile pills.
+    const auto d0_en = extras.build_frontend_dashboard(mixer, false, L"", captain::ClassicLanguage::english);
+    CHECK(!d0_en.right_to_left);
+    CHECK(d0_en.description_badge == L"SELECTED ACTION");
+    CHECK(d0_en.focused_description.find(L"34-stage") != std::wstring::npos);
+    CHECK(d0_en.profile_pills[0].label == L"LANGUAGE" && d0_en.profile_pills[0].value == L"English");
+    CHECK(d0_en.profile_pills[1].label == L"DIFFICULTY" && !d0_en.profile_pills[1].highlighted);
+    CHECK(d0_en.profile_pills[2].label == L"SHADER" && !d0_en.profile_pills[2].highlighted);
+    CHECK(d0_en.profile_pills[3].label == L"AUDIO" && d0_en.profile_pills[3].value == L"On 80%");
+    CHECK(d0_en.profile_pills[4].label == L"ACTIVE MOD" && d0_en.profile_pills[4].value == L"Classic" && !d0_en.profile_pills[4].highlighted);
+
+    // Move focus down to Exhibition (index 1) -> focused_description updates dynamically.
+    auto lang = captain::ClassicLanguage::english;
+    (void)extras.handle_frontend_input(captain::agy::NavInput::Down, lang);
+    const auto d1_en = extras.build_frontend_dashboard(mixer, false, L"", captain::ClassicLanguage::english);
+    CHECK(d1_en.focused_description != d0_en.focused_description);
+    CHECK(d1_en.focused_description.find(L"quick match") != std::wstring::npos);
+
+    // Arabic RTL mirrors the 5 profile pills [4..0], reflects mute & active mod.
+    mixer.set_muted(true);
+    CHECK(extras.set_shader_by_name("crt_scanlines"));
+    CHECK(extras.set_difficulty_by_name("hard"));
+    const auto d1_ar = extras.build_frontend_dashboard(
+        mixer, true, L"\u062D\u0632\u0645\u0629 \u062A\u062C\u0631\u064A\u0628\u064A\u0629", captain::ClassicLanguage::arabic);
+    CHECK(d1_ar.right_to_left);
+    CHECK(d1_ar.profile_pills[0].label == L"\u0627\u0644\u0625\u0636\u0627\u0641\u0629" && d1_ar.profile_pills[0].highlighted);
+    CHECK(d1_ar.profile_pills[1].label == L"\u0627\u0644\u0635\u0648\u062A" && d1_ar.profile_pills[1].highlighted);
+    CHECK(d1_ar.profile_pills[2].label == L"\u0627\u0644\u0645\u0638\u0647\u0631" && d1_ar.profile_pills[2].highlighted);
+    CHECK(d1_ar.profile_pills[3].label == L"\u0627\u0644\u0635\u0639\u0648\u0628\u0629" && d1_ar.profile_pills[3].highlighted);
+    CHECK(d1_ar.profile_pills[4].label == L"\u0627\u0644\u0644\u063A\u0629" && d1_ar.profile_pills[4].value == L"\u0627\u0644\u0639\u0631\u0628\u064A\u0629");
+    CHECK(!d1_ar.focused_description.empty() && !d1_ar.description_badge.empty());
+
+    // Japanese description and non-RTL ordering.
+    const auto d1_ja = extras.build_frontend_dashboard(
+        mixer, true, L"\u30AB\u30B9\u30BF\u30E0", captain::ClassicLanguage::japanese);
+    CHECK(!d1_ja.right_to_left);
+    CHECK(d1_ja.profile_pills[0].value == L"\u65E5\u672C\u8A9E");
+    CHECK(d1_ja.profile_pills[4].value == L"\u30AB\u30B9\u30BF\u30E0" && d1_ja.profile_pills[4].highlighted);
+    CHECK(!d1_ja.focused_description.empty() && !d1_ja.description_badge.empty());
+
+    // Long active mod title ellipsizes cleanly so narrow 4:3 pills never overflow.
+    const auto d_long = extras.build_frontend_dashboard(
+        mixer, true, L"Classic Starter Enhancement Kit", captain::ClassicLanguage::english);
+    CHECK(d_long.profile_pills[4].value == L"Classic S...");
+}
+
 } // namespace
 
 int main() {
@@ -2087,6 +2141,7 @@ int main() {
         test_block42_keybind_gamepad_strip();
         test_block44_rich_save_browser_cards();
         test_block46_rich_mod_browser_cards();
+        test_block48_frontend_dashboard_polish();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

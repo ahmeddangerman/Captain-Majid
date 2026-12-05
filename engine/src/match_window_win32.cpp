@@ -1873,22 +1873,54 @@ void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage langu
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT centered=DT_TOP|DT_CENTER|reading;
- const int bx=pitch_left+52,by=pitch_y+20,bw=pitch_w-104,bh=pitch_h-40;
+ const std::wstring mod_title=app.mod_manager.has_mod()
+  ? classic_mod_display_title(app.mod_manager.manifest(),language)
+  : std::wstring{};
+ const auto dash=app.extras.build_frontend_dashboard(
+  app.audio_mixer,app.mod_manager.has_mod(),mod_title,language);
+ const int bx=pitch_left+34,by=pitch_y+12,bw=pitch_w-68,bh=pitch_h-24;
  fill(dc,bx,by,bw,bh,ink);
  outline(dc,bx,by,bw,bh,gold,3);
- label(dc,classic_story_utf8_to_wide(shell.current_title()),bx+20,by+14,bw-40,30,22,gold,true,centered);
+ outline(dc,bx+4,by+4,bw-8,bh-8,RGB(64,104,124),1);
+ label(dc,classic_story_utf8_to_wide(shell.current_title()),bx+20,by+10,bw-40,28,21,gold,true,centered,true);
  const auto count=shell.current_option_count();
  const auto focus=shell.focused_index();
- for(std::size_t i=0;i<count && i<8u;++i) {
+ constexpr std::size_t kMaxVisibleRows=7u;
+ const std::size_t start_idx=(count>kMaxVisibleRows && focus>3u)
+  ? std::min(focus-3u,count-kMaxVisibleRows)
+  : 0u;
+ for(std::size_t row=0u;row<kMaxVisibleRows && (start_idx+row)<count;++row) {
+  const std::size_t i=start_idx+row;
   const bool sel=(i==focus);
   const auto text=classic_menu_item_text(classic_story_utf8_to_wide(shell.option_label(i)),sel,language);
-  label(dc,text,bx+36,by+54+static_cast<int>(i)*30,bw-72,26,17,sel?gold:paper,sel,aligned);
+  label(dc,text,bx+32,by+44+static_cast<int>(row)*26,bw-64,23,16,sel?gold:paper,sel,aligned,true);
  }
- fill(dc,bx+24,by+bh-104,bw-48,26,RGB(16,42,56));
- outline(dc,bx+24,by+bh-104,bw-48,26,gold,1);
- label(dc,app.extras.frontend_stage_selector_line(language),bx+30,by+bh-100,bw-60,20,14,gold,true,centered);
- label(dc,classic_story_utf8_to_wide(shell.current_hint()),bx+24,by+bh-68,bw-48,24,14,RGB(185,212,196),false,aligned);
- label(dc,app.extras.frontend_controls_line(language),bx+18,by+bh-34,bw-36,22,12,RGB(210,224,218),false,centered);
+ const int inner_x=bx+20,inner_w=bw-40;
+ const int desc_y=by+242,desc_h=56;
+ fill(dc,inner_x,desc_y,inner_w,desc_h,RGB(12,30,44));
+ outline(dc,inner_x,desc_y,inner_w,desc_h,RGB(76,128,152),1);
+ fill(dc,rtl ? (inner_x+inner_w-5) : inner_x,desc_y,5,desc_h,gold);
+ label(dc,dash.description_badge,inner_x+12,desc_y+4,inner_w-24,16,11,gold,true,aligned,true);
+ label(dc,dash.focused_description,inner_x+12,desc_y+21,inner_w-24,31,13,paper,false,aligned|DT_WORDBREAK,true);
+
+ const int stg_y=desc_y+desc_h+6,stg_h=26;
+ fill(dc,inner_x,stg_y,inner_w,stg_h,RGB(16,42,56));
+ outline(dc,inner_x,stg_y,inner_w,stg_h,gold,1);
+ label(dc,app.extras.frontend_stage_selector_line(language),inner_x+8,stg_y+3,inner_w-16,20,13,gold,true,centered,true);
+
+ const int prof_y=stg_y+stg_h+8,prof_h=38,gap=6;
+ const int pill_w=(inner_w-gap*4)/5;
+ for(std::size_t p=0u;p<dash.profile_pills.size();++p) {
+  const auto& pill=dash.profile_pills[p];
+  const int px_card=inner_x+static_cast<int>(p)*(pill_w+gap);
+  fill(dc,px_card,prof_y,pill_w,prof_h,pill.highlighted ? RGB(42,34,18) : RGB(18,46,62));
+  outline(dc,px_card,prof_y,pill_w,prof_h,pill.highlighted ? gold : RGB(84,124,144),1);
+  label(dc,pill.label,px_card+4,prof_y+3,pill_w-8,14,10,RGB(178,212,204),false,centered,true);
+  label(dc,pill.value,px_card+4,prof_y+18,pill_w-8,17,12,pill.highlighted ? gold : paper,true,centered,true);
+ }
+
+ label(dc,classic_story_utf8_to_wide(shell.current_hint()),inner_x,by+bh-52,inner_w,22,13,RGB(185,212,196),false,aligned,true);
+ label(dc,app.extras.frontend_controls_line(language),bx+14,by+bh-28,bw-28,20,12,RGB(210,224,218),false,centered,true);
 }
 void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
  const auto duel=app.extras.duel_overlay().build_snapshot(state,language,app.mod_manager.name_overrides(language));
@@ -4738,7 +4770,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
-  bool launch_save_browser_preview=false,launch_mod_browser_preview=false;
+  bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4782,6 +4814,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-keybinds" && !launch_keybinds_preview)launch_keybinds_preview=true;
    else if(option==L"--preview-save-browser" && !launch_save_browser_preview)launch_save_browser_preview=true;
    else if(option==L"--preview-mod-browser" && !launch_mod_browser_preview)launch_mod_browser_preview=true;
+   else if(option==L"--preview-frontend" && !launch_frontend_preview)launch_frontend_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4845,7 +4878,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    app->extras.set_selected_campaign_stage(static_cast<std::uint8_t>(*frontend_stage_arg-1u));
   }
   if(mod_pack_path)app->mod_manager.load_mod_pack(std::filesystem::path(mod_pack_path),app->story,app->audio_mixer,app->extras,app->sprite_renderer);
-  if(launch_frontend)app->extras.enable_frontend_shell(app->classic_language);
+  if(launch_frontend || launch_frontend_preview)app->extras.enable_frontend_shell(app->classic_language);
   if(record_directory && render_output)throw std::invalid_argument("Choose a recording or a render check");
   if(watch && record_directory)throw std::invalid_argument("Classic replay uses the existing recording directory");
   if(!saved_start && (!distance_path || !velocity_path || !config.seed))throw std::invalid_argument("Distance, velocity and a nonzero seed are required");
