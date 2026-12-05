@@ -2779,6 +2779,18 @@ void render(HDC dc,const App& app) {
   outline(dc,mp_x,78,138,24,gold,1);
   label(dc,audio_pill.label,mp_x+6,80,126,20,13,gold,true,centered,true);
  }
+ if(!clock_hud.period_phase_label.empty()) {
+  const int ph_x=rtl ? 314 : 484,ph_w=136;
+  const COLORREF ph_bg=(clock_hud.shootout || clock_hud.added_or_ot) ? RGB(132,32,36) : RGB(24,56,74);
+  fill(dc,ph_x,28,ph_w,24,ph_bg);
+  outline(dc,ph_x,28,ph_w,24,gold,1);
+  label(dc,clock_hud.period_phase_label,ph_x+6,30,ph_w-12,20,12,gold,true,centered,true);
+  if(clock_hud.tie_breaker_active && !clock_hud.tie_breaker_label.empty()) {
+   fill(dc,ph_x,56,ph_w,22,RGB(68,52,16));
+   outline(dc,ph_x,56,ph_w,22,gold,1);
+   label(dc,clock_hud.tie_breaker_label,ph_x+6,58,ph_w-12,18,11,RGB(255,232,138),true,centered,true);
+  }
+ }
  const bool show_clock_pill=clock_hud.urgent || clock_hud.added_or_ot || clock_hud.shootout;
  if(show_clock_pill) {
   const int pill_x=rtl ? 36 : 876,pill_w=270;
@@ -4531,6 +4543,7 @@ void cycle_classic_language(HWND window,App& app) {
  case ClassicLanguage::japanese:app.classic_language=ClassicLanguage::english;break;
  }
  SetWindowTextW(window,classic_window_title(app).data());
+ ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
  InvalidateRect(window,nullptr,FALSE);
 }
 bool classic_gamepad_overlay_active(const App& app) noexcept {
@@ -5489,7 +5502,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      InvalidateRect(window,nullptr,FALSE);
      return 0;
     }
-   } else if((wparam=='X' || wparam==VK_BACK || wparam==kb.cancel_vk) &&
+   } else if((wparam=='X' || wparam==VK_BACK || wparam==VK_ESCAPE || wparam==kb.cancel_vk) &&
              app->extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup) {
     app->extras.reset_post_match_flow_step();
     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);

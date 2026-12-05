@@ -1920,6 +1920,19 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         outline(renderer,{mp_x,80,128,22},gold);
         cache.draw_label(renderer,audio_pill.label,"Muted",mp_x+6,82,116,18,12,gold,true,rtl,true,false);
     }
+    if(!clock_hud.period_phase_label.empty()) {
+        const int ph_w=118;
+        const int ph_x=rtl ? (width/2-84-ph_w) : (width/2+84);
+        const SDL_Color ph_bg=(clock_hud.shootout || clock_hud.added_or_ot) ? SDL_Color{132,32,36,255} : SDL_Color{24,56,74,255};
+        fill(renderer,ph_x,28,ph_w,24,ph_bg);
+        outline(renderer,{ph_x,28,ph_w,24},gold);
+        cache.draw_label(renderer,clock_hud.period_phase_label,"1ST HALF",ph_x+6,30,ph_w-12,20,12,gold,true,rtl,true,true);
+        if(clock_hud.tie_breaker_active && !clock_hud.tie_breaker_label.empty()) {
+            fill(renderer,ph_x,56,ph_w,22,SDL_Color{68,52,16,255});
+            outline(renderer,{ph_x,56,ph_w,22},gold);
+            cache.draw_label(renderer,clock_hud.tie_breaker_label,"TIE-BREAKER",ph_x+6,58,ph_w-12,18,11,SDL_Color{255,232,138,255},true,rtl,true,true);
+        }
+    }
     const bool show_clock_pill=clock_hud.urgent || clock_hud.added_or_ot || clock_hud.shootout;
     if(show_clock_pill) {
         const int pill_x=rtl ? 20 : (width-272),pill_w=252;
@@ -5218,7 +5231,7 @@ int play(const Options& options,Match& match) {
                             continue;
                         }
                     } else if(((vk!=0u && vk==kb.cancel_vk) || scancode==SDL_SCANCODE_X ||
-                               scancode==SDL_SCANCODE_BACKSPACE) &&
+                               scancode==SDL_SCANCODE_BACKSPACE || scancode==SDL_SCANCODE_ESCAPE) &&
                               match.extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup) {
                         match.extras.reset_post_match_flow_step();
                         ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
@@ -5238,6 +5251,7 @@ int play(const Options& options,Match& match) {
                     if(!stopped)message.clear();
                 } else if(scancode==SDL_SCANCODE_F2) {
                     match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
+                    ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
                 } else if(scancode==SDL_SCANCODE_F3) {
                     match.debug_overlay=!match.debug_overlay;
                 } else if(scancode==SDL_SCANCODE_F6) {

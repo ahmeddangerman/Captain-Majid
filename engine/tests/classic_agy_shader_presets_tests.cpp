@@ -3454,6 +3454,100 @@ void test_block84_synced_f1_keybinds_and_cup_ribbon() {
     CHECK(pv.active && pv.cup_milestone_ribbon && pv.champion_ribbon);
 }
 
+void test_block86_scoreboard_period_tiebreaker_and_audio_cues() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicMatchFlowState flow{};
+
+    // 1st Half (period 0)
+    auto st = make_valid_state(120u, 0u, 0u, 0u, 180u);
+    for (const auto lang : {captain::ClassicLanguage::english,
+                            captain::ClassicLanguage::arabic,
+                            captain::ClassicLanguage::japanese}) {
+        const auto h1 = extras.build_clock_hud(st, flow, lang);
+        CHECK(!h1.period_phase_label.empty());
+        CHECK(!h1.tie_breaker_active && h1.tie_breaker_label.empty());
+    }
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::english).period_phase_label == L"1ST HALF");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::arabic).period_phase_label == L"\u0627\u0644\u0634\u0648\u0637 \u0661");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::japanese).period_phase_label == L"\u524D\u534A");
+
+    // Halftime break (flow.stage == interval or observed_period_display)
+    flow.stage = captain::ClassicMatchFlowStage::interval;
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::english).period_phase_label == L"HALFTIME");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::arabic).period_phase_label == L"\u0627\u0633\u062A\u0631\u0627\u062D\u0629");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::japanese).period_phase_label == L"\u30CF\u30FC\u30D5\u30BF\u30A4\u30E0");
+
+    // 2nd Half (period 1)
+    flow.stage = captain::ClassicMatchFlowStage::playing;
+    flow.period = captain::ClassicMatchPeriod::second_half;
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::english).period_phase_label == L"2ND HALF");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::arabic).period_phase_label == L"\u0627\u0644\u0634\u0648\u0637 \u0662");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::japanese).period_phase_label == L"\u5F8C\u534A");
+
+    // Extra Time 1 tied (period 2, 1-1) -> ET 1 + TIE-BREAKER across EN/AR/JA
+    flow.period = captain::ClassicMatchPeriod::extra_first_half;
+    st.session.score->left_goals = 1u;
+    st.session.score->right_goals = 1u;
+    flow.home_goals = 1u;
+    flow.away_goals = 1u;
+    const auto et1 = extras.build_clock_hud(st, flow, captain::ClassicLanguage::english);
+    CHECK(et1.period_phase_label == L"ET 1" && et1.tie_breaker_active && et1.tie_breaker_label == L"TIE-BREAKER");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::arabic).tie_breaker_label == L"\u0643\u0633\u0631 \u0627\u0644\u062A\u0639\u0627\u062F\u0644");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::japanese).tie_breaker_label == L"\u6C7A\u7740\u6226");
+
+    // Extra Time 2 leading (period 3, 2-1) -> ET 2, no tie-breaker
+    flow.period = captain::ClassicMatchPeriod::extra_second_half;
+    st.session.score->left_goals = 2u;
+    flow.home_goals = 2u;
+    const auto et2_lead = extras.build_clock_hud(st, flow, captain::ClassicLanguage::english);
+    CHECK(et2_lead.period_phase_label == L"ET 2" && !et2_lead.tie_breaker_active);
+
+    // PK Shootout Sudden Death (5-5 taken/scored) -> PK + SUDDEN DEATH across EN/AR/JA
+    flow.stage = captain::ClassicMatchFlowStage::penalties;
+    st.session.score->right_goals = 2u;
+    flow.away_goals = 2u;
+    flow.penalties.emplace();
+    flow.penalties->tally.home_taken = 5u;
+    flow.penalties->tally.away_taken = 5u;
+    flow.penalties->tally.home_scored = 4u;
+    flow.penalties->tally.away_scored = 4u;
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::english).tie_breaker_label == L"SUDDEN DEATH");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::arabic).tie_breaker_label == L"\u0627\u0644\u0647\u062F\u0641 \u0627\u0644\u0630\u0647\u0628\u064A");
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::japanese).tie_breaker_label == L"\u30B5\u30C9\u30F3\u30C7\u30B9");
+
+    // Full Time finished
+    flow.penalties.reset();
+    st.session.phase = captain::FieldSessionPhase::match_result_pending;
+    flow.stage = captain::ClassicMatchFlowStage::finished;
+    CHECK(extras.build_clock_hud(st, flow, captain::ClassicLanguage::english).period_phase_label == L"FULL TIME");
+
+    // PK Shootout preview triggers PK + Tie-Breaker pill cleanly
+    auto st_pk = make_valid_state(120u, 0u, 2u, 2u, 180u);
+    captain::ClassicMatchFlowState flow_pk{};
+    extras.set_preview_pk_shootout(true);
+    const auto pk_en = extras.build_clock_hud(st_pk, flow_pk, captain::ClassicLanguage::english);
+    const auto pk_ar = extras.build_clock_hud(st_pk, flow_pk, captain::ClassicLanguage::arabic);
+    const auto pk_ja = extras.build_clock_hud(st_pk, flow_pk, captain::ClassicLanguage::japanese);
+    CHECK(pk_en.period_phase_label == L"PK" && pk_en.tie_breaker_active && !pk_en.tie_breaker_label.empty());
+    CHECK(pk_ar.period_phase_label == L"\u0631\u0643\u0644\u0627\u062A" && pk_ar.tie_breaker_active);
+    CHECK(pk_ja.period_phase_label == L"PK\u6226" && pk_ja.tie_breaker_active);
+
+    // UI navigation audio cues respect mute and headless --no-audio safely without blocking
+    captain::ClassicAudioMixer mixer{};
+    mixer.set_muted(true);
+    captain::ClassicAudioEventRouter::play_menu_cursor(mixer);
+    captain::ClassicAudioEventRouter::play_menu_confirm(mixer);
+    captain::ClassicAudioEventRouter::play_menu_cancel(mixer);
+    CHECK(mixer.is_muted());
+    mixer.set_muted(false);
+    mixer.set_headless_silent(true);
+    captain::ClassicAudioEventRouter::play_menu_cursor(mixer);
+    captain::ClassicAudioEventRouter::play_menu_confirm(mixer);
+    captain::ClassicAudioEventRouter::play_menu_cancel(mixer);
+    CHECK(!mixer.is_muted() && mixer.is_headless_silent());
+}
+
 } // namespace
 
 int main() {
@@ -3501,6 +3595,7 @@ int main() {
         test_block80_carrier_matchup_card_and_unified_toasts();
         test_block82_goal_log_and_replay_timeline();
         test_block84_synced_f1_keybinds_and_cup_ribbon();
+        test_block86_scoreboard_period_tiebreaker_and_audio_cues();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -505,8 +505,11 @@ struct ClassicClockHudView {
     bool urgent = false;
     bool added_or_ot = false;
     bool shootout = false;
+    bool tie_breaker_active = false;
     std::uint16_t remaining = 0u;
     std::wstring badge_label{};
+    std::wstring period_phase_label{};
+    std::wstring tie_breaker_label{};
 };
 
 inline std::uint8_t classic_campaign_cup_index(std::uint8_t stage_zero_based) noexcept {
@@ -5470,14 +5473,70 @@ public:
             ? std::min<std::uint16_t>(session.current.clock.remaining, 12u)
             : session.current.clock.remaining;
         out.remaining = rem;
-        out.shootout = (flow.stage == ClassicMatchFlowStage::penalties);
+        const bool live_pk = (flow.stage == ClassicMatchFlowStage::penalties) ||
+                             (session.phase == FieldSessionPhase::penalty_shootout_pending) ||
+                             session.original_penalty.has_value();
+        const bool is_pk = live_pk || preview_pk_shootout_;
+        const bool is_halftime = !is_pk &&
+            (flow.stage == ClassicMatchFlowStage::interval ||
+             (session.phase >= FieldSessionPhase::observed_period_display &&
+              session.phase <= FieldSessionPhase::observed_interval_restart));
+        const bool is_fulltime = !is_pk &&
+            (flow.stage == ClassicMatchFlowStage::finished ||
+             session.phase == FieldSessionPhase::match_result_pending);
+        const bool is_et = (period == ClassicMatchPeriod::extra_first_half ||
+                            period == ClassicMatchPeriod::extra_second_half);
+
+        out.shootout = is_pk;
         out.added_or_ot =
-            (period == ClassicMatchPeriod::extra_first_half ||
-             period == ClassicMatchPeriod::extra_second_half) ||
+            is_et ||
             (rem == 0u && flow.stage == ClassicMatchFlowStage::playing) ||
             (session.phase >= FieldSessionPhase::observed_period_display &&
              session.phase <= FieldSessionPhase::observed_interval_restart);
         out.urgent = (rem <= 15u) || preview_urgent_clock_;
+
+        if (is_pk) {
+            out.period_phase_label = std::wstring(extras_pick(
+                lang, L"PK", L"\u0631\u0643\u0644\u0627\u062A", L"PK\u6226"));
+        } else if (is_halftime) {
+            out.period_phase_label = std::wstring(extras_pick(
+                lang, L"HALFTIME", L"\u0627\u0633\u062A\u0631\u0627\u062D\u0629", L"\u30CF\u30FC\u30D5\u30BF\u30A4\u30E0"));
+        } else if (is_fulltime) {
+            out.period_phase_label = std::wstring(extras_pick(
+                lang, L"FULL TIME", L"\u0646\u0647\u0627\u064A\u0629", L"\u8A66\u5408\u7D42\u4E86"));
+        } else if (period == ClassicMatchPeriod::extra_first_half) {
+            out.period_phase_label = std::wstring(extras_pick(
+                lang, L"ET 1", L"\u0625\u0636\u0627\u0641\u064A \u0661", L"\u5EF6\u9577\u524D\u534A"));
+        } else if (period == ClassicMatchPeriod::extra_second_half) {
+            out.period_phase_label = std::wstring(extras_pick(
+                lang, L"ET 2", L"\u0625\u0636\u0627\u0641\u064A \u0662", L"\u5EF6\u9577\u5F8C\u534A"));
+        } else if (period == ClassicMatchPeriod::second_half) {
+            out.period_phase_label = std::wstring(extras_pick(
+                lang, L"2ND HALF", L"\u0627\u0644\u0634\u0648\u0637 \u0662", L"\u5F8C\u534A"));
+        } else {
+            out.period_phase_label = std::wstring(extras_pick(
+                lang, L"1ST HALF", L"\u0627\u0644\u0634\u0648\u0637 \u0661", L"\u524D\u534A"));
+        }
+
+        const std::uint8_t hg = session.score ? session.score->left_goals : flow.home_goals;
+        const std::uint8_t ag = session.score ? session.score->right_goals : flow.away_goals;
+        const bool is_tied = (hg == ag) || (preview_pk_shootout_ && !live_pk);
+        const bool is_sudden_death =
+            (flow.penalties &&
+             flow.penalties->tally.home_taken >= 5u &&
+             flow.penalties->tally.away_taken >= 5u &&
+             flow.penalties->tally.home_scored == flow.penalties->tally.away_scored) ||
+            (session.original_penalty &&
+             (session.original_penalty->stage == ClassicOriginalPenaltyStage::sudden_death_presentation ||
+              (session.original_penalty->goals610[0] >= 5u && session.original_penalty->goals610[1] >= 5u)));
+        out.tie_breaker_active = is_pk || (is_et && is_tied);
+        if (out.tie_breaker_active) {
+            out.tie_breaker_label = is_sudden_death
+                ? std::wstring(extras_pick(
+                    lang, L"SUDDEN DEATH", L"\u0627\u0644\u0647\u062F\u0641 \u0627\u0644\u0630\u0647\u0628\u064A", L"\u30B5\u30C9\u30F3\u30C7\u30B9"))
+                : std::wstring(extras_pick(
+                    lang, L"TIE-BREAKER", L"\u0643\u0633\u0631 \u0627\u0644\u062A\u0639\u0627\u062F\u0644", L"\u6C7A\u7740\u6226"));
+        }
 
         if (out.shootout) {
             out.badge_label = std::wstring(extras_pick(
