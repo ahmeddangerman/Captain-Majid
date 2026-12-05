@@ -1794,6 +1794,112 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
         self.assertEqual(step_done["remaining_count"], 0)
         self.assertIsNone(step_done["entry"])
 
+    def test_block77_cross_layer_reference_validator_and_draft_snapshot(self) -> None:
+        # 1. Clean baseline starter kit passes validate_mod_cross_references with 0 errors
+        starter_kit = REPO_ROOT / "examples" / "classic_mod_kit"
+        clean_rep = studio.validate_mod_cross_references(starter_kit)
+        self.assertTrue(clean_rep["ok"], clean_rep["formatted_report"])
+        self.assertEqual(clean_rep["errors_count"], 0)
+
+        # 2. Catch DANGLING_TRIGGER_SCENE, UNKNOWN_TRIGGER_AUDIO_CUE, UNKNOWN_STORY_AUDIO_CUE,
+        #    INVALID_CHOICE_JUMP, and MISSING_SPECIAL_MOVE_REF with plain-English suggestions
+        bad_rep = studio.validate_mod_cross_references(
+            triggers_doc={
+                "rules": [
+                    {
+                        "rule_id": "bad_rule",
+                        "then": [
+                            {"kind": "play_cutscene", "scene_id": "missing_scene_target"},
+                            {"kind": "play_audio", "cue_id": "bogus_trigger_cue"},
+                        ],
+                    }
+                ]
+            },
+            story_doc={
+                "entry_scene_id": "start",
+                "scenes": [
+                    {
+                        "scene_id": "start",
+                        "default_bgm_cue": "bogus_story_bgm",
+                        "lines": [
+                            {
+                                "speaker": {"en": "Tsubasa", "ar": "ماجد", "ja": "翼"},
+                                "body": {"en": "Go", "ar": "هيا", "ja": "行こう"},
+                                "choices": [
+                                    {
+                                        "choice_id": "bad_jump",
+                                        "label": {"en": "Jump", "ar": "قفز", "ja": "ジャンプ"},
+                                        "next_scene_id": "nonexistent_choice_scene",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            roster_doc={
+                "players": [
+                    {"actor_id": 1, "special_move_id": 99999},
+                ]
+            },
+        )
+        self.assertFalse(bad_rep["ok"])
+        codes = {f["code"] for f in bad_rep["findings"]}
+        self.assertTrue(
+            {
+                "DANGLING_TRIGGER_SCENE",
+                "UNKNOWN_TRIGGER_AUDIO_CUE",
+                "UNKNOWN_STORY_AUDIO_CUE",
+                "INVALID_CHOICE_JUMP",
+                "MISSING_SPECIAL_MOVE_REF",
+            }
+            <= codes,
+            f"Missing expected cross-reference codes: {codes}",
+        )
+        for finding in bad_rep["findings"]:
+            self.assertTrue(finding.get("suggestion", "").strip(), f"Empty suggestion in {finding}")
+
+        # 3. Opt-in draft snapshot save & restore inside an isolated temp directory (never examples/)
+        with tempfile.TemporaryDirectory(prefix="captain_b77_draft_snap_") as tmp:
+            ws = Path(tmp) / "draft_ws"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", ws)
+            project = studio.import_classic_mod_bundle(ws)["project"]
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(ws / "arabic_moves_and_ui_review.csv")
+            lineup = studio.default_team_lineup()
+
+            # Missing snapshot fails cleanly
+            with self.assertRaises(studio.ValidationError):
+                studio.restore_studio_draft_snapshot(ws)
+
+            save_rep = studio.save_studio_draft_snapshot(
+                ws,
+                project=project,
+                team_lineup=lineup,
+                rules_config={"preset": "hard", "halftime_recovery_percent": 90},
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+                shader_preset="crt_scanlines",
+                review_rows=rev_rows[:3],
+                notes="QA opt-in draft check",
+            )
+            self.assertTrue(save_rep["ok"])
+            snap_file = Path(save_rep["snapshot_path"])
+            self.assertEqual(snap_file, ws / ".studio_backups" / "draft_session.json")
+            self.assertTrue(snap_file.is_file())
+
+            restored = studio.restore_studio_draft_snapshot(ws)
+            self.assertTrue(restored["ok"])
+            self.assertEqual(restored["project"].manifest.to_dict()["pack_id"], project.manifest.to_dict()["pack_id"])
+            self.assertEqual(restored["rules_config"]["preset"], "hard")
+            self.assertEqual(restored["shader_preset"], "crt_scanlines")
+            self.assertEqual(len(restored["campaign_bracket"]), 5)
+            self.assertEqual(len(restored["review_rows"]), 3)
+            self.assertEqual(restored["notes"], "QA opt-in draft check")
+
+            # Corrupt draft snapshot raises ValidationError cleanly
+            snap_file.write_text("{corrupt_json", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.restore_studio_draft_snapshot(ws)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
