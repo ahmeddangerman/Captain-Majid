@@ -2820,6 +2820,64 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertIn("ASSET_CORRUPT_PNG", codes)
             self.assertGreaterEqual(insp["error_count"], 1)
 
+    def test_block65_campaign_bracket_graph_and_export_profiles(self):
+        rep_ok = studio.validate_campaign_schedule_graph(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+        self.assertTrue(rep_ok["valid"])
+        self.assertEqual(rep_ok["reachable_ids"], [0, 1, 2, 3, 4])
+        self.assertEqual(len(rep_ok["stage_overrides"]), 5)
+
+        # Cycle & unreachable rejection
+        cyclic = [
+            {"stage_id": 0, "opponent_team_id": 2, "rival_name": "A", "unlock_after_stage_id": None},
+            {"stage_id": 1, "opponent_team_id": 5, "rival_name": "B", "unlock_after_stage_id": 2},
+            {"stage_id": 2, "opponent_team_id": 8, "rival_name": "C", "unlock_after_stage_id": 1},
+        ]
+        rep_cyc = studio.validate_campaign_schedule_graph(cyclic)
+        self.assertFalse(rep_cyc["valid"])
+        cyc_codes = {e["code"] for e in rep_cyc["errors"]}
+        self.assertIn("CYCLE_DETECTED", cyc_codes)
+        self.assertIn("UNREACHABLE_STAGE", cyc_codes)
+
+        # Broken prerequisite & duplicate rejection
+        broken = [
+            {"stage_id": 0, "opponent_team_id": 2, "rival_name": "A", "unlock_after_stage_id": None},
+            {"stage_id": 0, "opponent_team_id": 3, "rival_name": "Dup", "unlock_after_stage_id": 9},
+        ]
+        rep_brk = studio.validate_campaign_schedule_graph(broken)
+        self.assertFalse(rep_brk["valid"])
+        brk_codes = {e["code"] for e in rep_brk["errors"]}
+        self.assertIn("DUPLICATE_STAGE_ID", brk_codes)
+        self.assertIn("BROKEN_UNLOCK_TARGET", brk_codes)
+
+        # Export profiles
+        prof_dub = studio.resolve_studio_export_profile("arabic_dub_review")
+        prof_full = studio.resolve_studio_export_profile("rebirth_full_pack")
+        prof_bal = studio.resolve_studio_export_profile("balance_patch")
+        self.assertFalse(prof_dub["include_rules"])
+        self.assertTrue(prof_full["bundle_audio_cues"])
+        self.assertTrue(prof_bal["include_rules"])
+        with self.assertRaises(studio.ValidationError):
+            studio.resolve_studio_export_profile("unknown_profile")
+
+        # Export pack with campaign_bracket validates cleanly
+        project = make_project(True)
+        md = project.manifest.to_dict()
+        md["description"] = {"en": "Bracket test", "ar": "اختبار البطولة", "ja": "トーナメント確認"}
+        project.manifest = studio.ModManifest.from_dict(md)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            out_dir = root / "bracket_pack"
+            studio.export_classic_mod_pack(
+                project,
+                out_dir,
+                root,
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+            )
+            self.assertTrue(studio.inspect_classic_mod_pack(out_dir)["valid"])
+            story_doc = json.loads((out_dir / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(story_doc["campaign_bracket"]), 5)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4142,6 +4200,29 @@ class QtSmokeTests(unittest.TestCase):
             asset_rep = kw.inspect_assets(window.controller.project, root)
             self.assertTrue(asset_rep["ok"])
             self.assertGreaterEqual(kw.asset_table.rowCount(), 0)
+
+    def test_qt_block65_campaign_bracket_designer_and_export_profiles(self):
+        window = self.window
+        dlg = window.open_campaign_bracket_designer(show=False)
+        bw = dlg.bracket_widget
+        self.assertEqual(bw.stage_tree.topLevelItemCount(), 5)
+        self.assertTrue(bw.last_validation["valid"])
+
+        res = bw.apply_bracket()
+        self.assertIsNotNone(res)
+        self.assertEqual(len(window.exporter_tab.campaign_bracket_stages), 5)
+        self.assertEqual(len(window.lineup_tab.stage_overrides() or []), 5)
+
+        p_dub = window.apply_export_profile("arabic_dub_review")
+        self.assertEqual(p_dub["id"], "arabic_dub_review")
+        self.assertFalse(window.lineup_tab.include_rules.isChecked())
+        self.assertFalse(window.exporter_tab.bundle_audio_cues.isChecked())
+
+        p_full = window.apply_export_profile("rebirth_full_pack")
+        self.assertEqual(p_full["id"], "rebirth_full_pack")
+        self.assertTrue(window.lineup_tab.include_rules.isChecked())
+        self.assertTrue(window.exporter_tab.bundle_audio_cues.isChecked())
+        self.assertEqual(window.exporter_tab.shader_preset_combo.currentData(), "crt_scanlines")
 
 
 if __name__ == "__main__":

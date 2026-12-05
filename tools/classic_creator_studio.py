@@ -4343,7 +4343,8 @@ def export_classic_mod_pack(project: StudioProject,
                             synth_sample_rate: int = 44100,
                             team_lineup: dict[str, Any] | None = None,
                             rules_config: dict[str, Any] | str | None = None,
-                            stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None) -> Path:
+                            stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                            campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None) -> Path:
     """Export a host-ready `--mod-pack` folder (manifest, story, optional roster/rules/triggers/scripts/audio/shader)."""
     extras = getattr(project, "_mod_extras", None) or {}
     if shader_preset is None:
@@ -4359,6 +4360,18 @@ def export_classic_mod_pack(project: StudioProject,
         rules_config = extras.get("rules_config")
     if stage_overrides is None:
         stage_overrides = extras.get("stage_overrides")
+    if campaign_bracket is None:
+        campaign_bracket = extras.get("campaign_bracket")
+
+    bracket_report: dict[str, Any] | None = None
+    if campaign_bracket:
+        bracket_report = validate_campaign_schedule_graph(campaign_bracket)
+        _require(
+            bracket_report["valid"],
+            "Invalid campaign schedule bracket: " + "; ".join(f["message"] for f in bracket_report["errors"]),
+        )
+        if not stage_overrides:
+            stage_overrides = bracket_report["stage_overrides"]
 
     effective_scripts = (
         build_campaign_stage_scripts(stage_overrides, project.scripts)
@@ -4408,6 +4421,8 @@ def export_classic_mod_pack(project: StudioProject,
         scripts_path.unlink()
 
     story_pack = build_classic_story_pack(project)
+    if bracket_report is not None:
+        story_pack["campaign_bracket"] = list(bracket_report["stages"])
     (dest / "story_pack.json").write_text(json.dumps(story_pack, ensure_ascii=False, indent=2), encoding="utf-8")
 
     layers = dict(manifest_data.get("layers", {}))
@@ -9359,6 +9374,267 @@ def inspect_custom_sprite_portrait_pack(project: StudioProject | None = None,
     }
 
 
+CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES: tuple[dict[str, Any], ...] = (
+    {
+        "stage_id": 0,
+        "opponent_team_id": 2,
+        "rival_name": {"en": "Shutetsu", "ar": "شوتيتسو (فريق وليد)", "ja": "修哲小"},
+        "difficulty_preset": "original",
+        "unlock_condition": "start",
+        "unlock_after_stage_id": None,
+        "half_length_ticks": 180,
+        "tie_policy": "extra_time_and_penalties",
+        "cutscene_id": "",
+    },
+    {
+        "stage_id": 1,
+        "opponent_team_id": 5,
+        "rival_name": {"en": "Musashi", "ar": "موساشي (مازن)", "ja": "武蔵"},
+        "difficulty_preset": "story",
+        "unlock_condition": "win_previous",
+        "unlock_after_stage_id": 0,
+        "half_length_ticks": 180,
+        "tie_policy": "extra_time_and_penalties",
+        "cutscene_id": "",
+    },
+    {
+        "stage_id": 2,
+        "opponent_team_id": 8,
+        "rival_name": {"en": "Furano", "ar": "فورانو (رعد)", "ja": "ふらの"},
+        "difficulty_preset": "original",
+        "unlock_condition": "win_previous",
+        "unlock_after_stage_id": 1,
+        "half_length_ticks": 180,
+        "tie_policy": "extra_time_and_penalties",
+        "cutscene_id": "",
+    },
+    {
+        "stage_id": 3,
+        "opponent_team_id": 12,
+        "rival_name": {"en": "Toho Academy", "ar": "أكاديمية توهو (بسام)", "ja": "東邦学園"},
+        "difficulty_preset": "hard",
+        "unlock_condition": "win_previous",
+        "unlock_after_stage_id": 2,
+        "half_length_ticks": 180,
+        "tie_policy": "extra_time_and_penalties",
+        "cutscene_id": "",
+    },
+    {
+        "stage_id": 4,
+        "opponent_team_id": 31,
+        "rival_name": {"en": "Brazil Youth", "ar": "منتخب البرازيل للشباب", "ja": "ブラジルユース"},
+        "difficulty_preset": "hard",
+        "unlock_condition": "win_previous",
+        "unlock_after_stage_id": 3,
+        "half_length_ticks": 180,
+        "tie_policy": "extra_time_and_penalties",
+        "cutscene_id": "",
+    },
+)
+
+
+def validate_campaign_schedule_graph(stages: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                                     *,
+                                     entry_stage_id: int | None = None) -> dict[str, Any]:
+    """Validate campaign bracket progression graph for duplicate stage IDs, broken prerequisites, cycles, and unreachable stages."""
+    _require(isinstance(stages, (list, tuple)) and len(stages) > 0, "Campaign schedule must contain at least one stage")
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    def _emit(target_list: list[dict[str, Any]], code: str, stage_id: int | None, msg: str):
+        target_list.append({"code": code, "stage_id": stage_id, "message": msg})
+
+    for idx, raw in enumerate(stages):
+        _require(isinstance(raw, dict), f"Stage entry[{idx}] must be an object")
+        sid = _integer(raw.get("stage_id"), 0, 33, f"stages[{idx}].stage_id")
+        if sid in seen_ids:
+            _emit(errors, "DUPLICATE_STAGE_ID", sid, f"Duplicate stage_id #{sid} in campaign schedule")
+        seen_ids.add(sid)
+
+        opp_id = _integer(raw.get("opponent_team_id", (sid + 2) % 64), 0, 63, f"stage[{sid}].opponent_team_id")
+        rival_raw = raw.get("rival_name")
+        if isinstance(rival_raw, dict):
+            rival_name = _text(copy.deepcopy(rival_raw), partial=True)
+            missing_langs = [lang for lang in LANGUAGES if not rival_name[lang].strip()]
+            if missing_langs:
+                _emit(warnings, "MISSING_RIVAL_LANG", sid,
+                      f"Stage #{sid} rival_name missing {', '.join(missing_langs).upper()}")
+        else:
+            label = str(rival_raw or f"Stage #{sid} Rival").strip()
+            rival_name = {"en": label, "ar": label, "ja": label}
+
+        diff = str(raw.get("difficulty_preset", "original") or "original").strip().lower()
+        _enum(diff, ("original", "story", "hard", "custom"), f"stage[{sid}].difficulty_preset")
+        unlock_cond = str(raw.get("unlock_condition", "start" if idx == 0 else "win_previous") or "win_previous").strip()
+        _require(bool(unlock_cond) and len(unlock_cond) <= 64, f"stage[{sid}].unlock_condition must be 1..64 chars")
+
+        prereq_raw = raw.get("unlock_after_stage_id")
+        prereq = None if prereq_raw in (None, "") else _integer(prereq_raw, 0, 33, f"stage[{sid}].unlock_after_stage_id")
+
+        half_ticks = _integer(raw.get("half_length_ticks", 180), 1, 3600, f"stage[{sid}].half_length_ticks")
+        tie_pol = str(raw.get("tie_policy", "extra_time_and_penalties") or "extra_time_and_penalties").strip()
+        _enum(tie_pol, TIE_POLICIES, f"stage[{sid}].tie_policy")
+        cutscene_id = str(raw.get("cutscene_id", "") or "").strip()
+
+        normalized.append({
+            "stage_id": sid,
+            "opponent_team_id": opp_id,
+            "rival_name": rival_name,
+            "difficulty_preset": diff,
+            "unlock_condition": unlock_cond,
+            "unlock_after_stage_id": prereq,
+            "half_length_ticks": half_ticks,
+            "tie_policy": tie_pol,
+            "cutscene_id": cutscene_id,
+        })
+
+    by_id = {st["stage_id"]: st for st in normalized}
+    roots = [st["stage_id"] for st in normalized if st["unlock_after_stage_id"] is None]
+    eff_entry = entry_stage_id if entry_stage_id is not None else (roots[0] if roots else normalized[0]["stage_id"])
+    if eff_entry not in by_id:
+        _emit(errors, "BROKEN_ENTRY_STAGE", eff_entry, f"Entry stage #{eff_entry} does not exist")
+
+    adj: dict[int, list[int]] = {sid: [] for sid in by_id}
+    for st in normalized:
+        sid = st["stage_id"]
+        pre = st["unlock_after_stage_id"]
+        if pre is None:
+            continue
+        if pre == sid:
+            _emit(errors, "SELF_UNLOCK_LOOP", sid, f"Stage #{sid} cannot unlock after itself")
+        elif pre not in by_id:
+            _emit(errors, "BROKEN_UNLOCK_TARGET", sid, f"Stage #{sid} requires missing prerequisite stage #{pre}")
+        else:
+            adj[pre].append(sid)
+
+    # Cycle detection via DFS color states (0=unvisited, 1=visiting, 2=done)
+    color: dict[int, int] = {sid: 0 for sid in by_id}
+    cycle_nodes: set[int] = set()
+
+    def _dfs(u: int):
+        color[u] = 1
+        for v in adj.get(u, ()):
+            if color[v] == 1:
+                cycle_nodes.add(v)
+                _emit(errors, "CYCLE_DETECTED", v, f"Cycle detected in campaign unlock chain involving stage #{v}")
+            elif color[v] == 0:
+                _dfs(v)
+        color[u] = 2
+
+    for sid in by_id:
+        if color[sid] == 0:
+            _dfs(sid)
+
+    # Reachability BFS from root stages (and eff_entry if no cycle blocks entry)
+    reachable: set[int] = set()
+    queue = list(roots) if roots else ([eff_entry] if eff_entry in by_id else [])
+    for qid in queue:
+        if qid not in reachable and qid not in cycle_nodes:
+            reachable.add(qid)
+    head = 0
+    while head < len(queue):
+        cur = queue[head]
+        head += 1
+        for nxt in adj.get(cur, ()):
+            if nxt not in reachable:
+                reachable.add(nxt)
+                queue.append(nxt)
+
+    unreachable_ids = sorted(sid for sid in by_id if sid not in reachable)
+    for uid in unreachable_ids:
+        _emit(errors, "UNREACHABLE_STAGE", uid, f"Stage #{uid} is unreachable from root campaign stages")
+
+    # Convert cleanly into valid Classic stage_overrides entries
+    stage_overrides: list[dict[str, Any]] = []
+    scale_by_diff = {"story": 9000, "original": 10000, "hard": 12500, "custom": 11000}
+    ht_by_diff = {"story": 150, "original": 100, "hard": 65, "custom": 100}
+    xp_by_diff = {"story": 14000, "original": 10000, "hard": 12500, "custom": 11000}
+    for st in sorted(normalized, key=lambda x: x["stage_id"]):
+        diff = st["difficulty_preset"]
+        stage_overrides.append(validate_stage_override({
+            "stage_id": st["stage_id"],
+            "opponent_team_id": st["opponent_team_id"],
+            "half_length_ticks": st["half_length_ticks"],
+            "tie_policy": st["tie_policy"],
+            "enemy_scale_bps": scale_by_diff[diff],
+            "halftime_recovery_percent": ht_by_diff[diff],
+            "xp_multiplier_bps": xp_by_diff[diff],
+            "cutscene_id": st["cutscene_id"],
+        }))
+
+    valid = not errors
+    summary = (
+        f"Campaign Bracket: {'PASS' if valid else 'INVALID'} · {len(normalized)} stage(s) · "
+        f"{len(reachable)}/{len(by_id)} reachable · {len(errors)} error(s), {len(warnings)} warning(s)."
+    )
+    lines = [summary]
+    for e in errors:
+        lines.append(f"[ERROR:{e['code']}] {e['message']}")
+    for w in warnings:
+        lines.append(f"[WARN:{w['code']}] {w['message']}")
+
+    return {
+        "ok": valid,
+        "valid": valid,
+        "entry_stage_id": eff_entry,
+        "stages": normalized,
+        "stage_overrides": stage_overrides,
+        "reachable_ids": sorted(reachable),
+        "unreachable_ids": unreachable_ids,
+        "errors": errors,
+        "warnings": warnings,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+STUDIO_EXPORT_PROFILES: dict[str, dict[str, Any]] = {
+    "arabic_dub_review": {
+        "id": "arabic_dub_review",
+        "label": "Arabic Dub Review Pack",
+        "description": "Prioritizes story_pack.json, actor/move Arabic review CSVs, and trilingual completeness without extra audio/rules overrides.",
+        "include_lineup": False,
+        "include_rules": False,
+        "bundle_audio_cues": False,
+        "shader_preset": "",
+        "include_campaign_bracket": False,
+        "priority_checks": ("arabic_csv_integrity", "dub_readiness", "trilingual_completeness"),
+    },
+    "rebirth_full_pack": {
+        "id": "rebirth_full_pack",
+        "label": "Rebirth Full Enhancement Pack",
+        "description": "Full bundle: lineup, rules.json, CRT scanlines shader, synthesized/custom audio cues, and campaign bracket.",
+        "include_lineup": True,
+        "include_rules": True,
+        "bundle_audio_cues": True,
+        "shader_preset": "crt_scanlines",
+        "include_campaign_bracket": True,
+        "priority_checks": ("manifest_schema", "asset_health", "audio_pack", "lineup_gk", "story_graph", "trilingual_completeness"),
+    },
+    "balance_patch": {
+        "id": "balance_patch",
+        "label": "Classic Balance & Rules Patch",
+        "description": "Focuses on rules.json, Starting-XI tactics, move power/guts balance, and 34-stage difficulty overrides.",
+        "include_lineup": True,
+        "include_rules": True,
+        "bundle_audio_cues": False,
+        "shader_preset": "",
+        "include_campaign_bracket": True,
+        "priority_checks": ("lineup_gk", "manifest_schema"),
+    },
+}
+
+
+def resolve_studio_export_profile(profile_id: str) -> dict[str, Any]:
+    """Resolve and return a normalized Classic Mod export profile preset."""
+    key = str(profile_id or "").strip().lower()
+    _require(key in STUDIO_EXPORT_PROFILES,
+             f"Unknown export profile {profile_id!r}; expected one of {', '.join(STUDIO_EXPORT_PROFILES)}")
+    return copy.deepcopy(STUDIO_EXPORT_PROFILES[key])
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -12272,8 +12548,21 @@ def _qt_types():
             preview_bar.addWidget(self.preview_scene_combo)
 
             self.launch_live_preview_button = self.button("Launch Live Preview…", self.launch_live_preview, preview_bar)
+            preview_bar.addWidget(QLabel("Export Profile:"))
+            self.export_profile_combo = QComboBox()
+            for pid, pspec in STUDIO_EXPORT_PROFILES.items():
+                self.export_profile_combo.addItem(pspec["label"], pid)
+            preview_bar.addWidget(self.export_profile_combo)
+            self.apply_export_profile_button = self.button("Apply Profile", self.apply_export_profile, preview_bar)
+            self.campaign_bracket_button = self.button(
+                "Campaign Bracket…",
+                lambda: self.window.open_campaign_bracket_designer(),
+                preview_bar,
+            )
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
+            self.active_export_profile = None
+            self.campaign_bracket_stages = []
             self.report = QPlainTextEdit()
             self.report.setReadOnly(True)
             self.report.setMaximumHeight(110)
@@ -12706,6 +12995,31 @@ def _qt_types():
                 dest_dir=dest_dir, project_name=project_name, preset_id=preset_id, dry_run=dry_run
             )
 
+        def apply_export_profile(self, profile_id: str | None = None) -> dict[str, Any]:
+            pid = profile_id if (isinstance(profile_id, str) and profile_id) else (self.export_profile_combo.currentData() or "rebirth_full_pack")
+            spec = resolve_studio_export_profile(pid)
+            self.active_export_profile = spec
+            pidx = self.export_profile_combo.findData(spec["id"])
+            if pidx >= 0:
+                self.export_profile_combo.setCurrentIndex(pidx)
+            self.bundle_audio_cues.setChecked(bool(spec["bundle_audio_cues"]))
+            shader = spec.get("shader_preset") or ""
+            sidx = self.shader_preset_combo.findData(shader)
+            self.shader_preset_combo.setCurrentIndex(max(0, sidx) if shader else 0)
+            self.update_shader_preview()
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            if lineup_tab is not None:
+                lineup_tab.include_lineup.setChecked(bool(spec["include_lineup"]))
+                lineup_tab.include_rules.setChecked(bool(spec["include_rules"]))
+            if spec["include_campaign_bracket"] and not self.campaign_bracket_stages:
+                self.campaign_bracket_stages = [copy.deepcopy(s) for s in CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES]
+            self.report.setPlainText(
+                f"EXPORT PROFILE [{spec['id']}]: {spec['label']}\n"
+                f"{spec['description']}\n"
+                f"Priority checks: {', '.join(spec['priority_checks'])}"
+            )
+            return spec
+
         def open_snapshot_diff_restore(self, current_dir=None, reference_dir=None, *, show: bool = True):
             return self.window.open_snapshot_diff_restore(
                 current_dir=current_dir, reference_dir=reference_dir, show=show
@@ -12764,6 +13078,7 @@ def _qt_types():
                     team_lineup=team_lineup,
                     rules_config=rules_config,
                     stage_overrides=stage_overrides,
+                    campaign_bracket=self.campaign_bracket_stages or None,
                 )
                 self.last_exported_pack = result
                 self.window.apply_prepared_edits(project, root)
@@ -16926,6 +17241,183 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class CampaignBracketWidget(QWidget):
+        """Campaign Stage Progression & Bracket Designer widget with graph cycle/reachability validation."""
+
+        bracketApplied = Signal(dict)
+
+        def __init__(self, stages=None, *, on_apply=None, parent=None):
+            super().__init__(parent)
+            self._on_apply = on_apply
+            self._stages: dict[int, dict[str, Any]] = {}
+            self.last_validation: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+            top = QHBoxLayout()
+            self.load_default_button = QPushButton("Load 5-Stage Classic Bracket")
+            self.load_default_button.clicked.connect(lambda: self.load_stages(CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
+            self.validate_button = QPushButton("Validate Bracket Graph")
+            self.validate_button.clicked.connect(lambda: self.validate_bracket())
+            self.apply_button = QPushButton("Apply Bracket to Workspace")
+            self.apply_button.clicked.connect(lambda: self.apply_bracket())
+            top.addWidget(self.load_default_button)
+            top.addWidget(self.validate_button)
+            top.addWidget(self.apply_button)
+            top.addStretch()
+            layout.addLayout(top)
+
+            form = QHBoxLayout()
+            self.stage_id_spin = QSpinBox()
+            self.stage_id_spin.setRange(0, 33)
+            self.opp_team_spin = QSpinBox()
+            self.opp_team_spin.setRange(0, 63)
+            self.rival_en_edit = QLineEdit("Shutetsu")
+            self.rival_ar_edit = QLineEdit("شوتيتسو")
+            self.rival_ar_edit.setLayoutDirection(Qt.RightToLeft)
+            self.rival_ja_edit = QLineEdit("修哲小")
+            self.diff_combo = QComboBox()
+            for d in ("original", "story", "hard", "custom"):
+                self.diff_combo.addItem(d, d)
+            self.unlock_cond_edit = QLineEdit("win_previous")
+            self.prereq_spin = QSpinBox()
+            self.prereq_spin.setRange(-1, 33)
+            self.prereq_spin.setValue(-1)
+            self.add_stage_button = QPushButton("Add / Update Stage")
+            self.add_stage_button.clicked.connect(lambda: self.add_or_update_stage())
+            self.remove_stage_button = QPushButton("Remove Stage")
+            self.remove_stage_button.clicked.connect(lambda: self.remove_selected_stage())
+
+            for lbl, w in (
+                ("Stage", self.stage_id_spin),
+                ("Opp", self.opp_team_spin),
+                ("EN", self.rival_en_edit),
+                ("AR", self.rival_ar_edit),
+                ("JA", self.rival_ja_edit),
+                ("Diff", self.diff_combo),
+                ("Cond", self.unlock_cond_edit),
+                ("Prereq (-1=root)", self.prereq_spin),
+            ):
+                form.addWidget(QLabel(lbl))
+                form.addWidget(w)
+            form.addWidget(self.add_stage_button)
+            form.addWidget(self.remove_stage_button)
+            layout.addLayout(form)
+
+            self.stage_tree = QTreeWidget()
+            self.stage_tree.setHeaderLabels([
+                "Stage", "Opp", "Rival (EN / AR / JA)", "Difficulty", "Unlock", "Prereq", "Reachable"
+            ])
+            self.stage_tree.setColumnWidth(0, 65)
+            self.stage_tree.setColumnWidth(1, 55)
+            self.stage_tree.setColumnWidth(2, 260)
+            self.stage_tree.setColumnWidth(3, 85)
+            self.stage_tree.setColumnWidth(4, 110)
+            self.stage_tree.setColumnWidth(5, 70)
+            layout.addWidget(self.stage_tree, 1)
+
+            self.status_label = QLabel("Campaign schedule ready.")
+            self.status_label.setWordWrap(True)
+            self.status_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.status_label)
+
+            self.load_stages(stages if stages else CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+
+        def load_stages(self, stages):
+            self._stages.clear()
+            for st in (stages or ()):
+                self._stages[int(st["stage_id"])] = copy.deepcopy(dict(st))
+            return self.validate_bracket()
+
+        def stages_list(self) -> list[dict[str, Any]]:
+            return [copy.deepcopy(self._stages[k]) for k in sorted(self._stages)]
+
+        def add_or_update_stage(self):
+            sid = int(self.stage_id_spin.value())
+            pre = int(self.prereq_spin.value())
+            self._stages[sid] = {
+                "stage_id": sid,
+                "opponent_team_id": int(self.opp_team_spin.value()),
+                "rival_name": {
+                    "en": self.rival_en_edit.text().strip() or f"Rival {sid}",
+                    "ar": self.rival_ar_edit.text().strip() or f"منافس {sid}",
+                    "ja": self.rival_ja_edit.text().strip() or f"ライバル{sid}",
+                },
+                "difficulty_preset": self.diff_combo.currentData() or "original",
+                "unlock_condition": self.unlock_cond_edit.text().strip() or ("start" if pre < 0 else "win_previous"),
+                "unlock_after_stage_id": None if pre < 0 else pre,
+                "half_length_ticks": 180,
+                "tie_policy": "extra_time_and_penalties",
+                "cutscene_id": "",
+            }
+            return self.validate_bracket()
+
+        def remove_selected_stage(self):
+            item = self.stage_tree.currentItem()
+            if item is not None:
+                sid = item.data(0, Qt.UserRole)
+                self._stages.pop(sid, None)
+            else:
+                self._stages.pop(int(self.stage_id_spin.value()), None)
+            if self._stages:
+                return self.validate_bracket()
+            self.stage_tree.clear()
+            self.last_validation = None
+            return None
+
+        def validate_bracket(self) -> dict[str, Any]:
+            report = validate_campaign_schedule_graph(self.stages_list())
+            self.last_validation = report
+            reachable_set = set(report["reachable_ids"])
+            self.stage_tree.clear()
+            for st in report["stages"]:
+                rn = st["rival_name"]
+                rival_disp = f"{rn['en']} / {rn['ar']} / {rn['ja']}"
+                pre_disp = "root" if st["unlock_after_stage_id"] is None else f"#{st['unlock_after_stage_id']}"
+                row = QTreeWidgetItem(self.stage_tree, [
+                    f"#{st['stage_id']}",
+                    str(st["opponent_team_id"]),
+                    rival_disp,
+                    st["difficulty_preset"],
+                    st["unlock_condition"],
+                    pre_disp,
+                    "YES" if st["stage_id"] in reachable_set else "NO",
+                ])
+                row.setData(0, Qt.UserRole, st["stage_id"])
+            self.status_label.setText(report["formatted_report"])
+            if report["valid"]:
+                self.status_label.setStyleSheet("padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
+            else:
+                self.status_label.setStyleSheet("padding: 6px; border: 1px solid #d9534f; background: #4a1919; color: #ffd8dc;")
+            return report
+
+        def apply_bracket(self) -> dict[str, Any] | None:
+            report = self.validate_bracket()
+            if not report["valid"]:
+                return None
+            payload = {
+                "stages": report["stages"],
+                "stage_overrides": report["stage_overrides"],
+                "report": report,
+            }
+            self.bracketApplied.emit(payload)
+            if callable(self._on_apply):
+                self._on_apply(payload)
+            return payload
+
+    class CampaignBracketDialog(QDialog):
+        """Dialog wrapping CampaignBracketWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self, stages=None, *, on_apply=None, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Campaign Stage Schedule & Bracket Designer")
+            self.resize(980, 560)
+            layout = QVBoxLayout(self)
+            self.bracket_widget = CampaignBracketWidget(stages, on_apply=on_apply, parent=self)
+            layout.addWidget(self.bracket_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -16968,6 +17460,7 @@ def _qt_types():
                                             ("Story Branch Flowchart…", "", self.open_story_flowchart),
                                             ("Story Cutscene Playtest Simulator…", "", self.open_story_simulator),
                                             ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
+                                            ("Campaign Stage Bracket Designer…", "", self.open_campaign_bracket_designer),
                                             ("Team Kit Palette & Asset Inspector…", "", self.open_team_kit_palette_customizer),
                                             ("Special-Move Balance Tuner…", "", self.open_move_balance_tuner),
                                             ("Trilingual Heatmap…", "", self.open_trilingual_heatmap),
@@ -17528,6 +18021,34 @@ def _qt_types():
                 self._team_kit_dialog.raise_()
             return self._team_kit_dialog
 
+        def apply_export_profile(self, profile_id: str | None = None):
+            return self.exporter_tab.apply_export_profile(profile_id)
+
+        def _apply_campaign_bracket_to_window(self, payload: dict[str, Any]):
+            self.exporter_tab.campaign_bracket_stages = copy.deepcopy(payload["stages"])
+            self.lineup_tab.apply_extras(
+                self.lineup_tab.lineup_config(),
+                self.lineup_tab.rules_config(),
+                payload["stage_overrides"],
+            )
+            self.update_title()
+            self.statusBar().showMessage(payload["report"]["summary"])
+
+        def open_campaign_bracket_designer(self, stages=None, *, show: bool = True):
+            src = stages if stages is not None else (self.exporter_tab.campaign_bracket_stages or CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+            if getattr(self, "_campaign_bracket_dialog", None) is None:
+                self._campaign_bracket_dialog = CampaignBracketDialog(
+                    src,
+                    on_apply=self._apply_campaign_bracket_to_window,
+                    parent=self,
+                )
+            else:
+                self._campaign_bracket_dialog.bracket_widget.load_stages(src)
+            if show:
+                self._campaign_bracket_dialog.show()
+                self._campaign_bracket_dialog.raise_()
+            return self._campaign_bracket_dialog
+
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
                 chosen, _ = QFileDialog.getOpenFileName(
@@ -17707,6 +18228,8 @@ def _qt_types():
                  "CreatorShortcutsHelpDialog": CreatorShortcutsHelpDialog,
                  "TeamKitPaletteWidget": TeamKitPaletteWidget,
                  "TeamKitPaletteDialog": TeamKitPaletteDialog,
+                 "CampaignBracketWidget": CampaignBracketWidget,
+                 "CampaignBracketDialog": CampaignBracketDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,

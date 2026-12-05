@@ -425,10 +425,20 @@ class Editor(QMainWindow):
             self.preview_scene_combo.addItem(sc["label"], sc["id"])
         self.launch_live_preview_button = QPushButton("Live Preview…")
         self.launch_live_preview_button.clicked.connect(lambda: self.launch_live_classic_preview())
+        self.export_profile_combo = QComboBox()
+        for pid, pspec in studio.STUDIO_EXPORT_PROFILES.items():
+            self.export_profile_combo.addItem(pspec["label"], pid)
+        self.apply_export_profile_button = QPushButton("Apply Profile")
+        self.apply_export_profile_button.clicked.connect(lambda: self.apply_export_profile())
+        self.campaign_bracket_button = QPushButton("Campaign Bracket…")
+        self.campaign_bracket_button.clicked.connect(lambda: self.open_campaign_bracket_designer())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
         mod_actions.addWidget(self.launch_live_preview_button)
+        mod_actions.addWidget(self.export_profile_combo)
+        mod_actions.addWidget(self.apply_export_profile_button)
+        mod_actions.addWidget(self.campaign_bracket_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -451,11 +461,14 @@ class Editor(QMainWindow):
         self.story_simulator_dialog = None
         self.shortcuts_help_dialog = None
         self.team_kit_dialog = None
+        self.campaign_bracket_dialog = None
         self.ui_theme = "dark"
         self.ui_font_scale = 100
         self.team_lineup_override = None
         self.team_kit_overrides = None
         self.rules_config_overrides = None
+        self.active_export_profile = None
+        self.campaign_bracket_stages = []
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
         char_row = QHBoxLayout()
@@ -1184,6 +1197,7 @@ class Editor(QMainWindow):
             team_lineup=team_lineup,
             rules_config=rules_config,
             stage_overrides=stage_overrides,
+            campaign_bracket=self.campaign_bracket_stages or None,
         )
         self.last_exported_mod_dir = exported
         has_scripts = (exported / "scripts.json").is_file()
@@ -1667,6 +1681,51 @@ class Editor(QMainWindow):
         if show:
             self.team_kit_dialog.exec()
         return self.team_kit_dialog
+
+    def apply_export_profile(self, profile_id=None):
+        pid = profile_id if (isinstance(profile_id, str) and profile_id) else (self.export_profile_combo.currentData() or "rebirth_full_pack")
+        spec = studio.resolve_studio_export_profile(pid)
+        self.active_export_profile = spec
+        pidx = self.export_profile_combo.findData(spec["id"])
+        if pidx >= 0:
+            self.export_profile_combo.setCurrentIndex(pidx)
+        self.include_lineup_rules.setChecked(bool(spec["include_lineup"] or spec["include_rules"]))
+        self.bundle_audio_cues.setChecked(bool(spec["bundle_audio_cues"]))
+        shader = spec.get("shader_preset") or ""
+        sidx = self.shader_preset.findData(shader)
+        self.shader_preset.setCurrentIndex(max(0, sidx) if shader else 0)
+        if spec["include_campaign_bracket"] and not self.campaign_bracket_stages:
+            self.campaign_bracket_stages = [copy.deepcopy(s) for s in studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES]
+        self.edited()
+        self.status.setText(f"Applied Export Profile: {spec['label']}")
+        return spec
+
+    def _apply_campaign_bracket(self, payload):
+        self.campaign_bracket_stages = copy.deepcopy(payload["stages"])
+        self.stage_override_enabled.setChecked(True)
+        if payload["stage_overrides"]:
+            st0 = payload["stage_overrides"][0]
+            self.stage_index.setValue(int(st0["stage_id"]))
+            self.stage_enemy_scale_bps.setValue(int(st0["enemy_scale_bps"]))
+            self.stage_ht_recovery.setValue(int(st0["halftime_recovery_percent"]))
+            self.stage_xp_mult_bps.setValue(int(st0["xp_multiplier_bps"]))
+        self.edited()
+        self.status.setText(payload["report"]["summary"])
+
+    def open_campaign_bracket_designer(self, stages=None, *, show=True):
+        qt_types = studio._qt_types()
+        src = stages if stages is not None else (self.campaign_bracket_stages or studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+        if self.campaign_bracket_dialog is None:
+            self.campaign_bracket_dialog = qt_types["CampaignBracketDialog"](
+                src,
+                on_apply=self._apply_campaign_bracket,
+                parent=self,
+            )
+        else:
+            self.campaign_bracket_dialog.bracket_widget.load_stages(src)
+        if show:
+            self.campaign_bracket_dialog.exec()
+        return self.campaign_bracket_dialog
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")

@@ -1576,6 +1576,36 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_campaign_bracket_and_export_profiles(self):
+        import json
+        try:
+            import classic_mod_validator as validator
+        except ImportError:
+            from tools import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            prof = window.apply_export_profile("rebirth_full_pack")
+            self.assertEqual(prof["id"], "rebirth_full_pack")
+            self.assertTrue(window.include_lineup_rules.isChecked())
+            self.assertEqual(window.shader_preset.currentData(), "crt_scanlines")
+
+            bdlg = window.open_campaign_bracket_designer(show=False)
+            self.assertEqual(bdlg.bracket_widget.stage_tree.topLevelItemCount(), 5)
+            applied = bdlg.bracket_widget.apply_bracket()
+            self.assertIsNotNone(applied)
+            self.assertEqual(len(window.campaign_bracket_stages), 5)
+
+            out_pack = root / "rebirth_bracket_pack"
+            exported = window.export_classic_mod_to(out_pack)
+            self.assertTrue(validator.validate_pack(exported)["valid"])
+            story_doc = json.loads((exported / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(story_doc["campaign_bracket"]), 5)
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
