@@ -43,8 +43,10 @@ In-Match Controls:
 - F7           Trigger / Skip Story Preview
 - F8           Toggle Instant Highlight Rewind Replay
 
-Mod Packs:
+Mod Packs & Rebirth Showcase:
 Pass --mod-pack examples\\classic_mod_kit to try the included zero-ROM starter kit.
+Pass --mod-pack examples\\rebirth_showcase_kit --difficulty story --renderer gl (or sw) to preview Rebirth Boss-Moment FX.
+Pass --supervisory-port 47820 to connect Creator Studio's Live Engine Supervisor dock.
 Private content packs (.cmjpack/.cmjpdist/.cmjball) remain external to this archive.
 """
 
@@ -80,13 +82,14 @@ def package_windows_portable(source_root: str | Path,
                 fname = item.name
                 if validator.forbidden_extension(fname) and not fname.lower().endswith((".exe", ".dll", ".lib", ".pdb")):
                     validator.issue(errors, "forbidden_file", fname, f"Forbidden private/binary file in build folder: {fname}")
-    kit_root = source / "examples" / "classic_mod_kit"
-    if kit_root.is_dir():
-        for root_dir, _, filenames in os.walk(kit_root):
-            for fname in filenames:
-                rel_check = os.path.relpath(Path(root_dir) / fname, kit_root).replace("\\", "/")
-                if validator.forbidden_extension(fname) or validator.private_path(rel_check):
-                    validator.issue(errors, "forbidden_file", rel_check, f"Forbidden private/binary file in starter kit: {rel_check}")
+    for kit_sub in ("classic_mod_kit", "rebirth_showcase_kit"):
+        kit_root = source / "examples" / kit_sub
+        if kit_root.is_dir():
+            for root_dir, _, filenames in os.walk(kit_root):
+                for fname in filenames:
+                    rel_check = os.path.relpath(Path(root_dir) / fname, kit_root).replace("\\", "/")
+                    if validator.forbidden_extension(fname) or validator.private_path(rel_check):
+                        validator.issue(errors, "forbidden_file", rel_check, f"Forbidden private/binary file in {kit_sub}: {rel_check}")
 
     if not errors:
         for exe in REQUIRED_BINARIES:
@@ -127,12 +130,23 @@ def package_windows_portable(source_root: str | Path,
                     entries.append(entry)
                     sources[dest_rel] = path
 
-        demo_doc = source / "docs" / "PLAYABLE_DEMO.md"
-        if demo_doc.is_file() and not validator.is_link(demo_doc):
-            entry, _ = validator.audit_file(demo_doc, "docs/PLAYABLE_DEMO.md", errors)
-            if entry:
-                entries.append(entry)
-                sources["docs/PLAYABLE_DEMO.md"] = demo_doc
+        showcase_dir = source / "examples" / "rebirth_showcase_kit"
+        if showcase_dir.is_dir() and not validator.is_link(showcase_dir):
+            sfiles = validator.walk_files(showcase_dir, errors)
+            for rel, path in sorted(sfiles.items()):
+                dest_rel = "examples/rebirth_showcase_kit/" + rel
+                entry, _ = validator.audit_file(path, dest_rel, errors)
+                if entry:
+                    entries.append(entry)
+                    sources[dest_rel] = path
+
+        for doc_rel in ("docs/PLAYABLE_DEMO.md", "docs/ENGINE_FOUNDATION_AND_MODDING.md"):
+            doc_path = source / doc_rel
+            if doc_path.is_file() and not validator.is_link(doc_path):
+                entry, _ = validator.audit_file(doc_path, doc_rel, errors)
+                if entry:
+                    entries.append(entry)
+                    sources[doc_rel] = doc_path
 
     report = validator.final_report(entries, errors, platform="windows", dry_run=dry_run)
     if errors or dry_run:

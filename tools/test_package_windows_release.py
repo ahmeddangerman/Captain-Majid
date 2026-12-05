@@ -123,7 +123,10 @@ class PackageWindowsReleaseTests(unittest.TestCase):
                 "examples/classic_mod_kit/scripts.json",
                 "examples/classic_mod_kit/shader_preset.json",
                 "examples/classic_mod_kit/story_pack.json",
+                "examples/rebirth_showcase_kit/manifest.json",
+                "examples/rebirth_showcase_kit/scripts.json",
                 "docs/PLAYABLE_DEMO.md",
+                "docs/ENGINE_FOUNDATION_AND_MODDING.md",
                 "README_PORTABLE.txt",
                 "SHA256SUMS",
             ):
@@ -136,6 +139,8 @@ class PackageWindowsReleaseTests(unittest.TestCase):
             _verify_sha256sums(extracted)
             mod_report = validator.validate_pack(extracted / "examples" / "classic_mod_kit")
             self.assertTrue(mod_report["valid"], mod_report["errors"])
+            showcase_report = validator.validate_pack(extracted / "examples" / "rebirth_showcase_kit")
+            self.assertTrue(showcase_report["valid"], showcase_report["errors"])
 
             # Injecting a private .nes or .cmjpack file must fail cleanly without creating target.
             (build_dir / "leak.nes").write_bytes(b"NES\x1a")
@@ -164,6 +169,8 @@ class PackageWindowsReleaseTests(unittest.TestCase):
             zip_path = root / "captain-majid-portable.zip"
             packed_names = set(_zip_directory(staged, zip_path))
             self.assertIn("examples/classic_mod_kit/scripts.json", packed_names)
+            self.assertIn("examples/rebirth_showcase_kit/scripts.json", packed_names)
+            self.assertIn("docs/ENGINE_FOUNDATION_AND_MODDING.md", packed_names)
             self.assertIn("Open Creator Studio.cmd", packed_names)
 
             extracted = root / "extracted"
