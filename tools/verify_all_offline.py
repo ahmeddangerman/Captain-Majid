@@ -364,6 +364,10 @@ def run_shot_and_goal_differential_if_available(repo_root: pathlib.Path, build_d
     return _run_optional_6502_script(repo_root, build_dir, "check_shot_and_goal_original.py")
 
 
+def run_boundary_corners_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_boundary_and_corners_original.py")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -642,6 +646,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         overall_ok = False
         summary_rows.append(("14. Shots & Goals 6502 Parity", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
         print(f"ERROR in 14. Shots & Goals 6502 Parity: {exc}", file=sys.stderr)
+
+    # 15. Optional Boundary Restarts & Corners 6502 Parity
+    t0 = time.monotonic()
+    try:
+        status, detail = run_boundary_corners_differential_if_available(repo_root, build_dir)
+        summary_rows.append(("15. Boundary Restarts & Corners 6502", status, time.monotonic() - t0, detail))
+        print(f"  [diff] Boundary Restarts & Corners 6502: {status} ({detail})")
+    except Exception as exc:
+        overall_ok = False
+        summary_rows.append(("15. Boundary Restarts & Corners 6502", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+        print(f"ERROR in 15. Boundary Restarts & Corners 6502: {exc}", file=sys.stderr)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
