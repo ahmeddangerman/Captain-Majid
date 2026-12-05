@@ -1,6 +1,7 @@
 """Desktop editor for editable Rebirth match objectives."""
 
 import argparse
+import copy
 import os
 from pathlib import Path
 import shutil
@@ -354,6 +355,8 @@ class Editor(QMainWindow):
         self.audio_pack_button.clicked.connect(lambda: self.open_audio_pack_editor())
         self.story_flowchart_button = QPushButton("Story Flowchart…")
         self.story_flowchart_button.clicked.connect(lambda: self.open_story_flowchart())
+        self.formation_swap_button = QPushButton("Formation / Swap…")
+        self.formation_swap_button.clicked.connect(lambda: self.open_formation_editor())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -375,6 +378,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.restore_backup_button)
         mod_actions.addWidget(self.audio_pack_button)
         mod_actions.addWidget(self.story_flowchart_button)
+        mod_actions.addWidget(self.formation_swap_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -389,6 +393,8 @@ class Editor(QMainWindow):
         self.audio_pack_dialog = None
         self.audio_pack_widget = None
         self.story_flowchart_dialog = None
+        self.formation_swap_dialog = None
+        self.team_lineup_override = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
         char_row = QHBoxLayout()
@@ -914,7 +920,7 @@ class Editor(QMainWindow):
     def build_classic_lineup_and_rules(self):
         if not self.include_lineup_rules.isChecked():
             return None, None
-        lineup = studio.default_team_lineup()
+        lineup = copy.deepcopy(self.team_lineup_override) if self.team_lineup_override is not None else studio.default_team_lineup()
         lineup["formation_id"] = int(self.team_formation.currentData() or 0)
         lineup["ai_strategy_id"] = int(self.team_tactic.currentData() or 0)
         rules = {"preset": self.rules_preset.currentData() or "original"}
@@ -954,11 +960,13 @@ class Editor(QMainWindow):
         if lineup is not None or rules is not None:
             self.include_lineup_rules.setChecked(True)
             if lineup is not None:
+                self.team_lineup_override = copy.deepcopy(lineup)
                 self.team_formation.setCurrentIndex(max(0, self.team_formation.findData(int(lineup["formation_id"]))))
                 self.team_tactic.setCurrentIndex(max(0, self.team_tactic.findData(int(lineup["ai_strategy_id"]))))
             if rules is not None and rules.get("preset") in ("original", "story", "hard"):
                 self.rules_preset.setCurrentIndex(max(0, self.rules_preset.findData(rules["preset"])))
         else:
+            self.team_lineup_override = None
             self.include_lineup_rules.setChecked(False)
         stages = bundle.get("stage_overrides") or []
         if stages:
@@ -1207,6 +1215,40 @@ class Editor(QMainWindow):
         if show:
             self.story_flowchart_dialog.exec()
         return self.story_flowchart_dialog
+
+    def _sync_formation_lineup(self, lineup: dict):
+        self.team_lineup_override = copy.deepcopy(lineup)
+        self.include_lineup_rules.setChecked(True)
+        fidx = self.team_formation.findData(int(lineup["formation_id"]))
+        if fidx >= 0:
+            self.team_formation.setCurrentIndex(fidx)
+        self.status.setText(
+            f"Formation {studio.resolve_formation_template(int(lineup['formation_id']))['code']} · "
+            f"GK #{lineup['starting_actor_ids'][0]} synced."
+        )
+
+    def open_formation_editor(self, lineup=None, *, show=True):
+        qt_types = studio._qt_types()
+        current = copy.deepcopy(lineup) if isinstance(lineup, dict) else (
+            copy.deepcopy(self.team_lineup_override) if self.team_lineup_override is not None else studio.default_team_lineup()
+        )
+        current["formation_id"] = int(self.team_formation.currentData() or current.get("formation_id", 0))
+        current["ai_strategy_id"] = int(self.team_tactic.currentData() or current.get("ai_strategy_id", 0))
+        if self.formation_swap_dialog is None:
+            self.formation_swap_dialog = qt_types["FormationSwapDialog"](
+                current,
+                project=self.build_classic_mod_project(),
+                default_roster_path=self.last_exported_mod_dir,
+                on_lineup_changed=self._sync_formation_lineup,
+                parent=self,
+            )
+        else:
+            self.formation_swap_dialog.pitch_widget.set_lineup(
+                current, project=self.build_classic_mod_project(), emit=False
+            )
+        if show:
+            self.formation_swap_dialog.exec()
+        return self.formation_swap_dialog
 
     def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
         qt_types = studio._qt_types()

@@ -1298,6 +1298,44 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_formation_pitch_swap_and_mod_export(self):
+        import json
+        try:
+            import classic_creator_studio as studio
+            import classic_mod_validator as validator
+        except ImportError:
+            from tools import classic_creator_studio as studio
+            from tools import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            dlg = window.open_formation_editor(show=False)
+            pw = dlg.pitch_widget
+            pw.resize(680, 420)
+            pw.pitch_canvas.resize(480, 300)
+
+            pw.rtl_flip_check.setChecked(True)
+            self.assertGreater(pw.slot_center_x(0), pw.slot_center_x(9))
+
+            pw.formation_combo.setCurrentIndex(pw.formation_combo.findData(2))  # 3-5-2
+            pw.click_slot("starter", 0)
+            pw.click_slot("bench", 0)
+            self.assertTrue(window.include_lineup_rules.isChecked())
+            self.assertEqual(window.team_formation.currentData(), 2)
+            self.assertEqual(window.team_lineup_override["starting_actor_ids"][0], 12)
+
+            mod_out = root / "rebirth_formation_mod"
+            window.export_classic_mod_to(mod_out)
+            vrep = validator.validate_pack(mod_out)
+            self.assertTrue(vrep["valid"], vrep["errors"])
+            roster_doc = json.loads((mod_out / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["teams"][0]["formation_id"], 2)
+            self.assertEqual(roster_doc["teams"][0]["starting_actor_ids"][0], 12)
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2234,6 +2234,67 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertIn("STORY_CYCLE_TRAP", codes)
             self.assertIn("STORY_ORPHAN_SCENE", codes)
 
+    def test_block49_formation_templates_swap_persistence_and_self_audit(self):
+        import classic_mod_validator as validator
+
+        for code, expected_fw in (("4-4-2", 2), ("4-3-3", 3), ("3-5-2", 2), ("3-4-3", 3)):
+            tmpl = studio.resolve_formation_template(code)
+            self.assertEqual(len(tmpl["slots"]), 11)
+            self.assertEqual(tmpl["slots"][0]["role"], "GK")
+            self.assertEqual(sum(1 for s in tmpl["slots"] if s["role"] == "FW"), expected_fw)
+
+        lineup = studio.default_team_lineup()
+        swapped_ss = studio.swap_lineup_slots(lineup, 9, 10)
+        self.assertEqual(swapped_ss["starting_actor_ids"][9], 11)
+        self.assertEqual(swapped_ss["starting_actor_ids"][10], 10)
+        self.assertEqual(len(set(swapped_ss["starting_actor_ids"])), 11)
+
+        swapped_gk = studio.swap_lineup_slots(swapped_ss, "gk", "bench:0")
+        self.assertEqual(swapped_gk["starting_actor_ids"][0], 12)
+        self.assertEqual(swapped_gk["bench_actor_ids"][0], 1)
+
+        with self.assertRaises(studio.ValidationError):
+            studio.swap_lineup_slots(lineup, 0, 99)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "formation_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+
+            res1 = studio.save_lineup_to_roster_override(pack_dir, swapped_gk)
+            self.assertTrue(res1["ok"])
+            self.assertIsNotNone(res1["backup_path"])  # template already had roster_override.json
+            self.assertGreaterEqual(len(studio.list_studio_backups(pack_dir / "roster_override.json")), 1)
+            self.assertTrue(validator.validate_pack(pack_dir)["valid"])
+
+            roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["teams"][0]["starting_actor_ids"][0], 12)
+            players_by_id = {int(p["actor_id"]): p for p in roster_doc["players"]}
+            self.assertTrue(players_by_id[12]["player_type_flags"] & studio.CLASSIC_PLAYER_FLAG_GK)
+
+            # Self-audit passes valid swapped lineup, rejects duplicate/incomplete starters
+            write_assets(root)
+            project = make_project(True)
+            mdata = project.manifest.to_dict()
+            mdata["description"] = text("Formation mod test", "تعديل التشكيلة", "フォーメーションテスト")
+            project.manifest = studio.ModManifest.from_dict(mdata)
+            ok_audit = studio.run_studio_self_audit(project, root, team_lineup=swapped_gk)
+            self.assertTrue(ok_audit["ok"], ok_audit["formatted_report"])
+
+            bad_lineup = copy.deepcopy(swapped_gk)
+            bad_lineup["starting_actor_ids"][1] = bad_lineup["starting_actor_ids"][0]
+            bad_audit = studio.run_studio_self_audit(project, root, team_lineup=bad_lineup)
+            self.assertFalse(bad_audit["ok"])
+            self.assertIn("LINEUP_INVALID", {f["code"] for f in bad_audit["findings"]})
+
+            # Self-audit also checks on-disk roster_override.json teams[] if present in asset_root
+            bad_disk = copy.deepcopy(roster_doc)
+            bad_disk["teams"][0]["starting_actor_ids"] = [1, 2, 3]
+            (root / "roster_override.json").write_text(json.dumps(bad_disk), encoding="utf-8")
+            disk_audit = studio.run_studio_self_audit(project, root)
+            self.assertFalse(disk_audit["ok"])
+            self.assertIn("LINEUP_INVALID", {f["code"] for f in disk_audit["findings"]})
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3244,6 +3305,53 @@ class QtSmokeTests(unittest.TestCase):
         fw.load_source(broken_pack)
         self.assertFalse(fw.analysis["ok"])
         self.assertEqual(fw._node_items["broken_root"].text(1), "BROKEN")
+
+    def test_qt_block49_formation_pitch_widget_rtl_flip_two_click_swap_and_sync(self):
+        window = self.window
+        window.tabs.setCurrentWidget(window.character_tab)
+        dialog = window.character_tab.open_formation_editor(show=False)
+        pw = dialog.pitch_widget
+        pw.resize(680, 420)
+        pw.pitch_canvas.resize(480, 300)
+        self.app.processEvents()
+
+        self.assertEqual(len(pw.pitch_canvas.slot_buttons), 11)
+        self.assertGreater(pw.bench_list.count(), 0)
+
+        # RTL Pitch Flip moves GK from left side (< FW) to right side (> FW)
+        gk_ltr_x = pw.slot_center_x(0)
+        fw_ltr_x = pw.slot_center_x(9)
+        self.assertLess(gk_ltr_x, fw_ltr_x)
+        pw.rtl_flip_check.setChecked(True)
+        self.app.processEvents()
+        self.assertGreater(pw.slot_center_x(0), pw.slot_center_x(9))
+
+        # Switch to 4-3-3 and perform two-click starter<->starter swap via real QPushButton clicks
+        pw.formation_combo.setCurrentIndex(pw.formation_combo.findData(1))
+        pw.pitch_canvas.slot_buttons[9].click()
+        pw.pitch_canvas.slot_buttons[10].click()
+        self.assertEqual(pw.lineup["formation_id"], 1)
+        self.assertEqual(pw.lineup["starting_actor_ids"][9], 11)
+        self.assertEqual(pw.lineup["starting_actor_ids"][10], 10)
+
+        # Swap GK slot 0 with Bench slot 0 -> auto-syncs into LineupTacticsTab!
+        pw.click_slot("starter", 0)
+        pw.click_slot("bench", 0)
+        self.assertEqual(pw.lineup["starting_actor_ids"][0], 12)
+        self.assertTrue(window.lineup_tab.include_lineup.isChecked())
+        self.assertEqual(window.lineup_tab.starter_spins[0].value(), 12)
+        self.assertEqual(window.lineup_tab.formation_combo.currentData(), 1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "qt_formation_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+            saved = pw.save_roster_override(pack_dir)
+            self.assertTrue(saved["ok"])
+            self.assertIsNotNone(saved["backup_path"])
+            roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["teams"][0]["starting_actor_ids"][0], 12)
+            self.assertEqual(roster_doc["teams"][0]["formation_id"], 1)
 
 
 if __name__ == "__main__":

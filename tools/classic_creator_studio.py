@@ -3442,6 +3442,267 @@ def validate_team_lineup(lineup: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+CLASSIC_FORMATION_TEMPLATES: dict[int, dict[str, Any]] = {
+    0: {
+        "formation_id": 0,
+        "code": "4-4-2",
+        "name": "4-4-2 Classic",
+        "slots": (
+            {"slot": 0, "role": "GK", "label": "GK", "x": 0.08, "y": 0.50},
+            {"slot": 1, "role": "DF", "label": "LB", "x": 0.27, "y": 0.16},
+            {"slot": 2, "role": "DF", "label": "LCB", "x": 0.24, "y": 0.39},
+            {"slot": 3, "role": "DF", "label": "RCB", "x": 0.24, "y": 0.61},
+            {"slot": 4, "role": "DF", "label": "RB", "x": 0.27, "y": 0.84},
+            {"slot": 5, "role": "MF", "label": "LM", "x": 0.54, "y": 0.15},
+            {"slot": 6, "role": "MF", "label": "LCM", "x": 0.50, "y": 0.39},
+            {"slot": 7, "role": "MF", "label": "RCM", "x": 0.50, "y": 0.61},
+            {"slot": 8, "role": "MF", "label": "RM", "x": 0.54, "y": 0.85},
+            {"slot": 9, "role": "FW", "label": "ST-L", "x": 0.80, "y": 0.36},
+            {"slot": 10, "role": "FW", "label": "ST-R", "x": 0.80, "y": 0.64},
+        ),
+    },
+    1: {
+        "formation_id": 1,
+        "code": "4-3-3",
+        "name": "4-3-3 Wing Attack",
+        "slots": (
+            {"slot": 0, "role": "GK", "label": "GK", "x": 0.08, "y": 0.50},
+            {"slot": 1, "role": "DF", "label": "LB", "x": 0.27, "y": 0.15},
+            {"slot": 2, "role": "DF", "label": "LCB", "x": 0.24, "y": 0.39},
+            {"slot": 3, "role": "DF", "label": "RCB", "x": 0.24, "y": 0.61},
+            {"slot": 4, "role": "DF", "label": "RB", "x": 0.27, "y": 0.85},
+            {"slot": 5, "role": "MF", "label": "LCM", "x": 0.51, "y": 0.24},
+            {"slot": 6, "role": "MF", "label": "CAM", "x": 0.56, "y": 0.50},
+            {"slot": 7, "role": "MF", "label": "RCM", "x": 0.51, "y": 0.76},
+            {"slot": 8, "role": "FW", "label": "LW", "x": 0.80, "y": 0.18},
+            {"slot": 9, "role": "FW", "label": "CF", "x": 0.84, "y": 0.50},
+            {"slot": 10, "role": "FW", "label": "RW", "x": 0.80, "y": 0.82},
+        ),
+    },
+    2: {
+        "formation_id": 2,
+        "code": "3-5-2",
+        "name": "3-5-2 Midfield Control",
+        "slots": (
+            {"slot": 0, "role": "GK", "label": "GK", "x": 0.08, "y": 0.50},
+            {"slot": 1, "role": "DF", "label": "LCB", "x": 0.25, "y": 0.24},
+            {"slot": 2, "role": "DF", "label": "CB", "x": 0.23, "y": 0.50},
+            {"slot": 3, "role": "DF", "label": "RCB", "x": 0.25, "y": 0.76},
+            {"slot": 4, "role": "MF", "label": "LWB", "x": 0.52, "y": 0.14},
+            {"slot": 5, "role": "MF", "label": "CDM", "x": 0.45, "y": 0.36},
+            {"slot": 6, "role": "MF", "label": "CAM", "x": 0.58, "y": 0.50},
+            {"slot": 7, "role": "MF", "label": "CM", "x": 0.45, "y": 0.64},
+            {"slot": 8, "role": "MF", "label": "RWB", "x": 0.52, "y": 0.86},
+            {"slot": 9, "role": "FW", "label": "ST-L", "x": 0.81, "y": 0.36},
+            {"slot": 10, "role": "FW", "label": "ST-R", "x": 0.81, "y": 0.64},
+        ),
+    },
+    3: {
+        "formation_id": 3,
+        "code": "3-4-3",
+        "name": "3-4-3 All-Out",
+        "slots": (
+            {"slot": 0, "role": "GK", "label": "GK", "x": 0.08, "y": 0.50},
+            {"slot": 1, "role": "DF", "label": "LCB", "x": 0.25, "y": 0.24},
+            {"slot": 2, "role": "DF", "label": "CB", "x": 0.23, "y": 0.50},
+            {"slot": 3, "role": "DF", "label": "RCB", "x": 0.25, "y": 0.76},
+            {"slot": 4, "role": "MF", "label": "LM", "x": 0.53, "y": 0.16},
+            {"slot": 5, "role": "MF", "label": "LCM", "x": 0.49, "y": 0.39},
+            {"slot": 6, "role": "MF", "label": "RCM", "x": 0.49, "y": 0.61},
+            {"slot": 7, "role": "MF", "label": "RM", "x": 0.53, "y": 0.84},
+            {"slot": 8, "role": "FW", "label": "LW", "x": 0.81, "y": 0.20},
+            {"slot": 9, "role": "FW", "label": "CF", "x": 0.85, "y": 0.50},
+            {"slot": 10, "role": "FW", "label": "RW", "x": 0.81, "y": 0.80},
+        ),
+    },
+}
+
+
+def resolve_formation_template(formation: int | str = 0) -> dict[str, Any]:
+    """Return the 11-slot pitch template for a formation ID (0..3) or code ('4-4-2', '4-3-3', '3-5-2', '3-4-3')."""
+    if isinstance(formation, str):
+        key = formation.strip().casefold()
+        for fid, tmpl in CLASSIC_FORMATION_TEMPLATES.items():
+            if key in (str(fid), tmpl["code"].casefold(), tmpl["name"].casefold()):
+                return copy.deepcopy(tmpl)
+        raise ValidationError(f"Unknown Classic formation template: {formation!r}")
+    _require(not isinstance(formation, bool) and isinstance(formation, int),
+             f"formation must be int or str, got {type(formation).__name__}")
+    fid = formation if formation in CLASSIC_FORMATION_TEMPLATES else 0
+    return copy.deepcopy(CLASSIC_FORMATION_TEMPLATES[fid])
+
+
+def _parse_lineup_slot_ref(ref: str | int | tuple[str, int],
+                           starter_count: int,
+                           bench_count: int) -> tuple[str, int]:
+    if isinstance(ref, bool):
+        raise ValidationError("Lineup slot reference cannot be boolean")
+    if isinstance(ref, int):
+        _require(0 <= ref < starter_count, f"Starter slot index {ref} out of range 0..{starter_count - 1}")
+        return "starter", ref
+    if isinstance(ref, tuple) and len(ref) == 2:
+        kind, idx = str(ref[0]).strip().lower(), ref[1]
+        _require(kind in ("starter", "bench") and isinstance(idx, int) and not isinstance(idx, bool),
+                 f"Invalid slot tuple {ref!r}")
+        limit = starter_count if kind == "starter" else bench_count
+        _require(0 <= idx < limit, f"{kind} slot index {idx} out of range 0..{limit - 1}")
+        return kind, idx
+    if isinstance(ref, str):
+        token = ref.strip().lower()
+        if token == "gk":
+            return "starter", 0
+        if token.startswith("starter:"):
+            raw = token.split(":", 1)[1]
+            _require(raw.isdecimal(), f"Invalid starter slot reference: {ref!r}")
+            idx = int(raw)
+            _require(0 <= idx < starter_count, f"Starter slot index {idx} out of range 0..{starter_count - 1}")
+            return "starter", idx
+        if token.startswith("bench:"):
+            raw = token.split(":", 1)[1]
+            _require(raw.isdecimal(), f"Invalid bench slot reference: {ref!r}")
+            idx = int(raw)
+            _require(0 <= idx < bench_count, f"Bench slot index {idx} out of range 0..{bench_count - 1}")
+            return "bench", idx
+        if token.isdecimal():
+            idx = int(token)
+            _require(0 <= idx < starter_count, f"Starter slot index {idx} out of range 0..{starter_count - 1}")
+            return "starter", idx
+    raise ValidationError(f"Unsupported lineup slot reference: {ref!r}")
+
+
+def swap_lineup_slots(lineup: dict[str, Any],
+                      slot_a: str | int | tuple[str, int],
+                      slot_b: str | int | tuple[str, int]) -> dict[str, Any]:
+    """Atomically swap two positions (starter<->starter, starter<->bench, or bench<->bench) in a team lineup."""
+    validated = validate_team_lineup(lineup)
+    starters = list(validated["starting_actor_ids"])
+    bench = list(validated["bench_actor_ids"])
+    kind_a, idx_a = _parse_lineup_slot_ref(slot_a, len(starters), len(bench))
+    kind_b, idx_b = _parse_lineup_slot_ref(slot_b, len(starters), len(bench))
+
+    val_a = starters[idx_a] if kind_a == "starter" else bench[idx_a]
+    val_b = starters[idx_b] if kind_b == "starter" else bench[idx_b]
+
+    if kind_a == "starter":
+        starters[idx_a] = val_b
+    else:
+        bench[idx_a] = val_b
+    if kind_b == "starter":
+        starters[idx_b] = val_a
+    else:
+        bench[idx_b] = val_a
+
+    updated = copy.deepcopy(validated)
+    updated["starting_actor_ids"] = starters
+    updated["bench_actor_ids"] = bench
+    return validate_team_lineup(updated)
+
+
+def save_lineup_to_roster_override(pack_or_roster_path: str | os.PathLike,
+                                   lineup: dict[str, Any],
+                                   *,
+                                   project: StudioProject | None = None,
+                                   create_backup: bool = True) -> dict[str, Any]:
+    """Validate and persist a Starting-XI + bench + formation lineup to `roster_override.json` with `.studio_backups/`."""
+    validated = validate_team_lineup(lineup)
+    target = Path(pack_or_roster_path)
+    _reject_links(target)
+    roster_path = target / "roster_override.json" if (target.is_dir() or target.suffix.lower() != ".json") else target
+    _reject_links(roster_path)
+    roster_path.parent.mkdir(parents=True, exist_ok=True)
+
+    backup_path = backup_studio_file(roster_path) if (create_backup and roster_path.is_file()) else None
+    if roster_path.is_file():
+        try:
+            doc = json.loads(roster_path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+            raise ValidationError(f"Invalid existing roster_override.json {roster_path}: {exc}") from exc
+        _require(isinstance(doc, dict), "roster_override.json must be a JSON object")
+    else:
+        doc = build_classic_roster_override(project or StudioProject.new(), team_lineup=validated) or {
+            "schema_version": 1,
+            "mod_id": "studio_roster",
+            "version": "1.0.0",
+            "title": {"en": "Studio Roster", "ar": "قائمة الاستوديو", "ja": "スタジオロスター"},
+            "author": "Creator Studio",
+            "target_mode": "classic_override",
+        }
+
+    players = list(doc.get("players") or [])
+    players_by_id = {int(p["actor_id"]): dict(p) for p in players if isinstance(p, dict) and "actor_id" in p}
+
+    gk_id = validated["starting_actor_ids"][0]
+    flag_mask = CLASSIC_PLAYER_FLAG_GK | CLASSIC_PLAYER_FLAG_CAPTAIN | CLASSIC_PLAYER_FLAG_ACE
+    for entry in players_by_id.values():
+        if "player_type_flags" in entry:
+            entry["player_type_flags"] = int(entry["player_type_flags"]) & ~flag_mask
+
+    role_flags: dict[int, int] = {gk_id: CLASSIC_PLAYER_FLAG_GK}
+    if validated["captain_actor_id"] is not None:
+        cid = validated["captain_actor_id"]
+        role_flags[cid] = role_flags.get(cid, 0) | CLASSIC_PLAYER_FLAG_CAPTAIN
+    if validated["ace_actor_id"] is not None:
+        aid = validated["ace_actor_id"]
+        role_flags[aid] = role_flags.get(aid, 0) | CLASSIC_PLAYER_FLAG_ACE
+
+    dub_by_id = {int(r["actor_id"]): r for r in CLASSIC_DEFAULT_DUB_ACTORS}
+    for actor_id, flags in role_flags.items():
+        if actor_id not in players_by_id:
+            dub = dub_by_id.get(actor_id)
+            disp = (
+                {lang: dub[lang] for lang in LANGUAGES}
+                if dub is not None
+                else {"en": f"Player {actor_id}", "ar": f"لاعب {actor_id}", "ja": f"選手{actor_id}"}
+            )
+            players_by_id[actor_id] = {
+                "actor_id": actor_id,
+                "display_name": disp,
+                "base_guts": 100,
+            }
+        players_by_id[actor_id]["player_type_flags"] = int(players_by_id[actor_id].get("player_type_flags", 0)) | flags
+
+    if players_by_id:
+        doc["players"] = [players_by_id[aid] for aid in sorted(players_by_id)]
+
+    teams = list(doc.get("teams") or [])
+    team_entry = {
+        "team_id": validated["team_id"],
+        "team_name": validated["team_name"],
+        "formation_id": validated["formation_id"],
+        "ai_strategy_id": validated["ai_strategy_id"],
+        "starting_actor_ids": validated["starting_actor_ids"],
+        "bench_actor_ids": validated["bench_actor_ids"],
+        "primary_rgb": validated["primary_rgb"],
+        "secondary_rgb": validated["secondary_rgb"],
+    }
+    replaced = False
+    for idx, existing in enumerate(teams):
+        if isinstance(existing, dict) and int(existing.get("team_id", -1)) == validated["team_id"]:
+            teams[idx] = team_entry
+            replaced = True
+            break
+    if not replaced:
+        teams.append(team_entry)
+    doc["teams"] = teams
+
+    tmp = roster_path.parent / f".{roster_path.name}.tmp.{os.getpid()}"
+    _reject_links(tmp)
+    try:
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(roster_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "roster_path": str(roster_path),
+        "backup_path": str(backup_path) if backup_path is not None else None,
+        "lineup": validated,
+        "document": doc,
+    }
+
+
 def build_classic_roster_override(project: StudioProject,
                                   *,
                                   team_lineup: dict[str, Any] | None = None,
@@ -3937,9 +4198,30 @@ def run_studio_self_audit(project: StudioProject,
     # 4. Lineup, Rules & 34-Stage Overrides
     if team_lineup is not None:
         try:
-            validate_team_lineup(team_lineup)
+            validated_lineup = validate_team_lineup(team_lineup)
+            starters = validated_lineup["starting_actor_ids"]
+            if len(set(starters)) != 11 or starters[0] <= 0:
+                emit("error", "lineup_campaign", "Team Lineup & Tactics", "LINEUP_GK_OR_UNIQUENESS_INVALID",
+                     "Starting XI must have 11 unique actor IDs with a valid GK in slot 0")
         except ValidationError as exc:
             emit("error", "lineup_campaign", "Team Lineup & Tactics", "LINEUP_INVALID", str(exc))
+    else:
+        disk_roster = Path(asset_root) / "roster_override.json"
+        if disk_roster.is_file() and not disk_roster.is_symlink():
+            try:
+                raw_roster = json.loads(disk_roster.read_text(encoding="utf-8"))
+                for t_idx, raw_team in enumerate(raw_roster.get("teams") or []):
+                    if not isinstance(raw_team, dict):
+                        emit("error", "lineup_campaign", "Team Lineup & Tactics", "LINEUP_INVALID",
+                             f"roster_override.json teams[{t_idx}] must be an object")
+                        continue
+                    try:
+                        validate_team_lineup(raw_team)
+                    except ValidationError as exc:
+                        emit("error", "lineup_campaign", "Team Lineup & Tactics", "LINEUP_INVALID",
+                             f"roster_override.json teams[{t_idx}]: {exc}")
+            except (UnicodeDecodeError, json.JSONDecodeError, OSError):
+                pass
     if rules_config is not None:
         try:
             build_classic_rules_json(rules_config)
@@ -7187,7 +7469,7 @@ def _qt_types():
         from PySide6.QtWidgets import (
             QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
             QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
-            QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow,
+            QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
             QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
             QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem,
             QVBoxLayout, QWidget,
@@ -8216,6 +8498,7 @@ def _qt_types():
             buttons = QHBoxLayout()
             self.button("Apply ID / names", self.apply_names, buttons)
             self.button("Palette / special moves / profile JSON", self.advanced, buttons)
+            self.formation_swap_button = self.button("Formation / Swap…", self.open_formation_editor, buttons)
             right.addLayout(buttons)
 
             preview_row = QHBoxLayout()
@@ -8636,6 +8919,9 @@ def _qt_types():
                 move_id = item.data(0, Qt.UserRole)
                 del profile["special_moves"][move_id]
                 self.run(lambda: self.controller.replace_character(self.identity, profile))
+
+        def open_formation_editor(self, *, show: bool = True):
+            return self.window.open_formation_editor(show=show)
 
     class ScriptEditorTab(Page):
         def __init__(self, window):
@@ -10440,6 +10726,7 @@ def _qt_types():
             self.include_lineup.setChecked(False)
             self.include_rules = QCheckBox("Export custom rules.json")
             self.include_rules.setChecked(False)
+            self.pitch_preview_button = self.button("Visual Pitch Formation…", self.open_formation_editor, toggles)
             toggles.addWidget(self.include_lineup)
             toggles.addWidget(self.include_rules)
             toggles.addStretch()
@@ -10754,6 +11041,9 @@ def _qt_types():
             for st in (stage_overrides or ()):
                 self.stage_overrides_by_id[int(st["stage_id"])] = copy.deepcopy(st)
             self._refresh_stage_table()
+
+        def open_formation_editor(self, *, show: bool = True):
+            return self.window.open_formation_editor(show=show)
 
     class AudioPackEditorWidget(QWidget):
         """Reusable Sound Assignment & Audio Pack Editor widget for Studio & Rebirth Editor."""
@@ -11530,6 +11820,336 @@ def _qt_types():
         def select_node(self, scene_id: str) -> bool:
             return self.flowchart_widget.select_node(scene_id)
 
+    class PitchCanvas(QWidget):
+        """2D soccer pitch canvas displaying 11 clickable formation slots (supports RTL horizontal flip)."""
+
+        def __init__(self, on_slot_clicked, parent=None):
+            super().__init__(parent)
+            self._on_slot_clicked = on_slot_clicked
+            self.formation_id = 0
+            self.starters = list(DEFAULT_STARTER_ACTOR_IDS)
+            self.pending_starter: int | None = None
+            self.rtl_flip = False
+            self.actor_names: dict[int, str] = {}
+            self.setMinimumSize(460, 290)
+
+            self.slot_buttons: list[QPushButton] = []
+            for idx in range(11):
+                btn = QPushButton(self)
+                btn.setFixedSize(76, 36)
+                btn.clicked.connect(lambda _checked=False, s=idx: self._on_slot_clicked("starter", s))
+                self.slot_buttons.append(btn)
+            self._refresh_buttons()
+
+        def set_state(self, *, formation_id: int, starters: list[int], pending_starter: int | None, rtl_flip: bool, actor_names: dict[int, str]):
+            self.formation_id = formation_id
+            self.starters = list(starters)
+            self.pending_starter = pending_starter
+            self.rtl_flip = bool(rtl_flip)
+            self.actor_names = dict(actor_names)
+            self._refresh_buttons()
+
+        def _refresh_buttons(self):
+            tmpl = resolve_formation_template(self.formation_id)
+            w = max(self.width(), 460)
+            h = max(self.height(), 290)
+            role_colors = {
+                "GK": ("#7a5a14", "#fff1c2", "#f5c542"),
+                "DF": ("#1b4978", "#d6ecff", "#5aa9ff"),
+                "MF": ("#165c52", "#d4fff5", "#56d6be"),
+                "FW": ("#732929", "#ffe0e0", "#ff7a7a"),
+            }
+            for idx, slot in enumerate(tmpl["slots"]):
+                btn = self.slot_buttons[idx]
+                aid = self.starters[idx] if idx < len(self.starters) else idx + 1
+                name = self.actor_names.get(aid, f"#{aid}")
+                btn.setText(f"{slot['label']}\n#{aid}")
+                btn.setToolTip(f"Slot {idx + 1} ({slot['role']} / {slot['label']}): #{aid} {name}")
+                bg, fg, border = role_colors.get(slot["role"], ("#294758", "#e5edf3", "#65d3b6"))
+                if self.pending_starter == idx:
+                    border = "#ffe066"
+                    btn.setStyleSheet(
+                        f"QPushButton {{ background: {bg}; color: {fg}; border: 3px solid {border}; border-radius: 6px; font-weight: bold; font-size: 11px; }}"
+                    )
+                else:
+                    btn.setStyleSheet(
+                        f"QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {border}; border-radius: 6px; font-size: 11px; }}"
+                    )
+                norm_x = (1.0 - slot["x"]) if self.rtl_flip else slot["x"]
+                px = max(8, min(w - btn.width() - 8, round(norm_x * w - btn.width() / 2)))
+                py = max(8, min(h - btn.height() - 8, round(slot["y"] * h - btn.height() / 2)))
+                btn.move(px, py)
+            self.update()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self._refresh_buttons()
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            w, h = self.width(), self.height()
+            p.fillRect(0, 0, w, h, QColor("#195736"))
+            stripe_w = max(24, w // 10)
+            for s in range(0, w, stripe_w * 2):
+                p.fillRect(s, 0, stripe_w, h, QColor("#1e633e"))
+
+            pen = QPen(QColor("#d9f2e4"), 2)
+            p.setPen(pen)
+            pad = 10
+            pw = max(20, w - pad * 2)
+            ph = max(20, h - pad * 2)
+            p.drawRect(pad, pad, pw, ph)
+            p.drawLine(w // 2, pad, w // 2, pad + ph)
+            cr = max(18, min(pw, ph) // 6)
+            p.drawEllipse(w // 2 - cr, h // 2 - cr, cr * 2, cr * 2)
+
+            box_w = max(36, pw // 7)
+            box_h = max(60, ph // 2)
+            p.drawRect(pad, h // 2 - box_h // 2, box_w, box_h)
+            p.drawRect(pad + pw - box_w, h // 2 - box_h // 2, box_w, box_h)
+            p.end()
+
+    class FormationPitchWidget(QWidget):
+        """Interactive Starting-XI pitch formation visualizer & two-click slot swap editor."""
+
+        lineupChanged = Signal(dict)
+
+        def __init__(self,
+                     lineup: dict[str, Any] | None = None,
+                     *,
+                     project: StudioProject | None = None,
+                     default_roster_path: str | Path | None = None,
+                     on_lineup_changed=None,
+                     parent=None):
+            super().__init__(parent)
+            self._on_lineup_changed = on_lineup_changed
+            self._project = project
+            self.lineup = validate_team_lineup(lineup or default_team_lineup())
+            self.pending_slot: tuple[str, int] | None = None
+            self.last_save_report: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+            top = QHBoxLayout()
+            top.addWidget(QLabel("Formation"))
+            self.formation_combo = QComboBox()
+            for fid, fname in CLASSIC_FORMATIONS:
+                self.formation_combo.addItem(f"{fid}: {fname}", fid)
+            self.formation_combo.currentIndexChanged.connect(self._on_formation_changed)
+            top.addWidget(self.formation_combo)
+
+            self.rtl_flip_check = QCheckBox("RTL Pitch Flip")
+            self.rtl_flip_check.toggled.connect(lambda *_: self._refresh_view())
+            top.addWidget(self.rtl_flip_check)
+
+            self.clear_selection_button = QPushButton("Clear Selection")
+            self.clear_selection_button.clicked.connect(self.clear_selection)
+            top.addWidget(self.clear_selection_button)
+            top.addStretch()
+            layout.addLayout(top)
+
+            body = QHBoxLayout()
+            self.pitch_canvas = PitchCanvas(self.click_slot, parent=self)
+            body.addWidget(self.pitch_canvas, 3)
+
+            bench_col = QVBoxLayout()
+            bench_col.addWidget(QLabel("Bench Substitutes (click to swap)"))
+            self.bench_list = QListWidget()
+            self.bench_list.itemClicked.connect(self._on_bench_item_clicked)
+            bench_col.addWidget(self.bench_list, 1)
+            body.addLayout(bench_col, 1)
+            layout.addLayout(body, 1)
+
+            self.selection_label = QLabel("Click any two starter/bench slots to swap players.")
+            self.selection_label.setWordWrap(True)
+            self.selection_label.setStyleSheet("padding: 5px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.selection_label)
+
+            save_row = QHBoxLayout()
+            self.roster_path_edit = QLineEdit(str(default_roster_path or ""))
+            self.roster_path_edit.setPlaceholderText("Path to roster_override.json or mod pack folder…")
+            self.browse_roster_button = QPushButton("Browse…")
+            self.browse_roster_button.clicked.connect(self.choose_roster_target)
+            self.save_roster_button = QPushButton("Save roster_override.json…")
+            self.save_roster_button.clicked.connect(lambda: self.save_roster_override())
+            save_row.addWidget(self.roster_path_edit, 1)
+            save_row.addWidget(self.browse_roster_button)
+            save_row.addWidget(self.save_roster_button)
+            layout.addLayout(save_row)
+
+            self.status_label = QLabel("Ready · 11 unique starters (Slot #1 = GK).")
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            self.set_lineup(self.lineup, project=project, emit=False)
+
+        def _actor_name_map(self) -> dict[int, str]:
+            names = {
+                int(r["actor_id"]): str(r.get("en") or r.get("ar") or f"#{r['actor_id']}")
+                for r in CLASSIC_DEFAULT_DUB_ACTORS
+            }
+            if self._project is not None:
+                for ch in self._project.characters.to_dict().get("characters", []):
+                    cid = int(ch.get("id", 0))
+                    nm = ch.get("names", {})
+                    label = str(nm.get("en") or nm.get("ar") or nm.get("ja") or "").strip()
+                    if cid > 0 and label:
+                        names[cid] = label
+            return names
+
+        def _emit_changed(self):
+            payload = copy.deepcopy(self.lineup)
+            self.lineupChanged.emit(payload)
+            if callable(self._on_lineup_changed):
+                self._on_lineup_changed(payload)
+
+        def set_lineup(self, lineup: dict[str, Any], *, project: StudioProject | None = None, emit: bool = False):
+            if project is not None:
+                self._project = project
+            self.lineup = validate_team_lineup(lineup)
+            self.pending_slot = None
+            self.formation_combo.blockSignals(True)
+            fidx = self.formation_combo.findData(int(self.lineup["formation_id"]))
+            self.formation_combo.setCurrentIndex(max(0, fidx))
+            self.formation_combo.blockSignals(False)
+            self._refresh_view()
+            if emit:
+                self._emit_changed()
+
+        def _on_formation_changed(self):
+            fid = int(self.formation_combo.currentData() or 0)
+            updated = copy.deepcopy(self.lineup)
+            updated["formation_id"] = fid
+            self.lineup = validate_team_lineup(updated)
+            self._refresh_view()
+            self._emit_changed()
+
+        def _refresh_view(self):
+            names = self._actor_name_map()
+            pending_starter = self.pending_slot[1] if (self.pending_slot and self.pending_slot[0] == "starter") else None
+            self.pitch_canvas.set_state(
+                formation_id=int(self.lineup["formation_id"]),
+                starters=list(self.lineup["starting_actor_ids"]),
+                pending_starter=pending_starter,
+                rtl_flip=self.rtl_flip_check.isChecked(),
+                actor_names=names,
+            )
+            self.bench_list.clear()
+            pending_bench = self.pending_slot[1] if (self.pending_slot and self.pending_slot[0] == "bench") else None
+            for bidx, aid in enumerate(self.lineup.get("bench_actor_ids", [])):
+                marker = " [SELECTED]" if pending_bench == bidx else ""
+                item = QListWidgetItem(f"Bench #{bidx + 1}: #{aid} {names.get(aid, '')}{marker}")
+                item.setData(Qt.UserRole, bidx)
+                self.bench_list.addItem(item)
+            tmpl = resolve_formation_template(int(self.lineup["formation_id"]))
+            self.status_label.setText(
+                f"Formation {tmpl['code']} · GK #{self.lineup['starting_actor_ids'][0]} · "
+                f"{len(self.lineup['starting_actor_ids'])} unique starters, "
+                f"{len(self.lineup.get('bench_actor_ids', []))} bench."
+            )
+
+        def clear_selection(self):
+            self.pending_slot = None
+            self.selection_label.setText("Click any two starter/bench slots to swap players.")
+            self._refresh_view()
+
+        def _on_bench_item_clicked(self, item):
+            bidx = item.data(Qt.UserRole)
+            if isinstance(bidx, int):
+                self.click_slot("bench", bidx)
+
+        def click_slot(self, kind: str, index: int):
+            ref = (str(kind), int(index))
+            if self.pending_slot is None:
+                self.pending_slot = ref
+                aid = (
+                    self.lineup["starting_actor_ids"][index]
+                    if ref[0] == "starter"
+                    else self.lineup["bench_actor_ids"][index]
+                )
+                self.selection_label.setText(
+                    f"Pending swap: {ref[0]} slot #{index + 1} (Actor #{aid}) — click a second slot to swap."
+                )
+                self._refresh_view()
+                return self.lineup
+            if self.pending_slot == ref:
+                self.clear_selection()
+                return self.lineup
+            first = self.pending_slot
+            return self.swap_slots(first, ref)
+
+        def swap_slots(self, slot_a, slot_b) -> dict[str, Any]:
+            self.lineup = swap_lineup_slots(self.lineup, slot_a, slot_b)
+            self.pending_slot = None
+            self.selection_label.setText(f"Swapped {slot_a} <-> {slot_b} (GK slot is #{self.lineup['starting_actor_ids'][0]}).")
+            self._refresh_view()
+            self._emit_changed()
+            return copy.deepcopy(self.lineup)
+
+        def slot_center_x(self, slot_index: int) -> int:
+            btn = self.pitch_canvas.slot_buttons[slot_index]
+            return btn.x() + btn.width() // 2
+
+        def choose_roster_target(self):
+            chosen, _ = QFileDialog.getSaveFileName(
+                self, "Save roster_override.json", self.roster_path_edit.text() or "roster_override.json", "JSON (*.json)"
+            )
+            if chosen:
+                self.roster_path_edit.setText(chosen)
+            return chosen or None
+
+        def save_roster_override(self, target_path: str | Path | None = None, *, create_backup: bool = True) -> dict[str, Any] | None:
+            raw_target = (
+                str(target_path).strip()
+                if target_path is not None and not isinstance(target_path, bool)
+                else self.roster_path_edit.text().strip()
+            )
+            if not raw_target:
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder for roster_override.json")
+                if not chosen:
+                    return None
+                raw_target = chosen
+            res = save_lineup_to_roster_override(
+                raw_target,
+                self.lineup,
+                project=self._project,
+                create_backup=create_backup,
+            )
+            self.roster_path_edit.setText(res["roster_path"])
+            self.last_save_report = res
+            self.status_label.setText(
+                f"Saved roster_override.json ({res['roster_path']}) · GK #{self.lineup['starting_actor_ids'][0]}"
+                + (" · backup created." if res["backup_path"] else ".")
+            )
+            return res
+
+    class FormationSwapDialog(QDialog):
+        """Modal/non-modal dialog wrapping FormationPitchWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     lineup: dict[str, Any] | None = None,
+                     *,
+                     project: StudioProject | None = None,
+                     default_roster_path: str | Path | None = None,
+                     on_lineup_changed=None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Starting-XI Pitch Formation & Quick-Swap Editor")
+            self.resize(860, 560)
+            layout = QVBoxLayout(self)
+            self.pitch_widget = FormationPitchWidget(
+                lineup,
+                project=project,
+                default_roster_path=default_roster_path,
+                on_lineup_changed=on_lineup_changed,
+                parent=self,
+            )
+            layout.addWidget(self.pitch_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -11567,6 +12187,7 @@ def _qt_types():
                                             ("Import Shareable Package…", "", self.import_shareable_package),
                                             ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
                                             ("Story Branch Flowchart…", "", self.open_story_flowchart),
+                                            ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -11675,6 +12296,39 @@ def _qt_types():
 
         def open_story_flowchart(self, story_source=None, *, show: bool = True):
             return self.scene_tab.open_story_flowchart(story_source, show=show)
+
+        def _apply_formation_swap_to_lineup_tab(self, lineup: dict[str, Any]):
+            self.lineup_tab.include_lineup.setChecked(True)
+            self.lineup_tab.apply_extras(
+                lineup,
+                self.lineup_tab.rules_config(),
+                self.lineup_tab.stage_overrides(),
+            )
+            self.update_title()
+
+        def open_formation_editor(self, lineup=None, *, show: bool = True):
+            current = (
+                lineup
+                if lineup is not None and not isinstance(lineup, bool)
+                else self.lineup_tab.build_lineup_dict()
+            )
+            default_roster = self.exporter_tab.last_exported_pack or self.asset_root
+            if getattr(self, "_formation_dialog", None) is None:
+                self._formation_dialog = FormationSwapDialog(
+                    current,
+                    project=self.controller.project,
+                    default_roster_path=default_roster,
+                    on_lineup_changed=self._apply_formation_swap_to_lineup_tab,
+                    parent=self,
+                )
+            else:
+                self._formation_dialog.pitch_widget.set_lineup(
+                    current, project=self.controller.project, emit=False
+                )
+            if show:
+                self._formation_dialog.show()
+                self._formation_dialog.raise_()
+            return self._formation_dialog
 
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
@@ -11836,6 +12490,8 @@ def _qt_types():
                  "AudioPackTab": AudioPackTab,
                  "StoryFlowchartWidget": StoryFlowchartWidget,
                  "StoryFlowchartDialog": StoryFlowchartDialog,
+                 "FormationPitchWidget": FormationPitchWidget,
+                 "FormationSwapDialog": FormationSwapDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
