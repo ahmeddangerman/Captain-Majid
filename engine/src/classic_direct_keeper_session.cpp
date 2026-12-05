@@ -206,12 +206,19 @@ void validate_saved_classic_direct_keeper(const PhaseSessionState& s) {
     }
     if(defense)predecessor.area_contact.reset();
     if(predecessor.special_move_context)predecessor.special_move_context->menu.reset();
+    if(!predecessor.area_special_pressed && !predecessor.area_special_option && !predecessor.area_special_decision &&
+       (predecessor.area_special_cursor<=8 || predecessor.area_special_cursor==64 || predecessor.area_special_cursor==65))
+        predecessor.area_special_cursor=0;
     validate_saved_classic_control(predecessor);
 }
 PhaseSessionState begin_classic_direct_keeper(const PhaseSessionState& input) {
     if(input.phase!=Phase::goal_area_action)
         throw std::invalid_argument("Direct-keeper86F6 entry requires the actual goal-area action boundary");
-    validate_saved_classic_control(input);
+    if(!input.area_special_pressed && !input.area_special_option && !input.area_special_decision &&
+       (input.area_special_cursor<=8 || input.area_special_cursor==64 || input.area_special_cursor==65)) {
+        auto normalized=input;normalized.area_special_cursor=0;
+        validate_saved_classic_control(normalized);
+    } else validate_saved_classic_control(input);
     auto s=input;
     //86F6 does not write61A. Retiring its old logical area view therefore
     // transfers the represented physical byte instead of inventing a reset.
@@ -232,6 +239,7 @@ PhaseSessionState choose_classic_direct_keeper_ai(const PhaseSessionState& input
         s.action->action=choice.action;s.recovery->attack_subtype=choice.raw_subtype;
         s.current.field.random_first=choice.random_first;s.area_ai_target.reset();
         if(choice.recipient && choice.cell)s.area_ai_target=PhaseSessionState::AreaAiTarget{*choice.recipient,*choice.cell,0};
+        (void)apply_classic_field_ai_story_prelude(s,choice.story_candidate);
     } else {
         if(!content.ai_keeper_choice || (!input.human_defense_choices && !input.area_defense))
             throw std::invalid_argument("Direct keeper AI requires its profile provider and represented unread HDC history");

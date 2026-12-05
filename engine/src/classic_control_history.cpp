@@ -16,7 +16,8 @@ bool active_operation(const PhaseSessionState& s) noexcept {
         s.clearance_flight || s.clearance_race || s.restart_options || s.sampled_field_pass || s.human_pass_cursor ||
         s.human_pass_steps || s.ordinary_pass_candidates || s.ordinary_pass_recipient || s.ordinary_pass_defenses ||
         s.keeper_decision || s.area_contact || s.area_pass_contact || s.area_special_option || s.area_special_decision ||
-        s.area_special_cursor || s.area_special_pressed || s.area_action4_restart || s.area_action4_restart_power ||
+        s.area_special_cursor ||
+        s.area_special_pressed || s.area_action4_restart || s.area_action4_restart_power ||
         s.area_action4_restart_pass_counter || s.kickoff_receiver ||
         (s.special_move_context && s.special_move_context->menu) ||
         (s.area_ai_target && (s.area_ai_target->recipient || s.area_ai_target->cell));

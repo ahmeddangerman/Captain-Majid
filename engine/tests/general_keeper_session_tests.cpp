@@ -59,7 +59,9 @@ ShotContent content() {
 void rejects_special_keeper_moves() {
     const auto data = content();
     const auto ready = prepare_session_keeper_entry(entry(0, false));
-    rejects_unchanged(ready, [&] { resolve_prepared_session_keeper(ready, 2, 0, 3, data); });
+    require(resolve_prepared_session_keeper(ready, 2, 0, 3, data).keeper_decision->defense_action == 2,
+        "Ordinary AI side0 keeper action 2 was rejected");
+    rejects_unchanged(ready, [&] { resolve_prepared_session_keeper(ready, 1, 1, 3, data); });
     rejects_unchanged(ready, [&] { resolve_prepared_session_keeper(ready, 0, 128, 3, data); });
 }
 
@@ -147,7 +149,7 @@ void resolves_ai_choice_and_preserves_critical_bit() {
     require(decided.keeper_decision->defense_action == 3 &&
         decided.current.field.roster[11].stamina == 60,
         "Ordinary AI action 3 lost its choice or charged away stamina");
-    ai->rows[0].fill(0x22);
+    ai->rows[0].fill(0x44);
     rejects_unchanged(ready, [&] { resolve_session_ai_keeper(ready, data); });
     ai->rows[0].fill(0);
     ai->special_options[0][0] = 130;

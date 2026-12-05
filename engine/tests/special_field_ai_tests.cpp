@@ -142,7 +142,7 @@ void legacy_ordinary_path_and_action_only_wrapper_remain_explicit() {
     auto defense=state(true);auto ordinary_content=content(0);ordinary_content.special_moves.reset();
     require(choose_field_encounter_defense(defense,12,ordinary_content)==1,"Old ordinary defense wrapper changed");
     rejects([&]{(void)choose_field_encounter_defense(defense,12,content(0));});
-    for(unsigned candidate:{7u,8u})rejects([&]{(void)choose_field_encounter_attack(s,content(candidate));});
+    rejects([&]{(void)choose_field_encounter_attack(s,content(9u));});
 }
 ShotContent scratch_content() {
     auto c=content(3);c.field_players.ordinary.fill(0);c.field_players.skills.resize(1);

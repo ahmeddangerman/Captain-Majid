@@ -76,10 +76,11 @@ void pass_target(const PhaseSessionState& s) {
 }
 bool is_away_keeper_goal_mouth_outlet_position(const PhaseSessionState& s) noexcept {
     const auto& f=s.current.field;
-    return s.lifecycle && s.phase==P::keeper_possession && f.side==11 && f.ball_owner==11 &&
+    return s.lifecycle && s.phase==P::keeper_possession &&
+        f.side==11 && f.ball_owner==11 &&
         s.action && s.action->action==1 && s.recovery && !s.recovery->attack_subtype &&
         !s.action->auxiliary && f.ball_x==f.keepers[1].penalty_duration &&
-        f.ball_x>=208 && f.ball_y>=80 && f.ball_y<176 && f.ball_cell==255;
+        (f.ball_x>=208 || f.ball_x<48) && f.ball_y>=80 && f.ball_y<176 && f.ball_cell==255;
 }
 }
 bool is_home_area_shot_session_state(const PhaseSessionState& s) noexcept {
@@ -264,7 +265,8 @@ void validate_home_area_shot_continuation_state(const PhaseSessionState& s) {
         for(const auto& player:f.motion)if(player.status)wrong();
         for(const auto& keeper:f.keepers)if(keeper.penalty || keeper.stun)wrong();
     }
-    if(s.action->action==1 && (p==P::keeper_possession || p==P::keeper_outlet_pending)) {
+    if(s.action->action==1 && (p==P::keeper_outlet_pending ||
+       (p==P::keeper_possession && (!s.lifecycle || !s.area_contact || s.area_contact->result!=3)))) {
         if(f.side!=11 || f.ball_owner!=11 || s.recovery->opposing_player!=11 || s.recovery->attack_subtype ||
            s.action->auxiliary || f.ball_x!=f.keepers[1].penalty_duration ||
            (!is_away_keeper_goal_mouth_outlet_position(s) &&

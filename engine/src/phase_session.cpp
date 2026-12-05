@@ -231,7 +231,9 @@ void validate_corner_restart(const PhaseSessionState& s) {
     p!=FieldSessionPhase::restart_action_poll && p!=FieldSessionPhase::restart_attack_prepare && p!=FieldSessionPhase::period_end)
   throw std::invalid_argument("Unsupported corner operation boundary");
  if(f.ball_owner<=f.side || f.ball_owner>f.side+10 ||
-    ((taker || editor || p==FieldSessionPhase::restart_formation_confirm || f.side) && s.action->cursor!=6 && s.action->cursor!=7) ||
+    ((!f.side && (taker || editor || p==FieldSessionPhase::restart_formation_confirm)) ?
+     (s.action->cursor!=6 && s.action->cursor!=7) :
+     (f.side && (s.action->cursor<6 || s.action->cursor>9))) ||
     !c.cursor624 || (c.recipient5fc && *c.recipient5fc>21 && *c.recipient5fc!=255))
   throw std::invalid_argument("Corner requires its actual taker, formation and physical scratch");
  if(taker) {
@@ -261,7 +263,7 @@ void validate_corner_restart(const PhaseSessionState& s) {
   throw std::invalid_argument("Corner pass target has invalid actual menu or candidate scratch");
  if((prepared || flight || p==FieldSessionPhase::restart_attack_prepare) && s.action->action>1)
   throw std::invalid_argument("Corner delivery requires its actual pass or shot action");
- if(prepared && (s.recovery->attack_subtype&127u))
+ if(prepared && (s.recovery->attack_subtype&127u) && (!s.lifecycle || s.action->action!=0 || (s.recovery->attack_subtype&63u)>=64))
   throw std::invalid_argument("Corner ordinary delivery has an unsupported special subtype");
  if(p==FieldSessionPhase::restart_flight_setup || flight) {
   if(!s.area_ai_target || s.area_ai_target->cell>=240 || !s.shot_flight ||
@@ -662,8 +664,12 @@ void validate_boundary_restart_session(const PhaseSessionState& s) {
     (!foul && s.area_contact && !contact_history) || bool(s.restart_options)!=options)
   throw std::invalid_argument("General restart has conflicting active contexts");
  if(contact_stage){validate_restart_contact(s);return;}
- if(contact_history && (s.area_sequence_result>1 || s.area_contact->result!=s.area_sequence_result ||
-    !s.area_defender_cursor || s.area_contact->cursor+1u!=s.area_defender_cursor || f.selected_defenders))
+ const bool blocked_return=(s.phase==FieldSessionPhase::restart_area_entry ||
+   s.phase==FieldSessionPhase::restart_possession_pending || s.phase==FieldSessionPhase::restart_control_entry) &&
+  s.area_sequence_result==2 && s.area_contact->result==2 && s.area_contact->cursor==s.area_defender_cursor && !f.selected_defenders;
+ if(contact_history && !blocked_return &&
+    (s.area_sequence_result>1 || s.area_contact->result!=s.area_sequence_result ||
+     !s.area_defender_cursor || s.area_contact->cursor+1u!=s.area_defender_cursor || f.selected_defenders))
   throw std::invalid_argument("Restart goal return has an uncompleted defender contact");
  // Completed foul choices/contact and previous numeric flight bytes are inactive.
  // The original entry does not clear them or require a current comparator match.
@@ -696,7 +702,7 @@ void validate_boundary_restart_session(const PhaseSessionState& s) {
   const bool setup=p==FieldSessionPhase::restart_flight_setup;
   const bool direct_setup=setup && s.special_move_context && !s.ball_trajectory &&
    f.selected_defenders==1 && s.scheduling->selected_ids[0]==f.side;
-  const bool area_setup=setup && s.special_move_context && s.human_defense_choices && !direct_setup;
+  const bool area_setup=setup && s.special_move_context && s.human_defense_choices && f.selected_defenders && !direct_setup;
   const bool returning=p==FieldSessionPhase::restart_area_entry || p==FieldSessionPhase::restart_possession_pending ||
    p==FieldSessionPhase::restart_control_entry;
   if((!setup && !returning && p!=FieldSessionPhase::restart_flight_ready && p!=FieldSessionPhase::restart_flight_callback &&
@@ -711,7 +717,8 @@ void validate_boundary_restart_session(const PhaseSessionState& s) {
   if(setup) {
    if(f.ball_owner!=f.side || (area_setup?!f.selected_defenders:
       direct_setup?false:
-      (f.selected_defenders!=1 || s.scheduling->selected_ids[0]!=f.side || f.elapsed)) ||
+      ((f.selected_defenders!=1 && !(s.lifecycle && !f.selected_defenders)) ||
+       (f.selected_defenders==1 && s.scheduling->selected_ids[0]!=f.side) || f.elapsed)) ||
       f.ball_cell!=field_cell_at(f.ball_x,f.ball_y) || (s.ball_trajectory && ((s.ball_trajectory->x>>8)!=f.ball_x ||
       (s.ball_trajectory->y>>8)!=f.ball_y)))
     throw std::invalid_argument("Keeper outlet setup must precede actual E73E prefix clearing");
@@ -1215,6 +1222,7 @@ bool inactive_classic_choices_on_return(const PhaseSessionState& state) noexcept
    state.phase==FieldSessionPhase::period_end ||
    state.phase==FieldSessionPhase::keeper_interaction ||
    state.phase==FieldSessionPhase::story_transition ||
+   state.phase==FieldSessionPhase::special_callback ||
    state.phase==FieldSessionPhase::player_control || state.phase==FieldSessionPhase::ordinary_pass_control_entry ||
    state.phase==FieldSessionPhase::ball_recovery || state.phase==FieldSessionPhase::recovered_owner ||
    state.phase==FieldSessionPhase::keeper_area_recovered_owner ||
@@ -1263,7 +1271,8 @@ bool is_retained_defense_action_inactive(const PhaseSessionState& s) noexcept {
  if(s.lifecycle && s.action && !s.action->menu_route && s.control && s.recovery && s.scheduling && s.experience &&
     (s.phase==FieldSessionPhase::control_ready || s.phase==FieldSessionPhase::player_control ||
      s.phase==FieldSessionPhase::control_clock_pending || s.phase==FieldSessionPhase::field_round_pending ||
-     s.phase==FieldSessionPhase::ai_cell_decision) &&
+     s.phase==FieldSessionPhase::ai_cell_decision || s.phase==FieldSessionPhase::control_added_time ||
+     s.phase==FieldSessionPhase::goal_area_action) &&
     !s.pending && !s.area_contact && !s.keeper_decision && !s.shot_progress && !s.keeper_area && !s.area_defense &&
     !s.ordinary_pass_defenses && !s.shot_flight && !s.ball_trajectory && !s.clearance_flight && !s.clearance_race &&
     !s.area_ai_target && !s.ordinary_pass_candidates && !s.ordinary_pass_recipient &&
@@ -1320,7 +1329,8 @@ bool is_retained_defense_action_inactive(const PhaseSessionState& s) noexcept {
  const bool field_control=p==FieldSessionPhase::player_control || p==FieldSessionPhase::keeper_interaction || p==FieldSessionPhase::control_ready ||
   p==FieldSessionPhase::control_clock_pending || p==FieldSessionPhase::field_round_pending ||
   p==FieldSessionPhase::ai_cell_decision || p==FieldSessionPhase::action_menu_pending ||
-  p==FieldSessionPhase::human_action_menu || p==FieldSessionPhase::attack_choice_pending || p==FieldSessionPhase::period_end;
+  p==FieldSessionPhase::human_action_menu || p==FieldSessionPhase::attack_choice_pending ||
+  p==FieldSessionPhase::special_callback || p==FieldSessionPhase::period_end;
  if(p==FieldSessionPhase::player_control && s.saved_ball_flight_flag==1 && s.area_sequence_result==3 &&
     s.area_defender_cursor<s.current.field.selected_defenders &&
     (!s.scheduling || !s.recovery ||
@@ -1380,7 +1390,7 @@ void validate_phase_session(const PhaseSessionState& state) {
             !s.area_special_pressed && !s.area_special_option && !s.area_special_decision;
     };
     if(is_saved_classic_control(state)){validate_saved_classic_control(state);return;}
-    if(inactive_special_cursor(state) && state.action && state.action->action<=3 &&
+    if(inactive_special_cursor(state) && state.action && state.action->action<=6 &&
        !is_home_area_shot_continuation_state(state) && !is_opponent_area_shot_session_continuation(state)) {
         // $D9DC / $D862 leave $0625 physically in RAM across return to control.
         auto normalized=state;normalized.area_special_cursor=0;
@@ -1408,13 +1418,18 @@ void validate_phase_session(const PhaseSessionState& state) {
                (menu.name_space==SpecialMoveNamespace::field_attack?
                 (state.phase!=FieldSessionPhase::attack_choice_pending || state.current.field.side ||
                  menu.actor_slot!=state.current.field.ball_owner || menu.action!=state.action->action):
-                (state.phase!=FieldSessionPhase::field_contact_pending || state.current.field.side!=11)))
+                ((state.phase!=FieldSessionPhase::field_contact_pending &&
+                  !(state.phase==FieldSessionPhase::keeper_area_defense_preparation &&
+                    is_saved_classic_away_area_menu(state))) ||
+                 state.current.field.side!=11)))
                 throw std::invalid_argument("Special move menu disagrees with its current owning caller");
             if(menu.name_space==SpecialMoveNamespace::field_defense) {
                 const auto slot=state.action->cursor;
-                if(!state.scheduling || !state.human_defense_choices || slot>=state.current.field.selected_defenders ||
+                const bool away_area=state.phase==FieldSessionPhase::keeper_area_defense_preparation;
+                if(!state.scheduling || (away_area?!state.area_defense:!state.human_defense_choices) ||
+                   slot>=state.current.field.selected_defenders ||
                    slot>=state.scheduling->selected_ids.size() || state.scheduling->selected_ids[slot]!=menu.actor_slot ||
-                   state.human_defense_choices->actions[slot]!=menu.action ||
+                   (away_area?state.area_defense->actions[slot]:state.human_defense_choices->actions[slot])!=menu.action ||
                    (menu.chooser.result && *menu.chooser.result!=128u &&
                     (!context.defense_subtype43e || *context.defense_subtype43e!=*menu.chooser.result)))
                     throw std::invalid_argument("Special defense menu lost its selected defender or raw return");
@@ -1438,6 +1453,11 @@ void validate_phase_session(const PhaseSessionState& state) {
         }
     }
     if(is_saved_classic_away_area_menu(state)){
+        if(state.special_move_context && state.special_move_context->menu) {
+            auto outer=state;outer.special_move_context->menu.reset();outer.special_move_context->prepared_strength32.reset();
+            if(inactive_special_cursor(outer))outer.area_special_cursor=0;
+            validate_saved_classic_away_area_menu(outer);return;
+        }
         if(inactive_special_cursor(state)) {
             auto normalized=state;normalized.area_special_cursor=0;validate_saved_classic_away_area_menu(normalized);return;
         }
@@ -1602,7 +1622,8 @@ void validate_phase_session(const PhaseSessionState& state) {
     if(state.boundary_restart &&
        (state.boundary_restart->caller==BoundaryRestartCaller::goal_kick ||
         state.boundary_restart->caller==BoundaryRestartCaller::corner ||
-        state.boundary_restart->caller==BoundaryRestartCaller::field_foul) &&
+        state.boundary_restart->caller==BoundaryRestartCaller::field_foul ||
+        state.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet) &&
        state.area_contact && state.area_contact->result==2 &&
        (state.phase==FieldSessionPhase::restart_possession_pending || state.phase==FieldSessionPhase::restart_control_entry)) {
         auto recovery=state;recovery.phase=FieldSessionPhase::restart_area_entry;
@@ -2238,7 +2259,7 @@ void validate_phase_session(const PhaseSessionState& state) {
         state.area_defense->actions[state.action->cursor-((phase==77 && state.area_special_decision && state.area_special_decision->status==0)?1u:0u)]!=2)))
         throw std::invalid_argument("Special chooser requires its captured option and action2");
     const bool inactive_ordinary_special_cursor=!state.area_special_pressed &&
-        !state.area_special_option && !state.area_special_decision && state.action && state.action->action<=3 &&
+        !state.area_special_option && !state.area_special_decision && state.action && state.action->action<=6 &&
         state.recovery && state.control && state.scheduling && state.experience &&
         state.current.field.ball_owner>state.current.field.side && state.current.field.ball_owner<=state.current.field.side+10 &&
         !(phase>=73 && phase<=77);
@@ -2499,13 +2520,13 @@ void validate_phase_session(const PhaseSessionState& state) {
         (state.action->action==1 || state.action->action==3) && !state.current.field.selected_defenders &&
         ordinary_field_owner;
     const bool inactive_pass_cursor=(phase==0 || phase==1 || phase==2 || phase==4 || phase==6 || pass_goal_area_handoff ||
-        (phase>=9 && phase<=13) || phase==15 || phase==16 || phase==18 || phase==19) &&
+        (phase>=9 && phase<=13) || (phase>=15 && phase<=19)) &&
         state.saved_ball_flight_flag==1 && state.area_defender_cursor<=5 &&
         state.action && state.control && state.recovery && state.experience &&
         !state.area_contact && !state.ordinary_pass_defenses && !state.area_defense &&
         !state.shot_progress && !state.shot_flight && !state.ball_trajectory;
     const bool inactive_field_cursor=(phase==0 || phase==1 || phase==2 || phase==4 || phase==5 || phase==6 || phase==7 ||
-        (phase>=9 && phase<=13) || phase==15 || phase==16 || phase==18 || phase==19 || phase==20) &&
+        (phase>=9 && phase<=13) || (phase>=15 && phase<=20)) &&
         ordinary_field_owner && state.action && state.action->action<=3 && state.control && state.recovery &&
         state.scheduling && state.experience && state.saved_ball_flight_flag<=1 &&
         !(phase==7 && (state.action->action==1 || state.action->action==3) &&
@@ -2874,7 +2895,7 @@ void validate_phase_session(const PhaseSessionState& state) {
     const bool kickoff_placed=phase>=61 && phase<=64;
     const bool kickoff_shot=phase==4 || (phase==508 || phase==509 || phase==510 || phase==511 || phase==512 || phase==513 || phase==514 || phase==515 || phase==516 || phase==517) || (phase>=415 && phase<=466) || phase==473 || phase==477 || phase==484 || (phase>=493 && phase<=498) || phase==350 || phase==352 || phase==353 || phase==354 || phase==355 || phase==356 || phase==357 || phase==358 || phase==359 || phase==360 || phase==361 || phase==362 || phase==363 || phase==364 || (phase>=365 && phase<=391) || score25_shot || extended_opponent || score23_human_pass || score24_dribble || score25_human_pass || (phase==111 || phase==112) || (phase>=194 && phase<=255) || phase==15 || phase==1 || phase==2 || phase==6 || phase==7 || (phase==8 && state.current.field.selected_defenders) || phase==27 || phase==43 || (phase>=45 && phase<=53) || (phase>=56 && phase<=60) || phase==95 || (phase>=150 && phase<=159) || phase==188 || phase==189 || area_flight || area_action4 || area_action6 || area_state;
     if((kickoff_placed && !state.kickoff_formation) ||
-       (!kickoff_placed && phase!=0 && phase!=5 && phase!=16 && !(phase>=9 && phase<=13) && !(phase>=18 && phase<=20) && !ordinary_human_target && !kickoff_shot && !(phase>=499 && phase<=503) && state.kickoff_formation))
+       (!kickoff_placed && phase!=0 && phase!=5 && phase!=16 && phase!=17 && !(phase>=9 && phase<=13) && !(phase>=18 && phase<=20) && !ordinary_human_target && !kickoff_shot && !(phase>=499 && phase<=503) && state.kickoff_formation))
         throw std::invalid_argument("Kickoff formation phase needs captured keeper positions");
     if (bool(state.kickoff_receiver)!=(phase>=62 && phase<=64) ||
         (state.kickoff_receiver && (*state.kickoff_receiver<=state.current.field.side ||

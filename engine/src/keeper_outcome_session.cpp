@@ -157,10 +157,11 @@ void validate_session_keeper_outcome_handoff(const PhaseSessionState& state) {
     const auto other_side = static_cast<std::uint8_t>(f.side ^ 11u);
     const auto actual_cell = field_cell_at(f.ball_x, f.ball_y);
     if(state.phase==Phase::keeper_outlet_entry) {
+        const bool stunned_entry=state.lifecycle && !f.selected_defenders && own_keeper.stun!=0;
         if(state.action->action || !field_player(f.ball_owner,other_side) ||
-           state.recovery->opposing_player!=f.side || f.selected_defenders!=1 ||
-           state.scheduling->selected_ids[0]!=f.side || f.elapsed ||
-           (state.recovery->attack_subtype&63u)<3)
+           state.recovery->opposing_player!=f.side ||
+           (!stunned_entry && (f.selected_defenders!=1 || state.scheduling->selected_ids[0]!=f.side)) ||
+           f.elapsed || (state.recovery->attack_subtype&63u)<3)
             throw std::invalid_argument("Direct keeper outlet entry lost its side-flipped shot or old owner");
     } else if (state.phase == Phase::goal_kickoff_pending) {
         if (!state.score || state.score->kickoff != 4 || state.current.clock.ball_mode || state.action->action ||
@@ -169,8 +170,11 @@ void validate_session_keeper_outcome_handoff(const PhaseSessionState& state) {
             (f.selected_defenders && state.scheduling->selected_ids[0] != f.side))
             throw std::invalid_argument("Keeper goal kickoff requires the conceding side and cleared keeper");
     } else if (state.phase == Phase::keeper_possession) {
+        const bool stunned_outlet=state.lifecycle && !f.selected_defenders && state.action->action==1 &&
+            state.area_sequence_result==1 && !own_keeper.stun;
         if (state.action->action > 1 || f.ball_owner != f.side || state.recovery->opposing_player != f.side ||
-            f.selected_defenders != 1 || state.scheduling->selected_ids[0] != f.side || own_keeper.stun || f.elapsed ||
+            (!stunned_outlet && (f.selected_defenders != 1 || state.scheduling->selected_ids[0] != f.side)) ||
+            own_keeper.stun || f.elapsed ||
             (state.action->action == 1 && (state.recovery->attack_subtype || state.action->auxiliary ||
              f.ball_cell != actual_cell || f.ball_x != own_keeper.penalty_duration)))
             throw std::invalid_argument("Keeper possession requires the caught ball or its positioned outlet");

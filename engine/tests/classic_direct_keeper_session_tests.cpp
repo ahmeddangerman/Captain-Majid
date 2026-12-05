@@ -343,13 +343,13 @@ void selector_and_common_helper_reject_missing_providers_and_unrepresentable_his
     auto c=chooser_content();c.ai_field_choice.reset();rejects([&]{(void)choose_classic_field_attack(away,c);});
     rejects([&]{(void)choose_classic_direct_keeper_ai(away,c);});
     c=chooser_content();c.ai_area_choice.reset();rejects([&]{(void)choose_classic_field_attack(away,c);});
-    c=chooser_content(7);rejects([&]{(void)choose_classic_field_attack(away,c);});
+    c=chooser_content(9);rejects([&]{(void)choose_classic_field_attack(away,c);});
     c=chooser_content();c.field_players.team_types.clear();rejects([&]{(void)choose_classic_direct_keeper_ai(away,c);});
     c=chooser_content();c.ai_keeper_choice.reset();rejects([&]{(void)choose_classic_direct_keeper_ai(home,c);});
     auto unknown=home;unknown.human_defense_choices.reset();unknown.area_defense.reset();validate_phase_session(unknown);
     const auto unknown_before=bytes(unknown);c=chooser_content();rejects([&]{(void)choose_classic_direct_keeper_ai(unknown,c);});
-    auto bad=home;bad.current.field.roster[11].type=35;validate_phase_session(bad);
-    rejects([&]{(void)choose_classic_direct_keeper_ai(bad,c);}); // Existing named GK5/6 provider limit stays explicit.
+    auto bad=home;bad.current.field.roster[11].type=0;c.goalkeepers.team_types.clear();validate_phase_session(bad);
+    rejects([&]{(void)choose_classic_direct_keeper_ai(bad,c);}); // Missing generic GK profile rejects atomically.
     require(bytes(away)==a && bytes(home)==h && bytes(unknown)==unknown_before,
         "Rejected selector/helper changed input or fabricated unknown partial HDC bytes");
 }
@@ -1040,6 +1040,40 @@ void GK_missing_observations_wrong_namespaces_pass_and_replays_reject_atomically
     rejects([&]{(void)prepare_classic_direct_keeper_defense(*tmp,*c);});
     require(bytes(*s)==before,"Rejected numeric comparison changed its actual GK preparation input");
 }
+void story_prelude_and_named_route3_keeper_checks() {
+    auto s=std::make_unique<PhaseSessionState>(choice_source(11));
+    s->scheduling->special_flags=0;s->recovery->special_owner_flags=0;
+    for(const auto candidate:{std::uint8_t{7},std::uint8_t{8}}) {
+        const auto c=std::make_unique<ShotContent>(chooser_content(candidate));
+        auto work=*s;
+        const auto chosen=choose_classic_field_attack(work,*c);
+        require(chosen.action==2 && chosen.raw_subtype==0 && chosen.story_candidate==candidate,
+            "Story prelude candidate did not select action2 story trigger");
+        work.current.clock.script_flags=64;
+        const auto script=apply_classic_field_ai_story_prelude(work,chosen.story_candidate);
+        require(script==std::optional<std::uint8_t>{candidate==7?std::uint8_t{21}:std::uint8_t{22}} &&
+            !(work.current.clock.script_flags&64u),
+            "Story prelude did not return original script or clear clock bit 6");
+        if(candidate==7) {
+            require(work.scheduling->special_flags==128 &&
+                work.current.field.roster[12].stamina==static_cast<std::uint16_t>((200u<<8)|128u) &&
+                work.current.field.roster[21].stamina==static_cast<std::uint16_t>((200u<<8)|128u),
+                "Candidate 7 prelude did not arm special_flags and away roster stamina");
+        } else {
+            require(work.recovery->special_owner_flags==128 &&
+                work.current.field.roster[12].stamina==static_cast<std::uint16_t>((201u<<8)|128u),
+                "Candidate 8 prelude did not arm special_owner_flags and roster12 stamina");
+        }
+        require(!apply_classic_field_ai_story_prelude(work,chosen.story_candidate),
+            "Story prelude repeated after its guard bit was already set");
+    }
+    auto home=std::make_unique<PhaseSessionState>(choice_source(0));
+    home->current.field.roster[11].type=35;
+    const auto kc=std::make_unique<ShotContent>(chooser_content(1,false));
+    const auto gk=choose_classic_direct_keeper_ai(*home,*kc);
+    require(gk.keeper_menu_action && (*gk.keeper_menu_action==5 || *gk.keeper_menu_action==6),
+        "Named route3 keeper did not support AI action5/6");
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]{
@@ -1084,7 +1118,8 @@ int main() {
         {"GK_arithmetic",zero_weak_wrap_threshold_and_state_clamps_follow_existing_direct_math},
         {"GK_postcheck",direct_foul_postcheck_is_unconditional_and_separate_from_classifier_and_VM},
         {"GK_codecs",GK_numeric_snapshots_keep_raw_history_and_validate_each_independent_boundary},
-        {"GK_atomic",GK_missing_observations_wrong_namespaces_pass_and_replays_reject_atomically}
+        {"GK_atomic",GK_missing_observations_wrong_namespaces_pass_and_replays_reject_atomically},
+        {"story_prelude_and_named_gk",story_prelude_and_named_route3_keeper_checks}
     };
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
     catch(const std::exception& error){++failed;std::cerr<<"FAIL "<<test.first<<": "<<error.what()<<'\n';}

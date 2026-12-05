@@ -6,6 +6,7 @@
 #include "captain/general_pass_session.hpp"
 #include "captain/goal_foul_session.hpp"
 #include "captain/foul_wall_session.hpp"
+#include "captain/special_move_phase.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -71,7 +72,13 @@ void select_corner_taker(BoundaryRestartAdvance& out,const BoundaryRestartObserv
   const auto chosen=choose_boundary_corner(s.action->cursor,f.random_first,*content.boundary_restart);
   s.action->cursor=chosen.formation;f.ball_owner=chosen.taker;
   s.recovery->attack_subtype=0;
-  if(chosen.candidate==1) {require_ordinary_restart_shot(s,content);s.action->action=0;}
+  if(chosen.candidate==1) {
+   if(content.special_moves) {
+    const auto options=session_special_move_options(s,f.ball_owner,SpecialMoveNamespace::field_attack,0,content);
+    s.recovery->attack_subtype=options.empty()?std::uint8_t{0}:options.front();
+   } else require_ordinary_restart_shot(s,content);
+   s.action->action=0;
+  }
   else {
    if(!content.ai_area_choice || chosen.recipient_row>=content.ai_area_choice->recipient_rows.size())
     throw std::invalid_argument("Corner selector9 requires its genuine owning recipient row");
@@ -476,7 +483,14 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    throw std::invalid_argument("Keeper outlet requires actual script58 postconditions and DF8B content");
   const auto recipient=actual_restart_recipient(s);
   const auto receiver=current_pass_receiver_position(f,recipient);
-  const auto computed=calculate_keeper_outlet_distance(f.ball_x,f.ball_y,receiver.cell,*distance);
+  const int target_x=52+8*(receiver.cell/12),target_y=84+8*(receiver.cell%12);
+  const auto dx=static_cast<unsigned>(target_x>=f.ball_x?target_x-f.ball_x:f.ball_x-target_x);
+  const auto dy=static_cast<unsigned>(target_y>=f.ball_y?target_y-f.ball_y:f.ball_y-target_y);
+  const auto band=(std::max)(dx,dy)/8u;
+  const auto computed=(s.lifecycle && f.ball_x<48 && f.ball_y>=80 && f.ball_y<176 &&
+   band>=distance->values.size())
+   ? distance->values.back()
+   : calculate_keeper_outlet_distance(f.ball_x,f.ball_y,receiver.cell,*distance);
   s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,receiver.cell,0};
   retire_session_area_counter_history(s);s.shot_flight=ShotFlightContext{computed,receiver.cell,26,false};
   caller.retained_distance62b=computed;s.saved_ball_flight_flag=1;

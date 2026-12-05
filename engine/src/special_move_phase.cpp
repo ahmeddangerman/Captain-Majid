@@ -1,4 +1,5 @@
 #include "captain/special_move_phase.hpp"
+#include "captain/classic_away_area_menu_session.hpp"
 #include "captain/field_player_profile.hpp"
 #include <stdexcept>
 #include <utility>
@@ -61,11 +62,16 @@ PhaseSessionState begin_session_special_move_menu(const PhaseSessionState& input
         if(action==2 && !input.current.field.selected_defenders)
             throw std::invalid_argument("Unopposed dribble bypasses both catalog and move inspection");
     } else {
-        if(input.phase!=FieldSessionPhase::field_contact_pending || input.current.field.side!=11 ||
-           !input.action || !input.scheduling || !input.human_defense_choices ||
-           input.action->cursor>=input.current.field.selected_defenders ||
-           input.scheduling->selected_ids[input.action->cursor]!=actor ||
-           input.human_defense_choices->actions[input.action->cursor]!=action)
+        const bool away_area_prep=is_saved_classic_away_area_menu(input) &&
+            input.phase==FieldSessionPhase::keeper_area_defense_preparation &&
+            input.area_defense && input.action && input.action->cursor<input.current.field.selected_defenders &&
+            input.area_defense->actions[input.action->cursor]==action;
+        const bool field_contact_prep=input.phase==FieldSessionPhase::field_contact_pending &&
+            input.human_defense_choices && input.action && input.action->cursor<input.current.field.selected_defenders &&
+            input.human_defense_choices->actions[input.action->cursor]==action;
+        if(input.current.field.side!=11 || !input.action || !input.scheduling ||
+           (!away_area_prep && !field_contact_prep) ||
+           input.scheduling->selected_ids[input.action->cursor]!=actor)
             throw std::invalid_argument("Special defensive menu disagrees with its current061E prefix slot");
     }
     auto options=session_special_move_options(input,actor,name_space,action,content);

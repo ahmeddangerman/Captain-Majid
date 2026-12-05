@@ -21,7 +21,8 @@ void validate_saved_classic_field_pass(const PhaseSessionState& s) {
     const auto& f=s.current.field;const auto& target=*s.area_ai_target;
     const auto& flight=*s.shot_flight;const auto& t=*s.ball_trajectory;
     const bool cached_entry=s.phase==FieldSessionPhase::ordinary_pass_flight_ready ||
-        s.phase==FieldSessionPhase::ordinary_pass_flight_arrival;
+        s.phase==FieldSessionPhase::ordinary_pass_flight_arrival ||
+        s.phase==FieldSessionPhase::ordinary_pass_received;
     if((f.side!=0 && f.side!=11) || f.ball_owner<=f.side || f.ball_owner>f.side+10u ||
         f.ball_cell>=240 || (cached_entry?field_cell_at(f.ball_x,f.ball_y)==255:
             field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell) ||

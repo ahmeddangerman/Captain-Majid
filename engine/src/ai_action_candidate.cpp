@@ -29,9 +29,8 @@ AiKeeperChoice choose_opponent_keeper_action(const FieldPlayerRecord& player,con
  if(row>=content.rows.size())throw std::invalid_argument("Unsupported keeper AI row");
  std::array<std::uint8_t,4> candidates{};for(unsigned i=0;i<4;++i)candidates[i]=content.rows[row][4*category+i];
  const auto action=choose_ai_action_candidate(candidates,random);
- // Original direct route3 uses generic keeper actions5/6 with subtype0.
- // Named profiles and other action/route combinations remain guarded.
- if(action>3 && !(route==3 && (action==5 || action==6) && player.type==0 && !(player.flags&128u)))
+ // Bank 28 $85B5-$8603 + Bank 29 $BA2E cat2 use actions 5/6 on direct route 3 for all keepers.
+ if(action>3 && !(route==3 && (action==5 || action==6)))
   throw std::invalid_argument("Unsupported keeper AI action");
  std::uint8_t subtype=0;
  if(action==0){if(player.type>=content.special_options.size())throw std::invalid_argument("Missing keeper special options");const auto options=content.special_options[player.type];if(options[0] || options[1])subtype=options[0];}

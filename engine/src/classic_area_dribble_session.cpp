@@ -45,7 +45,8 @@ void validate_classic_area_dribble_control(const PhaseSessionState& s) {
         s.clearance_flight || s.clearance_race || s.restart_options || s.sampled_field_pass || s.human_pass_cursor ||
         s.human_pass_steps || s.ordinary_pass_candidates || s.ordinary_pass_recipient || s.ordinary_pass_defenses ||
         s.keeper_decision || s.area_contact || s.area_pass_contact || s.area_special_option || s.area_special_decision ||
-        s.area_special_cursor || s.area_special_pressed || s.area_action4_restart || s.area_action4_restart_power ||
+        (s.lifecycle ? (s.area_special_cursor>8 && s.area_special_cursor!=64 && s.area_special_cursor!=65) : s.area_special_cursor!=0) ||
+        s.area_special_pressed || s.area_action4_restart || s.area_action4_restart_power ||
         s.area_action4_restart_pass_counter || s.kickoff_receiver)invalid();
     if(s.area_ai_target && (s.area_ai_target->recipient || s.area_ai_target->cell || s.area_ai_target->cost>1023))invalid();
     if(s.special_move_context) {
@@ -80,6 +81,12 @@ PhaseSessionState acknowledge_classic_area_dribble_encounters(const PhaseSession
     // written strength/cursors/HDC/blink, and this caller does not store5FE.
     s.recovery->ball_variant=0;s.action->menu_route=0;
     retain_session_area_counter(s);s.area_ai_target.reset();s.keeper_menu_action.reset();
-    s.phase=Phase::field_contact_pending;validate_saved_classic_control(s);return s;
+    s.phase=Phase::field_contact_pending;
+    if(!s.area_special_pressed && !s.area_special_option && !s.area_special_decision &&
+       (s.area_special_cursor<=8 || s.area_special_cursor==64 || s.area_special_cursor==65)) {
+        auto normalized=s;normalized.area_special_cursor=0;
+        validate_saved_classic_control(normalized);
+    } else validate_saved_classic_control(s);
+    return s;
 }
 }

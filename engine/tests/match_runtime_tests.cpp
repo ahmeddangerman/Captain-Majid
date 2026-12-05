@@ -8962,6 +8962,82 @@ static MR_NOINLINE void test_wave2_cluster1_and_2_regressions(const captain::Mat
  test_wave2_cluster2_skip_and_control_ready(input,*content);
 }
 
+static MR_NOINLINE void test_wave3_cluster3_and_4_regressions(const captain::MatchRuntimeState& input,const captain::MatchContent& original) {
+ using namespace captain;
+ auto content=std::make_unique<MatchContent>(original);
+ if(!content->data->movement) {
+  FieldPhaseContent fpc{};
+  fpc.geometry.direction_thresholds.fill(65535);
+  fpc.profiles.speeds.assign(4,{256,256});
+  content->data->movement=std::move(fpc);
+ }
+ if(!content->data->control_movement)content->data->control_movement=ControlMovementContent{};
+ if(!content->data->world_step)content->data->world_step=WorldStepContent{};
+ auto step_res=std::make_unique<MatchStepResult>();
+ {
+  auto st=std::make_unique<MatchRuntimeState>();
+  st->mode=MatchTimingMode::provisional_demo;st->demo_rng=1u;st->last_sequence=input.last_sequence;
+  st->session.current=input.session.current;st->session.score=input.session.score;
+  st->session.campaign=input.session.campaign;st->session.experience=ExperienceState{};
+  st->session.kickoff_formation=input.session.kickoff_formation;
+  st->session.lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  st->session.phase=FieldSessionPhase::field_round_pending;
+  st->session.current.field.side=0;st->session.current.field.ball_owner=8;
+  st->session.current.field.ball_x=132;st->session.current.field.ball_y=124;
+  st->session.current.field.ball_cell=field_cell_at(132,124);
+  st->session.current.field.movement_region=field_ball_region(132,124);
+  st->session.current.field.elapsed=1;st->session.current.field.selected_defenders=0;
+  for(unsigned id=1;id<=21;++id) {
+   if(id==11)continue;
+   if(id>=12)st->session.current.field.motion[field_motion_index(static_cast<std::uint8_t>(id))]={200u<<8,160u<<8,0,0};
+   st->session.current.field.roster[id].type=1;
+  }
+  st->session.current.field.motion[field_motion_index(8)]={132u<<8,124u<<8,0,0};
+  st->session.current.field.teams[1].defense_tactic=2;
+  st->session.current.field.roster[12].stamina=static_cast<std::uint16_t>((200u<<8)|128u);
+  st->session.scheduling=SchedulingContext{0,0,128,{}};
+  st->session.action=ActionContext{1,0,0,0,0,0,0,0};
+  st->session.recovery=RecoveryContext{0,0,0,0,0,0};
+  st->session.control=ControlContext{5,0,1,0,0,0,0};
+  mr_step_into(*step_res,*st,client_input(*st,0,0),*content);
+  if(step_res->unsupported || step_res->state.session.phase!=FieldSessionPhase::special_callback)
+   throw std::runtime_error("Wave3 special_flags&128 did not pause at special_callback phase 17 (got phase=" +
+    std::to_string(unsigned(step_res->state.session.phase)) + " unsup=" +
+    std::to_string(step_res->unsupported ? int(*step_res->unsupported) : -1) + " " + step_res->diagnostic + ")");
+  *st=step_res->state;
+  mr_step_into(*step_res,*st,client_input(*st,0,0),*content);
+  const auto& ns=step_res->state.session;
+  if(step_res->unsupported || ns.phase!=FieldSessionPhase::control_ready ||
+     ns.scheduling->special_flags!=0 || ns.current.field.teams[1].defense_tactic!=0 ||
+     (ns.current.field.roster[12].stamina&0xffu)!=0)
+   throw std::runtime_error("Wave3 special_callback Bank26:$904E cleanup did not clear special state into control_ready");
+ }
+ {
+  auto st=std::make_unique<MatchRuntimeState>();
+  st->mode=MatchTimingMode::provisional_demo;st->demo_rng=1u;st->last_sequence=input.last_sequence;
+  st->session.current=input.session.current;st->session.score=input.session.score;
+  st->session.campaign=input.session.campaign;st->session.experience=ExperienceState{};
+  st->session.lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  st->session.phase=FieldSessionPhase::control_ready;
+  st->session.current.field.side=0;st->session.current.field.ball_owner=3;
+  st->session.current.field.ball_x=116;st->session.current.field.ball_y=120;
+  st->session.current.field.ball_cell=field_cell_at(116,120);
+  st->session.current.field.selected_defenders=0;st->session.current.field.elapsed=0;
+  st->session.current.field.motion[field_motion_index(3)]={116u<<8,120u<<8,0,0};
+  st->session.scheduling=SchedulingContext{};
+  st->session.action=ActionContext{9,0,0,0,0,0,0,0};
+  st->session.recovery=RecoveryContext{0,0,0,0,0,0};
+  st->session.control=ControlContext{5,0,3,0,0,0,0};
+  st->session.boundary_restart=BoundaryRestartContext{BoundaryRestartCaller::goal_foul,std::nullopt,std::uint8_t{5},std::nullopt,std::nullopt,std::nullopt,std::nullopt,std::nullopt,false};
+  mr_step_into(*step_res,*st,client_input(*st,1,0),*content);
+  if(step_res->unsupported || step_res->state.session.boundary_restart ||
+     (step_res->state.session.action && step_res->state.session.action->action>6))
+   throw std::runtime_error("Wave3 retired goal_foul restart action>6 did not clean up before player_control");
+ }
+}
+
 int main(int argc,char** argv) try {
 #ifdef _WIN32
  _set_error_mode(_OUT_TO_STDERR);
@@ -9215,6 +9291,7 @@ int main(int argc,char** argv) try {
  test_flight_contact_active_added_time_e233(deferred_human_shot_test->identity);
  test_lifecycle_bypasses_legacy_recording_guards(deferred_retained_control_test->state,deferred_retained_control_test->content);
  test_wave2_cluster1_and_2_regressions(deferred_retained_control_test->state,deferred_retained_control_test->content);
+ test_wave3_cluster3_and_4_regressions(deferred_retained_control_test->state,deferred_retained_control_test->content);
  return result;
 } catch(const std::exception& e) {
  std::cerr<<"Match runtime test exception: "<<e.what()<<'\n';return 1;

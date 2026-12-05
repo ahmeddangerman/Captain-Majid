@@ -36,7 +36,7 @@ bool is_supported_session_keeper_choice(std::uint8_t side,std::uint8_t action,st
     const auto raw=subtype&63u;
     if(action==0)return side==0 || !raw;
     if(action==1)return !raw;
-    if(action==2)return side==11 && !raw;
+    if(action==2)return !raw;
     return action==3 && side==0 && !raw;
 }
 
@@ -190,7 +190,7 @@ PhaseSessionState resolve_prepared_session_keeper(const PhaseSessionState& input
     const auto& field = input.current.field;
     if (subtype>=64 || !is_supported_session_keeper_choice(field.side,action,subtype))
         throw std::invalid_argument("Unsupported keeper choice");
-    if(action==2 || subtype) {
+    if(subtype || (field.side==11 && action==2)) {
         if(!content.special_moves)throw std::invalid_argument("Special keeper choice requires its original typed provider");
         const auto raw_type=field.roster[field.side^11u].type;
         if(field.side==11) {

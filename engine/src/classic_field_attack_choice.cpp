@@ -66,6 +66,8 @@ ClassicFieldAttackChoice choose_classic_field_attack(const PhaseSessionState& in
             }
         } else if(choice.candidate==5 || choice.candidate==6) {
             out.action=0;out.raw_subtype=static_cast<std::uint8_t>(choice.candidate+7u);
+        } else if(choice.candidate==7 || choice.candidate==8) {
+            out.action=2;out.raw_subtype=0;out.story_candidate=choice.candidate;
         } else throw std::invalid_argument("Field AI story prelude requires its separate original continuation");
         return out;
     }
@@ -98,5 +100,24 @@ ClassicFieldAttackChoice choose_classic_field_attack(const PhaseSessionState& in
         out.action=3;out.recipient=recipient;out.cell=cell;
     } else throw std::invalid_argument("Unsupported original field AI carrier candidate");
     return out;
+}
+std::optional<std::uint8_t> apply_classic_field_ai_story_prelude(PhaseSessionState& s,std::optional<std::uint8_t> candidate) {
+    if(!candidate)return std::nullopt;
+    auto& f=s.current.field;
+    if(*candidate==7) {
+        if(s.scheduling && (s.scheduling->special_flags&128u))return std::nullopt;
+        if(s.scheduling)s.scheduling->special_flags=128u;
+        for(unsigned id=12;id<=21;++id)f.roster[id].stamina=static_cast<std::uint16_t>((200u<<8)|128u);
+        s.current.clock.script_flags&=0xbfu;
+        return std::uint8_t{21};
+    }
+    if(*candidate==8) {
+        if(s.recovery && (s.recovery->special_owner_flags&128u))return std::nullopt;
+        if(s.recovery)s.recovery->special_owner_flags=128u;
+        f.roster[12].stamina=static_cast<std::uint16_t>((201u<<8)|128u);
+        s.current.clock.script_flags&=0xbfu;
+        return std::uint8_t{22};
+    }
+    return std::nullopt;
 }
 }

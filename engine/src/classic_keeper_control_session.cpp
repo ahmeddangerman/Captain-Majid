@@ -50,6 +50,11 @@ ControlSetupResult prepare_classic_keeper_control(const PhaseSessionState& input
         out.state.special_move_context->retained_area_counter61a!=
             std::optional<std::uint8_t>{input.keeper_area->selection_counter})
         throw std::invalid_argument("Keeper control setup lost the transferred physical61A owner");
-    validate_saved_classic_control(out.state);return out;
+    if(!out.state.area_special_pressed && !out.state.area_special_option && !out.state.area_special_decision &&
+       (out.state.area_special_cursor<=8 || out.state.area_special_cursor==64 || out.state.area_special_cursor==65)) {
+        auto normalized=out.state;normalized.area_special_cursor=0;
+        validate_saved_classic_control(normalized);
+    } else validate_saved_classic_control(out.state);
+    return out;
 }
 }

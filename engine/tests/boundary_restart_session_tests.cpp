@@ -1382,6 +1382,51 @@ static void corner_and_foul_confirmation_without_prior_ai_target() {
    "Keeper outlet accepted or mutated a state without actual recipient5fc");
  }
 }
+static void cluster4_extended_corner_and_penalized_outlet_checks() {
+ try {
+  auto s=caught_keeper_outlet(0,4,84);
+  s.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  s.current.field.motion[field_motion_index(6)].x=(204u<<8)|17u;
+  s.current.field.motion[field_motion_index(6)].y=(172u<<8)|211u;
+  PassDistanceContent distance{};distance.values.fill(7);distance.values.back()=5;
+  BoundaryRestartObservation ack{};ack.presentation=BoundaryRestartPresentation{64,0,1};
+  const auto out=advance_boundary_restart(s,ack,{},&distance).state;
+  require(out.phase==FieldSessionPhase::restart_flight_setup && out.shot_flight && out.shot_flight->distance==5,
+   "Penalized keeper long outlet did not clamp pass-distance band in lifecycle");
+  roundtrip(out);
+ }catch(const std::exception& e){throw std::runtime_error(std::string("cluster4 sub1: ")+e.what());}
+ try {
+  auto setup=caught_keeper_outlet(0,4,109);
+  setup.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  setup.phase=FieldSessionPhase::restart_flight_setup;
+  setup.current.field.selected_defenders=0;setup.scheduling->selected_ids.fill(0);
+  setup.action->action=1;setup.recovery->attack_subtype=0;
+  setup.area_ai_target=PhaseSessionState::AreaAiTarget{6,109,0};
+  setup.shot_flight=ShotFlightContext{5,109,26,false};
+  setup.saved_ball_flight_flag=1;
+  setup.ball_trajectory->flags=1;
+  setup.special_move_context=SpecialMoveSessionContext{std::uint8_t{3}};
+  setup.human_defense_choices=HumanDefenseChoices{};
+  validate_phase_session(setup);
+ }catch(const std::exception& e){throw std::runtime_error(std::string("cluster4 sub2: ")+e.what());}
+ try {
+  auto blocked=caught_keeper_outlet(0,4,109);
+  blocked.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  blocked.phase=FieldSessionPhase::restart_possession_pending;
+  blocked.current.field.side=11;blocked.current.field.ball_owner=21;blocked.current.field.selected_defenders=0;
+  blocked.recovery->opposing_player=21;
+  blocked.current.field.ball_x=100;blocked.current.field.ball_y=120;
+  blocked.current.field.ball_cell=field_cell_at(100,120);
+  blocked.scheduling->selected_ids.fill(0);
+  blocked.area_defender_cursor=1;blocked.area_sequence_result=2;
+  blocked.area_contact=AreaContactContext{1,2,0,0,50,60,30,8,0,2,false};
+  blocked.saved_ball_flight_flag=1;
+  blocked.ball_trajectory=BallTrajectoryContext{100u<<8,120u<<8,0,0,0,1};
+  blocked.shot_flight=ShotFlightContext{5,109,26,false};
+  blocked.area_ai_target=PhaseSessionState::AreaAiTarget{6,109,0};
+  validate_phase_session(blocked);
+ }catch(const std::exception& e){throw std::runtime_error(std::string("cluster4 sub3: ")+e.what());}
+}
 int main(){try {
  keeper_outlet_ack_prepares_the_actual_pass_without_another_clock();
  corner_actions_prepare_once_and_use_actual_delivery_tails();
@@ -1404,6 +1449,7 @@ int main(){try {
  corner_pass_contact_and_receipt_use_the_actual_caller();
  corner_missing_dependencies_reject_atomically();
  corner_and_foul_confirmation_without_prior_ai_target();
+ cluster4_extended_corner_and_penalized_outlet_checks();
  goal_kick_defender_contact_preserves_saved_variant_and_clock();
  goal_kick_uses_current_keeper_without_energy_debit();
  for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {

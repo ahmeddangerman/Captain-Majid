@@ -279,7 +279,10 @@ FieldEncounterAdvance choose_field_encounter_attack(const PhaseSessionState& inp
  s.action->action=choice.action;s.recovery->attack_subtype=choice.raw_subtype;
  s.current.field.random_first=choice.random_first;s.area_ai_target.reset();
  if(choice.recipient && choice.cell)s.area_ai_target=PhaseSessionState::AreaAiTarget{*choice.recipient,*choice.cell};
- s.action->menu_route=0;out.boundary=FieldEncounterBoundary::attack_chosen;return checked(std::move(out));
+ s.action->menu_route=0;
+ if(const auto script=apply_classic_field_ai_story_prelude(s,choice.story_candidate))
+  out.presentation.push_back({ControlPresentationKind::script,*script});
+ out.boundary=FieldEncounterBoundary::attack_chosen;return checked(std::move(out));
 }
 FieldEncounterAdvance prepare_field_encounter_attack(const PhaseSessionState& input,const ShotContent& content) {
  phase(input,FieldSessionPhase::field_defense_menu);prefix(input,false);

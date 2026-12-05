@@ -131,7 +131,13 @@ void validate_saved_classic_away_area_menu(const PhaseSessionState& s) {
         s.area_action4_restart_pass_counter || s.area_pass_contact || s.kickoff_receiver)invalid();
     if(s.special_move_context) {
         const auto& c=*s.special_move_context;
-        if(c.menu || !has_special_move_context_data(c))invalid();
+        if(c.menu) {
+            if(s.phase!=Phase::keeper_area_defense_preparation || !s.area_defense || !s.action ||
+               s.action->cursor>=f.selected_defenders ||
+               c.menu->actor_slot!=s.scheduling->selected_ids[s.action->cursor] ||
+               c.menu->action!=s.area_defense->actions[s.action->cursor])invalid();
+            validate_special_move_menu_state(*c.menu);
+        } else if(!has_special_move_context_data(c))invalid();
     }
 }
 ActionMenuResult open_saved_classic_away_area_menu(const PhaseSessionState& input,

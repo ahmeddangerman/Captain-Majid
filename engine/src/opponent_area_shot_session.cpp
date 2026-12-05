@@ -366,7 +366,8 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
             // history represents their physical aliases at the next handoff.
             if(f.ball_owner || s.recovery->attack_subtype || s.action->auxiliary ||
                 (s.area_sequence_result!=1 && s.area_sequence_result!=3) || f.keepers[0].stun ||
-                f.ball_x!=f.keepers[0].penalty_duration)invalid();
+                ((!s.lifecycle || !s.area_contact || s.area_contact->result!=3) &&
+                 f.ball_x!=f.keepers[0].penalty_duration))invalid();
             if(s.area_contact) {
                 const auto& c=*s.area_contact;const auto& a=*s.special_move_context;
                 if(c.cursor>=4 || c.cursor!=s.area_defender_cursor || c.result!=3 ||

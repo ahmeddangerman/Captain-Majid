@@ -1305,7 +1305,24 @@ void handoff_ball_recovery_v6r6_and_outside_goal_area_runtime() {
             restarted.diagnostic.empty()?"Handoff boundary_restart failed 8CA4":restarted.diagnostic.c_str());
         direct_codecs_into(*scratch_ptr,restarted.state);
     }
-    // 2. Side-flipped rebound with keeper choice 2 clears incompatible retained_defense_action, and outside-box handoff closes in original_backed.
+    // 2. Side-flipped rebound clears incompatible retained_defense_action (0->11 action 3), and outside-box handoff closes in original_backed (11->0 action 2).
+    {
+        build_recovery(*s_ptr,MatchTimingMode::original_backed,0,132,124,3);auto& s=*s_ptr;
+        auto& f=s.session.current.field;
+        for(auto& p:f.motion){p.x=220u<<8;p.y=124u<<8;}
+        f.motion[field_motion_index(17)].x=132u<<8;f.motion[field_motion_index(17)].y=124u<<8;
+        f.random_first=0;f.random_second=0;
+        project_field_random_memory(f,s.random_memory);
+        direct_codecs_into(s,s);
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;
+        mc.area_shot_observation=AreaShotPipelineInput{};
+        mc.area_shot_observation->presentation=AreaShotPresentationObservation{0,0};
+        mc.area_shot_observation->random_values=std::array<std::uint8_t,2>{0,0};
+        step_into(*step_ptr,s,client_input(s,0,0,true),mc);const auto& step1=*step_ptr;
+        require(!step1.unsupported && step1.state.session.phase==FieldSessionPhase::recovered_owner &&
+            step1.state.session.current.field.side==11 && !step1.state.retained_defense_action,
+            step1.diagnostic.empty()?"Side-flipped 0->11 rebound failed validation":step1.diagnostic.c_str());
+    }
     {
         build_recovery(*s_ptr,MatchTimingMode::original_backed,11,132,124,2);auto& s=*s_ptr;
         auto& f=s.session.current.field;
@@ -1320,7 +1337,7 @@ void handoff_ball_recovery_v6r6_and_outside_goal_area_runtime() {
         mc.area_shot_observation->random_values=std::array<std::uint8_t,2>{0,0};
         step_into(*step_ptr,s,client_input(s,0,0,true),mc);const auto& step1=*step_ptr;
         require(!step1.unsupported && step1.state.session.phase==FieldSessionPhase::recovered_owner &&
-            step1.state.session.current.field.side==0 && !step1.state.retained_defense_action,
+            step1.state.session.current.field.side==0 && step1.state.retained_defense_action==std::uint8_t{2},
             step1.diagnostic.empty()?"Side-flipped rebound failed validation":step1.diagnostic.c_str());
         direct_codecs_into(*rec_ptr,step1.state);const auto& rec=*rec_ptr;
         const auto ack=client_input(rec,0,0,true);

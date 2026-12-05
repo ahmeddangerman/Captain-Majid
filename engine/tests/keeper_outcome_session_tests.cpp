@@ -367,9 +367,9 @@ void saves_and_outlets() {
 
 void rejected_decisions() {
     const auto content = outcome_content();
-    auto unsupported = decision(0, 3, 2);
+    auto unsupported = decision(11, 3, 3);
     rejects_unchanged(unsupported, [&] { resolve_session_keeper_outcome(unsupported, *unsupported.score, content); });
-    unsupported.keeper_decision->defense_action = 0;
+    unsupported = decision(0, 3, 0);
     unsupported.keeper_decision->defense_subtype = 64;
     rejects_unchanged(unsupported, [&] { resolve_session_keeper_outcome(unsupported, *unsupported.score, content); });
     unsupported.keeper_decision->defense_subtype = 0;
@@ -547,6 +547,34 @@ void original_driver(const char* pack_path) {
     }
     if (!std::cin.eof()) throw std::invalid_argument("Malformed original keeper checkpoint input");
 }
+void action2_side0_and_stunned_outlet_checks() {
+    const auto content=outcome_content();
+    auto action2=decision(0,3,2);
+    const auto res=resolve_session_keeper_outcome(action2,*action2.score,content);
+    require(res.state.phase==FieldSessionPhase::keeper_punch_recovery ||
+        res.state.phase==FieldSessionPhase::ball_recovery ||
+        res.state.phase==FieldSessionPhase::keeper_possession,
+        "Side0 ordinary keeper action2 did not resolve into a valid recovery phase");
+    roundtrip(res.state);
+    auto base=decision(0,1,0);
+    base.recovery->attack_subtype=131;
+    auto stunned=resolve_session_keeper_outcome(base,*base.score,content).state;
+    stunned.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+    stunned.current.field.selected_defenders=0;stunned.scheduling->selected_ids.fill(0);
+    stunned.current.field.keepers[1].stun=1;
+    stunned.phase=FieldSessionPhase::keeper_outlet_entry;
+    validate_phase_session(stunned);
+    roundtrip(stunned);
+    auto catch_base=decision(0,3,0);
+    auto outlet=resolve_session_keeper_outcome(catch_base,*catch_base.score,content).state;
+    outlet.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+    outlet.current.field.selected_defenders=0;outlet.scheduling->selected_ids.fill(0);
+    outlet.current.field.keepers[1].stun=0;
+    outlet.action->action=1;
+    outlet.area_sequence_result=1;
+    validate_phase_session(outlet);
+    roundtrip(outlet);
+}
 }
 
 int main(int argc, char** argv) {
@@ -565,6 +593,7 @@ int main(int argc, char** argv) {
         recovery_and_boundary();
         lifecycle_keeper_outcome_retains_full_inactive_defender_history();
         lifecycle_home_area_shot_flight_retires_61a_without_duplicate_error();
+        action2_side0_and_stunned_outlet_checks();
         std::cout << "General keeper outcome checks passed\n";
         return 0;
     } catch (const std::exception& error) {
