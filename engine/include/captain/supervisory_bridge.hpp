@@ -1,0 +1,132 @@
+#pragma once
+
+#include "captain/classic_agy_shader_presets.hpp"
+#include "captain/match_runtime.hpp"
+#include "captain/memory_arena.hpp"
+#include "captain/presentation_ecs.hpp"
+#include "captain/render_backend.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace captain {
+
+inline constexpr std::uint32_t kSupervisoryProtocolVersion = 1u;
+inline constexpr std::size_t kMaxSupervisoryLineBytes = 65536u;
+inline constexpr std::size_t kMaxSupervisoryPendingSendBytes = 512u * 1024u;
+inline constexpr std::size_t kMaxSupervisoryClients = 8u;
+
+inline constexpr int kJsonRpcParseError = -32700;
+inline constexpr int kJsonRpcInvalidRequest = -32600;
+inline constexpr int kJsonRpcMethodNotFound = -32601;
+inline constexpr int kJsonRpcInvalidParams = -32602;
+inline constexpr int kJsonRpcOriginalLockedOut = -32001;
+
+struct SupervisoryTelemetrySnapshot {
+    std::uint64_t frame_index = 0u;
+    double fps = 0.0;
+    std::uint16_t match_phase_id = 0u;
+    std::string match_phase_name{"field"};
+    std::uint16_t match_clock = 0u;
+    std::uint8_t home_goals = 0u;
+    std::uint8_t away_goals = 0u;
+    bool original_rules_locked = true;
+    RenderBackendKind active_backend = RenderBackendKind::software_reference;
+    std::string active_shader{"crisp_pixel"};
+    FrameScratchTelemetry frame_scratch{};
+    ArenaTelemetry match_persistent{};
+    std::size_t cached_stage_slices = 0u;
+    std::size_t ecs_transforms = 0u;
+    std::size_t ecs_point_lights = 0u;
+    std::size_t ecs_emitters = 0u;
+    std::size_t ecs_particles = 0u;
+    std::size_t ecs_boss_auras = 0u;
+};
+
+SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
+    const MatchRuntimeState& state,
+    const FrameScratchArena& frame_scratch,
+    const MatchPersistentArena& match_persistent,
+    const PresentationEcsWorld& ecs,
+    const IRenderBackend* backend,
+    const ClassicShaderPreset& active_shader,
+    double fps,
+    bool original_rules_locked);
+
+enum class SupervisoryCommandKind : std::uint8_t {
+    set_environment_lighting = 0,
+    spawn_point_light = 1,
+    clear_point_lights = 2,
+    trigger_particle_burst = 3,
+    set_shader_preset = 4
+};
+
+struct SupervisoryPointLightCommand {
+    EntityId entity_id = kDynamicFxEntityBase;
+    float x = 0.0f;
+    float y = 0.0f;
+    PointLight2D light{};
+};
+
+struct SupervisoryParticleBurstCommand {
+    float origin_x = 128.0f;
+    float origin_y = 120.0f;
+    std::uint32_t count = 16u;
+    ParticleEmitter2D spec{};
+};
+
+struct SupervisoryCommand {
+    SupervisoryCommandKind kind = SupervisoryCommandKind::set_environment_lighting;
+    EnvironmentLightingState lighting{};
+    SupervisoryPointLightCommand point_light{};
+    SupervisoryParticleBurstCommand particle_burst{};
+    ClassicShaderPreset shader_preset{};
+};
+
+// Applies a presentation command ONLY when original_rules_locked == false.
+// Never mutates MatchRuntimeState or gameplay rules.
+bool apply_supervisory_command(
+    const SupervisoryCommand& cmd,
+    PresentationEcsWorld& ecs,
+    IRenderBackend* backend,
+    ClassicShaderPreset& active_shader,
+    bool original_rules_locked);
+
+// Non-blocking 127.0.0.1 line-framed JSON-RPC 2.0 TCP supervisory bridge.
+// Presentation-only telemetry & Rebirth live-editing channel; Classic Original
+// gameplay rules lock out all visual mutation commands.
+class SupervisoryBridge {
+public:
+    explicit SupervisoryBridge(std::uint16_t port = 0u, bool original_rules_locked = true);
+    ~SupervisoryBridge();
+
+    SupervisoryBridge(const SupervisoryBridge&) = delete;
+    SupervisoryBridge& operator=(const SupervisoryBridge&) = delete;
+
+    bool start();
+    void stop() noexcept;
+    bool is_running() const noexcept;
+    std::uint16_t bound_port() const noexcept;
+
+    void set_original_rules_locked(bool locked) noexcept;
+    bool original_rules_locked() const noexcept;
+
+    void update_telemetry(const SupervisoryTelemetrySnapshot& snapshot);
+    void poll();
+
+    std::vector<SupervisoryCommand> drain_commands();
+    std::size_t connected_client_count() const noexcept;
+
+    std::string process_json_rpc_line(std::string_view line);
+    std::string serialize_telemetry_json(const SupervisoryTelemetrySnapshot& snapshot) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace captain

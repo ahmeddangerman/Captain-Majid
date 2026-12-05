@@ -1,0 +1,377 @@
+#pragma once
+
+#include "captain/classic_agy_shader_presets.hpp"
+#include "captain/classic_agy_sprite_pack.hpp"
+#include "captain/memory_arena.hpp"
+#include "captain/presentation_ecs.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#ifdef _WIN32
+#define CAPTAIN_GL_APIENTRY __stdcall
+#else
+#define CAPTAIN_GL_APIENTRY
+#endif
+
+namespace captain {
+
+inline constexpr std::size_t kDefaultRenderCommandChunkCapacity = 128u;
+inline constexpr std::size_t kMaxGpuPointLights = 16u;
+
+enum class RenderCommandType : std::uint8_t {
+    clear = 0,
+    draw_rect = 1,
+    draw_sprite_quad = 2,
+    set_environment_lighting = 3,
+    add_point_light = 4,
+    draw_particle = 5,
+    draw_boss_aura = 6,
+    set_camera_offset = 7,
+    set_shader_params = 8
+};
+
+struct RenderClearPayload {
+    ClassicRgbaColor color{};
+};
+
+struct RenderRectPayload {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    ClassicRgbaColor color{};
+    bool filled = true;
+    bool alpha_blend = true;
+};
+
+struct RenderSpriteQuadPayload {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 16.0f;
+    float h = 16.0f;
+    float anchor_x = 8.0f;
+    float anchor_y = 8.0f;
+    std::uint32_t sprite_key_hash = 0u;
+    ClassicRgbaColor tint{255u, 255u, 255u, 255u};
+    std::uint8_t team_id = 0u;
+    bool flip_x = false;
+    bool flip_y = false;
+};
+
+struct RenderPointLightPayload {
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 48.0f;
+    float intensity = 1.0f;
+    float r = 1.0f;
+    float g = 1.0f;
+    float b = 1.0f;
+};
+
+struct RenderParticlePayload {
+    float x = 0.0f;
+    float y = 0.0f;
+    float size_px = 2.0f;
+    ClassicRgbaColor color{};
+    bool additive = true;
+};
+
+struct RenderBossAuraPayload {
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 32.0f;
+    float intensity = 1.0f;
+    float phase_sec = 0.0f;
+    float pulse_hz = 3.0f;
+    ClassicRgbaColor primary{};
+    ClassicRgbaColor secondary{};
+};
+
+struct RenderCameraOffsetPayload {
+    float offset_x = 0.0f;
+    float offset_y = 0.0f;
+    float zoom_bias = 0.0f;
+};
+
+struct RenderShaderParamsPayload {
+    ClassicShaderPresetId preset_id = ClassicShaderPresetId::crisp_pixel;
+    float scanline_strength = 0.0f;
+    float mask_strength = 0.0f;
+    float curvature = 0.0f;
+    float bloom_strength = 0.0f;
+    float gamma = 2.2f;
+    float saturation = 1.0f;
+    float warmth = 0.0f;
+    float vignette_strength = 0.0f;
+};
+
+struct RenderCommand {
+    RenderCommandType type = RenderCommandType::clear;
+    std::uint16_t sort_layer = 0u;
+    union {
+        RenderClearPayload clear;
+        RenderRectPayload rect;
+        RenderSpriteQuadPayload sprite_quad;
+        EnvironmentLightingState lighting;
+        RenderPointLightPayload point_light;
+        RenderParticlePayload particle;
+        RenderBossAuraPayload boss_aura;
+        RenderCameraOffsetPayload camera_offset;
+        RenderShaderParamsPayload shader_params;
+    };
+
+    RenderCommand() noexcept : clear{} {}
+};
+
+struct RenderCommandChunk {
+    RenderCommand* items = nullptr;
+    std::uint32_t count = 0u;
+    std::uint32_t capacity = 0u;
+    RenderCommandChunk* next = nullptr;
+};
+
+// Frame-scoped command list whose storage is allocated exclusively inside FrameScratchArena.
+class RenderCommandList {
+public:
+    explicit RenderCommandList(
+        FrameScratchArena& arena,
+        std::size_t chunk_capacity = kDefaultRenderCommandChunkCapacity) noexcept;
+
+    void reset() noexcept;
+
+    bool push(const RenderCommand& cmd) noexcept;
+    bool push_clear(ClassicRgbaColor color) noexcept;
+    bool push_rect(int x, int y, int w, int h, ClassicRgbaColor color, bool filled = true, bool alpha_blend = true) noexcept;
+    bool push_sprite_quad(const RenderSpriteQuadPayload& payload, std::uint16_t sort_layer = 10u) noexcept;
+    bool push_environment_lighting(const EnvironmentLightingState& lighting) noexcept;
+    bool push_point_light(const RenderPointLightPayload& light) noexcept;
+    bool push_particle(const RenderParticlePayload& particle) noexcept;
+    bool push_boss_aura(const RenderBossAuraPayload& aura) noexcept;
+    bool push_camera_offset(float offset_x, float offset_y, float zoom_bias = 0.0f) noexcept;
+    bool push_shader_params(const ClassicShaderPreset& preset) noexcept;
+
+    std::size_t command_count() const noexcept { return total_count_; }
+    std::size_t chunk_count() const noexcept { return chunk_count_; }
+    const RenderCommandChunk* head_chunk() const noexcept { return head_; }
+
+    template <typename Fn>
+    void for_each(Fn&& fn) const {
+        for (const RenderCommandChunk* chunk = head_; chunk != nullptr; chunk = chunk->next) {
+            for (std::uint32_t i = 0u; i < chunk->count; ++i) {
+                fn(chunk->items[i]);
+            }
+        }
+    }
+
+private:
+    RenderCommandChunk* allocate_chunk() noexcept;
+
+    FrameScratchArena* arena_ = nullptr;
+    std::size_t chunk_capacity_ = kDefaultRenderCommandChunkCapacity;
+    RenderCommandChunk* head_ = nullptr;
+    RenderCommandChunk* tail_ = nullptr;
+    std::size_t total_count_ = 0u;
+    std::size_t chunk_count_ = 0u;
+};
+
+void populate_render_commands(
+    const PresentationEcsWorld& ecs,
+    RenderCommandList& out_commands,
+    int canvas_w,
+    int canvas_h,
+    ClassicRgbaColor pitch_clear_color = ClassicRgbaColor{28u, 112u, 48u, 255u});
+
+enum class RenderBackendKind : std::uint8_t {
+    software_reference = 0,
+    opengl_33_core = 1
+};
+
+struct RenderBackendCapabilities {
+    RenderBackendKind active_kind = RenderBackendKind::software_reference;
+    bool hardware_accelerated = false;
+    bool gl_33_context_available = false;
+    bool fell_back_to_software = false;
+    std::string diagnostic{};
+};
+
+class IRenderBackend {
+public:
+    virtual ~IRenderBackend() = default;
+
+    virtual RenderBackendKind kind() const noexcept = 0;
+    virtual RenderBackendCapabilities capabilities() const = 0;
+    virtual bool initialize(
+        int width,
+        int height,
+        ClassicPixelFormat format = ClassicPixelFormat::rgba8888) = 0;
+    virtual bool resize(int width, int height) = 0;
+    virtual bool set_shader_preset(const ClassicShaderPreset& preset) = 0;
+    virtual bool execute(const RenderCommandList& commands) = 0;
+    virtual const ClassicRgbaSurface* present_surface() const noexcept = 0;
+    virtual std::uint64_t compiled_shader_count() const noexcept = 0;
+};
+
+class SoftwareRenderBackend final : public IRenderBackend {
+public:
+    SoftwareRenderBackend() = default;
+
+    RenderBackendKind kind() const noexcept override { return RenderBackendKind::software_reference; }
+    RenderBackendCapabilities capabilities() const override;
+    bool initialize(
+        int width,
+        int height,
+        ClassicPixelFormat format = ClassicPixelFormat::rgba8888) override;
+    bool resize(int width, int height) override;
+    bool set_shader_preset(const ClassicShaderPreset& preset) override;
+    bool execute(const RenderCommandList& commands) override;
+    const ClassicRgbaSurface* present_surface() const noexcept override;
+    std::uint64_t compiled_shader_count() const noexcept override { return 0u; }
+
+    const ClassicRgbaSurface& raw_surface() const noexcept { return surface_; }
+    const ClassicShaderPreset& active_shader_preset() const noexcept { return shader_preset_; }
+
+private:
+    void apply_lighting_and_particles(
+        const EnvironmentLightingState& env,
+        const RenderPointLightPayload* lights,
+        std::size_t light_count,
+        const RenderParticlePayload* particles,
+        std::size_t particle_count,
+        float cam_x,
+        float cam_y);
+
+    int width_ = 0;
+    int height_ = 0;
+    ClassicPixelFormat format_ = ClassicPixelFormat::rgba8888;
+    ClassicRgbaSurface surface_{};
+    ClassicRgbaSurface post_surface_{};
+    bool post_surface_active_ = false;
+    ClassicShaderPreset shader_preset_{};
+};
+
+// Minimal OpenGL 3.3 Core function table allowing runtime probing or deterministic unit-test injection.
+struct Gl33FunctionTable {
+    using GLenum = unsigned int;
+    using GLuint = unsigned int;
+    using GLint = int;
+    using GLsizei = int;
+    using GLboolean = unsigned char;
+    using GLchar = char;
+    using GLfloat = float;
+    using GLbitfield = unsigned int;
+    using GLsizeiptr = std::ptrdiff_t;
+
+    const unsigned char* (CAPTAIN_GL_APIENTRY *glGetString)(GLenum name) = nullptr;
+    GLuint (CAPTAIN_GL_APIENTRY *glCreateShader)(GLenum type) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glShaderSource)(GLuint shader, GLsizei count, const GLchar* const* string, const GLint* length) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glCompileShader)(GLuint shader) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glGetShaderiv)(GLuint shader, GLenum pname, GLint* params) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDeleteShader)(GLuint shader) = nullptr;
+    GLuint (CAPTAIN_GL_APIENTRY *glCreateProgram)(void) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glAttachShader)(GLuint program, GLuint shader) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glLinkProgram)(GLuint program) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glGetProgramiv)(GLuint program, GLenum pname, GLint* params) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glUseProgram)(GLuint program) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDeleteProgram)(GLuint program) = nullptr;
+    GLint (CAPTAIN_GL_APIENTRY *glGetUniformLocation)(GLuint program, const GLchar* name) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glUniform1i)(GLint location, GLint v0) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glUniform1f)(GLint location, GLfloat v0) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glUniform2f)(GLint location, GLfloat v0, GLfloat v1) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glUniform3f)(GLint location, GLfloat v0, GLfloat v1, GLfloat v2) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glUniform4f)(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glGenVertexArrays)(GLsizei n, GLuint* arrays) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glBindVertexArray)(GLuint array) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDeleteVertexArrays)(GLsizei n, const GLuint* arrays) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glGenBuffers)(GLsizei n, GLuint* buffers) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glBindBuffer)(GLenum target, GLuint buffer) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glBufferData)(GLenum target, GLsizeiptr size, const void* data, GLenum usage) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDeleteBuffers)(GLsizei n, const GLuint* buffers) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glGenTextures)(GLsizei n, GLuint* textures) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glBindTexture)(GLenum target, GLuint texture) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glTexParameteri)(GLenum target, GLenum pname, GLint param) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glTexImage2D)(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void* pixels) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glTexSubImage2D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void* pixels) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDeleteTextures)(GLsizei n, const GLuint* textures) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glEnable)(GLenum cap) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDisable)(GLenum cap) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glBlendFunc)(GLenum sfactor, GLenum dfactor) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glViewport)(GLint x, GLint y, GLsizei width, GLsizei height) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glClearColor)(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glClear)(GLbitfield mask) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDrawArrays)(GLenum mode, GLint first, GLsizei count) = nullptr;
+
+    bool is_complete() const noexcept;
+};
+
+std::string emit_glsl_330_lighting_vertex_shader();
+std::string emit_glsl_330_lighting_fragment_shader();
+std::string emit_glsl_330_particle_vertex_shader();
+std::string emit_glsl_330_particle_fragment_shader();
+
+// Probes current OS OpenGL 3.3 Core context if available (no Vulkan SDK required).
+bool probe_current_gl33_table(Gl33FunctionTable& out_table, std::string& out_diagnostic);
+
+class OpenGl33RenderBackend final : public IRenderBackend {
+public:
+    OpenGl33RenderBackend();
+    explicit OpenGl33RenderBackend(const Gl33FunctionTable& custom_table);
+    ~OpenGl33RenderBackend() override;
+
+    OpenGl33RenderBackend(const OpenGl33RenderBackend&) = delete;
+    OpenGl33RenderBackend& operator=(const OpenGl33RenderBackend&) = delete;
+
+    RenderBackendKind kind() const noexcept override;
+    RenderBackendCapabilities capabilities() const override;
+    bool initialize(
+        int width,
+        int height,
+        ClassicPixelFormat format = ClassicPixelFormat::rgba8888) override;
+    bool resize(int width, int height) override;
+    bool set_shader_preset(const ClassicShaderPreset& preset) override;
+    bool execute(const RenderCommandList& commands) override;
+    const ClassicRgbaSurface* present_surface() const noexcept override;
+    std::uint64_t compiled_shader_count() const noexcept override { return compiled_shader_count_; }
+
+    bool is_using_software_fallback() const noexcept { return fallback_active_; }
+    std::uint64_t lighting_pass_count() const noexcept { return lighting_pass_count_; }
+    std::uint64_t particle_pass_count() const noexcept { return particle_pass_count_; }
+    std::uint64_t postprocess_pass_count() const noexcept { return postprocess_pass_count_; }
+
+private:
+    bool compile_all_pipelines();
+    bool compile_program(const std::string& vs_src, const std::string& fs_src, unsigned int& out_program);
+    void release_gl_resources() noexcept;
+    void activate_software_fallback(std::string reason);
+
+    Gl33FunctionTable gl_{};
+    bool has_custom_table_ = false;
+    bool gl_context_available_ = false;
+    bool fallback_active_ = true;
+    std::string diagnostic_{};
+
+    int width_ = 0;
+    int height_ = 0;
+    ClassicPixelFormat format_ = ClassicPixelFormat::rgba8888;
+    ClassicShaderPreset shader_preset_{};
+
+    unsigned int lighting_program_ = 0u;
+    unsigned int particle_program_ = 0u;
+    unsigned int postprocess_program_ = 0u;
+    unsigned int quad_vao_ = 0u;
+    unsigned int quad_vbo_ = 0u;
+    unsigned int scene_texture_ = 0u;
+
+    std::uint64_t compiled_shader_count_ = 0u;
+    std::uint64_t lighting_pass_count_ = 0u;
+    std::uint64_t particle_pass_count_ = 0u;
+    std::uint64_t postprocess_pass_count_ = 0u;
+
+    SoftwareRenderBackend software_backend_{};
+};
+
+std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);
+
+} // namespace captain

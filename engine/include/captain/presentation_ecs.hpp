@@ -1,0 +1,367 @@
+#pragma once
+
+#include "captain/match_runtime.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+namespace captain {
+
+using EntityId = std::uint32_t;
+
+inline constexpr EntityId kInvalidEntityId = 0u;
+inline constexpr EntityId kCameraEntityId = 1u;
+inline constexpr EntityId kEnvironmentEntityId = 2u;
+inline constexpr EntityId kBallEntityId = 100u;
+inline constexpr EntityId kFieldPlayerEntityBase = 101u;
+inline constexpr EntityId kDynamicFxEntityBase = 1000u;
+inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
+
+struct Transform2D {
+    float x = 0.0f;
+    float y = 0.0f;
+    float scale_x = 1.0f;
+    float scale_y = 1.0f;
+    float rotation_rad = 0.0f;
+    std::uint16_t z_layer = 0u;
+};
+
+struct Velocity2D {
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float damping = 1.0f;
+};
+
+struct SpriteQuad {
+    std::uint32_t sprite_key_hash = 0u;
+    float width = 16.0f;
+    float height = 16.0f;
+    float anchor_x = 8.0f;
+    float anchor_y = 8.0f;
+    std::uint32_t tint_rgba = 0xFFFFFFFFu;
+    std::uint8_t team_id = 0u;
+    bool flip_x = false;
+    bool flip_y = false;
+    bool visible = true;
+};
+
+struct ParticleEmitter2D {
+    float spawn_rate_hz = 0.0f;
+    float burst_remaining = 0.0f;
+    float lifetime_sec = 0.5f;
+    float speed_min = 12.0f;
+    float speed_max = 48.0f;
+    float spread_rad = 6.2831853f;
+    float size_px = 2.0f;
+    std::uint32_t color_start_rgba = 0xFFE080FFu;
+    std::uint32_t color_end_rgba = 0xFF401000u;
+    bool additive = true;
+    bool active = false;
+};
+
+struct PointLight2D {
+    float offset_x = 0.0f;
+    float offset_y = 0.0f;
+    float radius = 48.0f;
+    float intensity = 1.0f;
+    float r = 1.0f;
+    float g = 0.9f;
+    float b = 0.7f;
+    bool active = true;
+};
+
+struct EnvironmentLightingState {
+    float ambient_r = 1.0f;
+    float ambient_g = 1.0f;
+    float ambient_b = 1.0f;
+    float ambient_intensity = 1.0f;
+    float flash_alpha = 0.0f;
+    float flash_r = 1.0f;
+    float flash_g = 1.0f;
+    float flash_b = 1.0f;
+    float vignette_boost = 0.0f;
+    float desaturate = 0.0f;
+};
+
+struct CameraImpulse {
+    float shake_x = 0.0f;
+    float shake_y = 0.0f;
+    float trauma = 0.0f;
+    float decay_per_sec = 2.5f;
+    float zoom_bias = 0.0f;
+};
+
+struct BossMomentAura {
+    bool active = false;
+    std::uint8_t actor_id = 0u;
+    std::uint8_t tier = 0u;
+    float intensity = 0.0f;
+    float pulse_hz = 3.0f;
+    float phase_sec = 0.0f;
+    float radius = 32.0f;
+    std::uint32_t primary_rgba = 0xFFD700FFu;
+    std::uint32_t secondary_rgba = 0x00C8FFFFu;
+};
+
+struct Transform2DPool {
+    std::vector<EntityId> entities{};
+    std::vector<float> x{};
+    std::vector<float> y{};
+    std::vector<float> scale_x{};
+    std::vector<float> scale_y{};
+    std::vector<float> rotation_rad{};
+    std::vector<std::uint16_t> z_layer{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<Transform2D> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const Transform2D& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct Velocity2DPool {
+    std::vector<EntityId> entities{};
+    std::vector<float> vx{};
+    std::vector<float> vy{};
+    std::vector<float> damping{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<Velocity2D> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const Velocity2D& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct SpriteQuadPool {
+    std::vector<EntityId> entities{};
+    std::vector<std::uint32_t> sprite_key_hash{};
+    std::vector<float> width{};
+    std::vector<float> height{};
+    std::vector<float> anchor_x{};
+    std::vector<float> anchor_y{};
+    std::vector<std::uint32_t> tint_rgba{};
+    std::vector<std::uint8_t> team_id{};
+    std::vector<std::uint8_t> flip_x{};
+    std::vector<std::uint8_t> flip_y{};
+    std::vector<std::uint8_t> visible{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<SpriteQuad> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const SpriteQuad& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct ParticleEmitter2DPool {
+    std::vector<EntityId> entities{};
+    std::vector<float> spawn_rate_hz{};
+    std::vector<float> burst_remaining{};
+    std::vector<float> lifetime_sec{};
+    std::vector<float> speed_min{};
+    std::vector<float> speed_max{};
+    std::vector<float> spread_rad{};
+    std::vector<float> size_px{};
+    std::vector<std::uint32_t> color_start_rgba{};
+    std::vector<std::uint32_t> color_end_rgba{};
+    std::vector<std::uint8_t> additive{};
+    std::vector<std::uint8_t> active{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<ParticleEmitter2D> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const ParticleEmitter2D& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct PointLight2DPool {
+    std::vector<EntityId> entities{};
+    std::vector<float> offset_x{};
+    std::vector<float> offset_y{};
+    std::vector<float> radius{};
+    std::vector<float> intensity{};
+    std::vector<float> r{};
+    std::vector<float> g{};
+    std::vector<float> b{};
+    std::vector<std::uint8_t> active{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<PointLight2D> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const PointLight2D& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct EnvironmentLightingPool {
+    std::vector<EntityId> entities{};
+    std::vector<float> ambient_r{};
+    std::vector<float> ambient_g{};
+    std::vector<float> ambient_b{};
+    std::vector<float> ambient_intensity{};
+    std::vector<float> flash_alpha{};
+    std::vector<float> flash_r{};
+    std::vector<float> flash_g{};
+    std::vector<float> flash_b{};
+    std::vector<float> vignette_boost{};
+    std::vector<float> desaturate{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<EnvironmentLightingState> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const EnvironmentLightingState& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct CameraImpulsePool {
+    std::vector<EntityId> entities{};
+    std::vector<float> shake_x{};
+    std::vector<float> shake_y{};
+    std::vector<float> trauma{};
+    std::vector<float> decay_per_sec{};
+    std::vector<float> zoom_bias{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<CameraImpulse> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const CameraImpulse& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct BossMomentAuraPool {
+    std::vector<EntityId> entities{};
+    std::vector<std::uint8_t> active{};
+    std::vector<std::uint8_t> actor_id{};
+    std::vector<std::uint8_t> tier{};
+    std::vector<float> intensity{};
+    std::vector<float> pulse_hz{};
+    std::vector<float> phase_sec{};
+    std::vector<float> radius{};
+    std::vector<std::uint32_t> primary_rgba{};
+    std::vector<std::uint32_t> secondary_rgba{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<BossMomentAura> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const BossMomentAura& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
+struct ParticlePoolSoA {
+    std::vector<float> x{};
+    std::vector<float> y{};
+    std::vector<float> vx{};
+    std::vector<float> vy{};
+    std::vector<float> age_sec{};
+    std::vector<float> lifetime_sec{};
+    std::vector<float> size_px{};
+    std::vector<std::uint32_t> color_start_rgba{};
+    std::vector<std::uint32_t> color_end_rgba{};
+    std::vector<std::uint8_t> additive{};
+
+    std::size_t size() const noexcept { return x.size(); }
+    void clear() noexcept;
+};
+
+// Strictly read-only consumer of Classic simulation states/events.
+// Never mutates MatchRuntimeState or gameplay rules.
+class PresentationEcsWorld {
+public:
+    PresentationEcsWorld();
+
+    void reset() noexcept;
+
+    void sync_from_simulation(
+        const MatchRuntimeState& state,
+        const std::vector<MatchEvent>& events,
+        float dt_sec,
+        bool allow_rebirth_fx);
+
+    void sync_from_step_result(
+        const MatchStepResult& result,
+        float dt_sec,
+        bool allow_rebirth_fx);
+
+    void step_presentation(float dt_sec);
+
+    void spawn_particle_burst(
+        float origin_x,
+        float origin_y,
+        std::uint32_t count,
+        const ParticleEmitter2D& spec);
+
+    EnvironmentLightingState active_environment_lighting() const noexcept;
+    CameraImpulse active_camera_impulse() const noexcept;
+
+    const Transform2DPool& transforms() const noexcept { return transforms_; }
+    Transform2DPool& transforms() noexcept { return transforms_; }
+
+    const Velocity2DPool& velocities() const noexcept { return velocities_; }
+    Velocity2DPool& velocities() noexcept { return velocities_; }
+
+    const SpriteQuadPool& sprites() const noexcept { return sprites_; }
+    SpriteQuadPool& sprites() noexcept { return sprites_; }
+
+    const ParticleEmitter2DPool& emitters() const noexcept { return emitters_; }
+    ParticleEmitter2DPool& emitters() noexcept { return emitters_; }
+
+    const PointLight2DPool& point_lights() const noexcept { return point_lights_; }
+    PointLight2DPool& point_lights() noexcept { return point_lights_; }
+
+    const EnvironmentLightingPool& environment_lights() const noexcept { return environment_lights_; }
+    EnvironmentLightingPool& environment_lights() noexcept { return environment_lights_; }
+
+    const CameraImpulsePool& camera_impulses() const noexcept { return camera_impulses_; }
+    CameraImpulsePool& camera_impulses() noexcept { return camera_impulses_; }
+
+    const BossMomentAuraPool& boss_auras() const noexcept { return boss_auras_; }
+    BossMomentAuraPool& boss_auras() noexcept { return boss_auras_; }
+
+    const ParticlePoolSoA& particles() const noexcept { return particles_; }
+    ParticlePoolSoA& particles() noexcept { return particles_; }
+
+    std::uint64_t sync_count() const noexcept { return sync_count_; }
+
+private:
+    std::uint32_t next_visual_rand() noexcept;
+    float next_unit_float() noexcept;
+
+    Transform2DPool transforms_{};
+    Velocity2DPool velocities_{};
+    SpriteQuadPool sprites_{};
+    ParticleEmitter2DPool emitters_{};
+    PointLight2DPool point_lights_{};
+    EnvironmentLightingPool environment_lights_{};
+    CameraImpulsePool camera_impulses_{};
+    BossMomentAuraPool boss_auras_{};
+    ParticlePoolSoA particles_{};
+    std::uint32_t visual_rng_state_ = 0x9E3779B9u;
+    std::uint64_t sync_count_ = 0u;
+};
+
+} // namespace captain

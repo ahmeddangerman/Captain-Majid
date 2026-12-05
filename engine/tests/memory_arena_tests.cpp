@@ -1,0 +1,160 @@
+#include "captain/memory_arena.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace captain;
+
+std::size_t g_checks = 0u;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        throw std::runtime_error(msg);
+    }
+}
+
+void test_linear_arena_alignment_and_markers() {
+    LinearArena arena(4096u);
+    check(arena.is_cache_line_aligned(), "linear arena base must be 64-byte aligned");
+    check(arena.capacity() >= 4096u, "capacity must be at least requested bytes");
+
+    void* p1 = arena.allocate(13u);
+    check(p1 != nullptr, "first allocation succeeds");
+    check((reinterpret_cast<std::uintptr_t>(p1) % kCacheLineBytes) == 0u,
+        "default allocation is cache-line aligned");
+
+    void* p2 = arena.allocate(17u, 16u);
+    check(p2 != nullptr, "16-byte aligned allocation succeeds");
+    check((reinterpret_cast<std::uintptr_t>(p2) % 16u) == 0u, "16-byte alignment honored");
+
+    const std::size_t marker = arena.save_marker();
+    std::string_view s = arena.allocate_string("captain_majid_arena");
+    check(s == "captain_majid_arena", "arena string copy matches");
+    check(arena.used() > marker, "marker advances after string allocation");
+    arena.restore_marker(marker);
+    check(arena.used() == marker, "restore_marker rolls back used bytes");
+
+    // Non-power-of-two alignment and overflow must fail cleanly without corrupting state.
+    const std::size_t used_before = arena.used();
+    check(arena.allocate(32u, 24u) == nullptr, "invalid non-pow2 alignment rejected");
+    check(arena.allocate(1024u * 1024u) == nullptr, "oversized allocation rejected");
+    check(arena.used() == used_before, "failed allocations do not advance offset");
+    check(arena.telemetry().failed_allocations == 2u, "failed allocation count recorded");
+
+    // External unaligned buffer still produces 64-byte aligned arena base.
+    alignas(64) std::array<std::uint8_t, 512> raw{};
+    LinearArena ext(raw.data() + 3u, raw.size() - 3u);
+    check(!ext.owns_storage(), "external arena does not own storage");
+    check(ext.is_cache_line_aligned(), "external arena aligns base forward to 64 bytes");
+    void* p3 = ext.allocate(64u);
+    check(p3 != nullptr && (reinterpret_cast<std::uintptr_t>(p3) % kCacheLineBytes) == 0u,
+        "external allocation is 64-byte aligned");
+}
+
+void test_frame_scratch_arena_o1_reset_and_watermark() {
+    FrameScratchArena scratch(2048u);
+    scratch.begin_frame();
+    auto* arr = scratch.allocate_array<std::uint32_t>(128u);
+    check(arr != nullptr, "frame 1 array allocated");
+    scratch.end_frame();
+
+    const FrameScratchTelemetry t1 = scratch.telemetry();
+    check(t1.frame_index == 1u, "frame index increments");
+    check(t1.last_frame_bytes >= 512u, "last_frame_bytes tracks frame 1 usage");
+    check(t1.peak_frame_bytes == t1.last_frame_bytes, "peak equals frame 1 usage");
+
+    {
+        ScopedFrameScratchMarker scope(scratch);
+        void* tmp = scratch.allocate(256u);
+        check(tmp != nullptr, "scoped allocation succeeds");
+        (void)scope;
+    }
+
+    scratch.begin_frame();
+    check(scratch.raw_arena().used() == 0u, "begin_frame resets used bytes in O(1)");
+    void* small = scratch.allocate(64u);
+    check(small != nullptr, "frame 2 allocation succeeds");
+    scratch.end_frame();
+
+    const FrameScratchTelemetry t2 = scratch.telemetry();
+    check(t2.frame_index == 2u, "frame 2 index recorded");
+    check(t2.last_frame_bytes == 64u, "frame 2 last_frame_bytes reflects smaller frame");
+    check(t2.peak_frame_bytes >= 512u, "high-water mark persists across O(1) resets");
+    check(t2.arena.reset_count == 2u, "reset count increments");
+}
+
+void test_match_persistent_arena_34_stage_slice_cache() {
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    content->data->source_payload_sha256[0] = 0xABu;
+    content->data->source_payload_sha256[31] = 0xCDu;
+
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    auto prog = std::make_shared<ClassicProgressionContent>();
+    auto routes = std::make_shared<ClassicOriginalResultRoutes>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{
+            static_cast<std::uint8_t>(s + 1u),
+            static_cast<std::uint8_t>(s * 3u),
+            static_cast<std::uint8_t>(0xA0u + s)
+        };
+        prog->campaign_by_stage[s] = static_cast<std::uint8_t>(s / 6u);
+        routes->loss_destination[s] = static_cast<std::uint8_t>(s);
+        routes->win_event[s] = static_cast<std::uint8_t>(s + 10u);
+    }
+    content->data->classic_fixtures = catalog;
+    content->data->classic_progression = prog;
+    content->data->classic_result_routes = routes;
+
+    MatchPersistentArena persistent(256u * 1024u);
+    const MatchStageSliceCache* cache = persistent.build_stage_slice_cache(*content);
+    check(cache != nullptr, "34-stage slice cache builds successfully");
+    if (cache == nullptr) {
+        return;
+    }
+    check(cache->populated_stage_count == kMatchStageSliceCount, "all 34 stages populated");
+    check(cache->has_progression && cache->has_result_routes, "progression and routes cached");
+    check(cache->source_payload_sha256[0] == 0xABu && cache->source_payload_sha256[31] == 0xCDu,
+        "source sha256 copied");
+
+    const MatchStageSliceEntry* s17 = persistent.find_stage_slice(17u);
+    check(s17 != nullptr && s17->has_fixture_record && s17->fixture_record_size == 3u,
+        "stage 17 slice present");
+    if (s17 == nullptr || s17->fixture_record_data == nullptr) {
+        return;
+    }
+    check(s17->fixture_record_data[0] == 18u && s17->win_event == 27u,
+        "stage 17 fixture record and win event preserved");
+
+    auto stage_content = std::make_unique<MatchContent>();
+    check(persistent.populate_stage_match_content(17u, *content, *stage_content),
+        "populate_stage_match_content succeeds");
+    check(stage_content->data.has_value() &&
+          stage_content->data->selected_classic_stage == std::optional<std::uint8_t>(static_cast<std::uint8_t>(17u)),
+        "selected_classic_stage set to 17");
+    check(!content->data->selected_classic_stage.has_value(),
+        "source template MatchContent remains unmodified");
+
+    // Atomic rollback if arena is too small.
+    MatchPersistentArena tiny(128u);
+    check(tiny.build_stage_slice_cache(*content) == nullptr,
+        "undersized arena rejects 34-stage cache atomically");
+    check(tiny.stage_cache() == nullptr && tiny.telemetry().used_bytes == 0u,
+        "failed slice build rolls back marker to 0 bytes");
+}
+
+} // namespace
+
+int main() {
+    test_linear_arena_alignment_and_markers();
+    test_frame_scratch_arena_o1_reset_and_watermark();
+    test_match_persistent_arena_34_stage_slice_cache();
+    return g_checks > 0u ? 0 : 1;
+}

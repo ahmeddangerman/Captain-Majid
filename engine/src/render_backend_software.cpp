@@ -1,0 +1,545 @@
+#include "captain/render_backend.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace captain {
+namespace {
+
+std::uint8_t clamp_u8(float v) noexcept {
+    if (v <= 0.0f) {
+        return 0u;
+    }
+    if (v >= 255.0f) {
+        return 255u;
+    }
+    return static_cast<std::uint8_t>(v + 0.5f);
+}
+
+ClassicRgbaColor unpack_rrggbbaa(std::uint32_t rgba, float alpha_scale) noexcept {
+    ClassicRgbaColor c = ClassicRgbaColor::from_rgba_u32(rgba);
+    const float a = static_cast<float>(c.a) * std::max(0.0f, std::min(1.0f, alpha_scale));
+    c.a = clamp_u8(a);
+    return c;
+}
+
+ClassicRgbaColor lerp_rgba(std::uint32_t c0, std::uint32_t c1, float t) noexcept {
+    const ClassicRgbaColor a = ClassicRgbaColor::from_rgba_u32(c0);
+    const ClassicRgbaColor b = ClassicRgbaColor::from_rgba_u32(c1);
+    const float u = std::max(0.0f, std::min(1.0f, t));
+    return ClassicRgbaColor{
+        clamp_u8(static_cast<float>(a.r) + (static_cast<float>(b.r) - static_cast<float>(a.r)) * u),
+        clamp_u8(static_cast<float>(a.g) + (static_cast<float>(b.g) - static_cast<float>(a.g)) * u),
+        clamp_u8(static_cast<float>(a.b) + (static_cast<float>(b.b) - static_cast<float>(a.b)) * u),
+        clamp_u8(static_cast<float>(a.a) + (static_cast<float>(b.a) - static_cast<float>(a.a)) * u)
+    };
+}
+
+bool preset_requires_postprocess(const ClassicShaderPreset& preset) noexcept {
+    return preset.scanline_strength > 0.0f ||
+           preset.mask_strength > 0.0f ||
+           preset.curvature > 0.0f ||
+           preset.bloom_strength > 0.0f ||
+           std::abs(preset.gamma - 2.2f) > 0.001f ||
+           std::abs(preset.saturation - 1.0f) > 0.001f ||
+           std::abs(preset.warmth) > 0.001f ||
+           preset.vignette_strength > 0.0f;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// RenderCommandList (FrameScratchArena-backed)
+// ---------------------------------------------------------------------------
+
+RenderCommandList::RenderCommandList(FrameScratchArena& arena, std::size_t chunk_capacity) noexcept
+    : arena_(&arena),
+      chunk_capacity_(chunk_capacity > 0u ? chunk_capacity : kDefaultRenderCommandChunkCapacity) {}
+
+void RenderCommandList::reset() noexcept {
+    head_ = nullptr;
+    tail_ = nullptr;
+    total_count_ = 0u;
+    chunk_count_ = 0u;
+}
+
+RenderCommandChunk* RenderCommandList::allocate_chunk() noexcept {
+    if (arena_ == nullptr) {
+        return nullptr;
+    }
+    RenderCommandChunk* chunk = arena_->emplace<RenderCommandChunk>();
+    if (chunk == nullptr) {
+        return nullptr;
+    }
+    RenderCommand* items = arena_->allocate_array<RenderCommand>(chunk_capacity_, kCacheLineBytes);
+    if (items == nullptr) {
+        return nullptr;
+    }
+    chunk->items = items;
+    chunk->count = 0u;
+    chunk->capacity = static_cast<std::uint32_t>(chunk_capacity_);
+    chunk->next = nullptr;
+    if (tail_ == nullptr) {
+        head_ = chunk;
+        tail_ = chunk;
+    } else {
+        tail_->next = chunk;
+        tail_ = chunk;
+    }
+    ++chunk_count_;
+    return chunk;
+}
+
+bool RenderCommandList::push(const RenderCommand& cmd) noexcept {
+    if (tail_ == nullptr || tail_->count >= tail_->capacity) {
+        if (allocate_chunk() == nullptr) {
+            return false;
+        }
+    }
+    tail_->items[tail_->count++] = cmd;
+    ++total_count_;
+    return true;
+}
+
+bool RenderCommandList::push_clear(ClassicRgbaColor color) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::clear;
+    cmd.clear = RenderClearPayload{color};
+    return push(cmd);
+}
+
+bool RenderCommandList::push_rect(
+    int x,
+    int y,
+    int w,
+    int h,
+    ClassicRgbaColor color,
+    bool filled,
+    bool alpha_blend) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::draw_rect;
+    cmd.rect = RenderRectPayload{x, y, w, h, color, filled, alpha_blend};
+    return push(cmd);
+}
+
+bool RenderCommandList::push_sprite_quad(
+    const RenderSpriteQuadPayload& payload,
+    std::uint16_t sort_layer) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::draw_sprite_quad;
+    cmd.sort_layer = sort_layer;
+    cmd.sprite_quad = payload;
+    return push(cmd);
+}
+
+bool RenderCommandList::push_environment_lighting(const EnvironmentLightingState& lighting) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_environment_lighting;
+    cmd.lighting = lighting;
+    return push(cmd);
+}
+
+bool RenderCommandList::push_point_light(const RenderPointLightPayload& light) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::add_point_light;
+    cmd.point_light = light;
+    return push(cmd);
+}
+
+bool RenderCommandList::push_particle(const RenderParticlePayload& particle) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::draw_particle;
+    cmd.particle = particle;
+    return push(cmd);
+}
+
+bool RenderCommandList::push_boss_aura(const RenderBossAuraPayload& aura) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::draw_boss_aura;
+    cmd.boss_aura = aura;
+    return push(cmd);
+}
+
+bool RenderCommandList::push_camera_offset(float offset_x, float offset_y, float zoom_bias) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_camera_offset;
+    cmd.camera_offset = RenderCameraOffsetPayload{offset_x, offset_y, zoom_bias};
+    return push(cmd);
+}
+
+bool RenderCommandList::push_shader_params(const ClassicShaderPreset& preset) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_shader_params;
+    cmd.shader_params = RenderShaderParamsPayload{
+        preset.id,
+        preset.scanline_strength,
+        preset.mask_strength,
+        preset.curvature,
+        preset.bloom_strength,
+        preset.gamma,
+        preset.saturation,
+        preset.warmth,
+        preset.vignette_strength
+    };
+    return push(cmd);
+}
+
+void populate_render_commands(
+    const PresentationEcsWorld& ecs,
+    RenderCommandList& out_commands,
+    int canvas_w,
+    int canvas_h,
+    ClassicRgbaColor pitch_clear_color) {
+    out_commands.push_clear(pitch_clear_color);
+
+    const CameraImpulse cam = ecs.active_camera_impulse();
+    out_commands.push_camera_offset(cam.shake_x, cam.shake_y, cam.zoom_bias);
+    out_commands.push_environment_lighting(ecs.active_environment_lighting());
+
+    // Pitch chalk lines (visual presentation geometry).
+    if (canvas_w > 32 && canvas_h > 32) {
+        const ClassicRgbaColor line_color{236u, 244u, 236u, 180u};
+        out_commands.push_rect(16, 24, canvas_w - 32, canvas_h - 48, line_color, false, true);
+        out_commands.push_rect(canvas_w / 2 - 1, 24, 2, canvas_h - 48, line_color, true, true);
+    }
+
+    const auto& auras = ecs.boss_auras();
+    for (std::size_t i = 0u; i < auras.size(); ++i) {
+        if (auras.active[i] == 0u) {
+            continue;
+        }
+        const auto tx = ecs.transforms().read(auras.entities[i]);
+        if (!tx.has_value()) {
+            continue;
+        }
+        out_commands.push_boss_aura(RenderBossAuraPayload{
+            tx->x, tx->y, auras.radius[i], auras.intensity[i], auras.phase_sec[i], auras.pulse_hz[i],
+            ClassicRgbaColor::from_rgba_u32(auras.primary_rgba[i]),
+            ClassicRgbaColor::from_rgba_u32(auras.secondary_rgba[i])
+        });
+    }
+
+    const auto& sprites = ecs.sprites();
+    for (std::size_t i = 0u; i < sprites.size(); ++i) {
+        if (sprites.visible[i] == 0u) {
+            continue;
+        }
+        const auto tx = ecs.transforms().read(sprites.entities[i]);
+        if (!tx.has_value()) {
+            continue;
+        }
+        out_commands.push_sprite_quad(RenderSpriteQuadPayload{
+            tx->x, tx->y,
+            sprites.width[i] * tx->scale_x,
+            sprites.height[i] * tx->scale_y,
+            sprites.anchor_x[i],
+            sprites.anchor_y[i],
+            sprites.sprite_key_hash[i],
+            ClassicRgbaColor::from_rgba_u32(sprites.tint_rgba[i]),
+            sprites.team_id[i],
+            sprites.flip_x[i] != 0u,
+            sprites.flip_y[i] != 0u
+        }, tx->z_layer);
+    }
+
+    const auto& lights = ecs.point_lights();
+    for (std::size_t i = 0u; i < lights.size(); ++i) {
+        if (lights.active[i] == 0u) {
+            continue;
+        }
+        const auto tx = ecs.transforms().read(lights.entities[i]);
+        const float base_x = tx.has_value() ? tx->x : 0.0f;
+        const float base_y = tx.has_value() ? tx->y : 0.0f;
+        out_commands.push_point_light(RenderPointLightPayload{
+            base_x + lights.offset_x[i],
+            base_y + lights.offset_y[i],
+            lights.radius[i],
+            lights.intensity[i],
+            lights.r[i],
+            lights.g[i],
+            lights.b[i]
+        });
+    }
+
+    const auto& parts = ecs.particles();
+    for (std::size_t i = 0u; i < parts.size(); ++i) {
+        const float life = std::max(parts.lifetime_sec[i], 0.001f);
+        const float t = std::max(0.0f, std::min(1.0f, parts.age_sec[i] / life));
+        ClassicRgbaColor color = lerp_rgba(parts.color_start_rgba[i], parts.color_end_rgba[i], t);
+        color = unpack_rrggbbaa(color.to_rgba32_u32(), 1.0f - t);
+        // Re-pack explicitly because lerp_rgba returns RGBA components.
+        color.a = clamp_u8(255.0f * (1.0f - t));
+        out_commands.push_particle(RenderParticlePayload{
+            parts.x[i],
+            parts.y[i],
+            parts.size_px[i],
+            color,
+            parts.additive[i] != 0u
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SoftwareRenderBackend
+// ---------------------------------------------------------------------------
+
+RenderBackendCapabilities SoftwareRenderBackend::capabilities() const {
+    return RenderBackendCapabilities{
+        RenderBackendKind::software_reference,
+        false,
+        false,
+        false,
+        "Pure C++17 ClassicRgbaSurface software reference renderer"
+    };
+}
+
+bool SoftwareRenderBackend::initialize(int width, int height, ClassicPixelFormat format) {
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+        return false;
+    }
+    width_ = width;
+    height_ = height;
+    format_ = format;
+    surface_ = ClassicRgbaSurface::create(width, height, format);
+    post_surface_active_ = false;
+    return !surface_.empty();
+}
+
+bool SoftwareRenderBackend::resize(int width, int height) {
+    return initialize(width, height, format_);
+}
+
+bool SoftwareRenderBackend::set_shader_preset(const ClassicShaderPreset& preset) {
+    try {
+        validate_classic_shader_preset(preset);
+    } catch (...) {
+        return false;
+    }
+    shader_preset_ = preset;
+    return true;
+}
+
+void SoftwareRenderBackend::apply_lighting_and_particles(
+    const EnvironmentLightingState& env,
+    const RenderPointLightPayload* lights,
+    std::size_t light_count,
+    const RenderParticlePayload* particles,
+    std::size_t particle_count,
+    float cam_x,
+    float cam_y) {
+    const bool need_env_pass =
+        std::abs(env.ambient_r - 1.0f) > 0.001f ||
+        std::abs(env.ambient_g - 1.0f) > 0.001f ||
+        std::abs(env.ambient_b - 1.0f) > 0.001f ||
+        std::abs(env.ambient_intensity - 1.0f) > 0.001f ||
+        env.flash_alpha > 0.001f ||
+        env.vignette_boost > 0.001f ||
+        env.desaturate > 0.001f ||
+        light_count > 0u;
+
+    if (need_env_pass) {
+        const float inv_w = width_ > 0 ? (1.0f / static_cast<float>(width_)) : 0.0f;
+        const float inv_h = height_ > 0 ? (1.0f / static_cast<float>(height_)) : 0.0f;
+        const float amb_r = env.ambient_r * env.ambient_intensity;
+        const float amb_g = env.ambient_g * env.ambient_intensity;
+        const float amb_b = env.ambient_b * env.ambient_intensity;
+
+        for (int y = 0; y < height_; ++y) {
+            const float ny = (static_cast<float>(y) + 0.5f) * inv_h - 0.5f;
+            for (int x = 0; x < width_; ++x) {
+                ClassicRgbaColor px = surface_.get_pixel(x, y);
+                float lr = amb_r;
+                float lg = amb_g;
+                float lb = amb_b;
+
+                for (std::size_t li = 0u; li < light_count; ++li) {
+                    const RenderPointLightPayload& pl = lights[li];
+                    if (pl.radius <= 0.5f || pl.intensity <= 0.0f) {
+                        continue;
+                    }
+                    const float dx = static_cast<float>(x) - (pl.x + cam_x);
+                    const float dy = static_cast<float>(y) - (pl.y + cam_y);
+                    const float dist2 = dx * dx + dy * dy;
+                    const float r2 = pl.radius * pl.radius;
+                    if (dist2 < r2) {
+                        const float falloff = 1.0f - std::sqrt(dist2) / pl.radius;
+                        const float atten = falloff * falloff * pl.intensity;
+                        lr += pl.r * atten;
+                        lg += pl.g * atten;
+                        lb += pl.b * atten;
+                    }
+                }
+
+                float r = static_cast<float>(px.r) * lr;
+                float g = static_cast<float>(px.g) * lg;
+                float b = static_cast<float>(px.b) * lb;
+
+                if (env.desaturate > 0.001f) {
+                    const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    const float d = std::min(1.0f, env.desaturate);
+                    r = r + (luma - r) * d;
+                    g = g + (luma - g) * d;
+                    b = b + (luma - b) * d;
+                }
+
+                if (env.vignette_boost > 0.001f) {
+                    const float nx = (static_cast<float>(x) + 0.5f) * inv_w - 0.5f;
+                    const float vig = std::max(0.0f, 1.0f - env.vignette_boost * 1.4f * (nx * nx + ny * ny));
+                    r *= vig;
+                    g *= vig;
+                    b *= vig;
+                }
+
+                if (env.flash_alpha > 0.001f) {
+                    const float fa = std::min(1.0f, env.flash_alpha);
+                    r = r * (1.0f - fa) + env.flash_r * 255.0f * fa;
+                    g = g * (1.0f - fa) + env.flash_g * 255.0f * fa;
+                    b = b * (1.0f - fa) + env.flash_b * 255.0f * fa;
+                }
+
+                surface_.set_pixel(x, y, ClassicRgbaColor{clamp_u8(r), clamp_u8(g), clamp_u8(b), px.a});
+            }
+        }
+    }
+
+    for (std::size_t pi = 0u; pi < particle_count; ++pi) {
+        const RenderParticlePayload& pt = particles[pi];
+        const int radius = std::max(1, static_cast<int>(std::round(pt.size_px * 0.5f)));
+        const int cx = static_cast<int>(std::round(pt.x + cam_x));
+        const int cy = static_cast<int>(std::round(pt.y + cam_y));
+        const float alpha_f = static_cast<float>(pt.color.a) / 255.0f;
+
+        for (int dy = -radius; dy <= radius; ++dy) {
+            const int py = cy + dy;
+            if (py < 0 || py >= height_) {
+                continue;
+            }
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const int px_coord = cx + dx;
+                if (px_coord < 0 || px_coord >= width_) {
+                    continue;
+                }
+                if (pt.additive) {
+                    const ClassicRgbaColor dst = surface_.get_pixel(px_coord, py);
+                    surface_.set_pixel(px_coord, py, ClassicRgbaColor{
+                        clamp_u8(static_cast<float>(dst.r) + static_cast<float>(pt.color.r) * alpha_f),
+                        clamp_u8(static_cast<float>(dst.g) + static_cast<float>(pt.color.g) * alpha_f),
+                        clamp_u8(static_cast<float>(dst.b) + static_cast<float>(pt.color.b) * alpha_f),
+                        dst.a
+                    });
+                } else {
+                    surface_.blend_pixel(px_coord, py, pt.color);
+                }
+            }
+        }
+    }
+}
+
+bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
+    if (surface_.empty()) {
+        return false;
+    }
+
+    EnvironmentLightingState env{};
+    float cam_x = 0.0f;
+    float cam_y = 0.0f;
+    std::vector<RenderPointLightPayload> lights;
+    std::vector<RenderParticlePayload> particles;
+
+    commands.for_each([&](const RenderCommand& cmd) {
+        switch (cmd.type) {
+            case RenderCommandType::clear:
+                surface_.clear(cmd.clear.color);
+                break;
+            case RenderCommandType::set_camera_offset:
+                cam_x = cmd.camera_offset.offset_x;
+                cam_y = cmd.camera_offset.offset_y;
+                break;
+            case RenderCommandType::draw_rect: {
+                const int rx = cmd.rect.x + static_cast<int>(std::round(cam_x));
+                const int ry = cmd.rect.y + static_cast<int>(std::round(cam_y));
+                if (cmd.rect.filled) {
+                    surface_.fill_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, cmd.rect.alpha_blend);
+                } else {
+                    surface_.stroke_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, 1);
+                }
+                break;
+            }
+            case RenderCommandType::draw_boss_aura: {
+                const int cx = static_cast<int>(std::round(cmd.boss_aura.x + cam_x));
+                const int cy = static_cast<int>(std::round(cmd.boss_aura.y + cam_y));
+                const float pulse = 0.85f + 0.15f * std::sin(cmd.boss_aura.phase_sec * cmd.boss_aura.pulse_hz * 6.2831853f);
+                const int rad = std::max(4, static_cast<int>(std::round(cmd.boss_aura.radius * pulse)));
+                ClassicRgbaColor ring = cmd.boss_aura.primary;
+                ring.a = clamp_u8(160.0f * std::min(1.0f, cmd.boss_aura.intensity));
+                surface_.stroke_rect(cx - rad, cy - rad, rad * 2, rad * 2, ring, 1);
+                break;
+            }
+            case RenderCommandType::draw_sprite_quad: {
+                const int w = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.w)));
+                const int h = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.h)));
+                const int x = static_cast<int>(std::round(cmd.sprite_quad.x - cmd.sprite_quad.anchor_x + cam_x));
+                const int y = static_cast<int>(std::round(cmd.sprite_quad.y - cmd.sprite_quad.anchor_y + cam_y));
+                surface_.fill_rect(x, y, w, h, cmd.sprite_quad.tint, true);
+                break;
+            }
+            case RenderCommandType::set_environment_lighting:
+                env = cmd.lighting;
+                break;
+            case RenderCommandType::add_point_light:
+                if (lights.size() < kMaxGpuPointLights) {
+                    lights.push_back(cmd.point_light);
+                }
+                break;
+            case RenderCommandType::draw_particle:
+                particles.push_back(cmd.particle);
+                break;
+            case RenderCommandType::set_shader_params:
+                break;
+        }
+    });
+
+    apply_lighting_and_particles(
+        env,
+        lights.empty() ? nullptr : lights.data(),
+        lights.size(),
+        particles.empty() ? nullptr : particles.data(),
+        particles.size(),
+        cam_x,
+        cam_y);
+
+    if (preset_requires_postprocess(shader_preset_)) {
+        const std::vector<std::uint8_t> src_rgba = surface_.to_rgba_bytes(false);
+        std::vector<std::uint8_t> dst_rgba = apply_software_postprocess_rgba(
+            src_rgba, width_, height_, width_, height_, shader_preset_);
+        post_surface_ = ClassicRgbaSurface::create(width_, height_, format_);
+        const std::size_t pixel_count = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
+        if (format_ == ClassicPixelFormat::rgba8888) {
+            std::memcpy(post_surface_.data(), dst_rgba.data(), pixel_count * 4u);
+        } else {
+            for (std::size_t i = 0u; i < pixel_count; ++i) {
+                std::uint8_t* p = post_surface_.data() + i * 4u;
+                p[0] = dst_rgba[i * 4u + 2u];
+                p[1] = dst_rgba[i * 4u + 1u];
+                p[2] = dst_rgba[i * 4u + 0u];
+                p[3] = dst_rgba[i * 4u + 3u];
+            }
+        }
+        post_surface_active_ = true;
+    } else {
+        post_surface_active_ = false;
+    }
+
+    return true;
+}
+
+const ClassicRgbaSurface* SoftwareRenderBackend::present_surface() const noexcept {
+    if (surface_.empty()) {
+        return nullptr;
+    }
+    return post_surface_active_ ? &post_surface_ : &surface_;
+}
+
+} // namespace captain
