@@ -140,6 +140,7 @@ class CliAndPackagerParityTests(unittest.TestCase):
             ("preview_lineup", ["--preview-lineup"]),
             ("preview_action_menu", ["--preview-action-menu"]),
             ("preview_pk_shootout", ["--preview-pk-shootout"]),
+            ("preview_story_cutscene", ["--preview-story-cutscene"]),
             ("shader_crt", ["--shader", "crt_scanlines"]),
             ("shader_lcd", ["--shader", "lcd_handheld"]),
             ("difficulty_hard", ["--difficulty", "hard"]),

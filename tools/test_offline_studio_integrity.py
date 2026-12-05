@@ -1293,6 +1293,94 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
         with self.assertRaises(studio.ValidationError):
             studio.resolve_studio_export_profile("unknown_profile_xyz")
 
+    def test_block67_incremental_arabic_csv_merge_and_encoding_guard(self) -> None:
+        # 1. Encoding & mojibake detection
+        good_bytes = "\ufefftype_id,english\n1,Tsubasa\n".encode("utf-8")
+        enc_good = studio.detect_csv_encoding_and_mojibake(good_bytes)
+        self.assertTrue(enc_good["ok"])
+        self.assertTrue(enc_good["has_bom"])
+
+        moji_bytes = "\ufeffid,english,human_approved_arabic_dub\nmove_drive_shot,Drive Shot,ØªØ³Ø¯ÙŠØ¯Ø©\n".encode("utf-8")
+        enc_moji = studio.detect_csv_encoding_and_mojibake(moji_bytes)
+        self.assertFalse(enc_moji["ok"])
+        self.assertGreaterEqual(len(enc_moji["mojibake_lines"]), 1)
+
+        with self.assertRaises(studio.ValidationError):
+            studio.detect_csv_encoding_and_mojibake(b"id,english\n1,\x00bad")
+        with self.assertRaises(studio.ValidationError):
+            studio.detect_csv_encoding_and_mojibake(b"\xff\xfe\xfd\x80bad")
+
+        # 2. Incremental CSV merge preview, atomic rejection on BLANK_APPROVED_OVERRIDE, and backed-up apply
+        with tempfile.TemporaryDirectory(prefix="captain_b67_csv_merge_") as tmp:
+            work = Path(tmp)
+            kit_dir = work / "kit_ws"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+            base_csv = kit_dir / "arabic_moves_and_ui_review.csv"
+
+            # Pre-approve row 0 so we can test preserve_existing_approved conflict handling
+            base_rows = studio.load_arabic_moves_and_ui_review_csv(base_csv)
+            base_rows[0]["human_approved_arabic_dub"] = "الضربة الموجودة"
+            studio.save_arabic_moves_and_ui_review_csv(base_rows, base_csv, create_backup=False)
+            base_before = base_csv.read_bytes()
+
+            # Build external CSV with 1 conflict on row 0, 1 new valid change on row 1, plus 1 BLANK_APPROVED_OVERRIDE
+            ext_bad_csv = work / "ext_blank_approved.csv"
+            with ext_bad_csv.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.DictWriter(
+                    fh,
+                    fieldnames=[*studio.ARABIC_MOVES_UI_REVIEW_COLUMNS, "status"],
+                    lineterminator="\n",
+                )
+                writer.writeheader()
+                r0 = dict(base_rows[0])
+                r0["human_approved_arabic_dub"] = "ضربة متعارضة"
+                r0["status"] = "approved"
+                r1 = dict(base_rows[1])
+                r1["human_approved_arabic_dub"] = ""
+                r1["status"] = "approved"
+                writer.writerows([r0, r1])
+
+            prev_bad = studio.preview_and_merge_arabic_review_csv(base_csv, ext_bad_csv, apply=False)
+            self.assertFalse(prev_bad["ok"])
+            self.assertEqual(prev_bad["conflict_count"], 1)
+            self.assertIn("BLANK_APPROVED_OVERRIDE", {e["code"] for e in prev_bad["blocking_errors"]})
+
+            with self.assertRaises(studio.ValidationError):
+                studio.preview_and_merge_arabic_review_csv(base_csv, ext_bad_csv, apply=True)
+            # Atomic guard: failed apply leaves base_csv byte-for-byte unchanged
+            self.assertEqual(base_csv.read_bytes(), base_before)
+
+            # Valid external CSV (conflict on row 0 + new Arabic override on row 1)
+            ext_ok_csv = work / "ext_valid.csv"
+            with ext_ok_csv.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(studio.ARABIC_MOVES_UI_REVIEW_COLUMNS), lineterminator="\n")
+                writer.writeheader()
+                r0_ok = dict(base_rows[0])
+                r0_ok["human_approved_arabic_dub"] = "ضربة متعارضة"
+                r1_ok = dict(base_rows[1])
+                r1_ok["human_approved_arabic_dub"] = "التسديدة المزدوجة المعتمدة"
+                writer.writerows([r0_ok, r1_ok])
+
+            merged_rep = studio.preview_and_merge_arabic_review_csv(
+                base_csv,
+                ext_ok_csv,
+                preserve_existing_approved=True,
+                apply=True,
+                backup_before_write=True,
+            )
+            self.assertTrue(merged_rep["ok"])
+            self.assertTrue(merged_rep["applied"])
+            self.assertEqual(merged_rep["changed_count"], 1)
+            self.assertEqual(merged_rep["conflict_count"], 1)
+            self.assertIsNotNone(merged_rep["backup_path"])
+            self.assertTrue(Path(merged_rep["backup_path"]).is_file())
+            self.assertEqual(Path(merged_rep["backup_path"]).read_bytes(), base_before)
+            self.assertTrue(base_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            after_rows = studio.load_arabic_moves_and_ui_review_csv(base_csv)
+            self.assertEqual(after_rows[0]["human_approved_arabic_dub"], "الضربة الموجودة")
+            self.assertEqual(after_rows[1]["human_approved_arabic_dub"], "التسديدة المزدوجة المعتمدة")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

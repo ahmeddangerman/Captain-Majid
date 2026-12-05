@@ -195,6 +195,7 @@ class ArabicDubOverrideHostRoundtripTests(unittest.TestCase):
 
         preview_checks = (
             ("story", "--story-preview"),
+            ("story_cutscene", "--preview-story-cutscene"),
             ("xp_card", "--preview-xp-card"),
             ("match_stats", "--preview-match-stats"),
         )
@@ -286,7 +287,7 @@ class ArabicDubOverrideHostRoundtripTests(unittest.TestCase):
                         3,
                         f"{hname} {preview_flag} overridden mod EN/AR/JA collided",
                     )
-                    if mode_tag == "story":
+                    if mode_tag in ("story", "story_cutscene"):
                         self.assertNotEqual(h_over1, h_base, f"{hname} {preview_flag} overridden render matched baseline starter mod")
                     overridden_mode_hashes[mode_tag] = h_over1
 
