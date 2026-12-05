@@ -1410,6 +1410,48 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_snapshot_diff_restore_and_live_preview(self):
+        import json
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_a = root / "pack_a"
+            pack_b = root / "pack_b"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_a)
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_b)
+
+            manifest_a = pack_a / "manifest.json"
+            orig_bytes = manifest_a.read_bytes()
+            data_a = json.loads(manifest_a.read_text(encoding="utf-8"))
+            data_a["author"] = "Mutated Rebirth Author"
+            manifest_a.write_text(json.dumps(data_a, indent=2) + "\n", encoding="utf-8")
+
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            dlg = window.open_snapshot_diff_restore(pack_a, pack_b, show=False)
+            dw = dlg.diff_widget
+            self.assertIn("manifest.json", dw.analysis["modified_files"])
+            res = dw.restore_selected_file("manifest.json")
+            self.assertTrue(res["ok"])
+            self.assertEqual(manifest_a.read_bytes(), orig_bytes)
+
+            dry = window.launch_live_classic_preview(
+                host="sdl",
+                language="ar",
+                preview_scene="campaign_intro",
+                dry_run=True,
+            )
+            self.assertTrue(dry["ok"])
+            self.assertIn("--lang", dry["command"])
+            self.assertIn("ar", dry["command"])
+            self.assertIn("--story-preview", dry["command"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

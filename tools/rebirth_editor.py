@@ -367,6 +367,8 @@ class Editor(QMainWindow):
         self.preflight_button.clicked.connect(lambda: self.open_preflight_dashboard())
         self.clone_workspace_button = QPushButton("Clone Starter Kit…")
         self.clone_workspace_button.clicked.connect(lambda: self.clone_starter_workspace())
+        self.snapshot_diff_button = QPushButton("Snapshot Diff / Restore…")
+        self.snapshot_diff_button.clicked.connect(lambda: self.open_snapshot_diff_restore())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -394,8 +396,24 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.export_audit_report_button)
         mod_actions.addWidget(self.preflight_button)
         mod_actions.addWidget(self.clone_workspace_button)
+        mod_actions.addWidget(self.snapshot_diff_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
+        self.preview_host_combo = QComboBox()
+        self.preview_host_combo.addItem("SDL2 (--lang)", "sdl")
+        self.preview_host_combo.addItem("Win32 (--language)", "win32")
+        self.preview_lang_combo = QComboBox()
+        for code, lbl in (("ar", "AR (RTL)"), ("en", "EN"), ("ja", "JA")):
+            self.preview_lang_combo.addItem(lbl, code)
+        self.preview_scene_combo = QComboBox()
+        for sc in studio.CLASSIC_PREVIEW_SCENES:
+            self.preview_scene_combo.addItem(sc["label"], sc["id"])
+        self.launch_live_preview_button = QPushButton("Live Preview…")
+        self.launch_live_preview_button.clicked.connect(lambda: self.launch_live_classic_preview())
+        mod_actions.addWidget(self.preview_host_combo)
+        mod_actions.addWidget(self.preview_lang_combo)
+        mod_actions.addWidget(self.preview_scene_combo)
+        mod_actions.addWidget(self.launch_live_preview_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -412,6 +430,7 @@ class Editor(QMainWindow):
         self.trilingual_heatmap_dialog = None
         self.move_balance_dialog = None
         self.preflight_dialog = None
+        self.snapshot_diff_dialog = None
         self.team_lineup_override = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
@@ -1411,6 +1430,43 @@ class Editor(QMainWindow):
                 asset_root=res["dest_dir"],
             )
         self.status.setText(f"Cloned starter workspace -> {res['dest_dir']} ({res['preflight']['summary']})")
+        return res
+
+    def open_snapshot_diff_restore(self, current_dir=None, reference_dir=None, *, show=True):
+        qt_types = studio._qt_types()
+        cur = current_dir or self.last_exported_mod_dir
+        if self.snapshot_diff_dialog is None:
+            self.snapshot_diff_dialog = qt_types["SnapshotDiffRestoreDialog"](cur, reference_dir, parent=self)
+        elif cur is not None:
+            self.snapshot_diff_dialog.diff_widget.refresh_diff(cur, reference_dir)
+        if show:
+            self.snapshot_diff_dialog.exec()
+        return self.snapshot_diff_dialog
+
+    def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
+        eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")
+        eff_lang = language if isinstance(language, str) and language else (self.preview_lang_combo.currentData() or "ar")
+        eff_scene = (
+            preview_scene
+            if isinstance(preview_scene, str) and preview_scene
+            else (self.preview_scene_combo.currentData() or "match_default")
+        )
+        shader = self.shader_preset.currentData() or None
+        res = studio.launch_studio_classic_preview(
+            self.build_classic_mod_project(),
+            ROOT,
+            host=eff_host,
+            language=eff_lang,
+            preview_scene=eff_scene,
+            shader_preset=shader,
+            dry_run=dry_run,
+            runner=runner,
+            repo_root=ROOT,
+        )
+        self.status.setText(
+            f"Live Classic Preview ({eff_host}/{eff_lang}/{eff_scene}): "
+            + (res["fallback_reason"] or ("launched" if res["launched"] else "command ready"))
+        )
         return res
 
     def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):

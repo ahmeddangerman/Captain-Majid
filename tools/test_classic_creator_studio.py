@@ -2481,6 +2481,113 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertEqual(statuses["audio_pack"], "FAIL")
             self.assertEqual(statuses["lineup_gk"], "FAIL")
 
+    def test_block57_snapshot_diff_selective_restore_and_preview_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws_cur = root / "ws_cur"
+            ws_ref = root / "ws_ref"
+            studio.clone_starter_kit_workspace(ws_cur, project_name="Snapshot Mod", preset_id="classic_mod_kit")
+            studio.clone_starter_kit_workspace(ws_ref, project_name="Snapshot Mod", preset_id="classic_mod_kit")
+
+            # Mutate manifest.json, add extra_note.json, and compare against ws_ref
+            manifest_path = ws_cur / "manifest.json"
+            orig_manifest_bytes = manifest_path.read_bytes()
+            studio.backup_studio_file(manifest_path)
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest_data["author"] = "Edited Snapshot Author"
+            manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
+            (ws_cur / "extra_note.json").write_text('{"note": "added"}\n', encoding="utf-8")
+
+            diff_ref = studio.compare_mod_directories(ws_cur, ws_ref)
+            self.assertTrue(diff_ref["ok"])
+            self.assertEqual(diff_ref["mode"], "directory")
+            self.assertTrue(diff_ref["has_changes"])
+            self.assertIn("extra_note.json", diff_ref["added_files"])
+            self.assertIn("manifest.json", diff_ref["modified_files"])
+            self.assertEqual(diff_ref["key_diffs"]["manifest.json"]["kind"], "json")
+            self.assertIn("author", diff_ref["key_diffs"]["manifest.json"]["changed_keys"])
+
+            # Compare against rolling .studio_backups/ when reference_dir is omitted
+            diff_bak = studio.compare_mod_directories(ws_cur)
+            self.assertTrue(diff_bak["ok"])
+            self.assertEqual(diff_bak["mode"], "backup_snapshot")
+            self.assertIn("manifest.json", diff_bak["modified_files"])
+
+            # Reject path traversal on restore
+            with self.assertRaises(studio.ValidationError):
+                studio.restore_mod_file_from_snapshot(ws_cur, "../escape.json", ws_ref)
+
+            # Selective restore from .studio_backups/ creates a safety backup and restores exact bytes
+            restored = studio.restore_mod_file_from_snapshot(ws_cur, "manifest.json")
+            self.assertTrue(restored["ok"])
+            self.assertIsNotNone(restored["safety_backup"])
+            self.assertEqual(manifest_path.read_bytes(), orig_manifest_bytes)
+            diff_after = studio.compare_mod_directories(ws_cur, ws_ref)
+            self.assertNotIn("manifest.json", diff_after["modified_files"])
+            self.assertIn("extra_note.json", diff_after["added_files"])
+
+            # Classic live preview CLI flags across SDL (--lang) vs Win32 (--language) + fallback
+            fake_repo = root / "fake_repo"
+            fake_repo.mkdir()
+            headless_fb = studio.launch_studio_classic_preview(
+                ws_cur,
+                host="sdl",
+                language="ar",
+                preview_scene="duel_clash",
+                dry_run=False,
+                repo_root=fake_repo,
+            )
+            self.assertTrue(headless_fb["ok"])
+            self.assertTrue(headless_fb["fallback"])
+            self.assertFalse(headless_fb["launched"])
+            self.assertIn("--lang", headless_fb["command"])
+            self.assertIn("ar", headless_fb["command"])
+            self.assertIn("--preview-stats-compare", headless_fb["command"])
+
+            build_dir = fake_repo / "build" / "task013-msvc-final"
+            build_dir.mkdir(parents=True)
+            (build_dir / "captain-classic-sdl.exe").write_bytes(b"MZ_FAKE_SDL")
+            (build_dir / "captain-match-window.exe").write_bytes(b"MZ_FAKE_WIN32")
+            roms_dir = fake_repo.parent / "Captain-Majid-analysis"
+            roms_dir.mkdir(exist_ok=True)
+            for req_name in (
+                "field-ai-pipe-20261204.cmjpack",
+                "pass-distance-20261109.cmjpdist",
+                "shot-velocity-20261111.cmjball",
+            ):
+                (roms_dir / req_name).write_bytes(b"CMJ_STUB")
+
+            seen_cmds = []
+            sdl_res = studio.launch_studio_classic_preview(
+                ws_cur,
+                host="sdl",
+                language="ar",
+                preview_scene="campaign_intro",
+                runner=lambda cmd: seen_cmds.append(list(cmd)),
+                repo_root=fake_repo,
+            )
+            self.assertTrue(sdl_res["launched"])
+            self.assertFalse(sdl_res["fallback"])
+            self.assertIn("--lang", sdl_res["command"])
+            self.assertIn("--story-preview", sdl_res["command"])
+
+            win32_res = studio.launch_studio_classic_preview(
+                ws_cur,
+                host="win32",
+                language="ja",
+                preview_scene="xp_card",
+                runner=lambda cmd: seen_cmds.append(list(cmd)),
+                repo_root=fake_repo,
+            )
+            self.assertTrue(win32_res["launched"])
+            self.assertIn("--language", win32_res["command"])
+            self.assertIn("ja", win32_res["command"])
+            self.assertTrue(
+                "--preview-xp-card" in win32_res["command"]
+                or "--preview-goal-flash" in win32_res["command"]
+            )
+            self.assertEqual(len(seen_cmds), 2)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3646,6 +3753,46 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIsNotNone(md_res)
             self.assertTrue(out_md.is_file())
             self.assertIn("# Classic Mod Audit Report", out_md.read_text(encoding="utf-8"))
+
+    def test_qt_block57_snapshot_diff_dialog_and_live_preview_toolbar(self):
+        window = self.window
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_a = root / "pack_a"
+            pack_b = root / "pack_b"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_a)
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_b)
+
+            manifest_a = pack_a / "manifest.json"
+            orig_bytes = manifest_a.read_bytes()
+            data_a = json.loads(manifest_a.read_text(encoding="utf-8"))
+            data_a["author"] = "Modified Pack A Author"
+            manifest_a.write_text(json.dumps(data_a, indent=2) + "\n", encoding="utf-8")
+
+            dlg = window.open_snapshot_diff_restore(pack_a, pack_b, show=False)
+            dw = dlg.diff_widget
+            self.assertGreaterEqual(dw.diff_table.rowCount(), 1)
+            self.assertIn("manifest.json", dw.analysis["modified_files"])
+
+            res = dw.restore_selected_file("manifest.json")
+            self.assertIsNotNone(res)
+            self.assertTrue(res["ok"])
+            self.assertEqual(manifest_a.read_bytes(), orig_bytes)
+            self.assertNotIn("manifest.json", dw.analysis["modified_files"])
+
+            write_assets(root)
+            window.exporter_tab.asset_root_field.setText(str(root))
+            sdl_dry = window.launch_live_preview(host="sdl", language="ar", preview_scene="duel_clash", dry_run=True)
+            self.assertTrue(sdl_dry["ok"])
+            self.assertIn("--lang", sdl_dry["command"])
+            self.assertIn("ar", sdl_dry["command"])
+            self.assertIn("--preview-stats-compare", sdl_dry["command"])
+
+            win_dry = window.launch_live_preview(host="win32", language="en", preview_scene="set_piece", dry_run=True)
+            self.assertTrue(win_dry["ok"])
+            self.assertIn("--language", win_dry["command"])
+            self.assertIn("en", win_dry["command"])
+            self.assertIn("--preview-set-piece", win_dry["command"])
 
 
 if __name__ == "__main__":

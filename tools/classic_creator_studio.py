@@ -7640,6 +7640,285 @@ def summarize_mod_changes_vs_baseline(mod_dir: str | Path,
     }
 
 
+def _collect_backup_snapshot_map(mod_root: Path, backup_timestamp: str | None = None) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Collect snapshot files either from `.studio_backups/<timestamp>/` or rolling `.studio_backups/<stem>.<stamp>.<seq><ext>`."""
+    bdir = mod_root / STUDIO_BACKUP_DIR_NAME
+    if not bdir.is_dir():
+        return {}, []
+    _reject_links(bdir)
+
+    available: list[dict[str, Any]] = []
+    if backup_timestamp is not None:
+        ts_dir = bdir / str(backup_timestamp).strip()
+        if ts_dir.is_dir():
+            _reject_links(ts_dir)
+            hashes, _ = _collect_pack_hashes(ts_dir)
+            for rel, meta in hashes.items():
+                meta["snapshot_file"] = str(ts_dir.joinpath(*rel.split("/")))
+            return hashes, [{"timestamp": backup_timestamp, "kind": "folder", "path": str(ts_dir)}]
+
+    cur_hashes, _ = _collect_pack_hashes(mod_root)
+    snap_entries: dict[str, dict[str, Any]] = {}
+
+    for sub in sorted(bdir.iterdir()):
+        if sub.is_dir() and not sub.is_symlink():
+            available.append({"timestamp": sub.name, "kind": "folder", "path": str(sub)})
+
+    for rel in sorted(cur_hashes):
+        target_path = mod_root.joinpath(*rel.split("/"))
+        for binfo in list_studio_backups(target_path):
+            available.append({**binfo, "relative_path": rel, "kind": "rolling"})
+            if backup_timestamp and binfo["timestamp"] != backup_timestamp:
+                continue
+            if rel not in snap_entries:
+                bpath = Path(binfo["path"])
+                snap_entries[rel] = {
+                    "sha256": hashlib.sha256(bpath.read_bytes()).hexdigest(),
+                    "size": int(binfo["size"]),
+                    "snapshot_file": str(bpath),
+                    "timestamp": binfo["timestamp"],
+                }
+                break
+
+    if not snap_entries and any(e["kind"] == "folder" for e in available):
+        folders = sorted((e for e in available if e["kind"] == "folder"), key=lambda x: x["timestamp"], reverse=True)
+        ts_dir = Path(folders[0]["path"])
+        hashes, _ = _collect_pack_hashes(ts_dir)
+        for rel, meta in hashes.items():
+            meta["snapshot_file"] = str(ts_dir.joinpath(*rel.split("/")))
+        snap_entries = hashes
+
+    return snap_entries, available
+
+
+def _summarize_json_csv_key_diff(rel_path: str, cur_bytes: bytes | None, ref_bytes: bytes | None) -> dict[str, Any]:
+    """Compute concise key-level JSON or row-ID CSV summary diff for a changed file."""
+    lower = rel_path.lower()
+    if lower.endswith(".json"):
+        try:
+            cur_obj = json.loads(cur_bytes.decode("utf-8")) if cur_bytes is not None else {}
+            ref_obj = json.loads(ref_bytes.decode("utf-8")) if ref_bytes is not None else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {"kind": "binary_or_invalid_json"}
+        if not isinstance(cur_obj, dict) or not isinstance(ref_obj, dict):
+            return {"kind": "json_value", "changed": cur_obj != ref_obj}
+        added_keys = sorted(k for k in cur_obj if k not in ref_obj)
+        removed_keys = sorted(k for k in ref_obj if k not in cur_obj)
+        changed_keys = sorted(k for k in cur_obj if k in ref_obj and cur_obj[k] != ref_obj[k])
+        detail: dict[str, Any] = {
+            "kind": "json",
+            "added_keys": added_keys,
+            "removed_keys": removed_keys,
+            "changed_keys": changed_keys,
+        }
+        if lower == "roster_override.json":
+            c_players = {int(p["actor_id"]): p for p in cur_obj.get("players", []) if isinstance(p, dict) and "actor_id" in p}
+            r_players = {int(p["actor_id"]): p for p in ref_obj.get("players", []) if isinstance(p, dict) and "actor_id" in p}
+            detail["players_changed"] = sorted(
+                aid for aid in set(c_players) | set(r_players) if c_players.get(aid) != r_players.get(aid)
+            )
+            c_moves = {int(m["move_id"]): m for m in cur_obj.get("special_moves", []) if isinstance(m, dict) and "move_id" in m}
+            r_moves = {int(m["move_id"]): m for m in ref_obj.get("special_moves", []) if isinstance(m, dict) and "move_id" in m}
+            detail["moves_changed"] = sorted(
+                mid for mid in set(c_moves) | set(r_moves) if c_moves.get(mid) != r_moves.get(mid)
+            )
+        elif lower.endswith("audio_manifest.json"):
+            c_ov = cur_obj.get("track_overrides", {}) if isinstance(cur_obj.get("track_overrides"), dict) else {}
+            r_ov = ref_obj.get("track_overrides", {}) if isinstance(ref_obj.get("track_overrides"), dict) else {}
+            detail["tracks_changed"] = sorted(
+                cid for cid in set(c_ov) | set(r_ov) if c_ov.get(cid) != r_ov.get(cid)
+            )
+        return detail
+
+    if lower.endswith(".csv"):
+        try:
+            def _rows_by_id(raw: bytes | None) -> dict[str, dict[str, str]]:
+                if raw is None:
+                    return {}
+                reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+                out: dict[str, dict[str, str]] = {}
+                for idx, row in enumerate(reader):
+                    rid = str(row.get("id") or row.get("type_id") or row.get("actor_id") or idx).strip()
+                    out[rid] = {str(k).strip(): str(v or "").strip() for k, v in row.items() if k is not None}
+                return out
+
+            cur_rows = _rows_by_id(cur_bytes)
+            ref_rows = _rows_by_id(ref_bytes)
+        except (UnicodeDecodeError, csv.Error):
+            return {"kind": "csv_unparsed"}
+        added_ids = sorted(k for k in cur_rows if k not in ref_rows)
+        removed_ids = sorted(k for k in ref_rows if k not in cur_rows)
+        changed_ids = sorted(k for k in cur_rows if k in ref_rows and cur_rows[k] != ref_rows[k])
+        return {
+            "kind": "csv",
+            "added_ids": added_ids,
+            "removed_ids": removed_ids,
+            "changed_ids": changed_ids,
+        }
+
+    return {"kind": "binary"}
+
+
+def compare_mod_directories(current_dir: str | Path,
+                            reference_dir: str | Path | None = None,
+                            *,
+                            backup_timestamp: str | None = None) -> dict[str, Any]:
+    """Compare an active mod directory against another mod dir or `.studio_backups/` snapshot with JSON/CSV key diffs."""
+    cur_root = Path(current_dir)
+    _reject_links(cur_root)
+    _require(cur_root.is_dir(), f"Mod directory does not exist: {cur_root}")
+
+    cur_hashes, _ = _collect_pack_hashes(cur_root)
+    _, available_backups = _collect_backup_snapshot_map(cur_root, backup_timestamp=backup_timestamp)
+
+    if reference_dir is not None:
+        ref_root = Path(reference_dir)
+        _reject_links(ref_root)
+        _require(ref_root.is_dir(), f"Reference directory does not exist: {ref_root}")
+        ref_hashes, _ = _collect_pack_hashes(ref_root)
+        for rel, meta in ref_hashes.items():
+            meta["snapshot_file"] = str(ref_root.joinpath(*rel.split("/")))
+        ref_label = str(ref_root)
+        mode = "directory"
+    else:
+        ref_hashes, available_backups = _collect_backup_snapshot_map(cur_root, backup_timestamp=backup_timestamp)
+        ref_label = f"{cur_root / STUDIO_BACKUP_DIR_NAME}" + (f" ({backup_timestamp})" if backup_timestamp else " (latest)")
+        mode = "backup_snapshot"
+
+    added_files = sorted(k for k in cur_hashes if k not in ref_hashes)
+    removed_files = sorted(k for k in ref_hashes if k not in cur_hashes)
+    modified_files = sorted(
+        k for k in cur_hashes if k in ref_hashes and cur_hashes[k]["sha256"] != ref_hashes[k]["sha256"]
+    )
+    unchanged_files = sorted(
+        k for k in cur_hashes if k in ref_hashes and cur_hashes[k]["sha256"] == ref_hashes[k]["sha256"]
+    )
+
+    key_diffs: dict[str, dict[str, Any]] = {}
+    for rel in sorted(set(added_files) | set(removed_files) | set(modified_files)):
+        cur_p = cur_root.joinpath(*rel.split("/")) if rel in cur_hashes else None
+        ref_p = Path(ref_hashes[rel]["snapshot_file"]) if rel in ref_hashes else None
+        cur_b = cur_p.read_bytes() if (cur_p is not None and cur_p.is_file()) else None
+        ref_b = ref_p.read_bytes() if (ref_p is not None and ref_p.is_file()) else None
+        key_diffs[rel] = _summarize_json_csv_key_diff(rel, cur_b, ref_b)
+
+    has_changes = bool(added_files or removed_files or modified_files)
+    summary = (
+        f"Snapshot Diff [{mode}] vs {Path(ref_label).name if reference_dir else '.studio_backups'}: "
+        f"+{len(added_files)} added, ~{len(modified_files)} modified, -{len(removed_files)} removed, "
+        f"{len(unchanged_files)} unchanged."
+    )
+    lines = [summary]
+    for rel in added_files[:20]:
+        lines.append(f"[ADDED] {rel}")
+    for rel in modified_files[:20]:
+        kd = key_diffs.get(rel, {})
+        detail = ""
+        if kd.get("kind") == "json" and kd.get("changed_keys"):
+            detail = f" keys={','.join(kd['changed_keys'][:6])}"
+        elif kd.get("kind") == "csv" and kd.get("changed_ids"):
+            detail = f" ids={','.join(kd['changed_ids'][:6])}"
+        lines.append(f"[MODIFIED] {rel}{detail}")
+    for rel in removed_files[:20]:
+        lines.append(f"[REMOVED] {rel}")
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "current_dir": str(cur_root),
+        "reference": ref_label,
+        "has_changes": has_changes,
+        "added_files": added_files,
+        "modified_files": modified_files,
+        "removed_files": removed_files,
+        "unchanged_files": unchanged_files,
+        "key_diffs": key_diffs,
+        "available_backups": available_backups,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def restore_mod_file_from_snapshot(mod_dir: str | Path,
+                                   relative_path: str,
+                                   snapshot_source: str | Path | None = None,
+                                   *,
+                                   backup_timestamp: str | None = None,
+                                   backup_before_restore: bool = True) -> dict[str, Any]:
+    """Selectively restore one file in `mod_dir` from a reference dir or `.studio_backups/`, creating a safety backup first."""
+    mod_root = Path(mod_dir)
+    _reject_links(mod_root)
+    _require(mod_root.is_dir(), f"Mod directory does not exist: {mod_root}")
+
+    clean_rel = str(relative_path or "").strip()
+    validate_asset_path(clean_rel, ascii_only=False, max_bytes=260)
+    dest_file = mod_root.joinpath(*clean_rel.split("/"))
+    _reject_links(dest_file)
+    _require(dest_file.resolve().is_relative_to(mod_root.resolve()),
+             f"Restore target escapes mod directory: {clean_rel}")
+
+    src_file: Path | None = None
+    if snapshot_source is not None:
+        src_cand = Path(snapshot_source)
+        _reject_links(src_cand)
+        if src_cand.is_dir():
+            candidate = src_cand.joinpath(*clean_rel.split("/"))
+            _reject_links(candidate)
+            _require(candidate.resolve().is_relative_to(src_cand.resolve()),
+                     f"Snapshot source escapes reference directory: {clean_rel}")
+            _require(candidate.is_file(), f"Snapshot file not found in reference dir: {clean_rel}")
+            src_file = candidate
+        else:
+            _require(src_cand.is_file(), f"Snapshot file does not exist: {src_cand}")
+            bdir = mod_root / STUDIO_BACKUP_DIR_NAME
+            _require(
+                src_cand.resolve().is_relative_to(bdir.resolve()) or src_cand.resolve().is_relative_to(dest_file.parent.resolve()),
+                f"Snapshot file must reside inside .studio_backups or target folder: {src_cand}",
+            )
+            src_file = src_cand
+    else:
+        backups = list_studio_backups(dest_file)
+        if backup_timestamp:
+            backups = [b for b in backups if b["timestamp"] == backup_timestamp]
+        if backups:
+            src_file = Path(backups[0]["path"])
+        elif backup_timestamp and (mod_root / STUDIO_BACKUP_DIR_NAME / backup_timestamp).is_dir():
+            ts_dir = mod_root / STUDIO_BACKUP_DIR_NAME / backup_timestamp
+            candidate = ts_dir.joinpath(*clean_rel.split("/"))
+            _reject_links(candidate)
+            _require(candidate.resolve().is_relative_to(ts_dir.resolve()),
+                     f"Snapshot path escapes timestamp dir: {clean_rel}")
+            _require(candidate.is_file(), f"Missing {clean_rel} inside backup {backup_timestamp}")
+            src_file = candidate
+        _require(src_file is not None and src_file.is_file(),
+                 f"No backup snapshot found for {clean_rel}")
+
+    _reject_links(src_file)
+    payload = src_file.read_bytes()
+    _check_signature(payload, clean_rel)
+
+    safety_backup = backup_studio_file(dest_file) if (backup_before_restore and dest_file.is_file()) else None
+    dest_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_file.with_name(f".{dest_file.name}.snaprestore.tmp.{os.getpid()}")
+    _reject_links(tmp)
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(dest_file)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "relative_path": clean_rel,
+        "restored_path": str(dest_file),
+        "from_snapshot": str(src_file),
+        "safety_backup": str(safety_backup) if safety_backup is not None else None,
+        "bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -8041,6 +8320,32 @@ def resolve_classic_host_executable(repo_root: str | Path | None = None,
     return None
 
 
+CLASSIC_PREVIEW_SCENES: tuple[dict[str, Any], ...] = (
+    {"id": "match_default", "label": "Match Default", "flags": ()},
+    {"id": "duel_clash", "label": "Duel Clash", "flags": ("--preview-stats-compare",)},
+    {"id": "campaign_intro", "label": "Campaign Intro", "flags": ("--story-preview",)},
+    {"id": "set_piece", "label": "Set-Piece", "flags": ("--preview-set-piece",)},
+    {"id": "xp_card", "label": "XP & Level-Up Card", "flags": ("--preview-xp-card",)},
+    {"id": "special_banner", "label": "Special Banner", "flags": ("--preview-special-banner",)},
+    {"id": "frontend", "label": "Frontend Dashboard", "flags": ("--preview-frontend",)},
+    {"id": "mod_browser", "label": "Mod Browser", "flags": ("--preview-mod-browser",)},
+)
+
+
+def _resolve_preview_scene_flags(preview_scene: str, exe_path: Path | None) -> tuple[str, list[str]]:
+    key = str(preview_scene or "match_default").strip() or "match_default"
+    spec = next((s for s in CLASSIC_PREVIEW_SCENES if s["id"] == key), None)
+    _require(spec is not None, f"Unknown Classic preview scene '{preview_scene}'")
+    flags = list(spec["flags"])
+    if "--preview-xp-card" in flags and exe_path is not None and exe_path.is_file():
+        try:
+            if b"--preview-xp-card" not in exe_path.read_bytes():
+                flags = ["--preview-goal-flash" if f == "--preview-xp-card" else f for f in flags]
+        except OSError:
+            pass
+    return key, flags
+
+
 def build_classic_launch_command(mod_pack_dir: str | Path,
                                  *,
                                  repo_root: str | Path | None = None,
@@ -8048,6 +8353,8 @@ def build_classic_launch_command(mod_pack_dir: str | Path,
                                  language: str = "ar",
                                  shader_preset: str | None = None,
                                  story_preview: bool = False,
+                                 preview_scene: str = "match_default",
+                                 extra_flags: tuple[str, ...] | list[str] = (),
                                  no_audio: bool = True,
                                  allow_missing_binaries: bool = True) -> dict[str, Any]:
     """Build the exact Classic host CLI command for a validated `--mod-pack` directory."""
@@ -8072,6 +8379,7 @@ def build_classic_launch_command(mod_pack_dir: str | Path,
     if not allow_missing_binaries and missing:
         raise ValidationError("Missing Classic runtime dependency: " + ", ".join(missing))
 
+    scene_id, scene_flags = _resolve_preview_scene_flags(preview_scene, exe)
     cmd = [
         exe_str,
         str(pack),
@@ -8087,20 +8395,92 @@ def build_classic_launch_command(mod_pack_dir: str | Path,
     ]
     if shader_preset:
         cmd.extend(["--shader", str(shader_preset)])
-    if story_preview:
+    if story_preview and "--story-preview" not in scene_flags:
         cmd.append("--story-preview")
+    for flg in scene_flags:
+        if flg not in cmd:
+            cmd.append(flg)
+    for flg in extra_flags:
+        sflg = str(flg).strip()
+        if sflg and sflg not in cmd:
+            cmd.append(sflg)
     if no_audio:
         cmd.append("--no-audio")
 
     command_line = subprocess.list2cmdline(cmd) if os.name == "nt" else " ".join(shlex.quote(arg) for arg in cmd)
     return {
         "host": host,
+        "language": language,
+        "preview_scene": scene_id,
+        "preview_flags": scene_flags,
         "executable": exe_str,
         "command": cmd,
         "command_line": command_line,
         "ready_to_launch": not missing,
         "missing_requirements": missing,
     }
+
+
+def launch_studio_classic_preview(mod_or_project: StudioProject | str | Path,
+                                  asset_root: str | Path = ".",
+                                  *,
+                                  host: str = "sdl",
+                                  language: str = "ar",
+                                  preview_scene: str = "match_default",
+                                  shader_preset: str | dict | None = None,
+                                  no_audio: bool = True,
+                                  dry_run: bool = False,
+                                  runner=None,
+                                  repo_root: str | Path | None = None) -> dict[str, Any]:
+    """Launch compiled Classic Win32 or SDL2 host with selected language & preview scene (with clean headless fallback)."""
+    temp_dir_obj = None
+    try:
+        if isinstance(mod_or_project, StudioProject):
+            temp_dir_obj = tempfile.TemporaryDirectory(prefix="cmj-live-preview-")
+            mod_dir = export_classic_mod_pack(
+                mod_or_project,
+                Path(temp_dir_obj.name) / "preview_mod_pack",
+                asset_root,
+                shader_preset=shader_preset,
+            )
+        else:
+            mod_dir = Path(mod_or_project)
+            _reject_links(mod_dir)
+            _require(mod_dir.is_dir(), f"Mod pack folder does not exist: {mod_dir}")
+
+        shader_id = shader_preset["id"] if isinstance(shader_preset, dict) else shader_preset
+        launch = build_classic_launch_command(
+            mod_dir,
+            repo_root=repo_root,
+            host=host,
+            language=language,
+            shader_preset=shader_id,
+            preview_scene=preview_scene,
+            no_audio=no_audio,
+            allow_missing_binaries=True,
+        )
+        launched = False
+        fallback_reason = None
+        if not dry_run:
+            if not launch["ready_to_launch"]:
+                fallback_reason = "Missing Classic runtime dependency: " + ", ".join(launch["missing_requirements"])
+            elif runner is not None:
+                runner(launch["command"])
+                launched = True
+            else:
+                subprocess.run(launch["command"], check=True)
+                launched = True
+        return {
+            "ok": True,
+            "mod_dir": str(mod_dir),
+            "launched": launched,
+            "fallback": fallback_reason is not None,
+            "fallback_reason": fallback_reason,
+            **launch,
+        }
+    finally:
+        if temp_dir_obj is not None:
+            temp_dir_obj.cleanup()
 
 
 def run_classic_mod_wizard(project: StudioProject,
@@ -10395,8 +10775,30 @@ def _qt_types():
             self.share_import_button = self.button("Import Shareable Package…", self.import_shareable_package, buttons)
             self.template_gallery_button = self.button("Template Gallery…", self.open_template_gallery, buttons)
             self.wizard_button = self.button("Validate -> Export -> Launch Wizard…", self.open_mod_wizard, buttons)
+            self.snapshot_diff_button = self.button("Snapshot Diff / Restore…", self.open_snapshot_diff_restore, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
             layout.addLayout(buttons)
+
+            preview_bar = QHBoxLayout()
+            preview_bar.addWidget(QLabel("Live Classic Preview:"))
+            self.preview_host_combo = QComboBox()
+            self.preview_host_combo.addItem("captain-classic-sdl (--lang)", "sdl")
+            self.preview_host_combo.addItem("captain-match-window (--language)", "win32")
+            preview_bar.addWidget(self.preview_host_combo)
+
+            self.preview_lang_combo = QComboBox()
+            for lang_code, lang_lbl in (("ar", "AR (RTL)"), ("en", "EN"), ("ja", "JA")):
+                self.preview_lang_combo.addItem(lang_lbl, lang_code)
+            preview_bar.addWidget(self.preview_lang_combo)
+
+            self.preview_scene_combo = QComboBox()
+            for sc in CLASSIC_PREVIEW_SCENES:
+                self.preview_scene_combo.addItem(sc["label"], sc["id"])
+            preview_bar.addWidget(self.preview_scene_combo)
+
+            self.launch_live_preview_button = self.button("Launch Live Preview…", self.launch_live_preview, preview_bar)
+            preview_bar.addStretch()
+            layout.addLayout(preview_bar)
             self.report = QPlainTextEdit()
             self.report.setReadOnly(True)
             self.report.setMaximumHeight(110)
@@ -10828,6 +11230,42 @@ def _qt_types():
             return self.window.clone_starter_workspace(
                 dest_dir=dest_dir, project_name=project_name, preset_id=preset_id, dry_run=dry_run
             )
+
+        def open_snapshot_diff_restore(self, current_dir=None, reference_dir=None, *, show: bool = True):
+            return self.window.open_snapshot_diff_restore(
+                current_dir=current_dir, reference_dir=reference_dir, show=show
+            )
+
+        def launch_live_preview(self, *, host=None, language=None, preview_scene=None, dry_run: bool = False, runner=None):
+            eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")
+            eff_lang = language if isinstance(language, str) and language else (self.preview_lang_combo.currentData() or "ar")
+            eff_scene = (
+                preview_scene
+                if isinstance(preview_scene, str) and preview_scene
+                else (self.preview_scene_combo.currentData() or "match_default")
+            )
+            selected_shader = self.shader_preset_combo.currentData() or None
+            def do_launch():
+                res = launch_studio_classic_preview(
+                    self.prepared_project(),
+                    self.window.pending_asset_root(),
+                    host=eff_host,
+                    language=eff_lang,
+                    preview_scene=eff_scene,
+                    shader_preset=selected_shader,
+                    dry_run=dry_run,
+                    runner=runner,
+                )
+                status = "LAUNCHED" if res["launched"] else ("DRY-RUN" if dry_run else "FALLBACK")
+                note = f" ({res['fallback_reason']})" if res.get("fallback_reason") else ""
+                self.report.setPlainText(
+                    f"LIVE PREVIEW [{status}] host={eff_host} lang={eff_lang} scene={eff_scene}{note}\n"
+                    f"Command: {res['command_line']}"
+                )
+                return res
+            if dry_run or runner is not None:
+                return do_launch()
+            return self.run(do_launch, refresh=False)
 
         def export_classic_mod(self):
             def action():
@@ -13995,6 +14433,159 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class SnapshotDiffRestoreWidget(QWidget):
+        """Compare active mod directory against `.studio_backups/` or reference dir with selective file rollback."""
+
+        def __init__(self,
+                     current_dir: str | Path | None = None,
+                     reference_dir: str | Path | None = None,
+                     *,
+                     parent=None):
+            super().__init__(parent)
+            self.analysis: dict[str, Any] | None = None
+            self.last_restore: dict[str, Any] | None = None
+            self._diff_rows: list[dict[str, Any]] = []
+
+            layout = QVBoxLayout(self)
+            form = QFormLayout()
+            cur_row = QHBoxLayout()
+            self.current_dir_edit = QLineEdit(str(current_dir or ""))
+            self.browse_cur_button = QPushButton("Browse…")
+            self.browse_cur_button.clicked.connect(self._choose_current_dir)
+            cur_row.addWidget(self.current_dir_edit, 1)
+            cur_row.addWidget(self.browse_cur_button)
+            form.addRow("Active mod folder", cur_row)
+
+            ref_row = QHBoxLayout()
+            self.reference_dir_edit = QLineEdit(str(reference_dir or ""))
+            self.reference_dir_edit.setPlaceholderText("(leave blank to diff against .studio_backups/)")
+            self.browse_ref_button = QPushButton("Browse…")
+            self.browse_ref_button.clicked.connect(self._choose_reference_dir)
+            self.compare_button = QPushButton("Compare Diff")
+            self.compare_button.clicked.connect(lambda: self.refresh_diff())
+            ref_row.addWidget(self.reference_dir_edit, 1)
+            ref_row.addWidget(self.browse_ref_button)
+            ref_row.addWidget(self.compare_button)
+            form.addRow("Reference / snapshot folder", ref_row)
+            layout.addLayout(form)
+
+            self.summary_label = QLabel("Snapshot Diff ready.")
+            self.summary_label.setWordWrap(True)
+            self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.summary_label)
+
+            self.diff_table = QTableWidget(0, 3)
+            self.diff_table.setHorizontalHeaderLabels(["Change", "Relative Path", "Key / Row Summary"])
+            self.diff_table.setColumnWidth(0, 95)
+            self.diff_table.setColumnWidth(1, 250)
+            self.diff_table.setColumnWidth(2, 490)
+            layout.addWidget(self.diff_table, 1)
+
+            btn_row = QHBoxLayout()
+            self.restore_file_button = QPushButton("Restore Selected File…")
+            self.restore_file_button.clicked.connect(lambda: self.restore_selected_file())
+            btn_row.addWidget(self.restore_file_button)
+            btn_row.addStretch()
+            layout.addLayout(btn_row)
+
+            self.status_label = QLabel("Select a MODIFIED or REMOVED file to restore selectively (creates safety backup first).")
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            if current_dir and Path(current_dir).is_dir():
+                self.refresh_diff()
+
+        def _choose_current_dir(self):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose active Classic Mod Pack folder")
+            if chosen:
+                self.current_dir_edit.setText(chosen)
+                self.refresh_diff()
+
+        def _choose_reference_dir(self):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose reference mod/snapshot folder")
+            if chosen:
+                self.reference_dir_edit.setText(chosen)
+                self.refresh_diff()
+
+        def refresh_diff(self, current_dir: str | Path | None = None, reference_dir: str | Path | None = None) -> dict[str, Any]:
+            if current_dir is not None:
+                self.current_dir_edit.setText(str(current_dir))
+            if reference_dir is not None:
+                self.reference_dir_edit.setText(str(reference_dir))
+            cur = self.current_dir_edit.text().strip()
+            _require(bool(cur), "Specify an active mod pack folder")
+            ref_raw = self.reference_dir_edit.text().strip() or None
+            report = compare_mod_directories(cur, ref_raw)
+            self.analysis = report
+            self.summary_label.setText(report["summary"])
+
+            self._diff_rows = []
+            for rel in report["modified_files"]:
+                self._diff_rows.append({"kind": "MODIFIED", "path": rel, "diff": report["key_diffs"].get(rel, {})})
+            for rel in report["added_files"]:
+                self._diff_rows.append({"kind": "ADDED", "path": rel, "diff": report["key_diffs"].get(rel, {})})
+            for rel in report["removed_files"]:
+                self._diff_rows.append({"kind": "REMOVED", "path": rel, "diff": report["key_diffs"].get(rel, {})})
+
+            self.diff_table.setRowCount(len(self._diff_rows))
+            for ridx, entry in enumerate(self._diff_rows):
+                kd = entry["diff"]
+                if kd.get("kind") == "json":
+                    detail = f"changed_keys={kd.get('changed_keys', [])}"
+                elif kd.get("kind") == "csv":
+                    detail = f"changed_ids={kd.get('changed_ids', [])}"
+                else:
+                    detail = kd.get("kind", "")
+                for cidx, val in enumerate((entry["kind"], entry["path"], detail)):
+                    item = QTableWidgetItem(val)
+                    if cidx == 0:
+                        if entry["kind"] == "MODIFIED":
+                            item.setBackground(QColor("#664917"))
+                            item.setForeground(QColor("#ffe8b3"))
+                        elif entry["kind"] == "ADDED":
+                            item.setBackground(QColor("#1d4f3d"))
+                            item.setForeground(QColor("#d4f7e8"))
+                        else:
+                            item.setBackground(QColor("#6b2329"))
+                            item.setForeground(QColor("#ffd8dc"))
+                    self.diff_table.setItem(ridx, cidx, item)
+            if self._diff_rows:
+                self.diff_table.selectRow(0)
+            return report
+
+        def restore_selected_file(self, relative_path: str | None = None) -> dict[str, Any] | None:
+            cur = self.current_dir_edit.text().strip()
+            _require(bool(cur), "Specify an active mod pack folder")
+            rel = relative_path
+            if rel is None:
+                row = self.diff_table.currentRow()
+                if not (0 <= row < len(self._diff_rows)):
+                    return None
+                rel = self._diff_rows[row]["path"]
+            ref_raw = self.reference_dir_edit.text().strip() or None
+            res = restore_mod_file_from_snapshot(cur, rel, ref_raw)
+            self.last_restore = res
+            self.status_label.setText(
+                f"Restored '{res['relative_path']}' from {Path(res['from_snapshot']).name}"
+                + (" (safety backup created)." if res["safety_backup"] else ".")
+            )
+            self.refresh_diff()
+            return res
+
+    class SnapshotDiffRestoreDialog(QDialog):
+        """Dialog wrapping SnapshotDiffRestoreWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self, current_dir=None, reference_dir=None, *, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Snapshot & Mod-Pack Diff / Selective Restore")
+            self.resize(920, 560)
+            layout = QVBoxLayout(self)
+            self.diff_widget = SnapshotDiffRestoreWidget(current_dir, reference_dir, parent=self)
+            layout.addWidget(self.diff_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -14028,6 +14619,7 @@ def _qt_types():
                                             ("Import Classic Mod…", "", self.import_classic_mod),
                                             ("Classic Mod Wizard…", "", self.open_classic_mod_wizard),
                                             ("Mod Diff / Change Summary…", "", self.open_mod_diff_summary),
+                                            ("Snapshot Diff / Selective Restore…", "", self.open_snapshot_diff_restore),
                                             ("Export Shareable Package…", "", self.export_shareable_package),
                                             ("Import Shareable Package…", "", self.import_shareable_package),
                                             ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
@@ -14339,6 +14931,24 @@ def _qt_types():
             self.statusBar().showMessage(f"Cloned starter workspace -> {res['dest_dir']}")
             return res
 
+        def open_snapshot_diff_restore(self, current_dir=None, reference_dir=None, *, show: bool = True):
+            cur = current_dir or self.exporter_tab.last_exported_pack or (
+                self.asset_root if (self.asset_root / "manifest.json").is_file() else None
+            )
+            if getattr(self, "_snapshot_diff_dialog", None) is None:
+                self._snapshot_diff_dialog = SnapshotDiffRestoreDialog(cur, reference_dir, parent=self)
+            elif cur is not None:
+                self._snapshot_diff_dialog.diff_widget.refresh_diff(cur, reference_dir)
+            if show:
+                self._snapshot_diff_dialog.show()
+                self._snapshot_diff_dialog.raise_()
+            return self._snapshot_diff_dialog
+
+        def launch_live_preview(self, *, host=None, language=None, preview_scene=None, dry_run: bool = False, runner=None):
+            return self.exporter_tab.launch_live_preview(
+                host=host, language=language, preview_scene=preview_scene, dry_run=dry_run, runner=runner
+            )
+
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
                 chosen, _ = QFileDialog.getOpenFileName(
@@ -14507,6 +15117,8 @@ def _qt_types():
                  "SpecialMoveBalanceDialog": SpecialMoveBalanceDialog,
                  "ModPreflightWidget": ModPreflightWidget,
                  "ModPreflightDialog": ModPreflightDialog,
+                 "SnapshotDiffRestoreWidget": SnapshotDiffRestoreWidget,
+                 "SnapshotDiffRestoreDialog": SnapshotDiffRestoreDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
