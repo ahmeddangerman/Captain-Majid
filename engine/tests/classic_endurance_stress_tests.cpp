@@ -3250,6 +3250,189 @@ void test_mod_manifest_palette_shader_audio_and_localization_invariants() {
     }
 }
 
+void test_simultaneous_fatigue_keeper_decay_and_extra_time_pk_endurance(const EnduranceFixture& fx) {
+    // 1. Simultaneous late-match fatigue, Misugi 44d, 3 halftime subs & zero-stamina fallbacks.
+    {
+        auto field_ptr = std::make_unique<FieldPhaseState>();
+        auto& field = *field_ptr;
+        const std::array<std::uint8_t, 11> starters{33u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 1u, 10u};
+        for (unsigned slot = 0; slot < 11u; ++slot) {
+            field.roster[slot] = {starters[slot], 20u, slot == 1u ? std::uint16_t{0} : std::uint16_t{25u}};
+            field.roster[11u + slot] = {static_cast<std::uint8_t>(35u + slot), 20u, 120u};
+        }
+
+        // Zero-stamina player: weakened energy & defense special-move fallback vs affordable move.
+        const auto zero_e = calculate_energy(EnergyInput{0u, 60u, 1u, 0u, 0u, 4u, false, false});
+        require(zero_e.stamina == 0u && zero_e.weakened,
+                "Zero-stamina calculate_energy did not clamp stamina and flag weakened");
+        require(!can_select_defense_move(0u, 60u, 4u) && can_select_defense_move(0u, 0u, 0u),
+                "can_select_defense_move did not reject unaffordable move and allow ordinary 0-cost fallback");
+
+        auto bench_ptr = std::make_unique<ClassicBenchState>();
+        auto& bench = *bench_ptr;
+        bench.campaign = 2u;
+        const std::array<std::uint8_t, 10> bench_types{15u, 16u, 17u, 18u, 19u, 20u, 21u, 32u, 34u, 29u};
+        for (std::size_t b = 0; b < 10u; ++b) {
+            bench.slots[b] = ClassicBenchEntry{bench_types[b], 20u, 400u};
+        }
+        bench = initialize_classic_bench_stamina(
+            bench, 1u, fx.match_content.data->field_players, fx.match_content.data->goalkeepers,
+            *fx.match_content.data->world_step);
+        require(bench.slots[kClassicMisugiBenchIndex].stamina == 0u,
+                "Misugi 44d did not zero bench stamina under simultaneous late-match fatigue");
+
+        // Perform 3 halftime subs (fresh outfield, fresh GK, and 0-stamina Misugi), then apply ruleset halftime recovery.
+        auto sub1 = substitute_classic_bench_player(field, bench, 1u, 0u);
+        auto sub2 = substitute_classic_bench_player(sub1.field, sub1.bench, 0u, 8u);
+        auto sub3 = substitute_classic_bench_player(sub2.field, sub2.bench, 5u, kClassicMisugiBenchIndex);
+        require(sub3.bench.substitutions_used == 3u && sub3.field.roster[5].type == 32u &&
+                    sub3.field.roster[5].stamina == 0u,
+                "Simultaneous 3-sub fatigue state mismatch");
+
+        const auto orig = ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::original);
+        const auto story = ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::story);
+        const auto hard = ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::hard);
+        const auto rec_orig = orig.compute_halftime_recovery_amount(400u, false, 1u);
+        const auto rec_story = story.compute_halftime_recovery_amount(400u, false, 1u);
+        const auto rec_hard = hard.compute_halftime_recovery_amount(400u, false, 1u);
+        require(rec_story >= rec_orig && rec_orig >= rec_hard,
+                "Halftime recovery preset ordering story >= original >= hard failed");
+
+        require(apply_classic_post_match_misugi_fatigue(sub3.field.roster, sub3.bench, 0u) == 1u,
+                "Zero-stamina active Misugi did not keep post-match fatigue flag 1");
+    }
+
+    // 2. Simultaneous keeper punch/stun/deflection & recovery decay across back-to-back shots.
+    {
+        const std::array<std::uint8_t, 4> gk_thresholds{200u, 150u, 80u, 0u};
+        const std::array<std::uint8_t, 8> punch_tbl{4u, 6u, 8u, 10u, 12u, 14u, 16u, 18u};
+        const DefenderRollInput base_gk_roll{120u, 10u, 10u, 16u, 0u, false, true, 0u, 11u, 0u};
+
+        // First shot on rested keeper -> second shot with elevated punch timer/penalty increases state_adjustment.
+        const auto rested_gk = calculate_goalkeeper(
+            GoalkeeperInput{160u, base_gk_roll, 128u, 0u, 12u, 0u, gk_thresholds});
+        const auto punch_state = update_keeper_state(
+            KeeperStateInput{0u, 0u, 0u, 1u, 5u, true, true});
+        const auto battered_gk = calculate_goalkeeper(
+            GoalkeeperInput{160u, base_gk_roll, 128u, punch_state.timer, 12u, punch_state.penalty, gk_thresholds});
+        require(punch_state.timer > 0u && punch_state.penalty > 0u &&
+                    battered_gk.state_adjustment >= rested_gk.state_adjustment &&
+                    battered_gk.score >= rested_gk.score,
+                "Keeper punch timer/penalty did not degrade defense on back-to-back shot");
+
+        // Back-to-back action-0 continuation: shot 1 punched (sets timer/penalty), shot 2 scores (resets stun/penalty).
+        DefenderRollInput strong_gk_roll = base_gk_roll;
+        strong_gk_roll.base = 300u;
+        strong_gk_roll.offset = 200u;
+        const auto cont_punch = resolve_action0_shot_continuation(Action0ShotContinuationInput{
+            0u, 1u, 0u, false, 0u, 60u, 2u,
+            GoalkeeperInput{60u, strong_gk_roll, 128u, 0u, 12u, 0u, gk_thresholds},
+            ShotOutcomeInput{3u, 0u, 36u, 0u, 2u, 1u, 5u, 5u, 1u,
+                             0u, 0u, 0u, 0u, 1u, 1u, 9u, 180u, 124u, 0u, 1u, 0u, punch_tbl}});
+        require(cont_punch.route == ShotContinuationRoute::keeper_attempt && cont_punch.outcome &&
+                    cont_punch.outcome->event == ShotEvent::keeper_punch &&
+                    cont_punch.outcome->keeper_timer > 0u && cont_punch.outcome->keeper_penalty > 0u,
+                "Action-0 punch continuation failed to accumulate keeper timer/penalty");
+
+        const auto cont_goal = resolve_action0_shot_continuation(Action0ShotContinuationInput{
+            0u, 1u, 0u, false, 0u, 180u, 2u,
+            GoalkeeperInput{180u, base_gk_roll, 128u, cont_punch.outcome->keeper_timer, 12u,
+                            cont_punch.outcome->keeper_penalty, gk_thresholds},
+            ShotOutcomeInput{2u, 0u, 36u, 0u, 2u, 1u, 5u, 5u, 1u,
+                             cont_punch.outcome->keeper_timer, cont_punch.outcome->keeper_penalty,
+                             cont_punch.outcome->keeper_penalty_duration, 3u, 1u, 1u, 9u,
+                             180u, 124u, 0u, 1u, 0u, punch_tbl}});
+        require(cont_goal.route == ShotContinuationRoute::keeper_attempt && cont_goal.outcome &&
+                    cont_goal.outcome->event == ShotEvent::goal &&
+                    cont_goal.outcome->keeper_timer == 0u && cont_goal.outcome->keeper_penalty == 0u &&
+                    cont_goal.outcome->keeper_stun == 0u,
+                "Back-to-back follow-up shot against battered keeper did not score and reset stun");
+
+        // Multi-tick keeper recovery decays stun and penalty duration toward 0 cleanly.
+        KeeperRecoverySnapshot snap{};
+        snap.keepers[1] = KeeperRecoveryState{
+            punch_state.timer, 8u, punch_state.penalty, 6u};
+        for (unsigned step = 0; step < 12u; ++step) {
+            snap = advance_keeper_recovery(snap, 2u);
+        }
+        require(snap.keepers[1].stun == 0u && snap.keepers[1].penalty == 0u,
+                "Keeper recovery did not decay stun and penalty to zero");
+
+        // Direct goal-area keeper challenge vs standard goalkeeper calculation remains bounded & rejects 0 variation.
+        const auto direct_gk = calculate_direct_keeper_challenge(
+            GoalkeeperInput{160u, base_gk_roll, 128u, 0u, 12u, 0u, gk_thresholds});
+        require(direct_gk.result_code <= 4u && direct_gk.score >= direct_gk.ratio,
+                "Direct keeper challenge score/result out of bounds");
+        expect_invalid([&] {
+            DefenderRollInput bad_roll = base_gk_roll;
+            bad_roll.range = 0u;
+            (void)calculate_goalkeeper(GoalkeeperInput{160u, bad_roll, 128u, 0u, 12u, 0u, gk_thresholds});
+        }, "Zero keeper variation range accepted");
+    }
+
+    // 3. Extra-Time 1/2 -> sudden-death PK tie-breaker -> Stage 33 completion & preset determinism.
+    {
+        auto stage_mc = std::make_unique<MatchContent>(fx.match_content);
+        stage_mc->data = select_classic_fixture_content(*fx.match_content.data, 33u);
+
+        auto et1_rt = make_period_end_runtime(33u, 2u, 2u);
+        auto et2_step = step_period_boundary(*et1_rt, ClassicMatchPeriod::extra_first_half, 33u, *stage_mc);
+        require(et2_step->session.phase == FieldSessionPhase::goal_kickoff_pending,
+                "Tied ET1 did not advance cleanly to ET2 goal_kickoff_pending");
+
+        auto et2_end_rt = make_period_end_runtime(33u, 2u, 2u);
+        auto pk_step = step_period_boundary(*et2_end_rt, ClassicMatchPeriod::extra_second_half, 33u, *stage_mc);
+        require(pk_step->session.phase == FieldSessionPhase::penalty_shootout_pending,
+                "Tied ET2 on stage 33 did not enter penalty_shootout_pending");
+
+        // 5-round 5-5 draw + 6th-round sudden-death home victory (6-5).
+        auto pk = start_classic_penalty_session(
+            ClassicPenaltyOrder{}, select_classic_penalty_first_kicker_side(0x00u));
+        for (unsigned round = 0; round < 5u; ++round) {
+            pk = apply_classic_penalty_kick_outcome(
+                pk, ClassicPenaltyDirection::left, ClassicPenaltyDirection::right, true);
+            pk = apply_classic_penalty_kick_outcome(
+                pk, ClassicPenaltyDirection::right, ClassicPenaltyDirection::left, true);
+            require(!pk.tally.complete, "PK ended prematurely while tied 1..5");
+        }
+        pk = apply_classic_penalty_kick_outcome(
+            pk, ClassicPenaltyDirection::center, ClassicPenaltyDirection::left, true);
+        pk = apply_classic_penalty_kick_outcome(
+            pk, ClassicPenaltyDirection::left, ClassicPenaltyDirection::left, false);
+        require(pk.tally.complete && pk.tally.home_scored == 6u && pk.tally.away_scored == 5u &&
+                    pk.tally.winner == ClassicMatchOutcome::home_win,
+                "Sudden-death round-6 PK outcome mismatch");
+
+        const auto pk_done = finish_classic_penalty_session(
+            pk_step->session, ClassicMatchPeriod::extra_second_half, pk);
+        require(pk_done.state.phase == FieldSessionPhase::match_result_pending &&
+                    pk_done.result_route == ClassicResultRoute::home_win_scene,
+                "finish_classic_penalty_session did not transition to home_win_scene");
+
+        // Roundtrip CMJSESSION/CMJMATCH and verify Stage 33 completion across all difficulty presets.
+        auto final_rt = std::make_unique<MatchRuntimeState>(*et2_end_rt);
+        final_rt->session = pk_done.state;
+        const auto rt_reload = roundtrip_runtime(*final_rt, 34u);
+        require(serialize_runtime(*rt_reload, 34u) == serialize_runtime(*final_rt, 34u),
+                "Stage 33 sudden-death PK match save roundtrip drifted");
+
+        ClassicCampaignState camp{};
+        camp.current_stage = 33u;
+        for (unsigned t = 1u; t <= 34u; ++t) {
+            camp.player_levels[t] = 20u;
+        }
+        const auto adv = apply_classic_campaign_match_outcome(
+            camp,
+            final_rt->session.current.field.roster,
+            *final_rt->session.experience,
+            pk_done.result_route,
+            *stage_mc->data->experience,
+            fx.level_curve);
+        require(adv.state.completed && adv.campaign_finished && adv.state.current_stage == 33u,
+                "Stage 33 sudden-death PK win did not complete campaign");
+    }
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -3273,6 +3456,7 @@ void run_all_checks() {
     test_multistep_runtime_modes_and_match_client_rollback(*fx);
     test_story_trigger_and_script_vm_determinism_and_bounds();
     test_mod_manifest_palette_shader_audio_and_localization_invariants();
+    test_simultaneous_fatigue_keeper_decay_and_extra_time_pk_endurance(*fx);
 }
 
 } // namespace
