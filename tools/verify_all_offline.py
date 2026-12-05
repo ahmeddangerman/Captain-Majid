@@ -753,6 +753,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("22. Studio & Dub Review Integrity", gate_studio_integrity)
 
+    # 23. Starter Audio Pack & Repo Doc/Git Hygiene Integrity
+    def gate_audio_docs_integrity() -> str:
+        detail = _run_unittest_gate(repo_root, build_dir, "test_repo_docs_and_audio_integrity.py", timeout=120)
+        print(f"  [audio/docs] {detail}")
+        return detail
+
+    record("23. Audio Pack & Doc Integrity", gate_audio_docs_integrity)
+
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
     print(f"{'Gate':<36} {'Status':<8} {'Time':>7}  Detail")
