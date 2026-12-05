@@ -143,54 +143,124 @@ class PortableReleaseE2ETests(unittest.TestCase):
         # Confirm zero forbidden private/debug files in staged portable layout
         offline.audit_staged_tree(self.packaged_dir)
 
-        # Execute BOTH packaged EXEs directly from cwd=packaged_dir (zero repo-relative path leaks)
+        # Execute BOTH packaged EXEs directly from cwd=packaged_dir with BUILD_DIR stripped from PATH (no DLL leakage)
+        def _isolated_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+            env = dict(os.environ)
+            if extra:
+                env.update(extra)
+            build_norm = os.path.normcase(str(BUILD_DIR.resolve()))
+            raw_path = env.get("PATH", "")
+            filtered_parts = [
+                p for p in raw_path.split(os.pathsep)
+                if p and os.path.normcase(os.path.abspath(p)) != build_norm
+            ]
+            env["PATH"] = os.pathsep.join(filtered_parts)
+            return env
+
+        pre_staged_tree = sorted(
+            str(p.relative_to(self.packaged_dir))
+            for p in self.packaged_dir.rglob("*")
+        )
+
         hosts = (
-            ("sdl", staged_sdl, "--lang", dict(os.environ, SDL_VIDEODRIVER="dummy")),
-            ("win32", staged_win, "--language", None),
+            ("sdl", staged_sdl, "--lang", _isolated_env({"SDL_VIDEODRIVER": "dummy"})),
+            ("win32", staged_win, "--language", _isolated_env()),
+        )
+        preview_modes = (
+            ("story", "--story-preview"),
+            ("xp_card", "--preview-xp-card"),
+            ("match_stats", "--preview-match-stats"),
+            ("subs", "--preview-subs"),
+            ("tactics", "--preview-tactics"),
+            ("lineup", "--preview-lineup"),
         )
         for hname, exe, lang_flag, env in hosts:
-            digests: dict[str, str] = {}
-            for lang in ("en", "ar"):
-                with self.subTest(host=hname, lang=lang):
-                    out_bmp = self.scratch_dir / f"portable_{hname}_{lang}.bmp"
-                    # Place --no-audio --render-check <bmp> first
-                    cmd = [
-                        str(exe),
-                        str(self.pack_path),
-                        "--resume",
-                        str(self.save_path),
-                        "--no-audio",
-                        "--render-check",
-                        str(out_bmp),
-                        "--mod-pack",
-                        "examples/classic_mod_kit",
-                        "--story-preview",
-                        lang_flag,
-                        lang,
-                    ]
-                    proc = subprocess.run(
-                        cmd,
-                        cwd=str(self.packaged_dir),
-                        env=env,
-                        startupinfo=_win32_hidden_startupinfo(),
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=30,
-                    )
+            ar_mode_hashes: dict[str, str] = {}
+            for mode_tag, preview_flag in preview_modes:
+                digests: dict[str, str] = {}
+                for lang in ("en", "ar", "ja"):
+                    with self.subTest(host=hname, mode=mode_tag, lang=lang):
+                        out_bmp = self.scratch_dir / f"portable_{hname}_{mode_tag}_{lang}.bmp"
+                        # Place --no-audio --render-check <bmp> first
+                        cmd = [
+                            str(exe),
+                            str(self.pack_path),
+                            "--resume",
+                            str(self.save_path),
+                            "--no-audio",
+                            "--render-check",
+                            str(out_bmp),
+                            "--mod-pack",
+                            "examples/classic_mod_kit",
+                            preview_flag,
+                            lang_flag,
+                            lang,
+                        ]
+                        proc = subprocess.run(
+                            cmd,
+                            cwd=str(self.packaged_dir),
+                            env=env,
+                            startupinfo=_win32_hidden_startupinfo(),
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=30,
+                        )
+                        self.assertEqual(
+                            proc.returncode,
+                            0,
+                            f"Packaged {hname} {preview_flag} failed from cwd={self.packaged_dir} ({lang}):\n{proc.stdout}\n{proc.stderr}",
+                        )
+                        w, h, nbytes = offline.verify_bmp(out_bmp)
+                        self.assertGreater(w, 0)
+                        self.assertGreater(h, 0)
+                        self.assertGreater(nbytes, 10_000)
+                        digests[lang] = _sha256(out_bmp)
+
+                        if lang == "ar":
+                            out_bmp_r2 = self.scratch_dir / f"portable_{hname}_{mode_tag}_{lang}_r2.bmp"
+                            cmd_r2 = [*cmd[:6], str(out_bmp_r2), *cmd[7:]]
+                            proc_r2 = subprocess.run(
+                                cmd_r2,
+                                cwd=str(self.packaged_dir),
+                                env=env,
+                                startupinfo=_win32_hidden_startupinfo(),
+                                capture_output=True,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=30,
+                            )
+                            self.assertEqual(proc_r2.returncode, 0, f"Packaged {hname} {preview_flag} repeat run failed")
+                            offline.verify_bmp(out_bmp_r2)
+                            self.assertEqual(
+                                digests["ar"],
+                                _sha256(out_bmp_r2),
+                                f"Packaged {hname} {preview_flag} ar non-deterministic",
+                            )
+                with self.subTest(host=hname, mode=mode_tag, check="en_ar_ja_distinct"):
                     self.assertEqual(
-                        proc.returncode,
-                        0,
-                        f"Packaged {hname} failed from cwd={self.packaged_dir} ({lang}):\n{proc.stdout}\n{proc.stderr}",
+                        len(set(digests.values())),
+                        3,
+                        f"Packaged {hname} {preview_flag} EN/AR/JA collided: {digests}",
                     )
-                    w, h, nbytes = offline.verify_bmp(out_bmp)
-                    self.assertGreater(w, 0)
-                    self.assertGreater(h, 0)
-                    self.assertGreater(nbytes, 10_000)
-                    digests[lang] = _sha256(out_bmp)
-            with self.subTest(host=hname, check="en_ar_distinct"):
-                self.assertNotEqual(digests["en"], digests["ar"])
+                ar_mode_hashes[mode_tag] = digests["ar"]
+
+            with self.subTest(host=hname, check="preview_modes_distinct"):
+                self.assertEqual(
+                    len(set(ar_mode_hashes.values())),
+                    len(preview_modes),
+                    f"Packaged {hname} preview modes collided: {ar_mode_hashes}",
+                )
+
+        # Confirm zero leftover artifacts created inside packaged_dir after running both hosts
+        post_staged_tree = sorted(
+            str(p.relative_to(self.packaged_dir))
+            for p in self.packaged_dir.rglob("*")
+        )
+        self.assertEqual(post_staged_tree, pre_staged_tree)
+        offline.audit_staged_tree(self.packaged_dir)
 
 
 def main(argv: list[str] | None = None) -> int:

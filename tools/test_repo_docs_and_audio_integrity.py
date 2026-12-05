@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import io
 import json
@@ -367,6 +368,58 @@ class RepoDocsAndAudioIntegrityTests(unittest.TestCase):
                         digests[lang] = _sha256(out_bmp)
                 with self.subTest(host=hname, check="en_distinct_from_ar"):
                     self.assertNotEqual(digests["en"], digests["ar"])
+
+    def test_starter_kit_csvs_and_audio_slots_align_with_studio_tables(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        dub_csv = kit_dir / "arabic_dub_template.csv"
+        rev_csv = kit_dir / "arabic_moves_and_ui_review.csv"
+        audio_manifest_path = kit_dir / "audio_pack" / "audio_manifest.json"
+
+        self.assertTrue(dub_csv.read_bytes().startswith(b"\xef\xbb\xbf"), "arabic_dub_template.csv must be UTF-8-BOM")
+        self.assertTrue(rev_csv.read_bytes().startswith(b"\xef\xbb\xbf"), "arabic_moves_and_ui_review.csv must be UTF-8-BOM")
+
+        with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+            dub_rows = list(csv.DictReader(fh))
+        self.assertEqual(len(dub_rows), 63, f"Expected 63 actor rows in {dub_csv}")
+
+        dub_by_id: dict[int, dict[str, str]] = {}
+        for row in dub_rows:
+            tid_raw = str(row.get("type_id", "")).strip()
+            self.assertTrue(tid_raw.isdigit(), f"Non-numeric type_id: {tid_raw!r}")
+            tid = int(tid_raw)
+            self.assertNotIn(tid, dub_by_id, f"Duplicate type_id in arabic_dub_template.csv: {tid}")
+            self.assertTrue(str(row.get("english", "")).strip(), f"Empty english on type_id={tid}")
+            self.assertTrue(str(row.get("japanese", "")).strip(), f"Empty japanese on type_id={tid}")
+            self.assertTrue(str(row.get("current_arabic_default", "")).strip(), f"Empty Arabic default on type_id={tid}")
+            dub_by_id[tid] = row
+
+        self.assertEqual(sorted(dub_by_id.keys()), list(range(1, 64)))
+        for actor in studio.CLASSIC_DEFAULT_DUB_ACTORS:
+            aid = int(actor["actor_id"])
+            self.assertIn(aid, dub_by_id, f"Missing Studio actor_id={aid} in arabic_dub_template.csv")
+            self.assertEqual(dub_by_id[aid]["english"].strip(), actor["en"])
+            self.assertEqual(dub_by_id[aid]["japanese"].strip(), actor["ja"])
+
+        rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+        rev_ids: list[str] = []
+        for row in rev_rows:
+            rid = str(row.get("id", "")).strip()
+            self.assertTrue(rid, f"Empty id in arabic_moves_and_ui_review.csv: {row}")
+            self.assertNotIn(rid, rev_ids, f"Duplicate id in arabic_moves_and_ui_review.csv: {rid}")
+            self.assertTrue(str(row.get("english", "")).strip(), f"Empty english on {rid}")
+            self.assertTrue(str(row.get("japanese", "")).strip(), f"Empty japanese on {rid}")
+            self.assertTrue(str(row.get("current_arabic_draft", "")).strip(), f"Empty Arabic draft on {rid}")
+            rev_ids.append(rid)
+
+        spec_move_ids = set(studio.CLASSIC_REVIEW_MOVE_SPECS.keys())
+        csv_move_ids = {rid for rid in rev_ids if rid.startswith("move_")}
+        self.assertEqual(csv_move_ids, spec_move_ids, "Starter review move_* IDs diverged from CLASSIC_REVIEW_MOVE_SPECS")
+
+        slot_ids = [slot["cue_id"] for slot in studio.CLASSIC_AUDIO_PACK_SLOTS]
+        self.assertEqual(len(slot_ids), len(set(slot_ids)), "Duplicate cue_id in CLASSIC_AUDIO_PACK_SLOTS")
+        manifest = json.loads(audio_manifest_path.read_text(encoding="utf-8"))
+        for cue_id in manifest.get("track_overrides", {}):
+            self.assertIn(cue_id, slot_ids, f"Unknown audio_manifest cue_id not in CLASSIC_AUDIO_PACK_SLOTS: {cue_id}")
 
 
 def main(argv: list[str] | None = None) -> int:
