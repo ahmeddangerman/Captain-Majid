@@ -2924,6 +2924,98 @@ void render(HDC dc,const App& app) {
     render_classic_match_stats_table(dc,ms,bx+20,by+12,bw-40,32,true);
    }
   }
+  {
+   const bool sub_tactics=is_classic_tactics_active(app) &&
+    (app.tactics_ui.mode==ClassicTacticsSubMode::bench_active || app.tactics_ui.mode==ClassicTacticsSubMode::bench_reserve);
+   if(!pbanner.active && !spb.active && !app.extras.preview_xp_card() && !app.extras.preview_match_stats() &&
+      (sub_tactics || app.extras.preview_subs())) {
+    const auto subs=app.extras.build_substitution_overlay_view(
+     state,app.classic_bench,app.content,sub_tactics,
+     app.tactics_ui.mode==ClassicTacticsSubMode::bench_reserve,
+     app.tactics_ui.sub_active_slot,
+     static_cast<std::uint8_t>(app.tactics_ui.sub_bench_index),
+     language,app.mod_manager.name_overrides(language));
+    if(subs.active) {
+     const bool rtl=subs.right_to_left;
+     const UINT reading=rtl ? DT_RTLREADING : 0;
+     const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+     const UINT centered=DT_TOP|DT_CENTER|reading;
+     const int bx=pitch_left+22,by=pitch_y+18,bw=pitch_w-44,bh=pitch_h-36;
+     fill(dc,bx,by,bw,bh,ink);
+     outline(dc,bx,by,bw,bh,gold,2);
+     outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
+
+     constexpr int pill_w=172;
+     const int hdr_x=rtl ? (bx+16+pill_w+10) : (bx+16);
+     const int hdr_w=std::max(180,bw-32-pill_w-10);
+     const int pill_x=rtl ? (bx+16) : (bx+bw-16-pill_w);
+     label(dc,subs.title,hdr_x,by+10,hdr_w,22,16,gold,true,aligned,true);
+     fill(dc,pill_x,by+9,pill_w,22,RGB(22,74,56));
+     outline(dc,pill_x,by+9,pill_w,22,RGB(96,214,152),1);
+     label(dc,subs.subs_remaining_pill,pill_x+6,by+12,pill_w-12,16,12,RGB(196,255,214),true,centered,true);
+     fill(dc,bx+12,by+36,bw-24,1,RGB(72,104,124));
+
+     const int col_w=(bw-44)/2;
+     const int lx=bx+16,rx=bx+bw-16-col_w;
+     const int col_y=by+42;
+     label(dc,subs.display_left_header,lx,col_y,col_w,18,13,
+           rtl ? RGB(168,236,196) : RGB(142,218,255),true,centered,true);
+     label(dc,subs.display_right_header,rx,col_y,col_w,18,13,
+           rtl ? RGB(142,218,255) : RGB(168,236,196),true,centered,true);
+
+     const auto draw_col=[&](const std::vector<ClassicSubPlayerCardRow>& rows,int cx) {
+      for(std::size_t idx=0u;idx<rows.size() && idx<5u;++idx) {
+       const auto& r=rows[idx];
+       const int ry=by+64+static_cast<int>(idx)*68;
+       const int rh=62;
+       const bool is_tired=(r.status==ClassicSubPlayerStatus::tired);
+       const bool is_subbed=(r.status==ClassicSubPlayerStatus::subbed || r.status==ClassicSubPlayerStatus::empty);
+       const COLORREF card_bg=r.selected ? RGB(28,58,76) : (is_tired ? RGB(54,26,32) : RGB(18,40,54));
+       const COLORREF card_bd=r.selected ? gold : (is_tired ? RGB(224,96,96) : (is_subbed ? RGB(92,108,118) : RGB(78,138,128)));
+       fill(dc,cx,ry,col_w,rh,card_bg);
+       outline(dc,cx,ry,col_w,rh,card_bd,r.selected ? 2 : 1);
+
+       constexpr int pos_w=46,st_w=78;
+       const int pos_x=rtl ? (cx+col_w-6-pos_w) : (cx+6);
+       const int st_x=rtl ? (cx+6) : (cx+col_w-6-st_w);
+       const int nm_x=rtl ? (st_x+st_w+6) : (pos_x+pos_w+6);
+       const int nm_w=std::max(80,col_w-12-pos_w-st_w-12);
+       const COLORREF pos_bg=r.is_gk ? RGB(36,118,96) : RGB(36,78,124);
+       fill(dc,pos_x,ry+5,pos_w,16,pos_bg);
+       outline(dc,pos_x,ry+5,pos_w,16,RGB(142,202,226),1);
+       label(dc,r.pos_tag,pos_x+2,ry+6,pos_w-4,14,10,paper,true,centered,true);
+       label(dc,r.player_label,nm_x,ry+4,nm_w,18,12,is_subbed ? RGB(156,172,180) : paper,true,aligned,true);
+
+       const COLORREF st_bg=is_tired ? RGB(128,34,38) : (is_subbed ? RGB(52,64,74) : RGB(22,82,56));
+       const COLORREF st_fg=is_tired ? RGB(255,204,204) : (is_subbed ? RGB(180,194,202) : RGB(190,255,212));
+       fill(dc,st_x,ry+5,st_w,16,st_bg);
+       outline(dc,st_x,ry+5,st_w,16,card_bd,1);
+       label(dc,r.status_badge,st_x+2,ry+6,st_w-4,14,10,st_fg,true,centered,true);
+
+       const int sp_w=col_w/2+12,gt_w=col_w-12-sp_w-6;
+       const int sp_x=rtl ? (cx+col_w-6-sp_w) : (cx+6);
+       const int gt_x=rtl ? (cx+6) : (sp_x+sp_w+6);
+       label(dc,r.special_tag,sp_x,ry+25,sp_w,16,11,gold,false,aligned,true);
+       label(dc,r.guts_text,gt_x,ry+25,gt_w,16,11,is_tired ? RGB(255,168,160) : RGB(180,238,204),true,
+             rtl ? (DT_TOP|DT_RTLREADING|DT_LEFT) : (DT_TOP|DT_RIGHT),true);
+
+       const int bar_x=cx+6,bar_y=ry+45,bar_w=col_w-12,bar_h=9;
+       fill(dc,bar_x,bar_y,bar_w,bar_h,RGB(12,26,38));
+       const int fw=(bar_w*static_cast<int>(r.stamina_pct))/100;
+       if(fw>0) {
+        const int fx=rtl ? (bar_x+bar_w-fw) : bar_x;
+        const COLORREF bar_col=is_tired ? RGB(224,78,78) : (r.stamina_pct>=50u ? RGB(72,216,148) : gold);
+        fill(dc,fx,bar_y,fw,bar_h,bar_col);
+       }
+       outline(dc,bar_x,bar_y,bar_w,bar_h,RGB(68,108,128),1);
+      }
+     };
+     draw_col(subs.display_left,lx);
+     draw_col(subs.display_right,rx);
+     label(dc,subs.controls_hint,bx+16,by+bh-24,bw-32,18,12,RGB(187,212,198),false,centered,true);
+    }
+   }
+  }
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.extras.campaign_loop().intro_active())render_classic_campaign_intro_overlay(dc,app,language,pitch_left);
@@ -5099,7 +5191,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -5149,6 +5241,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-special-banner" && !launch_special_banner_preview)launch_special_banner_preview=true;
    else if(option==L"--preview-xp-card" && !launch_xp_card_preview)launch_xp_card_preview=true;
    else if(option==L"--preview-match-stats" && !launch_match_stats_preview)launch_match_stats_preview=true;
+   else if(option==L"--preview-subs" && !launch_subs_preview)launch_subs_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -5304,6 +5397,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_special_banner_preview)app->extras.set_preview_special_banner(true);
   if(launch_xp_card_preview)app->extras.set_preview_xp_card(true);
   if(launch_match_stats_preview)app->extras.set_preview_match_stats(true);
+  if(launch_subs_preview)app->extras.set_preview_subs(true);
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;

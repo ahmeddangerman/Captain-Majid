@@ -1647,6 +1647,52 @@ struct ClassicMatchStatsSummaryView {
     std::array<ClassicMatchStatsSummaryRow, 5> rows{};
 };
 
+enum class ClassicSubPlayerStatus : std::uint8_t {
+    ready = 0,
+    tired = 1,
+    subbed = 2,
+    empty = 3
+};
+
+struct ClassicSubPlayerCardRow {
+    std::uint8_t slot_or_index = 0u;
+    std::uint8_t player_type = 0u;
+    std::uint8_t level = 0u;
+    std::uint16_t stamina = 0u;
+    std::uint16_t max_stamina = 600u;
+    std::uint8_t stamina_pct = 0u;
+    bool selected = false;
+    bool eligible = true;
+    bool is_gk = false;
+    ClassicSubPlayerStatus status = ClassicSubPlayerStatus::ready;
+    std::wstring pos_tag{};
+    std::wstring player_label{};
+    std::wstring guts_text{};
+    std::wstring special_tag{};
+    std::wstring status_badge{};
+};
+
+struct ClassicSubstitutionOverlayView {
+    bool active = false;
+    bool right_to_left = false;
+    bool selecting_bench = false;
+    std::uint8_t subs_used = 0u;
+    std::uint8_t max_subs = 3u;
+    std::uint8_t active_cursor = 10u;
+    std::uint8_t bench_cursor = 0u;
+    std::wstring title{};
+    std::wstring subs_remaining_pill{};
+    std::wstring pitch_header{};
+    std::wstring bench_header{};
+    std::wstring display_left_header{};
+    std::wstring display_right_header{};
+    std::wstring controls_hint{};
+    std::vector<ClassicSubPlayerCardRow> starters{};
+    std::vector<ClassicSubPlayerCardRow> reserves{};
+    std::vector<ClassicSubPlayerCardRow> display_left{};
+    std::vector<ClassicSubPlayerCardRow> display_right{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2630,6 +2676,9 @@ public:
     bool preview_match_stats() const noexcept { return preview_match_stats_; }
     void set_preview_match_stats(bool enabled) noexcept { preview_match_stats_ = enabled; }
 
+    bool preview_subs() const noexcept { return preview_subs_; }
+    void set_preview_subs(bool enabled) noexcept { preview_subs_ = enabled; }
+
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
         const MatchContent& content,
@@ -3180,6 +3229,237 @@ public:
         return out;
     }
 
+    ClassicSubstitutionOverlayView build_substitution_overlay_view(
+        const MatchRuntimeState& state,
+        const ClassicBenchState& bench,
+        const MatchContent& content,
+        bool tactics_sub_active,
+        bool selecting_bench,
+        std::uint8_t active_cursor,
+        std::uint8_t bench_cursor,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr) const {
+        ClassicSubstitutionOverlayView out{};
+        if (!tactics_sub_active && !preview_subs_) {
+            return out;
+        }
+        const bool rtl = is_classic_rtl(lang);
+        out.active = true;
+        out.right_to_left = rtl;
+        out.selecting_bench = tactics_sub_active ? selecting_bench : true;
+        out.subs_used = bench.substitutions_used;
+        out.max_subs = bench.max_substitutions;
+        out.active_cursor = active_cursor < 11u ? active_cursor : std::uint8_t{10u};
+        out.bench_cursor = bench_cursor < kClassicBenchSlotCount ? bench_cursor : std::uint8_t{0u};
+
+        const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+            return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        const auto pos_label = [&](bool is_gk, std::uint8_t slot_idx, bool is_reserve) -> std::wstring {
+            if (is_gk) {
+                return std::wstring(extras_pick(lang, L"GK", L"\u062D\u0627\u0631\u0633", L"GK\u5B88"));
+            }
+            if (is_reserve) {
+                if (slot_idx < 3u) return std::wstring(extras_pick(lang, L"DF", L"\u062F\u0641\u0627\u0639", L"DF\u5B88"));
+                if (slot_idx < 6u) return std::wstring(extras_pick(lang, L"MF", L"\u0648\u0633\u0637", L"MF\u4E2D"));
+                return std::wstring(extras_pick(lang, L"FW", L"\u0647\u062C\u0648\u0645", L"FW\u653B"));
+            }
+            if (slot_idx <= 4u) return std::wstring(extras_pick(lang, L"DF", L"\u062F\u0641\u0627\u0639", L"DF\u5B88"));
+            if (slot_idx <= 8u) return std::wstring(extras_pick(lang, L"MF", L"\u0648\u0633\u0637", L"MF\u4E2D"));
+            return std::wstring(extras_pick(lang, L"FW", L"\u0647\u062C\u0648\u0645", L"FW\u653B"));
+        };
+        const auto resolve_max_stam = [&](std::uint8_t slot_id, std::uint8_t ptype, std::uint8_t lvl, std::uint16_t raw) -> std::uint16_t {
+            std::uint16_t mx = std::max<std::uint16_t>(600u, raw);
+            if (content.data && content.data->world_step && ptype > 0u) {
+                try {
+                    const std::uint16_t calc = calculate_classic_initial_stamina(
+                        slot_id, ClassicPlayerSpec{ptype, lvl},
+                        content.data->field_players, content.data->goalkeepers,
+                        *content.data->world_step);
+                    mx = std::max<std::uint16_t>({calc, raw, std::uint16_t{100u}});
+                } catch (...) {
+                }
+            }
+            return mx;
+        };
+        const auto status_badge_for = [&](ClassicSubPlayerStatus st) -> std::wstring {
+            switch (st) {
+            case ClassicSubPlayerStatus::tired:
+                return std::wstring(extras_pick(lang, L"TIRED", L"\u0645\u0631\u0647\u0642", L"\u75B2\u52B4"));
+            case ClassicSubPlayerStatus::subbed:
+                return std::wstring(extras_pick(lang, L"SUBBED", L"\u0645\u0633\u062A\u0628\u062F\u0644", L"\u4EA4\u4EE3\u6E08"));
+            case ClassicSubPlayerStatus::empty:
+                return L"--";
+            case ClassicSubPlayerStatus::ready:
+            default:
+                return std::wstring(extras_pick(lang, L"READY", L"\u062C\u0627\u0647\u0632", L"\u51FA\u5834\u53EF"));
+            }
+        };
+        const auto special_tag_for = [&](std::uint8_t ptype, std::uint8_t lvl, bool is_gk) -> std::wstring {
+            if (ptype == 0u) {
+                return L"--";
+            }
+            if (is_gk || ptype == 1u || ptype == 2u || ptype == 3u || ptype == 8u ||
+                ptype == 9u || ptype == 10u || ptype == 32u || lvl >= 2u) {
+                return classic_special_move_label(static_cast<unsigned>(ptype % 3u) + 1u, lang);
+            }
+            return std::wstring(extras_pick(
+                lang, L"Standard", L"\u0623\u062F\u0627\u0621 \u0639\u0627\u062F\u064A", L"\u901A\u5E38\u30D7\u30EC\u30A4"));
+        };
+
+        const auto& field = state.session.current.field;
+        const bool preview_mode = preview_subs_ && !tactics_sub_active;
+        const std::uint8_t first_s = (out.active_cursor > 2u)
+            ? static_cast<std::uint8_t>(std::min<unsigned>(out.active_cursor - 2u, 6u))
+            : std::uint8_t{6u};
+
+        bool any_starter_tired = false;
+        if (preview_mode) {
+            for (std::size_t k = 0u; k < 5u; ++k) {
+                const std::uint8_t s = static_cast<std::uint8_t>(first_s + k);
+                if (field.roster[s].stamina < 160u) {
+                    any_starter_tired = true;
+                    break;
+                }
+            }
+        }
+
+        out.starters.reserve(5u);
+        for (std::size_t k = 0u; k < 5u; ++k) {
+            const std::uint8_t slot = static_cast<std::uint8_t>(first_s + k);
+            const auto& p = field.roster[slot];
+            ClassicSubPlayerCardRow row{};
+            row.slot_or_index = slot;
+            row.player_type = p.type;
+            row.level = p.level;
+            std::uint16_t stam = p.stamina;
+            if (preview_mode && !any_starter_tired) {
+                if (slot == 9u) stam = 110u;
+                else if (slot == 7u) stam = 148u;
+            }
+            row.stamina = stam;
+            row.max_stamina = resolve_max_stam(slot, p.type, p.level, stam);
+            row.stamina_pct = static_cast<std::uint8_t>(std::clamp<unsigned>(
+                (static_cast<unsigned>(stam) * 100u) / std::max<unsigned>(1u, row.max_stamina), 0u, 100u));
+            row.selected = (slot == out.active_cursor) && (!out.selecting_bench || preview_mode);
+            row.eligible = true;
+            row.is_gk = (slot == 0u);
+            row.status = (stam < 160u) ? ClassicSubPlayerStatus::tired : ClassicSubPlayerStatus::ready;
+            row.pos_tag = pos_label(slot == 0u, slot, false);
+            const auto pname = p.type != 0u
+                ? classic_player_type_name(p.type, lang, name_overrides)
+                : classic_player_slot_text(slot, lang);
+            row.player_label = classic_roster_entry_text(slot, pname, lang);
+            row.guts_text = rtl_wrap(std::to_wstring(row.stamina) + L"/" + std::to_wstring(row.max_stamina));
+            row.special_tag = special_tag_for(p.type, p.level, slot == 0u);
+            row.status_badge = status_badge_for(row.status);
+            out.starters.push_back(std::move(row));
+        }
+
+        bool bench_has_players = false;
+        for (const auto& b : bench.slots) {
+            if (b.type != 0u) {
+                bench_has_players = true;
+                break;
+            }
+        }
+        static constexpr std::array<ClassicBenchEntry, 5> kPreviewBench{{
+            {12u, 3u, 580u},
+            {14u, 2u, 540u},
+            {32u, 4u, 490u},
+            {17u, 3u, 560u},
+            {19u, 2u, 0u},
+        }};
+
+        const std::uint8_t first_b = (out.bench_cursor > 2u)
+            ? static_cast<std::uint8_t>(std::min<unsigned>(out.bench_cursor - 2u, 5u))
+            : std::uint8_t{0u};
+
+        out.reserves.reserve(5u);
+        for (std::size_t k = 0u; k < 5u; ++k) {
+            const std::uint8_t bidx = static_cast<std::uint8_t>(first_b + k);
+            ClassicBenchEntry b = bench.slots[bidx];
+            bool subbed_flag = b.type != 0u &&
+                std::find(bench.subbed_out_types.begin(), bench.subbed_out_types.end(), b.type) != bench.subbed_out_types.end();
+            bool elig = true;
+            if (preview_mode && !bench_has_players) {
+                b = kPreviewBench[k];
+                subbed_flag = (k == 4u);
+                elig = !subbed_flag;
+            } else {
+                elig = is_classic_bench_slot_eligible(bench, out.active_cursor, bidx);
+            }
+
+            ClassicSubPlayerCardRow row{};
+            row.slot_or_index = bidx;
+            row.player_type = b.type;
+            row.level = b.level;
+            row.stamina = b.stamina;
+            const bool is_gk = (bidx >= kClassicOutfieldBenchCount);
+            row.max_stamina = resolve_max_stam(is_gk ? std::uint8_t{0u} : std::uint8_t{10u}, b.type, b.level, b.stamina);
+            row.stamina_pct = (b.type == 0u)
+                ? std::uint8_t{0u}
+                : static_cast<std::uint8_t>(std::clamp<unsigned>(
+                    (static_cast<unsigned>(b.stamina) * 100u) / std::max<unsigned>(1u, row.max_stamina), 0u, 100u));
+            row.selected = (bidx == out.bench_cursor) && out.selecting_bench;
+            row.eligible = elig;
+            row.is_gk = is_gk;
+            if (b.type == 0u) {
+                row.status = ClassicSubPlayerStatus::empty;
+                row.player_label = std::wstring(extras_pick(lang, L"Empty Slot", L"\u0645\u0642\u0639\u062F \u0641\u0627\u0631\u063A", L"\u7A7A\u304D\u67A0"));
+            } else {
+                row.status = subbed_flag
+                    ? ClassicSubPlayerStatus::subbed
+                    : (b.stamina < 160u ? ClassicSubPlayerStatus::tired : ClassicSubPlayerStatus::ready);
+                const auto bname = classic_player_type_name(b.type, lang, name_overrides);
+                row.player_label = classic_roster_entry_text(static_cast<std::uint8_t>(bidx + 1u), bname, lang);
+            }
+            row.pos_tag = pos_label(is_gk, bidx, true);
+            row.guts_text = rtl_wrap(std::to_wstring(row.stamina) + L"/" + std::to_wstring(row.max_stamina));
+            row.special_tag = special_tag_for(b.type, b.level, is_gk);
+            row.status_badge = status_badge_for(row.status);
+            out.reserves.push_back(std::move(row));
+        }
+
+        const unsigned rem_subs = (out.max_subs > out.subs_used) ? (out.max_subs - out.subs_used) : 0u;
+        out.title = std::wstring(extras_pick(
+            lang,
+            L"SUBSTITUTIONS & BENCH STAMINA",
+            L"\u0627\u0644\u062A\u0628\u062F\u064A\u0644\u0627\u062A \u0648\u0644\u064A\u0627\u0642\u0629 \u0627\u0644\u0628\u062F\u0644\u0627\u0621",
+            L"\u9078\u624B\u4EA4\u4EE3\u30FB\u30D9\u30F3\u30C1\u30AC\u30C3\u30C4"));
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.subs_remaining_pill =
+                L"\u0627\u0644\u062A\u0628\u062F\u064A\u0644\u0627\u062A \u0627\u0644\u0645\u062A\u0628\u0642\u064A\u0629: " +
+                rtl_wrap(std::to_wstring(rem_subs) + L"/" + std::to_wstring(out.max_subs));
+            break;
+        case ClassicLanguage::japanese:
+            out.subs_remaining_pill =
+                L"\u6B8B\u308A\u4EA4\u4EE3\u67A0: " + std::to_wstring(rem_subs) + L"/" + std::to_wstring(out.max_subs);
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.subs_remaining_pill =
+                L"Subs Left: " + std::to_wstring(rem_subs) + L"/" + std::to_wstring(out.max_subs);
+            break;
+        }
+        out.pitch_header = std::wstring(extras_pick(
+            lang, L"ON PITCH (STARTERS)", L"\u0639\u0644\u0649 \u0627\u0644\u0645\u0644\u0639\u0628 (\u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0648\u0646)", L"\u51FA\u5834\u4E2D\u30E1\u30F3\u30D0\u30FC"));
+        out.bench_header = std::wstring(extras_pick(
+            lang, L"BENCH RESERVES", L"\u0645\u0642\u0627\u0639\u062F \u0627\u0644\u0628\u062F\u0644\u0627\u0621", L"\u30D9\u30F3\u30C1\u63A7\u3048\u9078\u624B"));
+        out.controls_hint = std::wstring(extras_pick(
+            lang,
+            L"Up/Dn: Select  \u00B7  Z: Confirm Sub  \u00B7  X: Back",
+            L"\u0623\u0639\u0644\u0649/\u0623\u0633\u0641\u0644: \u0627\u062E\u062A\u064A\u0627\u0631  \u00B7  Z: \u062A\u0623\u0643\u064A\u062F \u0627\u0644\u062A\u0628\u062F\u064A\u0644  \u00B7  X: \u0631\u062C\u0648\u0639",
+            L"\u4E0A\u4E0B: \u9078\u629E  \u00B7  Z: \u4EA4\u4EE3\u6C7A\u5B9A  \u00B7  X: \u623B\u308B"));
+
+        out.display_left_header = rtl ? out.bench_header : out.pitch_header;
+        out.display_right_header = rtl ? out.pitch_header : out.bench_header;
+        out.display_left = rtl ? out.reserves : out.starters;
+        out.display_right = rtl ? out.starters : out.reserves;
+        return out;
+    }
+
     static std::wstring_view set_piece_kind_label(ClassicSetPieceKind kind, ClassicLanguage lang) noexcept {
         switch (kind) {
         case ClassicSetPieceKind::corner_kick:
@@ -3619,6 +3899,7 @@ private:
     bool preview_special_banner_ = false;
     bool preview_xp_card_ = false;
     bool preview_match_stats_ = false;
+    bool preview_subs_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};

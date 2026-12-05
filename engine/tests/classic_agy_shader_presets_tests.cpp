@@ -2464,6 +2464,67 @@ void test_block58_match_stats_summary_and_rtl_badge() {
     CHECK(xp_ar.level_badge.find(L"\u2190") != std::wstring::npos);
 }
 
+void test_block60_substitution_and_bench_stamina_overlay() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicBenchState bench{};
+    captain::MatchContent content{};
+    for (std::uint8_t i = 0u; i < 11u; ++i) {
+        st.session.current.field.roster[i].type = static_cast<std::uint8_t>(i + 1u);
+        st.session.current.field.roster[i].level = std::uint8_t{2u};
+        st.session.current.field.roster[i].stamina = (i == 9u) ? std::uint16_t{110u} : std::uint16_t{480u};
+    }
+
+    // 1. Inactive by default when neither tactics substitution nor --preview-subs is active.
+    const auto idle = extras.build_substitution_overlay_view(
+        st, bench, content, false, false, std::uint8_t{9u}, std::uint8_t{0u}, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Live tactics substitution mode exposes starters, bench reserves, fatigued highlight, and subbed-out status.
+    bench.substitutions_used = std::uint8_t{1u};
+    bench.slots[0] = captain::ClassicBenchEntry{std::uint8_t{12u}, std::uint8_t{3u}, std::uint16_t{560u}};
+    bench.slots[1] = captain::ClassicBenchEntry{std::uint8_t{32u}, std::uint8_t{4u}, std::uint16_t{520u}};
+    bench.slots[2] = captain::ClassicBenchEntry{std::uint8_t{15u}, std::uint8_t{2u}, std::uint16_t{410u}};
+    bench.subbed_out_types.push_back(std::uint8_t{15u});
+
+    const auto en = extras.build_substitution_overlay_view(
+        st, bench, content, true, true, std::uint8_t{9u}, std::uint8_t{0u}, captain::ClassicLanguage::english);
+    CHECK(en.active && !en.right_to_left && en.subs_used == 1u && en.max_subs == 3u);
+    CHECK(en.subs_remaining_pill == L"Subs Left: 2/3");
+    CHECK(en.starters.size() == 5u && en.reserves.size() == 5u);
+    CHECK(en.display_left_header == en.pitch_header && en.display_right_header == en.bench_header);
+    bool found_tired_9 = false;
+    for (const auto& r : en.starters) {
+        if (r.slot_or_index == 9u) {
+            found_tired_9 = (r.status == captain::ClassicSubPlayerStatus::tired &&
+                             r.status_badge == L"TIRED" &&
+                             r.pos_tag == L"FW");
+        }
+    }
+    CHECK(found_tired_9);
+    CHECK(en.reserves[0].selected && en.reserves[0].status == captain::ClassicSubPlayerStatus::ready);
+    CHECK(en.reserves[2].status == captain::ClassicSubPlayerStatus::subbed && !en.reserves[2].eligible);
+
+    // 3. Arabic RTL mirrors On Pitch to the right and Bench Reserves to the left.
+    const auto ar = extras.build_substitution_overlay_view(
+        st, bench, content, true, true, std::uint8_t{9u}, std::uint8_t{0u}, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left);
+    CHECK(ar.display_left_header == ar.bench_header && ar.display_right_header == ar.pitch_header);
+    CHECK(ar.display_left.size() == 5u && ar.display_right.size() == 5u);
+    CHECK(ar.display_left[0].pos_tag == L"\u062F\u0641\u0627\u0639");
+
+    // 4. Japanese labels + --preview-subs fallback works cleanly even on empty bench.
+    captain::ClassicBenchState empty_bench{};
+    extras.set_preview_subs(true);
+    CHECK(extras.preview_subs());
+    const auto ja_prev = extras.build_substitution_overlay_view(
+        st, empty_bench, content, false, false, std::uint8_t{10u}, std::uint8_t{0u}, captain::ClassicLanguage::japanese);
+    CHECK(ja_prev.active && !ja_prev.right_to_left && ja_prev.starters.size() == 5u && ja_prev.reserves.size() == 5u);
+    CHECK(ja_prev.reserves[4].status == captain::ClassicSubPlayerStatus::subbed);
+}
+
 } // namespace
 
 int main() {
@@ -2498,6 +2559,7 @@ int main() {
         test_block54_special_move_guts_preview_and_cutscene_strip();
         test_block56_xp_progression_and_radar_polish();
         test_block58_match_stats_summary_and_rtl_badge();
+        test_block60_substitution_and_bench_stamina_overlay();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
