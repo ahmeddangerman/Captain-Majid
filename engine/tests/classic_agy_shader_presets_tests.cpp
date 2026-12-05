@@ -3675,6 +3675,81 @@ void test_block90_post_match_next_stage_teaser_and_mute_toolbar() {
           mut_ja.pills[4].action_text.find(L"\u6D88\u97F3\u89E3\u9664") != std::wstring::npos);
 }
 
+void test_block92_shot_accuracy_and_sub_freshness_tiers() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchContent content{};
+    captain::ClassicMatchFlowState flow{};
+    auto st = make_valid_state(100u, 0u, 2u, 1u, 0u);
+
+    // 1. Shot Accuracy % math: 0 attempts -> std::nullopt ("--", no fabricated values)
+    captain::ClassicMatchStats stats_zero{};
+    const auto ms_zero = extras.build_match_stats_summary(st, stats_zero, flow, captain::ClassicLanguage::english, true);
+    CHECK(ms_zero.active && !ms_zero.home_shot_accuracy_pct.has_value() && !ms_zero.away_shot_accuracy_pct.has_value());
+    CHECK(ms_zero.home_shot_accuracy_badge == L"Acc -- (0/0)");
+
+    // Tracked shots: Home 5/9 -> 56%, Away 3/6 -> 50% across EN/AR(RTL)/JA
+    captain::ClassicMatchStats stats_live{};
+    stats_live.teams[0].shots = 9u;
+    stats_live.teams[0].shots_on_target = 5u;
+    stats_live.teams[1].shots = 6u;
+    stats_live.teams[1].shots_on_target = 3u;
+    const auto ms_en = extras.build_match_stats_summary(st, stats_live, flow, captain::ClassicLanguage::english, true);
+    const auto ms_ar = extras.build_match_stats_summary(st, stats_live, flow, captain::ClassicLanguage::arabic, true);
+    const auto ms_ja = extras.build_match_stats_summary(st, stats_live, flow, captain::ClassicLanguage::japanese, true);
+    CHECK(ms_en.home_shot_accuracy_pct && *ms_en.home_shot_accuracy_pct == 56u);
+    CHECK(ms_en.away_shot_accuracy_pct && *ms_en.away_shot_accuracy_pct == 50u);
+    CHECK(ms_en.display_left_shot_accuracy_badge == L"Acc 56% (5/9)");
+    CHECK(ms_en.display_right_shot_accuracy_badge == L"Acc 50% (3/6)");
+    CHECK(ms_ar.right_to_left &&
+          ms_ar.display_left_shot_accuracy_badge == ms_ar.away_shot_accuracy_badge &&
+          ms_ar.display_right_shot_accuracy_badge == ms_ar.home_shot_accuracy_badge &&
+          ms_ar.home_shot_accuracy_badge.find(L"\u062F\u0642\u0629") != std::wstring::npos);
+    CHECK(ms_ja.home_shot_accuracy_badge.find(L"\u67A0\u5185\u7387 56%") != std::wstring::npos);
+
+    // 2. Substitution Freshness Stamina Tiers across FRESH (>=80%), READY (40-79%), TIRED (20-39%), EXHAUSTED (<20%)
+    for (std::uint8_t s = 0u; s < 11u; ++s) {
+        st.session.current.field.roster[s].type = static_cast<std::uint8_t>(s + 1u);
+        st.session.current.field.roster[s].level = 1u;
+    }
+    st.session.current.field.roster[6].stamina = 600u; // 100% -> FRESH
+    st.session.current.field.roster[7].stamina = 360u; // 60% -> READY
+    st.session.current.field.roster[8].stamina = 180u; // 30% -> TIRED
+    st.session.current.field.roster[9].stamina = 90u;  // 15% -> EXHAUSTED
+
+    captain::ClassicBenchState bench{};
+    bench.slots[0] = captain::ClassicBenchEntry{std::uint8_t{12u}, std::uint8_t{2u}, std::uint16_t{580u}}; // FRESH
+    bench.slots[1] = captain::ClassicBenchEntry{std::uint8_t{14u}, std::uint8_t{2u}, std::uint16_t{320u}}; // READY
+    bench.slots[2] = captain::ClassicBenchEntry{std::uint8_t{15u}, std::uint8_t{2u}, std::uint16_t{150u}}; // TIRED
+    bench.slots[3] = captain::ClassicBenchEntry{std::uint8_t{16u}, std::uint8_t{2u}, std::uint16_t{60u}};  // EXHAUSTED
+    bench.slots[4] = captain::ClassicBenchEntry{std::uint8_t{17u}, std::uint8_t{2u}, std::uint16_t{500u}};
+    bench.subbed_out_types.push_back(17u); // SUBBED -> unavailable
+
+    const auto sub_en = extras.build_substitution_overlay_view(
+        st, bench, content, true, true, std::uint8_t{9u}, std::uint8_t{0u}, captain::ClassicLanguage::english);
+    const auto sub_ar = extras.build_substitution_overlay_view(
+        st, bench, content, true, true, std::uint8_t{9u}, std::uint8_t{0u}, captain::ClassicLanguage::arabic);
+    const auto sub_ja = extras.build_substitution_overlay_view(
+        st, bench, content, true, true, std::uint8_t{9u}, std::uint8_t{0u}, captain::ClassicLanguage::japanese);
+
+    CHECK(sub_en.starters.size() == 5u && sub_en.reserves.size() == 5u);
+    CHECK(sub_en.starters[0].stamina_tier == captain::ClassicStaminaTierKind::fresh && sub_en.starters[0].freshness_badge == L"FRESH");
+    CHECK(sub_en.starters[1].stamina_tier == captain::ClassicStaminaTierKind::ready && sub_en.starters[1].freshness_badge == L"READY");
+    CHECK(sub_en.starters[2].stamina_tier == captain::ClassicStaminaTierKind::tired && sub_en.starters[2].freshness_badge == L"TIRED");
+    CHECK(sub_en.starters[3].stamina_tier == captain::ClassicStaminaTierKind::exhausted && sub_en.starters[3].freshness_badge == L"EXHAUSTED");
+
+    CHECK(sub_en.reserves[0].stamina_tier == captain::ClassicStaminaTierKind::fresh);
+    CHECK(sub_en.reserves[1].stamina_tier == captain::ClassicStaminaTierKind::ready);
+    CHECK(sub_en.reserves[2].stamina_tier == captain::ClassicStaminaTierKind::tired);
+    CHECK(sub_en.reserves[3].stamina_tier == captain::ClassicStaminaTierKind::exhausted);
+    CHECK(sub_en.reserves[4].stamina_tier == captain::ClassicStaminaTierKind::unavailable);
+
+    CHECK(sub_ar.starters[0].freshness_badge == L"\u0646\u0634\u064A\u0637" &&
+          sub_ar.starters[3].freshness_badge == L"\u0645\u0646\u0647\u0643");
+    CHECK(sub_ja.starters[0].freshness_badge == L"\u7D76\u597D\u8ABF" &&
+          sub_ja.starters[3].freshness_badge == L"\u6D88\u8017");
+}
+
 } // namespace
 
 int main() {
@@ -3725,6 +3800,7 @@ int main() {
         test_block86_scoreboard_period_tiebreaker_and_audio_cues();
         test_block88_campaign_stage_badge_and_restart_pills();
         test_block90_post_match_next_stage_teaser_and_mute_toolbar();
+        test_block92_shot_accuracy_and_sub_freshness_tiers();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

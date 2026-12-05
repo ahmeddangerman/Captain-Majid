@@ -1506,8 +1506,22 @@ void render_classic_match_stats_table(HDC dc,const ClassicMatchStatsSummaryView&
  const int right_x=bx+bw-side_w;
  const COLORREF l_hdr_col=rtl ? RGB(255,158,146) : RGB(132,212,252);
  const COLORREF r_hdr_col=rtl ? RGB(132,212,252) : RGB(255,158,146);
- label(dc,ms.display_left_header,left_x,y,side_w,18,13,l_hdr_col,true,centered,true);
- label(dc,ms.display_right_header,right_x,y,side_w,18,13,r_hdr_col,true,centered,true);
+ constexpr int acc_w=108;
+ const int hdr_w=std::max(44,side_w-acc_w-6);
+ label(dc,ms.display_left_header,left_x,y,hdr_w,18,13,l_hdr_col,true,centered,true);
+ if(!ms.display_left_shot_accuracy_badge.empty()) {
+  const int la_x=left_x+side_w-acc_w;
+  fill(dc,la_x,y,acc_w,17,RGB(20,44,60));
+  outline(dc,la_x,y,acc_w,17,l_hdr_col,1);
+  label(dc,ms.display_left_shot_accuracy_badge,la_x+3,y+1,acc_w-6,15,10,l_hdr_col,true,centered,true);
+ }
+ label(dc,ms.shot_accuracy_section_label,mid_x,y+1,mid_w,16,11,gold,true,centered,true);
+ if(!ms.display_right_shot_accuracy_badge.empty()) {
+  fill(dc,right_x,y,acc_w,17,RGB(20,44,60));
+  outline(dc,right_x,y,acc_w,17,r_hdr_col,1);
+  label(dc,ms.display_right_shot_accuracy_badge,right_x+3,y+1,acc_w-6,15,10,r_hdr_col,true,centered,true);
+ }
+ label(dc,ms.display_right_header,right_x+acc_w+6,y,hdr_w,18,13,r_hdr_col,true,centered,true);
  y+=19;
  fill(dc,bx,y,bw,1,RGB(80,104,116));
  y+=4;
@@ -3336,10 +3350,26 @@ void render(HDC dc,const App& app) {
        outline(dc,st_x,ry+5,st_w,16,card_bd,1);
        label(dc,r.status_badge,st_x+2,ry+6,st_w-4,14,10,st_fg,true,centered,true);
 
-       const int sp_w=col_w/2+12,gt_w=col_w-12-sp_w-6;
+       constexpr int fr_w=68,gt_w=66;
+       const int sp_w=std::max(72,col_w-12-fr_w-gt_w-10);
        const int sp_x=rtl ? (cx+col_w-6-sp_w) : (cx+6);
-       const int gt_x=rtl ? (cx+6) : (sp_x+sp_w+6);
+       const int fr_x=rtl ? (cx+6+gt_w+5) : (sp_x+sp_w+5);
+       const int gt_x=rtl ? (cx+6) : (fr_x+fr_w+5);
        label(dc,r.special_tag,sp_x,ry+25,sp_w,16,11,gold,false,aligned,true);
+       if(r.stamina_tier!=ClassicStaminaTierKind::unavailable && !r.freshness_badge.empty()) {
+        const COLORREF fr_bg=(r.stamina_tier==ClassicStaminaTierKind::fresh) ? RGB(18,92,58)
+         : (r.stamina_tier==ClassicStaminaTierKind::ready) ? RGB(22,68,86)
+         : (r.stamina_tier==ClassicStaminaTierKind::tired) ? RGB(110,68,18) : RGB(128,30,36);
+        const COLORREF fr_bd=(r.stamina_tier==ClassicStaminaTierKind::fresh) ? RGB(96,232,160)
+         : (r.stamina_tier==ClassicStaminaTierKind::ready) ? RGB(112,198,226)
+         : (r.stamina_tier==ClassicStaminaTierKind::tired) ? gold : RGB(240,108,108);
+        const COLORREF fr_fg=(r.stamina_tier==ClassicStaminaTierKind::fresh) ? RGB(196,255,222)
+         : (r.stamina_tier==ClassicStaminaTierKind::ready) ? RGB(204,240,252)
+         : (r.stamina_tier==ClassicStaminaTierKind::tired) ? RGB(255,232,152) : RGB(255,204,204);
+        fill(dc,fr_x,ry+24,fr_w,16,fr_bg);
+        outline(dc,fr_x,ry+24,fr_w,16,fr_bd,1);
+        label(dc,r.freshness_badge,fr_x+2,ry+25,fr_w-4,14,10,fr_fg,true,centered,true);
+       }
        label(dc,r.guts_text,gt_x,ry+25,gt_w,16,11,is_tired ? RGB(255,168,160) : RGB(180,238,204),true,
              rtl ? (DT_TOP|DT_RTLREADING|DT_LEFT) : (DT_TOP|DT_RIGHT),true);
 

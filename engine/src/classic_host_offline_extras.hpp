@@ -1722,6 +1722,13 @@ struct ClassicMatchStatsSummaryView {
     std::wstring away_header{};
     std::wstring display_left_header{};
     std::wstring display_right_header{};
+    std::optional<std::uint8_t> home_shot_accuracy_pct{};
+    std::optional<std::uint8_t> away_shot_accuracy_pct{};
+    std::wstring shot_accuracy_section_label{};
+    std::wstring home_shot_accuracy_badge{};
+    std::wstring away_shot_accuracy_badge{};
+    std::wstring display_left_shot_accuracy_badge{};
+    std::wstring display_right_shot_accuracy_badge{};
     std::array<ClassicMatchStatsSummaryRow, 5> rows{};
 };
 
@@ -1730,6 +1737,14 @@ enum class ClassicSubPlayerStatus : std::uint8_t {
     tired = 1,
     subbed = 2,
     empty = 3
+};
+
+enum class ClassicStaminaTierKind : std::uint8_t {
+    fresh = 0,
+    ready = 1,
+    tired = 2,
+    exhausted = 3,
+    unavailable = 4
 };
 
 struct ClassicSubPlayerCardRow {
@@ -1743,11 +1758,13 @@ struct ClassicSubPlayerCardRow {
     bool eligible = true;
     bool is_gk = false;
     ClassicSubPlayerStatus status = ClassicSubPlayerStatus::ready;
+    ClassicStaminaTierKind stamina_tier = ClassicStaminaTierKind::ready;
     std::wstring pos_tag{};
     std::wstring player_label{};
     std::wstring guts_text{};
     std::wstring special_tag{};
     std::wstring status_badge{};
+    std::wstring freshness_badge{};
 };
 
 struct ClassicSubstitutionOverlayView {
@@ -4725,6 +4742,35 @@ public:
             std::to_wstring(h_sv),
             std::to_wstring(a_sv),
             h_sv, a_sv);
+
+        const auto shot_acc_opt = [](unsigned shots, unsigned on_target) -> std::optional<std::uint8_t> {
+            if (shots == 0u) {
+                return std::nullopt;
+            }
+            const unsigned clamped_ot = std::min(on_target, shots);
+            return static_cast<std::uint8_t>(std::clamp<unsigned>((clamped_ot * 100u + shots / 2u) / shots, 0u, 100u));
+        };
+        out.home_shot_accuracy_pct = shot_acc_opt(h_sh, h_ot);
+        out.away_shot_accuracy_pct = shot_acc_opt(a_sh, a_ot);
+        out.shot_accuracy_section_label = std::wstring(extras_pick(
+            lang, L"Shot Acc", L"\u062F\u0642\u0629 \u0627\u0644\u062A\u0633\u062F\u064A\u062F", L"\u67A0\u5185\u7387"));
+        const auto fmt_acc_badge = [&](std::optional<std::uint8_t> pct, unsigned ot, unsigned sh) -> std::wstring {
+            const std::wstring pct_s = pct ? (std::to_wstring(*pct) + L"%") : L"--";
+            const std::wstring frac = L"(" + std::to_wstring(std::min(ot, sh)) + L"/" + std::to_wstring(sh) + L")";
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                return L"\u062F\u0642\u0629 " + rtl_wrap(pct_s + L" " + frac);
+            case ClassicLanguage::japanese:
+                return L"\u67A0\u5185\u7387 " + pct_s + L" " + frac;
+            case ClassicLanguage::english:
+            default:
+                return L"Acc " + pct_s + L" " + frac;
+            }
+        };
+        out.home_shot_accuracy_badge = fmt_acc_badge(out.home_shot_accuracy_pct, h_ot, h_sh);
+        out.away_shot_accuracy_badge = fmt_acc_badge(out.away_shot_accuracy_pct, a_ot, a_sh);
+        out.display_left_shot_accuracy_badge = rtl ? out.away_shot_accuracy_badge : out.home_shot_accuracy_badge;
+        out.display_right_shot_accuracy_badge = rtl ? out.home_shot_accuracy_badge : out.away_shot_accuracy_badge;
         return out;
     }
 
@@ -4794,6 +4840,36 @@ public:
                 return std::wstring(extras_pick(lang, L"READY", L"\u062C\u0627\u0647\u0632", L"\u51FA\u5834\u53EF"));
             }
         };
+        const auto classify_tier = [&](ClassicSubPlayerStatus st, std::uint16_t stam, std::uint8_t pct) noexcept -> ClassicStaminaTierKind {
+            if (st == ClassicSubPlayerStatus::subbed || st == ClassicSubPlayerStatus::empty) {
+                return ClassicStaminaTierKind::unavailable;
+            }
+            if (stam == 0u || pct < 20u) {
+                return ClassicStaminaTierKind::exhausted;
+            }
+            if (st == ClassicSubPlayerStatus::tired || pct < 40u) {
+                return ClassicStaminaTierKind::tired;
+            }
+            if (pct >= 80u) {
+                return ClassicStaminaTierKind::fresh;
+            }
+            return ClassicStaminaTierKind::ready;
+        };
+        const auto freshness_badge_for = [&](ClassicStaminaTierKind tier) -> std::wstring {
+            switch (tier) {
+            case ClassicStaminaTierKind::fresh:
+                return std::wstring(extras_pick(lang, L"FRESH", L"\u0646\u0634\u064A\u0637", L"\u7D76\u597D\u8ABF"));
+            case ClassicStaminaTierKind::ready:
+                return std::wstring(extras_pick(lang, L"READY", L"\u062C\u0627\u0647\u0632", L"\u51FA\u5834\u53EF"));
+            case ClassicStaminaTierKind::tired:
+                return std::wstring(extras_pick(lang, L"TIRED", L"\u0645\u0631\u0647\u0642", L"\u75B2\u52B4"));
+            case ClassicStaminaTierKind::exhausted:
+                return std::wstring(extras_pick(lang, L"EXHAUSTED", L"\u0645\u0646\u0647\u0643", L"\u6D88\u8017"));
+            case ClassicStaminaTierKind::unavailable:
+            default:
+                return L"--";
+            }
+        };
         const auto special_tag_for = [&](std::uint8_t ptype, std::uint8_t lvl, bool is_gk) -> std::wstring {
             if (ptype == 0u) {
                 return L"--";
@@ -4852,6 +4928,8 @@ public:
             row.guts_text = rtl_wrap(std::to_wstring(row.stamina) + L"/" + std::to_wstring(row.max_stamina));
             row.special_tag = special_tag_for(p.type, p.level, slot == 0u);
             row.status_badge = status_badge_for(row.status);
+            row.stamina_tier = classify_tier(row.status, row.stamina, row.stamina_pct);
+            row.freshness_badge = freshness_badge_for(row.stamina_tier);
             out.starters.push_back(std::move(row));
         }
 
@@ -4917,6 +4995,8 @@ public:
             row.guts_text = rtl_wrap(std::to_wstring(row.stamina) + L"/" + std::to_wstring(row.max_stamina));
             row.special_tag = special_tag_for(b.type, b.level, is_gk);
             row.status_badge = status_badge_for(row.status);
+            row.stamina_tier = classify_tier(row.status, row.stamina, row.stamina_pct);
+            row.freshness_badge = freshness_badge_for(row.stamina_tier);
             out.reserves.push_back(std::move(row));
         }
 
