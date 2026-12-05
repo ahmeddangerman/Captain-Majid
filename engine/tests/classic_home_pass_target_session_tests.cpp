@@ -5,6 +5,7 @@
 #include "captain/match_save.hpp"
 #include "captain/phase_session_io.hpp"
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -184,57 +185,64 @@ void history_envelope_flags_lengths_and_nesting_reject(){
     reject_phase_bytes(bad);
 }
 void route2_lifecycle_begin_poll_cancel_confirm_and_nonlifecycle_guards(){
-    auto entry=fixture();
-    entry.phase=FieldSessionPhase::attack_choice_pending;
-    entry.action->menu_route=2;entry.action->action=1;entry.action->move_flags=5;
-    entry.recovery->attack_subtype=128;
-    entry.current.field.ball_owner=4;entry.current.field.ball_x=68;entry.current.field.ball_y=116;
-    entry.current.field.ball_cell=field_cell_at(68,116);entry.current.clock.remaining=87;
-    entry.current.field.selected_defenders=2;entry.scheduling->selected_ids={12,13,88,99,100};
-    entry.current.field.motion[field_motion_index(4)]={static_cast<std::uint16_t>((68u<<8u)|9u),
+    auto entry=std::make_unique<PhaseSessionState>(fixture());
+    entry->phase=FieldSessionPhase::attack_choice_pending;
+    entry->action->menu_route=2;entry->action->action=1;entry->action->move_flags=5;
+    entry->recovery->attack_subtype=128;
+    entry->current.field.ball_owner=4;entry->current.field.ball_x=68;entry->current.field.ball_y=116;
+    entry->current.field.ball_cell=field_cell_at(68,116);entry->current.clock.remaining=87;
+    entry->current.field.selected_defenders=2;entry->scheduling->selected_ids={12,13,88,99,100};
+    entry->current.field.motion[field_motion_index(4)]={static_cast<std::uint16_t>((68u<<8u)|9u),
         static_cast<std::uint16_t>((116u<<8u)|13u),77,0};
-    entry.current.field.motion[field_motion_index(6)]={static_cast<std::uint16_t>((120u<<8u)|0u),
+    entry->current.field.motion[field_motion_index(6)]={static_cast<std::uint16_t>((120u<<8u)|0u),
         static_cast<std::uint16_t>((116u<<8u)|0u),77,0};
-    entry.human_pass_cursor.reset();entry.ordinary_pass_candidates.reset();entry.ordinary_pass_recipient.reset();
+    entry->human_pass_cursor.reset();entry->ordinary_pass_candidates.reset();entry->ordinary_pass_recipient.reset();
 
-    auto missing_keeper=entry;missing_keeper.keeper_area.reset();
-    rejects([&]{(void)begin_ordinary_human_pass_target(missing_keeper);});
-    auto legacy_general=entry;legacy_general.lifecycle.reset();
-    rejects([&]{(void)begin_ordinary_human_pass_target(legacy_general);});
+    {
+        auto missing_keeper=std::make_unique<PhaseSessionState>(*entry);missing_keeper->keeper_area.reset();
+        rejects([&]{(void)begin_ordinary_human_pass_target(*missing_keeper);});
+        auto legacy_general=std::make_unique<PhaseSessionState>(*entry);legacy_general->lifecycle.reset();
+        rejects([&]{(void)begin_ordinary_human_pass_target(*legacy_general);});
+    }
 
-    const auto target=begin_ordinary_human_pass_target(entry);
-    require(target.phase==FieldSessionPhase::ordinary_human_pass_target &&
-        is_saved_classic_home_pass_target(target) &&
-        target.action->menu_route==2 && !target.recovery->attack_subtype && !target.action->move_flags &&
-        target.human_pass_cursor==field_cell_at(68,116) && target.current.clock.ball_mode==129 &&
-        target.keeper_area && target.keeper_area->selection_counter==255,
+    auto target=std::make_unique<PhaseSessionState>(begin_ordinary_human_pass_target(*entry));entry.reset();
+    require(target->phase==FieldSessionPhase::ordinary_human_pass_target &&
+        is_saved_classic_home_pass_target(*target) &&
+        target->action->menu_route==2 && !target->recovery->attack_subtype && !target->action->move_flags &&
+        target->human_pass_cursor==field_cell_at(68,116) && target->current.clock.ball_mode==129 &&
+        target->keeper_area && target->keeper_area->selection_counter==255,
         "General lifecycle route2 begin_ordinary_human_pass_target failed");
 
-    const auto canceled=cancel_ordinary_human_pass_target(target);
-    require(canceled.phase==FieldSessionPhase::human_action_menu && canceled.action->menu_route==2 &&
-        canceled.keeper_area && !canceled.human_pass_cursor,
-        "Route2 ordinary pass cancel failed to return cleanly to own-area human action menu");
+    {
+        auto canceled=std::make_unique<PhaseSessionState>(cancel_ordinary_human_pass_target(*target));
+        require(canceled->phase==FieldSessionPhase::human_action_menu && canceled->action->menu_route==2 &&
+            canceled->keeper_area && !canceled->human_pass_cursor,
+            "Route2 ordinary pass cancel failed to return cleanly to own-area human action menu");
+    }
 
-    const auto moved=poll_ordinary_human_pass_cursor(target,1,1);
-    require(moved.cursor_changed && moved.state.phase==FieldSessionPhase::ordinary_human_pass_target &&
-        moved.state.action->menu_route==2,"Route2 ordinary pass cursor poll failed");
-    const auto confirmed=confirm_ordinary_human_pass_target(moved.state);
-    require(confirmed.phase==FieldSessionPhase::ordinary_human_pass_confirmed &&
-        is_saved_classic_home_pass_target(confirmed) && confirmed.ordinary_pass_recipient,
+    auto moved=std::make_unique<decltype(poll_ordinary_human_pass_cursor(*target,1,1))>(
+        poll_ordinary_human_pass_cursor(*target,1,1));
+    require(moved->cursor_changed && moved->state.phase==FieldSessionPhase::ordinary_human_pass_target &&
+        moved->state.action->menu_route==2,"Route2 ordinary pass cursor poll failed");
+    auto confirmed=std::make_unique<PhaseSessionState>(confirm_ordinary_human_pass_target(moved->state));
+    require(confirmed->phase==FieldSessionPhase::ordinary_human_pass_confirmed &&
+        is_saved_classic_home_pass_target(*confirmed) && confirmed->ordinary_pass_recipient,
         "Route2 ordinary pass confirmation failed");
 
     const auto identity=match_content_identity("synthetic-home-route2-pass-target",{},{});
-    for(const auto& s:{target,moved.state,confirmed}){
-        validate_saved_classic_home_pass_target(s);
-        const auto wire=phase_bytes(s);std::istringstream in(wire,std::ios::binary);
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto restored=std::make_unique<MatchRuntimeState>();
+    for(const auto* s:{target.get(),&moved->state,confirmed.get()}){
+        validate_saved_classic_home_pass_target(*s);
+        const auto wire=phase_bytes(*s);std::istringstream in(wire,std::ios::binary);
         require(phase_bytes(load_phase_session(in))==wire,"Route2 home pass target CMJSESSION roundtrip drifted");
-        MatchRuntimeState m{};m.session=s;m.retained_defense_action=s.keeper_menu_action;
-        m.ball_fraction=MatchBallFraction{9,13};
-        std::ostringstream out(std::ios::binary);write_match_save(out,m,identity);
+        *m=MatchRuntimeState{};m->session=*s;m->retained_defense_action=s->keeper_menu_action;
+        m->ball_fraction=MatchBallFraction{9,13};
+        std::ostringstream out(std::ios::binary);write_match_save(out,*m,identity);
         std::istringstream match_in(out.str(),std::ios::binary);
-        const auto restored=load_match_save(match_in,identity);
-        std::ostringstream again(std::ios::binary);write_match_save(again,restored,identity);
-        require(again.str()==out.str() && restored.session.action->menu_route==2,
+        *restored=load_match_save(match_in,identity);
+        std::ostringstream again(std::ios::binary);write_match_save(again,*restored,identity);
+        require(again.str()==out.str() && restored->session.action->menu_route==2,
             "Route2 home pass target CMJMATCH roundtrip drifted");
     }
 }

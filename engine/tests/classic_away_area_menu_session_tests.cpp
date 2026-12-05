@@ -78,16 +78,18 @@ unsigned requests(const ActionMenuResult& result,ControlPresentationKind kind,st
 PhaseSessionState opened(std::uint8_t count=2) {return open_saved_classic_away_area_menu(fixture(count),content(),observed()).state;}
 PhaseSessionState roundtrip(const PhaseSessionState& s) {
     validate_saved_classic_away_area_menu(s);std::ostringstream bare(std::ios::binary);write_phase_session(bare,s);
-    std::istringstream input(bare.str(),std::ios::binary);auto restored=load_phase_session(input);
-    std::ostringstream again(std::ios::binary);write_phase_session(again,restored);
+    std::istringstream input(bare.str(),std::ios::binary);
+    auto m=std::make_unique<MatchRuntimeState>();m->session=load_phase_session(input);
+    std::ostringstream again(std::ios::binary);write_phase_session(again,m->session);
     require(again.str()==bare.str(),"Away menu changed through CMJSESSION");
-    MatchRuntimeState m{};m.session=restored;m.retained_defense_action=restored.keeper_menu_action;
-    m.ball_fraction=MatchBallFraction{17,211};const MatchContentIdentity identity{{31}};
-    std::ostringstream full(std::ios::binary);write_match_save(full,m,identity);
-    std::istringstream matched(full.str(),std::ios::binary);const auto loaded=load_match_save(matched,identity);
-    std::ostringstream second(std::ios::binary);write_match_save(second,loaded,identity);
-    require(second.str()==full.str() && loaded.ball_fraction && loaded.ball_fraction->x==17 && loaded.ball_fraction->y==211,
-        "Away menu lost outer043D or fractional bytes through CMJMATCH");return loaded.session;
+    m->retained_defense_action=m->session.keeper_menu_action;
+    m->ball_fraction=MatchBallFraction{17,211};const MatchContentIdentity identity{{31}};
+    std::ostringstream full(std::ios::binary);write_match_save(full,*m,identity);m.reset();
+    std::istringstream matched(full.str(),std::ios::binary);
+    const auto loaded=std::make_unique<MatchRuntimeState>(load_match_save(matched,identity));
+    std::ostringstream second(std::ios::binary);write_match_save(second,*loaded,identity);
+    require(second.str()==full.str() && loaded->ball_fraction && loaded->ball_fraction->x==17 && loaded->ball_fraction->y==211,
+        "Away menu lost outer043D or fractional bytes through CMJMATCH");return loaded->session;
 }
 PhaseSessionState route2_fixture(std::uint8_t count=2,std::uint8_t ball_x=196) {
     auto s=fixture(count);s.action->menu_route=2;s.current.field.ball_x=ball_x;
@@ -243,24 +245,26 @@ void keeper_direction_row_and_all_high_empty_actions_skip_loader_and_energy() {
     }
 }
 void bounded_nonempty_catalog_and_invalid_owners_reject_atomically() {
-    auto c=content();auto rules=std::make_shared<SpecialMoveContent>();rules->predicates={29,41,4,4,201,8};
+    auto c=std::make_unique<ShotContent>(content());auto rules=std::make_shared<SpecialMoveContent>();rules->predicates={29,41,4,4,201,8};
     rules->dispatch={{0,1,2,3},{4,5,6},65,0};rules->home_keeper.action=2;
-    rules->types[2].slots[6]={{1,{},SpecialMovePredicateKind::always,{}}};c.special_moves=rules;
-    auto s=poll_saved_classic_away_area_menu(opened(),2,c).state;s=poll_saved_classic_away_area_menu(s,128,c).state;
-    const auto before=stamp(s);rejects([&]{(void)register_saved_classic_away_area_choice(s,c);});
-    require(stamp(s)==before && s.phase==FieldSessionPhase::keeper_area_defense_preparation &&
-        s.special_move_context->defense_subtype43e==129,"Pending nonempty chooser committed an unchosen raw subtype");
-    const auto base=fixture();const auto baseline=stamp(base);
+    rules->types[2].slots[6]={{1,{},SpecialMovePredicateKind::always,{}}};c->special_moves=rules;
+    auto s=std::make_unique<PhaseSessionState>(poll_saved_classic_away_area_menu(opened(),2,*c).state);
+    *s=poll_saved_classic_away_area_menu(*s,128,*c).state;
+    const auto before=stamp(*s);rejects([&]{(void)register_saved_classic_away_area_choice(*s,*c);});
+    require(stamp(*s)==before && s->phase==FieldSessionPhase::keeper_area_defense_preparation &&
+        s->special_move_context->defense_subtype43e==129,"Pending nonempty chooser committed an unchosen raw subtype");
+    const auto base=std::make_unique<PhaseSessionState>(fixture());const auto baseline=stamp(*base);
+    auto bad=std::make_unique<PhaseSessionState>();
     for(unsigned which=0;which<5;++which) {
-        auto bad=base;auto missing=content();auto p=observed();
-        if(which==0)missing.goal_area_keeper_cells.reset();
-        if(which==1)bad.recovery->game_mode=4;
+        *bad=*base;*c=content();auto p=observed();
+        if(which==0)c->goal_area_keeper_cells.reset();
+        if(which==1)bad->recovery->game_mode=4;
         if(which==2)p.presentation.facing=12;
-        if(which==3)bad.action->menu_route=2;
+        if(which==3)bad->action->menu_route=2;
         if(which==4)p.presentation.effect_random_first=std::uint8_t{0};
-        rejects([&]{(void)open_saved_classic_away_area_menu(bad,missing,p);});
+        rejects([&]{(void)open_saved_classic_away_area_menu(*bad,*c,p);});
     }
-    require(stamp(base)==baseline,"Rejected away opening mutated source aliases");
+    require(stamp(*base)==baseline,"Rejected away opening mutated source aliases");
 }
 void route2_empty_opening_emits_script63_clear_overlay_and_reads_keepers0() {
     auto s=route2_fixture(0,196);s.current.field.ball_y=124;s.current.field.random_first=0;
@@ -290,160 +294,165 @@ void route2_empty_opening_emits_script63_clear_overlay_and_reads_keepers0() {
         "Route2 opening did not read keepers[0] penalty for Script65");
 }
 void route2_full_flow_with_tackle_high_actions_and_defender_counts() {
-    auto c=content();c.goal_area_keeper_cells.reset();
+    auto c=std::make_unique<ShotContent>(content());c->goal_area_keeper_cells.reset();
     auto empty_rules=std::make_shared<SpecialMoveContent>();empty_rules->predicates={29,41,4,4,201,8};
     empty_rules->dispatch={{0,1,2,3},{4,5,6},65,0};empty_rules->home_keeper.action=2;
-    c.special_moves=empty_rules;
+    c->special_moves=empty_rules;
+    auto base=std::make_unique<PhaseSessionState>();
+    auto s=std::make_unique<PhaseSessionState>();
+    auto res=std::make_unique<ActionMenuResult>();
     for(const std::uint8_t count:{std::uint8_t{1},std::uint8_t{2},std::uint8_t{3},std::uint8_t{4}}) {
-        auto base=route2_fixture(count,196);base.current.field.ball_y=124;base.current.field.random_first=0;
-        const auto open_res=open_saved_classic_away_area_menu(base,c,observed());
-        auto s=open_res.state;
-        require(s.phase==FieldSessionPhase::keeper_area_defense_ready &&
-            s.current.field.selected_defenders==count && s.scheduling->selected_ids[0]==1 &&
-            requests(open_res,ControlPresentationKind::script,63)==1 &&
-            requests(open_res,ControlPresentationKind::script,47)==0 &&
-            requests(open_res,ControlPresentationKind::clear_overlay,0)==1 &&
-            requests(open_res,ControlPresentationKind::display,static_cast<std::uint8_t>(17u+count))==1 &&
-            requests(open_res,ControlPresentationKind::sprite,29)==count &&
-            requests(open_res,ControlPresentationKind::display,24)==1,
+        *base=route2_fixture(count,196);base->current.field.ball_y=124;base->current.field.random_first=0;
+        *res=open_saved_classic_away_area_menu(*base,*c,observed());
+        *s=res->state;
+        require(s->phase==FieldSessionPhase::keeper_area_defense_ready &&
+            s->current.field.selected_defenders==count && s->scheduling->selected_ids[0]==1 &&
+            requests(*res,ControlPresentationKind::script,63)==1 &&
+            requests(*res,ControlPresentationKind::script,47)==0 &&
+            requests(*res,ControlPresentationKind::clear_overlay,0)==1 &&
+            requests(*res,ControlPresentationKind::display,static_cast<std::uint8_t>(17u+count))==1 &&
+            requests(*res,ControlPresentationKind::sprite,29)==count &&
+            requests(*res,ControlPresentationKind::display,24)==1,
             "Route2 nonempty opening lost Script63, defender count, or titles[2]");
         const std::array<std::uint8_t,4> presses{1,2,4,8};
         const std::array<std::uint8_t,4> expected_actions{4,2,6,5};
         for(unsigned slot=0;slot<count;++slot) {
-            const auto polled=poll_saved_classic_away_area_menu(s,presses[slot],c);
-            s=polled.state;
-            require(s.phase==FieldSessionPhase::keeper_area_defense_poll &&
-                s.area_defense->actions[slot]==expected_actions[slot],
+            *res=poll_saved_classic_away_area_menu(*s,presses[slot],*c);
+            *s=res->state;
+            require(s->phase==FieldSessionPhase::keeper_area_defense_poll &&
+                s->area_defense->actions[slot]==expected_actions[slot],
                 "Route2 did not use directions[2] = {4, 2, 6, 5}");
-            const auto confirmed=poll_saved_classic_away_area_menu(s,128,c);
-            require(confirmed.confirmed && confirmed.state.phase==FieldSessionPhase::keeper_area_defense_preparation &&
-                confirmed.state.keeper_menu_action==expected_actions[slot] &&
-                confirmed.state.recovery->opposing_player==static_cast<std::uint8_t>(slot+1u),
+            *res=poll_saved_classic_away_area_menu(*s,128,*c);
+            require(res->confirmed && res->state.phase==FieldSessionPhase::keeper_area_defense_preparation &&
+                res->state.keeper_menu_action==expected_actions[slot] &&
+                res->state.recovery->opposing_player==static_cast<std::uint8_t>(slot+1u),
                 "Route2 A confirmation did not capture direction choice");
-            const auto reg=register_saved_classic_away_area_choice(confirmed.state,c);
-            s=reg.state;
-            require(s.phase==FieldSessionPhase::keeper_area_defense_poll &&
-                s.action->cursor==static_cast<std::uint8_t>(slot+1u) &&
-                !s.area_defense->subtypes[slot] &&
-                requests(reg,ControlPresentationKind::sprite,static_cast<std::uint8_t>(41u+expected_actions[slot]))==1 &&
-                (slot+1u<count ? requests(reg,ControlPresentationKind::display,24)==1 : requests(reg,ControlPresentationKind::display,24)==0),
+            *res=register_saved_classic_away_area_choice(res->state,*c);
+            *s=res->state;
+            require(s->phase==FieldSessionPhase::keeper_area_defense_poll &&
+                s->action->cursor==static_cast<std::uint8_t>(slot+1u) &&
+                !s->area_defense->subtypes[slot] &&
+                requests(*res,ControlPresentationKind::sprite,static_cast<std::uint8_t>(41u+expected_actions[slot]))==1 &&
+                (slot+1u<count ? requests(*res,ControlPresentationKind::display,24)==1 : requests(*res,ControlPresentationKind::display,24)==0),
                 "Route2 ordinary registration failed for direction row 2");
         }
-        const auto back=poll_saved_classic_away_area_menu(s,64,c);
-        require(back.state.action->cursor==static_cast<std::uint8_t>(count-1u) &&
-            requests(back,ControlPresentationKind::display,24)==1,
+        *res=poll_saved_classic_away_area_menu(*s,64,*c);
+        require(res->state.action->cursor==static_cast<std::uint8_t>(count-1u) &&
+            requests(*res,ControlPresentationKind::display,24)==1,
             "Route2 B backtrack did not emit titles[2]");
-        const auto forward=poll_saved_classic_away_area_menu(back.state,128,c);
-        s=register_saved_classic_away_area_choice(forward.state,c).state;
-        const auto done=poll_saved_classic_away_area_menu(s,128,c);
-        require(done.confirmed && done.state.phase==FieldSessionPhase::keeper_area_defense_complete &&
-            done.state.action->cursor==count,"Route2 failed to reach keeper_area_defense_complete");
-        (void)roundtrip(done.state);
+        *res=poll_saved_classic_away_area_menu(res->state,128,*c);
+        *s=register_saved_classic_away_area_choice(res->state,*c).state;
+        *res=poll_saved_classic_away_area_menu(*s,128,*c);
+        require(res->confirmed && res->state.phase==FieldSessionPhase::keeper_area_defense_complete &&
+            res->state.action->cursor==count,"Route2 failed to reach keeper_area_defense_complete");
+        (void)roundtrip(res->state);
     }
-    auto with_rules=c;auto rules=std::make_shared<SpecialMoveContent>();rules->predicates={29,41,4,4,201,8};
+    auto rules=std::make_shared<SpecialMoveContent>();rules->predicates={29,41,4,4,201,8};
     rules->dispatch={{0,1,2,3},{4,5,6},65,0};rules->home_keeper.action=2;
-    rules->types[2].slots[6]={{1,{},SpecialMovePredicateKind::always,{}}};with_rules.special_moves=rules;
-    auto base=route2_fixture(2,196);base.recovery->ball_variant=1;
-    auto tackle_ready=open_saved_classic_away_area_menu(base,with_rules,observed()).state;
-    tackle_ready=poll_saved_classic_away_area_menu(tackle_ready,2,with_rules).state;
-    tackle_ready=poll_saved_classic_away_area_menu(tackle_ready,128,with_rules).state;
-    const auto before_tackle=stamp(tackle_ready);
-    rejects([&]{(void)register_saved_classic_away_area_choice(tackle_ready,with_rules);});
-    require(stamp(tackle_ready)==before_tackle,
+    rules->types[2].slots[6]={{1,{},SpecialMovePredicateKind::always,{}}};c->special_moves=rules;
+    *base=route2_fixture(2,196);base->recovery->ball_variant=1;
+    *s=open_saved_classic_away_area_menu(*base,*c,observed()).state;
+    *s=poll_saved_classic_away_area_menu(*s,2,*c).state;
+    *s=poll_saved_classic_away_area_menu(*s,128,*c).state;
+    const auto before_tackle=stamp(*s);
+    rejects([&]{(void)register_saved_classic_away_area_choice(*s,*c);});
+    require(stamp(*s)==before_tackle,
         "Route2 special tackle (action==2) failed to stop cleanly at pending chooser boundary or mutated input");
-    auto high_ready=open_saved_classic_away_area_menu(base,with_rules,observed()).state;
+    *s=open_saved_classic_away_area_menu(*base,*c,observed()).state;
     for(const std::uint8_t press:{std::uint8_t{1},std::uint8_t{4},std::uint8_t{8}}) {
-        auto polled=poll_saved_classic_away_area_menu(high_ready,press,with_rules).state;
-        polled=poll_saved_classic_away_area_menu(polled,128,with_rules).state;
-        const auto reg=register_saved_classic_away_area_choice(polled,with_rules).state;
-        require(reg.phase==FieldSessionPhase::keeper_area_defense_poll && reg.action->cursor==1 &&
-            !reg.area_defense->subtypes[0],"Route2 actions 4/5/6 failed to bypass special catalog as empty");
+        auto polled=std::make_unique<PhaseSessionState>(poll_saved_classic_away_area_menu(*s,press,*c).state);
+        *polled=poll_saved_classic_away_area_menu(*polled,128,*c).state;
+        const auto reg=std::make_unique<PhaseSessionState>(register_saved_classic_away_area_choice(*polled,*c).state);
+        require(reg->phase==FieldSessionPhase::keeper_area_defense_poll && reg->action->cursor==1 &&
+            !reg->area_defense->subtypes[0],"Route2 actions 4/5/6 failed to bypass special catalog as empty");
     }
 }
 void route2_rejects_keeper_id_zero_and_out_of_area_coordinates_atomically() {
-    const auto c=content();
-    auto ready=open_saved_classic_away_area_menu(route2_fixture(2,196),c,observed()).state;
-    auto polled=poll_saved_classic_away_area_menu(ready,1,c).state;
-    auto prep=poll_saved_classic_away_area_menu(polled,128,c).state;
-    auto done=poll_saved_classic_away_area_menu(
-        register_saved_classic_away_area_choice(
-            poll_saved_classic_away_area_menu(
-                poll_saved_classic_away_area_menu(
-                    register_saved_classic_away_area_choice(prep,c).state,4,c).state,128,c).state,c).state,128,c).state;
-    for(const auto* base_ptr:{&ready,&polled,&prep,&done}) {
+    const auto c=std::make_unique<ShotContent>(content());
+    auto ready=std::make_unique<PhaseSessionState>(open_saved_classic_away_area_menu(route2_fixture(2,196),*c,observed()).state);
+    auto polled=std::make_unique<PhaseSessionState>(poll_saved_classic_away_area_menu(*ready,1,*c).state);
+    auto prep=std::make_unique<PhaseSessionState>(poll_saved_classic_away_area_menu(*polled,128,*c).state);
+    auto step1=std::make_unique<PhaseSessionState>(register_saved_classic_away_area_choice(*prep,*c).state);
+    *step1=poll_saved_classic_away_area_menu(*step1,4,*c).state;
+    *step1=poll_saved_classic_away_area_menu(*step1,128,*c).state;
+    *step1=register_saved_classic_away_area_choice(*step1,*c).state;
+    auto done=std::make_unique<PhaseSessionState>(poll_saved_classic_away_area_menu(*step1,128,*c).state);
+    step1.reset();
+    auto bad=std::make_unique<PhaseSessionState>();
+    for(const auto* base_ptr:{ready.get(),polled.get(),prep.get(),done.get()}) {
         for(unsigned slot=0;slot<2;++slot) {
-            auto bad=*base_ptr;bad.scheduling->selected_ids[slot]=0;
-            if(bad.phase==FieldSessionPhase::keeper_area_defense_preparation && slot==bad.action->cursor)
-                bad.recovery->opposing_player=0;
-            rejects([&]{validate_saved_classic_away_area_menu(bad);});
+            *bad=*base_ptr;bad->scheduling->selected_ids[slot]=0;
+            if(bad->phase==FieldSessionPhase::keeper_area_defense_preparation && slot==bad->action->cursor)
+                bad->recovery->opposing_player=0;
+            rejects([&]{validate_saved_classic_away_area_menu(*bad);});
         }
     }
-    auto entry_id0=route2_fixture(2,196);entry_id0.scheduling->selected_ids[0]=0;
-    const auto entry_stamp=stamp(entry_id0);
-    rejects([&]{(void)open_saved_classic_away_area_menu(entry_id0,c,observed());});
-    require(stamp(entry_id0)==entry_stamp,"Rejected route2 id==0 opening mutated input");
+    *bad=route2_fixture(2,196);bad->scheduling->selected_ids[0]=0;
+    const auto entry_stamp=stamp(*bad);
+    rejects([&]{(void)open_saved_classic_away_area_menu(*bad,*c,observed());});
+    require(stamp(*bad)==entry_stamp,"Rejected route2 id==0 opening mutated input");
     for(const std::uint8_t bad_x:{std::uint8_t{76},std::uint8_t{175}}) {
-        auto bad=route2_fixture(1,196);bad.current.field.ball_x=bad_x;
-        const auto s0=stamp(bad);rejects([&]{(void)open_saved_classic_away_area_menu(bad,c,observed());});
-        require(stamp(bad)==s0,"Rejected route2 low ball_x mutated input");
+        *bad=route2_fixture(1,196);bad->current.field.ball_x=bad_x;
+        const auto s0=stamp(*bad);rejects([&]{(void)open_saved_classic_away_area_menu(*bad,*c,observed());});
+        require(stamp(*bad)==s0,"Rejected route2 low ball_x mutated input");
     }
     for(const std::uint8_t bad_y:{std::uint8_t{95},std::uint8_t{160}}) {
-        auto bad=route2_fixture(1,196);bad.current.field.ball_y=bad_y;
-        rejects([&]{(void)open_saved_classic_away_area_menu(bad,c,observed());});
+        *bad=route2_fixture(1,196);bad->current.field.ball_y=bad_y;
+        rejects([&]{(void)open_saved_classic_away_area_menu(*bad,*c,observed());});
     }
-    auto bad_r1=fixture(1);bad_r1.current.field.ball_x=196;
-    const auto s1=stamp(bad_r1);rejects([&]{(void)open_saved_classic_away_area_menu(bad_r1,c,observed());});
-    require(stamp(bad_r1)==s1,"Rejected route1 high ball_x mutated input");
+    *bad=fixture(1);bad->current.field.ball_x=196;
+    const auto s1=stamp(*bad);rejects([&]{(void)open_saved_classic_away_area_menu(*bad,*c,observed());});
+    require(stamp(*bad)==s1,"Rejected route1 high ball_x mutated input");
 }
 void opening_rescans_radius10_for_both_routes() {
-    auto c=content();
-    auto stale_nonempty_r1=fixture(2);stale_nonempty_r1.current.field.motion[0].status=1;
-    stale_nonempty_r1.current.field.motion[1].x=87u<<8;
-    auto no_menu=c;no_menu.area_defense_menu.reset();
-    const auto r1_empty=open_saved_classic_away_area_menu(stale_nonempty_r1,no_menu,observed());
-    require(r1_empty.state.phase==FieldSessionPhase::keeper_area_choices_done &&
-        !r1_empty.state.current.field.selected_defenders && !r1_empty.state.area_defense,
+    auto c=std::make_unique<ShotContent>(content());
+    auto s=std::make_unique<PhaseSessionState>(fixture(2));
+    s->current.field.motion[0].status=1;s->current.field.motion[1].x=87u<<8;
+    auto no_menu=std::make_unique<ShotContent>(*c);no_menu->area_defense_menu.reset();
+    auto res=std::make_unique<ActionMenuResult>(open_saved_classic_away_area_menu(*s,*no_menu,observed()));
+    require(res->state.phase==FieldSessionPhase::keeper_area_choices_done &&
+        !res->state.current.field.selected_defenders && !res->state.area_defense,
         "Away route1 failed to rescan stale nonempty prefix down to keeper_area_choices_done");
-    (void)roundtrip(r1_empty.state);
+    (void)roundtrip(res->state);
 
-    auto stale_full_r1=fixture(4);stale_full_r1.scheduling->selected_ids={1,2,3,4,99};
-    stale_full_r1.current.field.ball_x=60;stale_full_r1.current.field.ball_y=124;stale_full_r1.current.field.random_first=0;
-    for(auto& m:stale_full_r1.current.field.motion)m={60u<<8,124u<<8,0,7};
-    stale_full_r1.current.field.motion[2]={60u<<8,124u<<8,0,0};
-    stale_full_r1.current.field.motion[5]={69u<<8,124u<<8,0,0};
-    stale_full_r1.current.field.motion[6]={70u<<8,124u<<8,0,0};
-    const auto r1_rescanned=open_saved_classic_away_area_menu(stale_full_r1,c,observed());
-    require(r1_rescanned.state.phase==FieldSessionPhase::keeper_area_defense_ready &&
-        r1_rescanned.state.current.field.selected_defenders==3 &&
-        r1_rescanned.state.scheduling->selected_ids==std::array<std::uint8_t,5>{0,3,6,4,99},
+    *s=fixture(4);s->scheduling->selected_ids={1,2,3,4,99};
+    s->current.field.ball_x=60;s->current.field.ball_y=124;s->current.field.random_first=0;
+    for(auto& m:s->current.field.motion)m={60u<<8,124u<<8,0,7};
+    s->current.field.motion[2]={60u<<8,124u<<8,0,0};
+    s->current.field.motion[5]={69u<<8,124u<<8,0,0};
+    s->current.field.motion[6]={70u<<8,124u<<8,0,0};
+    *res=open_saved_classic_away_area_menu(*s,*c,observed());
+    require(res->state.phase==FieldSessionPhase::keeper_area_defense_ready &&
+        res->state.current.field.selected_defenders==3 &&
+        res->state.scheduling->selected_ids==std::array<std::uint8_t,5>{0,3,6,4,99},
         "Away route1 did not rescan radius-10 defenders before GK0 insertion");
-    (void)roundtrip(r1_rescanned.state);
+    (void)roundtrip(res->state);
 
-    auto stale_nonempty_r2=route2_fixture(2,196);stale_nonempty_r2.current.field.random_first=0;
-    stale_nonempty_r2.current.field.ball_y=124;
-    for(auto& m:stale_nonempty_r2.current.field.motion)m.status=1;
-    const auto r2_empty=open_saved_classic_away_area_menu(stale_nonempty_r2,no_menu,observed());
-    require(r2_empty.state.phase==FieldSessionPhase::keeper_area_choices_done &&
-        !r2_empty.state.current.field.selected_defenders &&
-        requests(r2_empty,ControlPresentationKind::script,63)==1 &&
-        requests(r2_empty,ControlPresentationKind::clear_overlay,0)==1,
+    *s=route2_fixture(2,196);s->current.field.random_first=0;
+    s->current.field.ball_y=124;
+    for(auto& m:s->current.field.motion)m.status=1;
+    *res=open_saved_classic_away_area_menu(*s,*no_menu,observed());
+    require(res->state.phase==FieldSessionPhase::keeper_area_choices_done &&
+        !res->state.current.field.selected_defenders &&
+        requests(*res,ControlPresentationKind::script,63)==1 &&
+        requests(*res,ControlPresentationKind::clear_overlay,0)==1,
         "Away route2 failed to rescan stale nonempty prefix down to keeper_area_choices_done");
-    (void)roundtrip(r2_empty.state);
+    (void)roundtrip(res->state);
 
-    auto stale_empty_r2=route2_fixture(0,196);stale_empty_r2.current.field.random_first=0;
-    stale_empty_r2.current.field.ball_y=124;
-    stale_empty_r2.current.field.motion[0]={196u<<8,124u<<8,0,1};
-    stale_empty_r2.current.field.motion[1]={196u<<8,124u<<8,0,0};
-    stale_empty_r2.current.field.motion[2]={206u<<8,124u<<8,0,0};
-    stale_empty_r2.current.field.motion[3]={196u<<8,133u<<8,0,0};
-    const auto r2_rescanned=open_saved_classic_away_area_menu(stale_empty_r2,c,observed());
-    require(r2_rescanned.state.phase==FieldSessionPhase::keeper_area_defense_ready &&
-        r2_rescanned.state.current.field.selected_defenders==2 &&
-        r2_rescanned.state.scheduling->selected_ids==std::array<std::uint8_t,5>{2,4,77,88,99} &&
-        requests(r2_rescanned,ControlPresentationKind::script,63)==1 &&
-        requests(r2_rescanned,ControlPresentationKind::clear_overlay,0)==1,
+    *s=route2_fixture(0,196);s->current.field.random_first=0;
+    s->current.field.ball_y=124;
+    s->current.field.motion[0]={196u<<8,124u<<8,0,1};
+    s->current.field.motion[1]={196u<<8,124u<<8,0,0};
+    s->current.field.motion[2]={206u<<8,124u<<8,0,0};
+    s->current.field.motion[3]={196u<<8,133u<<8,0,0};
+    *res=open_saved_classic_away_area_menu(*s,*c,observed());
+    require(res->state.phase==FieldSessionPhase::keeper_area_defense_ready &&
+        res->state.current.field.selected_defenders==2 &&
+        res->state.scheduling->selected_ids==std::array<std::uint8_t,5>{2,4,77,88,99} &&
+        requests(*res,ControlPresentationKind::script,63)==1 &&
+        requests(*res,ControlPresentationKind::clear_overlay,0)==1,
         "Away route2 failed to rescan radius-10 defenders without GK0 insertion");
-    (void)roundtrip(r2_rescanned.state);
+    (void)roundtrip(res->state);
 }
 }
 int main() {

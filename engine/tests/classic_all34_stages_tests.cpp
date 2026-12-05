@@ -1,17 +1,22 @@
 #include "captain/ai_action_candidate.hpp"
+#include "captain/classic_campaign.hpp"
 #include "captain/classic_fixture_catalog.hpp"
 #include "captain/classic_fixture_content.hpp"
 #include "captain/classic_fixture_roster.hpp"
+#include "captain/classic_original_campaign_progression.hpp"
 #include "captain/classic_result.hpp"
 #include "captain/classic_special_moves.hpp"
 #include "captain/control_tick.hpp"
 #include "captain/keeper_state.hpp"
+#include "captain/phase_session_io.hpp"
 #include "captain/shot_content.hpp"
 
 #include <array>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -83,12 +88,40 @@ void test_synthetic_all34_bounds() {
     require(team6_normal.result_code == 0 && !team6_normal.overridden, "Non-team-5 triggered team-5 story override");
     const auto team36_normal = apply_keeper_story_override({0, 0, 36, 2, 1, 128});
     require(team36_normal.result_code == 0 && !team36_normal.overridden, "Stage 33 triggered team-5 story override");
+
+    // 4. All-34-stage progression, XP scaling (win vs loss >> 2), and regulation half-clock invariants.
+    ExperienceContent xp_content{};
+    xp_content.campaign_offsets = {0u, 35u, 35u};
+    xp_content.player_mappings.fill(0xFFu);
+    for (std::uint8_t t = 1u; t <= 34u; ++t) {
+        xp_content.player_mappings[t] = static_cast<std::uint8_t>((t - 1u) % 10u);
+    }
+    xp_content.reward_factors.fill(64u);
+    for (std::uint8_t stage = 0; stage < 34u; ++stage) {
+        xp_content.stage_bases[stage] = static_cast<std::uint16_t>(100u + stage * 20u);
+        const auto team = static_cast<std::uint8_t>(stage + 3u);
+        const auto expected_clock = (team == 14u || team == 18u || team >= 26u) ? 210u : 180u;
+        require(classic_regulation_half_clock(team) == expected_clock &&
+                    original_classic_regulation_half_clock(team) == expected_clock,
+                "Stage regulation half-clock table mismatch");
+        ExperienceState xp{};
+        xp.campaign = default_classic_campaign_for_stage(stage);
+        xp.opponent_stage = stage;
+        const auto win_a = award_classic_original_campaign_experience(xp, ClassicOriginalCampaignResult::win, xp_content);
+        const auto win_b = award_classic_original_campaign_experience(xp, ClassicOriginalCampaignResult::win, xp_content);
+        const auto loss_xp = award_classic_original_campaign_experience(xp, ClassicOriginalCampaignResult::loss, xp_content);
+        require(win_a.totals == win_b.totals, "XP award non-deterministic across repeated queries");
+        require(win_a.totals[0] == xp_content.stage_bases[stage] &&
+                    loss_xp.totals[0] == static_cast<std::uint16_t>(xp_content.stage_bases[stage] >> 2u),
+                "Win vs loss (>>2) stage XP scaling invariant mismatch");
+    }
 }
 
 int verify_real_pack_all34(const std::string& pack_path) {
     std::ifstream in(pack_path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open content pack: " + pack_path);
-    const auto base = load_shot_content(in);
+    auto base_ptr = std::make_unique<ShotContent>(load_shot_content(in));
+    const auto& base = *base_ptr;
     require(static_cast<bool>(base.classic_fixtures), "Pack must contain classic fixture catalog");
     for (std::size_t s = 0; s < 34; ++s) {
         require(base.classic_fixtures->team_records[s].has_value(),
@@ -103,18 +136,44 @@ int verify_real_pack_all34(const std::string& pack_path) {
     require(static_cast<bool>(base.special_moves) && base.world_step.has_value() && base.experience.has_value(),
             "Pack missing special_moves, world_step, or experience tables");
 
+    // Verify monotonic progression level curve & XP table invariants.
+    if (base.classic_progression) {
+        require(base.classic_progression->levels.thresholds[0] == 0u,
+                "Classic progression level 0 threshold must be 0");
+        for (std::size_t lv = 1; lv < base.classic_progression->levels.thresholds.size(); ++lv) {
+            require(base.classic_progression->levels.thresholds[lv] >=
+                        base.classic_progression->levels.thresholds[lv - 1u],
+                    "Classic progression level thresholds decreased");
+        }
+    }
+
     // Walk campaign stages 0..33 sequentially, maintaining home roster & reserves across campaign transitions 0->1->2.
-    ClassicFixtureRosterState roster{};
+    auto roster_ptr = std::make_unique<ClassicFixtureRosterState>();
+    auto& roster = *roster_ptr;
     roster.reserves = std::array<FieldPlayerState, 10>{};
     roster.experience.totals.fill(0);
     roster.experience.totals[10] = 256;
     std::uint8_t highest_e4 = 0;
 
     for (std::uint8_t stage = 0; stage < 34; ++stage) {
-        const auto selected = select_classic_fixture_content(base, stage);
+        auto selected_ptr = std::make_unique<ShotContent>(select_classic_fixture_content(base, stage));
+        const auto& selected = *selected_ptr;
         const auto team_id = static_cast<std::uint8_t>(stage + 3u);
         require(selected.selected_classic_stage == stage, "selected_classic_stage mismatch");
         require(selected.ai_keeper_choice->team_id == team_id, "ai_keeper_choice->team_id mismatch");
+
+        // Verify per-stage XP scaling determinism (win vs loss >> 2) and campaign serialization roundtrip.
+        {
+            ExperienceState stage_xp{};
+            stage_xp.campaign = default_classic_campaign_for_stage(stage);
+            stage_xp.opponent_stage = stage;
+            const auto win1 = award_classic_original_campaign_experience(stage_xp, ClassicOriginalCampaignResult::win, *selected.experience);
+            const auto win2 = award_classic_original_campaign_experience(stage_xp, ClassicOriginalCampaignResult::win, *selected.experience);
+            const auto loss1 = award_classic_original_campaign_experience(stage_xp, ClassicOriginalCampaignResult::loss, *selected.experience);
+            require(win1.totals == win2.totals &&
+                        loss1.totals[0] == static_cast<std::uint16_t>(selected.experience->stage_bases[stage] >> 2u),
+                    "Stage experience scaling invariance failed");
+        }
 
         roster.experience.opponent_stage = stage;
         if (stage == 0) {
@@ -128,11 +187,33 @@ int verify_real_pack_all34(const std::string& pack_path) {
         highest_e4 = stage;
 
         // Verify Misugi (type 32) stamina zeroing when $044D != 0 if present in active/reserve roster
-        const auto misugi_zeroed = restore_classic_original_fixture_stamina(roster, selected, std::uint8_t{1});
+        auto misugi_ptr = std::make_unique<ClassicFixtureRosterState>(
+            restore_classic_original_fixture_stamina(roster, selected, std::uint8_t{1}));
         for (unsigned i = 0; i < 11; ++i) {
-            if (misugi_zeroed.field.roster[i].type == 32) {
-                require(misugi_zeroed.field.roster[i].stamina == 0, "Misugi $044D!=0 did not zero stamina");
+            if (misugi_ptr->field.roster[i].type == 32) {
+                require(misugi_ptr->field.roster[i].stamina == 0, "Misugi $044D!=0 did not zero stamina");
             }
+        }
+
+        // Verify PhaseSessionState save/restore preserves fixture roster, clock, and XP state cleanly.
+        {
+            auto session_ptr = std::make_unique<PhaseSessionState>();
+            session_ptr->phase = FieldSessionPhase::field;
+            session_ptr->current.field = roster.field;
+            session_ptr->current.clock.remaining = classic_regulation_half_clock(team_id);
+            session_ptr->experience = roster.experience;
+            session_ptr->control = ControlContext{};
+            session_ptr->action = ActionContext{};
+            session_ptr->recovery = RecoveryContext{};
+            session_ptr->scheduling = SchedulingContext{};
+            session_ptr->score = MatchScoreContext{0u, 0u, 0u};
+            std::ostringstream out_s(std::ios::binary);
+            write_phase_session(out_s, *session_ptr);
+            std::istringstream in_s(out_s.str(), std::ios::binary);
+            auto reloaded_ptr = std::make_unique<PhaseSessionState>(load_phase_session(in_s));
+            std::ostringstream again_s(std::ios::binary);
+            write_phase_session(again_s, *reloaded_ptr);
+            require(out_s.str() == again_s.str(), "Fixture PhaseSessionState save/restore drifted");
         }
 
         // Emit STAGE line: stage team campaign game_mode home_form away_form away_def corner_flags corner_act corner_rec
@@ -151,14 +232,20 @@ int verify_real_pack_all34(const std::string& pack_path) {
         }
         std::cout << '\n';
 
-        // Emit GK_AI line for routes 0, 1, 3, 4 x RNG 0..7
+        // Emit GK_AI line for routes 0, 1, 3, 4 x RNG 0..7 and verify query determinism + home GK special-catch config.
         const auto& gk = roster.field.roster[11];
         const FieldPlayerRecord gk_rec{11, gk.type, 0, 0, gk.level};
+        require(selected.special_moves->home_keeper.action < 4u &&
+                    selected.special_moves->home_keeper.raw_subtype < 64u,
+                "Home keeper special-catch config out of bounds");
         std::cout << "GK_AI " << unsigned(stage);
         for (std::uint8_t route : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{3}, std::uint8_t{4}}) {
             for (std::uint8_t rng = 0; rng < 8; ++rng) {
                 try {
                     const auto c = choose_opponent_keeper_action(gk_rec, selected.goalkeepers, route, rng, *selected.ai_keeper_choice);
+                    const auto c_repeat = choose_opponent_keeper_action(gk_rec, selected.goalkeepers, route, rng, *selected.ai_keeper_choice);
+                    require(c.action == c_repeat.action && c.subtype == c_repeat.subtype,
+                            "GK AI choice non-deterministic across repeated query");
                     std::cout << ' ' << unsigned(c.action) << ':' << unsigned(c.subtype);
                 } catch (const std::invalid_argument&) {
                     std::cout << " U";
@@ -167,7 +254,7 @@ int verify_real_pack_all34(const std::string& pack_path) {
         }
         std::cout << '\n';
 
-        // Emit GEN_AI line verifying all 10 away outfield slots resolve through field, goal_area, pass_defense, home_area_defense
+        // Emit GEN_AI line verifying all 10 away outfield slots resolve deterministically across repeated queries
         std::cout << "GEN_AI " << unsigned(stage);
         for (std::uint8_t id = 12; id <= 21; ++id) {
             const auto raw = roster.field.roster[id].type;
@@ -180,11 +267,13 @@ int verify_real_pack_all34(const std::string& pack_path) {
             require(g_row < selected.ai_goal_area_choice->rows.size(), "Goal area AI row OOB");
             require(p_row < selected.ai_pass_defense->rows.size(), "Pass defense AI row OOB");
             require(h_row < selected.ai_pass_defense->rows.size(), "Home area defense AI row OOB");
-            // Also call choose_generic_goal_area_candidate directly for generic slots!
             if (raw == 0) {
                 const auto gc = choose_generic_goal_area_candidate(id, 0, 0, 52, 124, 0, selected.field_players,
                                                                    *selected.ai_goal_area_choice, *selected.ai_area_choice);
-                require(gc.row == g_row, "choose_generic_goal_area_candidate row mismatch");
+                const auto gc2 = choose_generic_goal_area_candidate(id, 0, 0, 52, 124, 0, selected.field_players,
+                                                                    *selected.ai_goal_area_choice, *selected.ai_area_choice);
+                require(gc.row == g_row && gc.row == gc2.row && gc.candidate == gc2.candidate,
+                        "choose_generic_goal_area_candidate mismatch/non-determinism");
             }
             std::cout << ' ' << unsigned(eff) << ':' << unsigned(f_row) << ':' << unsigned(g_row)
                       << ':' << unsigned(p_row) << ':' << unsigned(h_row);
@@ -192,8 +281,6 @@ int verify_real_pack_all34(const std::string& pack_path) {
         std::cout << '\n';
 
         // Emit SPECIALS line: special shot count for every named player (home 0..10 + away 11..21)
-        std::array<std::uint8_t, 11> home_team_types{};
-        for (unsigned i = 0; i < 11; ++i) home_team_types[i] = roster.field.roster[i].type;
         std::cout << "SPECIALS " << unsigned(stage);
         for (unsigned id = 0; id < 22; ++id) {
             const auto raw = roster.field.roster[id].type;
@@ -206,29 +293,31 @@ int verify_real_pack_all34(const std::string& pack_path) {
         }
         std::cout << '\n';
 
-        // Verify corner AI selection + restart formation placement (including formations 8..9 when TEAM+6 bit 0 is set
-        // and Stage 19 action row 0 with nibbles 3/4) across every stage.
+        // Verify corner AI selection + restart formation placement across every stage.
         std::array<KickoffPosition, 22> dummy_positions{};
         for (std::uint8_t base_form : {std::uint8_t{6}, std::uint8_t{7}}) {
             for (std::uint8_t rng = 0; rng < 8; ++rng) {
                 const auto cc = choose_boundary_corner(base_form, rng, *selected.boundary_restart);
+                const auto cc2 = choose_boundary_corner(base_form, rng, *selected.boundary_restart);
                 const auto expected_form = static_cast<std::uint8_t>(base_form + 2u * (selected.boundary_restart->corner_team_flags & 1u));
-                require(cc.formation == expected_form, "Corner formation bit-0 shift mismatch");
+                require(cc.formation == expected_form && cc.taker == cc2.taker && cc.formation == cc2.formation,
+                        "Corner formation mismatch or non-determinism");
                 (void)place_restart_formation(dummy_positions, 11, cc.taker, cc.formation, *selected.restart_formations);
             }
         }
 
         // Verify halftime stamina recovery on home roster (drain by 200 then restore_period_stamina)
-        auto half_field = roster.field;
+        auto half_ptr = std::make_unique<FieldPhaseState>(roster.field);
         for (unsigned i = 0; i < 11; ++i) {
-            half_field.roster[i].stamina = half_field.roster[i].stamina > 200
-                ? static_cast<std::uint16_t>(half_field.roster[i].stamina - 200)
+            half_ptr->roster[i].stamina = half_ptr->roster[i].stamina > 200
+                ? static_cast<std::uint16_t>(half_ptr->roster[i].stamina - 200)
                 : std::uint16_t{0};
         }
-        const auto restored = restore_period_stamina(half_field, std::uint8_t{1}, selected.field_players,
-                                                     selected.goalkeepers, *selected.world_step);
+        auto restored_ptr = std::make_unique<FieldPhaseState>(
+            restore_period_stamina(*half_ptr, std::uint8_t{1}, selected.field_players,
+                                   selected.goalkeepers, *selected.world_step));
         for (unsigned i = 0; i < 11; ++i) {
-            require(restored.roster[i].stamina >= half_field.roster[i].stamina,
+            require(restored_ptr->roster[i].stamina >= half_ptr->roster[i].stamina,
                     "Halftime stamina recovery decreased stamina");
         }
     }

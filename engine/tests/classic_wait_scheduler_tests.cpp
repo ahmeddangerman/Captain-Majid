@@ -4,6 +4,7 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -240,18 +241,19 @@ void compare_private_rows(const char* path) {
                 require(bool(input) && carry <= 1u, "Truncated original comparison");
                 const auto before = decode_ram(before_hex), after = decode_ram(after_hex);
                 if (!cursor) cursor = begin_observed_announcement_wait(captured_field(before), {before[0xe1], true}, length, 0u);
-                ObservedAnnouncementWaitFrame observation{};
-                observation.observation = i; observation.field = captured_field(before);
-                observation.memory.bytes = before; observation.memory.known.fill(true);
-                observation.provenance = {before[0xe1], true};
-                observation.incoming_carry = carry != 0u; observation.models_single_random_update = true;
-                const auto next = step_classic_wait_queue_observed(queue, *cursor, observation);
-                require(next.wait_cursor.provenance.index == after[0xe1] &&
-                        next.wait_cursor.field.random_first == after[0xe2] &&
-                        next.wait_cursor.field.random_second == after[0xe3], "Original wait random transition differs");
-                require(next.wait_cursor.remaining_frames == length - i - 1u &&
-                        next.queue.complete() == (i + 1u == length), "Original wait countdown differs");
-                cursor = next.wait_cursor; queue = next.queue;
+                auto observation=std::make_unique<ObservedAnnouncementWaitFrame>();
+                observation->observation = i; observation->field = captured_field(before);
+                observation->memory.bytes = before; observation->memory.known.fill(true);
+                observation->provenance = {before[0xe1], true};
+                observation->incoming_carry = carry != 0u; observation->models_single_random_update = true;
+                auto next = std::make_unique<decltype(step_classic_wait_queue_observed(queue, *cursor, *observation))>(
+                    step_classic_wait_queue_observed(queue, *cursor, *observation));
+                require(next->wait_cursor.provenance.index == after[0xe1] &&
+                        next->wait_cursor.field.random_first == after[0xe2] &&
+                        next->wait_cursor.field.random_second == after[0xe3], "Original wait random transition differs");
+                require(next->wait_cursor.remaining_frames == length - i - 1u &&
+                        next->queue.complete() == (i + 1u == length), "Original wait countdown differs");
+                cursor = next->wait_cursor; queue = next->queue;
             }
         } else if (mode == "provisional") {
             std::uint32_t seed = 0; std::string hex; input >> seed >> hex;

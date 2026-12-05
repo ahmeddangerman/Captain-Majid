@@ -484,7 +484,7 @@ void check_trilingual_rtl_postmatch_and_mod_banner(SDL_Renderer* renderer,SDL_Su
     if(match->content.data && match->content.data->world_step) {
         auto prev_state=match->state;
         prev_state.session.lifecycle=ClassicMatchLifecycleContext{};
-        prev_state.session.lifecycle->period27=0u;
+        prev_state.session.lifecycle->period27=std::uint8_t{0};
         prev_state.session.current.field.roster[1].stamina=200u;
         prev_state.session.current.field.roster[1].type=10u;
         require(classic_period_number(prev_state,match->flow)==1u,"0-based period27=0 must map to 1-based match_period=1");

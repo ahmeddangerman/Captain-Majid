@@ -132,26 +132,40 @@ void project(const MatchRuntimeState& runtime,const BallTrajectoryContext& exter
         std::cout<<"{\"kind\":"<<unsigned(request.kind)<<",\"id\":"<<unsigned(request.id)<<'}';}
     std::cout<<"]}\n";
 }
+#ifdef _MSC_VER
+#define CP_NOINLINE __declspec(noinline)
+#else
+#define CP_NOINLINE
+#endif
+CP_NOINLINE void load_shot_into(std::optional<ShotContent>& out,std::istream& in){out=load_shot_content(in);}
+CP_NOINLINE void capture_into(PhaseSessionState& out,const Ram& ram){out=capture(ram);}
+CP_NOINLINE void step_into(MatchStepResult& out,const MatchRuntimeState& m,const MatchInput& in,const MatchContent& c){out=step_match(m,in,c);}
+CP_NOINLINE void pk_step_into(ClassicOriginalPenaltyAdvance& out,const PhaseSessionState& s,const ClassicOriginalPenaltyInput& ev,const ClassicOriginalPenaltyContent& c){
+    out=advance_classic_original_penalty_session(s,ev,c);
+}
 }
 int main(int argc,char** argv)try {
     const bool runtime_mode=argc==3 && std::string(argv[1])=="--runtime";
     require(argc==2 || runtime_mode,"Usage: classic-original-penalty-original-driver [--runtime] PACK < private-commands");
     std::ifstream pack(argv[runtime_mode?2:1],std::ios::binary);require(bool(pack),"Cannot open explicit private PK content");
     const std::string raw{std::istreambuf_iterator<char>(pack),std::istreambuf_iterator<char>()};
-    std::istringstream input(raw,std::ios::binary);const auto data=load_shot_content(input);
+    std::istringstream input(raw,std::ios::binary);
+    auto runtime_content_ptr=std::make_unique<MatchContent>();auto& runtime_content=*runtime_content_ptr;load_shot_into(runtime_content.data,input);
+    const auto& data=*runtime_content.data;
     const auto identity=match_content_identity(raw,std::nullopt,std::nullopt);
     ClassicOriginalPenaltyContent content{&data.field_players,&data.goalkeepers,&data.attack.strength_curve,
         data.goal_foul?&*data.goal_foul:nullptr,data.action_menu?&*data.action_menu:nullptr,
         data.goal_foul_menu?&*data.goal_foul_menu:nullptr};
-    MatchContent runtime_content{};runtime_content.data=data;
-    MatchRuntimeState runtime{};BallTrajectoryContext external{};std::uint8_t phase27=0;bool started=false;
+    auto runtime_ptr=std::make_unique<MatchRuntimeState>();auto& runtime=*runtime_ptr;
+    auto next_ptr=std::make_unique<MatchStepResult>();auto pk_next_ptr=std::make_unique<ClassicOriginalPenaltyAdvance>();auto ram_ptr=std::make_unique<Ram>();
+    BallTrajectoryContext external{};std::uint8_t phase27=0;bool started=false;
     std::string line;
     while(std::getline(std::cin,line)) {
         std::istringstream command(line);std::string operation;if(!(command>>operation))continue;
         std::vector<ControlPresentationRequest> requests;
         if(operation=="start-pk") {
-            std::string hex;require(bool(command>>hex),"Missing owning95E1 RAM");end(command);const auto ram=decode(hex);
-            runtime=MatchRuntimeState{};runtime.session=capture(ram);runtime.mode=MatchTimingMode::original_backed;
+            std::string hex;require(bool(command>>hex),"Missing owning95E1 RAM");end(command);*ram_ptr=decode(hex);const auto& ram=*ram_ptr;
+            runtime=MatchRuntimeState{};capture_into(runtime.session,ram);runtime.mode=MatchTimingMode::original_backed;
             runtime.random_values_known=true;runtime.retained_defense_action=ram[0x43d];
             runtime.ball_fraction=MatchBallFraction{ram[0x634],ram[0x636]};
             external.vx=static_cast<std::uint16_t>(word(ram,0x639));external.vy=static_cast<std::uint16_t>(word(ram,0x63b));
@@ -180,7 +194,7 @@ int main(int argc,char** argv)try {
                 const auto intent=client_input(runtime,event.held,event.pressed,
                     event.event==ClassicOriginalPenaltyEvent::presentation_complete);
                 std::ostringstream before(std::ios::binary);write_match_save(before,runtime,identity);
-                auto next=step_match(runtime,intent,runtime_content);
+                step_into(*next_ptr,runtime,intent,runtime_content);auto& next=*next_ptr;
                 if(next.unsupported) {
                     std::ostringstream unchanged(std::ios::binary);write_match_save(unchanged,next.state,identity);
                     require(before.str()==unchanged.str(),"PK runtime rejection changed the serialized state");
@@ -190,8 +204,8 @@ int main(int argc,char** argv)try {
                 runtime=std::move(next.state);
                 for(const auto& e:next.events)requests.push_back(e.presentation);
             } else {
-                auto next=advance_classic_original_penalty_session(runtime.session,event,content);
-                runtime.session=std::move(next.state);requests=std::move(next.presentation);
+                pk_step_into(*pk_next_ptr,runtime.session,event,content);
+                runtime.session=std::move(pk_next_ptr->state);requests=std::move(pk_next_ptr->presentation);
             }
         }
         roundtrip(runtime,identity,!runtime_mode);project(runtime,external,phase27,requests);

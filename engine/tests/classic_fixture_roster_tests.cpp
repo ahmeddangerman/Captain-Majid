@@ -3,6 +3,7 @@
 #include "captain/shot_content.hpp"
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -157,31 +158,34 @@ void level_alias_and_consumed_reserve_unknownness_reject_without_defaults() {
     require(same_player(out.reserves->at(9),input.reserves->at(9)),"Inactive pre16 reserves were consumed");
 }
 void stamina_restores_only_home_with_distinct_keeper_skill_and_byte_index() {
-    Fixture f;auto input=state();for(unsigned i=0;i<11;++i)input.field.roster[i]={4,3,7};
-    const auto before=stamp(input);const auto out=restore_classic_original_fixture_stamina(input,f.selected(0),{});
+    auto f=std::make_unique<Fixture>();auto input=state();for(unsigned i=0;i<11;++i)input.field.roster[i]={4,3,7};
+    const auto before=stamp(input);
+    auto data=std::make_unique<ShotContent>(f->selected(0));
+    const auto out=restore_classic_original_fixture_stamina(input,*data,{});
     require(out.field.roster[0].stamina==1100 && out.field.roster[1].stamina==1140 && !out.reserves,
         "Stamina used field skills for keeper0 or invented reserves");
     for(unsigned i=11;i<22;++i)require(same_player(out.field.roster[i],input.field.roster[i]),"DB62 restored away stamina");
     require(out.changed_types==input.changed_types && physical(out.field)==physical(input.field) && stamp(input)==before,
         "Stamina operation changed movement, owner or result history");
-    auto data=f.selected(0);data.field_players.skills[0][0]=250;input.field.roster[1].level=10;
-    require(restore_classic_original_fixture_stamina(input,data,{}).field.roster[1].stamina==1040,
+    data->field_players.skills[0][0]=250;input.field.roster[1].level=10;
+    require(restore_classic_original_fixture_stamina(input,*data,{}).field.roster[1].stamina==1040,
         "Stamina index addition did not wrap as a byte");
-    data.field_players.skills[0][0]=100;input.field.roster[1].level=100;
-    require(restore_classic_original_fixture_stamina(input,data,{}).field.roster[1].stamina==1950,
+    data->field_players.skills[0][0]=100;input.field.roster[1].level=100;
+    require(restore_classic_original_fixture_stamina(input,*data,{}).field.roster[1].stamina==1950,
         "Stamina curve index did not clamp at95 after byte addition");
 }
 void campaign_two_restores_known_reserves_and_raw32_guard_zeros_both_bytes() {
-    Fixture f;auto input=state(16);input.experience.campaign=2;input.reserves=std::array<FieldPlayerState,10>{};
+    auto f=std::make_unique<Fixture>();auto input=state(16);input.experience.campaign=2;input.reserves=std::array<FieldPlayerState,10>{};
     for(auto& player:*input.reserves)player={4,3,0xffff};input.reserves->at(9)={32,3,0xffff};input.field.roster[5]={32,3,0xffff};
-    const auto out=restore_classic_original_fixture_stamina(input,f.selected(16),std::uint8_t{1});
+    auto selected16=std::make_unique<ShotContent>(f->selected(16));
+    const auto out=restore_classic_original_fixture_stamina(input,*selected16,std::uint8_t{1});
     require(out.reserves->at(0).stamina==1140 && out.reserves->at(9).stamina==0 && out.field.roster[5].stamina==0,
         "Campaign2 skipped restoration or kept old raw32 stamina instead of writing word0");
-    const auto zero=restore_classic_original_fixture_stamina(input,f.selected(16),std::uint8_t{0});
+    const auto zero=restore_classic_original_fixture_stamina(input,*selected16,std::uint8_t{0});
     require(zero.reserves->at(9).stamina==1140 && zero.field.roster[5].stamina==1140,
         "Known-zero44D was treated as absent or a skip flag");
-    auto malformed=f.selected(16);malformed.field_players.ordinary[32]=255;
-    rejects([&]{(void)restore_classic_original_fixture_stamina(input,malformed,std::uint8_t{1});});
+    auto malformed=std::make_unique<ShotContent>(*selected16);malformed->field_players.ordinary[32]=255;
+    rejects([&]{(void)restore_classic_original_fixture_stamina(input,*malformed,std::uint8_t{1});});
 }
 void stamina_requires_only_consumed_flag_profiles_and_new_campaign() {
     Fixture f;auto input=state();(void)restore_classic_original_fixture_stamina(input,f.selected(0),{});
@@ -267,12 +271,13 @@ template<class T>void array(std::ostream& out,const T& values) {
 }
 int constructor_batch(const char* path) {
     std::ifstream file(path,std::ios::binary);require(bool(file),"Cannot open explicit constructor content pack");
-    const auto content=load_shot_content(file);
-    require(content.classic_fixtures && content.classic_progression && content.experience && content.world_step,
+    const auto content=std::make_unique<ShotContent>(load_shot_content(file));
+    require(content->classic_fixtures && content->classic_progression && content->experience && content->world_step,
         "Constructor batch requires explicit fixture/progression/profile/curve data");
     std::cout<<"{\"contract\":\"classic-fixture-roster-v1\",\"stateful\":false,\"continued_codecs\":[],\"outcome_ram_inputs\":false,"
         "\"base_columns\":204,\"reserve_columns\":40,\"record_columns\":\"type,low,high,level\"}\n";
     std::set<std::string> identifiers;std::string line;unsigned count=0;
+    auto selected=std::make_unique<ShotContent>();
     while(std::getline(std::cin,line)) {
         std::istringstream in(line);std::string tag,id,operation,raw,extra;
         require(bool(in>>tag>>id>>operation) && tag=="CTOR1" && !id.empty() && id.size()<=128 && identifiers.insert(id).second,
@@ -284,10 +289,10 @@ int constructor_batch(const char* path) {
         require((operation=="setup" || !e4) && (operation=="stamina" || !flag),"Observation does not belong to this constructor operation");
         require(bool(in>>raw) && !(in>>extra),"Missing or trailing constructor entry fields");
         const auto ram=decode(raw);const auto input=capture(ram,reserves);const auto before=stamp(input);
-        const auto selected=select_classic_fixture_content(content,input.experience.opponent_stage);
-        const auto out=operation=="setup"?setup_classic_original_fixture_roster(input,selected,
+        *selected=select_classic_fixture_content(*content,input.experience.opponent_stage);
+        const auto out=operation=="setup"?setup_classic_original_fixture_roster(input,*selected,
             e4?std::optional<std::uint8_t>{ram[0xe4]}:std::nullopt):operation=="levels"?
-            apply_classic_original_fixture_levels(input,selected):restore_classic_original_fixture_stamina(input,selected,
+            apply_classic_original_fixture_levels(input,*selected):restore_classic_original_fixture_stamina(input,*selected,
                 flag?std::optional<std::uint8_t>{ram[0x44d]}:std::nullopt);
         require(stamp(input)==before,"Constructor query mutated its input");
         std::cout<<"{\"id\":\""<<id<<"\",\"op\":\""<<operation<<"\",\"status\":\"ok\",\"reserves_known\":"

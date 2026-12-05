@@ -4,6 +4,7 @@
 #include "captain/phase_session_io.hpp"
 #include "captain/match_client.hpp"
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -87,12 +88,12 @@ void active_area_operations_are_not_raw_hdc(){
 }
 void interval_runtime_retains_inactive043d_through_its_owning_clear(){
     const auto identity=match_content_identity("synthetic-interval-history",{},{});
-    const auto reload=[&](MatchRuntimeState m){
-        const auto phase_bytes=encoded(m.session);std::istringstream p(phase_bytes,std::ios::binary);
-        m.session=load_phase_session(p);require(encoded(m.session)==phase_bytes,"Interval session reload changed bytes");
-        std::ostringstream saved(std::ios::binary);write_match_save(saved,m,identity);
-        std::istringstream in(saved.str(),std::ios::binary);const auto restored=load_match_save(in,identity);
-        std::ostringstream again(std::ios::binary);write_match_save(again,restored,identity);
+    const auto reload=[&](std::unique_ptr<MatchRuntimeState> m){
+        const auto phase_bytes=encoded(m->session);std::istringstream p(phase_bytes,std::ios::binary);
+        m->session=load_phase_session(p);require(encoded(m->session)==phase_bytes,"Interval session reload changed bytes");
+        std::ostringstream saved(std::ios::binary);write_match_save(saved,*m,identity);
+        std::istringstream in(saved.str(),std::ios::binary);auto restored=std::make_unique<MatchRuntimeState>(load_match_save(in,identity));
+        std::ostringstream again(std::ios::binary);write_match_save(again,*restored,identity);
         require(again.str()==saved.str(),"Interval match reload changed bytes");return restored;
     };
     const auto match_bytes=[&](const MatchRuntimeState& m){std::ostringstream out(std::ios::binary);
@@ -105,48 +106,48 @@ void interval_runtime_retains_inactive043d_through_its_owning_clear(){
     for(unsigned known=0;known<3;++known) {
     const std::optional<std::uint8_t> initial62b=known?
         std::optional<std::uint8_t>{static_cast<std::uint8_t>(known==1?0:77)}:std::nullopt;
-    MatchRuntimeState m{};m.session=fixture(FieldSessionPhase::observed_period_dispatch);
-    m.session.physical_ball_distance62b=initial62b;
-    m.retained_defense_action=std::uint8_t{8};m.ball_fraction=MatchBallFraction{17,211};m=reload(m);
-    require(m.session.physical_ball_distance62b==initial62b,"Initial interval reload invented or lost actual062B knowledge");
-    MatchContent content{};content.data=ShotContent{};content.data->field_players.skills.resize(1);
-    content.data->goalkeepers.skills.resize(1);content.data->world_step=WorldStepContent{};
-    content.data->world_step->stamina_curve.fill(400);
+    auto m=std::make_unique<MatchRuntimeState>();m->session=fixture(FieldSessionPhase::observed_period_dispatch);
+    m->session.physical_ball_distance62b=initial62b;
+    m->retained_defense_action=std::uint8_t{8};m->ball_fraction=MatchBallFraction{17,211};m=reload(std::move(m));
+    require(m->session.physical_ball_distance62b==initial62b,"Initial interval reload invented or lost actual062B knowledge");
+    auto content=std::make_unique<MatchContent>();content->data=ShotContent{};content->data->field_players.skills.resize(1);
+    content->data->goalkeepers.skills.resize(1);content->data->world_step=WorldStepContent{};
+    content->data->world_step->stamina_curve.fill(400);
     const auto advance=[&](const MatchRuntimeState& input){
         const auto original=match_bytes(input);
-        const auto out=step_match(input,client_input(input,0,0,true),content);
-        require(!out.unsupported,out.diagnostic.empty()?"Valid interval history step was unsupported":out.diagnostic.c_str());
-        require(out.state.session.keeper_menu_action==8 && out.state.retained_defense_action==8 &&
-            out.state.session.action->action==7 && out.state.session.recovery->attack_subtype==128 &&
-            !out.state.session.keeper_decision && !out.state.session.keeper_area,
+        auto out=std::make_unique<MatchStepResult>(step_match(input,client_input(input,0,0,true),*content));
+        require(!out->unsupported,out->diagnostic.empty()?"Valid interval history step was unsupported":out->diagnostic.c_str());
+        require(out->state.session.keeper_menu_action==8 && out->state.retained_defense_action==8 &&
+            out->state.session.action->action==7 && out->state.session.recovery->attack_subtype==128 &&
+            !out->state.session.keeper_decision && !out->state.session.keeper_area,
             "Interval clear discarded raw043D or manufactured a current goalkeeper operation");
         require(match_bytes(input)==original,"Interval operation changed its immutable input");
-        return reload(out.state);
+        return reload(std::make_unique<MatchRuntimeState>(std::move(out->state)));
     };
-    m=advance(m);require(m.session.phase==FieldSessionPhase::observed_interval_stamina,"Dispatcher missed interval stamina");
-    require(m.session.physical_ball_distance62b==initial62b,
+    m=advance(*m);require(m->session.phase==FieldSessionPhase::observed_interval_stamina,"Dispatcher missed interval stamina");
+    require(m->session.physical_ball_distance62b==initial62b,
         "Period dispatch changed062B knowledge before its actual CF32 reset");
-    m=advance(m);require(m.session.phase==FieldSessionPhase::observed_interval_restart && m.session.human_defense_choices &&
-        m.session.human_defense_choices->actions==std::array<std::uint8_t,5>{} &&
-        m.session.human_defense_choices->subtypes==std::array<std::uint8_t,5>{} &&
-        m.ball_fraction && !m.ball_fraction->x && !m.ball_fraction->y,
+    m=advance(*m);require(m->session.phase==FieldSessionPhase::observed_interval_restart && m->session.human_defense_choices &&
+        m->session.human_defense_choices->actions==std::array<std::uint8_t,5>{} &&
+        m->session.human_defense_choices->subtypes==std::array<std::uint8_t,5>{} &&
+        m->ball_fraction && !m->ball_fraction->x && !m->ball_fraction->y,
         "Interval did not retain CF32's known-zero HDC and reset fractions at their owning stores");
-    require(m.session.physical_ball_distance62b==std::uint8_t{0},
+    require(m->session.physical_ball_distance62b==std::uint8_t{0},
         "Actual CF32 reset must establish independently known062B zero even from an unknown source");
-    const auto before=match_bytes(m);const auto missing=step_match(m,client_input(m,0,0,true),content);
-    require(missing.unsupported && match_bytes(missing.state)==before && match_bytes(m)==before,
+    const auto before=match_bytes(*m);auto missing=std::make_unique<MatchStepResult>(step_match(*m,client_input(*m,0,0,true),*content));
+    require(missing->unsupported && match_bytes(missing->state)==before && match_bytes(*m)==before,
         "Missing strict header-travel observation changed interval history");
-    content.period_observation=ClassicLifecyclePeriodObservation{};
-    content.period_observation->kickoff_display_travel=std::uint16_t{0};
-    m=advance(m);require(m.session.phase==FieldSessionPhase::goal_kickoff_pending && m.session.lifecycle->period27==1 &&
-        m.session.physical_ball_distance62b==std::uint8_t{0},
+    content->period_observation=ClassicLifecyclePeriodObservation{};
+    content->period_observation->kickoff_display_travel=std::uint16_t{0};
+    m=advance(*m);require(m->session.phase==FieldSessionPhase::goal_kickoff_pending && m->session.lifecycle->period27==1 &&
+        m->session.physical_ball_distance62b==std::uint8_t{0},
         "Observed header did not hand off into the next kickoff");
     }
 }
 void period_runtime_handles_submodule_period_ends(){
-    MatchContent content{};content.data=ShotContent{};
-    MatchRuntimeState m{};
-    auto& s=m.session;
+    auto content=std::make_unique<MatchContent>();content->data=ShotContent{};
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto& s=m->session;
     s.phase=FieldSessionPhase::shot_pass_period_end;
     s.current.clock={0,0,128,0,0};
     auto& f=s.current.field;f.side=0;f.ball_owner=7;f.ball_x=124;f.ball_y=124;f.ball_cell=field_cell_at(f.ball_x,f.ball_y);
@@ -168,18 +169,18 @@ void period_runtime_handles_submodule_period_ends(){
         static_cast<std::uint16_t>((124u<<8)|211u),0,0,128,1};
     s.area_pass_contact=AreaPassContactContext{0,32};
     s.area_contact=AreaContactContext{0,2,0,0,16,32,0,0,255,0,false};
-    m.retained_defense_action=std::uint8_t{2};m.ball_fraction=MatchBallFraction{17,211};
-    m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1;
-    const auto ack=client_input(m,4,128,true);
+    m->retained_defense_action=std::uint8_t{2};m->ball_fraction=MatchBallFraction{17,211};
+    m->mode=MatchTimingMode::provisional_demo;m->demo_rng=1;
+    const auto ack=client_input(*m,4,128,true);
     require(ack.kind==MatchInputKind::tick && !ack.held && !ack.pressed,
         "Sub-module period_end client_input emitted non-neutral or presentation_complete input");
-    const auto out=step_classic_period_runtime(m,ack,content);
-    if(out.unsupported)
+    auto out=std::make_unique<MatchStepResult>(step_classic_period_runtime(*m,ack,*content));
+    if(out->unsupported)
         throw std::runtime_error("step_classic_period_runtime unsupported="+
-            std::to_string(static_cast<int>(*out.unsupported))+": "+out.diagnostic);
-    require(out.state.session.phase==FieldSessionPhase::observed_period_display &&
-        !out.state.session.shot_flight && !out.state.session.ball_trajectory &&
-        !out.state.session.area_pass_contact && !out.state.session.area_contact,
+            std::to_string(static_cast<int>(*out->unsupported))+": "+out->diagnostic);
+    require(out->state.session.phase==FieldSessionPhase::observed_period_display &&
+        !out->state.session.shot_flight && !out->state.session.ball_trajectory &&
+        !out->state.session.area_pass_contact && !out->state.session.area_contact,
         "step_classic_period_runtime failed to retire sub-module period_end into observed_period_display");
 }
 }

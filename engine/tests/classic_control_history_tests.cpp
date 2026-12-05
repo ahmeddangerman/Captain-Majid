@@ -11,6 +11,7 @@
 #include "captain/phase_session_io.hpp"
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -53,21 +54,27 @@ std::string bytes(const PhaseSessionState& s) {
 }
 PhaseSessionState codec_and_constructor(const PhaseSessionState& s) {
     validate_saved_classic_control(s);const auto before=bytes(s);
-    std::istringstream input(before,std::ios::binary);const auto decoded=load_phase_session(input);
-    require(bytes(decoded)==before,"CMJSESSION normalized classic inactive history");
-    MatchConfig config{};config.initial=decoded;config.mode=MatchTimingMode::original_backed;
-    config.random_values_known=true;config.retained_defense_action=s.keeper_menu_action;
-    config.ball_fraction=MatchBallFraction{17,211};MatchContent content{};content.data=ShotContent{};
-    const auto made=create_match(config,content);
-    require(!made.unsupported && made.state.retained_defense_action==s.keeper_menu_action,
+    std::istringstream input(before,std::ios::binary);
+    auto decoded=std::make_unique<PhaseSessionState>(load_phase_session(input));
+    require(bytes(*decoded)==before,"CMJSESSION normalized classic inactive history");
+    auto config=std::make_unique<MatchConfig>();config->initial=std::move(*decoded);decoded.reset();
+    config->mode=MatchTimingMode::original_backed;
+    config->random_values_known=true;config->retained_defense_action=s.keeper_menu_action;
+    config->ball_fraction=MatchBallFraction{17,211};
+    auto content=std::make_unique<MatchContent>();content->data=ShotContent{};
+    auto made=std::make_unique<MatchStepResult>(create_match(*config,*content));
+    config.reset();content.reset();
+    require(!made->unsupported && made->state.retained_defense_action==s.keeper_menu_action,
         "Constructor rejected or replaced inactive classic control043D");
-    const MatchContentIdentity identity{{67}};std::ostringstream saved(std::ios::binary);write_match_save(saved,made.state,identity);
-    std::istringstream source(saved.str(),std::ios::binary);const auto loaded=load_match_save(source,identity);
-    std::ostringstream again(std::ios::binary);write_match_save(again,loaded,identity);
-    require(saved.str()==again.str() && bytes(loaded.session)==before && bytes(s)==before &&
-        loaded.ball_fraction->x==17 && loaded.ball_fraction->y==211 && loaded.retained_defense_action==s.keeper_menu_action,
+    const MatchContentIdentity identity{{67}};std::ostringstream saved(std::ios::binary);write_match_save(saved,made->state,identity);
+    made.reset();
+    std::istringstream source(saved.str(),std::ios::binary);
+    auto loaded=std::make_unique<MatchRuntimeState>(load_match_save(source,identity));
+    std::ostringstream again(std::ios::binary);write_match_save(again,*loaded,identity);
+    require(saved.str()==again.str() && bytes(loaded->session)==before && bytes(s)==before &&
+        loaded->ball_fraction->x==17 && loaded->ball_fraction->y==211 && loaded->retained_defense_action==s.keeper_menu_action,
         "CMJMATCH lost raw control history or externally known ball fractions");
-    return loaded.session;
+    return loaded->session;
 }
 void classifier_owns_both_sides_and_all_six_low_control_states_without_action_whitelists() {
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
@@ -187,50 +194,59 @@ void invalid_control_owners_and_missing_current_contexts_are_atomic_errors() {
     require(bytes(s)==before,"Invalid control input changed a valid immutable source");
 }
 void lifecycle_control_clock_keeps_kickoff_formation_into_added_time_and_period_end() {
-    FieldPlayerProfiles field_profiles{};field_profiles.skills.resize(1);
-    GoalkeeperProfiles keeper_profiles{};keeper_profiles.skills.resize(1);
-    WorldStepContent world{};world.stamina_curve.fill(400);
-    ShotContent shot_content{};shot_content.field_players=field_profiles;shot_content.goalkeepers=keeper_profiles;
-    shot_content.world_step=world;MatchContent content{};content.data=shot_content;
+    auto field_profiles=std::make_unique<FieldPlayerProfiles>();field_profiles->skills.resize(1);
+    auto keeper_profiles=std::make_unique<GoalkeeperProfiles>();keeper_profiles->skills.resize(1);
+    auto world=std::make_unique<WorldStepContent>();world->stamina_curve.fill(400);
+    auto shot_content=std::make_unique<ShotContent>();shot_content->field_players=*field_profiles;
+    shot_content->goalkeepers=*keeper_profiles;shot_content->world_step=*world;
+    auto content=std::make_unique<MatchContent>();content->data=std::move(*shot_content);shot_content.reset();
 
+    auto added_src=std::make_unique<PhaseSessionState>();
+    auto end_src=std::make_unique<PhaseSessionState>();
+    auto runtime=std::make_unique<MatchRuntimeState>();
+    auto step_res=std::make_unique<MatchStepResult>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
-        auto added_src=fixture(side);added_src.current.clock={1,1,128,128,128};
-        added_src.score=MatchScoreContext{2,0,4};added_src.kickoff_formation=KickoffFormationContext{{124,132}};
-        const auto added=advance_control_tick(added_src,field_profiles,keeper_profiles,world);
-        require(added.state.phase==FieldSessionPhase::control_added_time &&
-            added.clock && added.clock->continuation==ClockContinuation::added_time_presentation &&
-            added.state.kickoff_formation && added.state.kickoff_formation->keeper_y==added_src.kickoff_formation->keeper_y,
+        *added_src=fixture(side);added_src->current.clock={1,1,128,128,128};
+        added_src->score=MatchScoreContext{2,0,4};added_src->kickoff_formation=KickoffFormationContext{{124,132}};
+        auto added=std::make_unique<ControlTickResult>(advance_control_tick(*added_src,*field_profiles,*keeper_profiles,*world));
+        require(added->state.phase==FieldSessionPhase::control_added_time &&
+            added->clock && added->clock->continuation==ClockContinuation::added_time_presentation &&
+            added->state.kickoff_formation && added->state.kickoff_formation->keeper_y==added_src->kickoff_formation->keeper_y,
             "Lifecycle control clock failed to enter control_added_time with kickoff_formation");
-        (void)codec_and_constructor(added.state);
-        const auto resumed=resume_control_added_time(added.state,field_profiles,keeper_profiles,world);
-        require(resumed.state.phase==FieldSessionPhase::field_round_pending &&
-            resumed.state.kickoff_formation && resumed.state.kickoff_formation->keeper_y==added_src.kickoff_formation->keeper_y,
+        (void)codec_and_constructor(added->state);
+        auto resumed=std::make_unique<ControlTickResult>(resume_control_added_time(added->state,*field_profiles,*keeper_profiles,*world));
+        added.reset();
+        require(resumed->state.phase==FieldSessionPhase::field_round_pending &&
+            resumed->state.kickoff_formation && resumed->state.kickoff_formation->keeper_y==added_src->kickoff_formation->keeper_y,
             "Resumed control added time dropped kickoff_formation");
+        resumed.reset();
 
-        auto legacy_added=added_src;legacy_added.lifecycle.reset();
-        rejects([&]{(void)advance_control_tick(legacy_added,field_profiles,keeper_profiles,world);});
+        added_src->lifecycle.reset();
+        rejects([&]{(void)advance_control_tick(*added_src,*field_profiles,*keeper_profiles,*world);});
 
-        auto end_src=fixture(side);end_src.current.clock={0,0,128,128,128};
-        end_src.score=MatchScoreContext{1,1,4};end_src.kickoff_formation=KickoffFormationContext{{124,132}};
-        MatchRuntimeState runtime{};runtime.session=end_src;runtime.mode=MatchTimingMode::provisional_demo;
-        runtime.demo_rng=1u;runtime.last_sequence=10;runtime.retained_defense_action=end_src.keeper_menu_action;
-        const auto stepped_end=step_match(runtime,{MatchInputKind::tick,11},content);
-        require(!stepped_end.unsupported && stepped_end.state.session.phase==FieldSessionPhase::period_end &&
-            stepped_end.state.session.kickoff_formation &&
-            stepped_end.state.session.kickoff_formation->keeper_y==end_src.kickoff_formation->keeper_y,
+        *end_src=fixture(side);end_src->current.clock={0,0,128,128,128};
+        end_src->score=MatchScoreContext{1,1,4};end_src->kickoff_formation=KickoffFormationContext{{124,132}};
+        *runtime=MatchRuntimeState{};runtime->session=*end_src;runtime->mode=MatchTimingMode::provisional_demo;
+        runtime->demo_rng=1u;runtime->last_sequence=10;runtime->retained_defense_action=end_src->keeper_menu_action;
+        *step_res=step_match(*runtime,{MatchInputKind::tick,11},*content);
+        require(!step_res->unsupported && step_res->state.session.phase==FieldSessionPhase::period_end &&
+            step_res->state.session.kickoff_formation &&
+            step_res->state.session.kickoff_formation->keeper_y==end_src->kickoff_formation->keeper_y,
             "Lifecycle control clock failed to enter period_end with kickoff_formation");
-        (void)codec_and_constructor(stepped_end.state.session);
-        const auto displayed=step_match(stepped_end.state,{MatchInputKind::tick,12},content);
-        require(!displayed.unsupported && displayed.state.session.phase==FieldSessionPhase::observed_period_display &&
-            !displayed.state.session.kickoff_formation && !displayed.state.session.keeper_area &&
-            displayed.state.session.special_move_context && displayed.state.session.special_move_context->retained_area_counter61a==255,
+        (void)codec_and_constructor(step_res->state.session);
+        *runtime=step_res->state;
+        *step_res=step_match(*runtime,{MatchInputKind::tick,12},*content);
+        require(!step_res->unsupported && step_res->state.session.phase==FieldSessionPhase::observed_period_display &&
+            !step_res->state.session.kickoff_formation && !step_res->state.session.keeper_area &&
+            step_res->state.session.special_move_context && step_res->state.session.special_move_context->retained_area_counter61a==255,
             "Period end display did not retire kickoff_formation cleanly while preserving 61A");
-        const auto dispatched=step_match(displayed.state,{MatchInputKind::presentation_complete,13},content);
-        require(!dispatched.unsupported && dispatched.state.session.phase==FieldSessionPhase::observed_period_dispatch,
+        *runtime=step_res->state;
+        *step_res=step_match(*runtime,{MatchInputKind::presentation_complete,13},*content);
+        require(!step_res->unsupported && step_res->state.session.phase==FieldSessionPhase::observed_period_dispatch,
             "Observed period display acknowledgement failed after kickoff_formation period_end");
 
-        auto legacy_end=end_src;legacy_end.lifecycle.reset();
-        rejects([&]{(void)advance_control_tick(legacy_end,field_profiles,keeper_profiles,world);});
+        auto legacy_end=std::make_unique<PhaseSessionState>(*end_src);legacy_end->lifecycle.reset();
+        rejects([&]{(void)advance_control_tick(*legacy_end,*field_profiles,*keeper_profiles,*world);});
     }
 }
 }

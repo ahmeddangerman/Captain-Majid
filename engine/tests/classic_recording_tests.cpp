@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -44,7 +45,7 @@ MatchRuntimeState one_two_choice() {
     MatchRuntimeState state{};
     state.mode = MatchTimingMode::provisional_demo;
     state.demo_rng = 123;
-    state.retained_defense_action = 6;
+    state.retained_defense_action = std::uint8_t{6};
     state.ball_fraction = MatchBallFraction{55, 77};
     auto& s = state.session;
     s.phase = FieldSessionPhase::attack_choice_pending;
@@ -105,42 +106,52 @@ struct RecordingFixture {
     std::vector<ClientButtonSample> inputs;
     std::vector<MatchRuntimeState> states;
 };
-RecordingFixture simulate(const MatchContent& content, bool historical, bool strict = false) {
-    RecordingFixture fixture{one_two_choice(), {{0,0},{1,1},{64,64},{4,4},{128,128},{0,0},{128,128}}, {}};
-    fixture.start.session.action->move_flags = 173;fixture.start.session.action->move_effect = 7;
-    fixture.start.session.current.field.selected_defenders = 2;
-    fixture.start.session.scheduling->selected_ids = {12,13,0,0,0};
-    fixture.start.session.current.field.random_first = 64;fixture.start.session.current.field.random_second = 64;
+#if defined(_MSC_VER)
+#define CR_NOINLINE __declspec(noinline)
+#else
+#define CR_NOINLINE
+#endif
+CR_NOINLINE void step_into(MatchStepResult& out, const MatchRuntimeState& state,
+                           const MatchInput& input, const MatchContent& content) {
+    out = step_match(state, input, content);
+}
+CR_NOINLINE void simulate_into(RecordingFixture& out, const MatchContent& content, bool historical, bool strict = false) {
+    out = RecordingFixture{one_two_choice(), {{0,0},{1,1},{64,64},{4,4},{128,128},{0,0},{128,128}}, {}};
+    out.start.session.action->move_flags = 173;out.start.session.action->move_effect = 7;
+    out.start.session.current.field.selected_defenders = 2;
+    out.start.session.scheduling->selected_ids = {12,13,0,0,0};
+    out.start.session.current.field.random_first = 64;out.start.session.current.field.random_second = 64;
     if (strict) {
-        fixture.start.mode = MatchTimingMode::original_backed;fixture.start.demo_rng = 0;
-        fixture.start.random_values_known = true;
+        out.start.mode = MatchTimingMode::original_backed;out.start.demo_rng = 0;
+        out.start.random_values_known = true;
     }
-    auto state = fixture.start;
-    for (const auto sample : fixture.inputs) {
-        const auto prior = state;
-        const auto result = step_match(state, client_input(state, sample.held, sample.pressed, true), content);
-        if (result.unsupported) throw std::runtime_error("Synthetic recording step failed: " + result.diagnostic);
-        state = result.state;
-        if (historical && prior.session.phase == FieldSessionPhase::attack_choice_pending &&
-            state.session.phase == FieldSessionPhase::field_one_two_partner) {
-            state.session.action->move_flags = prior.session.action->move_flags;
-            state.session.action->move_effect = prior.session.action->move_effect;
-            const auto& carrier = prior.session.current.field.motion[field_motion_index(prior.session.current.field.ball_owner)];
-            state.ball_fraction = MatchBallFraction{static_cast<std::uint8_t>(carrier.x),static_cast<std::uint8_t>(carrier.y)};
+    auto state = std::make_unique<MatchRuntimeState>(out.start);
+    auto prior = std::make_unique<MatchRuntimeState>();
+    auto result = std::make_unique<MatchStepResult>();
+    for (const auto sample : out.inputs) {
+        *prior = *state;
+        step_into(*result, *state, client_input(*state, sample.held, sample.pressed, true), content);
+        if (result->unsupported) throw std::runtime_error("Synthetic recording step failed: " + result->diagnostic);
+        *state = result->state;
+        if (historical && prior->session.phase == FieldSessionPhase::attack_choice_pending &&
+            state->session.phase == FieldSessionPhase::field_one_two_partner) {
+            state->session.action->move_flags = prior->session.action->move_flags;
+            state->session.action->move_effect = prior->session.action->move_effect;
+            const auto& carrier = prior->session.current.field.motion[field_motion_index(prior->session.current.field.ball_owner)];
+            state->ball_fraction = MatchBallFraction{static_cast<std::uint8_t>(carrier.x),static_cast<std::uint8_t>(carrier.y)};
         }
-        if (historical && prior.session.phase == FieldSessionPhase::field_one_two_partner &&
-            state.session.phase == FieldSessionPhase::human_action_menu && (sample.pressed & 64u))
-            state.session.current.clock.ball_mode = 0;
-        if (historical && prior.session.current.field.side == 0 &&
-            state.session.phase == FieldSessionPhase::field_attack_prepared)
-            state.session.recovery->opposing_player = prior.session.recovery->opposing_player;
-        fixture.states.push_back(state);
+        if (historical && prior->session.phase == FieldSessionPhase::field_one_two_partner &&
+            state->session.phase == FieldSessionPhase::human_action_menu && (sample.pressed & 64u))
+            state->session.current.clock.ball_mode = 0;
+        if (historical && prior->session.current.field.side == 0 &&
+            state->session.phase == FieldSessionPhase::field_attack_prepared)
+            state->session.recovery->opposing_player = prior->session.recovery->opposing_player;
+        out.states.push_back(*state);
     }
-    require(fixture.states[0].session.phase == FieldSessionPhase::field_one_two_partner &&
-            fixture.states[2].session.phase == FieldSessionPhase::human_action_menu &&
-            fixture.states.back().session.phase == FieldSessionPhase::field_attack_prepared,
+    require(out.states[0].session.phase == FieldSessionPhase::field_one_two_partner &&
+            out.states[2].session.phase == FieldSessionPhase::human_action_menu &&
+            out.states.back().session.phase == FieldSessionPhase::field_attack_prepared,
             "Synthetic recording did not exercise entry, cancellation and actual attack preparation");
-    return fixture;
 }
 void write_fixture(const fs::path& directory, const RecordingFixture& fixture) {
     require(fs::create_directory(directory), "Synthetic recording directory already exists");
@@ -155,51 +166,57 @@ void write_fixture(const fs::path& directory, const RecordingFixture& fixture) {
     write(directory / "inputs.tsv", inputs.str());write(directory / "end.cmjmatch", bytes(fixture.states.back()));
 }
 void unversioned_current_recording_does_not_fall_back() {
-    TemporaryDirectory temporary;const auto content = one_two_content();const auto fixture = simulate(content, false);
-    const auto directory = temporary.path / "unversioned-current";write_fixture(directory, fixture);
-    ClassicMatchPlayback playback(directory, content, identity());
-    require(!playback.legacy_recorded_rules(), "A matching current recording was mislabeled as historical");
-    playback.seek(playback.last_sequence());
-    require(bytes(playback.state()) == bytes(fixture.states.back()), "Current recording changed its exact ending");
+    TemporaryDirectory temporary;const auto content = one_two_content();
+    auto fixture = std::make_unique<RecordingFixture>();simulate_into(*fixture, content, false);
+    const auto directory = temporary.path / "unversioned-current";write_fixture(directory, *fixture);
+    auto playback = std::make_unique<ClassicMatchPlayback>(directory, content, identity());
+    require(!playback->legacy_recorded_rules(), "A matching current recording was mislabeled as historical");
+    playback->seek(playback->last_sequence());
+    require(bytes(playback->state()) == bytes(fixture->states.back()), "Current recording changed its exact ending");
 }
 void historical_recording_requires_complete_end_match_and_seeks_exactly() {
-    TemporaryDirectory temporary;const auto content = one_two_content();const auto fixture = simulate(content, true);
+    TemporaryDirectory temporary;const auto content = one_two_content();
+    auto fixture_ptr = std::make_unique<RecordingFixture>();simulate_into(*fixture_ptr, content, true);
+    const auto& fixture = *fixture_ptr;
     require(fixture.states[0].session.action->move_flags == 173 && fixture.states[0].session.action->move_effect == 7 &&
             fixture.states[0].ball_fraction->x == 17 && fixture.states[0].ball_fraction->y == 211 &&
             fixture.states[2].session.current.clock.ball_mode == 0 &&
             fixture.states.back().session.recovery->opposing_player == 12,
             "Historical fixture lost the four declared bookkeeping differences");
-    require(bytes(simulate(content, false).states.back()) != bytes(fixture.states.back()),
+    auto alt_ptr = std::make_unique<RecordingFixture>();simulate_into(*alt_ptr, content, false);
+    require(bytes(alt_ptr->states.back()) != bytes(fixture.states.back()),
             "Historical fixture did not differ from current execution");
     const auto directory = temporary.path / "historical";write_fixture(directory, fixture);
     const auto start = read(directory / "start.cmjmatch"), end = read(directory / "end.cmjmatch");
     const auto inputs = read(directory / "inputs.tsv");
-    ClassicMatchPlayback playback(directory, content, identity());
-    require(playback.legacy_recorded_rules(), "An exact historical ending was not recognized");
-    playback.seek(1);require(bytes(playback.state()) == bytes(fixture.states[0]), "Historical forward seek used current rules");
-    playback.seek(playback.last_sequence());require(bytes(playback.state()) == end, "Historical final seek changed its ending");
-    playback.control(PlaybackControl::backward_tick);
-    require(bytes(playback.state()) == bytes(fixture.states[fixture.states.size()-2]), "Historical backward seek changed its state");
-    playback.control(PlaybackControl::forward_tick);require(bytes(playback.state()) == end, "Historical forward retry changed its state");
-    playback.seek(0);require(bytes(playback.state()) == start, "Historical rewind changed its starting state");
+    auto playback = std::make_unique<ClassicMatchPlayback>(directory, content, identity());
+    require(playback->legacy_recorded_rules(), "An exact historical ending was not recognized");
+    playback->seek(1);require(bytes(playback->state()) == bytes(fixture.states[0]), "Historical forward seek used current rules");
+    playback->seek(playback->last_sequence());require(bytes(playback->state()) == end, "Historical final seek changed its ending");
+    playback->control(PlaybackControl::backward_tick);
+    require(bytes(playback->state()) == bytes(fixture.states[fixture.states.size()-2]), "Historical backward seek changed its state");
+    playback->control(PlaybackControl::forward_tick);require(bytes(playback->state()) == end, "Historical forward retry changed its state");
+    playback->seek(0);require(bytes(playback->state()) == start, "Historical rewind changed its starting state");
     require(read(directory / "start.cmjmatch") == start && read(directory / "end.cmjmatch") == end &&
             read(directory / "inputs.tsv") == inputs, "Read-only historical playback modified its recording");
-    auto tampered = fixture;tampered.states.back().session.experience->totals[1] += 1;
-    const auto corrupt = temporary.path / "tampered";write_fixture(corrupt, tampered);
-    rejects([&]{ClassicMatchPlayback invalid(corrupt, content, identity());}, "Historical retry accepted an unrelated end-state mutation");
+    auto tampered = std::make_unique<RecordingFixture>(fixture);tampered->states.back().session.experience->totals[1] += 1;
+    const auto corrupt = temporary.path / "tampered";write_fixture(corrupt, *tampered);
+    rejects([&]{(void)std::make_unique<ClassicMatchPlayback>(corrupt, content, identity());}, "Historical retry accepted an unrelated end-state mutation");
     const auto marked = temporary.path / "marked-current";write_fixture(marked, fixture);
     write(marked / "recording.rules", "CMJREPLAY1\n2\n");
-    rejects([&]{ClassicMatchPlayback invalid(marked, content, identity());}, "Explicit current rules silently retried historical execution");
-    const auto strict = temporary.path / "strict";write_fixture(strict, simulate(content, true, true));
-    rejects([&]{ClassicMatchPlayback invalid(strict, content, identity());}, "Strict original-backed recording silently retried historical execution");
+    rejects([&]{(void)std::make_unique<ClassicMatchPlayback>(marked, content, identity());}, "Explicit current rules silently retried historical execution");
+    auto strict_ptr = std::make_unique<RecordingFixture>();simulate_into(*strict_ptr, content, true, true);
+    const auto strict = temporary.path / "strict";write_fixture(strict, *strict_ptr);
+    rejects([&]{(void)std::make_unique<ClassicMatchPlayback>(strict, content, identity());}, "Strict original-backed recording silently retried historical execution");
 }
 void malformed_rules_marker_rejects() {
-    TemporaryDirectory temporary;const auto content = one_two_content();const auto fixture = simulate(content, false);
+    TemporaryDirectory temporary;const auto content = one_two_content();
+    auto fixture = std::make_unique<RecordingFixture>();simulate_into(*fixture, content, false);
     unsigned index = 0;
     for (const auto marker : {"CMJREPLAY1\n3\n", "CMJREPLAY1\n2", "CMJREPLAY1\n2\nextra\n", "unknown\n2\n"}) {
-        const auto directory = temporary.path / ("malformed-" + std::to_string(index++));write_fixture(directory, fixture);
+        const auto directory = temporary.path / ("malformed-" + std::to_string(index++));write_fixture(directory, *fixture);
         write(directory / "recording.rules", marker);
-        rejects([&]{ClassicMatchPlayback invalid(directory, content, identity());}, "Unknown or malformed recording rules were accepted");
+        rejects([&]{(void)std::make_unique<ClassicMatchPlayback>(directory, content, identity());}, "Unknown or malformed recording rules were accepted");
     }
 }
 }

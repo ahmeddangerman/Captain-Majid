@@ -107,88 +107,101 @@ void require_atomic_unknown(const MatchRuntimeState& state,const MatchContent& c
 }
 
 void numeric_placement_establishes_only_native_provisional_position(){
-    const auto content=kickoff_content();std::array<bool,256> values{};
+    const auto content=std::make_unique<MatchContent>(kickoff_content());std::array<bool,256> values{};
+    auto input=std::make_unique<MatchRuntimeState>();
+    auto output=std::make_unique<MatchRuntimeState>();
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed})
         for(const std::uint8_t side:{std::uint8_t{0},std::uint8_t{11}})
             for(std::uint8_t formation=0;formation<4;++formation){
-                const auto input=kickoff_source(mode,side,formation);
-                require(!input.native_away_keeper_y,"Kickoff initializer fabricated position before placement");
-                const auto output=step(input,content);
-                require(output.session.phase==FieldSessionPhase::kickoff_formation_placed && output.session.kickoff_formation,
+                *input=kickoff_source(mode,side,formation);
+                require(!input->native_away_keeper_y,"Kickoff initializer fabricated position before placement");
+                *output=step(*input,*content);
+                require(output->session.phase==FieldSessionPhase::kickoff_formation_placed && output->session.kickoff_formation,
                     "Numeric placement did not produce its saved keeper coordinates");
-                const auto actual=output.session.kickoff_formation->keeper_y[1];
-                require(output.session.current.field.keepers[1].timer==211 &&
-                    output.session.current.field.keepers[1].penalty_duration!=197,
+                const auto actual=output->session.kickoff_formation->keeper_y[1];
+                require(output->session.current.field.keepers[1].timer==211 &&
+                    output->session.current.field.keepers[1].penalty_duration!=197,
                     "Numeric placement lost X-low or omitted its actual X-high writer");
                 if(mode==MatchTimingMode::provisional_demo){
-                    require(output.native_away_keeper_y==std::optional<std::uint8_t>{actual},
+                    require(output->native_away_keeper_y==std::optional<std::uint8_t>{actual},
                         "Provisional numeric placement did not retain the actual away Y");values[actual]=true;
-                }else require(!output.native_away_keeper_y,"Strict placement established a provisional position tracker");
-                (void)reload_both(output);
+                }else require(!output->native_away_keeper_y,"Strict placement established a provisional position tracker");
+                (void)reload_both(*output);
             }
     unsigned distinct=0;for(const bool seen:values)if(seen)++distinct;
     require(distinct>1,"Synthetic placement coverage did not vary the actual native away Y");
 }
 void new_optional_position_survives_both_codecs_including_known_zero(){
+    auto state=std::make_unique<MatchRuntimeState>();
+    auto restored=std::make_unique<MatchRuntimeState>();
+    auto absent=std::make_unique<MatchRuntimeState>();
+    auto cleared=std::make_unique<MatchRuntimeState>();
     for(const std::uint8_t value:{std::uint8_t{0},std::uint8_t{93},std::uint8_t{149}}){
-        auto state=catch_source(MatchTimingMode::provisional_demo);state.native_away_keeper_y=value;
-        const auto raw=bytes(state);require(static_cast<unsigned char>(raw.at(8))==21,"Present native position did not select CMJMATCH21");
-        const auto restored=reload_both(state);
-        require(restored.native_away_keeper_y==std::optional<std::uint8_t>{value},"Known-zero/present position became absent");
-        auto absent=state;absent.native_away_keeper_y.reset();const auto old=bytes(absent);
-        auto cleared=restored;cleared.native_away_keeper_y.reset();
-        require(bytes(cleared)==old && static_cast<unsigned char>(old.at(8))==18,
+        *state=catch_source(MatchTimingMode::provisional_demo);state->native_away_keeper_y=value;
+        const auto raw=bytes(*state);require(static_cast<unsigned char>(raw.at(8))==21,"Present native position did not select CMJMATCH21");
+        *restored=reload_both(*state);
+        require(restored->native_away_keeper_y==std::optional<std::uint8_t>{value},"Known-zero/present position became absent");
+        *absent=*state;absent->native_away_keeper_y.reset();const auto old=bytes(*absent);
+        *cleared=*restored;cleared->native_away_keeper_y.reset();
+        require(bytes(*cleared)==old && static_cast<unsigned char>(old.at(8))==18,
             "Removing the new optional position changed the absent legacy serialization");
     }
 }
 void absent_position_preserves_old18_19_20_serialization(){
-    MatchConfig config{};config.initial=PhaseSessionState{};config.random_index=std::uint8_t{17};
-    MatchContent content{};content.data=ShotContent{};
-    const auto made=create_match(config,content);require(!made.unsupported,"Legacy save fixture initialization failed");
-    const auto old18=made.state;auto old20=old18;old20.random_values_known=true;
-    auto old19=old18;old19.mode=MatchTimingMode::provisional_demo;old19.demo_rng=1;
-    old19.session.current.field.side=11;old19.session.current.field.ball_owner=12;
-    old19.session.recovery=RecoveryContext{};old19.session.scheduling=SchedulingContext{};old19.session.action=ActionContext{};
-    old19.session.action->action=3;auto& menu=old19.defense_menu.emplace();menu.stage=MatchDefenseStage::ai_chosen;
+    auto config=std::make_unique<MatchConfig>();config->initial=PhaseSessionState{};config->random_index=std::uint8_t{17};
+    auto content=std::make_unique<MatchContent>();content->data=ShotContent{};
+    auto made=std::make_unique<MatchStepResult>(create_match(*config,*content));
+    config.reset();content.reset();
+    require(!made->unsupported,"Legacy save fixture initialization failed");
+    auto old18=std::make_unique<MatchRuntimeState>(made->state);made.reset();
+    auto old20=std::make_unique<MatchRuntimeState>(*old18);old20->random_values_known=true;
+    auto old19=std::make_unique<MatchRuntimeState>(*old18);old19->mode=MatchTimingMode::provisional_demo;old19->demo_rng=1;
+    old19->session.current.field.side=11;old19->session.current.field.ball_owner=12;
+    old19->session.recovery=RecoveryContext{};old19->session.scheduling=SchedulingContext{};old19->session.action=ActionContext{};
+    old19->session.action->action=3;auto& menu=old19->defense_menu.emplace();menu.stage=MatchDefenseStage::ai_chosen;
     menu.ai_pass_target=MatchAiPassTarget{13,30};menu.one_two_runner=std::uint8_t{12};
-    for(const auto& entry:std::array<std::pair<MatchRuntimeState,unsigned>,3>{{{old18,18},{old19,19},{old20,20}}}){
-        const auto raw=bytes(entry.first);
+    auto restored=std::make_unique<MatchRuntimeState>();
+    for(const auto& entry:std::array<std::pair<const MatchRuntimeState*,unsigned>,3>{{{old18.get(),18},{old19.get(),19},{old20.get(),20}}}){
+        const auto raw=bytes(*entry.first);
         require(static_cast<unsigned>(static_cast<unsigned char>(raw.at(8)))==entry.second,"Absent native position changed an old save version");
-        const auto restored=reload_both(entry.first);
-        require(!restored.native_away_keeper_y && bytes(restored)==raw,"Old save acquired native position or changed bytes");
+        *restored=reload_both(*entry.first);
+        require(!restored->native_away_keeper_y && bytes(*restored)==raw,"Old save acquired native position or changed bytes");
     }
 }
 void provisional_outlet_uses_known_position_and_never_infers_it_from_ball(){
-    const auto content=catch_content();
+    const auto content=std::make_unique<MatchContent>(catch_content());
+    auto state=std::make_unique<MatchRuntimeState>();
+    auto output=std::make_unique<MatchRuntimeState>();
     for(const std::uint8_t current_y:{std::uint8_t{93},std::uint8_t{149}})
         for(const std::uint8_t ball_y:{std::uint8_t{101},std::uint8_t{157}}){
-            auto state=catch_source(MatchTimingMode::provisional_demo,ball_y);state.native_away_keeper_y=current_y;
-            state=reload_both(state);const auto output=step(state,content);const auto& s=output.session;
+            *state=catch_source(MatchTimingMode::provisional_demo,ball_y);state->native_away_keeper_y=current_y;
+            *state=reload_both(*state);*output=step(*state,*content);const auto& s=output->session;
             require(s.phase==FieldSessionPhase::keeper_outlet_pending && s.boundary_restart &&
                 s.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet &&
-                s.current.field.ball_x==state.session.current.field.keepers[1].penalty_duration &&
+                s.current.field.ball_x==state->session.current.field.keepers[1].penalty_duration &&
                 s.current.field.ball_y==current_y && s.current.field.ball_y!=ball_y &&
                 s.current.field.ball_cell==field_cell_at(s.current.field.ball_x,current_y),
                 "Provisional DDFD ignored its known native Y or inferred it from the ball");
-            require(output.native_away_keeper_y==state.native_away_keeper_y && output.ball_fraction &&
-                output.ball_fraction->x==17 && output.ball_fraction->y==211,
+            require(output->native_away_keeper_y==state->native_away_keeper_y && output->ball_fraction &&
+                output->ball_fraction->x==17 && output->ball_fraction->y==211,
                 "Outlet changed native position knowledge or unowned ball fractions");
-            (void)reload_both(output);
+            (void)reload_both(*output);
         }
-    auto unknown=catch_source(MatchTimingMode::provisional_demo);
-    unknown.session.kickoff_formation=KickoffFormationContext{{112,156}};
-    require_atomic_unknown(reload_both(unknown),content);
+    *state=catch_source(MatchTimingMode::provisional_demo);
+    state->session.kickoff_formation=KickoffFormationContext{{112,156}};
+    require_atomic_unknown(reload_both(*state),*content);
 }
 void strict_outlet_requires_current_observation_even_with_native_and_historical_positions(){
-    auto content=catch_content();auto state=catch_source(MatchTimingMode::original_backed);
-    state.native_away_keeper_y=std::uint8_t{149};state.session.kickoff_formation=KickoffFormationContext{{112,156}};
-    state=reload_both(state);require_atomic_unknown(state,content);
-    content.boundary_restart_observation=BoundaryRestartObservation{};
-    content.boundary_restart_observation->away_keeper_y=std::uint8_t{117};
-    const auto output=step(state,content);
-    require(output.session.phase==FieldSessionPhase::keeper_outlet_pending && output.session.current.field.ball_y==117 &&
-        output.native_away_keeper_y==state.native_away_keeper_y,"Strict DDFD used a native/history coordinate instead of actual current Y");
-    (void)reload_both(output);
+    auto content=std::make_unique<MatchContent>(catch_content());
+    auto state=std::make_unique<MatchRuntimeState>(catch_source(MatchTimingMode::original_backed));
+    state->native_away_keeper_y=std::uint8_t{149};state->session.kickoff_formation=KickoffFormationContext{{112,156}};
+    *state=reload_both(*state);require_atomic_unknown(*state,*content);
+    content->boundary_restart_observation=BoundaryRestartObservation{};
+    content->boundary_restart_observation->away_keeper_y=std::uint8_t{117};
+    const auto output=std::make_unique<MatchRuntimeState>(step(*state,*content));
+    require(output->session.phase==FieldSessionPhase::keeper_outlet_pending && output->session.current.field.ball_y==117 &&
+        output->native_away_keeper_y==state->native_away_keeper_y,"Strict DDFD used a native/history coordinate instead of actual current Y");
+    (void)reload_both(*output);
 }
 MatchRuntimeState outlet_control_callback(){
     MatchRuntimeState state{};state.mode=MatchTimingMode::provisional_demo;state.demo_rng=3;
@@ -218,12 +231,12 @@ MatchRuntimeState outlet_control_callback(){
 void boundary_wrapped_low_phase_preserves_keeper_history_and_rejects_bad_envelopes(){
     // A declared valid numeric keeper-outlet receipt, followed by the real
     // E0DF control kernel. No ROM bytes or reached-save fixture are imported.
-    auto state=reload_both(outlet_control_callback());
-    const auto actions=state.session.human_defense_choices->actions;
-    const auto subtypes=state.session.human_defense_choices->subtypes;
-    state.session=prepare_session_control(state.session).state;
-    require(state.session.phase==FieldSessionPhase::control_ready,"Control kernel did not reach its low phase");
-    std::ostringstream encoded(std::ios::binary);write_phase_session(encoded,state.session);const auto raw=encoded.str();
+    auto state=std::make_unique<MatchRuntimeState>(reload_both(outlet_control_callback()));
+    const auto actions=state->session.human_defense_choices->actions;
+    const auto subtypes=state->session.human_defense_choices->subtypes;
+    state->session=prepare_session_control(state->session).state;
+    require(state->session.phase==FieldSessionPhase::control_ready,"Control kernel did not reach its low phase");
+    std::ostringstream encoded(std::ios::binary);write_phase_session(encoded,state->session);const auto raw=encoded.str();
     const auto read32=[&](std::size_t at){
         std::uint32_t value=0;for(unsigned i=0;i<4;++i)
             value|=std::uint32_t(static_cast<unsigned char>(raw.at(at+i)))<<(8u*i);
@@ -246,53 +259,55 @@ void boundary_wrapped_low_phase_preserves_keeper_history_and_rejects_bad_envelop
     rejects_phase(unknown);
     auto missing=raw;missing.at(restart+11)=0;rejects_phase(missing);
     auto invalid_presence=raw;invalid_presence.at(restart+11)=2;rejects_phase(invalid_presence);
+    auto current=std::make_unique<MatchRuntimeState>();
+    auto restored=std::make_unique<MatchRuntimeState>();
     for(const auto phase:{FieldSessionPhase::control_ready,FieldSessionPhase::ai_cell_decision}){
-        auto current=state;current.session.phase=phase;validate_match_runtime(current);
-        const auto restored=reload_both(current);
-        require(restored.session.human_defense_choices && restored.session.human_defense_choices->actions==actions &&
-            restored.session.human_defense_choices->subtypes==subtypes && restored.session.keeper_menu_action==3 &&
-            restored.retained_defense_action==3 && restored.session.boundary_restart &&
-            restored.session.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet &&
-            restored.native_away_keeper_y==state.native_away_keeper_y,
+        *current=*state;current->session.phase=phase;validate_match_runtime(*current);
+        *restored=reload_both(*current);
+        require(restored->session.human_defense_choices && restored->session.human_defense_choices->actions==actions &&
+            restored->session.human_defense_choices->subtypes==subtypes && restored->session.keeper_menu_action==3 &&
+            restored->retained_defense_action==3 && restored->session.boundary_restart &&
+            restored->session.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet &&
+            restored->native_away_keeper_y==state->native_away_keeper_y,
             "Low-phase boundary continuation lost HDC10, retained043D, caller or native position");
     }
 }
 void field_round_selection_preserves_unwritten_physical_defense_action(){
-    auto state=outlet_control_callback();
-    state.session=prepare_session_control(state.session).state;
-    state.session.phase=FieldSessionPhase::control_clock_pending;
-    state.session.scheduling->field_cycle=4;
-    auto& field=state.session.current.field;
+    auto state=std::make_unique<MatchRuntimeState>(outlet_control_callback());
+    state->session=prepare_session_control(state->session).state;
+    state->session.phase=FieldSessionPhase::control_clock_pending;
+    state->session.scheduling->field_cycle=4;
+    auto& field=state->session.current.field;
     field.movement_region=field_ball_region(field.ball_x,field.ball_y);
     // A stationary synthetic field leaves exactly IDs3/4 available to the
     // actual selector. Other players retain a status after this round.
     for(auto& actor:field.motion){actor.target_cell=field.ball_cell;actor.status=2;}
     field.motion[field_motion_index(3)].status=0;
     field.motion[field_motion_index(4)].status=0;
-    MatchContent content{};content.data=ShotContent{};
-    content.data->movement=FieldPhaseContent{};content.data->movement->profiles.speeds.resize(1);
-    content.data->control_movement=ControlMovementContent{};content.data->world_step=WorldStepContent{};
-    content.data->field_players.skills.resize(1);content.data->goalkeepers.skills.resize(1);
-    content.data->world_step->stamina_curve.fill(120);
-    state=reload_both(state);
-    const auto clock=step(state,content);
-    require(clock.session.phase==FieldSessionPhase::field_round_pending &&
-        clock.session.scheduling->field_cycle==5 && clock.retained_defense_action==3 &&
-        clock.session.keeper_menu_action==3,"Control clock changed unwritten043D or failed to schedule selection");
-    const auto round=step(reload_both(clock),content);
-    require(round.session.phase==FieldSessionPhase::field_contact_pending &&
-        round.session.current.field.selected_defenders==2 &&
-        round.session.scheduling->selected_ids==std::array<std::uint8_t,5>{3,4,0,0,0},
+    auto content=std::make_unique<MatchContent>();content->data=ShotContent{};
+    content->data->movement=FieldPhaseContent{};content->data->movement->profiles.speeds.resize(1);
+    content->data->control_movement=ControlMovementContent{};content->data->world_step=WorldStepContent{};
+    content->data->field_players.skills.resize(1);content->data->goalkeepers.skills.resize(1);
+    content->data->world_step->stamina_curve.fill(120);
+    *state=reload_both(*state);
+    const auto clock=std::make_unique<MatchRuntimeState>(step(*state,*content));
+    require(clock->session.phase==FieldSessionPhase::field_round_pending &&
+        clock->session.scheduling->field_cycle==5 && clock->retained_defense_action==3 &&
+        clock->session.keeper_menu_action==3,"Control clock changed unwritten043D or failed to schedule selection");
+    const auto round=std::make_unique<MatchRuntimeState>(step(reload_both(*clock),*content));
+    require(round->session.phase==FieldSessionPhase::field_contact_pending &&
+        round->session.current.field.selected_defenders==2 &&
+        round->session.scheduling->selected_ids==std::array<std::uint8_t,5>{3,4,0,0,0},
         "Actual field round did not create the new selected defender prefix");
-    require(round.retained_defense_action==3 && round.session.keeper_menu_action==3,
+    require(round->retained_defense_action==3 && round->session.keeper_menu_action==3,
         "Field selection erased known043D without an owning action write");
-    require(round.session.boundary_restart &&
-        round.session.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet &&
-        round.session.human_defense_choices &&
-        round.session.human_defense_choices->actions==state.session.human_defense_choices->actions &&
-        round.session.human_defense_choices->subtypes==state.session.human_defense_choices->subtypes,
+    require(round->session.boundary_restart &&
+        round->session.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet &&
+        round->session.human_defense_choices &&
+        round->session.human_defense_choices->actions==state->session.human_defense_choices->actions &&
+        round->session.human_defense_choices->subtypes==state->session.human_defense_choices->subtypes,
         "Field selection retired keeper history or rewrote unrelated choice bytes");
-    (void)reload_both(round);
+    (void)reload_both(*round);
 }
 }
 int main(){

@@ -6,6 +6,7 @@
 #include "captain/match_save.hpp"
 #include "captain/phase_session_io.hpp"
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -351,38 +352,42 @@ void period_end_retains_unconsumed_cursor_prefix_and_numeric_aliases_for_all_res
     }
 }
 void terminal_results_keep_raw_history_and_missing_consumed_providers_reject_atomically() {
+    auto content=std::make_unique<decltype(tail_content())>(tail_content());
+    auto s=std::make_unique<PhaseSessionState>();
+    auto out=std::make_unique<decltype(acknowledge_keeper_event_contact(*s,{},*content))>();
+    auto missing=std::make_unique<decltype(tail_content())>();
     for(const std::uint16_t power:{std::uint16_t{10},std::uint16_t{1}}) {
-        const auto s=compared(power,252);require(s.area_contact->result>=2,"Synthetic terminalnumeric setup is invalid");
-        const auto before=stamp(s);const auto out=acknowledge_keeper_event_contact(s,{},tail_content());
-        const auto code=s.area_contact->result;const auto& next=out.state;
+        *s=compared(power,252);require(s->area_contact->result>=2,"Synthetic terminalnumeric setup is invalid");
+        const auto before=stamp(*s);*out=acknowledge_keeper_event_contact(*s,{},*content);
+        const auto code=s->area_contact->result;const auto& next=out->state;
         require(next.phase==(code==2?FieldSessionPhase::keeper_event_recovery_pending:FieldSessionPhase::keeper_event_intercepted) &&
-            out.clock==ClockContinuation::ready && next.area_contact && next.area_contact->result==code &&
+            out->clock==ClockContinuation::ready && next.area_contact && next.area_contact->result==code &&
             !next.area_defender_cursor && next.current.field.selected_defenders==(code==2?0:2) &&
-            next.scheduling->selected_ids==s.scheduling->selected_ids && next.human_defense_choices->actions==s.human_defense_choices->actions &&
-            next.human_defense_choices->subtypes==s.human_defense_choices->subtypes && next.area_defense->actions==s.area_defense->actions &&
-            next.area_defense->subtypes==s.area_defense->subtypes && next.current.clock.remaining==130 &&
+            next.scheduling->selected_ids==s->scheduling->selected_ids && next.human_defense_choices->actions==s->human_defense_choices->actions &&
+            next.human_defense_choices->subtypes==s->human_defense_choices->subtypes && next.area_defense->actions==s->area_defense->actions &&
+            next.area_defense->subtypes==s->area_defense->subtypes && next.current.clock.remaining==130 &&
             next.current.field.roster[1].stamina==440 && next.experience->totals[3]==(code==2?8:4) &&
-            next.current.field.elapsed==(code==2?2:0) && out.presentation.empty() && !next.clearance_race &&
-            !next.clearance_flight && !next.ball_trajectory && stamp(s)==before,
+            next.current.field.elapsed==(code==2?2:0) && out->presentation.empty() && !next.clearance_race &&
+            !next.clearance_flight && !next.ball_trajectory && stamp(*s)==before,
             "Terminal88A8 reused generic prefixclear, fabricated a race/control ACK or lost physical history");
         if(code==2)require(next.current.field.side==11 && next.current.field.ball_owner==19 &&
-            next.current.field.ball_x==112 && next.current.field.ball_y==132 && next.current.field.ball_cell==s.current.field.ball_cell &&
+            next.current.field.ball_x==112 && next.current.field.ball_y==132 && next.current.field.ball_cell==s->current.field.ball_cell &&
             next.special_move_context->prepared_strength32==25,"Result2 changed ballcell/possession or discarded the unconsumed prepared strength");
         else require(next.current.field.side==0 && next.current.field.ball_owner==1 &&
-            next.current.field.ball_x==s.current.field.ball_x && next.current.field.ball_y==s.current.field.ball_y &&
-            next.current.field.movement_region==static_cast<std::uint8_t>(field_ball_region(s.current.field.ball_x,s.current.field.ball_y)|128u) &&
+            next.current.field.ball_x==s->current.field.ball_x && next.current.field.ball_y==s->current.field.ball_y &&
+            next.current.field.movement_region==static_cast<std::uint8_t>(field_ball_region(s->current.field.ball_x,s->current.field.ball_y)|128u) &&
             !next.special_move_context->prepared_strength32,"Result3 missed ownership/C606 or retained repurposed numeric32 knownness");
         (void)codec_resume(next);rejects([&]{(void)advance_keeper_event_contact(next);});
-        rejects([&]{(void)acknowledge_keeper_event_contact(next,{},tail_content());});
+        rejects([&]{(void)acknowledge_keeper_event_contact(next,{},*content);});
         if(code==3) {
-            auto missing=tail_content();missing.movement.reset();
-            rejects([&]{(void)acknowledge_keeper_event_contact(s,{},missing);});
-            require(stamp(s)==before,"Missing C606 movement partially committed terminal XP/clock/owner");
+            *missing=*content;missing->movement.reset();
+            rejects([&]{(void)acknowledge_keeper_event_contact(*s,{},*missing);});
+            require(stamp(*s)==before,"Missing C606 movement partially committed terminal XP/clock/owner");
         }
     }
-    const auto s=compared();auto missing=tail_content();missing.contact.reset();
-    rejects([&]{(void)acknowledge_keeper_event_contact(s,{},missing);});
-    missing=tail_content();missing.experience.reset();rejects([&]{(void)acknowledge_keeper_event_contact(s,{},missing);});
+    *s=compared();*missing=*content;missing->contact.reset();
+    rejects([&]{(void)acknowledge_keeper_event_contact(*s,{},*missing);});
+    *missing=*content;missing->experience.reset();rejects([&]{(void)acknowledge_keeper_event_contact(*s,{},*missing);});
 }
 }
 int main() {

@@ -4,6 +4,7 @@
 #include "captain/phase_session_io.hpp"
 #include <array>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -168,38 +169,46 @@ void public_runtime_is_neutral_numeric_then_one_pending58_without_new_samples() 
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto attack:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        const auto m=source(side,attack,choice,mode);const auto before=match_bytes(m);
-        const auto input=client_input(m,255,255,true);
-        require(input.kind==MatchInputKind::tick && !input.held && !input.pressed && input.sequence==m.last_sequence+1,
+        auto m=std::make_unique<MatchRuntimeState>(source(side,attack,choice,mode));
+        const auto before=match_bytes(*m);
+        const auto input=client_input(*m,255,255,true);
+        require(input.kind==MatchInputKind::tick && !input.held && !input.pressed && input.sequence==m->last_sequence+1,
             "Direct57 client did not clear buttons for its neutral DDFD operation");
-        const auto out=step_match(m,input,observed_y(side));require(!out.unsupported,out.diagnostic.c_str());
-        assert_outlet(out.state.session,m.session,static_cast<std::uint8_t>(side+9u));
-        require(out.events.size()==1 && out.events[0].presentation.kind==ControlPresentationKind::script &&
-            out.events[0].presentation.id==58 && out.state.last_sequence==input.sequence &&
-            out.state.retained_defense_action==m.retained_defense_action && out.state.ball_fraction &&
-            out.state.ball_fraction->x==17 && out.state.ball_fraction->y==211 &&
-            out.state.demo_rng==m.demo_rng && out.state.random_values_known==m.random_values_known &&
-            out.state.random_index==m.random_index && out.state.mode==m.mode && match_bytes(m)==before,
+        auto c=std::make_unique<MatchContent>(observed_y(side));
+        auto out=std::make_unique<MatchStepResult>(step_match(*m,input,*c));
+        require(!out->unsupported,out->diagnostic.c_str());
+        assert_outlet(out->state.session,m->session,static_cast<std::uint8_t>(side+9u));
+        require(out->events.size()==1 && out->events[0].presentation.kind==ControlPresentationKind::script &&
+            out->events[0].presentation.id==58 && out->state.last_sequence==input.sequence &&
+            out->state.retained_defense_action==m->retained_defense_action && out->state.ball_fraction &&
+            out->state.ball_fraction->x==17 && out->state.ball_fraction->y==211 &&
+            out->state.demo_rng==m->demo_rng && out->state.random_values_known==m->random_values_known &&
+            out->state.random_index==m->random_index && out->state.mode==m->mode && match_bytes(*m)==before,
             "Numeric outlet repeated presentation/RNG, dropped authoritative outer043D/LOW, or mutated source");
-        auto memory=m.random_memory;project_field_random_memory(out.state.session.current.field,memory);
-        require(out.state.random_memory.bytes==memory.bytes && out.state.random_memory.known==memory.known,
+        auto memory=m->random_memory;project_field_random_memory(out->state.session.current.field,memory);
+        require(out->state.random_memory.bytes==memory.bytes && out->state.random_memory.known==memory.known,
             "DDFD invented a random frame instead of projecting its actual field writes");
-        const auto pending=codecs(out.state);const auto ack=client_input(pending,255,255,true);
+        auto pending=std::make_unique<MatchRuntimeState>(codecs(out->state));
+        out.reset();
+        const auto ack=client_input(*pending,255,255,true);
         require(ack.kind==MatchInputKind::presentation_complete && !ack.held && !ack.pressed,
             "Pending592 did not expose its distinct actual58 ACK boundary");
-        runtime_rejects(pending,input,observed_y(side));
-        runtime_rejects(m,input,MatchContent{});
-        auto wrong_side=observed_y(static_cast<std::uint8_t>(side^11u));runtime_rejects(m,input,wrong_side);
+        runtime_rejects(*pending,input,*c);
+        pending.reset();
+        *c=MatchContent{};
+        runtime_rejects(*m,input,*c);
+        *c=observed_y(static_cast<std::uint8_t>(side^11u));runtime_rejects(*m,input,*c);
+        *c=observed_y(side);
         for(unsigned which=0;which<5;++which) {
-            auto bad=input;if(which==0)bad.sequence=m.last_sequence;
+            auto bad=input;if(which==0)bad.sequence=m->last_sequence;
             if(which==1)bad.kind=MatchInputKind::presentation_complete;
             if(which==2)bad.held=1;if(which==3)bad.pressed=128;
             if(which==4)bad.action=MatchAction::shot;
-            runtime_rejects(m,bad,observed_y(side));
+            runtime_rejects(*m,bad,*c);
         }
-        auto unowned=observed_y(side);unowned.boundary_restart_observation->presentation=BoundaryRestartPresentation{};
-        unowned.boundary_restart_observation->presentation->effect_random_first=std::uint8_t{128};
-        runtime_rejects(m,input,unowned);
+        c->boundary_restart_observation->presentation=BoundaryRestartPresentation{};
+        c->boundary_restart_observation->presentation->effect_random_first=std::uint8_t{128};
+        runtime_rejects(*m,input,*c);
     }
 }
 }

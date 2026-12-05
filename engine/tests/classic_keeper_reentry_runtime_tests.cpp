@@ -8,6 +8,7 @@
 #include "captain/recovery_session.hpp"
 #include <array>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -125,41 +126,49 @@ MatchContent opening_content(std::uint8_t side){
     return c;
 }
 void first_generic_opener_is_a_separate_strict_presentation_operation(){
+    auto ready=std::make_unique<MatchRuntimeState>();
+    auto content=std::make_unique<MatchContent>();
+    auto scratch=std::make_unique<MatchContent>();
+    auto out=std::make_unique<MatchStepResult>();
     for(const auto p:{points[0],points[3]}){
-        const auto ready=enter(runtime(recovered(p)));const auto raw=bytes(ready);auto content=opening_content(p.side);
-        auto missing=content;missing.field_encounter_observation.reset();missing.away_area_menu_observation.reset();
-        const auto rejected=step_match(ready,client_input(ready,0,0,true),missing);
-        require(rejected.unsupported && rejected.events.empty() && bytes(rejected.state)==raw && bytes(ready)==raw,
+        *ready=enter(runtime(recovered(p)));const auto raw=bytes(*ready);*content=opening_content(p.side);
+        *scratch=*content;scratch->field_encounter_observation.reset();scratch->away_area_menu_observation.reset();
+        *out=step_match(*ready,client_input(*ready,0,0,true),*scratch);
+        require(out->unsupported && out->events.empty() && bytes(out->state)==raw && bytes(*ready)==raw,
             "Strict65 opener invented its missing owning presentation or mutated on rejection");
-        auto missing_data=content;missing_data.data.reset();
-        const auto no_content=step_match(ready,client_input(ready,0,0,true),missing_data);
-        require(no_content.unsupported && no_content.events.empty() && bytes(no_content.state)==raw,
+        *scratch=*content;scratch->data.reset();
+        *out=step_match(*ready,client_input(*ready,0,0,true),*scratch);
+        require(out->unsupported && out->events.empty() && bytes(out->state)==raw,
             "Generic65 opener accepted missing content or partially changed the saved area state");
-        const auto opened=step_match(ready,client_input(ready,0,0,true),content);
-        require(!opened.unsupported,opened.diagnostic.empty()?"Separate generic65 menu did not open":opened.diagnostic.c_str());
-        require(opened.state.session.phase==(p.side?Phase::keeper_area_defense_ready:Phase::human_action_menu) &&
-            opened.state.retained_defense_action==ready.retained_defense_action,
+        *out=step_match(*ready,client_input(*ready,0,0,true),*content);
+        require(!out->unsupported,out->diagnostic.empty()?"Separate generic65 menu did not open":out->diagnostic.c_str());
+        require(out->state.session.phase==(p.side?Phase::keeper_area_defense_ready:Phase::human_action_menu) &&
+            out->state.retained_defense_action==ready->retained_defense_action,
             "Generic opener repeated recovery or discarded physical043D");
-        (void)reload(opened.state);
+        (void)reload(out->state);
     }
 }
 void legacy_and_nonarea_sources_do_not_acquire_this_area_operation(){
+    const auto empty_c=std::make_unique<MatchContent>();
+    auto s=std::make_unique<MatchRuntimeState>();
+    auto out=std::make_unique<MatchStepResult>();
+    auto phase_tmp=std::make_unique<PhaseSessionState>();
     for(const auto p:{points[0],points[3]}){
-        const auto legacy=runtime(recovered(p,false));const auto raw=bytes(legacy);
-        const auto old_event=client_input(legacy,0,0,true);
+        *s=runtime(recovered(p,false));const auto raw=bytes(*s);
+        const auto old_event=client_input(*s,0,0,true);
         require(old_event.kind==MatchInputKind::presentation_complete,"NoLIFE keeper6 silently acquired the new neutral-tick contract");
-        const auto old=step_match(legacy,old_event,MatchContent{});
-        require(old.unsupported && old.events.empty() && bytes(old.state)==raw && bytes(legacy)==raw,
+        *out=step_match(*s,old_event,*empty_c);
+        require(out->unsupported && out->events.empty() && bytes(out->state)==raw && bytes(*s)==raw,
             "Empty-content legacy keeper6 changed its established unsupported boundary");
-        auto outside=recovered(p);auto& f=outside.current.field;f.ball_x=116;f.ball_y=148;
+        *phase_tmp=recovered(p);auto& f=phase_tmp->current.field;f.ball_x=116;f.ball_y=148;
         auto& owner=f.motion[field_motion_index(f.ball_owner)];owner.x=116u<<8;owner.y=148u<<8;
-        outside.ball_trajectory->x=static_cast<std::uint16_t>((116u<<8)|17u);
-        outside.ball_trajectory->y=static_cast<std::uint16_t>((148u<<8)|211u);
+        phase_tmp->ball_trajectory->x=static_cast<std::uint16_t>((116u<<8)|17u);
+        phase_tmp->ball_trajectory->y=static_cast<std::uint16_t>((148u<<8)|211u);
         require(!in_field_goal_area(f.ball_x,f.ball_y),"Nonarea source is accidentally inside the geometry gate");
-        validate_phase_session(outside);const auto nonarea=runtime(outside);const auto before=bytes(nonarea);
-        auto tick=client_input(nonarea,0,0,true);tick.kind=MatchInputKind::tick;
-        const auto rejected=step_match(nonarea,tick,MatchContent{});
-        require(rejected.unsupported && rejected.events.empty() && bytes(rejected.state)==before,
+        validate_phase_session(*phase_tmp);*s=runtime(*phase_tmp);const auto before=bytes(*s);
+        auto tick=client_input(*s,0,0,true);tick.kind=MatchInputKind::tick;
+        *out=step_match(*s,tick,*empty_c);
+        require(out->unsupported && out->events.empty() && bytes(out->state)==before,
             "Out-of-area keeper6 acquired an unproved area65 side effect");
     }
 }
@@ -177,21 +186,23 @@ void malformed_inputs_and_wrong_events_are_atomic(){
     rejects([&]{write_phase_session(output,bad);});require(output.str()=="unchanged","Invalid owner writer emitted partial bytes");
 }
 void movement_retires_only_actual32_knownness_before_saved6(){
-    ShotContent c{};c.movement=FieldPhaseContent{};c.movement->profiles.speeds.resize(1);
-    c.movement->geometry.direction_thresholds.fill(65535);
+    auto c=std::make_unique<ShotContent>();c->movement=FieldPhaseContent{};c->movement->profiles.speeds.resize(1);
+    c->movement->geometry.direction_thresholds.fill(65535);
+    auto s=std::make_unique<PhaseSessionState>();
+    auto out=std::make_unique<AreaShotRecoveryResult>();
     for(const bool life:{false,true})for(const bool known:{false,true}){
-        auto s=recovered(points[0],life);s.phase=Phase::keeper_punch_recovery;s.current.field.elapsed=1;
-        for(auto& motion:s.current.field.motion)motion.status=0;
-        if(known)s.special_move_context->prepared_strength32=std::uint16_t{224};
-        validate_phase_session(s);const auto before=bytes(s);
-        const auto out=advance_session_keeper_recovery(s,c,9);const auto& after=out.recovery.state;
-        require(after.phase==Phase::recovered_owner && !out.restart && bytes(s)==before,
+        *s=recovered(points[0],life);s->phase=Phase::keeper_punch_recovery;s->current.field.elapsed=1;
+        for(auto& motion:s->current.field.motion)motion.status=0;
+        if(known)s->special_move_context->prepared_strength32=std::uint16_t{224};
+        validate_phase_session(*s);const auto before=bytes(*s);
+        *out=advance_session_keeper_recovery(*s,*c,9);const auto& after=out->recovery.state;
+        require(after.phase==Phase::recovered_owner && !out->restart && bytes(*s)==before,
             "Actual keeper58 movement did not produce canonical saved6 atomically");
         require(after.special_move_context && after.special_move_context->prepared_strength32==
-            (life?std::optional<std::uint16_t>{}:s.special_move_context->prepared_strength32) &&
-            after.special_move_context->defense_subtype43e==s.special_move_context->defense_subtype43e &&
-            after.special_move_context->defense_effect445==s.special_move_context->defense_effect445 &&
-            after.special_move_context->move_cost43f==s.special_move_context->move_cost43f && after.action->power==s.action->power,
+            (life?std::optional<std::uint16_t>{}:s->special_move_context->prepared_strength32) &&
+            after.special_move_context->defense_subtype43e==s->special_move_context->defense_subtype43e &&
+            after.special_move_context->defense_effect445==s->special_move_context->defense_effect445 &&
+            after.special_move_context->move_cost43f==s->special_move_context->move_cost43f && after.action->power==s->action->power,
             "C606 did not retire LIFE32 knownness or discarded unrelated cost/effect/subtype/power history");
         (void)reload(runtime(after));
     }
@@ -229,16 +240,17 @@ MatchContent punch_content(){
     c.data->movement->profiles.speeds.resize(1);c.data->movement->geometry.direction_thresholds.fill(65535);return c;
 }
 void punch_return_preserves_observed_low(const MatchRuntimeState& m,bool life){
-    punch_history_is(m,life);validate_phase_session(m.session);const auto before=bytes(m);const auto c=punch_content();
+    punch_history_is(m,life);validate_phase_session(m.session);const auto before=bytes(m);
+    const auto c=std::make_unique<MatchContent>(punch_content());
     const auto event=client_input(m,0,0,true);
     require(event.kind==MatchInputKind::presentation_complete && event.sequence==m.last_sequence+1 && !event.held && !event.pressed,
         "Public provisional keeper58 input did not request its actual prepared ACK");
-    const auto result=step_match(m,event,c);
-    require(!result.unsupported,result.diagnostic.empty()?"Public keeper58 ACK did not complete punch recovery":result.diagnostic.c_str());
-    require(bytes(m)==before && result.events.empty() && result.state.last_sequence==event.sequence &&
-        result.state.session.phase==Phase::recovered_owner,"Keeper58 ACK mutated its predecessor, repeated presentation or skipped saved6");
-    const auto& out=result.state;const auto& s=out.session;const auto& old=m.session;
-    const auto moved=advance_field_phase(old.current.field,c.data->field_players,*c.data->movement).state;
+    const auto result=std::make_unique<MatchStepResult>(step_match(m,event,*c));
+    require(!result->unsupported,result->diagnostic.empty()?"Public keeper58 ACK did not complete punch recovery":result->diagnostic.c_str());
+    require(bytes(m)==before && result->events.empty() && result->state.last_sequence==event.sequence &&
+        result->state.session.phase==Phase::recovered_owner,"Keeper58 ACK mutated its predecessor, repeated presentation or skipped saved6");
+    const auto& out=result->state;const auto& s=out.session;const auto& old=m.session;
+    const auto moved=advance_field_phase(old.current.field,c->data->field_players,*c->data->movement).state;
     punch_history_is(out,life);
     require(s.special_move_context->prepared_strength32==
         (life?std::optional<std::uint16_t>{}:old.special_move_context->prepared_strength32),
@@ -258,35 +270,41 @@ void punch_return_preserves_observed_low(const MatchRuntimeState& m,bool life){
         "Keeper punch repeated jitter/clock/preparation/reward work or differed from one actual C606 input transformation");
     for(unsigned id=0;id<s.current.field.roster.size();++id)
         require(s.current.field.roster[id].stamina==old.current.field.roster[id].stamina,"Keeper punch charged stamina again");
-    const auto restored=reload(out);punch_history_is(restored,life);
-    require(same_low(restored.ball_fraction,out.ball_fraction) && bytes(restored)==bytes(out),
+    const auto restored=std::make_unique<MatchRuntimeState>(reload(out));punch_history_is(*restored,life);
+    require(same_low(restored->ball_fraction,out.ball_fraction) && bytes(*restored)==bytes(out),
         "Keeper punch LOW/fifth HDC/043D changed through both codecs");
 }
 void public_life_punch_retains_varied_current_low(){
+    auto m=std::make_unique<MatchRuntimeState>();
     for(const auto p:{points[0],points[3]})for(const auto low:{MatchBallFraction{17,211},MatchBallFraction{92,147},MatchBallFraction{0,255}})
-        punch_return_preserves_observed_low(punch_source(p,true,low),true);
+        {*m=punch_source(p,true,low);punch_return_preserves_observed_low(*m,true);}
 }
 void public_life_punch_does_not_establish_missing_low(){
+    auto m=std::make_unique<MatchRuntimeState>();
     for(const auto p:{points[0],points[3]}){
-        const auto m=punch_source(p,true,{});
-        require(!m.ball_fraction && m.session.ball_trajectory && (m.session.ball_trajectory->x&255u)==17 &&
-            (m.session.ball_trajectory->y&255u)==211,"Unknown-LOW fixture did not retain independent old shot transport");
-        punch_return_preserves_observed_low(m,true);
+        *m=punch_source(p,true,{});
+        require(!m->ball_fraction && m->session.ball_trajectory && (m->session.ball_trajectory->x&255u)==17 &&
+            (m->session.ball_trajectory->y&255u)==211,"Unknown-LOW fixture did not retain independent old shot transport");
+        punch_return_preserves_observed_low(*m,true);
     }
 }
 void public_no_life_punch_keeps_legacy_unknown_result(){
-    for(const auto p:{points[0],points[3]})punch_return_preserves_observed_low(punch_source(p,false,MatchBallFraction{17,211}),false);
+    auto m=std::make_unique<MatchRuntimeState>();
+    for(const auto p:{points[0],points[3]}){*m=punch_source(p,false,MatchBallFraction{17,211});punch_return_preserves_observed_low(*m,false);}
 }
 void public_punch_errors_and_sequence_are_atomic(){
-    const auto m=punch_source(points[0],true,MatchBallFraction{92,147});const auto before=bytes(m);const auto c=punch_content();
-    const auto event=client_input(m,0,0,true);
+    const auto m=std::make_unique<MatchRuntimeState>(punch_source(points[0],true,MatchBallFraction{92,147}));
+    const auto before=bytes(*m);const auto c=std::make_unique<MatchContent>(punch_content());
+    const auto event=client_input(*m,0,0,true);
+    auto missing=std::make_unique<MatchContent>();
+    auto out=std::make_unique<MatchStepResult>();
     for(unsigned which=0;which<3;++which){
-        auto bad_event=event;auto missing=c;
+        auto bad_event=event;*missing=*c;
         if(which==0)bad_event.kind=MatchInputKind::action;
-        else if(which==1)bad_event.sequence=m.last_sequence;
-        else missing.data->movement.reset();
-        const auto out=step_match(m,bad_event,missing);
-        require(out.unsupported && out.events.empty() && bytes(out.state)==before && bytes(m)==before,
+        else if(which==1)bad_event.sequence=m->last_sequence;
+        else missing->data->movement.reset();
+        *out=step_match(*m,bad_event,*missing);
+        require(out->unsupported && out->events.empty() && bytes(out->state)==before && bytes(*m)==before,
             "Wrong keeper58 event, sequence or missing movement partially committed LOW/history or sequence");
     }
 }

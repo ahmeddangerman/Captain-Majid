@@ -109,20 +109,33 @@ void project(const MatchRuntimeState& m,const char* command,const std::optional<
     bool first=true;for(const auto& item:ram){if(!first)std::cout<<',';first=false;std::cout<<'"'<<item.first<<"\":"<<item.second;}std::cout<<"},\"resolution\":";resolution_json(resolution);
     std::cout<<",\"commit_period\":"<<(commit?encoded(commit->lifecycle.period27):-1)<<",\"stage26_write\":"<<(commit?encoded(commit->stage26_written):-1)<<",\"held1c_observation\":"<<encoded(held1c)<<"}\n";
 }
+#ifdef _MSC_VER
+#define CL_NOINLINE __declspec(noinline)
+#else
+#define CL_NOINLINE
+#endif
+CL_NOINLINE void load_shot_into(std::optional<ShotContent>& out,std::istream& in){out=load_shot_content(in);}
+CL_NOINLINE void capture_into(PhaseSessionState& out,const Ram& ram){out=capture(ram);}
+CL_NOINLINE void transition_into(PeriodSessionResult& out,const PhaseSessionState& s,ClassicPeriodEvent ev,
+    const ClassicPeriodSessionInput& eff,const FieldPlayerProfiles& fp,const GoalkeeperProfiles& gk,const WorldStepContent* ws){
+    out=transition_classic_period_session(s,ev,eff,fp,gk,ws);
+}
+CL_NOINLINE void step_into(MatchStepResult& out,const MatchRuntimeState& m,const MatchInput& in,const MatchContent& c){out=step_match(m,in,c);}
 }
 int main(int argc,char** argv){
     try{
         require(argc==2,"Usage: classic-lifecycle-original-driver PACK < COMMANDS");
         std::ifstream file(argv[1],std::ios::binary);require(bool(file),"Unable to open explicit period pack");
         const std::string raw((std::istreambuf_iterator<char>(file)),{});std::istringstream pack(raw,std::ios::binary);
-        MatchContent content{};content.data=load_shot_content(pack);require(content.data->world_step.has_value(),"Period driver requires world-step content");
-        const auto identity=match_content_identity(raw,{},{});MatchRuntimeState runtime{};PhaseSessionState pure{};bool started=false;unsigned rows=0;
+        auto content_ptr=std::make_unique<MatchContent>();auto& content=*content_ptr;load_shot_into(content.data,pack);require(content.data->world_step.has_value(),"Period driver requires world-step content");
+        const auto identity=match_content_identity(raw,{},{});auto runtime_ptr=std::make_unique<MatchRuntimeState>();auto& runtime=*runtime_ptr;auto pure_ptr=std::make_unique<PhaseSessionState>();auto& pure=*pure_ptr;
+        auto next_pure_ptr=std::make_unique<PeriodSessionResult>();auto next_ptr=std::make_unique<MatchStepResult>();auto ram_ptr=std::make_unique<Ram>();bool started=false;unsigned rows=0;
         std::cout<<"{\"contract\":\"saved-period-dual-v2\",\"continued_codecs\":[\"CMJSESSION\",\"CMJMATCH\"],\"original_cpu_executions\":0,\"single_initializer\":true,\"outer_owner\":\"real-runtime\"}\n";
         std::string line;while(std::getline(std::cin,line)){
             std::istringstream in(line);std::string command;require(bool(in>>command),"Empty period command");
             if(command=="start"){
-                require(!started,"Repeated period initializer");std::string hex;require(bool(in>>hex),"Missing period entry RAM");end(in);const auto ram=decode(hex);
-                pure=capture(ram);runtime.session=pure;runtime.random_memory.bytes[0xe4]=ram[0xe4];runtime.random_memory.known[0xe4]=true;
+                require(!started,"Repeated period initializer");std::string hex;require(bool(in>>hex),"Missing period entry RAM");end(in);*ram_ptr=decode(hex);const auto& ram=*ram_ptr;
+                capture_into(pure,ram);runtime.session=pure;runtime.random_memory.bytes[0xe4]=ram[0xe4];runtime.random_memory.known[0xe4]=true;
                 reload(pure,runtime,identity);started=true;project(runtime,"start");++rows;continue;
             }
             require(started,"Period operation before initializer");
@@ -138,13 +151,14 @@ int main(int argc,char** argv){
             end(in);content.period_observation=observed;
             const bool needs=pure.phase!=FieldSessionPhase::period_end && pure.phase!=FieldSessionPhase::observed_period_display;
             const auto effective=needs?make_saved_classic_period_input(pure,observed):ClassicPeriodSessionInput{};
-            const auto next_pure=transition_classic_period_session(pure,command=="tick"?ClassicPeriodEvent::tick:ClassicPeriodEvent::presentation_complete,effective,content.data->field_players,content.data->goalkeepers,&*content.data->world_step);
+            transition_into(*next_pure_ptr,pure,command=="tick"?ClassicPeriodEvent::tick:ClassicPeriodEvent::presentation_complete,effective,content.data->field_players,content.data->goalkeepers,&*content.data->world_step);
+            const auto& next_pure=*next_pure_ptr;
             const auto event=client_input(runtime,0,0,command=="ack");
             require(event.kind==(command=="tick"?MatchInputKind::tick:MatchInputKind::presentation_complete),"Client period event admission differs from requested callback");
-            const auto next=step_match(runtime,event,content);require(!next.unsupported,next.diagnostic.empty()?"Native period step unsupported":next.diagnostic.c_str());
+            step_into(*next_ptr,runtime,event,content);auto& next=*next_ptr;require(!next.unsupported,next.diagnostic.empty()?"Native period step unsupported":next.diagnostic.c_str());
             require(next.events.size()==next_pure.presentation.size(),"Pure/runtime presentation counts differ");
             for(std::size_t i=0;i<next.events.size();++i)require(next.events[i].presentation.kind==next_pure.presentation[i].kind && next.events[i].presentation.id==next_pure.presentation[i].id,"Pure/runtime presentation request differs");
-            pure=next_pure.state;runtime=next.state;reload(pure,runtime,identity);project(runtime,command.c_str(),next.period_resolution,{},observed.kickoff_field_task_held1c);++rows;
+            pure=next_pure.state;runtime=std::move(next.state);reload(pure,runtime,identity);project(runtime,command.c_str(),next.period_resolution,{},observed.kickoff_field_task_held1c);++rows;
         }
         require(std::cin.eof() && started && rows,"Unreadable or empty period command stream");return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

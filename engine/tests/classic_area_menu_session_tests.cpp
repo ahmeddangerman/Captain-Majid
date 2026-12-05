@@ -8,6 +8,7 @@
 #include "captain/phase_session_io.hpp"
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 #include <iostream>
@@ -180,41 +181,44 @@ void optional_presentation_knowledge_is_not_fabricated() {
         "Retiring sole32 alias left empty unreadable context or fabricated another value");
 }
 void invalid_owners_and_missing_content_are_atomic() {
-    const auto s=fixture();const auto before=stamp(s);const auto c=content();
-    (void)open_saved_classic_home_area_menu(s,c,observed());
+    const auto s=std::make_unique<PhaseSessionState>(fixture());const auto before=stamp(*s);
+    const auto c=std::make_unique<ShotContent>(content());
+    (void)open_saved_classic_home_area_menu(*s,*c,observed());
+    auto bad=std::make_unique<PhaseSessionState>();
+    auto missing=std::make_unique<ShotContent>();
     for(unsigned which=0;which<6;++which) {
-        auto bad=s;auto missing=c;auto p=observed();
+        *bad=*s;*missing=*c;auto p=observed();
         switch(which) {
-        case 0:missing.goal_area_keeper_cells.reset();break;case 1:missing.action_menu.reset();break;
-        case 2:bad.recovery->game_mode=4;break;case 3:p.facing=12;break;
-        case 4:bad.pending.emplace();break;default:bad.current.field.side=11;break;
-        }rejects([&]{(void)open_saved_classic_home_area_menu(bad,missing,p);});
-        require(stamp(s)==before,"Rejected opening changed caller state");
+        case 0:missing->goal_area_keeper_cells.reset();break;case 1:missing->action_menu.reset();break;
+        case 2:bad->recovery->game_mode=4;break;case 3:p.facing=12;break;
+        case 4:bad->pending.emplace();break;default:bad->current.field.side=11;break;
+        }rejects([&]{(void)open_saved_classic_home_area_menu(*bad,*missing,p);});
+        require(stamp(*s)==before,"Rejected opening changed caller state");
     }
 }
 void saved_home_menu_choices_and_prefixes_are_bounded() {
-    auto s=fixture();s.phase=FieldSessionPhase::human_action_menu;s.action->cursor=0;validate_saved_classic_area_menu(s);
-    s.phase=FieldSessionPhase::attack_choice_pending;s.action->action=0;s.action->cursor=128;validate_saved_classic_area_menu(s);
-    auto bad=s;bad.current.field.selected_defenders=6;rejects([&]{validate_saved_classic_area_menu(bad);});
-    bad=s;bad.scheduling->selected_ids[0]=0;rejects([&]{validate_saved_classic_area_menu(bad);});
-    bad=s;bad.keeper_area->selection_counter=0;rejects([&]{validate_saved_classic_area_menu(bad);});
-    bad=s;bad.area_contact.emplace();rejects([&]{validate_saved_classic_area_menu(bad);});
-    auto ordinary=s;ordinary.action->action=1;ordinary.recovery->attack_subtype=0;
-    ordinary.special_move_context->menu=begin_ordinary_move_inspection(ordinary.current.field.ball_owner,1);
-    validate_special_move_menu_state(*ordinary.special_move_context->menu);
-    validate_saved_classic_area_menu(ordinary);
-    auto shot=s;shot.current.field.roster[shot.current.field.ball_owner]={2,4,600};shot.recovery->attack_subtype=0;
-    SpecialMoveContent rules{};rules.predicates={29,41,4,4,201,8};rules.dispatch={{0,1,2,3},{4,5,6},65,0};
-    rules.home_keeper.action=2;rules.types[2].first_slot_kind=SpecialMoveFirstSlotKind::field_shot_list;
-    rules.types[2].slots[0]={{5,{},SpecialMovePredicateKind::always,{}}};
-    SpecialMoveSelectionInput q{};q.raw_type=2;q.ball_variant=shot.recovery->ball_variant;
-    shot.special_move_context->menu=begin_special_move_menu(shot.current.field.ball_owner,q,rules);
-    shot.special_move_context->cursor622=shot.special_move_context->menu->chooser.cursor;
-    validate_special_move_menu_state(*shot.special_move_context->menu);validate_saved_classic_area_menu(shot);
-    bad=shot;bad.special_move_context->menu->actor_slot=7;rejects([&]{validate_saved_classic_area_menu(bad);});
-    bad=shot;bad.special_move_context->menu->name_space=SpecialMoveNamespace::field_defense;
-    rejects([&]{validate_saved_classic_area_menu(bad);});
-    bad=shot;bad.phase=FieldSessionPhase::keeper_area_prepared;rejects([&]{validate_saved_classic_area_menu(bad);});
+    auto s=std::make_unique<PhaseSessionState>(fixture());s->phase=FieldSessionPhase::human_action_menu;s->action->cursor=0;validate_saved_classic_area_menu(*s);
+    s->phase=FieldSessionPhase::attack_choice_pending;s->action->action=0;s->action->cursor=128;validate_saved_classic_area_menu(*s);
+    auto bad=std::make_unique<PhaseSessionState>(*s);bad->current.field.selected_defenders=6;rejects([&]{validate_saved_classic_area_menu(*bad);});
+    *bad=*s;bad->scheduling->selected_ids[0]=0;rejects([&]{validate_saved_classic_area_menu(*bad);});
+    *bad=*s;bad->keeper_area->selection_counter=0;rejects([&]{validate_saved_classic_area_menu(*bad);});
+    *bad=*s;bad->area_contact.emplace();rejects([&]{validate_saved_classic_area_menu(*bad);});
+    auto ordinary=std::make_unique<PhaseSessionState>(*s);ordinary->action->action=1;ordinary->recovery->attack_subtype=0;
+    ordinary->special_move_context->menu=begin_ordinary_move_inspection(ordinary->current.field.ball_owner,1);
+    validate_special_move_menu_state(*ordinary->special_move_context->menu);
+    validate_saved_classic_area_menu(*ordinary);
+    auto shot=std::make_unique<PhaseSessionState>(*s);shot->current.field.roster[shot->current.field.ball_owner]={2,4,600};shot->recovery->attack_subtype=0;
+    auto rules=std::make_unique<SpecialMoveContent>();rules->predicates={29,41,4,4,201,8};rules->dispatch={{0,1,2,3},{4,5,6},65,0};
+    rules->home_keeper.action=2;rules->types[2].first_slot_kind=SpecialMoveFirstSlotKind::field_shot_list;
+    rules->types[2].slots[0]={{5,{},SpecialMovePredicateKind::always,{}}};
+    SpecialMoveSelectionInput q{};q.raw_type=2;q.ball_variant=shot->recovery->ball_variant;
+    shot->special_move_context->menu=begin_special_move_menu(shot->current.field.ball_owner,q,*rules);
+    shot->special_move_context->cursor622=shot->special_move_context->menu->chooser.cursor;
+    validate_special_move_menu_state(*shot->special_move_context->menu);validate_saved_classic_area_menu(*shot);
+    *bad=*shot;bad->special_move_context->menu->actor_slot=7;rejects([&]{validate_saved_classic_area_menu(*bad);});
+    *bad=*shot;bad->special_move_context->menu->name_space=SpecialMoveNamespace::field_defense;
+    rejects([&]{validate_saved_classic_area_menu(*bad);});
+    *bad=*shot;bad->phase=FieldSessionPhase::keeper_area_prepared;rejects([&]{validate_saved_classic_area_menu(*bad);});
 }
 
 namespace observations {
@@ -322,30 +326,33 @@ std::vector<unsigned> projection(const PhaseSessionState& s,const BallTrajectory
 PhaseSessionState continue_area_codecs(const PhaseSessionState& state,unsigned& retained,
     const MatchContentIdentity& identity,BallTrajectoryContext& observed_cache,MatchRuntimeState* runtime_state=nullptr) {
     std::ostringstream first(std::ios::binary);write_phase_session(first,state);
-    std::istringstream input(first.str(),std::ios::binary);const auto phase=load_phase_session(input);
-    std::ostringstream second(std::ios::binary);write_phase_session(second,phase);
+    std::istringstream input(first.str(),std::ios::binary);
+    auto phase=std::make_unique<PhaseSessionState>(load_phase_session(input));
+    std::ostringstream second(std::ios::binary);write_phase_session(second,*phase);
     require(first.str()==second.str(),"Special phase codec changed serialized bytes");
-    MatchRuntimeState match=runtime_state?*runtime_state:MatchRuntimeState{};
-    match.session=phase;match.mode=MatchTimingMode::original_backed;
-    match.random_values_known=true;match.retained_defense_action=static_cast<std::uint8_t>(retained);
+    auto match=runtime_state?std::make_unique<MatchRuntimeState>(*runtime_state):std::make_unique<MatchRuntimeState>();
+    match->session=std::move(*phase);phase.reset();
+    match->mode=MatchTimingMode::original_backed;
+    match->random_values_known=true;match->retained_defense_action=static_cast<std::uint8_t>(retained);
     // Menu operations do not own an active flight or its cached velocity.
     // Actual low bytes remain explicit outer match observations instead.
-    match.ball_fraction=MatchBallFraction{static_cast<std::uint8_t>(observed_cache.x),
+    match->ball_fraction=MatchBallFraction{static_cast<std::uint8_t>(observed_cache.x),
         static_cast<std::uint8_t>(observed_cache.y)};
-    std::ostringstream saved(std::ios::binary);write_match_save(saved,match,identity);
-    std::istringstream saved_input(saved.str(),std::ios::binary);const auto restored=load_match_save(saved_input,identity);
-    std::ostringstream again(std::ios::binary);write_match_save(again,restored,identity);
+    std::ostringstream saved(std::ios::binary);write_match_save(saved,*match,identity);match.reset();
+    std::istringstream saved_input(saved.str(),std::ios::binary);
+    auto restored=std::make_unique<MatchRuntimeState>(load_match_save(saved_input,identity));
+    std::ostringstream again(std::ios::binary);write_match_save(again,*restored,identity);
     require(saved.str()==again.str(),"Special match codec changed serialized bytes");
-    require(bool(restored.retained_defense_action),"Special match lost the observed043D byte");
-    require(restored.ball_fraction && restored.ball_fraction->x==static_cast<std::uint8_t>(observed_cache.x) &&
-        restored.ball_fraction->y==static_cast<std::uint8_t>(observed_cache.y),"Special match lost the observed ball low bytes");
+    require(bool(restored->retained_defense_action),"Special match lost the observed043D byte");
+    require(restored->ball_fraction && restored->ball_fraction->x==static_cast<std::uint8_t>(observed_cache.x) &&
+        restored->ball_fraction->y==static_cast<std::uint8_t>(observed_cache.y),"Special match lost the observed ball low bytes");
     // Continue modeled aliases from the decoded native state. Only the two
     // unused velocity words remain unchanged external RAM reference columns.
-    observed_cache.x=static_cast<std::uint16_t>((unsigned(restored.session.current.field.ball_x)<<8u)|restored.ball_fraction->x);
-    observed_cache.y=static_cast<std::uint16_t>((unsigned(restored.session.current.field.ball_y)<<8u)|restored.ball_fraction->y);
-    observed_cache.direction=restored.session.recovery->x_jitter_control;
-    observed_cache.flags=restored.session.saved_ball_flight_flag;
-    retained=*restored.retained_defense_action;if(runtime_state)*runtime_state=restored;return restored.session;
+    observed_cache.x=static_cast<std::uint16_t>((unsigned(restored->session.current.field.ball_x)<<8u)|restored->ball_fraction->x);
+    observed_cache.y=static_cast<std::uint16_t>((unsigned(restored->session.current.field.ball_y)<<8u)|restored->ball_fraction->y);
+    observed_cache.direction=restored->session.recovery->x_jitter_control;
+    observed_cache.flags=restored->session.saved_ball_flight_flag;
+    retained=*restored->retained_defense_action;if(runtime_state)*runtime_state=*restored;return restored->session;
 }
 BallTrajectoryContext cache(const Ram& r){return {static_cast<std::uint16_t>(word(r,0x634)),
     static_cast<std::uint16_t>(word(r,0x636)),static_cast<std::uint16_t>(word(r,0x639)),
@@ -361,23 +368,24 @@ void output(const char* kind,unsigned id,const char* status,const PhaseSessionSt
 int run(const char* path) {
     std::ifstream file(path,std::ios::binary);require(bool(file),"Unable to open explicit area observation pack");
     const std::string raw((std::istreambuf_iterator<char>(file)),{});std::istringstream pack(raw,std::ios::binary);
-    const auto data=load_shot_content(pack);require(data.action_menu && data.goal_area_keeper_cells,"Area observations require owning content");
+    const auto data=std::make_unique<ShotContent>(load_shot_content(pack));require(data->action_menu && data->goal_area_keeper_cells,"Area observations require owning content");
     const auto identity=match_content_identity(raw,{},{});
     {std::istringstream in(line());tag(in,"CMJAREAMENUOBS1");line_end(in);}
     unsigned entries=0;{std::istringstream in(line());tag(in,"ENTRIES");entries=number(in,10000);line_end(in);}
     std::cout<<"{\"contract\":\"area-menu-observations-v1\",\"continued_codecs\":[\"CMJSESSION\",\"CMJMATCH\"],\"external_columns\":[223,224],"
         "\"oracle_outcomes_consumed\":false,\"core_inactive_prefix\":\"canonical display plus separate five raw columns\","
         "\"opening_ui32\":\"knownness only\",\"script_observation\":\"parsed separate from final-menu observation; no intermediate-state claim\"}\n";
+    auto s=std::make_unique<PhaseSessionState>();
     for(unsigned n=0;n<entries;++n){std::istringstream in(line());tag(in,"E");const auto id=number(in,1000000);
         (void)number(in,1);const auto initial=read_ram(in);std::string expected;require(bool(in>>expected),"Missing retained area outcome");
         if(expected!="-")(void)decode(expected);line_end(in); // Oracle-only bytes never enter native state.
-        auto s=captured(initial);s.phase=FieldSessionPhase::keeper_interaction;auto t=cache(initial);unsigned retained=initial[0x43d];
-        if(!in_field_goal_area(s.current.field.ball_x,s.current.field.ball_y)) {
-            rejects([&]{(void)prepare_session_keeper_area(s);});
-            output("entry",id,"rejected_geometry",s,t,retained,true,0,initial[0x61a]);continue;
+        *s=captured(initial);s->phase=FieldSessionPhase::keeper_interaction;auto t=cache(initial);unsigned retained=initial[0x43d];
+        if(!in_field_goal_area(s->current.field.ball_x,s->current.field.ball_y)) {
+            rejects([&]{(void)prepare_session_keeper_area(*s);});
+            output("entry",id,"rejected_geometry",*s,t,retained,true,0,initial[0x61a]);continue;
         }
-        s=continue_area_codecs(s,retained,identity,t);s=prepare_session_keeper_area(s);
-        s=continue_area_codecs(s,retained,identity,t);output("entry",id,"prepared",s,t,retained,true,2,initial[0x61a]);
+        *s=continue_area_codecs(*s,retained,identity,t);*s=prepare_session_keeper_area(*s);
+        *s=continue_area_codecs(*s,retained,identity,t);output("entry",id,"prepared",*s,t,retained,true,2,initial[0x61a]);
     }
     unsigned openings=0;{std::istringstream in(line());tag(in,"OPENINGS");openings=number(in,10000);line_end(in);}
     for(unsigned n=0;n<openings;++n){std::istringstream in(line());tag(in,"O");const auto id=number(in,1000000);
@@ -385,15 +393,15 @@ int run(const char* path) {
         // Script-return P is retained observation evidence, not a post-state patch.
         for(unsigned i=0;i<3;++i)(void)number(in,255);
         const auto facing=number(in,255),motion=number(in,255),display=number(in,255);line_end(in);
-        auto s=captured(initial);s.phase=FieldSessionPhase::keeper_area_prepared;s.keeper_area=KeeperAreaContext{initial[0x61a]};
-        auto t=cache(initial);unsigned retained=initial[0x43d];s=continue_area_codecs(s,retained,identity,t);
+        *s=captured(initial);s->phase=FieldSessionPhase::keeper_area_prepared;s->keeper_area=KeeperAreaContext{initial[0x61a]};
+        auto t=cache(initial);unsigned retained=initial[0x43d];*s=continue_area_codecs(*s,retained,identity,t);
         const FieldEncounterPresentation p{static_cast<std::uint8_t>(facing),static_cast<std::uint8_t>(motion),static_cast<std::uint8_t>(display)};
-        if(s.current.field.side || s.action->menu_route!=1) {
-            rejects([&]{(void)open_saved_classic_home_area_menu(s,data,p);});
-            output("opening",id,"unsupported_route",s,t,retained,true,1,initial[0x61a]);continue;
+        if(s->current.field.side || s->action->menu_route!=1) {
+            rejects([&]{(void)open_saved_classic_home_area_menu(*s,*data,p);});
+            output("opening",id,"unsupported_route",*s,t,retained,true,1,initial[0x61a]);continue;
         }
-        s=open_saved_classic_home_area_menu(s,data,p).state;s=continue_area_codecs(s,retained,identity,t);
-        output("opening",id,"opened",s,t,retained,false,2,initial[0x61a]);
+        *s=open_saved_classic_home_area_menu(*s,*data,p).state;*s=continue_area_codecs(*s,retained,identity,t);
+        output("opening",id,"opened",*s,t,retained,false,2,initial[0x61a]);
     }
     {std::istringstream in(line());tag(in,"END");line_end(in);}std::string extra;require(!(std::cin>>extra),"Trailing area observation input");return 0;
 }
@@ -426,144 +434,157 @@ void retained_hdc_and_keeper_history_roundtrip_without_fabricated_context() {
 }
 
 void route2_home_area_menu_preserves_retained_defense_action() {
-    auto s=fixture(0,2);
-    require(is_saved_classic_area_menu(s),"Typed route2 prepared65 not recognized");
-    s.phase=FieldSessionPhase::human_action_menu;
-    require(is_saved_classic_area_menu(s),"Typed route2 home18 not recognized");
-    s.phase=FieldSessionPhase::attack_choice_pending;s.action->action=1;
-    require(is_saved_classic_area_menu(s),"Typed route2 home19 not recognized");
-    auto boundary=s;boundary.boundary_restart=BoundaryRestartContext{};
-    require(!is_saved_classic_area_menu(boundary),"Route2 boundary caller stole saved area role");
-    auto away=s;away.current.field.side=11;
-    require(!is_saved_classic_area_menu(away),"Away route2 human menu incorrectly admitted");
-    auto legacy=s;legacy.lifecycle.reset();
-    require(!is_saved_classic_area_menu(legacy),"Legacy route2 human menu acquired new validator");
+    auto s=std::make_unique<PhaseSessionState>(fixture(0,2));
+    require(is_saved_classic_area_menu(*s),"Typed route2 prepared65 not recognized");
+    s->phase=FieldSessionPhase::human_action_menu;
+    require(is_saved_classic_area_menu(*s),"Typed route2 home18 not recognized");
+    s->phase=FieldSessionPhase::attack_choice_pending;s->action->action=1;
+    require(is_saved_classic_area_menu(*s),"Typed route2 home19 not recognized");
+    auto bad=std::make_unique<PhaseSessionState>(*s);bad->boundary_restart=BoundaryRestartContext{};
+    require(!is_saved_classic_area_menu(*bad),"Route2 boundary caller stole saved area role");
+    *bad=*s;bad->current.field.side=11;
+    require(!is_saved_classic_area_menu(*bad),"Away route2 human menu incorrectly admitted");
+    *bad=*s;bad->lifecycle.reset();
+    require(!is_saved_classic_area_menu(*bad),"Legacy route2 human menu acquired new validator");
 
+    auto valid=std::make_unique<PhaseSessionState>();
     for(const auto phase:{FieldSessionPhase::human_action_menu,FieldSessionPhase::attack_choice_pending}) {
-        auto valid=fixture(0,2);valid.phase=phase;
-        if(phase==FieldSessionPhase::attack_choice_pending)valid.action->action=1;
-        validate_saved_classic_area_menu(valid);validate_phase_session(valid);
-        require(is_retained_defense_action_inactive(valid),
+        *valid=fixture(0,2);valid->phase=phase;
+        if(phase==FieldSessionPhase::attack_choice_pending)valid->action->action=1;
+        validate_saved_classic_area_menu(*valid);validate_phase_session(*valid);
+        require(is_retained_defense_action_inactive(*valid),
             "Lifecycle route2 home area menu lost inactive retained defense status");
-        auto no_special=valid;no_special.special_move_context.reset();
-        validate_saved_classic_area_menu(no_special);validate_phase_session(no_special);
+        *bad=*valid;bad->special_move_context.reset();
+        validate_saved_classic_area_menu(*bad);validate_phase_session(*bad);
 
-        auto bad=valid;bad.keeper_area.reset();
-        rejects([&]{validate_saved_classic_area_menu(bad);});
-        rejects([&]{validate_phase_session(bad);});
-        bad=valid;bad.keeper_area->selection_counter=0;
-        rejects([&]{validate_saved_classic_area_menu(bad);});
-        bad=valid;bad.current.field.ball_x=196;
-        rejects([&]{validate_saved_classic_area_menu(bad);});
-        bad=valid;bad.scheduling->selected_ids[0]=11;
-        rejects([&]{validate_saved_classic_area_menu(bad);});
-        bad=valid;bad.current.field.selected_defenders=6;
-        rejects([&]{validate_saved_classic_area_menu(bad);});
+        *bad=*valid;bad->keeper_area.reset();
+        rejects([&]{validate_saved_classic_area_menu(*bad);});
+        rejects([&]{validate_phase_session(*bad);});
+        *bad=*valid;bad->keeper_area->selection_counter=0;
+        rejects([&]{validate_saved_classic_area_menu(*bad);});
+        *bad=*valid;bad->current.field.ball_x=196;
+        rejects([&]{validate_saved_classic_area_menu(*bad);});
+        *bad=*valid;bad->scheduling->selected_ids[0]=11;
+        rejects([&]{validate_saved_classic_area_menu(*bad);});
+        *bad=*valid;bad->current.field.selected_defenders=6;
+        rejects([&]{validate_saved_classic_area_menu(*bad);});
     }
-    auto bad_choice=fixture(0,2);bad_choice.phase=FieldSessionPhase::attack_choice_pending;bad_choice.action->action=7;
-    rejects([&]{validate_saved_classic_area_menu(bad_choice);});
+    *bad=fixture(0,2);bad->phase=FieldSessionPhase::attack_choice_pending;bad->action->action=7;
+    rejects([&]{validate_saved_classic_area_menu(*bad);});
 
-    auto special_choice=fixture(0,2);special_choice.phase=FieldSessionPhase::attack_choice_pending;
-    special_choice.action->action=1;special_choice.recovery->attack_subtype=0;
-    special_choice.special_move_context->menu=begin_ordinary_move_inspection(special_choice.current.field.ball_owner,1);
-    validate_special_move_menu_state(*special_choice.special_move_context->menu);
-    validate_saved_classic_area_menu(special_choice);validate_phase_session(special_choice);
+    *bad=fixture(0,2);bad->phase=FieldSessionPhase::attack_choice_pending;
+    bad->action->action=1;bad->recovery->attack_subtype=0;
+    bad->special_move_context->menu=begin_ordinary_move_inspection(bad->current.field.ball_owner,1);
+    validate_special_move_menu_state(*bad->special_move_context->menu);
+    validate_saved_classic_area_menu(*bad);validate_phase_session(*bad);
+    bad.reset();valid.reset();s.reset();
 
     const auto identity=match_content_identity("synthetic-route2-area-menu",{},{});
-    auto c=content();c.action_menu->titles[2]=35;c.action_menu->backgrounds[2]=36;
-    c.action_menu->directions[2]={1,2,3,255};
-    c.action_menu->icons={10,11,12,13};
-    c.field_encounter_comparison=FieldEncounterComparisonContent{};
-    c.field_encounter_flow=FieldEncounterFlowContent{};
+    auto c=std::make_unique<ShotContent>(content());c->action_menu->titles[2]=35;c->action_menu->backgrounds[2]=36;
+    c->action_menu->directions[2]={1,2,3,255};
+    c->action_menu->icons={10,11,12,13};
+    c->field_encounter_comparison=FieldEncounterComparisonContent{};
+    c->field_encounter_flow=FieldEncounterFlowContent{};
 
+    auto prep=std::make_unique<PhaseSessionState>();
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto mc=std::make_unique<MatchContent>();
+    auto mc_tick=std::make_unique<MatchContent>();
+    auto step_res=std::make_unique<MatchStepResult>();
+    auto opened=std::make_unique<MatchRuntimeState>();
+    auto polled=std::make_unique<MatchRuntimeState>();
+    auto confirmed=std::make_unique<MatchRuntimeState>();
+    auto restored_match=std::make_unique<MatchRuntimeState>();
+    auto restored_session=std::make_unique<PhaseSessionState>();
+    auto mismatch=std::make_unique<MatchRuntimeState>();
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
         for(const auto retained_value:{std::uint8_t{1},std::uint8_t{8}}) {
             for(const bool keep_session_byte:{true,false}) {
-                auto prep=fixture(0,2);
-                prep.current.field.selected_defenders=0;
-                prep.scheduling->selected_ids={77,88,99,111,122};
-                prep.current.field.ball_x=60;prep.current.field.ball_y=124;
-                prep.current.field.ball_cell=field_cell_at(60,124);
-                for(auto& m:prep.current.field.motion){m.x=200u<<8;m.y=124u<<8;m.status=0;}
-                prep.current.field.motion[field_motion_index(13)]={static_cast<std::uint16_t>(62u<<8),static_cast<std::uint16_t>(124u<<8),0,0};
-                prep.current.field.motion[field_motion_index(15)]={static_cast<std::uint16_t>(64u<<8),static_cast<std::uint16_t>(126u<<8),0,0};
-                prep.keeper_menu_action=keep_session_byte?std::optional<std::uint8_t>{retained_value}:std::nullopt;
+                *prep=fixture(0,2);
+                prep->current.field.selected_defenders=0;
+                prep->scheduling->selected_ids={77,88,99,111,122};
+                prep->current.field.ball_x=60;prep->current.field.ball_y=124;
+                prep->current.field.ball_cell=field_cell_at(60,124);
+                for(auto& pm:prep->current.field.motion){pm.x=200u<<8;pm.y=124u<<8;pm.status=0;}
+                prep->current.field.motion[field_motion_index(13)]={static_cast<std::uint16_t>(62u<<8),static_cast<std::uint16_t>(124u<<8),0,0};
+                prep->current.field.motion[field_motion_index(15)]={static_cast<std::uint16_t>(64u<<8),static_cast<std::uint16_t>(126u<<8),0,0};
+                prep->keeper_menu_action=keep_session_byte?std::optional<std::uint8_t>{retained_value}:std::nullopt;
 
-                MatchRuntimeState m{};
-                m.mode=mode;
-                m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
-                m.retained_defense_action=retained_value;
-                m.ball_fraction=MatchBallFraction{17,211};
-                m.session=prep;
-                m.last_sequence=10;
+                *m=MatchRuntimeState{};
+                m->mode=mode;
+                m->demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
+                m->retained_defense_action=retained_value;
+                m->ball_fraction=MatchBallFraction{17,211};
+                m->session=*prep;
+                m->last_sequence=10;
 
-                MatchContent mc{};mc.data=c;
+                *mc=MatchContent{};mc->data=*c;
                 if(mode==MatchTimingMode::original_backed) {
-                    mc.field_encounter_observation=FieldEncounterObservation{};
-                    mc.field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{1}};
+                    mc->field_encounter_observation=FieldEncounterObservation{};
+                    mc->field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{1}};
                 }
-                const auto stepped=step_match(m,{MatchInputKind::presentation_complete,11,0,0,MatchAction::none,{}},mc);
-                require(!stepped.unsupported && stepped.state.session.phase==FieldSessionPhase::human_action_menu,
-                    stepped.diagnostic.empty()?"Route2 step_match opening failed":stepped.diagnostic.c_str());
-                const auto& opened=stepped.state;
-                require(opened.session.action->menu_route==2 && opened.session.keeper_area &&
-                    opened.session.current.field.selected_defenders==2 &&
-                    opened.session.scheduling->selected_ids==std::array<std::uint8_t,5>{13,15,0,0,0} &&
-                    opened.retained_defense_action==retained_value &&
-                    opened.session.keeper_menu_action==(keep_session_byte?std::optional<std::uint8_t>{retained_value}:std::nullopt),
+                *step_res=step_match(*m,{MatchInputKind::presentation_complete,11,0,0,MatchAction::none,{}},*mc);
+                require(!step_res->unsupported && step_res->state.session.phase==FieldSessionPhase::human_action_menu,
+                    step_res->diagnostic.empty()?"Route2 step_match opening failed":step_res->diagnostic.c_str());
+                *opened=std::move(step_res->state);
+                require(opened->session.action->menu_route==2 && opened->session.keeper_area &&
+                    opened->session.current.field.selected_defenders==2 &&
+                    opened->session.scheduling->selected_ids==std::array<std::uint8_t,5>{13,15,0,0,0} &&
+                    opened->retained_defense_action==retained_value &&
+                    opened->session.keeper_menu_action==(keep_session_byte?std::optional<std::uint8_t>{retained_value}:std::nullopt),
                     "Route2 opening altered retained 043D, keeper_area or selected defenders");
-                validate_match_runtime(opened);
+                validate_match_runtime(*opened);
 
-                MatchContent mc_tick{};mc_tick.data=c;
-                const auto polled_step=step_match(opened,{MatchInputKind::tick,12,0,1,MatchAction::none,{}},mc_tick);
-                require(!polled_step.unsupported && polled_step.state.session.phase==FieldSessionPhase::human_action_menu,
-                    polled_step.diagnostic.empty()?"Route2 step_match direction poll failed":polled_step.diagnostic.c_str());
-                const auto& polled=polled_step.state;
-                validate_match_runtime(polled);
+                *mc_tick=MatchContent{};mc_tick->data=*c;
+                *step_res=step_match(*opened,{MatchInputKind::tick,12,0,1,MatchAction::none,{}},*mc_tick);
+                require(!step_res->unsupported && step_res->state.session.phase==FieldSessionPhase::human_action_menu,
+                    step_res->diagnostic.empty()?"Route2 step_match direction poll failed":step_res->diagnostic.c_str());
+                *polled=std::move(step_res->state);
+                validate_match_runtime(*polled);
 
-                const auto confirmed_step=step_match(polled,{MatchInputKind::tick,13,0,128,MatchAction::none,{}},mc_tick);
-                require(!confirmed_step.unsupported &&
-                    confirmed_step.state.session.phase==FieldSessionPhase::attack_choice_pending &&
-                    confirmed_step.state.session.action->action==1 && confirmed_step.state.session.keeper_area &&
-                    confirmed_step.state.session.action->menu_route==2,
-                    confirmed_step.diagnostic.empty()?"Route2 step_match confirmation failed":confirmed_step.diagnostic.c_str());
-                const auto& confirmed=confirmed_step.state;
-                validate_match_runtime(confirmed);
+                *step_res=step_match(*polled,{MatchInputKind::tick,13,0,128,MatchAction::none,{}},*mc_tick);
+                require(!step_res->unsupported &&
+                    step_res->state.session.phase==FieldSessionPhase::attack_choice_pending &&
+                    step_res->state.session.action->action==1 && step_res->state.session.keeper_area &&
+                    step_res->state.session.action->menu_route==2,
+                    step_res->diagnostic.empty()?"Route2 step_match confirmation failed":step_res->diagnostic.c_str());
+                *confirmed=std::move(step_res->state);
+                validate_match_runtime(*confirmed);
 
-                for(const auto& state:{opened,polled,confirmed}) {
+                for(const auto* state:{opened.get(),polled.get(),confirmed.get()}) {
                     std::ostringstream saved_match(std::ios::binary);
-                    write_match_save(saved_match,state,identity);
+                    write_match_save(saved_match,*state,identity);
                     std::istringstream match_in(saved_match.str(),std::ios::binary);
-                    const auto restored_match=load_match_save(match_in,identity);
+                    *restored_match=load_match_save(match_in,identity);
                     std::ostringstream resaved_match(std::ios::binary);
-                    write_match_save(resaved_match,restored_match,identity);
+                    write_match_save(resaved_match,*restored_match,identity);
                     require(resaved_match.str()==saved_match.str() &&
-                        restored_match.retained_defense_action==retained_value &&
-                        restored_match.session.keeper_menu_action==state.session.keeper_menu_action,
+                        restored_match->retained_defense_action==retained_value &&
+                        restored_match->session.keeper_menu_action==state->session.keeper_menu_action,
                         "Route2 CMJMATCH roundtrip altered bytes or retained 043D");
 
                     std::ostringstream saved_session(std::ios::binary);
-                    write_phase_session(saved_session,state.session);
+                    write_phase_session(saved_session,state->session);
                     std::istringstream session_in(saved_session.str(),std::ios::binary);
-                    const auto restored_session=load_phase_session(session_in);
+                    *restored_session=load_phase_session(session_in);
                     std::ostringstream resaved_session(std::ios::binary);
-                    write_phase_session(resaved_session,restored_session);
+                    write_phase_session(resaved_session,*restored_session);
                     require(resaved_session.str()==saved_session.str(),
                         "Route2 CMJSESSION roundtrip altered bytes");
                 }
                 if(keep_session_byte) {
-                    auto mismatch=confirmed;
-                    mismatch.retained_defense_action=static_cast<std::uint8_t>(retained_value^3u);
-                    rejects([&]{validate_match_runtime(mismatch);});
-                    mismatch.retained_defense_action.reset();
-                    rejects([&]{validate_match_runtime(mismatch);});
+                    *mismatch=*confirmed;
+                    mismatch->retained_defense_action=static_cast<std::uint8_t>(retained_value^3u);
+                    rejects([&]{validate_match_runtime(*mismatch);});
+                    mismatch->retained_defense_action.reset();
+                    rejects([&]{validate_match_runtime(*mismatch);});
                 }
-                auto no_lifecycle=confirmed;
-                no_lifecycle.session.lifecycle.reset();
-                no_lifecycle.session.keeper_menu_action.reset();
-                require(!is_retained_defense_action_inactive(no_lifecycle.session),
+                *mismatch=*confirmed;
+                mismatch->session.lifecycle.reset();
+                mismatch->session.keeper_menu_action.reset();
+                require(!is_retained_defense_action_inactive(mismatch->session),
                     "Legacy !lifecycle route2 with keeper_area unexpectedly became inactive");
-                rejects([&]{validate_match_runtime(no_lifecycle);});
+                rejects([&]{validate_match_runtime(*mismatch);});
             }
         }
     }

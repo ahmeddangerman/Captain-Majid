@@ -15,11 +15,61 @@ namespace keeper_runtime {
 using namespace captain;
 using runtime_cases::saved;
 using runtime_cases::direct_keeper_prefix_codecs;
+using runtime_cases::direct_codecs_into;
+using runtime_cases::step_into;
 using runtime_cases::direct_runtime_rejects_atomically;
+#ifdef _MSC_VER
+#define DK_NOINLINE __declspec(noinline)
+#else
+#define DK_NOINLINE
+#endif
 
 std::string session_bytes(const PhaseSessionState& s) {
     std::ostringstream out(std::ios::binary);write_phase_session(out,s);return out.str();
 }
+ShotContent rules(std::uint8_t choice);
+MatchRuntimeState prepared_attack(std::uint8_t side,std::uint8_t action,std::uint8_t choice,MatchTimingMode mode,const ShotContent& c);
+MatchRuntimeState prepared_keeper(std::uint8_t side,std::uint8_t action,std::uint8_t choice,MatchTimingMode mode,const ShotContent& c);
+MatchRuntimeState compared_keeper(std::uint8_t side,std::uint8_t action,std::uint8_t choice,MatchTimingMode mode,const ShotContent& c);
+ShotContent result_and_recovery_rules(std::uint8_t choice);
+MatchRuntimeState direct_result_pending_source(std::uint8_t side,std::uint8_t action,std::uint8_t choice,
+    std::uint8_t desired_result,MatchTimingMode mode,const ShotContent& c);
+DK_NOINLINE void dk_rules_into(ShotContent& out,std::uint8_t choice){out=rules(choice);}
+DK_NOINLINE void dk_res_rules_into(ShotContent& out,std::uint8_t choice){out=result_and_recovery_rules(choice);}
+DK_NOINLINE void dk_prep_atk_into(MatchRuntimeState& out,std::uint8_t side,std::uint8_t action,std::uint8_t choice,
+    MatchTimingMode mode,const ShotContent& c){out=prepared_attack(side,action,choice,mode,c);}
+DK_NOINLINE void dk_prep_gk_into(MatchRuntimeState& out,std::uint8_t side,std::uint8_t action,std::uint8_t choice,
+    MatchTimingMode mode,const ShotContent& c){out=prepared_keeper(side,action,choice,mode,c);}
+DK_NOINLINE void dk_comp_gk_into(MatchRuntimeState& out,std::uint8_t side,std::uint8_t action,std::uint8_t choice,
+    MatchTimingMode mode,const ShotContent& c){out=compared_keeper(side,action,choice,mode,c);}
+DK_NOINLINE void dk_res_pend_into(MatchRuntimeState& out,std::uint8_t side,std::uint8_t action,std::uint8_t choice,
+    std::uint8_t desired_result,MatchTimingMode mode,const ShotContent& c){out=direct_result_pending_source(side,action,choice,desired_result,mode,c);}
+DK_NOINLINE void dk_cmp_api_into(PhaseSessionState& out,const PhaseSessionState& s,const ShotContent& c,
+    const ClassicDirectKeeperComparisonObservation& obs){out=compare_classic_direct_keeper_defense(s,c,obs).state;}
+DK_NOINLINE void dk_postcheck_api_into(PhaseSessionState& out,const PhaseSessionState& s){out=postcheck_classic_direct_keeper_defense(s).state;}
+DK_NOINLINE void dk_ack_api_into(PhaseSessionState& out,const PhaseSessionState& s,const ShotContent& c,
+    const ClassicDirectKeeperResultObservation& o){out=acknowledge_classic_direct_keeper_result(s,c,o).state;}
+DK_NOINLINE void dk_shot_finish_api_into(PhaseSessionState& out,const PhaseSessionState& s,const ShotContent& c,
+    const ClassicDirectKeeperResultObservation& o){out=acknowledge_classic_direct_keeper_shot_finish(s,c,o).state;}
+DK_NOINLINE void dk_dribble_finish_api_into(PhaseSessionState& out,const PhaseSessionState& s,const ShotContent& c,
+    const ClassicDirectKeeperResultObservation& o){out=acknowledge_classic_direct_keeper_dribble_finish(s,c,o).state;}
+DK_NOINLINE void dk_create_first_into(MatchStepResult& out,std::uint32_t seed,const MatchContent& c){out=create_first_match(seed,c);}
+DK_NOINLINE void dk_area_rec_into(PhaseSessionState& out,const PhaseSessionState& s,
+    const FieldPlayerProfiles& fp,const FieldPhaseContent& mv){out=advance_session_area_result_recovery(s,fp,mv).state;}
+DK_NOINLINE void dk_begin_br_into(BoundaryRestartAdvance& out,const PhaseSessionState& s,
+    const BoundaryRestartObservation& obs,const ShotContent& c){out=begin_boundary_restart(s,obs,c);}
+DK_NOINLINE void dk_lifecycle_content_into(ShotContent& out){out=lifecycle_content();}
+DK_NOINLINE void dk_direct_rules_into(ShotContent& out){out=runtime_cases::direct_keeper_inspection_rules();}
+DK_NOINLINE void dk_direct_confirmed_into(MatchRuntimeState& out,std::uint8_t side,std::uint8_t action,
+    MatchTimingMode mode,const ShotContent& c){out=runtime_cases::direct_keeper_confirmed_source(side,action,mode,c);}
+DK_NOINLINE void dk_rejects_empty(const MatchRuntimeState& s,const MatchInput& in){
+    auto empty=std::make_unique<MatchContent>();direct_runtime_rejects_atomically(s,in,*empty);
+}
+DK_NOINLINE void dk_load_shot_into(std::optional<ShotContent>& out,std::istream& in){out=load_shot_content(in);}
+DK_NOINLINE void dk_read_pass_distance_into(std::optional<PassDistanceContent>& out,std::istream& in){out=read_pass_distance_content(in);}
+DK_NOINLINE void dk_read_ball_velocity_into(std::optional<BallVelocityContent>& out,std::istream& in){out=read_ball_velocity_content(in);}
+DK_NOINLINE void dk_load_save_into(MatchRuntimeState& out,std::istream& in,const MatchContentIdentity& id){out=load_match_save(in,id);}
+DK_NOINLINE void dk_load_phase_into(PhaseSessionState& out,std::istream& in){out=load_phase_session(in);}
 ShotContent rules(std::uint8_t choice) {
     auto c=runtime_cases::direct_keeper_inspection_rules();
     auto ai=std::make_shared<AiKeeperContent>(*c.ai_keeper_choice);
@@ -121,16 +171,23 @@ void malformed_numeric_inputs(const MatchRuntimeState& s,const MatchContent& c) 
     }
 }
 void keeper_preparation_is_numeric_and_charges_only_its_owning_keeper() {
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto source_ptr=std::make_unique<MatchRuntimeState>();
+    auto content_ptr=std::make_unique<MatchContent>();
+    auto alt_ptr=std::make_unique<MatchContent>();
+    auto out_ptr=std::make_unique<MatchStepResult>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        const auto c=rules(choice);const auto source=prepared_attack(side,action,choice,mode,c);
-        const auto before=saved(source);MatchContent content{};content.data=c;
+        dk_rules_into(*c_ptr,choice);const auto& c=*c_ptr;
+        dk_prep_atk_into(*source_ptr,side,action,choice,mode,c);const auto& source=*source_ptr;
+        const auto before=saved(source);*content_ptr=MatchContent{};content_ptr->data=c;const auto& content=*content_ptr;
         const auto input=client_input(source,255,255,true);
         require(input.kind==MatchInputKind::tick && !input.held && !input.pressed && input.sequence==source.last_sequence+1,
             "Prepared20 client did not select a neutral numeric keeper operation");
-        const auto out=step_match(source,input,content);
+        step_into(*out_ptr,source,input,content);const auto& out=*out_ptr;
         require(!out.unsupported,out.diagnostic.c_str());
         require(out.events.empty() && out.state.session.phase==FieldSessionPhase::direct_keeper_prepared &&
             out.state.session.current.field.roster[side^11u].stamina==static_cast<std::uint16_t>(side?(choice==5?250:230):300) &&
@@ -138,113 +195,139 @@ void keeper_preparation_is_numeric_and_charges_only_its_owning_keeper() {
             out.state.session.area_sequence_result==source.session.area_sequence_result &&
             out.state.session.physical_ball_distance62b==77,
             "20 did not stop after selector8/one defensive debit while preserving612/062B");
-        preserved(out.state,source,true,true);(void)direct_keeper_prefix_codecs(out.state);
+        preserved(out.state,source,true,true);direct_codecs_into(*scratch_ptr,out.state);
         malformed_numeric_inputs(source,content);
-        direct_runtime_rejects_atomically(source,numeric(source),MatchContent{});
-        auto missing=content;missing.data->direct_keeper_challenge.reset();
-        direct_runtime_rejects_atomically(source,numeric(source),missing);
-        auto extra=content;extra.field_encounter_observation=FieldEncounterObservation{};
-        extra.field_encounter_observation->presentation=FieldEncounterPresentation{};
-        direct_runtime_rejects_atomically(source,numeric(source),extra);
+        dk_rejects_empty(source,numeric(source));
+        *alt_ptr=content;alt_ptr->data->direct_keeper_challenge.reset();
+        direct_runtime_rejects_atomically(source,numeric(source),*alt_ptr);
+        *alt_ptr=content;alt_ptr->field_encounter_observation=FieldEncounterObservation{};
+        alt_ptr->field_encounter_observation->presentation=FieldEncounterPresentation{};
+        direct_runtime_rejects_atomically(source,numeric(source),*alt_ptr);
         require(saved(source)==before,"Keeper preparation mutated its source");
     }
 }
 void comparison_consumes_physical_distance_without_wait_reward_or_power_loss() {
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto source_ptr=std::make_unique<MatchRuntimeState>();
+    auto content_ptr=std::make_unique<MatchContent>();
+    auto out_ptr=std::make_unique<MatchStepResult>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto pure_ptr=std::make_unique<PhaseSessionState>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        const auto c=rules(choice);auto source=prepared_keeper(side,action,choice,mode,c);
-        const auto before=saved(source);MatchContent content{};content.data=c;
+        dk_rules_into(*c_ptr,choice);const auto& c=*c_ptr;
+        dk_prep_gk_into(*source_ptr,side,action,choice,mode,c);const auto& source=*source_ptr;
+        const auto before=saved(source);*content_ptr=MatchContent{};content_ptr->data=c;const auto& content=*content_ptr;
         const auto input=client_input(source,255,255,true);
         require(input.kind==MatchInputKind::tick && !input.held && !input.pressed,"508 client consumed buttons or a presentation ACK");
-        const auto out=step_match(source,input,content);require(!out.unsupported,out.diagnostic.c_str());
+        step_into(*out_ptr,source,input,content);const auto& out=*out_ptr;require(!out.unsupported,out.diagnostic.c_str());
         const auto& s=out.state.session;
         require(out.events.empty() && s.phase==FieldSessionPhase::direct_keeper_compared && s.physical_ball_distance62b==77 &&
             s.current.field.elapsed==1 && s.area_sequence_result<=3 && s.area_contact->result==s.area_sequence_result &&
             s.area_contact->loss==static_cast<std::uint8_t>(s.area_contact->strength>>2) &&
             s.special_move_context->defense_subtype43e==s.area_contact->defense_subtype,
             "508 omitted its raw classifier/619 store, used elapsed as distance, or ran a result VM");
-        preserved(out.state,source);(void)direct_keeper_prefix_codecs(out.state);
-        require(session_bytes(s)==session_bytes(compare_classic_direct_keeper_defense(source.session,c,observed()).state),
+        preserved(out.state,source);direct_codecs_into(*scratch_ptr,out.state);
+        dk_cmp_api_into(*pure_ptr,source.session,c,observed());
+        require(session_bytes(s)==session_bytes(*pure_ptr),
             "Public comparison dispatch disagrees with its independently tested pure numeric API");
         malformed_numeric_inputs(source,content);require(saved(source)==before,"Comparison mutated its immutable source");
     }
 }
 void current_sample_and_distance_knownness_are_independent_atomic_requirements() {
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto source_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto alt_ptr=std::make_unique<MatchRuntimeState>();
+    auto content_ptr=std::make_unique<MatchContent>();
+    auto alt_c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    auto pure_ptr=std::make_unique<PhaseSessionState>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}}) {
-        const auto c=rules(5);auto source=prepared_keeper(side,action,5,mode,c);
-        MatchContent content{};content.data=c;
-        auto unknown=source;unknown.random_values_known=false;unknown.random_index.reset();
-        unknown=direct_keeper_prefix_codecs(unknown);
+        dk_rules_into(*c_ptr,5);const auto& c=*c_ptr;
+        dk_prep_gk_into(*source_ptr,side,action,5,mode,c);const auto& source=*source_ptr;
+        *content_ptr=MatchContent{};content_ptr->data=c;const auto& content=*content_ptr;
+        *alt_ptr=source;alt_ptr->random_values_known=false;alt_ptr->random_index.reset();
+        direct_codecs_into(*alt_ptr,*alt_ptr);const auto& unknown=*alt_ptr;
         if(mode==MatchTimingMode::original_backed)direct_runtime_rejects_atomically(unknown,numeric(unknown),content);
         else {
-            const auto out=step_match(unknown,numeric(unknown),content);require(!out.unsupported,out.diagnostic.c_str());
-            preserved(out.state,unknown);(void)direct_keeper_prefix_codecs(out.state);
+            step_into(*step_ptr,unknown,numeric(unknown),content);require(!step_ptr->unsupported,step_ptr->diagnostic.c_str());
+            preserved(step_ptr->state,unknown);direct_codecs_into(*scratch_ptr,step_ptr->state);
         }
-        auto sampled=content;sampled.field_encounter_observation=FieldEncounterObservation{};
-        sampled.field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,0};
-        const auto explicit_sample=step_match(unknown,numeric(unknown),sampled);
+        *alt_c_ptr=content;alt_c_ptr->field_encounter_observation=FieldEncounterObservation{};
+        alt_c_ptr->field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,0};
+        step_into(*step_ptr,unknown,numeric(unknown),*alt_c_ptr);const auto& explicit_sample=*step_ptr;
         require(!explicit_sample.unsupported &&
             explicit_sample.state.random_values_known==(mode==MatchTimingMode::original_backed) &&
             explicit_sample.state.demo_rng==unknown.demo_rng && explicit_sample.state.session.current.field.random_first==0 &&
             explicit_sample.state.session.current.field.random_second==0,"Explicit numeric sample was ignored or drew a logical frame");
-        preserved(explicit_sample.state,unknown,false);(void)direct_keeper_prefix_codecs(explicit_sample.state);
-        auto no_distance=source;no_distance.session.physical_ball_distance62b.reset();no_distance=direct_keeper_prefix_codecs(no_distance);
+        preserved(explicit_sample.state,unknown,false);direct_codecs_into(*scratch_ptr,explicit_sample.state);
+        *alt_ptr=source;alt_ptr->session.physical_ball_distance62b.reset();direct_codecs_into(*alt_ptr,*alt_ptr);const auto& no_distance=*alt_ptr;
         direct_runtime_rejects_atomically(no_distance,numeric(no_distance),content);
-        auto observed_distance=content;observed_distance.field_encounter_observation=FieldEncounterObservation{};
-        observed_distance.field_encounter_observation->retained_flight_distance=std::uint8_t{77};
-        const auto supplied=step_match(no_distance,numeric(no_distance),observed_distance);
-        require(!supplied.unsupported && supplied.state.session.physical_ball_distance62b==77,
+        *alt_c_ptr=content;alt_c_ptr->field_encounter_observation=FieldEncounterObservation{};
+        alt_c_ptr->field_encounter_observation->retained_flight_distance=std::uint8_t{77};
+        step_into(*step_ptr,no_distance,numeric(no_distance),*alt_c_ptr);
+        require(!step_ptr->unsupported && step_ptr->state.session.physical_ball_distance62b==77,
             "An explicit actual062B observation did not establish its independent known byte");
-        (void)direct_keeper_prefix_codecs(supplied.state);
-        observed_distance.field_encounter_observation->retained_flight_distance=std::uint8_t{0};
-        direct_runtime_rejects_atomically(source,numeric(source),observed_distance);
+        direct_codecs_into(*scratch_ptr,step_ptr->state);
+        alt_c_ptr->field_encounter_observation->retained_flight_distance=std::uint8_t{0};
+        direct_runtime_rejects_atomically(source,numeric(source),*alt_c_ptr);
         for(const auto distance:{std::uint8_t{0},std::uint8_t{255}}) {
-            auto known=source;known.session.physical_ball_distance62b=distance;
-            known=direct_keeper_prefix_codecs(known);
-            const auto result=step_match(known,numeric(known),content);
+            *alt_ptr=source;alt_ptr->session.physical_ball_distance62b=distance;
+            direct_codecs_into(*alt_ptr,*alt_ptr);const auto& known=*alt_ptr;
+            step_into(*step_ptr,known,numeric(known),content);const auto& result=*step_ptr;
+            dk_cmp_api_into(*pure_ptr,known.session,c,observed(distance));
             require(!result.unsupported && result.state.session.physical_ball_distance62b==distance &&
-                session_bytes(result.state.session)==session_bytes(compare_classic_direct_keeper_defense(known.session,c,observed(distance)).state),
+                session_bytes(result.state.session)==session_bytes(*pure_ptr),
                 "Known zero/high actual062B was treated as absent or replaced with elapsed/default distance");
-            preserved(result.state,known);(void)direct_keeper_prefix_codecs(result.state);
+            preserved(result.state,known);direct_codecs_into(*scratch_ptr,result.state);
         }
-        auto missing=content;missing.data.reset();direct_runtime_rejects_atomically(source,numeric(source),missing);
-        missing=content;
-        if(!action)missing.data->direct_keeper_challenge.reset();else missing.data->direct_keeper_flow.reset();
-        direct_runtime_rejects_atomically(source,numeric(source),missing);
-        auto unused=content;unused.field_encounter_observation=FieldEncounterObservation{};
-        unused.field_encounter_observation->presentation=FieldEncounterPresentation{};
-        unused.field_encounter_observation->presentation->effect_random_first=std::uint8_t{128};
-        direct_runtime_rejects_atomically(source,numeric(source),unused);
+        *alt_c_ptr=content;alt_c_ptr->data.reset();direct_runtime_rejects_atomically(source,numeric(source),*alt_c_ptr);
+        *alt_c_ptr=content;
+        if(!action)alt_c_ptr->data->direct_keeper_challenge.reset();else alt_c_ptr->data->direct_keeper_flow.reset();
+        direct_runtime_rejects_atomically(source,numeric(source),*alt_c_ptr);
+        *alt_c_ptr=content;alt_c_ptr->field_encounter_observation=FieldEncounterObservation{};
+        alt_c_ptr->field_encounter_observation->presentation=FieldEncounterPresentation{};
+        alt_c_ptr->field_encounter_observation->presentation->effect_random_first=std::uint8_t{128};
+        direct_runtime_rejects_atomically(source,numeric(source),*alt_c_ptr);
     }
 }
 void postcheck_runs_once_without_content_and_stops_before_script10_ack() {
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto source_ptr=std::make_unique<MatchRuntimeState>();
+    auto pending_ptr=std::make_unique<MatchRuntimeState>();
+    auto empty_ptr=std::make_unique<MatchContent>();
+    auto out_ptr=std::make_unique<MatchStepResult>();
+    auto pure_ptr=std::make_unique<PhaseSessionState>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        const auto c=rules(choice);const auto source=compared_keeper(side,action,choice,mode,c);
+        dk_rules_into(*c_ptr,choice);const auto& c=*c_ptr;
+        dk_comp_gk_into(*source_ptr,side,action,choice,mode,c);const auto& source=*source_ptr;
         const auto before=saved(source);const auto input=client_input(source,255,255,true);
         require(input.kind==MatchInputKind::tick && !input.held && !input.pressed,"509 client invented an ACK before the actual postcheck");
-        const auto out=step_match(source,input,MatchContent{});require(!out.unsupported,out.diagnostic.c_str());
+        step_into(*out_ptr,source,input,*empty_ptr);const auto& out=*out_ptr;require(!out.unsupported,out.diagnostic.c_str());
         require(out.state.session.phase==FieldSessionPhase::direct_keeper_result_pending && out.events.size()==1 &&
             out.events[0].presentation.kind==ControlPresentationKind::script && out.events[0].presentation.id==10 &&
             out.state.session.area_sequence_result<=4 && out.state.session.physical_ball_distance62b==77,
             "Postcheck did not request exactly one script10 and stop at614");
-        require(session_bytes(out.state.session)==session_bytes(postcheck_classic_direct_keeper_defense(source.session).state),
+        dk_postcheck_api_into(*pure_ptr,source.session);
+        require(session_bytes(out.state.session)==session_bytes(*pure_ptr),
             "Runtime postcheck fabricated an outcome instead of using actual8E33");
-        preserved(out.state,source);const auto pending=direct_keeper_prefix_codecs(out.state);
+        preserved(out.state,source);direct_codecs_into(*pending_ptr,out.state);const auto& pending=*pending_ptr;
         require(is_placeholder_presentation_pending(pending.session),"614 is missing its host presentation boundary");
         const auto ack=client_input(pending,255,255,true),tick=client_input(pending,255,255,false);
         require(ack.kind==MatchInputKind::presentation_complete && !ack.held && !ack.pressed &&
             tick.kind==MatchInputKind::tick && !tick.held && !tick.pressed,
             "614 client did not distinguish explicit ACK from an inert neutral tick");
-        direct_runtime_rejects_atomically(pending,ack,MatchContent{});
-        direct_runtime_rejects_atomically(pending,tick,MatchContent{});
-        malformed_numeric_inputs(source,MatchContent{});require(saved(source)==before,"Postcheck changed its source or ran a second reward");
+        direct_runtime_rejects_atomically(pending,ack,*empty_ptr);
+        direct_runtime_rejects_atomically(pending,tick,*empty_ptr);
+        malformed_numeric_inputs(source,*empty_ptr);require(saved(source)==before,"Postcheck changed its source or ran a second reward");
     }
 }
 ShotContent result_and_recovery_rules(std::uint8_t choice) {
@@ -302,43 +385,53 @@ MatchRuntimeState direct_result_pending_source(std::uint8_t side,std::uint8_t ac
     validate_match_runtime(m);return direct_keeper_prefix_codecs(m);
 }
 void outlet_pending_592_acknowledges_to_574_and_resumes_flight() {
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);const auto& velocity=*velocity_ptr;
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto pending10_ptr=std::make_unique<MatchRuntimeState>();
+    auto possessed_ptr=std::make_unique<MatchRuntimeState>();
+    auto entry_c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    auto pending592_ptr=std::make_unique<MatchRuntimeState>();
+    auto c58_ptr=std::make_unique<MatchContent>();
+    auto alt_c_ptr=std::make_unique<MatchContent>();
+    auto out_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        const auto c=result_and_recovery_rules(choice);
+        dk_res_rules_into(*c_ptr,choice);const auto& c=*c_ptr;
         const std::array<bool,2> hdc_variants{false,true};
         for(unsigned v=0;v<(side==11?2u:1u);++v) {
             const bool drop_home_hdc=hdc_variants[v];
-            auto pending10=direct_result_pending_source(side,action,choice,3,mode,c);
+            dk_res_pend_into(*pending10_ptr,side,action,choice,3,mode,c);const auto& pending10=*pending10_ptr;
             ClassicDirectKeeperResultObservation o10{};
             o10.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
             if((*pending10.session.special_move_context->defense_effect445)&252u)
                 o10.presentation->effect_random_first=std::uint8_t{132};
             o10.post_script_random=std::array<std::uint8_t,2>{132,30};
-            auto possessed=pending10;
-            possessed.session=acknowledge_classic_direct_keeper_result(pending10.session,c,o10).state;
+            *possessed_ptr=pending10;auto& possessed=*possessed_ptr;
+            dk_ack_api_into(possessed.session,pending10.session,c,o10);
             if(drop_home_hdc) {
                 possessed.session.human_defense_choices.reset();
                 possessed.session.area_defense.reset();
             }
             project_field_random_memory(possessed.session.current.field,possessed.random_memory);
-            possessed=direct_keeper_prefix_codecs(possessed);
+            direct_codecs_into(possessed,possessed);
             const auto owning_side=possessed.session.current.field.side;
             require((owning_side==0)==(side==11),"Direct result 3 did not transfer side to opposing GK");
-            MatchContent entry_content{};entry_content.boundary_restart_observation=BoundaryRestartObservation{};
-            if(owning_side)entry_content.boundary_restart_observation->away_keeper_y=std::uint8_t{117};
-            else entry_content.boundary_restart_observation->home_keeper_y=std::uint8_t{117};
+            *entry_c_ptr=MatchContent{};entry_c_ptr->boundary_restart_observation=BoundaryRestartObservation{};
+            if(owning_side)entry_c_ptr->boundary_restart_observation->away_keeper_y=std::uint8_t{117};
+            else entry_c_ptr->boundary_restart_observation->home_keeper_y=std::uint8_t{117};
             const auto entry_in=client_input(possessed,255,255,true);
             require(entry_in.kind==MatchInputKind::tick,"57 did not emit neutral tick");
-            const auto entered=step_match(possessed,entry_in,entry_content);
+            step_into(*step_ptr,possessed,entry_in,*entry_c_ptr);const auto& entered=*step_ptr;
             require(!entered.unsupported && entered.events.size()==1 &&
                 entered.events[0].presentation.kind==ControlPresentationKind::script &&
                 entered.events[0].presentation.id==58,
                 entered.diagnostic.empty()?"57 did not enter 592 with script 58":entered.diagnostic.c_str());
-            const auto pending592=direct_keeper_prefix_codecs(entered.state);
+            direct_codecs_into(*pending592_ptr,entered.state);const auto& pending592=*pending592_ptr;
             require(pending592.session.phase==FieldSessionPhase::keeper_outlet_pending &&
                 !pending592.session.keeper_area && pending592.session.special_move_context->retained_area_counter61a==255 &&
                 pending592.session.human_defense_choices.has_value()==!drop_home_hdc,
@@ -348,7 +441,7 @@ void outlet_pending_592_acknowledges_to_574_and_resumes_flight() {
             const auto ack=client_input(pending592,255,255,true);
             require(neutral_tick.kind==MatchInputKind::tick && ack.kind==MatchInputKind::presentation_complete &&
                 !ack.held && !ack.pressed,"592 client must require explicit presentation ACK");
-            MatchContent content58{};content58.data=c;content58.pass_distance=distance;content58.ball_velocity=velocity;
+            *c58_ptr=MatchContent{};auto& content58=*c58_ptr;content58.data=c;content58.pass_distance=distance;content58.ball_velocity=velocity;
             if(mode==MatchTimingMode::original_backed) {
                 direct_runtime_rejects_atomically(pending592,ack,content58);
                 content58.boundary_restart_observation=BoundaryRestartObservation{};
@@ -357,11 +450,11 @@ void outlet_pending_592_acknowledges_to_574_and_resumes_flight() {
                 content58.boundary_restart_observation->presentation->display_flags=std::uint8_t{161};
             }
             direct_runtime_rejects_atomically(pending592,neutral_tick,content58);
-            direct_runtime_rejects_atomically(pending592,ack,MatchContent{});
-            auto missing_dist=content58;missing_dist.pass_distance.reset();
-            direct_runtime_rejects_atomically(pending592,ack,missing_dist);
+            dk_rejects_empty(pending592,ack);
+            *alt_c_ptr=content58;alt_c_ptr->pass_distance.reset();
+            direct_runtime_rejects_atomically(pending592,ack,*alt_c_ptr);
             for(unsigned which=0;which<9;++which) {
-                auto bad_in=ack;auto bad_c=content58;
+                auto bad_in=ack;*alt_c_ptr=content58;auto& bad_c=*alt_c_ptr;
                 if(which==0)bad_in.sequence=pending592.last_sequence;
                 else if(which==1)bad_in.held=1;
                 else if(which==2)bad_in.pressed=128;
@@ -379,9 +472,9 @@ void outlet_pending_592_acknowledges_to_574_and_resumes_flight() {
                 direct_runtime_rejects_atomically(pending592,bad_in,bad_c);
             }
             const auto before592=saved(pending592);
-            const auto stepped=step_match(pending592,ack,content58);
+            step_into(*step_ptr,pending592,ack,content58);const auto& stepped=*step_ptr;
             require(!stepped.unsupported && stepped.events.empty(),stepped.diagnostic.c_str());
-            const auto out=direct_keeper_prefix_codecs(stepped.state);const auto& os=out.session;
+            direct_codecs_into(*out_ptr,stepped.state);const auto& out=*out_ptr;const auto& os=out.session;
             require(os.phase==FieldSessionPhase::restart_flight_setup && !os.keeper_area && !os.area_defense &&
                 !os.area_contact && os.shot_flight && os.shot_flight->counter==26 &&
                 !os.special_move_context->retained_area_counter61a &&
@@ -397,69 +490,80 @@ void outlet_pending_592_acknowledges_to_574_and_resumes_flight() {
             const auto flight_in=client_input(out,0,0,true);
             require(flight_in.kind==MatchInputKind::tick && !flight_in.held && !flight_in.pressed,
                 "574 direct setup did not advance with neutral numeric tick");
-            auto flight_c=content58;flight_c.boundary_restart_observation.reset();
+            *alt_c_ptr=content58;auto& flight_c=*alt_c_ptr;flight_c.boundary_restart_observation.reset();
             if(mode==MatchTimingMode::original_backed) {
                 flight_c.boundary_restart_observation=BoundaryRestartObservation{};
                 flight_c.boundary_restart_observation->position=AreaShotFlightPosition{17,211,0,0};
                 flight_c.boundary_restart_observation->retained_flight_distance=os.shot_flight->distance;
             }
-            const auto flight_step=step_match(out,flight_in,flight_c);
+            step_into(*step_ptr,out,flight_in,flight_c);const auto& flight_step=*step_ptr;
             require(!flight_step.unsupported &&
                 (flight_step.state.session.phase==FieldSessionPhase::restart_flight_ready ||
                  flight_step.state.session.phase==FieldSessionPhase::restart_flight_arrival) &&
                 flight_step.state.session.keeper_menu_action==choice &&
                 flight_step.state.retained_defense_action==choice,
                 flight_step.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(flight_step.state);
+            direct_codecs_into(*scratch_ptr,flight_step.state);
         }
     }
 }
 void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() {
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
-    const auto make_616=[&](std::uint8_t side,std::uint8_t choice,MatchTimingMode mode,unsigned origin_kind,
-        const ShotContent& c) -> MatchRuntimeState {
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);
+    const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);
+    const auto& velocity=*velocity_ptr;
+    const auto make_616=[&](MatchRuntimeState& out_state,std::uint8_t side,std::uint8_t choice,MatchTimingMode mode,unsigned origin_kind,
+        const ShotContent& c) {
         // origin_kind: 0=script10 code 2, 1=script12 op2 (selected_defenders=0), 2=script13 code 2 (cursor=216)
-        auto pending10=direct_result_pending_source(side,origin_kind==2?2:0,choice,origin_kind==0?2:0,mode,c);
-        auto& f=pending10.session.current.field;
+        auto pending10=std::make_unique<MatchRuntimeState>(
+            direct_result_pending_source(side,origin_kind==2?2:0,choice,origin_kind==0?2:0,mode,c));
+        auto& f=pending10->session.current.field;
         for(auto& p:f.motion){p.x=132u<<8;p.y=124u<<8;p.status=0;}
         if(origin_kind==1) {
             f.motion[field_motion_index(static_cast<std::uint8_t>((side^11u)+2u))].x=130u<<8;
         }
         ClassicDirectKeeperResultObservation o10{};
         o10.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
-        const auto effect=pending10.session.area_sequence_result<2?pending10.session.action->move_effect:
-            *pending10.session.special_move_context->defense_effect445;
+        const auto effect=pending10->session.area_sequence_result<2?pending10->session.action->move_effect:
+            *pending10->session.special_move_context->defense_effect445;
         if(effect&252u)o10.presentation->effect_random_first=std::uint8_t{132};
         o10.post_script_random=std::array<std::uint8_t,2>{origin_kind==2?std::uint8_t{59}:std::uint8_t{132},30};
-        auto after10=pending10;
-        after10.session=acknowledge_classic_direct_keeper_result(pending10.session,c,o10).state;
-        project_field_random_memory(after10.session.current.field,after10.random_memory);
-        after10=direct_keeper_prefix_codecs(after10);
-        if(origin_kind==0)return after10;
-        MatchContent next_c{};next_c.data=c;
+        auto after10=std::make_unique<MatchRuntimeState>(*pending10);
+        after10->session=acknowledge_classic_direct_keeper_result(pending10->session,c,o10).state;
+        project_field_random_memory(after10->session.current.field,after10->random_memory);
+        direct_codecs_into(*after10,*after10);
+        if(origin_kind==0){out_state=std::move(*after10);return;}
+        auto next_c=std::make_unique<MatchContent>();next_c->data=c;
         ClassicDirectKeeperResultObservation o_fin{};
         o_fin.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
         o_fin.post_script_random=std::array<std::uint8_t,2>{35,241};
         if(origin_kind==1) {
-            o_fin.shot_script=ClassicDirectKeeperShotScriptObservation{after10.session.recovery->x_jitter_control,std::uint8_t{150}};
+            o_fin.shot_script=ClassicDirectKeeperShotScriptObservation{after10->session.recovery->x_jitter_control,std::uint8_t{150}};
         }
-        next_c.direct_keeper_result_observation=o_fin;
-        const auto ack=client_input(after10,255,255,true);
-        const auto stepped=step_match(after10,ack,next_c);
-        require(!stepped.unsupported && stepped.state.session.phase==FieldSessionPhase::direct_keeper_recovery_pending,
-            stepped.diagnostic.empty()?"Script 12/13 did not reach 616":stepped.diagnostic.c_str());
-        return direct_keeper_prefix_codecs(stepped.state);
+        next_c->direct_keeper_result_observation=o_fin;
+        const auto ack=client_input(*after10,255,255,true);
+        auto stepped=std::make_unique<MatchStepResult>();
+        step_into(*stepped,*after10,ack,*next_c);
+        require(!stepped->unsupported && stepped->state.session.phase==FieldSessionPhase::direct_keeper_recovery_pending,
+            stepped->diagnostic.empty()?"Script 12/13 did not reach 616":stepped->diagnostic.c_str());
+        direct_codecs_into(out_state,stepped->state);
     };
-    const auto prep_content=[&](const ShotContent& c,bool with_motion=true) {
-        MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+    const auto prep_content=[&](MatchContent& mc,const ShotContent& c,bool with_motion=true) {
+        mc=MatchContent{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
         if(with_motion){mc.field_encounter_observation=FieldEncounterObservation{};
             mc.field_encounter_observation->movement_motion532=std::uint8_t{4};}
-        return mc;
     };
+    auto c_ptr=std::make_unique<ShotContent>(result_and_recovery_rules(5));
+    const auto& c=*c_ptr;
+    auto s616_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto out_ptr=std::make_unique<MatchRuntimeState>();
+    auto extra_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
-        const auto c=result_and_recovery_rules(5);
         // 1. Out-of-play (!inside_field via 9070 jitter) across all 3 origins + throw_in/goal_kick/corner + $9070 owner 20 cleanup:
         for(const unsigned origin:{0u,1u,2u}) {
             struct BoundaryCase{
@@ -476,7 +580,7 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
                     BoundaryRestartCaller::corner,36,false}
             };
             for(const auto& bc:cases) {
-                auto s616=make_616(side,5,mode,origin,c);
+                make_616(*s616_ptr,side,5,mode,origin,c);auto& s616=*s616_ptr;
                 auto& f=s616.session.current.field;
                 f.ball_x=bc.bx;f.ball_y=bc.by;f.ball_cell=field_cell_at(bc.bx,bc.by);
                 f.motion[0].status=7;f.keepers[1].penalty=9;
@@ -485,7 +589,7 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
                     f.ball_owner=20;f.roster[20].stamina=0x01ab;
                     s616.session.recovery->special_owner_flags=128;
                 }
-                auto mc=prep_content(c,false);
+                prep_content(*mc_ptr,c,false);auto& mc=*mc_ptr;
                 if(mode==MatchTimingMode::original_backed) {
                     f.random_first=bc.r1;f.random_second=bc.r2;s616.random_values_known=true;
                     project_field_random_memory(f,s616.random_memory);
@@ -493,16 +597,16 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
                     mc.field_encounter_observation=FieldEncounterObservation{};
                     mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{bc.r1,bc.r2};
                 }
-                s616=direct_keeper_prefix_codecs(s616);
+                direct_codecs_into(s616,s616);
                 const auto old_strength32=s616.session.special_move_context->prepared_strength32;
                 const auto in=client_input(s616,255,255,true);
                 require(in.kind==MatchInputKind::tick && !in.held && !in.pressed,"616 did not map to tick");
-                const auto res=step_match(s616,in,mc);
+                step_into(*step_ptr,s616,in,mc);const auto& res=*step_ptr;
                 require(!res.unsupported && res.events.size()==1 &&
                     res.events[0].presentation.kind==ControlPresentationKind::script &&
                     res.events[0].presentation.id==bc.script,
                     res.diagnostic.empty()?"616 out-of-play did not emit restart script":res.diagnostic.c_str());
-                const auto out=direct_keeper_prefix_codecs(res.state);const auto& os=out.session;
+                direct_codecs_into(*out_ptr,res.state);const auto& out=*out_ptr;const auto& os=out.session;
                 require(os.phase==FieldSessionPhase::restart_options_pending && os.boundary_restart &&
                     os.boundary_restart->caller==bc.caller &&
                     !os.current.field.motion[0].status && !os.current.field.keepers[0].stun &&
@@ -516,7 +620,7 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
         // 2. Interior goal-area ($8C31 -> $801E -> keeper_area_prepared) covering opponent box (menu_route 1) and own box (menu_route 2):
         for(const unsigned origin:{0u,1u,2u})
         for(const std::uint8_t box_x:{std::uint8_t{60},std::uint8_t{196}}) {
-            auto s616=make_616(side,5,mode,origin,c);
+            make_616(*s616_ptr,side,5,mode,origin,c);auto& s616=*s616_ptr;
             auto& f=s616.session.current.field;
             f.ball_x=box_x;f.ball_y=124;f.ball_cell=26; // retain stale 05FE cell intentionally
             for(auto& p:f.motion){p.x=box_x<<8;p.y=124u<<8;p.status=0;}
@@ -524,16 +628,16 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
             f.motion[field_motion_index(static_cast<std::uint8_t>(keeper+1u))].x=200u<<8;
             f.random_first=0;f.random_second=0;
             if(mode==MatchTimingMode::original_backed){s616.random_values_known=true;project_field_random_memory(f,s616.random_memory);}
-            s616=direct_keeper_prefix_codecs(s616);
-            auto mc=prep_content(c,mode==MatchTimingMode::original_backed);
+            direct_codecs_into(s616,s616);
+            prep_content(*mc_ptr,c,mode==MatchTimingMode::original_backed);auto& mc=*mc_ptr;
             if(mode==MatchTimingMode::provisional_demo) {
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,0};
                 mc.field_encounter_observation->movement_motion532=std::uint8_t{4};
             }
-            const auto res=step_match(s616,client_input(s616,255,255,true),mc);
+            step_into(*step_ptr,s616,client_input(s616,255,255,true),mc);const auto& res=*step_ptr;
             require(!res.unsupported && res.events.empty(),res.diagnostic.c_str());
-            const auto out=direct_keeper_prefix_codecs(res.state);const auto& os=out.session;
+            direct_codecs_into(*out_ptr,res.state);const auto& out=*out_ptr;const auto& os=out.session;
             const auto expected_route=static_cast<std::uint8_t>((box_x<80?0:11)==os.current.field.side?2:1);
             require(os.phase==FieldSessionPhase::keeper_area_prepared && os.keeper_area &&
                 os.keeper_area->selection_counter==255 && os.current.field.ball_cell==26 &&
@@ -546,25 +650,25 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
             if(expected_route==1) {
                 const auto ack=client_input(out,255,255,true);
                 require(ack.kind==MatchInputKind::presentation_complete,"Menu-route 1 area_prepared must expect presentation ACK");
-                MatchContent open_c=prep_content(c,false);
+                prep_content(*alt_mc_ptr,c,false);auto& open_c=*alt_mc_ptr;
                 if(mode==MatchTimingMode::original_backed) {
                     open_c.field_encounter_observation=FieldEncounterObservation{};
                     open_c.field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{161}};
                     open_c.field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,0};
                 }
-                const auto opened=step_match(out,ack,open_c);
+                step_into(*step_ptr,out,ack,open_c);const auto& opened=*step_ptr;
                 require(!opened.unsupported &&
                     (opened.state.session.phase==FieldSessionPhase::human_action_menu ||
                      opened.state.session.phase==FieldSessionPhase::keeper_area_choices_done ||
                      opened.state.session.phase==FieldSessionPhase::keeper_area_defense_ready),
                     opened.diagnostic.empty()?"Failed downstream area menu opening from 616 -> 801E":opened.diagnostic.c_str());
-                (void)direct_keeper_prefix_codecs(opened.state);
+                direct_codecs_into(*scratch_ptr,opened.state);
             }
         }
         // 3. Interior non-area ($8C31 -> script 44 -> recovered_owner (5) -> control_ready (9) -> home open play):
         for(const unsigned origin:{0u,1u,2u})
         for(const std::uint8_t winner_side:{std::uint8_t{0},std::uint8_t{11}}) {
-            auto s616=make_616(side,5,mode,origin,c);
+            make_616(*s616_ptr,side,5,mode,origin,c);auto& s616=*s616_ptr;
             auto& f=s616.session.current.field;
             f.ball_x=132;f.ball_y=124;f.ball_cell=field_cell_at(132,124);
             for(auto& p:f.motion){p.x=230u<<8;p.y=124u<<8;p.status=0;}
@@ -572,14 +676,14 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
             auto& winner=f.motion[field_motion_index(winner_id)];winner.x=132u<<8;winner.y=124u<<8;winner.status=0;
             f.random_first=0;f.random_second=0;
             if(mode==MatchTimingMode::original_backed){s616.random_values_known=true;project_field_random_memory(f,s616.random_memory);}
-            s616=direct_keeper_prefix_codecs(s616);
-            auto mc=prep_content(c,mode==MatchTimingMode::original_backed);
-            const auto res=step_match(s616,client_input(s616,255,255,true),mc);
+            direct_codecs_into(s616,s616);
+            prep_content(*mc_ptr,c,mode==MatchTimingMode::original_backed);
+            step_into(*step_ptr,s616,client_input(s616,255,255,true),*mc_ptr);const auto& res=*step_ptr;
             require(!res.unsupported && res.events.size()==1 &&
                 res.events[0].presentation.kind==ControlPresentationKind::script &&
                 res.events[0].presentation.id==44,
                 res.diagnostic.empty()?"616 interior recovery did not emit script 44":res.diagnostic.c_str());
-            const auto rec5=direct_keeper_prefix_codecs(res.state);
+            direct_codecs_into(*out_ptr,res.state);const auto& rec5=*out_ptr;
             require(rec5.session.phase==FieldSessionPhase::recovered_owner && rec5.session.current.field.side==winner_side &&
                 rec5.session.current.field.ball_owner==winner_id && rec5.session.keeper_menu_action==5 &&
                 rec5.retained_defense_action==5 && is_placeholder_presentation_pending(rec5.session) &&
@@ -588,7 +692,7 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
             const auto wait5=client_input(rec5,255,255,false),ack5=client_input(rec5,255,255,true);
             require(wait5.kind==MatchInputKind::tick && ack5.kind==MatchInputKind::presentation_complete &&
                 !ack5.held && !ack5.pressed,"recovered_owner client mapping mismatch");
-            MatchContent c5=prep_content(c,false);
+            prep_content(*mc_ptr,c,false);auto& c5=*mc_ptr;
             if(mode==MatchTimingMode::original_backed) {
                 direct_runtime_rejects_atomically(rec5,ack5,c5);
                 c5.field_encounter_observation=FieldEncounterObservation{};
@@ -596,7 +700,7 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
             }
             // Atomic rejections on recovered_owner (5):
             for(unsigned which=0;which<9;++which) {
-                auto bad_in=ack5;auto bad_c=c5;
+                auto bad_in=ack5;*alt_mc_ptr=c5;auto& bad_c=*alt_mc_ptr;
                 if(which==0)bad_in.sequence=rec5.last_sequence;
                 else if(which==1)bad_in.kind=MatchInputKind::tick;
                 else if(which==2)bad_in.held=1;
@@ -613,48 +717,47 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
                 }
                 direct_runtime_rejects_atomically(rec5,bad_in,bad_c);
             }
-            const auto ctrl9_step=step_match(rec5,ack5,c5);
-            require(!ctrl9_step.unsupported && !ctrl9_step.events.empty(),ctrl9_step.diagnostic.c_str());
-            const auto ctrl9=direct_keeper_prefix_codecs(ctrl9_step.state);
+            step_into(*step_ptr,rec5,ack5,c5);
+            require(!step_ptr->unsupported && !step_ptr->events.empty(),step_ptr->diagnostic.c_str());
+            direct_codecs_into(*extra_ptr,step_ptr->state);auto& ctrl9=*extra_ptr;
             require(ctrl9.session.phase==FieldSessionPhase::control_ready && ctrl9.session.keeper_menu_action==5 &&
                 ctrl9.retained_defense_action==5,"recovered_owner -> control_ready failed invariants");
             if(winner_side==0) {
-                auto menu_pending=ctrl9;
-                menu_pending.session.phase=FieldSessionPhase::action_menu_pending;
-                menu_pending.session.action->menu_route=0;
-                menu_pending=direct_keeper_prefix_codecs(menu_pending);
-                auto home_menu=menu_pending;
-                home_menu.session=open_human_action_menu(menu_pending.session,*c.action_menu).state;
-                home_menu=direct_keeper_prefix_codecs(home_menu);
-                require(home_menu.session.phase==FieldSessionPhase::human_action_menu &&
-                    home_menu.session.keeper_menu_action==5,
+                ctrl9.session.phase=FieldSessionPhase::action_menu_pending;
+                ctrl9.session.action->menu_route=0;
+                direct_codecs_into(ctrl9,ctrl9);
+                ctrl9.session=open_human_action_menu(ctrl9.session,*c.action_menu).state;
+                direct_codecs_into(ctrl9,ctrl9);
+                require(ctrl9.session.phase==FieldSessionPhase::human_action_menu &&
+                    ctrl9.session.keeper_menu_action==5,
                     "control_ready -> human_action_menu broke retained 043D codec");
-                MatchContent dribble_c{};dribble_c.data=c;
+                *alt_mc_ptr=MatchContent{};auto& dribble_c=*alt_mc_ptr;dribble_c.data=c;
                 if(mode==MatchTimingMode::original_backed) {
                     dribble_c.field_encounter_observation=FieldEncounterObservation{};
                     dribble_c.field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,0};
                 }
-                const auto choice_step=step_match(home_menu,{MatchInputKind::tick,home_menu.last_sequence+1,129,129},dribble_c);
-                require(!choice_step.unsupported && choice_step.state.session.phase==FieldSessionPhase::attack_choice_pending &&
-                    choice_step.state.session.keeper_menu_action==5,
-                    choice_step.diagnostic.empty()?"Home action menu poll failed to enter attack_choice_pending":choice_step.diagnostic.c_str());
-                const auto atk_pending=direct_keeper_prefix_codecs(choice_step.state);
-                const auto dribble_step=step_match(atk_pending,{MatchInputKind::tick,atk_pending.last_sequence+1,0,0},dribble_c);
-                require(!dribble_step.unsupported && !dribble_step.state.session.keeper_menu_action,
-                    dribble_step.diagnostic.empty()?"Home dribble dispatch did not retire keeper_menu_action cleanly":dribble_step.diagnostic.c_str());
-                (void)direct_keeper_prefix_codecs(dribble_step.state);
+                step_into(*step_ptr,ctrl9,{MatchInputKind::tick,ctrl9.last_sequence+1,129,129},dribble_c);
+                require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::attack_choice_pending &&
+                    step_ptr->state.session.keeper_menu_action==5,
+                    step_ptr->diagnostic.empty()?"Home action menu poll failed to enter attack_choice_pending":step_ptr->diagnostic.c_str());
+                direct_codecs_into(ctrl9,step_ptr->state);
+                step_into(*step_ptr,ctrl9,{MatchInputKind::tick,ctrl9.last_sequence+1,0,0},dribble_c);
+                require(!step_ptr->unsupported && !step_ptr->state.session.keeper_menu_action,
+                    step_ptr->diagnostic.empty()?"Home dribble dispatch did not retire keeper_menu_action cleanly":step_ptr->diagnostic.c_str());
+                direct_codecs_into(*scratch_ptr,step_ptr->state);
             }
         }
         // 4. Atomic rejections on 616 (direct_keeper_recovery_pending):
-        auto s616=make_616(side,5,mode,0,c);
+        make_616(*s616_ptr,side,5,mode,0,c);auto& s616=*s616_ptr;
         s616.session.current.field.ball_x=132;s616.session.current.field.ball_y=124;
         s616.session.current.field.ball_cell=field_cell_at(132,124);
         if(mode==MatchTimingMode::original_backed){s616.random_values_known=true;project_field_random_memory(s616.session.current.field,s616.random_memory);}
-        s616=direct_keeper_prefix_codecs(s616);
-        const auto ok_c=prep_content(c,mode==MatchTimingMode::original_backed);
-        direct_runtime_rejects_atomically(s616,numeric(s616),MatchContent{});
+        direct_codecs_into(s616,s616);
+        prep_content(*mc_ptr,c,mode==MatchTimingMode::original_backed);const auto& ok_c=*mc_ptr;
+        *alt_mc_ptr=MatchContent{};
+        direct_runtime_rejects_atomically(s616,numeric(s616),*alt_mc_ptr);
         for(unsigned which=0;which<9;++which) {
-            auto bad_in=numeric(s616);auto bad_c=ok_c;
+            auto bad_in=numeric(s616);*alt_mc_ptr=ok_c;auto& bad_c=*alt_mc_ptr;
             if(which==0)bad_in.sequence=s616.last_sequence;
             else if(which==1)bad_in.kind=MatchInputKind::presentation_complete;
             else if(which==2)bad_in.held=1;
@@ -668,24 +771,36 @@ void direct_recovery_616_closes_out_of_play_area_and_control_from_all_origins() 
             direct_runtime_rejects_atomically(s616,bad_in,bad_c);
         }
         if(mode==MatchTimingMode::original_backed) {
-            auto no_motion=ok_c;no_motion.field_encounter_observation->movement_motion532.reset();
-            direct_runtime_rejects_atomically(s616,numeric(s616),no_motion);
-            auto no_rand=s616;no_rand.random_values_known=false;no_rand.random_index.reset();
-            no_rand=direct_keeper_prefix_codecs(no_rand);
-            direct_runtime_rejects_atomically(no_rand,numeric(no_rand),ok_c);
+            *alt_mc_ptr=ok_c;alt_mc_ptr->field_encounter_observation->movement_motion532.reset();
+            direct_runtime_rejects_atomically(s616,numeric(s616),*alt_mc_ptr);
+            *scratch_ptr=s616;scratch_ptr->random_values_known=false;scratch_ptr->random_index.reset();
+            direct_codecs_into(*scratch_ptr,*scratch_ptr);
+            direct_runtime_rejects_atomically(*scratch_ptr,numeric(*scratch_ptr),ok_c);
         }
-        auto no_mov=ok_c;no_mov.data->movement.reset();
-        direct_runtime_rejects_atomically(s616,numeric(s616),no_mov);
+        *alt_mc_ptr=ok_c;alt_mc_ptr->data->movement.reset();
+        direct_runtime_rejects_atomically(s616,numeric(s616),*alt_mc_ptr);
     }
 }
 void outlet_593_to_592_to_574_and_flight() {
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);const auto& velocity=*velocity_ptr;
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto pending10_ptr=std::make_unique<MatchRuntimeState>();
+    auto decided_ptr=std::make_unique<MatchRuntimeState>();
+    auto entry_ptr=std::make_unique<MatchRuntimeState>();
+    auto pending592_ptr=std::make_unique<MatchRuntimeState>();
+    auto s574_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto entry_c_ptr=std::make_unique<MatchContent>();
+    auto bad_y_ptr=std::make_unique<MatchContent>();
+    auto c58_ptr=std::make_unique<MatchContent>();
+    auto flight_c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        auto c=result_and_recovery_rules(choice);
-        auto pending10=direct_result_pending_source(side,0,choice,0,mode,c);
+        dk_res_rules_into(*c_ptr,choice);auto& c=*c_ptr;
+        dk_res_pend_into(*pending10_ptr,side,0,choice,0,mode,c);auto& pending10=*pending10_ptr;
         pending10.session.current.field.ball_cell=field_cell_at(
             pending10.session.current.field.ball_x,pending10.session.current.field.ball_y);
         pending10.session.recovery->attack_subtype=std::uint8_t{3};
@@ -697,42 +812,42 @@ void outlet_593_to_592_to_574_and_flight() {
             pending10.session.action->move_effect:*pending10.session.special_move_context->defense_effect445;
         if(eff10&252u)o10.presentation->effect_random_first=std::uint8_t{10};
         o10.post_script_random=std::array<std::uint8_t,2>{10,30};
-        auto decided=pending10;
-        decided.session=acknowledge_classic_direct_keeper_result(pending10.session,c,o10).state;
+        *decided_ptr=pending10;auto& decided=*decided_ptr;
+        dk_ack_api_into(decided.session,pending10.session,c,o10);
         require(decided.session.phase==FieldSessionPhase::stunned_keeper_decided &&
             decided.session.area_sequence_result==1,
             "Prepared direct stunned shot did not reach result 1");
         ClassicDirectKeeperResultObservation o12{};
         o12.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
         o12.post_script_random=std::array<std::uint8_t,2>{44,21};
-        auto entry=decided;
-        entry.session=acknowledge_classic_direct_keeper_shot_finish(decided.session,c,o12).state;
+        *entry_ptr=decided;auto& entry=*entry_ptr;
+        dk_shot_finish_api_into(entry.session,decided.session,c,o12);
         project_field_random_memory(entry.session.current.field,entry.random_memory);
-        entry=direct_keeper_prefix_codecs(entry);
+        direct_codecs_into(entry,entry);
         require(entry.session.phase==FieldSessionPhase::keeper_outlet_entry &&
             entry.session.current.field.side==(side^11u) &&
             entry.session.current.field.keepers[static_cast<std::size_t>((side^11u)/11u)].stun!=0,
             "Script12 result 1 special stop did not enter 593 keeper_outlet_entry");
         const auto in=client_input(entry,255,255,true);
         require(in.kind==MatchInputKind::tick && !in.held && !in.pressed,"593 must emit neutral tick");
-        MatchContent entry_c{};entry_c.boundary_restart_observation=BoundaryRestartObservation{};
+        *entry_c_ptr=MatchContent{};auto& entry_c=*entry_c_ptr;entry_c.boundary_restart_observation=BoundaryRestartObservation{};
         const auto owning_side=entry.session.current.field.side;
         if(owning_side)entry_c.boundary_restart_observation->away_keeper_y=std::uint8_t{117};
         else entry_c.boundary_restart_observation->home_keeper_y=std::uint8_t{117};
         // Reject missing/bad keeper_y and wrong input atomically.
-        direct_runtime_rejects_atomically(entry,in,MatchContent{});
-        auto bad_y=entry_c;
-        if(owning_side)bad_y.boundary_restart_observation->away_keeper_y=std::uint8_t{79};
-        else bad_y.boundary_restart_observation->home_keeper_y=std::uint8_t{79};
-        direct_runtime_rejects_atomically(entry,in,bad_y);
+        dk_rejects_empty(entry,in);
+        *bad_y_ptr=entry_c;
+        if(owning_side)bad_y_ptr->boundary_restart_observation->away_keeper_y=std::uint8_t{79};
+        else bad_y_ptr->boundary_restart_observation->home_keeper_y=std::uint8_t{79};
+        direct_runtime_rejects_atomically(entry,in,*bad_y_ptr);
         auto bad_ack=in;bad_ack.kind=MatchInputKind::presentation_complete;
         direct_runtime_rejects_atomically(entry,bad_ack,entry_c);
-        const auto res=step_match(entry,in,entry_c);
+        step_into(*step_ptr,entry,in,entry_c);const auto& res=*step_ptr;
         require(!res.unsupported && res.events.size()==1 &&
             res.events[0].presentation.kind==ControlPresentationKind::script &&
             res.events[0].presentation.id==58,
             res.diagnostic.empty()?"593 did not transition to 592 with script 58":res.diagnostic.c_str());
-        const auto pending592=direct_keeper_prefix_codecs(res.state);
+        direct_codecs_into(*pending592_ptr,res.state);const auto& pending592=*pending592_ptr;
         require(pending592.session.phase==FieldSessionPhase::keeper_outlet_pending &&
             pending592.session.current.field.ball_owner==owning_side &&
             pending592.session.current.field.keepers[static_cast<std::size_t>(owning_side/11u)].stun==0 &&
@@ -742,36 +857,49 @@ void outlet_593_to_592_to_574_and_flight() {
             pending592.session.special_move_context->retained_area_counter61a==255 &&
             pending592.retained_defense_action==choice,
             "593 -> 592 violated DDFD state invariants");
-        MatchContent c58{};c58.data=c;c58.pass_distance=distance;c58.ball_velocity=velocity;
+        *c58_ptr=MatchContent{};auto& c58=*c58_ptr;c58.data=c;c58.pass_distance=distance;c58.ball_velocity=velocity;
         if(mode==MatchTimingMode::original_backed) {
             c58.boundary_restart_observation=BoundaryRestartObservation{};
             c58.boundary_restart_observation->presentation=BoundaryRestartPresentation{64,9,std::uint8_t{161}};
         }
-        const auto step574=step_match(pending592,client_input(pending592,255,255,true),c58);
+        step_into(*step_ptr,pending592,client_input(pending592,255,255,true),c58);const auto& step574=*step_ptr;
         require(!step574.unsupported && step574.state.session.phase==FieldSessionPhase::restart_flight_setup &&
             step574.state.session.shot_flight && step574.state.session.shot_flight->counter==26,
             step574.diagnostic.empty()?"592 from 593 did not reach 574":step574.diagnostic.c_str());
-        const auto s574=direct_keeper_prefix_codecs(step574.state);
-        MatchContent flight_c=c58;flight_c.boundary_restart_observation.reset();
+        direct_codecs_into(*s574_ptr,step574.state);const auto& s574=*s574_ptr;
+        *flight_c_ptr=c58;auto& flight_c=*flight_c_ptr;flight_c.boundary_restart_observation.reset();
         if(mode==MatchTimingMode::original_backed) {
             flight_c.boundary_restart_observation=BoundaryRestartObservation{};
             flight_c.boundary_restart_observation->position=AreaShotFlightPosition{17,211,0,0};
             flight_c.boundary_restart_observation->retained_flight_distance=s574.session.shot_flight->distance;
         }
-        const auto flight=step_match(s574,client_input(s574,0,0,true),flight_c);
+        step_into(*step_ptr,s574,client_input(s574,0,0,true),flight_c);const auto& flight=*step_ptr;
         require(!flight.unsupported &&
             (flight.state.session.phase==FieldSessionPhase::restart_flight_ready ||
              flight.state.session.phase==FieldSessionPhase::restart_flight_arrival),
             flight.diagnostic.empty()?"574 from 593 failed to begin E73E flight":flight.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(flight.state);
+        direct_codecs_into(*scratch_ptr,flight.state);
     }
 }
 void foul_617_to_route5_choice_preserving_direct_history() {
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto pending10_ptr=std::make_unique<MatchRuntimeState>();
+    auto foul617_ptr=std::make_unique<MatchRuntimeState>();
+    auto s537_ptr=std::make_unique<MatchRuntimeState>();
+    auto s40_ptr=std::make_unique<MatchRuntimeState>();
+    auto s42_ptr=std::make_unique<MatchRuntimeState>();
+    auto s540_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto route5_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo})
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        auto c=result_and_recovery_rules(choice);
+        dk_res_rules_into(*c_ptr,choice);auto& c=*c_ptr;
         c.restart_formations=RestartFormationContent{};
         for(unsigned row=0;row<c.restart_formations->cells.size();++row) {
             c.restart_formations->cells[row].fill(110);
@@ -781,30 +909,30 @@ void foul_617_to_route5_choice_preserving_direct_history() {
         c.action_menu->backgrounds[5]=71;c.action_menu->titles[5]=72;
         c.action_menu->directions[5]={7,8,9,255};
         c.goal_foul_menu=GoalFoulMenuContent{73,74};
-        auto pending10=direct_result_pending_source(side,action,choice,4,mode,c);
+        dk_res_pend_into(*pending10_ptr,side,action,choice,4,mode,c);const auto& pending10=*pending10_ptr;
         ClassicDirectKeeperResultObservation o10{};
         o10.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
         o10.presentation->effect_random_first=std::uint8_t{132};
         o10.post_script_random=std::array<std::uint8_t,2>{132,30};
-        auto foul617=pending10;
-        foul617.session=acknowledge_classic_direct_keeper_result(pending10.session,c,o10).state;
+        *foul617_ptr=pending10;auto& foul617=*foul617_ptr;
+        dk_ack_api_into(foul617.session,pending10.session,c,o10);
         foul617.session.area_defender_cursor=std::uint8_t{2};
         foul617.session.saved_ball_flight_flag=std::uint8_t{1};
         project_field_random_memory(foul617.session.current.field,foul617.random_memory);
-        foul617=direct_keeper_prefix_codecs(foul617);
+        direct_codecs_into(foul617,foul617);
         require(foul617.session.phase==FieldSessionPhase::direct_keeper_foul_pending,"Did not construct 617 state");
         const auto in=client_input(foul617,255,255,true);
         require(in.kind==MatchInputKind::tick && !in.held && !in.pressed,"617 must emit neutral tick");
-        MatchContent mc{};mc.data=c;
+        *mc_ptr=MatchContent{};mc_ptr->data=c;const auto& mc=*mc_ptr;
         direct_runtime_rejects_atomically(foul617,{MatchInputKind::presentation_complete,in.sequence,0,0},mc);
-        auto bad_obs=mc;bad_obs.boundary_restart_observation=BoundaryRestartObservation{};
-        direct_runtime_rejects_atomically(foul617,in,bad_obs);
-        const auto step537=step_match(foul617,in,mc);
+        *alt_c_ptr=mc;alt_c_ptr->boundary_restart_observation=BoundaryRestartObservation{};
+        direct_runtime_rejects_atomically(foul617,in,*alt_c_ptr);
+        step_into(*step_ptr,foul617,in,mc);const auto& step537=*step_ptr;
         require(!step537.unsupported && step537.events.size()==2 &&
             step537.events[0].presentation.kind==ControlPresentationKind::script && step537.events[0].presentation.id==31 &&
             step537.events[1].presentation.kind==ControlPresentationKind::script && step537.events[1].presentation.id==55,
             step537.diagnostic.empty()?"617 did not emit scripts 31 & 55":step537.diagnostic.c_str());
-        const auto s537=direct_keeper_prefix_codecs(step537.state);
+        direct_codecs_into(*s537_ptr,step537.state);const auto& s537=*s537_ptr;
         require(s537.session.phase==FieldSessionPhase::restart_options_pending &&
             s537.session.boundary_restart &&
             s537.session.boundary_restart->caller==BoundaryRestartCaller::goal_foul &&
@@ -819,40 +947,41 @@ void foul_617_to_route5_choice_preserving_direct_history() {
             s537.session.area_defender_cursor==2 && s537.session.area_sequence_result==4 &&
             s537.session.special_move_context->prepared_strength32==foul617.session.special_move_context->prepared_strength32,
             "617 -> 537 lost retained direct history or failed 94CF invariants");
-        auto step_obs=[&](const MatchRuntimeState& cur,MatchInput ev) {
+        auto step_obs=[&](MatchRuntimeState& out_s,const MatchRuntimeState& cur,MatchInput ev) {
             if(mode==MatchTimingMode::original_backed && boundary_restart_needs_acknowledgement(cur.session.phase))
                 ev.kind=MatchInputKind::presentation_complete;
-            MatchContent rc{};rc.data=c;
+            *alt_c_ptr=MatchContent{};alt_c_ptr->data=c;
             if(mode==MatchTimingMode::original_backed) {
-                rc.boundary_restart_observation=BoundaryRestartObservation{};
-                rc.boundary_restart_observation->presentation=BoundaryRestartPresentation{64,0,std::uint8_t{161}};
+                alt_c_ptr->boundary_restart_observation=BoundaryRestartObservation{};
+                alt_c_ptr->boundary_restart_observation->presentation=BoundaryRestartPresentation{64,0,std::uint8_t{161}};
             }
-            const auto r=step_match(cur,ev,rc);
-            if(r.unsupported)throw std::runtime_error("617 downstream step failed phase="+
+            step_into(*step_ptr,cur,ev,*alt_c_ptr);
+            if(step_ptr->unsupported)throw std::runtime_error("617 downstream step failed phase="+
                 std::to_string(static_cast<unsigned>(cur.session.phase))+" cap="+
-                std::to_string(static_cast<unsigned>(*r.unsupported))+" diag="+r.diagnostic);
-            return direct_keeper_prefix_codecs(r.state);
+                std::to_string(static_cast<unsigned>(*step_ptr->unsupported))+" diag="+step_ptr->diagnostic);
+            direct_codecs_into(out_s,step_ptr->state);
         };
-        const auto s40=step_obs(s537,client_input(s537,0,0,true));
+        step_obs(*s40_ptr,s537,client_input(s537,0,0,true));const auto& s40=*s40_ptr;
         require(s40.session.phase==FieldSessionPhase::restart_options && s40.session.restart_options &&
             s40.session.restart_options->goal_area && s40.session.saved_ball_flight_flag==1 &&
             !s40.session.recovery->ball_variant,"537 did not open goal-foul restart options 40");
-        const auto s42=step_obs(s40,client_input(s40,128,128,true));
+        step_obs(*s42_ptr,s40,client_input(s40,128,128,true));const auto& s42=*s42_ptr;
         require(s42.session.phase==FieldSessionPhase::restart_options_done,"Options confirm did not reach 42");
-        const auto s540=step_obs(s42,client_input(s42,0,0,true));
+        step_obs(*s540_ptr,s42,client_input(s42,0,0,true));const auto& s540=*s540_ptr;
         require(s540.session.phase==FieldSessionPhase::restart_position_ready,"42 did not reach 540");
-        auto cur=step_obs(s540,client_input(s540,0,0,true));
+        step_obs(*cur_ptr,s540,client_input(s540,0,0,true));auto& cur=*cur_ptr;
         if(side==0) {
             require(cur.session.phase==FieldSessionPhase::restart_taker_poll,"HOME foul did not stop at taker poll");
-            cur=step_obs(cur,client_input(cur,0,128,true));
+            step_obs(*scratch_ptr,cur,client_input(cur,0,128,true));cur=*scratch_ptr;
         }
         require(cur.session.phase==FieldSessionPhase::restart_formation_ready &&
             cur.session.boundary_restart->foul_formation==5,"617 foul did not enter formation 5");
-        const auto s_form=step_match(cur,client_input(cur,0,0,true),mc);
+        step_into(*step_ptr,cur,client_input(cur,0,0,true),mc);const auto& s_form=*step_ptr;
         require(!s_form.unsupported && s_form.events.size()==1 &&
             s_form.events[0].presentation.kind==ControlPresentationKind::script &&
             s_form.events[0].presentation.id==32,"Formation 5 did not request script 32");
-        const auto route5=step_obs(direct_keeper_prefix_codecs(s_form.state),client_input(s_form.state,0,0,true));
+        direct_codecs_into(*scratch_ptr,s_form.state);
+        step_obs(*route5_ptr,*scratch_ptr,client_input(*scratch_ptr,0,0,true));const auto& route5=*route5_ptr;
         require(route5.session.phase==FieldSessionPhase::restart_goal_foul_choice &&
             route5.session.action->menu_route==5 &&
             route5.session.boundary_restart->retained_distance62b==77 &&
@@ -867,29 +996,43 @@ void foul_617_to_route5_choice_preserving_direct_history() {
 void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
     // Lifecycle goal 59 cannot bypass script 55 + restart_options to jump straight to 60,
     // while non-lifecycle legacy goal 59 still retains its direct 60 shortcut.
+    auto c_ptr=std::make_unique<ShotContent>();
+    auto pending10_ptr=std::make_unique<MatchRuntimeState>();
+    auto decided_ptr=std::make_unique<MatchRuntimeState>();
+    auto goal59_ptr=std::make_unique<MatchRuntimeState>();
+    auto s40_ptr=std::make_unique<MatchRuntimeState>();
+    auto s40_toggled_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto legacy_ptr=std::make_unique<PhaseSessionState>();
+    auto pure_ptr=std::make_unique<PhaseSessionState>();
+    auto mc59_ptr=std::make_unique<MatchContent>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto step_c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
     {
-        auto c=result_and_recovery_rules(5);
+        dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
         c.stunned_keeper_thresholds=std::array<std::uint8_t,2>{0,0};
-        auto pending10=direct_result_pending_source(0,0,5,0,MatchTimingMode::original_backed,c);
+        dk_res_pend_into(*pending10_ptr,0,0,5,0,MatchTimingMode::original_backed,c);const auto& pending10=*pending10_ptr;
         ClassicDirectKeeperResultObservation o10{};
         o10.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
         const auto eff10=pending10.session.area_sequence_result<2u?
             pending10.session.action->move_effect:*pending10.session.special_move_context->defense_effect445;
         if(eff10&252u)o10.presentation->effect_random_first=std::uint8_t{10};
         o10.post_script_random=std::array<std::uint8_t,2>{200,30};
-        auto decided=pending10;
-        decided.session=acknowledge_classic_direct_keeper_result(pending10.session,c,o10).state;
+        *decided_ptr=pending10;auto& decided=*decided_ptr;
+        dk_ack_api_into(decided.session,pending10.session,c,o10);
         decided.session.area_sequence_result=0;
         ClassicDirectKeeperResultObservation o12{};
         o12.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
         o12.post_script_random=std::array<std::uint8_t,2>{44,21};
         o12.shot_script=ClassicDirectKeeperShotScriptObservation{decided.session.recovery->x_jitter_control,std::uint8_t{250}};
-        auto goal59=decided;
-        goal59.session=acknowledge_classic_direct_keeper_shot_finish(decided.session,c,o12).state;
+        *goal59_ptr=decided;auto& goal59=*goal59_ptr;
+        dk_shot_finish_api_into(goal59.session,decided.session,c,o12);
         bool rejected=false;
         try{(void)continue_prepared_goal_restart(goal59.session);}catch(const std::invalid_argument&){rejected=true;}
         require(rejected,"goal_session allowed lifecycle phase 59 to bypass restart_options directly to 60");
-        PhaseSessionState legacy{};legacy.phase=FieldSessionPhase::goal_celebration_pending;
+        *legacy_ptr=PhaseSessionState{};auto& legacy=*legacy_ptr;legacy.phase=FieldSessionPhase::goal_celebration_pending;
         legacy.experience=ExperienceState{};legacy.recovery=RecoveryContext{};legacy.control=ControlContext{};
         legacy.scheduling=SchedulingContext{};legacy.action=ActionContext{};legacy.keeper_decision=KeeperDecisionContext{};
         legacy.score=MatchScoreContext{1,0,2};
@@ -898,7 +1041,8 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
         legacy.shot_flight=ShotFlightContext{18,233,255,false};
         legacy.ball_trajectory=BallTrajectoryContext{204<<8,124<<8,256,0,0,0};
         for(auto& p:legacy.current.field.roster)p={1,0,123};
-        require(continue_prepared_goal_restart(legacy).phase==FieldSessionPhase::goal_kickoff_pending,
+        *pure_ptr=continue_prepared_goal_restart(legacy);
+        require(pure_ptr->phase==FieldSessionPhase::goal_kickoff_pending,
             "Non-lifecycle phase 59 shortcut broke legacy goal restart");
     }
 
@@ -906,7 +1050,7 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto choice:{std::uint8_t{5},std::uint8_t{6}}) {
-        auto c=result_and_recovery_rules(choice);
+        dk_res_rules_into(*c_ptr,choice);auto& c=*c_ptr;
         c.stunned_keeper_thresholds=std::array<std::uint8_t,2>{0,0};
         c.direct_keeper_flow->dribble_result_thresholds=std::array<std::uint8_t,3>{0,0,0};
         auto kickoff=std::make_shared<RuntimeKickoffContent>();
@@ -914,7 +1058,7 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
         kickoff->receivers={5,6,7,9,10};
         c.kickoff=kickoff;
 
-        auto pending10=direct_result_pending_source(side,action,choice,0,mode,c);
+        dk_res_pend_into(*pending10_ptr,side,action,choice,0,mode,c);auto& pending10=*pending10_ptr;
         pending10.session.scheduling->selected_ids[1]=13;
         if(action==2){pending10.session.area_defender_cursor=2;pending10.session.area_contact->cursor=2;}
         ClassicDirectKeeperResultObservation o10{};
@@ -923,26 +1067,26 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
             pending10.session.action->move_effect:*pending10.session.special_move_context->defense_effect445;
         if(eff10&252u)o10.presentation->effect_random_first=std::uint8_t{10};
         o10.post_script_random=std::array<std::uint8_t,2>{200,30};
-        auto decided=pending10;
-        decided.session=acknowledge_classic_direct_keeper_result(pending10.session,c,o10).state;
+        *decided_ptr=pending10;auto& decided=*decided_ptr;
+        dk_ack_api_into(decided.session,pending10.session,c,o10);
         decided.session.area_sequence_result=0;
 
-        auto goal59=decided;
+        *goal59_ptr=decided;auto& goal59=*goal59_ptr;
         if(action==0) {
             ClassicDirectKeeperResultObservation o12{};
             o12.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
             o12.post_script_random=std::array<std::uint8_t,2>{44,21};
             o12.shot_script=ClassicDirectKeeperShotScriptObservation{decided.session.recovery->x_jitter_control,std::uint8_t{250}};
-            goal59.session=acknowledge_classic_direct_keeper_shot_finish(decided.session,c,o12).state;
+            dk_shot_finish_api_into(goal59.session,decided.session,c,o12);
         } else {
             ClassicDirectKeeperResultObservation o13{};
             o13.presentation=FieldEncounterPresentation{64,9,std::uint8_t{161}};
             o13.post_script_random=std::array<std::uint8_t,2>{44,21};
-            goal59.session=acknowledge_classic_direct_keeper_dribble_finish(decided.session,c,o13).state;
+            dk_dribble_finish_api_into(goal59.session,decided.session,c,o13);
         }
         goal59.session.current.clock.ball_mode=0;
         project_field_random_memory(goal59.session.current.field,goal59.random_memory);
-        goal59=direct_keeper_prefix_codecs(goal59);
+        direct_codecs_into(goal59,goal59);
         require(goal59.session.phase==FieldSessionPhase::goal_celebration_pending && !goal59.session.keeper_decision,
             "Did not construct direct 59 goal state cleanly");
 
@@ -967,14 +1111,14 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
         const auto ack59=client_input(goal59,255,255,true);
         require(ack59.kind==MatchInputKind::presentation_complete && !ack59.held && !ack59.pressed,
             "59 must emit presentation ACK");
-        MatchContent mc59{};mc59.data=c;
+        *mc59_ptr=MatchContent{};auto& mc59=*mc59_ptr;mc59.data=c;
         if(mode==MatchTimingMode::original_backed) {
             mc59.boundary_restart_observation=BoundaryRestartObservation{};
             mc59.boundary_restart_observation->presentation=BoundaryRestartPresentation{64,0,std::uint8_t{161}};
-            direct_runtime_rejects_atomically(goal59,ack59,MatchContent{});
+            dk_rejects_empty(goal59,ack59);
         }
         direct_runtime_rejects_atomically(goal59,{MatchInputKind::tick,ack59.sequence,0,0},mc59);
-        const auto step40=step_match(goal59,ack59,mc59);
+        step_into(*step_ptr,goal59,ack59,mc59);const auto& step40=*step_ptr;
         require(!step40.unsupported && step40.state.session.phase==FieldSessionPhase::restart_options &&
             step40.events.size()==6 &&
             step40.events[0].presentation.kind==ControlPresentationKind::script &&
@@ -983,41 +1127,41 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
             step40.state.session.boundary_restart->caller==BoundaryRestartCaller::scored_goal &&
             step40.state.session.boundary_restart->scored_goal,
             step40.diagnostic.empty()?"59 -> 40 Boundary 2 options handoff failed":step40.diagnostic.c_str());
-        const auto s40=direct_keeper_prefix_codecs(step40.state);
+        direct_codecs_into(*s40_ptr,step40.state);const auto& s40=*s40_ptr;
         expect_history(s40,true);
 
         // Removing lifecycle or keeper_menu_action at 40 must still reject strictly.
         {
-            auto no_life=s40.session;no_life.lifecycle.reset();
-            bool bad=false;try{validate_phase_session(no_life);}catch(const std::invalid_argument&){bad=true;}
+            *pure_ptr=s40.session;pure_ptr->lifecycle.reset();
+            bool bad=false;try{validate_phase_session(*pure_ptr);}catch(const std::invalid_argument&){bad=true;}
             require(bad,"Direct scored restart bypassed lifecycle requirement");
-            auto no_action=s40.session;no_action.keeper_menu_action.reset();
-            bad=false;try{validate_phase_session(no_action);}catch(const std::invalid_argument&){bad=true;}
+            *pure_ptr=s40.session;pure_ptr->keeper_menu_action.reset();
+            bad=false;try{validate_phase_session(*pure_ptr);}catch(const std::invalid_argument&){bad=true;}
             require(bad,"Malformed direct restart snuck into scripted branch");
         }
 
         // Tactics branch check: (0,4) flips cursor 4 -> 68, (128,128) enters restart_tactics (41).
-        MatchContent mc{};mc.data=c;
-        const auto toggle=step_match(s40,client_input(s40,0,4,true),mc);
+        *mc_ptr=MatchContent{};mc_ptr->data=c;const auto& mc=*mc_ptr;
+        step_into(*step_ptr,s40,client_input(s40,0,4,true),mc);const auto& toggle=*step_ptr;
         require(!toggle.unsupported && toggle.state.session.phase==FieldSessionPhase::restart_options &&
             toggle.state.session.restart_options && toggle.state.session.restart_options->cursor==68,
             toggle.diagnostic.empty()?"Boundary 2 options toggle failed":toggle.diagnostic.c_str());
-        const auto s40_toggled=direct_keeper_prefix_codecs(toggle.state);
-        const auto tactics=step_match(s40_toggled,client_input(s40_toggled,128,128,true),mc);
+        direct_codecs_into(*s40_toggled_ptr,toggle.state);const auto& s40_toggled=*s40_toggled_ptr;
+        step_into(*step_ptr,s40_toggled,client_input(s40_toggled,128,128,true),mc);const auto& tactics=*step_ptr;
         require(!tactics.unsupported && tactics.state.session.phase==FieldSessionPhase::restart_tactics &&
             tactics.state.session.restart_options && tactics.state.session.restart_options->cursor==0,
             tactics.diagnostic.empty()?"Boundary 2 tactics entry failed":tactics.diagnostic.c_str());
-        expect_history(direct_keeper_prefix_codecs(tactics.state),true);
+        direct_codecs_into(*scratch_ptr,tactics.state);expect_history(*scratch_ptr,true);
 
         // Confirm branch: 40 -> 42 -> 60 -> 61 -> receiver_selected -> 62 -> 63 -> control_ready.
-        const auto s42_step=step_match(s40,client_input(s40,128,128,true),mc);
+        step_into(*step_ptr,s40,client_input(s40,128,128,true),mc);const auto& s42_step=*step_ptr;
         require(!s42_step.unsupported && s42_step.state.session.phase==FieldSessionPhase::restart_options_done,
             s42_step.diagnostic.empty()?"Boundary 2 options confirm did not reach 42":s42_step.diagnostic.c_str());
-        auto cur=direct_keeper_prefix_codecs(s42_step.state);
+        direct_codecs_into(*cur_ptr,s42_step.state);auto& cur=*cur_ptr;
         expect_history(cur,true);
 
         const auto advance_step=[&](const char* label,std::optional<std::uint8_t> r0,bool need_pres) {
-            MatchContent step_c{};step_c.data=c;
+            *step_c_ptr=MatchContent{};auto& step_c=*step_c_ptr;step_c.data=c;
             if(mode==MatchTimingMode::original_backed && (r0 || need_pres)) {
                 step_c.boundary_restart_observation=BoundaryRestartObservation{};
                 if(r0)step_c.boundary_restart_observation->random_values=std::array<std::uint8_t,2>{*r0,0};
@@ -1025,10 +1169,10 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
             }
             const auto in=client_input(cur,0,0,true);
             require(in.kind==(need_pres?MatchInputKind::presentation_complete:MatchInputKind::tick),label);
-            const auto stepped=step_match(cur,in,step_c);
-            require(!stepped.unsupported,stepped.diagnostic.empty()?label:stepped.diagnostic.c_str());
-            cur=direct_keeper_prefix_codecs(stepped.state);
-            return stepped.events;
+            step_into(*step_ptr,cur,in,step_c);
+            require(!step_ptr->unsupported,step_ptr->diagnostic.empty()?label:step_ptr->diagnostic.c_str());
+            direct_codecs_into(cur,step_ptr->state);
+            return step_ptr->events;
         };
 
         (void)advance_step("42 -> 60",std::nullopt,false);
@@ -1064,14 +1208,25 @@ void goal_59_boundary2_enforces_options_route_without_fabricating_decision() {
     }
 }
 void handoff_ball_recovery_v6r6_and_outside_goal_area_runtime() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     auto ai=std::make_shared<AiKeeperContent>();
     ai->team_id=3;
     c.ai_keeper_choice=ai;
     c.goalkeepers.ordinary.fill(0);c.goalkeepers.skills.resize(4);
     for(unsigned i=0;i<c.keeper.strength_curve.size();++i)c.keeper.strength_curve[i]=10;
-    auto build_recovery=[&](MatchTimingMode mode,std::uint8_t side,std::uint8_t bx,std::uint8_t by,std::uint8_t defense_action) {
-        MatchRuntimeState m{};m.mode=mode;m.demo_rng=mode==MatchTimingMode::provisional_demo?19u:0u;
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto s_ptr=std::make_unique<MatchRuntimeState>();
+    auto rec_ptr=std::make_unique<MatchRuntimeState>();
+    auto edge_ptr=std::make_unique<MatchRuntimeState>();
+    auto br_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto edge_mc_ptr=std::make_unique<MatchContent>();
+    auto br_mc_ptr=std::make_unique<MatchContent>();
+    auto ack_c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    auto build_recovery=[&](MatchRuntimeState& out_m,MatchTimingMode mode,std::uint8_t side,std::uint8_t bx,std::uint8_t by,std::uint8_t defense_action) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;m.mode=mode;m.demo_rng=mode==MatchTimingMode::provisional_demo?19u:0u;
         m.random_values_known=mode==MatchTimingMode::original_backed;
         m.retained_defense_action=defense_action;
         m.ball_fraction=MatchBallFraction{0,0};
@@ -1093,99 +1248,104 @@ void handoff_ball_recovery_v6r6_and_outside_goal_area_runtime() {
             static_cast<std::uint16_t>(unsigned(by)<<8),256,0,0,0};
         project_field_random_memory(f,m.random_memory);
         validate_match_runtime(m);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
     // 1. v6-r6 step 1342 pattern (ball_recovery handoff -> tick -> recovered_owner -> 8B4A/801E, and boundary_restart -> 8CA4).
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
-        auto s=build_recovery(mode,0,188,132,1);
+        build_recovery(*s_ptr,mode,0,188,132,1);const auto& s=*s_ptr;
         const auto in=client_input(s,0,0,true);
         require(in.kind==MatchInputKind::tick,"Handoff ball_recovery client must emit tick");
-        MatchContent mc{};mc.data=c;
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;
         if(mode==MatchTimingMode::original_backed) {
             mc.area_shot_observation=AreaShotPipelineInput{};
             mc.area_shot_observation->presentation=AreaShotPresentationObservation{0,0};
             mc.area_shot_observation->random_values=std::array<std::uint8_t,2>{0,0};
         }
         // Wrong presentation_complete (the old v6-r6 failure) must fail atomically with non-empty diagnostic.
-        const auto wrong=step_match(s,{MatchInputKind::presentation_complete,in.sequence,0,0},mc);
+        step_into(*step_ptr,s,{MatchInputKind::presentation_complete,in.sequence,0,0},mc);const auto& wrong=*step_ptr;
         require(wrong.unsupported==UnsupportedCapability::action && !wrong.diagnostic.empty() &&
             saved(wrong.state)==saved(s),"Wrong ACK at handoff ball_recovery must diagnose cleanly");
-        const auto step1=step_match(s,in,mc);
+        step_into(*step_ptr,s,in,mc);const auto& step1=*step_ptr;
         if(step1.unsupported || step1.state.session.phase!=FieldSessionPhase::recovered_owner)
             throw std::runtime_error("Handoff ball_recovery failed cap="+
                 (step1.unsupported?std::to_string(static_cast<unsigned>(*step1.unsupported)):std::string("none"))+
                 " phase="+std::to_string(static_cast<unsigned>(step1.state.session.phase))+
                 " diag="+step1.diagnostic);
-        const auto rec=direct_keeper_prefix_codecs(step1.state);
+        direct_codecs_into(*rec_ptr,step1.state);const auto& rec=*rec_ptr;
         const auto in2=client_input(rec,0,0,true);
         require(in2.kind==MatchInputKind::tick,"Goal-area recovered_owner handoff must emit tick");
-        const auto area=step_match(rec,in2,mc);
+        step_into(*step_ptr,rec,in2,mc);const auto& area=*step_ptr;
         require(!area.unsupported && area.state.session.phase==FieldSessionPhase::keeper_area_prepared,
             area.diagnostic.empty()?"Goal-area handoff failed 8B4A":area.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(area.state);
+        direct_codecs_into(*scratch_ptr,area.state);
 
         // Out-of-bounds jitter on v6-r6 (204,132) -> boundary_restart (phase 5) -> 8CA4 restart_options_pending:
-        auto edge=build_recovery(mode,0,204,132,1);
+        build_recovery(*edge_ptr,mode,0,204,132,1);auto& edge=*edge_ptr;
         edge.session.current.field.random_first=0;edge.session.current.field.random_second=1;
         if(mode==MatchTimingMode::provisional_demo)edge.demo_rng=256u;
         project_field_random_memory(edge.session.current.field,edge.random_memory);
-        edge=direct_keeper_prefix_codecs(edge);
-        MatchContent edge_mc{};edge_mc.data=c;
+        direct_codecs_into(edge,edge);
+        *edge_mc_ptr=MatchContent{};auto& edge_mc=*edge_mc_ptr;edge_mc.data=c;
         if(mode==MatchTimingMode::original_backed) {
             edge_mc.area_shot_observation=AreaShotPipelineInput{};
             edge_mc.area_shot_observation->presentation=AreaShotPresentationObservation{0,0};
             edge_mc.area_shot_observation->random_values=std::array<std::uint8_t,2>{0,1};
         }
-        const auto out_step=step_match(edge,client_input(edge,0,0,true),edge_mc);
+        step_into(*step_ptr,edge,client_input(edge,0,0,true),edge_mc);const auto& out_step=*step_ptr;
         require(!out_step.unsupported && out_step.state.session.phase==FieldSessionPhase::boundary_restart,
             out_step.diagnostic.empty()?"Handoff edge ball_recovery did not reach boundary_restart":out_step.diagnostic.c_str());
-        const auto br=direct_keeper_prefix_codecs(out_step.state);
-        MatchContent br_mc{};br_mc.data=c;
+        direct_codecs_into(*br_ptr,out_step.state);const auto& br=*br_ptr;
+        *br_mc_ptr=MatchContent{};auto& br_mc=*br_mc_ptr;br_mc.data=c;
         if(mode==MatchTimingMode::original_backed) {
             br_mc.boundary_restart_observation=BoundaryRestartObservation{};
             br_mc.boundary_restart_observation->caller_mode=std::uint8_t{0};
         }
-        const auto restarted=step_match(br,client_input(br,0,0,true),br_mc);
+        step_into(*step_ptr,br,client_input(br,0,0,true),br_mc);const auto& restarted=*step_ptr;
         require(!restarted.unsupported && restarted.state.session.phase==FieldSessionPhase::restart_options_pending,
             restarted.diagnostic.empty()?"Handoff boundary_restart failed 8CA4":restarted.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(restarted.state);
+        direct_codecs_into(*scratch_ptr,restarted.state);
     }
     // 2. Side-flipped rebound with keeper choice 2 clears incompatible retained_defense_action, and outside-box handoff closes in original_backed.
     {
-        auto s=build_recovery(MatchTimingMode::original_backed,11,132,124,2);
+        build_recovery(*s_ptr,MatchTimingMode::original_backed,11,132,124,2);auto& s=*s_ptr;
         auto& f=s.session.current.field;
         for(auto& p:f.motion){p.x=220u<<8;p.y=124u<<8;}
         f.motion[field_motion_index(6)].x=132u<<8;f.motion[field_motion_index(6)].y=124u<<8;
         f.random_first=0;f.random_second=0;
         project_field_random_memory(f,s.random_memory);
-        s=direct_keeper_prefix_codecs(s);
-        MatchContent mc{};mc.data=c;
+        direct_codecs_into(s,s);
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;
         mc.area_shot_observation=AreaShotPipelineInput{};
         mc.area_shot_observation->presentation=AreaShotPresentationObservation{0,0};
         mc.area_shot_observation->random_values=std::array<std::uint8_t,2>{0,0};
-        const auto step1=step_match(s,client_input(s,0,0,true),mc);
+        step_into(*step_ptr,s,client_input(s,0,0,true),mc);const auto& step1=*step_ptr;
         require(!step1.unsupported && step1.state.session.phase==FieldSessionPhase::recovered_owner &&
             step1.state.session.current.field.side==0 && !step1.state.retained_defense_action,
             step1.diagnostic.empty()?"Side-flipped rebound failed validation":step1.diagnostic.c_str());
-        const auto rec=direct_keeper_prefix_codecs(step1.state);
+        direct_codecs_into(*rec_ptr,step1.state);const auto& rec=*rec_ptr;
         const auto ack=client_input(rec,0,0,true);
         require(ack.kind==MatchInputKind::presentation_complete,"Outside-box recovered_owner must request ACK");
-        MatchContent ack_c{};ack_c.data=c;
+        *ack_c_ptr=MatchContent{};auto& ack_c=*ack_c_ptr;ack_c.data=c;
         direct_runtime_rejects_atomically(rec,ack,ack_c);
         ack_c.field_encounter_observation=FieldEncounterObservation{};
         ack_c.field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{161}};
-        const auto closed=step_match(rec,ack,ack_c);
+        step_into(*step_ptr,rec,ack,ack_c);const auto& closed=*step_ptr;
         require(!closed.unsupported && closed.state.session.phase==FieldSessionPhase::player_control &&
             closed.state.session.control->facing==64 && !closed.state.session.ball_trajectory,
             closed.diagnostic.empty()?"Outside-box handoff failed in original_backed":closed.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(closed.state);
+        direct_codecs_into(*scratch_ptr,closed.state);
     }
 }
 void script12_op1_862a_resets_ball_edge_preserving_05fe_while_op2_keeps_xy() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.stunned_keeper_thresholds=std::array<std::uint8_t,2>{0,0};
+    auto pending10_ptr=std::make_unique<MatchRuntimeState>();
+    auto decided_ptr=std::make_unique<MatchRuntimeState>();
+    auto runtime_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto out_s_ptr=std::make_unique<PhaseSessionState>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
-        auto pending10=direct_result_pending_source(side,0,5,0,MatchTimingMode::original_backed,c);
+        dk_res_pend_into(*pending10_ptr,side,0,5,0,MatchTimingMode::original_backed,c);const auto& pending10=*pending10_ptr;
         const std::uint8_t orig_x=pending10.session.current.field.ball_x;
         const std::uint8_t orig_y=pending10.session.current.field.ball_y;
         const std::uint8_t orig_cell=pending10.session.current.field.ball_cell;
@@ -1195,8 +1355,8 @@ void script12_op1_862a_resets_ball_edge_preserving_05fe_while_op2_keeps_xy() {
             pending10.session.action->move_effect:*pending10.session.special_move_context->defense_effect445;
         if(eff10&252u)o10.presentation->effect_random_first=std::uint8_t{10};
         o10.post_script_random=std::array<std::uint8_t,2>{200,30};
-        auto decided=pending10;
-        decided.session=acknowledge_classic_direct_keeper_result(pending10.session,c,o10).state;
+        *decided_ptr=pending10;auto& decided=*decided_ptr;
+        dk_ack_api_into(decided.session,pending10.session,c,o10);
         decided.session.area_sequence_result=0;
         // Row format {240,180,100,20,0}: E3=200 -> op 1 ($0616 -> 1, result -> 2), E3=150 -> op 2 ($0616=0, result -> 2).
         for(const bool op1:{true,false}) {
@@ -1205,34 +1365,42 @@ void script12_op1_862a_resets_ball_edge_preserving_05fe_while_op2_keeps_xy() {
             o12.post_script_random=std::array<std::uint8_t,2>{44,21};
             o12.shot_script=ClassicDirectKeeperShotScriptObservation{
                 decided.session.recovery->x_jitter_control,op1?std::uint8_t{200}:std::uint8_t{150}};
-            const auto out=acknowledge_classic_direct_keeper_shot_finish(decided.session,c,o12);
-            require(out.state.phase==FieldSessionPhase::direct_keeper_recovery_pending &&
-                out.state.area_sequence_result==2 &&
-                out.state.area_defender_cursor==(op1?1:0) &&
-                out.state.current.field.ball_cell==orig_cell,
+            dk_shot_finish_api_into(*out_s_ptr,decided.session,c,o12);const auto& out_s=*out_s_ptr;
+            require(out_s.phase==FieldSessionPhase::direct_keeper_recovery_pending &&
+                out_s.area_sequence_result==2 &&
+                out_s.area_defender_cursor==(op1?1:0) &&
+                out_s.current.field.ball_cell==orig_cell,
                 "Script12 op 1/2 should reach 616 recovery while leaving 05FE untouched");
             const std::uint8_t expected_x=op1?(side?std::uint8_t{80}:std::uint8_t{176}):orig_x;
             const std::uint8_t expected_y=op1?std::uint8_t{128}:orig_y;
-            require(out.state.current.field.ball_x==expected_x &&
-                out.state.current.field.ball_y==expected_y,
+            require(out_s.current.field.ball_x==expected_x &&
+                out_s.current.field.ball_y==expected_y,
                 "Script12 op 1 ($1A:862A..863F) vs op 2 ball XY mismatch");
-            auto runtime=decided;runtime.session=out.state;
-            project_field_random_memory(runtime.session.current.field,runtime.random_memory);
-            (void)direct_keeper_prefix_codecs(runtime);
+            *runtime_ptr=decided;runtime_ptr->session=out_s;
+            project_field_random_memory(runtime_ptr->session.current.field,runtime_ptr->random_memory);
+            direct_codecs_into(*scratch_ptr,*runtime_ptr);
         }
     }
 }
 void home_own_goal_area_prepared_route2_opens_via_general_field_runtime() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.action_menu->titles={31,33,35};
     c.action_menu->backgrounds={32,34,36};
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);const auto& velocity=*velocity_ptr;
     const MatchInput ack_template{MatchInputKind::presentation_complete,1,0,0,MatchAction::none,{}};
-    const auto build_route2_prepared=[&](MatchTimingMode mode,std::uint8_t owner,std::uint8_t bx,std::uint8_t by,
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto base_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto alt_data_ptr=std::make_unique<ShotContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    auto pure_ptr=std::make_unique<PhaseSessionState>();
+    const auto build_route2_prepared=[&](MatchRuntimeState& out_m,MatchTimingMode mode,std::uint8_t owner,std::uint8_t bx,std::uint8_t by,
         std::uint8_t facing,std::uint8_t keeper_stun,std::uint8_t keeper_penalty,std::uint8_t active_mask,
         std::optional<std::uint8_t> retained_action) {
-        MatchRuntimeState m{};
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
         m.random_values_known=false;
@@ -1274,7 +1442,7 @@ void home_own_goal_area_prepared_route2_opens_via_general_field_runtime() {
         }
         m.last_sequence=2105;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
     struct Variant {
         std::uint8_t owner,bx,by,facing,stun,penalty,mask;
@@ -1287,18 +1455,18 @@ void home_own_goal_area_prepared_route2_opens_via_general_field_runtime() {
     };
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
         for(const auto& v:variants) {
-            const auto base=build_route2_prepared(mode,v.owner,v.bx,v.by,v.facing,v.stun,v.penalty,v.mask,std::nullopt);
-            MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+            build_route2_prepared(*base_ptr,mode,v.owner,v.bx,v.by,v.facing,v.stun,v.penalty,v.mask,std::nullopt);const auto& base=*base_ptr;
+            *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
             MatchInput ack=ack_template;ack.sequence=base.last_sequence+1;
             if(mode==MatchTimingMode::original_backed) {
                 // Missing presentation capture rejects atomically, whereas no E2/E3 random_values is required for route 2.
-                const auto missing=step_match(base,ack,mc);
+                step_into(*step_ptr,base,ack,mc);const auto& missing=*step_ptr;
                 require(missing.unsupported==UnsupportedCapability::presentation && saved(missing.state)==saved(base),
                     "original_backed route2 area opening must reject missing presentation atomically");
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{v.facing,0,std::uint8_t{1}};
             }
-            const auto opened=step_match(base,ack,mc);
+            step_into(*step_ptr,base,ack,mc);const auto& opened=*step_ptr;
             require(!opened.unsupported && opened.state.session.phase==FieldSessionPhase::human_action_menu,
                 opened.diagnostic.empty()?"Route2 keeper_area_prepared failed to open human_action_menu":opened.diagnostic.c_str());
             const auto& os=opened.state.session;
@@ -1326,29 +1494,29 @@ void home_own_goal_area_prepared_route2_opens_via_general_field_runtime() {
                 require(ev.kind==ex.kind && ev.id==ex.id && ev.slot==ex.slot,
                     "Route2 presentation script/display mismatch");
             }
-            (void)direct_keeper_prefix_codecs(opened.state);
+            direct_codecs_into(*scratch_ptr,opened.state);
         }
     }
     // Verify original_backed also accepts explicit presentation without optional display_flags.
     {
-        const auto base=build_route2_prepared(MatchTimingMode::original_backed,1,72,112,64,0,0,0b0010u,std::nullopt);
-        MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+        build_route2_prepared(*base_ptr,MatchTimingMode::original_backed,1,72,112,64,0,0,0b0010u,std::nullopt);const auto& base=*base_ptr;
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
         mc.field_encounter_observation=FieldEncounterObservation{};
         mc.field_encounter_observation->presentation=FieldEncounterPresentation{64,0,{}};
-        const auto opened=step_match(base,{MatchInputKind::presentation_complete,base.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,base,{MatchInputKind::presentation_complete,base.last_sequence+1,0,0},mc);const auto& opened=*step_ptr;
         require(!opened.unsupported && opened.state.session.phase==FieldSessionPhase::human_action_menu &&
             opened.state.session.experience->totals[10]==0x0109u &&
             opened.state.session.current.field.selected_defenders==1 &&
             opened.state.session.scheduling->selected_ids[0]==14,
             "original_backed route2 opening should allow omitted display_flags since $8B73 writes 1 unconditionally");
-        (void)direct_keeper_prefix_codecs(opened.state);
+        direct_codecs_into(*scratch_ptr,opened.state);
     }
     // Exact v6-r9 step 2106 regression pattern: owner=1 at (72,112), stale cell=5, clock=1/1et, retained43D=1.
     {
-        const auto v6r9=build_route2_prepared(MatchTimingMode::provisional_demo,1,72,112,0,0,0,0b0010u,std::uint8_t{1});
-        MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+        build_route2_prepared(*base_ptr,MatchTimingMode::provisional_demo,1,72,112,0,0,0,0b0010u,std::uint8_t{1});const auto& v6r9=*base_ptr;
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
         const MatchInput ack{MatchInputKind::presentation_complete,v6r9.last_sequence+1,0,0};
-        const auto res=step_match(v6r9,ack,mc);
+        step_into(*step_ptr,v6r9,ack,mc);const auto& res=*step_ptr;
         require(!res.unsupported && res.state.session.phase==FieldSessionPhase::human_action_menu &&
             res.state.retained_defense_action==std::uint8_t{1} && res.state.demo_rng==v6r9.demo_rng &&
             res.state.session.current.field.selected_defenders==1 && res.state.session.scheduling->selected_ids[0]==14 &&
@@ -1356,8 +1524,8 @@ void home_own_goal_area_prepared_route2_opens_via_general_field_runtime() {
             res.events[0].presentation.id==63 && res.events[3].presentation.id==36,
             res.diagnostic.empty()?"v6-r9 step 2106 route2 pattern failed to open human_action_menu":res.diagnostic.c_str());
         const auto raw_session=session_bytes(res.state.session);
-        std::istringstream in(raw_session,std::ios::binary);
-        require(session_bytes(load_phase_session(in))==raw_session,"v6-r9 step 2106 CMJSESSION roundtrip mismatch");
+        std::istringstream in(raw_session,std::ios::binary);dk_load_phase_into(*pure_ptr,in);
+        require(session_bytes(*pure_ptr)==raw_session,"v6-r9 step 2106 CMJSESSION roundtrip mismatch");
 
         // Atomic rejections on input, buttons, sequence, content, facing, motion, display_flags, effect RNG:
         const std::array<MatchInput,6> bad_inputs{{
@@ -1370,16 +1538,16 @@ void home_own_goal_area_prepared_route2_opens_via_general_field_runtime() {
         }};
         for(const auto& bad_in:bad_inputs)direct_runtime_rejects_atomically(v6r9,bad_in,mc);
 
-        ShotContent no_menu=c;no_menu.action_menu.reset();
-        MatchContent missing_menu_c=mc;missing_menu_c.data=no_menu;
-        direct_runtime_rejects_atomically(v6r9,ack,missing_menu_c);
+        *alt_data_ptr=c;alt_data_ptr->action_menu.reset();
+        *alt_mc_ptr=mc;alt_mc_ptr->data=*alt_data_ptr;
+        direct_runtime_rejects_atomically(v6r9,ack,*alt_mc_ptr);
     }
     {
-        const auto strict=build_route2_prepared(MatchTimingMode::original_backed,1,72,112,0,0,0,0,std::nullopt);
-        MatchContent base_c{};base_c.data=c;base_c.pass_distance=distance;base_c.ball_velocity=velocity;
+        build_route2_prepared(*base_ptr,MatchTimingMode::original_backed,1,72,112,0,0,0,0,std::nullopt);const auto& strict=*base_ptr;
+        *mc_ptr=MatchContent{};auto& base_c=*mc_ptr;base_c.data=c;base_c.pass_distance=distance;base_c.ball_velocity=velocity;
         const MatchInput ack{MatchInputKind::presentation_complete,strict.last_sequence+1,0,0};
         for(unsigned kind=0;kind<5;++kind) {
-            auto bad_c=base_c;
+            *alt_mc_ptr=base_c;auto& bad_c=*alt_mc_ptr;
             bad_c.field_encounter_observation=FieldEncounterObservation{};
             auto p=FieldEncounterPresentation{0,0,std::uint8_t{1}};
             if(kind==0)p.facing=17;
@@ -1393,7 +1561,8 @@ void home_own_goal_area_prepared_route2_opens_via_general_field_runtime() {
     }
 }
 void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>(result_and_recovery_rules(5));
+    auto& c=*c_ptr;
     c.action_menu->titles={31,33,35};
     c.action_menu->backgrounds={32,34,36};
     c.action_menu->directions[2]={255,1,2,3};
@@ -1407,8 +1576,8 @@ void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
     c.ai_pass_defense->rows[0].fill(0);
     c.ai_pass_defense->tackle_options.resize(118);
     c.ai_pass_defense->block_options.resize(118);
-    auto ord=c;ord.special_moves.reset();
-    auto sp=c;
+    auto ord_ptr=std::make_unique<ShotContent>(c);ord_ptr->special_moves.reset();const auto& ord=*ord_ptr;
+    auto sp_ptr=std::make_unique<ShotContent>(c);auto& sp=*sp_ptr;
     {
         auto rules=std::make_shared<SpecialMoveContent>(*sp.special_moves);
         rules->types[2].slots[rules->dispatch.attack_slots[2]]={{3,{},SpecialMovePredicateKind::always,{}}};
@@ -1416,11 +1585,20 @@ void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
         sp.special_moves=rules;
         sp.attack.moves[2][3]={33,5,55,20};
     }
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
-    const auto build_route2_menu=[&](MatchTimingMode mode,std::uint8_t owner,std::uint8_t bx,std::uint8_t by,
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);
+    const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);
+    const auto& velocity=*velocity_ptr;
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto st_ptr=std::make_unique<MatchRuntimeState>();
+    auto alt_ptr=std::make_unique<MatchRuntimeState>();
+    auto res_ptr=std::make_unique<MatchStepResult>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto sc_ptr=std::make_unique<ShotContent>();
+    const auto build_route2_menu=[&](MatchRuntimeState& out,MatchTimingMode mode,std::uint8_t owner,std::uint8_t bx,std::uint8_t by,
         bool with_defender,std::optional<std::uint8_t> retained_action,const ShotContent& open_data) {
-        MatchRuntimeState m{};
+        auto m_ptr=std::make_unique<MatchRuntimeState>();auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
         m.random_values_known=false;
@@ -1454,56 +1632,56 @@ void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
         }
         m.last_sequence=2105;
         project_field_random_memory(f,m.random_memory);
-        MatchContent mc{};mc.data=open_data;mc.pass_distance=distance;mc.ball_velocity=velocity;
+        auto mc=std::make_unique<MatchContent>();mc->data=open_data;mc->pass_distance=distance;mc->ball_velocity=velocity;
         if(mode==MatchTimingMode::original_backed) {
-            mc.field_encounter_observation=FieldEncounterObservation{};
-            mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
+            mc->field_encounter_observation=FieldEncounterObservation{};
+            mc->field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
         }
-        const auto opened=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
-        require(!opened.unsupported && opened.state.session.phase==FieldSessionPhase::human_action_menu &&
-            opened.state.session.action->menu_route==2 && opened.state.session.keeper_area,
+        auto opened=std::make_unique<MatchStepResult>();
+        step_into(*opened,m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},*mc);
+        require(!opened->unsupported && opened->state.session.phase==FieldSessionPhase::human_action_menu &&
+            opened->state.session.action->menu_route==2 && opened->state.session.keeper_area,
             "Failed to open route2 human_action_menu fixture");
-        return opened.state;
+        out=std::move(opened->state);
     };
-    const auto make_mc=[&](const ShotContent& data) {
-        MatchContent mc{};mc.data=data;mc.pass_distance=distance;mc.ball_velocity=velocity;return mc;
+    const auto make_mc=[&](MatchContent& mc,const ShotContent& data) {
+        mc=MatchContent{};mc.data=data;mc.pass_distance=distance;mc.ball_velocity=velocity;
     };
-    const auto tick_step=[&](const MatchRuntimeState& st,std::uint8_t pressed,const MatchContent& mc) {
-        const auto res=step_match(st,{MatchInputKind::tick,st.last_sequence+1,0,pressed},mc);
+    const auto tick_step=[&](MatchStepResult& res,const MatchRuntimeState& st,std::uint8_t pressed,const MatchContent& mc) {
+        step_into(res,st,{MatchInputKind::tick,st.last_sequence+1,0,pressed},mc);
         require(!res.unsupported,res.diagnostic.empty()?"Unexpected unsupported route2 step":res.diagnostic.c_str());
-        return res;
     };
 
     // 1. Unopposed dribble (ord): 18 -> ignore disabled right -> highlight/confirm dribble -> 19 -> 525 -> control_ready.
     {
-        auto st=build_route2_menu(MatchTimingMode::provisional_demo,1,72,112,false,std::nullopt,ord);
-        const auto mc=make_mc(ord);
-        (void)direct_keeper_prefix_codecs(st);
-        const auto disabled=tick_step(st,1,mc).state;
+        build_route2_menu(*st_ptr,MatchTimingMode::provisional_demo,1,72,112,false,std::nullopt,ord);auto& st=*st_ptr;
+        make_mc(*mc_ptr,ord);const auto& mc=*mc_ptr;
+        direct_codecs_into(*scratch_ptr,st);
+        tick_step(*res_ptr,st,1,mc);const auto& disabled=res_ptr->state;
         require(disabled.session.phase==FieldSessionPhase::human_action_menu &&
             disabled.session.action->cursor==0 && disabled.session.action->menu_route==2,
             "Disabled route2 direction should leave menu_route=2 open at cursor 0");
-        st=tick_step(disabled,4,mc).state;
+        tick_step(*res_ptr,disabled,4,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::human_action_menu &&
             st.session.action->action==2 && st.session.action->menu_route==2,
             "Down should select dribble on route2");
-        st=tick_step(st,128,mc).state;
+        tick_step(*res_ptr,st,128,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::attack_choice_pending &&
             st.session.action->action==2 && st.session.action->menu_route==2 && st.session.keeper_area,
             "Confirming route2 dribble should enter attack_choice_pending with route2 retained");
-        (void)direct_keeper_prefix_codecs(st);
-        st=tick_step(st,0,mc).state;
+        direct_codecs_into(*scratch_ptr,st);
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::field_attack_prepared &&
             !st.session.action->menu_route && !st.session.keeper_area &&
             st.session.special_move_context->retained_area_counter61a==std::uint8_t{255} &&
             st.session.current.field.ball_cell==5 && !st.session.current.field.selected_defenders,
             "Route2 unopposed dribble dispatch did not retire keeper_area to 61A and prepare field attack");
-        (void)direct_keeper_prefix_codecs(st);
+        direct_codecs_into(*scratch_ptr,st);
         for(unsigned iter=0;iter<4 && st.session.phase!=FieldSessionPhase::control_ready;++iter) {
             const auto inp=client_input(st,0,0,st.session.phase==FieldSessionPhase::field_attack_presentation);
-            const auto res=step_match(st,inp,mc);
-            require(!res.unsupported,res.diagnostic.empty()?"Route2 unopposed dribble continuation failed":res.diagnostic.c_str());
-            st=res.state;
+            step_into(*res_ptr,st,inp,mc);
+            require(!res_ptr->unsupported,res_ptr->diagnostic.empty()?"Route2 unopposed dribble continuation failed":res_ptr->diagnostic.c_str());
+            st=res_ptr->state;
         }
         require(st.session.phase==FieldSessionPhase::control_ready && !st.session.action->menu_route && !st.session.keeper_area,
             "Route2 unopposed dribble did not reach control_ready");
@@ -1511,39 +1689,39 @@ void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
 
     // 2. Opposed dribble (ord) in provisional_demo and original_backed + strict random rejection at 19.
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
-        auto st=build_route2_menu(mode,3,60,156,true,std::nullopt,ord);
-        auto mc=make_mc(ord);
-        st=tick_step(st,4,mc).state;
-        st=tick_step(st,128,mc).state;
+        build_route2_menu(*st_ptr,mode,3,60,156,true,std::nullopt,ord);auto& st=*st_ptr;
+        make_mc(*mc_ptr,ord);auto& mc=*mc_ptr;
+        tick_step(*res_ptr,st,4,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,128,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::attack_choice_pending &&
             st.session.action->menu_route==2 && st.session.current.field.selected_defenders==1,
             "Opposed route2 dribble did not retain menu_route=2 at phase 19");
         if(mode==MatchTimingMode::original_backed) {
-            const auto missing=step_match(st,{MatchInputKind::tick,st.last_sequence+1,0,0},mc);
-            require(missing.unsupported==UnsupportedCapability::random_state && saved(missing.state)==saved(st),
+            step_into(*res_ptr,st,{MatchInputKind::tick,st.last_sequence+1,0,0},mc);
+            require(res_ptr->unsupported==UnsupportedCapability::random_state && saved(res_ptr->state)==saved(st),
                 "original_backed route2 phase 19 must reject missing random_values atomically");
             mc.field_encounter_observation=FieldEncounterObservation{};
             mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{11,22};
         }
-        st=tick_step(st,0,mc).state;
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::field_attack_prepared &&
             !st.session.action->menu_route && !st.session.keeper_area &&
             st.session.special_move_context->retained_area_counter61a==std::uint8_t{255} &&
             st.session.human_defense_choices && st.session.human_defense_choices->actions[0]==1 &&
             st.retained_defense_action==std::uint8_t{1} && st.session.current.field.ball_cell==5,
             "Opposed route2 dribble did not run general AI defense selection and retire area context");
-        (void)direct_keeper_prefix_codecs(st);
+        direct_codecs_into(*scratch_ptr,st);
     }
 
     // 3. Special-move route2: story_stage2b seeded from lifecycle->opponent2b (preserving flags448), B-cancel -> 18, confirm -> 525.
     {
-        auto st=build_route2_menu(MatchTimingMode::provisional_demo,9,76,128,true,std::nullopt,sp);
+        build_route2_menu(*st_ptr,MatchTimingMode::provisional_demo,9,76,128,true,std::nullopt,sp);auto& st=*st_ptr;
         st.session.special_move_context=SpecialMoveSessionContext{};
         st.session.special_move_context->flags448=std::uint8_t{7};
-        const auto mc=make_mc(sp);
-        st=tick_step(st,4,mc).state;
-        st=tick_step(st,128,mc).state;
-        st=tick_step(st,0,mc).state;
+        make_mc(*mc_ptr,sp);const auto& mc=*mc_ptr;
+        tick_step(*res_ptr,st,4,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,128,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::attack_choice_pending &&
             st.session.action->menu_route==2 && st.session.keeper_area &&
             st.session.special_move_context && st.session.special_move_context->menu &&
@@ -1551,42 +1729,42 @@ void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
             st.session.special_move_context->story_stage2b==std::uint8_t{3} &&
             st.session.special_move_context->flags448==std::uint8_t{7},
             "Route2 special entry did not seed story_stage2b from lifecycle->opponent2b or preserve flags448");
-        st=tick_step(st,64,mc).state;
+        tick_step(*res_ptr,st,64,mc);st=res_ptr->state;
         require(st.session.special_move_context->menu &&
             st.session.special_move_context->menu->stage==SpecialMoveMenuStage::raw_returned &&
             st.session.special_move_context->menu->chooser.result==std::uint8_t{128},
             "Special B-press did not return cancel byte 128");
-        st=tick_step(st,0,mc).state;
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
         require(st.session.special_move_context->menu &&
             st.session.special_move_context->menu->stage==SpecialMoveMenuStage::canceled,"Special cancel did not reach canceled stage");
-        st=tick_step(st,0,mc).state;
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::human_action_menu &&
             !st.session.special_move_context->menu && st.session.action->menu_route==2 && st.session.keeper_area,
             "Canceling special menu on route2 did not return to human_action_menu with route2 retained");
-        st=tick_step(st,4,mc).state;
-        st=tick_step(st,128,mc).state;
-        st=tick_step(st,0,mc).state;
-        st=tick_step(st,4,mc).state;
-        st=tick_step(st,128,mc).state;
-        st=tick_step(st,0,mc).state;
+        tick_step(*res_ptr,st,4,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,128,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,4,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,128,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
         require(st.session.special_move_context->menu &&
             st.session.special_move_context->menu->stage==SpecialMoveMenuStage::inspected &&
             st.session.special_move_context->menu->action==2,"Special move confirmation did not reach inspected dribble");
-        st=tick_step(st,0,mc).state;
+        tick_step(*res_ptr,st,0,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::field_attack_prepared &&
             !st.session.action->menu_route && !st.session.keeper_area &&
             st.session.recovery->attack_subtype==3 &&
             st.session.special_move_context->retained_area_counter61a==std::uint8_t{255},
             "Confirmed special route2 dribble did not prepare field attack cleanly");
-        (void)direct_keeper_prefix_codecs(st);
+        direct_codecs_into(*scratch_ptr,st);
     }
 
     // 4. One-two (action=3, retained43D=1): 18 -> 19 -> 538 (retired area, snapped ball) -> A -> 525 and B -> 18.
     {
-        auto st=build_route2_menu(MatchTimingMode::provisional_demo,1,72,112,true,std::uint8_t{1},ord);
-        const auto mc=make_mc(ord);
-        st=tick_step(st,8,mc).state;
-        st=tick_step(st,128,mc).state;
+        build_route2_menu(*st_ptr,MatchTimingMode::provisional_demo,1,72,112,true,std::uint8_t{1},ord);auto& st=*st_ptr;
+        make_mc(*mc_ptr,ord);const auto& mc=*mc_ptr;
+        tick_step(*res_ptr,st,8,mc);st=res_ptr->state;
+        tick_step(*res_ptr,st,128,mc);st=res_ptr->state;
         require(st.session.phase==FieldSessionPhase::attack_choice_pending &&
             st.session.action->action==3 && st.session.action->menu_route==2,"Route2 one-two confirm should enter phase 19");
         {
@@ -1594,7 +1772,7 @@ void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
             std::istringstream in(raw_session,std::ios::binary);
             require(session_bytes(load_phase_session(in))==raw_session,"Route2 phase 19 CMJSESSION roundtrip mismatch");
         }
-        const auto res538=tick_step(st,0,mc);
+        tick_step(*res_ptr,st,0,mc);const auto& res538=*res_ptr;
         const auto& s538=res538.state.session;
         require(s538.phase==FieldSessionPhase::field_one_two_partner &&
             !s538.action->menu_route && !s538.keeper_area &&
@@ -1606,51 +1784,62 @@ void home_own_goal_area_menu_route2_polls_and_dispatches_generally() {
             res538.events.size()==1 && res538.events[0].presentation.kind==ControlPresentationKind::display &&
             res538.events[0].presentation.id==16,
             "Route2 one-two dispatch did not enter field_one_two_partner cleanly");
-        (void)direct_keeper_prefix_codecs(res538.state);
+        direct_codecs_into(*scratch_ptr,res538.state);
+        *alt_ptr=res538.state;
 
-        const auto confirmed=tick_step(res538.state,128,mc).state;
+        tick_step(*res_ptr,*alt_ptr,128,mc);const auto& confirmed=res_ptr->state;
         require(confirmed.session.phase==FieldSessionPhase::field_attack_prepared &&
             confirmed.session.current.clock.ball_mode==0 && !confirmed.target_chooser &&
             confirmed.session.area_ai_target && confirmed.session.area_ai_target->recipient==2 &&
             confirmed.retained_defense_action==std::uint8_t{1} &&
             confirmed.session.human_defense_choices->actions[0]==1,
             "Route2 one-two confirm did not prepare field attack preserving retained43D");
-        (void)direct_keeper_prefix_codecs(confirmed);
+        direct_codecs_into(*scratch_ptr,confirmed);
 
-        const auto canceled=tick_step(res538.state,64,mc).state;
+        tick_step(*res_ptr,*alt_ptr,64,mc);const auto& canceled=res_ptr->state;
         require(canceled.session.phase==FieldSessionPhase::human_action_menu &&
             !canceled.session.action->menu_route && !canceled.session.keeper_area &&
             !canceled.target_chooser && !canceled.session.area_ai_target &&
             canceled.session.special_move_context->retained_area_counter61a==std::uint8_t{255},
             "Route2 one-two B-cancel did not return cleanly to human_action_menu");
-        (void)direct_keeper_prefix_codecs(canceled);
+        direct_codecs_into(*scratch_ptr,canceled);
     }
 
     // 5. Atomic rejections at phases 18 and 19 on route2.
     {
-        const auto s18=build_route2_menu(MatchTimingMode::provisional_demo,1,72,112,false,std::nullopt,ord);
-        const auto mc=make_mc(ord);
+        build_route2_menu(*st_ptr,MatchTimingMode::provisional_demo,1,72,112,false,std::nullopt,ord);const auto& s18=*st_ptr;
+        make_mc(*mc_ptr,ord);const auto& mc=*mc_ptr;
         direct_runtime_rejects_atomically(s18,{MatchInputKind::presentation_complete,s18.last_sequence+1,0,0},mc);
-        ShotContent no_menu=ord;no_menu.action_menu.reset();
-        direct_runtime_rejects_atomically(s18,{MatchInputKind::tick,s18.last_sequence+1,0,0},make_mc(no_menu));
+        *sc_ptr=ord;sc_ptr->action_menu.reset();make_mc(*alt_mc_ptr,*sc_ptr);
+        direct_runtime_rejects_atomically(s18,{MatchInputKind::tick,s18.last_sequence+1,0,0},*alt_mc_ptr);
 
-        const auto s19=tick_step(tick_step(s18,4,mc).state,128,mc).state;
+        tick_step(*res_ptr,s18,4,mc);*alt_ptr=res_ptr->state;
+        tick_step(*res_ptr,*alt_ptr,128,mc);*alt_ptr=res_ptr->state;const auto& s19=*alt_ptr;
         direct_runtime_rejects_atomically(s19,{MatchInputKind::presentation_complete,s19.last_sequence+1,0,0},mc);
-        ShotContent no_choice=ord;no_choice.ai_field_choice.reset();
-        direct_runtime_rejects_atomically(s19,{MatchInputKind::tick,s19.last_sequence+1,0,0},make_mc(no_choice));
-        ShotContent no_comp=ord;no_comp.field_encounter_comparison.reset();
-        direct_runtime_rejects_atomically(s19,{MatchInputKind::tick,s19.last_sequence+1,0,0},make_mc(no_comp));
+        *sc_ptr=ord;sc_ptr->ai_field_choice.reset();make_mc(*alt_mc_ptr,*sc_ptr);
+        direct_runtime_rejects_atomically(s19,{MatchInputKind::tick,s19.last_sequence+1,0,0},*alt_mc_ptr);
+        *sc_ptr=ord;sc_ptr->field_encounter_comparison.reset();make_mc(*alt_mc_ptr,*sc_ptr);
+        direct_runtime_rejects_atomically(s19,{MatchInputKind::tick,s19.last_sequence+1,0,0},*alt_mc_ptr);
     }
 }
 void opponent_area_pass_flight_via_general_field_runtime() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.action_menu->titles={31,33,35};
     c.action_menu->backgrounds={32,34,36};
-    PassDistanceContent distance{};distance.values.fill(19);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(19);const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);const auto& velocity=*velocity_ptr;
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto distant_ptr=std::make_unique<MatchRuntimeState>();
+    auto step1_state_ptr=std::make_unique<MatchRuntimeState>();
+    auto same_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto alt_data_ptr=std::make_unique<ShotContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
 
-    const auto build_target=[&](MatchTimingMode mode,bool same_cell,std::uint8_t auxiliary) {
-        MatchRuntimeState m{};
+    const auto build_target=[&](MatchRuntimeState& out_m,MatchTimingMode mode,bool same_cell,std::uint8_t auxiliary) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
         m.random_values_known=false;
@@ -1690,13 +1879,13 @@ void opponent_area_pass_flight_via_general_field_runtime() {
         s.area_ai_target=PhaseSessionState::AreaAiTarget{15,field_cell_at(128,128),12};
         m.last_sequence=3000;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
-        const auto distant=build_target(mode,false,128);
-        MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
-        const auto step1=step_match(distant,{MatchInputKind::tick,distant.last_sequence+1,0,0},mc);
+        build_target(*distant_ptr,mode,false,128);const auto& distant=*distant_ptr;
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+        step_into(*step_ptr,distant,{MatchInputKind::tick,distant.last_sequence+1,0,0},mc);const auto& step1=*step_ptr;
         const auto step1_diag=step1.diagnostic.empty()?("phase="+std::to_string(static_cast<unsigned>(step1.state.session.phase))+
             " unsup="+std::to_string(step1.unsupported?static_cast<int>(*step1.unsupported):-1)+
             " dest="+std::to_string(step1.state.session.shot_flight?step1.state.session.shot_flight->destination:255u)+
@@ -1723,18 +1912,18 @@ void opponent_area_pass_flight_via_general_field_runtime() {
             step1.state.ball_fraction && step1.state.ball_fraction->x==17 && step1.state.ball_fraction->y==29 &&
             step1.state.retained_defense_action==std::uint8_t{2},
             step1_diag.c_str());
-        (void)direct_keeper_prefix_codecs(step1.state);
-        const auto step2=step_match(step1.state,{MatchInputKind::tick,step1.state.last_sequence+1,0,0},mc);
-        require(!step2.unsupported && step2.state.last_sequence==step1.state.last_sequence+1,
+        direct_codecs_into(*step1_state_ptr,step1.state);const auto& step1_state=*step1_state_ptr;
+        step_into(*step_ptr,step1_state,{MatchInputKind::tick,step1_state.last_sequence+1,0,0},mc);const auto& step2=*step_ptr;
+        require(!step2.unsupported && step2.state.last_sequence==step1_state.last_sequence+1,
             step2.diagnostic.empty()?"Opponent area pass flight failed after entering ordinary_pass_flight_ready":step2.diagnostic.c_str());
 
-        const auto same=build_target(mode,true,0);
+        build_target(*same_ptr,mode,true,0);const auto& same=*same_ptr;
         if(mode==MatchTimingMode::original_backed) {
             direct_runtime_rejects_atomically(same,{MatchInputKind::tick,same.last_sequence+1,0,0},mc);
             mc.field_encounter_observation=FieldEncounterObservation{};
             mc.field_encounter_observation->position=AreaShotFlightPosition{17,29,120,340};
         }
-        const auto arrival=step_match(same,{MatchInputKind::tick,same.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,same,{MatchInputKind::tick,same.last_sequence+1,0,0},mc);const auto& arrival=*step_ptr;
         require(!arrival.unsupported && arrival.state.session.phase==FieldSessionPhase::ordinary_pass_flight_arrival &&
             !arrival.state.session.keeper_area && !arrival.state.session.area_defense &&
             arrival.state.session.shot_flight && arrival.state.session.shot_flight->counter==255 &&
@@ -1742,27 +1931,27 @@ void opponent_area_pass_flight_via_general_field_runtime() {
             arrival.state.session.ball_trajectory->vx==(mode==MatchTimingMode::original_backed?std::uint16_t{120}:std::uint16_t{0}) &&
             arrival.state.session.ball_trajectory->vy==(mode==MatchTimingMode::original_backed?std::uint16_t{340}:std::uint16_t{0}),
             arrival.diagnostic.empty()?"Opponent same-cell area pass flight did not enter ordinary_pass_flight_arrival":arrival.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(arrival.state);
+        direct_codecs_into(*scratch_ptr,arrival.state);
     }
 
     // Atomic rejections on missing numeric providers and non-tick / non-neutral inputs.
     {
-        const auto base=build_target(MatchTimingMode::provisional_demo,false,0);
-        MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+        build_target(*distant_ptr,MatchTimingMode::provisional_demo,false,0);const auto& base=*distant_ptr;
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
         const MatchInput ack{MatchInputKind::presentation_complete,base.last_sequence+1,0,0};
         direct_runtime_rejects_atomically(base,ack,mc);
         const MatchInput pressed{MatchInputKind::tick,base.last_sequence+1,0,128};
         direct_runtime_rejects_atomically(base,pressed,mc);
-        auto no_dist=mc;no_dist.pass_distance.reset();
-        direct_runtime_rejects_atomically(base,{MatchInputKind::tick,base.last_sequence+1,0,0},no_dist);
-        auto no_vel=mc;no_vel.ball_velocity.reset();
-        direct_runtime_rejects_atomically(base,{MatchInputKind::tick,base.last_sequence+1,0,0},no_vel);
-        auto no_move=mc;ShotContent d=c;d.movement.reset();no_move.data=d;
-        direct_runtime_rejects_atomically(base,{MatchInputKind::tick,base.last_sequence+1,0,0},no_move);
+        *alt_mc_ptr=mc;alt_mc_ptr->pass_distance.reset();
+        direct_runtime_rejects_atomically(base,{MatchInputKind::tick,base.last_sequence+1,0,0},*alt_mc_ptr);
+        *alt_mc_ptr=mc;alt_mc_ptr->ball_velocity.reset();
+        direct_runtime_rejects_atomically(base,{MatchInputKind::tick,base.last_sequence+1,0,0},*alt_mc_ptr);
+        *alt_mc_ptr=mc;*alt_data_ptr=c;alt_data_ptr->movement.reset();alt_mc_ptr->data=*alt_data_ptr;
+        direct_runtime_rejects_atomically(base,{MatchInputKind::tick,base.last_sequence+1,0,0},*alt_mc_ptr);
     }
 }
 void home_route2_action6_clearance_skips_special_catalog_atomically() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.action_menu->titles={31,33,35};
     c.action_menu->backgrounds={32,34,36};
     c.action_menu->directions[2]={255,1,2,6};
@@ -1772,10 +1961,10 @@ void home_route2_action6_clearance_skips_special_catalog_atomically() {
         validate_special_move_content(*rules);
         c.special_moves=rules;
     }
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);const auto& velocity=*velocity_ptr;
 
-    MatchRuntimeState m{};
+    auto m_ptr=std::make_unique<MatchRuntimeState>();auto& m=*m_ptr;
     m.mode=MatchTimingMode::provisional_demo;
     m.demo_rng=1565946979u;
     m.random_values_known=false;
@@ -1801,13 +1990,15 @@ void home_route2_action6_clearance_skips_special_catalog_atomically() {
     m.last_sequence=2105;
     project_field_random_memory(f,m.random_memory);
 
-    MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
-    auto st=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc).state;
-    st=step_match(st,{MatchInputKind::tick,st.last_sequence+1,0,8},mc).state;
+    auto mc_ptr=std::make_unique<MatchContent>();auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+    auto st_ptr=std::make_unique<MatchRuntimeState>();auto v0_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    step_into(*step_ptr,m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);*st_ptr=std::move(step_ptr->state);auto& st=*st_ptr;
+    step_into(*step_ptr,st,{MatchInputKind::tick,st.last_sequence+1,0,8},mc);st=std::move(step_ptr->state);
     require(st.session.phase==FieldSessionPhase::human_action_menu &&
         st.session.action->action==6 && st.session.action->menu_route==2,
         "Up should select action 6 clearance on route2");
-    st=step_match(st,{MatchInputKind::tick,st.last_sequence+1,0,128},mc).state;
+    step_into(*step_ptr,st,{MatchInputKind::tick,st.last_sequence+1,0,128},mc);st=std::move(step_ptr->state);
     require(st.session.phase==FieldSessionPhase::attack_choice_pending &&
         st.session.action->action==6 && st.session.action->menu_route==2 && !st.session.special_move_context,
         "Confirming action 6 should reach phase 19 on route2 without special context");
@@ -1816,7 +2007,7 @@ void home_route2_action6_clearance_skips_special_catalog_atomically() {
     // Missing private area_attack6 / capture_clearance content must reject atomically
     // without touching menu_route or opening special_move_context.
     {
-        const auto missing=step_match(st,{MatchInputKind::tick,st.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,st,{MatchInputKind::tick,st.last_sequence+1,0,0},mc);const auto& missing=*step_ptr;
         require(missing.unsupported==UnsupportedCapability::action &&
             missing.diagnostic.find("catalog")==std::string::npos &&
             missing.diagnostic.find("action >= 4")==std::string::npos &&
@@ -1836,8 +2027,8 @@ void home_route2_action6_clearance_skips_special_catalog_atomically() {
     c.capture_clearance->distance_adjustment=4;
     mc.data=c;
     {
-        auto v0=st;v0.session.recovery->ball_variant=0;
-        const auto trap=step_match(v0,{MatchInputKind::tick,v0.last_sequence+1,0,0},mc);
+        *v0_ptr=st;v0_ptr->session.recovery->ball_variant=0;const auto& v0=*v0_ptr;
+        step_into(*step_ptr,v0,{MatchInputKind::tick,v0.last_sequence+1,0,0},mc);const auto& trap=*step_ptr;
         require(trap.unsupported==UnsupportedCapability::action &&
             trap.diagnostic.find("nonzero ball variant")!=std::string::npos &&
             saved(trap.state)==saved(v0),
@@ -1847,7 +2038,7 @@ void home_route2_action6_clearance_skips_special_catalog_atomically() {
     // Valid dispatch enters prepare_own_area_clearance; until phase_session relaxes side==11/menu_route==2
     // for phases 79..94 and 104..113, validate_phase_session rejects cleanly and atomically.
     {
-        const auto prepared=step_match(st,{MatchInputKind::tick,st.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,st,{MatchInputKind::tick,st.last_sequence+1,0,0},mc);const auto& prepared=*step_ptr;
         if(!prepared.unsupported) {
             require(prepared.state.session.phase==FieldSessionPhase::keeper_area_attack_prepared &&
                 prepared.state.session.action->menu_route==2 &&
@@ -1866,7 +2057,7 @@ void home_route2_action6_clearance_skips_special_catalog_atomically() {
     }
 }
 void home_route2_action6_energy_defender_and_race_parity() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.area_attack6=FieldDefenseContent{};
     c.area_attack6->skill_selectors[0]={255,1,1};
     c.area_attack6->moves[0]={{0,7,80,0},{252,14,0,0}};
@@ -1931,20 +2122,20 @@ void home_route2_action6_energy_defender_and_race_parity() {
     require(rejected_home_block_sub1,"Home defender defense=4 subtype=1 must remain rejected");
 
     // Loose-ball race for side0 clearance: active candidate side0 (player 5), opposing candidate side11 (player 12).
-    FieldPhaseState rf{};rf.side=0;rf.ball_owner=1;rf.ball_x=76;rf.ball_y=84;rf.ball_cell=field_cell_at(76,84);
+    auto rf_ptr=std::make_unique<FieldPhaseState>();auto& rf=*rf_ptr;rf.side=0;rf.ball_owner=1;rf.ball_x=76;rf.ball_y=84;rf.ball_cell=field_cell_at(76,84);
     for(auto& p:rf.roster)p={2,0,300};
     for(auto& p:rf.motion){p.x=200u<<8;p.y=160u<<8;}
     rf.motion[field_motion_index(5)]={static_cast<std::uint16_t>(76u<<8),static_cast<std::uint16_t>(84u<<8),0};
     rf.motion[field_motion_index(12)]={static_cast<std::uint16_t>(160u<<8),static_cast<std::uint16_t>(128u<<8),0};
-    FieldPhaseContent mv{};mv.profiles.speeds.resize(1);mv.geometry.direction_thresholds.fill(65535);
-    PlayerProfileMappings pm{};ClearanceRaceContent rc{};rc.speeds[0]={256,256};
-    const auto raced=resolve_field_loose_ball_race(rf,0,4,pm,mv,rc);
+    auto mv_ptr=std::make_unique<FieldPhaseContent>();mv_ptr->profiles.speeds.resize(1);mv_ptr->geometry.direction_thresholds.fill(65535);
+    auto pm_ptr=std::make_unique<PlayerProfileMappings>();auto rc_ptr=std::make_unique<ClearanceRaceContent>();rc_ptr->speeds[0]={256,256};
+    const auto raced=resolve_field_loose_ball_race(rf,0,4,*pm_ptr,*mv_ptr,*rc_ptr);
     require(raced.active_candidate==5 && raced.opposing_candidate==12 &&
         raced.winner==std::optional<std::uint8_t>{std::uint8_t{5}},
         "Side0 loose-ball clearance race selected unexpected candidates or winner");
 }
 void away_area_action6_race_recovery_and_control_runtime() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.area_attack6=FieldDefenseContent{};
     c.area_attack6->skill_selectors[0]={255,1,1};
     c.area_attack6->moves[0]={{0,7,80,0},{252,14,0,0}};
@@ -1962,11 +2153,16 @@ void away_area_action6_race_recovery_and_control_runtime() {
     auto race=std::make_shared<ClearanceRaceContent>();
     race->speeds.fill({256,256});
     c.pass_race=race;
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);const auto& velocity=*velocity_ptr;
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto alt_data_ptr=std::make_unique<ShotContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
 
-    const auto build_cont=[&](MatchTimingMode mode,std::uint8_t def_count) {
-        MatchRuntimeState m{};
+    const auto build_cont=[&](MatchRuntimeState& m,MatchTimingMode mode,std::uint8_t def_count) {
+        m=MatchRuntimeState{};
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
         m.random_values_known=false;
@@ -2003,130 +2199,143 @@ void away_area_action6_race_recovery_and_control_runtime() {
         m.last_sequence=1200;
         project_field_random_memory(f,m.random_memory);
         validate_phase_session(s);
-        return m;
     };
 
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
         // 1. Winner path: 93 -> 104 -> 106 (script 28) -> 108 -> 113 (script 30) -> control_ready (provisional).
         {
-            auto base=build_cont(mode,1);
-            base.session.current.field.motion[field_motion_index(13)]={
+            build_cont(*cur_ptr,mode,1);auto& cur=*cur_ptr;
+            cur.session.current.field.motion[field_motion_index(13)]={
                 static_cast<std::uint16_t>(179u<<8),static_cast<std::uint16_t>(171u<<8),0};
-            MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+            *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
             if(mode==MatchTimingMode::original_backed) {
-                direct_runtime_rejects_atomically(base,{MatchInputKind::presentation_complete,base.last_sequence+1,0,0},mc);
+                direct_runtime_rejects_atomically(cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
                 mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,128};
             }
-            const auto p104=step_match(base,{MatchInputKind::presentation_complete,base.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);const auto& p104=*step_ptr;
             require(!p104.unsupported && p104.state.session.phase==FieldSessionPhase::area_action6_destination_pending &&
                 p104.state.session.current.field.ball_x==179 && p104.state.session.current.field.ball_y==171 &&
                 p104.state.session.physical_ball_distance62b==std::uint8_t{4} &&
                 p104.state.session.experience->totals[0]==1,
                 p104.diagnostic.empty()?"Action6 93->104 failed":p104.diagnostic.c_str());
+            cur=std::move(step_ptr->state);
 
             mc.field_encounter_observation.reset();
-            auto no_race_data=c;no_race_data.pass_race.reset();
-            auto no_race=mc;no_race.data=no_race_data;
-            direct_runtime_rejects_atomically(p104.state,{MatchInputKind::tick,p104.state.last_sequence+1,0,0},no_race);
+            *alt_data_ptr=c;alt_data_ptr->pass_race.reset();
+            *alt_mc_ptr=mc;alt_mc_ptr->data=*alt_data_ptr;
+            direct_runtime_rejects_atomically(cur,{MatchInputKind::tick,cur.last_sequence+1,0,0},*alt_mc_ptr);
 
-            const auto p106=step_match(p104.state,{MatchInputKind::tick,p104.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::tick,cur.last_sequence+1,0,0},mc);const auto& p106=*step_ptr;
             require(!p106.unsupported && p106.state.session.phase==FieldSessionPhase::area_action6_race_winner &&
                 p106.state.session.current.field.ball_owner==13 && p106.state.session.current.field.side==11 &&
                 p106.events.size()==1 && p106.events[0].presentation.kind==ControlPresentationKind::script &&
                 p106.events[0].presentation.id==28,
                 p106.diagnostic.empty()?"Action6 104->106 winner failed":p106.diagnostic.c_str());
+            cur=std::move(step_ptr->state);
 
             if(mode==MatchTimingMode::original_backed) {
-                direct_runtime_rejects_atomically(p106.state,{MatchInputKind::presentation_complete,p106.state.last_sequence+1,0,0},mc);
+                direct_runtime_rejects_atomically(cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
             }
-            const auto p108=step_match(p106.state,{MatchInputKind::presentation_complete,p106.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);const auto& p108=*step_ptr;
             require(!p108.unsupported && p108.state.session.phase==FieldSessionPhase::area_action6_control_pending,
                 p108.diagnostic.empty()?"Action6 106->108 failed":p108.diagnostic.c_str());
+            cur=std::move(step_ptr->state);
 
             mc.field_encounter_observation.reset();
-            const auto p113=step_match(p108.state,{MatchInputKind::tick,p108.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::tick,cur.last_sequence+1,0,0},mc);const auto& p113=*step_ptr;
             require(!p113.unsupported && p113.state.session.phase==FieldSessionPhase::area_action6_control_ready &&
                 p113.state.session.control->decision_timer==10 && p113.events.size()>=4 &&
                 p113.events[2].presentation.kind==ControlPresentationKind::script &&
                 p113.events[2].presentation.id==30,
                 p113.diagnostic.empty()?"Action6 108->113 control setup failed":p113.diagnostic.c_str());
+            cur=std::move(step_ptr->state);
 
             if(mode==MatchTimingMode::provisional_demo) {
-                const auto polled=step_match(p113.state,{MatchInputKind::tick,p113.state.last_sequence+1,0,0},mc);
+                step_into(*step_ptr,cur,{MatchInputKind::tick,cur.last_sequence+1,0,0},mc);const auto& polled=*step_ptr;
                 require(!polled.unsupported && polled.state.session.phase==FieldSessionPhase::control_ready &&
                     polled.state.session.control->decision_timer==9 && !polled.state.session.action->menu_route,
                     polled.diagnostic.empty()?"Action6 113 did not transition cleanly into control_ready polling":polled.diagnostic.c_str());
             } else {
-                direct_runtime_rejects_atomically(p113.state,{MatchInputKind::tick,p113.state.last_sequence+1,0,0},mc);
+                direct_runtime_rejects_atomically(cur,{MatchInputKind::tick,cur.last_sequence+1,0,0},mc);
             }
         }
 
         // 2. Timeout -> Recovery path (0 defenders -> no XP): 93 -> 104 -> 107 (script 52) -> 109 (script 44) -> 110 -> 113.
         {
-            const auto base=build_cont(mode,0);
-            MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+            build_cont(*cur_ptr,mode,0);auto& cur=*cur_ptr;
+            *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
             if(mode==MatchTimingMode::original_backed) {
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
                 mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,128};
             }
-            const auto p104=step_match(base,{MatchInputKind::presentation_complete,base.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);const auto& p104=*step_ptr;
             require(!p104.unsupported && p104.state.session.phase==FieldSessionPhase::area_action6_destination_pending &&
                 p104.state.session.experience->totals[0]==0,
                 "Action6 0-defender clearance must not award carrier XP");
+            cur=std::move(step_ptr->state);
 
             mc.field_encounter_observation.reset();
-            const auto p107=step_match(p104.state,{MatchInputKind::tick,p104.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::tick,cur.last_sequence+1,0,0},mc);const auto& p107=*step_ptr;
             require(!p107.unsupported && p107.state.session.phase==FieldSessionPhase::area_action6_race_timeout &&
                 p107.events.size()==1 && p107.events[0].presentation.kind==ControlPresentationKind::script &&
                 p107.events[0].presentation.id==52,
                 p107.diagnostic.empty()?"Action6 104->107 timeout failed":p107.diagnostic.c_str());
+            cur=std::move(step_ptr->state);
 
             if(mode==MatchTimingMode::original_backed) {
-                direct_runtime_rejects_atomically(p107.state,{MatchInputKind::presentation_complete,p107.state.last_sequence+1,0,0},mc);
+                direct_runtime_rejects_atomically(cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{1}};
                 mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{5,10};
             }
-            const auto p109=step_match(p107.state,{MatchInputKind::presentation_complete,p107.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);const auto& p109=*step_ptr;
             require(!p109.unsupported && p109.state.session.phase==FieldSessionPhase::area_action6_recovered_owner &&
                 p109.events.size()==1 && p109.events[0].presentation.kind==ControlPresentationKind::script &&
                 p109.events[0].presentation.id==44,
                 p109.diagnostic.empty()?"Action6 107->109 recovery failed":p109.diagnostic.c_str());
+            cur=std::move(step_ptr->state);
 
             mc.field_encounter_observation.reset();
             if(mode==MatchTimingMode::original_backed) {
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{1}};
             }
-            const auto p110=step_match(p109.state,{MatchInputKind::presentation_complete,p109.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::presentation_complete,cur.last_sequence+1,0,0},mc);const auto& p110=*step_ptr;
             require(!p110.unsupported && p110.state.session.phase==FieldSessionPhase::area_action6_recovered_control,
                 p110.diagnostic.empty()?"Action6 109->110 failed":p110.diagnostic.c_str());
+            cur=std::move(step_ptr->state);
 
             mc.field_encounter_observation.reset();
-            const auto p113=step_match(p110.state,{MatchInputKind::tick,p110.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,cur,{MatchInputKind::tick,cur.last_sequence+1,0,0},mc);const auto& p113=*step_ptr;
             require(!p113.unsupported && p113.state.session.phase==FieldSessionPhase::area_action6_control_ready,
                 p113.diagnostic.empty()?"Action6 110->113 failed":p113.diagnostic.c_str());
         }
     }
 }
 void away_own_goal_area_route2_opens_and_completes_defense_menu() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.goal_area_keeper_cells.reset();
     c.area_defense_menu->titles={41,42,43};
     c.area_defense_menu->directions[2]={4,2,6,5};
     c.action_menu->titles={31,33,35};
     c.action_menu->backgrounds={32,34,36};
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);const auto& velocity=*velocity_ptr;
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
 
-    const auto build_away_route2=[&](MatchTimingMode mode,std::uint8_t bx,std::uint8_t by,
+    const auto build_away_route2=[&](MatchRuntimeState& out_m,MatchTimingMode mode,std::uint8_t bx,std::uint8_t by,
         std::uint8_t facing,std::uint8_t keeper_penalty,bool with_defender,bool with_hdc) {
-        MatchRuntimeState m{};
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
         m.random_values_known=false;
@@ -2161,21 +2370,21 @@ void away_own_goal_area_route2_opens_and_completes_defense_menu() {
         if(with_hdc)s.human_defense_choices=HumanDefenseChoices{};
         m.last_sequence=1191;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
         // 1. Empty defender prefix: 65 -> 68 (keeper_area_choices_done), no RNG or keeper cells read.
         {
-            const auto base=build_away_route2(mode,196,124,64,24,false,false);
-            MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+            build_away_route2(*cur_ptr,mode,196,124,64,24,false,false);const auto& base=*cur_ptr;
+            *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
             const MatchInput ack{MatchInputKind::presentation_complete,base.last_sequence+1,0,0};
             if(mode==MatchTimingMode::original_backed) {
                 direct_runtime_rejects_atomically(base,ack,mc);
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{1}};
             }
-            const auto p68=step_match(base,ack,mc);
+            step_into(*step_ptr,base,ack,mc);const auto& p68=*step_ptr;
             require(!p68.unsupported && p68.state.session.phase==FieldSessionPhase::keeper_area_choices_done &&
                 p68.state.session.action->menu_route==2 && p68.state.session.current.field.side==11 &&
                 !p68.state.session.current.field.selected_defenders &&
@@ -2186,21 +2395,21 @@ void away_own_goal_area_route2_opens_and_completes_defense_menu() {
                 p68.events.size()==3 && p68.events[0].presentation.id==63 &&
                 p68.events[1].presentation.id==65 && p68.events[2].presentation.kind==ControlPresentationKind::clear_overlay,
                 p68.diagnostic.empty()?"Away route2 empty phase 65 failed to open phase 68":p68.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(p68.state);
+            direct_codecs_into(*scratch_ptr,p68.state);
         }
 
         // 2. Active home defender id=2: 65 -> 69 -> 70 -> 71 -> 70 -> 72 without RNG on 65.
         {
-            const auto base=build_away_route2(mode,188,112,0,0,true,false);
-            MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+            build_away_route2(*cur_ptr,mode,188,112,0,0,true,false);const auto& base=*cur_ptr;
+            *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
             const MatchInput ack{MatchInputKind::presentation_complete,base.last_sequence+1,0,0};
             if(mode==MatchTimingMode::original_backed) {
                 mc.away_area_menu_observation=ClassicAwayAreaMenuObservation{
                     FieldEncounterPresentation{0,0,std::uint8_t{1}},std::uint8_t{7},std::array<std::uint8_t,4>{}};
-                auto no_blink=mc;no_blink.away_area_menu_observation->blink620.reset();
-                direct_runtime_rejects_atomically(base,ack,no_blink);
+                *alt_mc_ptr=mc;alt_mc_ptr->away_area_menu_observation->blink620.reset();
+                direct_runtime_rejects_atomically(base,ack,*alt_mc_ptr);
             }
-            const auto p69=step_match(base,ack,mc);
+            step_into(*step_ptr,base,ack,mc);const auto& p69=*step_ptr;
             require(!p69.unsupported && p69.state.session.phase==FieldSessionPhase::keeper_area_defense_ready &&
                 p69.state.session.action->menu_route==2 && p69.state.session.current.field.selected_defenders==1 &&
                 p69.state.session.scheduling->selected_ids[0]==2 &&
@@ -2210,33 +2419,36 @@ void away_own_goal_area_route2_opens_and_completes_defense_menu() {
                 p69.events[2].presentation.id==18 && p69.events[3].presentation.id==29 &&
                 p69.events[4].presentation.id==43,
                 p69.diagnostic.empty()?"Away route2 nonempty phase 65 failed to open phase 69":p69.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(p69.state);
+            direct_codecs_into(*cur_ptr,p69.state);
 
-            const auto polled=step_match(p69.state,{MatchInputKind::tick,p69.state.last_sequence+1,0,4},mc);
+            step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,4},mc);const auto& polled=*step_ptr;
             require(!polled.unsupported && polled.state.session.phase==FieldSessionPhase::keeper_area_defense_poll &&
                 polled.state.session.area_defense->actions[0]==6,
                 polled.diagnostic.empty()?"Away route2 poll did not select action 6":polled.diagnostic.c_str());
+            *cur_ptr=std::move(step_ptr->state);
 
-            const auto confirmed=step_match(polled.state,{MatchInputKind::tick,polled.state.last_sequence+1,0,128},mc);
+            step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,128},mc);const auto& confirmed=*step_ptr;
             require(!confirmed.unsupported && confirmed.state.session.phase==FieldSessionPhase::keeper_area_defense_preparation &&
                 confirmed.state.retained_defense_action==std::uint8_t{6},
                 confirmed.diagnostic.empty()?"Away route2 confirm did not enter preparation 71":confirmed.diagnostic.c_str());
+            *cur_ptr=std::move(step_ptr->state);
 
-            const auto reg=step_match(confirmed.state,{MatchInputKind::tick,confirmed.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,0},mc);const auto& reg=*step_ptr;
             require(!reg.unsupported && reg.state.session.phase==FieldSessionPhase::keeper_area_defense_poll &&
                 reg.state.session.action->cursor==1,
                 reg.diagnostic.empty()?"Away route2 register did not advance cursor":reg.diagnostic.c_str());
+            *cur_ptr=std::move(step_ptr->state);
 
-            const auto done=step_match(reg.state,{MatchInputKind::tick,reg.state.last_sequence+1,0,128},mc);
+            step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,128},mc);const auto& done=*step_ptr;
             require(!done.unsupported && done.state.session.phase==FieldSessionPhase::keeper_area_defense_complete &&
                 done.state.retained_defense_action==std::uint8_t{6},
                 done.diagnostic.empty()?"Away route2 completion did not enter phase 72":done.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(done.state);
+            direct_codecs_into(*scratch_ptr,done.state);
         }
     }
 }
 void unopposed_area_shot_retained_defense_action_guard() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.contact=ContactPreludeContent{};
     c.contact->field_elapsed.fill(1);c.contact->field_elapsed[13]=2;
     c.contact->defender_status.fill(4);c.contact->defender_status[6]=7;
@@ -2244,8 +2456,12 @@ void unopposed_area_shot_retained_defense_action_guard() {
     c.contact->keeper_elapsed[1]=2;c.contact->keeper_elapsed[3]=3;c.contact->keeper_elapsed[5]=4;
     c.initial_area_actions=InitialAreaActionContent{};
     c.initial_area_actions->empty_elapsed={8,9,10,0,0,0};
-    const auto base_home=[&](std::optional<std::uint8_t> retained) {
-        MatchRuntimeState m{};
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    const auto base_home=[&](MatchRuntimeState& out_m,std::optional<std::uint8_t> retained) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1565946979u;
         m.retained_defense_action=retained;
         m.ball_fraction=MatchBallFraction{0,0};
@@ -2273,10 +2489,10 @@ void unopposed_area_shot_retained_defense_action_guard() {
         for(auto& p:f.motion){p.x=100u<<8;p.y=120u<<8;p.status=0;}
         m.last_sequence=2054;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
-    const auto base_away=[&](std::optional<std::uint8_t> retained) {
-        MatchRuntimeState m{};
+    const auto base_away=[&](MatchRuntimeState& out_m,std::optional<std::uint8_t> retained) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1565946979u;
         m.retained_defense_action=retained;
         m.ball_fraction=MatchBallFraction{0,0};
@@ -2304,14 +2520,14 @@ void unopposed_area_shot_retained_defense_action_guard() {
         for(auto& p:f.motion){p.x=100u<<8;p.y=120u<<8;p.status=0;}
         m.last_sequence=2054;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
-    MatchContent mc{};mc.data=c;
+    mc_ptr->data=c;const auto& mc=*mc_ptr;
     // 1. Valid unopposed retained 043D <= 6 advances 93 -> 45 through $9095 contact prelude.
     {
-        const auto m=base_home(std::uint8_t{6});
-        const auto out=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
+        base_home(*cur_ptr,std::uint8_t{6});const auto& m=*cur_ptr;
+        step_into(*step_ptr,m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);const auto& out=*step_ptr;
         require(!out.unsupported && out.state.session.phase==FieldSessionPhase::shot_approach_ready &&
             out.state.session.current.clock.remaining==135 && out.state.session.current.field.elapsed==2 &&
             out.state.session.current.field.motion[field_motion_index(13)].status==7 &&
@@ -2319,8 +2535,8 @@ void unopposed_area_shot_retained_defense_action_guard() {
             out.diagnostic.empty()?"Unopposed home area continuation rejected valid 043D==6":out.diagnostic.c_str());
     }
     {
-        const auto m=base_away(std::uint8_t{6});
-        const auto out=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
+        base_away(*cur_ptr,std::uint8_t{6});const auto& m=*cur_ptr;
+        step_into(*step_ptr,m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);const auto& out=*step_ptr;
         require(!out.unsupported && out.state.session.phase==FieldSessionPhase::shot_approach_ready &&
             out.state.session.current.clock.remaining==135 && out.state.session.current.field.elapsed==2 &&
             out.state.session.current.field.motion[field_motion_index(2)].status==7,
@@ -2332,8 +2548,8 @@ void unopposed_area_shot_retained_defense_action_guard() {
         const auto expected_status=static_cast<std::uint8_t>(action+1u);
         const auto expected_clock=static_cast<std::uint8_t>(137u-expected_elapsed);
         {
-            const auto m=base_home(action);
-            const auto out=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
+            base_home(*cur_ptr,action);const auto& m=*cur_ptr;
+            step_into(*step_ptr,m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);const auto& out=*step_ptr;
             require(!out.unsupported && out.state.session.phase==FieldSessionPhase::shot_approach_ready &&
                 out.state.session.current.clock.remaining==expected_clock &&
                 out.state.session.current.field.elapsed==expected_elapsed &&
@@ -2342,8 +2558,8 @@ void unopposed_area_shot_retained_defense_action_guard() {
                 out.diagnostic.empty()?"Unopposed home area continuation rejected valid 043D in 7..9":out.diagnostic.c_str());
         }
         {
-            const auto m=base_away(action);
-            const auto out=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
+            base_away(*cur_ptr,action);const auto& m=*cur_ptr;
+            step_into(*step_ptr,m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);const auto& out=*step_ptr;
             require(!out.unsupported && out.state.session.phase==FieldSessionPhase::shot_approach_ready &&
                 out.state.session.current.clock.remaining==expected_clock &&
                 out.state.session.current.field.elapsed==expected_elapsed &&
@@ -2353,9 +2569,11 @@ void unopposed_area_shot_retained_defense_action_guard() {
     }
     // 2. Out-of-range 043D == 10 (> 9) or unknown 043D rejects atomically with defense_action_state (never substitutes 0..9).
     for(const auto invalid_43d:{std::optional<std::uint8_t>{std::uint8_t{10}},std::optional<std::uint8_t>{}}) {
-        for(const auto& m:{base_home(invalid_43d),base_away(invalid_43d)}) {
+        for(const bool is_away:{false,true}) {
+            if(is_away)base_away(*cur_ptr,invalid_43d);else base_home(*cur_ptr,invalid_43d);
+            const auto& m=*cur_ptr;
             const auto before=saved(m);
-            const auto out=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);const auto& out=*step_ptr;
             require(out.unsupported==UnsupportedCapability::defense_action_state &&
                 saved(out.state)==before && out.events.empty(),
                 "Unopposed area continuation did not reject unverified/missing 043D atomically with defense_action_state");
@@ -2363,14 +2581,19 @@ void unopposed_area_shot_retained_defense_action_guard() {
     }
 }
 void keeper_area_recovered_owner_routes_inside_and_outside_goal_area() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.movement=FieldPhaseContent{};
     c.movement->profiles.speeds.resize(1);
     c.movement->geometry.direction_thresholds.fill(65535);
-    MatchContent mc{};mc.data=c;
+    auto mc_ptr=std::make_unique<MatchContent>();mc_ptr->data=c;const auto& mc=*mc_ptr;
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto m94_ptr=std::make_unique<MatchRuntimeState>();
+    auto s95_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
 
-    const auto make_94=[&](MatchTimingMode mode,std::uint8_t ball_x,std::uint8_t ball_y,std::uint8_t owner_id,std::uint8_t game_mode) {
-        MatchRuntimeState m{};
+    const auto make_94=[&](MatchRuntimeState& out_m,MatchTimingMode mode,std::uint8_t ball_x,std::uint8_t ball_y,std::uint8_t owner_id,std::uint8_t game_mode) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
         m.random_values_known=mode==MatchTimingMode::original_backed;
@@ -2408,31 +2631,32 @@ void keeper_area_recovered_owner_routes_inside_and_outside_goal_area() {
         for(auto& p:f.motion)p={static_cast<std::uint16_t>(unsigned(ball_x)<<8),static_cast<std::uint16_t>(unsigned(ball_y)<<8),0};
         m.last_sequence=2119;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
     // 1. Inside goal area (94 -> 95 -> keeper_area_prepared, mirroring v6-r15 step 2119..2120).
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
-        const auto m94=make_94(mode,48,128,1,0);
-        MatchContent step94_c=mc;
+        make_94(*m94_ptr,mode,48,128,1,0);const auto& m94=*m94_ptr;
+        *alt_mc_ptr=mc;
         if(mode==MatchTimingMode::original_backed) {
-            step94_c.field_encounter_observation=FieldEncounterObservation{};
-            step94_c.field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,128};
+            alt_mc_ptr->field_encounter_observation=FieldEncounterObservation{};
+            alt_mc_ptr->field_encounter_observation->random_values=std::array<std::uint8_t,2>{0,128};
         }
-        const auto s95=step_match(m94,client_input(m94,0,0),step94_c);
+        step_into(*step_ptr,m94,client_input(m94,0,0),*alt_mc_ptr);const auto& s95=*step_ptr;
         require(!s95.unsupported && s95.state.session.phase==FieldSessionPhase::keeper_area_recovered_owner &&
             !s95.state.session.action->action && !s95.state.session.action->menu_route &&
             in_field_goal_area(s95.state.session.current.field.ball_x,s95.state.session.current.field.ball_y) &&
             s95.events.size()==1 && s95.events[0].presentation.kind==ControlPresentationKind::script &&
             s95.events[0].presentation.id==44,
             s95.diagnostic.empty()?"94->95 inside goal area failed":s95.diagnostic.c_str());
+        *s95_ptr=std::move(step_ptr->state);const auto& s95_s=*s95_ptr;
 
-        const auto before_bad=saved(s95.state);
-        const auto bad_kind=step_match(s95.state,{MatchInputKind::presentation_complete,s95.state.last_sequence+1,0,0},mc);
+        const auto before_bad=saved(s95_s);
+        step_into(*step_ptr,s95_s,{MatchInputKind::presentation_complete,s95_s.last_sequence+1,0,0},mc);const auto& bad_kind=*step_ptr;
         require(bad_kind.unsupported==UnsupportedCapability::action && saved(bad_kind.state)==before_bad &&
             bad_kind.events.empty(),"Phase 95 inside goal area must reject presentation_complete atomically");
 
-        const auto s65=step_match(s95.state,client_input(s95.state,0,0),mc);
+        step_into(*step_ptr,s95_s,client_input(s95_s,0,0),mc);const auto& s65=*step_ptr;
         require(!s65.unsupported && s65.state.session.phase==FieldSessionPhase::keeper_area_prepared &&
             s65.state.session.action && s65.state.session.keeper_area &&
             s65.state.session.action->menu_route==(s65.state.session.current.field.side==0?std::uint8_t{2}:std::uint8_t{1}),
@@ -2440,12 +2664,12 @@ void keeper_area_recovered_owner_routes_inside_and_outside_goal_area() {
     }
     // Original-backed inside goal area with uninitialized ball_variant and unknown RNG must reject atomically.
     {
-        auto m95=make_94(MatchTimingMode::original_backed,48,128,1,0);
-        m95.session=advance_session_area_result_recovery(m95.session,c.field_players,*c.movement).state;
+        make_94(*m94_ptr,MatchTimingMode::original_backed,48,128,1,0);auto& m95=*m94_ptr;
+        dk_area_rec_into(m95.session,m95.session,c.field_players,*c.movement);
         m95.session.recovery->ball_variant=0;
         m95.random_values_known=false;
         const auto before=saved(m95);
-        const auto rejected=step_match(m95,client_input(m95,0,0),mc);
+        step_into(*step_ptr,m95,client_input(m95,0,0),mc);const auto& rejected=*step_ptr;
         require(rejected.unsupported==UnsupportedCapability::random_state &&
             saved(rejected.state)==before && rejected.events.empty(),
             "Original phase 95 inside goal area with ball_variant==0 must reject unknown RNG atomically");
@@ -2455,33 +2679,34 @@ void keeper_area_recovered_owner_routes_inside_and_outside_goal_area() {
     for(const std::uint8_t owner_id:{std::uint8_t{4},std::uint8_t{14}}) {
         for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
             const std::uint8_t start_x=owner_id<11?std::uint8_t{76}:std::uint8_t{180};
-            const auto m94=make_94(mode,start_x,128,owner_id,0);
-            MatchContent step94_c=mc;
-            step94_c.field_encounter_observation=FieldEncounterObservation{};
-            step94_c.field_encounter_observation->random_values=std::array<std::uint8_t,2>{
+            make_94(*m94_ptr,mode,start_x,128,owner_id,0);const auto& m94=*m94_ptr;
+            *alt_mc_ptr=mc;
+            alt_mc_ptr->field_encounter_observation=FieldEncounterObservation{};
+            alt_mc_ptr->field_encounter_observation->random_values=std::array<std::uint8_t,2>{
                 static_cast<std::uint8_t>(owner_id<11?0u:128u),
                 static_cast<std::uint8_t>(owner_id<11?3u:0x83u)};
-            const auto s95=step_match(m94,client_input(m94,0,0),step94_c);
+            step_into(*step_ptr,m94,client_input(m94,0,0),*alt_mc_ptr);const auto& s95=*step_ptr;
             require(!s95.unsupported && s95.state.session.phase==FieldSessionPhase::keeper_area_recovered_owner &&
                 !in_field_goal_area(s95.state.session.current.field.ball_x,s95.state.session.current.field.ball_y),
                 s95.diagnostic.empty()?"94->95 outside goal area setup failed":s95.diagnostic.c_str());
+            *s95_ptr=std::move(step_ptr->state);const auto& s95_s=*s95_ptr;
 
             if(mode==MatchTimingMode::original_backed) {
-                const auto before=saved(s95.state);
-                const auto missing_pres=step_match(s95.state,client_input(s95.state,0,0),mc);
+                const auto before=saved(s95_s);
+                step_into(*step_ptr,s95_s,client_input(s95_s,0,0),mc);const auto& missing_pres=*step_ptr;
                 require(missing_pres.unsupported==UnsupportedCapability::presentation &&
                     saved(missing_pres.state)==before && missing_pres.events.empty(),
                     "Original phase 95 outside goal area must reject missing presentation atomically");
             }
 
-            MatchContent step95_c=mc;
-            const auto side=s95.state.session.current.field.side;
+            *alt_mc_ptr=mc;
+            const auto side=s95_s.session.current.field.side;
             if(mode==MatchTimingMode::original_backed) {
-                step95_c.field_encounter_observation=FieldEncounterObservation{};
-                step95_c.field_encounter_observation->presentation=FieldEncounterPresentation{
+                alt_mc_ptr->field_encounter_observation=FieldEncounterObservation{};
+                alt_mc_ptr->field_encounter_observation->presentation=FieldEncounterPresentation{
                     static_cast<std::uint8_t>(side?0:64),0,std::uint8_t{1}};
             }
-            const auto sc=step_match(s95.state,client_input(s95.state,0,0),step95_c);
+            step_into(*step_ptr,s95_s,client_input(s95_s,0,0),*alt_mc_ptr);const auto& sc=*step_ptr;
             require(!sc.unsupported && sc.state.session.phase==FieldSessionPhase::control_ready &&
                 sc.state.session.control->facing==(side?0:64) &&
                 sc.state.session.scheduling->selected_ids[0]==(side?std::uint8_t{2}:std::uint8_t{18}) &&
@@ -2492,26 +2717,33 @@ void keeper_area_recovered_owner_routes_inside_and_outside_goal_area() {
 
     // 3. Story gate (game_mode == 4, side == 0, non-keeper, carrier_x >= 128) routes 95 -> story_transition.
     {
-        auto m95=make_94(MatchTimingMode::provisional_demo,76,128,4,4);
-        m95.session=advance_session_area_result_recovery(m95.session,c.field_players,*c.movement).state;
+        make_94(*m94_ptr,MatchTimingMode::provisional_demo,76,128,4,4);auto& m95=*m94_ptr;
+        dk_area_rec_into(m95.session,m95.session,c.field_players,*c.movement);
         auto& f=m95.session.current.field;
         f.ball_x=140;f.ball_y=128;f.ball_cell=field_cell_at(140,128);
         f.motion[field_motion_index(f.ball_owner)].x=static_cast<std::uint16_t>(140u<<8);
         m95.retained_defense_action.reset();
-        const auto st=step_match(m95,client_input(m95,0,0),mc);
+        step_into(*step_ptr,m95,client_input(m95,0,0),mc);const auto& st=*step_ptr;
         require(!st.unsupported && st.state.session.phase==FieldSessionPhase::story_transition,
             st.diagnostic.empty()?"95->story_transition failed":st.diagnostic.c_str());
     }
 }
 void control_added_time_resumes_to_field_round_pending_under_lifecycle() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.world_step=WorldStepContent{};
     c.world_step->stamina_curve.fill(std::uint16_t{300});
     c.world_step->chase_speeds.fill(std::uint8_t{1});
-    MatchContent mc{};mc.data=c;
+    auto mc_ptr=std::make_unique<MatchContent>();mc_ptr->data=c;const auto& mc=*mc_ptr;
+    auto bad_c_ptr=std::make_unique<MatchContent>();
+    auto alt_data_ptr=std::make_unique<ShotContent>();
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto m10_ptr=std::make_unique<MatchRuntimeState>();
+    auto s14_ptr=std::make_unique<MatchRuntimeState>();
+    auto strict_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
 
-    const auto make_10=[&]() {
-        MatchRuntimeState m{};
+    const auto make_10=[&](MatchRuntimeState& out_m) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=MatchTimingMode::provisional_demo;
         m.demo_rng=1565946979u;
         m.retained_defense_action=std::uint8_t{4};
@@ -2534,27 +2766,28 @@ void control_added_time_resumes_to_field_round_pending_under_lifecycle() {
         for(auto& p:f.motion)p={static_cast<std::uint16_t>(120u<<8),static_cast<std::uint16_t>(128u<<8),0};
         m.last_sequence=100;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
-    const auto m10=make_10();
-    const auto s14=step_match(m10,client_input(m10,0,0),mc);
+    make_10(*m10_ptr);const auto& m10=*m10_ptr;
+    step_into(*step_ptr,m10,client_input(m10,0,0),mc);const auto& s14=*step_ptr;
     require(!s14.unsupported && s14.state.session.phase==FieldSessionPhase::control_added_time &&
         s14.state.session.current.clock.remaining==0 &&
         s14.state.session.current.field.elapsed==1,
         s14.diagnostic.empty()?"10->14 control_added_time entry failed":s14.diagnostic.c_str());
+    *s14_ptr=std::move(step_ptr->state);const auto& s14_s=*s14_ptr;
 
     // Atomic rejections on phase 14 (missing world_step, malformed ack, or original_backed mode).
     {
-        auto no_world=c;no_world.world_step.reset();
-        MatchContent bad_c{};bad_c.data=no_world;
-        direct_runtime_rejects_atomically(s14.state,client_input(s14.state,0,0),bad_c);
-        direct_runtime_rejects_atomically(s14.state,{MatchInputKind::presentation_complete,s14.state.last_sequence+1,1,0},mc);
-        auto strict=s14.state;strict.mode=MatchTimingMode::original_backed;strict.demo_rng=0;
-        direct_runtime_rejects_atomically(strict,client_input(strict,0,0),mc);
+        *alt_data_ptr=c;alt_data_ptr->world_step.reset();
+        *bad_c_ptr=MatchContent{};bad_c_ptr->data=*alt_data_ptr;
+        direct_runtime_rejects_atomically(s14_s,client_input(s14_s,0,0),*bad_c_ptr);
+        direct_runtime_rejects_atomically(s14_s,{MatchInputKind::presentation_complete,s14_s.last_sequence+1,1,0},mc);
+        *strict_ptr=s14_s;strict_ptr->mode=MatchTimingMode::original_backed;strict_ptr->demo_rng=0;
+        direct_runtime_rejects_atomically(*strict_ptr,client_input(*strict_ptr,0,0),mc);
     }
 
-    const auto s13=step_match(s14.state,client_input(s14.state,0,0),mc);
+    step_into(*step_ptr,s14_s,client_input(s14_s,0,0),mc);const auto& s13=*step_ptr;
     require(!s13.unsupported && s13.state.session.phase==FieldSessionPhase::field_round_pending &&
         s13.state.session.current.clock.script_flags==128 &&
         s13.state.session.current.clock.ball_mode==128 &&
@@ -2563,24 +2796,27 @@ void control_added_time_resumes_to_field_round_pending_under_lifecycle() {
         !s13.events.empty(),
         s13.diagnostic.empty()?"14->13 resume_control_added_time via tick failed":s13.diagnostic.c_str());
 
-    const auto s13_ack=step_match(s14.state,{MatchInputKind::presentation_complete,s14.state.last_sequence+1,0,0},mc);
+    step_into(*step_ptr,s14_s,{MatchInputKind::presentation_complete,s14_s.last_sequence+1,0,0},mc);const auto& s13_ack=*step_ptr;
     require(!s13_ack.unsupported && s13_ack.state.session.phase==FieldSessionPhase::field_round_pending,
         s13_ack.diagnostic.empty()?"14->13 via presentation_complete failed":s13_ack.diagnostic.c_str());
 }
 void boundary_restart_delivery_ready_consumes_retained_062b_and_fractions() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.movement=FieldPhaseContent{};
     c.movement->profiles.speeds.resize(1);
     c.movement->geometry.direction_thresholds.fill(65535);
     c.control_movement=ControlMovementContent{};
     c.control_movement->carrier_speeds.fill(256);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
-    MatchContent mc{};mc.data=c;mc.ball_velocity=velocity;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);
+    auto mc_ptr=std::make_unique<MatchContent>();mc_ptr->data=c;mc_ptr->ball_velocity=*velocity_ptr;auto& mc=*mc_ptr;
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
 
-    const auto make_546=[&](MatchTimingMode mode,BoundaryRestartCaller caller,
+    const auto make_546=[&](MatchRuntimeState& out_m,MatchTimingMode mode,BoundaryRestartCaller caller,
                             std::optional<MatchBallFraction> fraction,
                             std::optional<std::uint8_t> retained62b) {
-        MatchRuntimeState m{};
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1565946979u:0u;
         m.ball_fraction=fraction;
@@ -2623,7 +2859,7 @@ void boundary_restart_delivery_ready_consumes_retained_062b_and_fractions() {
         for(auto& p:f.motion)p={static_cast<std::uint16_t>(142u<<8),static_cast<std::uint16_t>(128u<<8),0};
         m.last_sequence=3072;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
     // 1. Provisional lifecycle throw_in and goal_kick at phase 546 consume retained physical $062B
@@ -2631,8 +2867,8 @@ void boundary_restart_delivery_ready_consumes_retained_062b_and_fractions() {
     for(const auto caller:{BoundaryRestartCaller::throw_in,BoundaryRestartCaller::goal_kick}) {
         for(const auto& frac:{std::optional<MatchBallFraction>{MatchBallFraction{17,211}},
                               std::optional<MatchBallFraction>{}}) {
-            const auto m=make_546(MatchTimingMode::provisional_demo,caller,frac,std::uint8_t{11});
-            const auto out=step_match(m,client_input(m,0,0),mc);
+            make_546(*cur_ptr,MatchTimingMode::provisional_demo,caller,frac,std::uint8_t{11});const auto& m=*cur_ptr;
+            step_into(*step_ptr,m,client_input(m,0,0),mc);const auto& out=*step_ptr;
             require(!out.unsupported && out.state.session.phase==FieldSessionPhase::restart_flight_ready &&
                 out.state.session.shot_flight && out.state.session.shot_flight->distance==11 &&
                 out.state.session.ball_trajectory &&
@@ -2644,17 +2880,18 @@ void boundary_restart_delivery_ready_consumes_retained_062b_and_fractions() {
                 out.diagnostic.empty()?"Phase 546 restart delivery failed":out.diagnostic.c_str());
         }
         // Missing physical $062B rejects atomically (never fabricates $062B).
-        const auto no62b=make_546(MatchTimingMode::provisional_demo,caller,MatchBallFraction{0,0},std::nullopt);
-        direct_runtime_rejects_atomically(no62b,client_input(no62b,0,0),mc);
+        make_546(*cur_ptr,MatchTimingMode::provisional_demo,caller,MatchBallFraction{0,0},std::nullopt);
+        direct_runtime_rejects_atomically(*cur_ptr,client_input(*cur_ptr,0,0),mc);
         // Strict original_backed still rejects without explicit boundary_restart_observation.
-        const auto strict=make_546(MatchTimingMode::original_backed,caller,MatchBallFraction{17,211},std::uint8_t{11});
-        direct_runtime_rejects_atomically(strict,client_input(strict,0,0),mc);
+        make_546(*cur_ptr,MatchTimingMode::original_backed,caller,MatchBallFraction{17,211},std::uint8_t{11});
+        direct_runtime_rejects_atomically(*cur_ptr,client_input(*cur_ptr,0,0),mc);
     }
 
     // 2. Lifecycle control_ready and field_round_pending preserve ball_fraction across ordinary rounds.
     {
-        auto mctrl=make_546(MatchTimingMode::provisional_demo,BoundaryRestartCaller::throw_in,
-                            MatchBallFraction{17,211},std::uint8_t{11});
+        make_546(*cur_ptr,MatchTimingMode::provisional_demo,BoundaryRestartCaller::throw_in,
+                 MatchBallFraction{17,211},std::uint8_t{11});
+        auto& mctrl=*cur_ptr;
         mctrl.session.phase=FieldSessionPhase::control_ready;
         mctrl.session.boundary_restart.reset();
         mctrl.session.area_ai_target.reset();
@@ -2664,27 +2901,27 @@ void boundary_restart_delivery_ready_consumes_retained_062b_and_fractions() {
         f.ball_owner=7;f.ball_x=204;f.ball_y=174;f.ball_cell=field_cell_at(204,174);
         f.motion[field_motion_index(7)].x=static_cast<std::uint16_t>((204u<<8)|17u);
         f.motion[field_motion_index(7)].y=static_cast<std::uint16_t>((174u<<8)|211u);
-        const auto ticked=step_match(mctrl,client_input(mctrl,4,0),mc);
+        step_into(*step_ptr,mctrl,client_input(mctrl,4,0),mc);const auto& ticked=*step_ptr;
         require(!ticked.unsupported && ticked.state.session.phase==FieldSessionPhase::control_clock_pending &&
             ticked.state.ball_fraction && ticked.state.ball_fraction->x==17 &&
             ticked.state.ball_fraction->y==211,
             ticked.diagnostic.empty()?"Control polling dropped lifecycle ball_fraction":ticked.diagnostic.c_str());
 
-        auto mround=ticked.state;
+        *cur_ptr=std::move(step_ptr->state);auto& mround=*cur_ptr;
         mround.session.phase=FieldSessionPhase::field_round_pending;
         mround.session.current.field.selected_defenders=1;
         mround.session.scheduling->selected_ids={18,0,0,0,0};
         mc.data->world_step=WorldStepContent{};
         mc.data->world_step->stamina_curve.fill(std::uint16_t{300});
         mc.data->world_step->chase_speeds.fill(std::uint8_t{1});
-        const auto rounded=step_match(mround,client_input(mround,0,0),mc);
+        step_into(*step_ptr,mround,client_input(mround,0,0),mc);const auto& rounded=*step_ptr;
         require(!rounded.unsupported && rounded.state.ball_fraction &&
             rounded.state.ball_fraction->x==17 && rounded.state.ball_fraction->y==211,
             rounded.diagnostic.empty()?"Field round dropped lifecycle ball_fraction":rounded.diagnostic.c_str());
     }
 }
 void lifecycle_retains_physical_043d_across_control_and_keeper_event() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.movement=FieldPhaseContent{};
     c.movement->profiles.speeds.resize(1);
     c.movement->geometry.direction_thresholds.fill(65535);
@@ -2709,17 +2946,22 @@ void lifecycle_retains_physical_043d_across_control_and_keeper_event() {
         for(unsigned i=0;i<10;++i)row[i]=static_cast<std::uint8_t>(i);
     c.classic_progression=progression;
 
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+
     // 1. Fresh Classic creation initializes retained physical $043D = 0; legacy creation keeps nullopt.
     {
-        MatchContent mc{};mc.data=c;
-        const auto created=create_first_match(3,mc);
+        *mc_ptr=MatchContent{};mc_ptr->data=c;const auto& mc=*mc_ptr;
+        dk_create_first_into(*step_ptr,3,mc);const auto& created=*step_ptr;
         require(!created.unsupported && created.state.retained_defense_action==std::uint8_t{0},
             created.diagnostic.empty()?"Fresh Classic kickoff did not initialize physical 043D":created.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(created.state);
+        direct_codecs_into(*scratch_ptr,created.state);
 
-        auto legacy_mc=mc;
-        legacy_mc.data->classic_progression.reset();
-        const auto legacy=create_first_match(3,legacy_mc);
+        *alt_mc_ptr=mc;alt_mc_ptr->data->classic_progression.reset();
+        dk_create_first_into(*step_ptr,3,*alt_mc_ptr);const auto& legacy=*step_ptr;
         require(!legacy.unsupported && !legacy.state.retained_defense_action,
             "Non-lifecycle kickoff unexpectedly fabricated physical 043D");
     }
@@ -2727,8 +2969,8 @@ void lifecycle_retains_physical_043d_across_control_and_keeper_event() {
     // 2. control_ready preserves physical $043D when lifecycle is active (even with selected_defenders > 0),
     //    while preserving strict legacy reset when lifecycle is absent.
     {
-        MatchContent mc{};mc.data=c;
-        auto base=create_first_match(3,mc).state;
+        *mc_ptr=MatchContent{};mc_ptr->data=c;const auto& mc=*mc_ptr;
+        dk_create_first_into(*step_ptr,3,mc);*cur_ptr=std::move(step_ptr->state);auto& base=*cur_ptr;
         base.session.phase=FieldSessionPhase::control_ready;
         base.session.lifecycle->stage=ClassicMatchLifecycleStage::timed_match;
         base.session.lifecycle->opening44f=std::uint8_t{0};
@@ -2744,29 +2986,28 @@ void lifecycle_retains_physical_043d_across_control_and_keeper_event() {
         base.session.current.field.selected_defenders=1;
         base.session.scheduling->selected_ids={18,0,0,0,0};
         base.retained_defense_action=std::uint8_t{8};
-        base=direct_keeper_prefix_codecs(base);
+        direct_codecs_into(base,base);
 
-        const auto ticked=step_match(base,client_input(base,4,0),mc);
+        step_into(*step_ptr,base,client_input(base,4,0),mc);const auto& ticked=*step_ptr;
         require(!ticked.unsupported && ticked.state.session.phase==FieldSessionPhase::control_clock_pending &&
             ticked.state.retained_defense_action==std::uint8_t{8},
             ticked.diagnostic.empty()?"Lifecycle control_ready dropped retained physical 043D":ticked.diagnostic.c_str());
 
-        auto legacy_menu=base;
-        legacy_menu.session.phase=FieldSessionPhase::action_menu_pending;
-        auto legacy_mc=mc;
-        legacy_mc.data->field_encounter_flow.reset();
-        legacy_mc.data->ai_field_choice.reset();
-        const auto life_menu=step_match(legacy_menu,client_input(legacy_menu,0,0),legacy_mc);
+        base.session.phase=FieldSessionPhase::action_menu_pending;
+        *alt_mc_ptr=mc;
+        alt_mc_ptr->data->field_encounter_flow.reset();
+        alt_mc_ptr->data->ai_field_choice.reset();
+        step_into(*step_ptr,base,client_input(base,0,0),*alt_mc_ptr);const auto& life_menu=*step_ptr;
         require(!life_menu.unsupported && life_menu.state.session.phase==FieldSessionPhase::human_action_menu &&
             life_menu.state.retained_defense_action==std::uint8_t{8},
             life_menu.diagnostic.empty()?"Lifecycle action_menu_pending dropped retained physical 043D":life_menu.diagnostic.c_str());
 
-        legacy_menu.session.lifecycle.reset();
-        legacy_menu.session.campaign.reset();
-        legacy_menu.session.human_defense_choices.reset();
-        legacy_menu.session.physical_ball_distance62b.reset();
-        legacy_menu.retained_defense_action=std::uint8_t{2};
-        const auto legacy_ticked=step_match(legacy_menu,client_input(legacy_menu,0,0),legacy_mc);
+        base.session.lifecycle.reset();
+        base.session.campaign.reset();
+        base.session.human_defense_choices.reset();
+        base.session.physical_ball_distance62b.reset();
+        base.retained_defense_action=std::uint8_t{2};
+        step_into(*step_ptr,base,client_input(base,0,0),*alt_mc_ptr);const auto& legacy_ticked=*step_ptr;
         require(!legacy_ticked.unsupported && legacy_ticked.state.session.phase==FieldSessionPhase::human_action_menu &&
             !legacy_ticked.state.retained_defense_action,
             legacy_ticked.diagnostic.empty()?"Legacy action_menu_pending did not keep prior 043D reset policy":legacy_ticked.diagnostic.c_str());
@@ -2782,7 +3023,7 @@ void lifecycle_retains_physical_043d_across_control_and_keeper_event() {
         c.initial_area_actions=InitialAreaActionContent{};
         c.initial_area_actions->empty_elapsed={8,9,10,0,0,0};
 
-        MatchRuntimeState m{};
+        *cur_ptr=MatchRuntimeState{};auto& m=*cur_ptr;
         m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1565946979u;
         m.retained_defense_action=std::uint8_t{4};
         m.ball_fraction=MatchBallFraction{0,0};
@@ -2808,18 +3049,18 @@ void lifecycle_retains_physical_043d_across_control_and_keeper_event() {
         for(auto& p:f.motion){p.x=100u<<8;p.y=120u<<8;p.status=0;}
         m.last_sequence=4690;
         project_field_random_memory(f,m.random_memory);
-        m=direct_keeper_prefix_codecs(m);
+        direct_codecs_into(m,m);
 
-        MatchContent mc{};mc.data=c;
-        const auto entered=step_match(m,client_input(m,0,0,true),mc);
+        *mc_ptr=MatchContent{};mc_ptr->data=c;const auto& mc=*mc_ptr;
+        step_into(*step_ptr,m,client_input(m,0,0,true),mc);const auto& entered=*step_ptr;
         require(!entered.unsupported && entered.state.session.phase==FieldSessionPhase::keeper_area_prepared &&
             entered.state.session.action->menu_route==1 &&
             entered.state.retained_defense_action==std::uint8_t{4},
             entered.diagnostic.empty()?"keeper_event_field_pending wiped retained physical 043D":entered.diagnostic.c_str());
-        const auto reloaded=direct_keeper_prefix_codecs(entered.state);
+        direct_codecs_into(*cur_ptr,entered.state);
 
         // Verify the preserved retained_defense_action carries through to phase 93 -> 45 cleanly.
-        auto cont=reloaded;
+        auto& cont=*cur_ptr;
         cont.session.phase=FieldSessionPhase::keeper_area_attack_continuation;
         cont.session.recovery->attack_subtype=0;
         cont.session.area_defense=KeeperAreaDefenseContext{};
@@ -2828,15 +3069,15 @@ void lifecycle_retains_physical_043d_across_control_and_keeper_event() {
         cont.session.special_move_context->story_stage2b=std::uint8_t{3};
         cont.session.area_sequence_result=0;
         cont.session.clearance_race.reset();
-        cont=direct_keeper_prefix_codecs(cont);
-        const auto ack93=step_match(cont,{MatchInputKind::presentation_complete,cont.last_sequence+1,0,0},mc);
+        direct_codecs_into(cont,cont);
+        step_into(*step_ptr,cont,{MatchInputKind::presentation_complete,cont.last_sequence+1,0,0},mc);const auto& ack93=*step_ptr;
         require(!ack93.unsupported && ack93.state.session.phase==FieldSessionPhase::keeper_event_pending &&
             ack93.state.retained_defense_action==std::uint8_t{4},
             ack93.diagnostic.empty()?"Retained 043D did not carry cleanly through phase 93":ack93.diagnostic.c_str());
     }
 }
 void loose_shot_defended_arrival_enters_flight_contact_494() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.movement=FieldPhaseContent{};
     c.movement->profiles.speeds.resize(1);
     c.movement->geometry.direction_thresholds.fill(65535);
@@ -2869,9 +3110,15 @@ void loose_shot_defended_arrival_enters_flight_contact_494() {
     c.flight->defense_actions={0,2};
     c.flight->eligibility={0,0};
 
-    const auto make_loose_arrival=[&](bool with_special,bool with_lifecycle,std::uint8_t selected) {
-        MatchContent init_mc{};init_mc.data=c;
-        auto m=create_first_match(3,init_mc).state;
+    auto init_mc_ptr=std::make_unique<MatchContent>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_c_ptr=std::make_unique<ShotContent>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+
+    const auto make_loose_arrival=[&](MatchRuntimeState& out_m,bool with_special,bool with_lifecycle,std::uint8_t selected) {
+        *init_mc_ptr=MatchContent{};init_mc_ptr->data=c;
+        dk_create_first_into(*step_ptr,3,*init_mc_ptr);out_m=std::move(step_ptr->state);auto& m=out_m;
         m.demo_rng=1392488057u;
         m.retained_defense_action=with_lifecycle?std::optional<std::uint8_t>{std::uint8_t{2}}:std::nullopt;
         m.ball_fraction=MatchBallFraction{17,211};
@@ -2910,19 +3157,19 @@ void loose_shot_defended_arrival_enters_flight_contact_494() {
         for(auto& player:f.motion){player.x=(132u<<8)|17u;player.y=(124u<<8)|211u;player.status=0;}
         m.last_sequence=4364;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(m,m);
     };
 
     const auto run_loose_chain=[&](bool with_special,bool with_lifecycle) {
         // Result 0 clear for both defenders 12 and 13 -> returns to phase 49 -> shot_loose_recovery (51).
-        auto clear_c=c;
+        *alt_c_ptr=c;auto& clear_c=*alt_c_ptr;
         clear_c.defense.strength_curve.fill(10);
         clear_c.flight->variation={{{1,0},{1,0}}};
         clear_c.flight->thresholds[0]={1,0,0,0};
-        MatchContent mc{};mc.data=clear_c;
+        *mc_ptr=MatchContent{};mc_ptr->data=clear_c;const auto& mc=*mc_ptr;
 
-        auto m=make_loose_arrival(with_special,with_lifecycle,2);
-        const auto s494_0=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
+        make_loose_arrival(*cur_ptr,with_special,with_lifecycle,2);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},mc);const auto& s494_0=*step_ptr;
         require(!s494_0.unsupported && s494_0.state.session.phase==FieldSessionPhase::flight_contact_pending &&
             s494_0.state.session.area_defender_cursor==0 &&
             s494_0.state.retained_defense_action==std::uint8_t{2} &&
@@ -2930,9 +3177,9 @@ void loose_shot_defended_arrival_enters_flight_contact_494() {
             s494_0.events[0].presentation.kind==ControlPresentationKind::wait_frames &&
             s494_0.events[0].presentation.id==1,
             s494_0.diagnostic.empty()?"Loose defended arrival did not enter flight_contact_pending 494":s494_0.diagnostic.c_str());
+        direct_codecs_into(*cur_ptr,s494_0.state);
 
-        const auto s495_0=step_match(direct_keeper_prefix_codecs(s494_0.state),
-            {MatchInputKind::tick,s494_0.state.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,0},mc);const auto& s495_0=*step_ptr;
         require(!s495_0.unsupported && s495_0.state.session.phase==FieldSessionPhase::flight_contact_result &&
             s495_0.state.retained_defense_action==std::uint8_t{0} &&
             s495_0.state.session.area_contact && s495_0.state.session.area_contact->defense_action==0 &&
@@ -2941,55 +3188,55 @@ void loose_shot_defended_arrival_enters_flight_contact_494() {
             s495_0.events[0].presentation.kind==ControlPresentationKind::script &&
             s495_0.events[0].presentation.id==11,
             s495_0.diagnostic.empty()?"Loose 494 -> 495 did not write $043D = 0 and script 11":s495_0.diagnostic.c_str());
+        direct_codecs_into(*cur_ptr,s495_0.state);
 
-        const auto s494_1=step_match(direct_keeper_prefix_codecs(s495_0.state),
-            {MatchInputKind::presentation_complete,s495_0.state.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},mc);const auto& s494_1=*step_ptr;
         require(!s494_1.unsupported && s494_1.state.session.phase==FieldSessionPhase::flight_contact_pending &&
             s494_1.state.session.area_defender_cursor==1 &&
             s494_1.state.retained_defense_action==std::uint8_t{0},
             s494_1.diagnostic.empty()?"Loose 495 did not advance to second defender 13":s494_1.diagnostic.c_str());
+        direct_codecs_into(*cur_ptr,s494_1.state);
 
-        const auto s495_1=step_match(direct_keeper_prefix_codecs(s494_1.state),
-            {MatchInputKind::tick,s494_1.state.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,0},mc);const auto& s495_1=*step_ptr;
         require(!s495_1.unsupported && s495_1.state.session.phase==FieldSessionPhase::flight_contact_result &&
             s495_1.state.session.recovery->opposing_player==13 &&
             s495_1.state.retained_defense_action==std::uint8_t{0},
             s495_1.diagnostic.empty()?"Loose second defender 494 -> 495 failed":s495_1.diagnostic.c_str());
+        direct_codecs_into(*cur_ptr,s495_1.state);
 
-        const auto back49=step_match(direct_keeper_prefix_codecs(s495_1.state),
-            {MatchInputKind::presentation_complete,s495_1.state.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},mc);const auto& back49=*step_ptr;
         require(!back49.unsupported && back49.state.session.phase==FieldSessionPhase::ball_arrival_callback &&
             !back49.state.session.current.field.selected_defenders &&
             !back49.state.session.area_contact &&
             back49.state.retained_defense_action==std::uint8_t{0},
             back49.diagnostic.empty()?"Completed loose defenders did not return to arrival 49":back49.diagnostic.c_str());
+        direct_codecs_into(*cur_ptr,back49.state);
 
-        const auto loose51=step_match(direct_keeper_prefix_codecs(back49.state),
-            {MatchInputKind::presentation_complete,back49.state.last_sequence+1,0,0},mc);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},mc);const auto& loose51=*step_ptr;
         require(!loose51.unsupported && loose51.state.session.phase==FieldSessionPhase::shot_loose_recovery,
             loose51.diagnostic.empty()?"Cleared loose arrival did not enter shot_loose_recovery 51":loose51.diagnostic.c_str());
 
         // Result 2 blocked_ball -> ball_recovery (5) -> restart_area_entry (checks special_move_context guard on line 5496).
-        auto block_c=c;
+        *alt_c_ptr=c;auto& block_c=*alt_c_ptr;
         block_c.defense.strength_curve.fill(78);
         block_c.flight->variation={{{1,128},{1,0}}};
         block_c.flight->thresholds[0]={255,254,1,0};
-        MatchContent block_mc{};block_mc.data=block_c;
-        const auto m_blk=make_loose_arrival(with_special,with_lifecycle,2);
-        const auto b494=step_match(m_blk,{MatchInputKind::presentation_complete,m_blk.last_sequence+1,0,0},block_mc);
+        *mc_ptr=MatchContent{};mc_ptr->data=block_c;const auto& block_mc=*mc_ptr;
+        make_loose_arrival(*cur_ptr,with_special,with_lifecycle,2);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},block_mc);const auto& b494=*step_ptr;
         require(!b494.unsupported && b494.state.session.phase==FieldSessionPhase::flight_contact_pending,
             b494.diagnostic.empty()?"Blocked loose arrival 49 -> 494 failed":b494.diagnostic.c_str());
-        const auto b495=step_match(direct_keeper_prefix_codecs(b494.state),
-            {MatchInputKind::tick,b494.state.last_sequence+1,0,0},block_mc);
+        direct_codecs_into(*cur_ptr,b494.state);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,0},block_mc);const auto& b495=*step_ptr;
         require(!b495.unsupported && b495.state.session.phase==FieldSessionPhase::flight_contact_result &&
             b495.state.session.area_sequence_result==2,
             b495.diagnostic.empty()?"Blocked loose 494 -> 495 did not reach result 2":b495.diagnostic.c_str());
-        const auto b5=step_match(direct_keeper_prefix_codecs(b495.state),
-            {MatchInputKind::presentation_complete,b495.state.last_sequence+1,0,0},block_mc);
+        direct_codecs_into(*cur_ptr,b495.state);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},block_mc);const auto& b5=*step_ptr;
         require(!b5.unsupported && b5.state.session.phase==FieldSessionPhase::ball_recovery,
             b5.diagnostic.empty()?"Blocked loose result 2 did not enter ball_recovery 5":b5.diagnostic.c_str());
-        const auto brec=step_match(direct_keeper_prefix_codecs(b5.state),
-            {MatchInputKind::tick,b5.state.last_sequence+1,0,0},block_mc);
+        direct_codecs_into(*cur_ptr,b5.state);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,0},block_mc);const auto& brec=*step_ptr;
         require(!brec.unsupported && brec.state.session.phase==FieldSessionPhase::restart_area_entry &&
             (!with_special || !brec.state.session.special_move_context->prepared_strength32),
             brec.diagnostic.empty()?"Blocked loose ball_recovery 5 failed":brec.diagnostic.c_str());
@@ -2997,24 +3244,24 @@ void loose_shot_defended_arrival_enters_flight_contact_494() {
 
     // Unopposed loose arrival still routes directly to shot_loose_recovery (51).
     {
-        MatchContent mc{};mc.data=c;
-        const auto empty_loose=make_loose_arrival(false,true,0);
-        const auto loose51=step_match(empty_loose,{MatchInputKind::presentation_complete,empty_loose.last_sequence+1,0,0},mc);
+        *mc_ptr=MatchContent{};mc_ptr->data=c;
+        make_loose_arrival(*cur_ptr,false,true,0);
+        step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},*mc_ptr);const auto& loose51=*step_ptr;
         require(!loose51.unsupported && loose51.state.session.phase==FieldSessionPhase::shot_loose_recovery,
             loose51.diagnostic.empty()?"Unopposed loose arrival failed to reach shot_loose_recovery 51":loose51.diagnostic.c_str());
     }
     // Non-lifecycle / non-special loose arrival with nonzero selected_defenders and flag0 rejects atomically.
     {
-        MatchContent mc{};mc.data=c;
-        const auto unowned=make_loose_arrival(false,false,2);
-        direct_runtime_rejects_atomically(unowned,{MatchInputKind::presentation_complete,unowned.last_sequence+1,0,0},mc);
+        *mc_ptr=MatchContent{};mc_ptr->data=c;
+        make_loose_arrival(*cur_ptr,false,false,2);
+        direct_runtime_rejects_atomically(*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},*mc_ptr);
     }
     // With special_move_context + lifecycle (and without special_move_context under lifecycle for seed=1).
     run_loose_chain(true,true);
     run_loose_chain(false,true);
 }
 void flight_contact_494_clears_stale_keeper_menu_action() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.movement=FieldPhaseContent{};
     c.movement->profiles.speeds.resize(1);
     c.movement->geometry.direction_thresholds.fill(65535);
@@ -3050,8 +3297,11 @@ void flight_contact_494_clears_stale_keeper_menu_action() {
     c.flight->variation={{{1,128},{1,0}}};
     c.flight->thresholds[0]={255,254,1,0};
 
-    MatchContent mc{};mc.data=c;
-    auto m=create_first_match(3,mc).state;
+    auto mc_ptr=std::make_unique<MatchContent>();mc_ptr->data=c;const auto& mc=*mc_ptr;
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    dk_create_first_into(*step_ptr,3,mc);*cur_ptr=std::move(step_ptr->state);auto& m=*cur_ptr;
     m.demo_rng=1392488057u;
     m.retained_defense_action=std::uint8_t{3};
     m.ball_fraction=MatchBallFraction{17,211};
@@ -3079,36 +3329,36 @@ void flight_contact_494_clears_stale_keeper_menu_action() {
     for(auto& player:f.motion){player.x=(192u<<8)|17u;player.y=(124u<<8)|211u;player.status=0;}
     m.last_sequence=2710;
     project_field_random_memory(f,m.random_memory);
-    m=direct_keeper_prefix_codecs(m);
+    direct_codecs_into(m,m);
 
-    const auto s495=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
+    step_into(*step_ptr,m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);const auto& s495=*step_ptr;
     require(!s495.unsupported && s495.state.session.phase==FieldSessionPhase::flight_contact_result &&
         !s495.state.session.keeper_menu_action &&
         s495.state.retained_defense_action==std::uint8_t{0} &&
         s495.state.session.area_sequence_result==2,
         s495.diagnostic.empty()?"494 -> 495 did not clear stale keeper_menu_action while writing $043D = 0":s495.diagnostic.c_str());
+    direct_codecs_into(*cur_ptr,s495.state);
 
-    const auto b5=step_match(direct_keeper_prefix_codecs(s495.state),
-        {MatchInputKind::presentation_complete,s495.state.last_sequence+1,0,0},mc);
+    step_into(*step_ptr,*cur_ptr,{MatchInputKind::presentation_complete,cur_ptr->last_sequence+1,0,0},mc);const auto& b5=*step_ptr;
     require(!b5.unsupported && b5.state.session.phase==FieldSessionPhase::ball_recovery,
         b5.diagnostic.empty()?"Result 2 did not enter ball_recovery 5":b5.diagnostic.c_str());
+    direct_codecs_into(*cur_ptr,b5.state);
 
-    const auto r556=step_match(direct_keeper_prefix_codecs(b5.state),
-        {MatchInputKind::tick,b5.state.last_sequence+1,0,0},mc);
+    step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,0},mc);const auto& r556=*step_ptr;
     require(!r556.unsupported && r556.state.session.phase==FieldSessionPhase::restart_area_entry &&
         in_field_goal_area(r556.state.session.current.field.ball_x,r556.state.session.current.field.ball_y),
         r556.diagnostic.empty()?"Blocked recovery did not land inside goal area at restart_area_entry":r556.diagnostic.c_str());
+    direct_codecs_into(*cur_ptr,r556.state);
 
-    const auto area65=step_match(direct_keeper_prefix_codecs(r556.state),
-        {MatchInputKind::tick,r556.state.last_sequence+1,0,0},mc);
+    step_into(*step_ptr,*cur_ptr,{MatchInputKind::tick,cur_ptr->last_sequence+1,0,0},mc);const auto& area65=*step_ptr;
     require(!area65.unsupported && area65.state.session.phase==FieldSessionPhase::keeper_area_prepared &&
         !area65.state.session.keeper_menu_action &&
         area65.state.retained_defense_action==std::uint8_t{0},
         area65.diagnostic.empty()?"556 -> 65 failed after 494 -> 495 cleared $043D":area65.diagnostic.c_str());
-    (void)direct_keeper_prefix_codecs(area65.state);
+    direct_codecs_into(*scratch_ptr,area65.state);
 }
 void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
-    auto c=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
     c.contact=ContactPreludeContent{};
     c.contact->field_elapsed.fill(1);
     c.contact->defender_status.fill(4);
@@ -3117,8 +3367,17 @@ void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
     c.defense.strength_curve.fill(10);
     c.pass_flight_comparison=PassFlightComparisonContent{1,0,0,{1,0,0,0}};
 
-    const auto make_598=[&](MatchTimingMode mode,std::uint8_t bx,std::uint8_t by,std::uint8_t selected) {
-        MatchRuntimeState m{};
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto alt_data_ptr=std::make_unique<ShotContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    auto br_res_ptr=std::make_unique<BoundaryRestartAdvance>();
+
+    const auto make_598=[&](MatchRuntimeState& out_m,MatchTimingMode mode,std::uint8_t bx,std::uint8_t by,std::uint8_t selected) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1392488057u:0u;
         m.random_values_known=mode==MatchTimingMode::original_backed;
@@ -3158,14 +3417,14 @@ void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
         f.keepers[0].stun=1;f.keepers[1].penalty=51;
         m.last_sequence=4700;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
     // 1. seed=3 OOB (side=11, x=47, y=139): caller_mode=1 flips side 11 -> 0 -> Goal Kick (script 39),
     //    preserves retained 043D=2, roundtrips CMJMATCH/CMJSESSION, and advances into restart_options.
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
-        const auto m=make_598(mode,47,139,2);
-        MatchContent mc{};mc.data=c;
+        make_598(*cur_ptr,mode,47,139,2);const auto& m=*cur_ptr;
+        *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;
         if(mode==MatchTimingMode::original_backed) {
             direct_runtime_rejects_atomically(m,client_input(m,0,0),mc);
             mc.boundary_restart_observation=BoundaryRestartObservation{};
@@ -3173,12 +3432,12 @@ void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
             mc.boundary_restart_observation->caller_mode=std::uint8_t{0};
             direct_runtime_rejects_atomically(m,client_input(m,0,0),mc);
             mc.boundary_restart_observation->caller_mode=std::uint8_t{1};
-            auto no_content=mc;no_content.data->boundary_restart.reset();
-            direct_runtime_rejects_atomically(m,client_input(m,0,0),no_content);
+            *alt_mc_ptr=mc;*alt_data_ptr=c;alt_data_ptr->boundary_restart.reset();alt_mc_ptr->data=*alt_data_ptr;
+            direct_runtime_rejects_atomically(m,client_input(m,0,0),*alt_mc_ptr);
         }
         const auto in=client_input(m,0,0);
         require(in.kind==MatchInputKind::tick,"598 projected event did not emit tick");
-        const auto stepped=step_match(m,in,mc);
+        step_into(*step_ptr,m,in,mc);const auto& stepped=*step_ptr;
         require(!stepped.unsupported &&
             stepped.state.session.phase==FieldSessionPhase::restart_options_pending &&
             stepped.state.session.boundary_restart &&
@@ -3195,20 +3454,20 @@ void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
             stepped.events[0].presentation.kind==ControlPresentationKind::script &&
             stepped.events[0].presentation.id==39,
             stepped.diagnostic.empty()?"seed=3 598 OOB did not enter Goal Kick for side 0":stepped.diagnostic.c_str());
-        const auto saved_gk=direct_keeper_prefix_codecs(stepped.state);
+        direct_codecs_into(*cur_ptr,stepped.state);const auto& saved_gk=*cur_ptr;
 
-        MatchContent ack_c{};ack_c.data=c;
+        *alt_mc_ptr=MatchContent{};auto& ack_c=*alt_mc_ptr;ack_c.data=c;
         if(mode==MatchTimingMode::original_backed) {
             ack_c.boundary_restart_observation=BoundaryRestartObservation{};
             ack_c.boundary_restart_observation->presentation=BoundaryRestartPresentation{0,0,std::uint8_t{1}};
         }
         auto opts_in=client_input(saved_gk,0,0,true);
         if(mode==MatchTimingMode::original_backed)opts_in.kind=MatchInputKind::presentation_complete;
-        const auto opts=step_match(saved_gk,opts_in,ack_c);
+        step_into(*step_ptr,saved_gk,opts_in,ack_c);const auto& opts=*step_ptr;
         require(!opts.unsupported && opts.state.session.phase==FieldSessionPhase::restart_options &&
             opts.state.retained_defense_action==std::uint8_t{2},
             opts.diagnostic.empty()?"598 OOB goal_kick failed to advance into restart_options":opts.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(opts.state);
+        direct_codecs_into(*scratch_ptr,opts.state);
     }
 
     // 2. Symmetric side=11 OOB cases through step_match: x=208 -> corner (side 0), y=79/176 -> throw_in (side 0).
@@ -3217,9 +3476,9 @@ void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
         for(const auto& k:{Case{208,139,BoundaryRestartCaller::corner,36},
                            Case{120,79,BoundaryRestartCaller::throw_in,41},
                            Case{120,176,BoundaryRestartCaller::throw_in,41}}) {
-            const auto m=make_598(MatchTimingMode::provisional_demo,k.x,k.y,1);
-            MatchContent mc{};mc.data=c;
-            const auto stepped=step_match(m,client_input(m,0,0),mc);
+            make_598(*cur_ptr,MatchTimingMode::provisional_demo,k.x,k.y,1);const auto& m=*cur_ptr;
+            *mc_ptr=MatchContent{};mc_ptr->data=c;
+            step_into(*step_ptr,m,client_input(m,0,0),*mc_ptr);const auto& stepped=*step_ptr;
             require(!stepped.unsupported &&
                 stepped.state.session.phase==FieldSessionPhase::restart_options_pending &&
                 stepped.state.session.boundary_restart &&
@@ -3230,18 +3489,18 @@ void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
                 stepped.events[0].presentation.kind==ControlPresentationKind::script &&
                 stepped.events[0].presentation.id==k.script,
                 stepped.diagnostic.empty()?"598 OOB symmetric set-piece dispatch failed":stepped.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(stepped.state);
+            direct_codecs_into(*scratch_ptr,stepped.state);
         }
     }
 
     // 3. Direct caller_mode=1 corner flip from side=0, x=47, y=139 -> corner (side 11, script 36).
     {
-        auto b=make_598(MatchTimingMode::original_backed,47,139,0).session;
+        make_598(*cur_ptr,MatchTimingMode::original_backed,47,139,0);auto& b=cur_ptr->session;
         b.current.field.side=0;b.current.field.ball_owner=8;
         b.keeper_area.reset();b.area_defense.reset();b.area_ai_target.reset();
         b.phase=FieldSessionPhase::boundary_restart;
         BoundaryRestartObservation obs{};obs.caller_mode=std::uint8_t{1};
-        const auto entered=begin_boundary_restart(b,obs,c);
+        dk_begin_br_into(*br_res_ptr,b,obs,c);const auto& entered=*br_res_ptr;
         require(entered.boundary==BoundaryRestartKind::corner &&
             entered.state.phase==FieldSessionPhase::restart_options_pending &&
             entered.state.boundary_restart->caller==BoundaryRestartCaller::corner &&
@@ -3252,20 +3511,27 @@ void keeper_event_projected_598_oob_dispatches_caller_mode_1() {
 
     // 4. Inbounds (48, 139) at 598 still enters begin_keeper_event_contacts.
     {
-        const auto inbounds=make_598(MatchTimingMode::provisional_demo,48,139,1);
-        MatchContent mc{};mc.data=c;
-        const auto stepped=step_match(inbounds,client_input(inbounds,0,0),mc);
+        make_598(*cur_ptr,MatchTimingMode::provisional_demo,48,139,1);const auto& inbounds=*cur_ptr;
+        *mc_ptr=MatchContent{};mc_ptr->data=c;
+        step_into(*step_ptr,inbounds,client_input(inbounds,0,0),*mc_ptr);const auto& stepped=*step_ptr;
         require(!stepped.unsupported && stepped.state.session.phase==FieldSessionPhase::keeper_event_contacts_ready &&
             stepped.state.session.current.field.ball_cell==field_cell_at(48,139),
             stepped.diagnostic.empty()?"Inbounds 598 did not enter keeper_event_contacts_ready":stepped.diagnostic.c_str());
     }
 }
 void keeper_event_field_pending_oob_dispatches_caller_mode_0() {
-    auto c=result_and_recovery_rules(2);
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,2);auto& c=*c_ptr;
     c.boundary_restart=BoundaryRestartContent{};
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto alt_data_ptr=std::make_unique<ShotContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
 
-    const auto make_608_oob=[&](MatchTimingMode mode,std::uint8_t side,std::uint8_t bx,std::uint8_t by) {
-        MatchRuntimeState m{};
+    const auto make_608_oob=[&](MatchRuntimeState& out_m,MatchTimingMode mode,std::uint8_t side,std::uint8_t bx,std::uint8_t by) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1392488057u:0u;
         m.random_values_known=mode==MatchTimingMode::original_backed;
@@ -3311,7 +3577,7 @@ void keeper_event_field_pending_oob_dispatches_caller_mode_0() {
         f.keepers[0].stun=1;f.keepers[1].penalty=51;
         m.last_sequence=4750;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
     // 1. OOB goal-area x (44, 124) with !ball_variant skips RNG & dispatches caller_mode=0:
@@ -3321,8 +3587,8 @@ void keeper_event_field_pending_oob_dispatches_caller_mode_0() {
         for(const auto& k:{Case{11,44,124,BoundaryRestartCaller::corner,36},
                            Case{0,44,124,BoundaryRestartCaller::goal_kick,39},
                            Case{11,120,79,BoundaryRestartCaller::throw_in,41}}) {
-            const auto m=make_608_oob(mode,k.side,k.x,k.y);
-            MatchContent mc{};mc.data=c;
+            make_608_oob(*cur_ptr,mode,k.side,k.x,k.y);const auto& m=*cur_ptr;
+            *mc_ptr=MatchContent{};auto& mc=*mc_ptr;mc.data=c;
             if(mode==MatchTimingMode::original_backed) {
                 direct_runtime_rejects_atomically(m,client_input(m,0,0),mc);
                 mc.boundary_restart_observation=BoundaryRestartObservation{};
@@ -3330,10 +3596,10 @@ void keeper_event_field_pending_oob_dispatches_caller_mode_0() {
                 mc.boundary_restart_observation->caller_mode=std::uint8_t{1};
                 direct_runtime_rejects_atomically(m,client_input(m,0,0),mc);
                 mc.boundary_restart_observation->caller_mode=std::uint8_t{0};
-                auto no_content=mc;no_content.data->boundary_restart.reset();
-                direct_runtime_rejects_atomically(m,client_input(m,0,0),no_content);
+                *alt_mc_ptr=mc;*alt_data_ptr=c;alt_data_ptr->boundary_restart.reset();alt_mc_ptr->data=*alt_data_ptr;
+                direct_runtime_rejects_atomically(m,client_input(m,0,0),*alt_mc_ptr);
             }
-            const auto stepped=step_match(m,client_input(m,0,0),mc);
+            step_into(*step_ptr,m,client_input(m,0,0),mc);const auto& stepped=*step_ptr;
             require(!stepped.unsupported &&
                 stepped.state.session.phase==FieldSessionPhase::restart_options_pending &&
                 stepped.state.session.boundary_restart &&
@@ -3346,14 +3612,18 @@ void keeper_event_field_pending_oob_dispatches_caller_mode_0() {
                 stepped.events[0].presentation.kind==ControlPresentationKind::script &&
                 stepped.events[0].presentation.id==k.script,
                 stepped.diagnostic.empty()?"608 OOB failed caller_mode=0 boundary restart":stepped.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(stepped.state);
+            direct_codecs_into(*scratch_ptr,stepped.state);
         }
     }
 }
 void submodule_period_end_routes_to_classic_period_runtime() {
-    auto c=result_and_recovery_rules(2);
-    const auto make_end=[&](FieldSessionPhase phase,bool with_area_contexts) {
-        MatchRuntimeState m{};
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,2);const auto& c=*c_ptr;
+    auto m_ptr=std::make_unique<MatchRuntimeState>();
+    auto cur_ptr=std::make_unique<MatchRuntimeState>();
+    auto mc_ptr=std::make_unique<MatchContent>();mc_ptr->data=c;const auto& mc=*mc_ptr;
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    const auto make_end=[&](MatchRuntimeState& out_m,FieldSessionPhase phase,bool with_area_contexts) {
+        *m_ptr=MatchRuntimeState{};auto& m=*m_ptr;
         m.mode=MatchTimingMode::provisional_demo;
         m.demo_rng=1392488057u;
         m.retained_defense_action=std::uint8_t{2};
@@ -3402,14 +3672,13 @@ void submodule_period_end_routes_to_classic_period_runtime() {
         for(auto& player:f.motion){player.x=100u<<8;player.y=120u<<8;player.status=2;}
         m.last_sequence=4800;
         project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        direct_codecs_into(out_m,m);
     };
 
-    MatchContent mc{};mc.data=c;
     // 1. Standard period_end routes through is_classic_period_end_phase into observed_period_display.
     {
-        const auto m=make_end(FieldSessionPhase::period_end,false);
-        const auto out=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
+        make_end(*cur_ptr,FieldSessionPhase::period_end,false);const auto& m=*cur_ptr;
+        step_into(*step_ptr,m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);const auto& out=*step_ptr;
         require(!out.unsupported && out.state.session.phase==FieldSessionPhase::observed_period_display,
             out.diagnostic.empty()?"period_end did not route to observed_period_display":out.diagnostic.c_str());
     }
@@ -3417,32 +3686,32 @@ void submodule_period_end_routes_to_classic_period_runtime() {
     //    (not into field/action handlers returning UnsupportedCapability::action).
     {
         for(const auto sub_phase:{FieldSessionPhase::keeper_area_prefix_period_end,FieldSessionPhase::keeper_area_contact_period_end}) {
-            const auto m=make_end(sub_phase,true);
+            make_end(*cur_ptr,sub_phase,true);const auto& m=*cur_ptr;
             const auto in=client_input(m,0,0);
             require(in.kind==MatchInputKind::tick,"Sub-module period_end client input must be neutral tick");
-            const auto out=step_match(m,in,mc);
+            step_into(*step_ptr,m,in,mc);const auto& out=*step_ptr;
             require(!out.unsupported && out.state.session.phase==FieldSessionPhase::observed_period_display,
                 out.diagnostic.empty()?"Sub-module period_end did not advance to observed_period_display":out.diagnostic.c_str());
         }
     }
 }
 void retained_defense_action_syncs_stale_keeper_menu_action() {
-    auto c=lifecycle_content();
-    c.defense.skill_selectors[0]={1,1,1};
-    c.defense.moves[0]={{0,0,255,3}};
-    c.defense.skill_selectors[2]={1,1,1};
-    c.defense.moves[2].resize(2);
-    c.defense.moves[2][0]={0,0,80,0};
-    c.defense.strength_curve.fill(80);
-    c.field_encounter_comparison=FieldEncounterComparisonContent{};
-    c.area_comparison=AreaComparisonContent{};
-    for(auto& pair:c.area_comparison->variation)pair={100,100};
-    c.area_comparison->thresholds={200,100,50,0};
-    c.boundary_restart=BoundaryRestartContent{};
-    c.boundary_foul_wall=BoundaryFoulWallContent{{1,128},{255,0,0,0}};
+    auto c=std::make_unique<ShotContent>();dk_lifecycle_content_into(*c);
+    c->defense.skill_selectors[0]={1,1,1};
+    c->defense.moves[0]={{0,0,255,3}};
+    c->defense.skill_selectors[2]={1,1,1};
+    c->defense.moves[2].resize(2);
+    c->defense.moves[2][0]={0,0,80,0};
+    c->defense.strength_curve.fill(80);
+    c->field_encounter_comparison=FieldEncounterComparisonContent{};
+    c->area_comparison=AreaComparisonContent{};
+    for(auto& pair:c->area_comparison->variation)pair={100,100};
+    c->area_comparison->thresholds={200,100,50,0};
+    c->boundary_restart=BoundaryRestartContent{};
+    c->boundary_foul_wall=BoundaryFoulWallContent{{1,128},{255,0,0,0}};
 
-    const auto make_base=[&](MatchTimingMode mode) {
-        MatchRuntimeState m{};
+    const auto init_base=[&](MatchRuntimeState& m,MatchTimingMode mode) {
+        m=MatchRuntimeState{};
         m.mode=mode;
         m.demo_rng=mode==MatchTimingMode::provisional_demo?1392488057u:0u;
         m.random_values_known=mode==MatchTimingMode::original_backed;
@@ -3461,14 +3730,17 @@ void retained_defense_action_syncs_stale_keeper_menu_action() {
         for(auto& player:s.current.field.roster)player={2,0,400};
         for(auto& player:s.current.field.motion){player.x=180u<<8;player.y=124u<<8;player.status=0;}
         m.last_sequence=4850;
-        return m;
     };
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto tmp=std::make_unique<MatchRuntimeState>();
+    auto mc=std::make_unique<MatchContent>();
+    auto stepped=std::make_unique<MatchStepResult>();
 
     // 1. home_area keeper_area_defense_entry (5140): updates retained_defense_action=2 & clears stale keeper_menu_action=8.
     {
-        auto m=make_base(MatchTimingMode::provisional_demo);
-        m.retained_defense_action=std::uint8_t{8};
-        auto& s=m.session;
+        init_base(*tmp,MatchTimingMode::provisional_demo);
+        tmp->retained_defense_action=std::uint8_t{8};
+        auto& s=tmp->session;
         s.phase=FieldSessionPhase::keeper_area_defense_entry;
         s.action=ActionContext{0,1,0,0,0,0,0,12};
         s.recovery=RecoveryContext{12,1,0,1,1,0};
@@ -3481,21 +3753,21 @@ void retained_defense_action_syncs_stale_keeper_menu_action() {
         s.scheduling->selected_ids={12,0,0,0,0};
         auto& f=s.current.field;
         f.side=0;f.ball_owner=8;f.ball_x=180;f.ball_y=124;f.ball_cell=field_cell_at(180,124);f.selected_defenders=1;
-        project_field_random_memory(f,m.random_memory);
-        m=direct_keeper_prefix_codecs(m);
-        MatchContent mc{};mc.data=c;
-        const auto stepped=step_match(m,{MatchInputKind::presentation_complete,m.last_sequence+1,0,0},mc);
-        require(!stepped.unsupported && stepped.state.session.phase==FieldSessionPhase::keeper_area_defenders_announced &&
-            stepped.state.retained_defense_action==std::uint8_t{2} && !stepped.state.session.keeper_menu_action,
-            stepped.diagnostic.empty()?"home_area defense entry left stale keeper_menu_action":stepped.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(stepped.state);
+        project_field_random_memory(f,tmp->random_memory);
+        runtime_cases::direct_codecs_into(*m,*tmp);
+        *mc=MatchContent{};mc->data=*c;
+        runtime_cases::step_into(*stepped,*m,{MatchInputKind::presentation_complete,m->last_sequence+1,0,0},*mc);
+        require(!stepped->unsupported && stepped->state.session.phase==FieldSessionPhase::keeper_area_defenders_announced &&
+            stepped->state.retained_defense_action==std::uint8_t{2} && !stepped->state.session.keeper_menu_action,
+            stepped->diagnostic.empty()?"home_area defense entry left stale keeper_menu_action":stepped->diagnostic.c_str());
+        runtime_cases::direct_codecs_into(*tmp,stepped->state);
     }
 
     // 2. action6_area keeper_area_defenders_announced (5190): retained_defense_action=2 with no stale keeper_menu_action.
     {
-        auto m=make_base(MatchTimingMode::provisional_demo);
-        m.retained_defense_action=std::uint8_t{8};
-        auto& s=m.session;
+        init_base(*tmp,MatchTimingMode::provisional_demo);
+        tmp->retained_defense_action=std::uint8_t{8};
+        auto& s=tmp->session;
         s.phase=FieldSessionPhase::keeper_area_defenders_announced;
         s.action=ActionContext{6,2,1,0,0,0,0,12};
         s.control->motion_requested=16;
@@ -3511,21 +3783,21 @@ void retained_defense_action_syncs_stale_keeper_menu_action() {
         s.scheduling->selected_ids={3,0,0,0,0};
         auto& f=s.current.field;
         f.side=11;f.ball_owner=19;f.ball_x=180;f.ball_y=124;f.ball_cell=field_cell_at(180,124);f.selected_defenders=1;
-        project_field_random_memory(f,m.random_memory);
-        m=direct_keeper_prefix_codecs(m);
-        MatchContent mc{};mc.data=c;
-        const auto stepped=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
-        require(!stepped.unsupported && stepped.state.session.phase==FieldSessionPhase::keeper_area_defender_compared &&
-            stepped.state.retained_defense_action==std::uint8_t{2} && !stepped.state.session.keeper_menu_action,
-            stepped.diagnostic.empty()?"action6_area defender did not update retained_defense_action":stepped.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(stepped.state);
+        project_field_random_memory(f,tmp->random_memory);
+        runtime_cases::direct_codecs_into(*m,*tmp);
+        *mc=MatchContent{};mc->data=*c;
+        runtime_cases::step_into(*stepped,*m,{MatchInputKind::tick,m->last_sequence+1,0,0},*mc);
+        require(!stepped->unsupported && stepped->state.session.phase==FieldSessionPhase::keeper_area_defender_compared &&
+            stepped->state.retained_defense_action==std::uint8_t{2} && !stepped->state.session.keeper_menu_action,
+            stepped->diagnostic.empty()?"action6_area defender did not update retained_defense_action":stepped->diagnostic.c_str());
+        runtime_cases::direct_codecs_into(*tmp,stepped->state);
     }
 
     // 3. field_contact_ready -> field_contact_prepared (5738): updates retained_defense_action=2, !keeper_menu_action.
     {
-        auto m=make_base(MatchTimingMode::provisional_demo);
-        m.retained_defense_action=std::uint8_t{8};
-        auto& s=m.session;
+        init_base(*tmp,MatchTimingMode::provisional_demo);
+        tmp->retained_defense_action=std::uint8_t{8};
+        auto& s=tmp->session;
         s.phase=FieldSessionPhase::field_contact_ready;
         s.action=ActionContext{0,0,0,0,0,0,0,12};
         s.recovery=RecoveryContext{12,0,0,1,1,0};
@@ -3536,23 +3808,23 @@ void retained_defense_action_syncs_stale_keeper_menu_action() {
         s.scheduling->selected_ids={12,0,0,0,0};
         auto& f=s.current.field;
         f.side=0;f.ball_owner=8;f.ball_x=180;f.ball_y=124;f.ball_cell=field_cell_at(180,124);f.selected_defenders=1;
-        project_field_random_memory(f,m.random_memory);
-        m=direct_keeper_prefix_codecs(m);
-        MatchContent mc{};mc.data=c;
-        const auto stepped=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
-        require(!stepped.unsupported && stepped.state.session.phase==FieldSessionPhase::field_contact_prepared &&
-            stepped.state.retained_defense_action==std::uint8_t{2} && !stepped.state.session.keeper_menu_action,
-            stepped.diagnostic.empty()?"field_contact_prepared did not sync retained_defense_action":stepped.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(stepped.state);
+        project_field_random_memory(f,tmp->random_memory);
+        runtime_cases::direct_codecs_into(*m,*tmp);
+        *mc=MatchContent{};mc->data=*c;
+        runtime_cases::step_into(*stepped,*m,{MatchInputKind::tick,m->last_sequence+1,0,0},*mc);
+        require(!stepped->unsupported && stepped->state.session.phase==FieldSessionPhase::field_contact_prepared &&
+            stepped->state.retained_defense_action==std::uint8_t{2} && !stepped->state.session.keeper_menu_action,
+            stepped->diagnostic.empty()?"field_contact_prepared did not sync retained_defense_action":stepped->diagnostic.c_str());
+        runtime_cases::direct_codecs_into(*tmp,stepped->state);
     }
 
     // 4. boundary_restart restart_delivery_ready -> restart_wall_result_pending (6578-6586):
     //    must write area_contact->defense_action (0) and clear stale keeper_menu_action (8) instead of shadowing it!
     for(const auto mode:{MatchTimingMode::provisional_demo,MatchTimingMode::original_backed}) {
-        auto m=make_base(mode);
-        m.retained_defense_action=std::uint8_t{8};
-        m.ball_fraction=MatchBallFraction{55,77};
-        auto& s=m.session;
+        init_base(*tmp,mode);
+        tmp->retained_defense_action=std::uint8_t{8};
+        tmp->ball_fraction=MatchBallFraction{55,77};
+        auto& s=tmp->session;
         s.phase=FieldSessionPhase::restart_delivery_ready;
         s.boundary_restart=BoundaryRestartContext{};
         s.boundary_restart->caller=BoundaryRestartCaller::field_foul;
@@ -3576,29 +3848,34 @@ void retained_defense_action_syncs_stale_keeper_menu_action() {
         f.elapsed=18;f.selected_defenders=2;f.roster[2].level=4;f.roster[14].level=5;
         s.current.clock={162,4,0,0,0};
         s.ball_trajectory=BallTrajectoryContext{static_cast<std::uint16_t>((180u<<8)|55u),(124u<<8)|77u,0x1234,0xfedc,0,1};
-        project_field_random_memory(f,m.random_memory);
-        m=direct_keeper_prefix_codecs(m);
-        MatchContent mc{};mc.data=c;
+        project_field_random_memory(f,tmp->random_memory);
+        runtime_cases::direct_codecs_into(*m,*tmp);
+        *mc=MatchContent{};mc->data=*c;
         if(mode==MatchTimingMode::original_backed) {
-            mc.boundary_restart_observation=BoundaryRestartObservation{};
-            mc.boundary_restart_observation->random_values=std::array<std::uint8_t,2>{20,156};
+            mc->boundary_restart_observation=BoundaryRestartObservation{};
+            mc->boundary_restart_observation->random_values=std::array<std::uint8_t,2>{20,156};
         }
-        const auto stepped=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
-        require(!stepped.unsupported && stepped.state.session.phase==FieldSessionPhase::restart_wall_result_pending &&
-            stepped.state.retained_defense_action==std::uint8_t{0} && !stepped.state.session.keeper_menu_action,
-            stepped.diagnostic.empty()?"restart_wall_result_pending did not clear stale keeper_menu_action":stepped.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(stepped.state);
+        runtime_cases::step_into(*stepped,*m,{MatchInputKind::tick,m->last_sequence+1,0,0},*mc);
+        require(!stepped->unsupported && stepped->state.session.phase==FieldSessionPhase::restart_wall_result_pending &&
+            stepped->state.retained_defense_action==std::uint8_t{0} && !stepped->state.session.keeper_menu_action,
+            stepped->diagnostic.empty()?"restart_wall_result_pending did not clear stale keeper_menu_action":stepped->diagnostic.c_str());
+        runtime_cases::direct_codecs_into(*tmp,stepped->state);
     }
 }
 void mr_pre_hoisted_legacy_period_dispatch() {
-    const auto c=result_and_recovery_rules(2);
-    const auto make_legacy_end=[&](bool with_area_contexts) {
-        MatchRuntimeState m{};
-        m.mode=MatchTimingMode::provisional_demo;
-        m.demo_rng=1392488057u;
-        m.retained_defense_action=std::uint8_t{2};
-        m.ball_fraction=MatchBallFraction{0,0};
-        auto& s=m.session;
+    auto c=std::make_unique<ShotContent>();dk_res_rules_into(*c,2);
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto tmp=std::make_unique<MatchRuntimeState>();
+    auto mc=std::make_unique<MatchContent>();
+    auto display=std::make_unique<MatchStepResult>();
+    auto dispatch=std::make_unique<MatchStepResult>();
+    const auto init_legacy_end=[&](bool with_area_contexts) {
+        *tmp=MatchRuntimeState{};
+        tmp->mode=MatchTimingMode::provisional_demo;
+        tmp->demo_rng=1392488057u;
+        tmp->retained_defense_action=std::uint8_t{2};
+        tmp->ball_fraction=MatchBallFraction{0,0};
+        auto& s=tmp->session;
         s.phase=FieldSessionPhase::period_end;
         s.action=ActionContext{0,with_area_contexts?std::uint8_t{1}:std::uint8_t{0},0,0,0,0,0,12};
         s.recovery=RecoveryContext{3,1,0,1,1,0};
@@ -3623,61 +3900,64 @@ void mr_pre_hoisted_legacy_period_dispatch() {
         f.side=11;f.ball_owner=19;f.ball_x=76;f.ball_y=124;f.ball_cell=field_cell_at(76,124);
         for(auto& player:f.roster)player={2,0,400};
         for(auto& player:f.motion){player.x=100u<<8;player.y=120u<<8;player.status=2;}
-        m.last_sequence=4800;
-        project_field_random_memory(f,m.random_memory);
-        return direct_keeper_prefix_codecs(m);
+        tmp->last_sequence=4800;
+        project_field_random_memory(f,tmp->random_memory);
     };
 
     // 1. Legacy !lifecycle period_end without area_shot_observation routes via hoisted step_classic_period_runtime.
     {
-        MatchContent mc{};mc.data=c;
-        const auto m=make_legacy_end(false);
-        const auto display=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
-        require(!display.unsupported && display.state.session.phase==FieldSessionPhase::observed_period_display &&
-            display.events.size()==1 && display.events[0].presentation.kind==ControlPresentationKind::display &&
-            display.events[0].presentation.id==51,
-            display.diagnostic.empty()?"!lifecycle period_end did not hoist to observed_period_display":display.diagnostic.c_str());
-        const auto dispatch=step_match(display.state,client_input(display.state,0,0),mc);
-        require(!dispatch.unsupported && dispatch.state.session.phase==FieldSessionPhase::observed_period_dispatch,
-            dispatch.diagnostic.empty()?"!lifecycle observed_period_display did not advance to observed_period_dispatch":dispatch.diagnostic.c_str());
+        *mc=MatchContent{};mc->data=*c;
+        init_legacy_end(false);
+        runtime_cases::direct_codecs_into(*m,*tmp);
+        runtime_cases::step_into(*display,*m,{MatchInputKind::tick,m->last_sequence+1,0,0},*mc);
+        require(!display->unsupported && display->state.session.phase==FieldSessionPhase::observed_period_display &&
+            display->events.size()==1 && display->events[0].presentation.kind==ControlPresentationKind::display &&
+            display->events[0].presentation.id==51,
+            display->diagnostic.empty()?"!lifecycle period_end did not hoist to observed_period_display":display->diagnostic.c_str());
+        runtime_cases::step_into(*dispatch,display->state,client_input(display->state,0,0),*mc);
+        require(!dispatch->unsupported && dispatch->state.session.phase==FieldSessionPhase::observed_period_dispatch,
+            dispatch->diagnostic.empty()?"!lifecycle observed_period_display did not advance to observed_period_dispatch":dispatch->diagnostic.c_str());
     }
     // 2. Legacy !lifecycle period_end matching supports_area_shot_pipeline WITH area_shot_observation
     //    still routes to step_general_area_shot rather than step_classic_period_runtime.
     {
-        MatchContent mc{};mc.data=c;mc.area_shot_observation=AreaShotPipelineInput{};
-        const auto m=make_legacy_end(true);
-        const auto out=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
-        require(out.unsupported==UnsupportedCapability::opponent_execution &&
-            out.state.session.phase==FieldSessionPhase::period_end,
+        *mc=MatchContent{};mc->data=*c;mc->area_shot_observation=AreaShotPipelineInput{};
+        init_legacy_end(true);
+        runtime_cases::direct_codecs_into(*m,*tmp);
+        runtime_cases::step_into(*display,*m,{MatchInputKind::tick,m->last_sequence+1,0,0},*mc);
+        require(display->unsupported==UnsupportedCapability::opponent_execution &&
+            display->state.session.phase==FieldSessionPhase::period_end,
             "area_shot_observation period_end did not preserve step_general_area_shot routing");
     }
     // 3. Lifecycle period_end (both with and without boundary_restart) preserves 6152 period routing.
     for(const bool with_boundary:{false,true}) {
-        MatchContent mc{};mc.data=c;
-        auto m=make_legacy_end(false);
-        m.session.lifecycle=ClassicMatchLifecycleContext{};
-        m.session.lifecycle->stage=ClassicMatchLifecycleStage::timed_match;
-        m.session.lifecycle->period27=std::uint8_t{1};
-        m.session.lifecycle->opening44f=std::uint8_t{0};
-        m.session.lifecycle->opponent2b=std::uint8_t{3};
+        *mc=MatchContent{};mc->data=*c;
+        init_legacy_end(false);
+        tmp->session.lifecycle=ClassicMatchLifecycleContext{};
+        tmp->session.lifecycle->stage=ClassicMatchLifecycleStage::timed_match;
+        tmp->session.lifecycle->period27=std::uint8_t{1};
+        tmp->session.lifecycle->opening44f=std::uint8_t{0};
+        tmp->session.lifecycle->opponent2b=std::uint8_t{3};
         if(with_boundary) {
-            m.session.recovery->ball_variant=0;
-            m.session.current.field.elapsed=1;
-            m.session.boundary_restart=BoundaryRestartContext{};
-            m.session.boundary_restart->caller=BoundaryRestartCaller::throw_in;
+            tmp->session.recovery->ball_variant=0;
+            tmp->session.current.field.elapsed=1;
+            tmp->session.boundary_restart=BoundaryRestartContext{};
+            tmp->session.boundary_restart->caller=BoundaryRestartCaller::throw_in;
         }
-        m=direct_keeper_prefix_codecs(m);
-        const auto out=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
-        require(!out.unsupported && out.state.session.phase==FieldSessionPhase::observed_period_display,
-            out.diagnostic.empty()?"lifecycle period_end did not advance to observed_period_display":out.diagnostic.c_str());
+        runtime_cases::direct_codecs_into(*m,*tmp);
+        runtime_cases::step_into(*display,*m,{MatchInputKind::tick,m->last_sequence+1,0,0},*mc);
+        require(!display->unsupported && display->state.session.phase==FieldSessionPhase::observed_period_display,
+            display->diagnostic.empty()?"lifecycle period_end did not advance to observed_period_display":display->diagnostic.c_str());
     }
 }
 void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
-    auto c=runtime_cases::direct_keeper_inspection_rules();
+    auto c_ptr=std::make_unique<ShotContent>(runtime_cases::direct_keeper_inspection_rules());
+    auto& c=*c_ptr;
     c.action_menu->directions[3]={0,1,255,2};
     c.attack.moves[1][0]={37,4,100,32};
     c.attack.moves[2][0]={31,5,100,16};
-    const auto full=result_and_recovery_rules(5);
+    auto full_ptr=std::make_unique<ShotContent>(result_and_recovery_rules(5));
+    const auto& full=*full_ptr;
     c.movement=full.movement;
     c.experience=full.experience;
     c.field_encounter_comparison=full.field_encounter_comparison;
@@ -3688,38 +3968,50 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
     c.ai_pass_defense->rows[0].fill(0);
     c.ai_pass_defense->tackle_options.resize(118);
     c.ai_pass_defense->block_options.resize(118);
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);
+    const auto& distance=*distance_ptr;
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);
+    const auto& velocity=*velocity_ptr;
 
-    const auto open_route3_menu=[&](MatchTimingMode mode) {
-        auto pending=runtime_cases::direct_keeper_menu_source(0,mode,c);
-        MatchContent mc{};mc.data=c;
+    auto st_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto flight_ptr=std::make_unique<MatchRuntimeState>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto sp_c_ptr=std::make_unique<ShotContent>();
+
+    const auto open_route3_menu=[&](MatchRuntimeState& out,MatchTimingMode mode) {
+        auto pending=std::make_unique<MatchRuntimeState>(runtime_cases::direct_keeper_menu_source(0,mode,c));
+        auto mc=std::make_unique<MatchContent>();mc->data=c;
         if(mode==MatchTimingMode::original_backed) {
-            mc.field_encounter_observation=FieldEncounterObservation{};
-            mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
+            mc->field_encounter_observation=FieldEncounterObservation{};
+            mc->field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
         }
-        const auto ack=client_input(pending,255,255,true);
-        const auto opened=step_match(pending,ack,mc);
-        require(!opened.unsupported && opened.state.session.phase==FieldSessionPhase::human_action_menu,
-            opened.diagnostic.empty()?"Failed to open route3 menu":opened.diagnostic.c_str());
-        return direct_keeper_prefix_codecs(opened.state);
+        const auto ack=client_input(*pending,255,255,true);
+        auto opened=std::make_unique<MatchStepResult>();
+        step_into(*opened,*pending,ack,*mc);
+        require(!opened->unsupported && opened->state.session.phase==FieldSessionPhase::human_action_menu,
+            opened->diagnostic.empty()?"Failed to open route3 menu":opened->diagnostic.c_str());
+        direct_codecs_into(out,opened->state);
     };
-    const auto select_action=[&](MatchRuntimeState state,std::uint8_t dpad_bit,std::uint8_t expected_action) {
-        MatchContent mc{};mc.data=c;
+    const auto select_action=[&](MatchRuntimeState& out,const MatchRuntimeState& state,std::uint8_t dpad_bit,std::uint8_t expected_action) {
+        auto mc=std::make_unique<MatchContent>();mc->data=c;
+        auto res=std::make_unique<MatchStepResult>();
         // Down (4 -> 255) is disabled on route3 so One-Two (3) is never selectable.
-        const auto ignored=step_match(state,{MatchInputKind::tick,state.last_sequence+1,4,4},mc);
-        require(!ignored.unsupported && ignored.state.session.phase==FieldSessionPhase::human_action_menu &&
-            !(ignored.state.session.action->cursor&128u),
+        step_into(*res,state,{MatchInputKind::tick,state.last_sequence+1,4,4},*mc);
+        require(!res->unsupported && res->state.session.phase==FieldSessionPhase::human_action_menu &&
+            !(res->state.session.action->cursor&128u),
             "Route3 disabled Down direction unexpectedly selected an action");
-        const auto selected=step_match(ignored.state,{MatchInputKind::tick,ignored.state.last_sequence+1,dpad_bit,dpad_bit},mc);
-        require(!selected.unsupported && selected.state.session.phase==FieldSessionPhase::human_action_menu &&
-            selected.state.session.action->action==expected_action && (selected.state.session.action->cursor&128u),
-            selected.diagnostic.empty()?"Route3 direction did not select expected action":selected.diagnostic.c_str());
-        const auto confirmed=step_match(selected.state,{MatchInputKind::tick,selected.state.last_sequence+1,128,128},mc);
-        require(!confirmed.unsupported && confirmed.state.session.phase==FieldSessionPhase::attack_choice_pending &&
-            confirmed.state.session.action->action==expected_action,
-            confirmed.diagnostic.empty()?"Route3 A confirmation failed":confirmed.diagnostic.c_str());
-        return direct_keeper_prefix_codecs(confirmed.state);
+        step_into(*res,res->state,{MatchInputKind::tick,res->state.last_sequence+1,dpad_bit,dpad_bit},*mc);
+        require(!res->unsupported && res->state.session.phase==FieldSessionPhase::human_action_menu &&
+            res->state.session.action->action==expected_action && (res->state.session.action->cursor&128u),
+            res->diagnostic.empty()?"Route3 direction did not select expected action":res->diagnostic.c_str());
+        step_into(*res,res->state,{MatchInputKind::tick,res->state.last_sequence+1,128,128},*mc);
+        require(!res->unsupported && res->state.session.phase==FieldSessionPhase::attack_choice_pending &&
+            res->state.session.action->action==expected_action,
+            res->diagnostic.empty()?"Route3 A confirmation failed":res->diagnostic.c_str());
+        direct_codecs_into(out,res->state);
     };
 
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
@@ -3727,94 +4019,96 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
         try {
         // 1. Chooser B-cancel (1E:D6BC) returns to route3 menu preserving retained 043D.
         {
-            auto sp_c=c;
+            *sp_c_ptr=c;auto& sp_c=*sp_c_ptr;
             auto sp=std::make_shared<SpecialMoveContent>(*sp_c.special_moves);
             sp->types[2].slots[1]={{5,{},SpecialMovePredicateKind::always,{}}};
             validate_special_move_content(*sp);
             sp_c.special_moves=sp;
-            auto handler=select_action(open_route3_menu(mode),2,1);
+            open_route3_menu(*scratch_ptr,mode);
+            select_action(*st_ptr,*scratch_ptr,2,1);const auto& handler=*st_ptr;
             const auto retained=handler.retained_defense_action;
-            MatchContent mc{};mc.data=sp_c;
-            const auto opened_sp=step_match(handler,{MatchInputKind::tick,handler.last_sequence+1,0,0},mc);
-            require(!opened_sp.unsupported && opened_sp.state.session.special_move_context &&
-                opened_sp.state.session.special_move_context->menu &&
-                opened_sp.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::choosing,
+            *mc_ptr=MatchContent{};mc_ptr->data=sp_c;const auto& mc=*mc_ptr;
+            step_into(*step_ptr,handler,{MatchInputKind::tick,handler.last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.special_move_context &&
+                step_ptr->state.session.special_move_context->menu &&
+                step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::choosing,
                 "Handler did not open special move chooser");
-            const auto b_pressed=step_match(opened_sp.state,{MatchInputKind::tick,opened_sp.state.last_sequence+1,64,64},mc);
-            require(!b_pressed.unsupported && b_pressed.state.session.special_move_context->menu &&
-                b_pressed.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::raw_returned &&
-                b_pressed.state.session.special_move_context->menu->chooser.result==std::uint8_t{128},
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,64,64},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.special_move_context->menu &&
+                step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::raw_returned &&
+                step_ptr->state.session.special_move_context->menu->chooser.result==std::uint8_t{128},
                 "Chooser B did not return raw 128");
-            const auto canceled=step_match(b_pressed.state,{MatchInputKind::tick,b_pressed.state.last_sequence+1,0,0},mc);
-            require(!canceled.unsupported && canceled.state.session.special_move_context->menu &&
-                canceled.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::canceled,
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.special_move_context->menu &&
+                step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::canceled,
                 "Inspect of raw 128 did not reach canceled stage");
-            const auto returned=step_match(canceled.state,{MatchInputKind::tick,canceled.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            const auto& returned=*step_ptr;
             require(!returned.unsupported && returned.state.session.phase==FieldSessionPhase::human_action_menu &&
                 returned.state.session.action->menu_route==3 && returned.state.session.action->cursor==0 &&
                 returned.state.session.recovery->attack_subtype==0 &&
                 returned.state.retained_defense_action==retained &&
                 (!returned.state.session.special_move_context || !returned.state.session.special_move_context->menu),
                 returned.diagnostic.empty()?"Chooser B-cancel did not return to route3 menu":returned.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(returned.state);
+            direct_codecs_into(*scratch_ptr,returned.state);
         }
 
         stage="step2_stamina_denial";
         // 2. Stamina denial (1E:D73E + script 61) returns to route3 menu preserving retained 043D.
         {
-            auto sp_c=c;
+            *sp_c_ptr=c;auto& sp_c=*sp_c_ptr;
             auto sp=std::make_shared<SpecialMoveContent>(*sp_c.special_moves);
             sp->types[2].slots[0]={{3,{},SpecialMovePredicateKind::always,{}}};
             validate_special_move_content(*sp);
             sp_c.special_moves=sp;
-            auto low_menu=open_route3_menu(mode);
+            open_route3_menu(*st_ptr,mode);auto& low_menu=*st_ptr;
             low_menu.session.current.field.roster[low_menu.session.current.field.ball_owner].stamina=1;
-            MatchContent mc{};mc.data=sp_c;
-            const auto sel=step_match(low_menu,{MatchInputKind::tick,low_menu.last_sequence+1,1,1},mc);
-            const auto conf=step_match(sel.state,{MatchInputKind::tick,sel.state.last_sequence+1,128,128},mc);
-            const auto retained=conf.state.retained_defense_action;
-            const auto chooser=step_match(conf.state,{MatchInputKind::tick,conf.state.last_sequence+1,0,0},mc);
-            const auto down=step_match(chooser.state,{MatchInputKind::tick,chooser.state.last_sequence+1,4,4},mc);
-            const auto pick_sp=step_match(down.state,{MatchInputKind::tick,down.state.last_sequence+1,128,128},mc);
-            require(!pick_sp.unsupported && pick_sp.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::raw_returned,
+            *mc_ptr=MatchContent{};mc_ptr->data=sp_c;const auto& mc=*mc_ptr;
+            step_into(*step_ptr,low_menu,{MatchInputKind::tick,low_menu.last_sequence+1,1,1},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,128,128},mc);
+            const auto retained=step_ptr->state.retained_defense_action;
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,4,4},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,128,128},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::raw_returned,
                 "Special shot A did not return raw_returned");
-            const auto denied=step_match(pick_sp.state,{MatchInputKind::tick,pick_sp.state.last_sequence+1,0,0},mc);
-            require(!denied.unsupported && denied.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::denied &&
-                denied.events.size()==1 && denied.events[0].presentation.kind==ControlPresentationKind::script &&
-                denied.events[0].presentation.id==61,
-                denied.diagnostic.empty()?"Denied special move did not emit script 61":denied.diagnostic.c_str());
-            const auto retried=step_match(denied.state,{MatchInputKind::tick,denied.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::denied &&
+                step_ptr->events.size()==1 && step_ptr->events[0].presentation.kind==ControlPresentationKind::script &&
+                step_ptr->events[0].presentation.id==61,
+                step_ptr->diagnostic.empty()?"Denied special move did not emit script 61":step_ptr->diagnostic.c_str());
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            const auto& retried=*step_ptr;
             require(!retried.unsupported && retried.state.session.phase==FieldSessionPhase::human_action_menu &&
                 retried.state.session.action->menu_route==3 && retried.state.session.action->cursor==0 &&
                 retried.state.session.recovery->attack_subtype==0 && retried.state.retained_defense_action==retained,
                 retried.diagnostic.empty()?"Denied return did not restore route3 human menu":retried.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(retried.state);
+            direct_codecs_into(*scratch_ptr,retried.state);
         }
 
         stage="step3_stamina0_exempt";
         // 3. Stamina-0 ordinary [2, 0] pass & dribble exemption.
         for(const auto exempt_action:{std::uint8_t{1},std::uint8_t{2}}) {
-            auto zero_menu=open_route3_menu(mode);
+            open_route3_menu(*st_ptr,mode);auto& zero_menu=*st_ptr;
             zero_menu.session.current.field.roster[zero_menu.session.current.field.ball_owner].stamina=0;
-            MatchContent mc{};mc.data=c;
+            *mc_ptr=MatchContent{};mc_ptr->data=c;const auto& mc=*mc_ptr;
             const std::uint8_t bit=exempt_action==1?std::uint8_t{2}:std::uint8_t{8};
-            const auto sel=step_match(zero_menu,{MatchInputKind::tick,zero_menu.last_sequence+1,bit,bit},mc);
-            const auto conf=step_match(sel.state,{MatchInputKind::tick,sel.state.last_sequence+1,128,128},mc);
-            const auto ch=step_match(conf.state,{MatchInputKind::tick,conf.state.last_sequence+1,0,0},mc);
-            const auto inspected=step_match(ch.state,{MatchInputKind::tick,ch.state.last_sequence+1,0,0},mc);
-            require(!inspected.unsupported && inspected.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::inspected &&
-                inspected.state.session.special_move_context->menu->inspection &&
-                inspected.state.session.special_move_context->menu->inspection->affordable,
+            step_into(*step_ptr,zero_menu,{MatchInputKind::tick,zero_menu.last_sequence+1,bit,bit},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,128,128},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::inspected &&
+                step_ptr->state.session.special_move_context->menu->inspection &&
+                step_ptr->state.session.special_move_context->menu->inspection->affordable,
                 "Stamina-0 ordinary [2, 0] pass/dribble was wrongly denied");
-            const auto next=step_match(inspected.state,{exempt_action==1?MatchInputKind::tick:MatchInputKind::presentation_complete,
-                inspected.state.last_sequence+1,0,0},[&]{
-                auto nmc=mc;
-                if(exempt_action==2 && mode==MatchTimingMode::original_backed) {
-                    nmc.field_encounter_observation=FieldEncounterObservation{};
-                    nmc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
-                }
-                return nmc;
-            }());
+            *alt_mc_ptr=mc;
+            if(exempt_action==2 && mode==MatchTimingMode::original_backed) {
+                alt_mc_ptr->field_encounter_observation=FieldEncounterObservation{};
+                alt_mc_ptr->field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
+            }
+            step_into(*step_ptr,step_ptr->state,{exempt_action==1?MatchInputKind::tick:MatchInputKind::presentation_complete,
+                step_ptr->state.last_sequence+1,0,0},*alt_mc_ptr);
+            const auto& next=*step_ptr;
             require(!next.unsupported && next.state.session.phase==(exempt_action==1?
                 FieldSessionPhase::ordinary_human_pass_target:FieldSessionPhase::direct_keeper_attack_ready),
                 "Stamina-0 ordinary [2, 0] exempt move did not proceed");
@@ -3823,7 +4117,7 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
         stage="step4_pass_target_flight";
         // 4. Route3 Pass Target (cancel back to 18, empty cell 255, single teammate, launch 1E:DE52 bypassing 1A:8732).
         for(const bool with_teammate:{false,true}) {
-            auto menu_state=open_route3_menu(mode);
+            open_route3_menu(*st_ptr,mode);auto& menu_state=*st_ptr;
             auto& f0=menu_state.session.current.field;
             const std::uint8_t recip_id=static_cast<std::uint8_t>(f0.ball_owner==2?4:2);
             for(unsigned id=1;id<22;++id) {
@@ -3837,74 +4131,78 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
                     static_cast<std::uint16_t>(unsigned(f0.ball_y)<<8),
                     field_cell_at(static_cast<std::uint8_t>(f0.ball_x-8u),f0.ball_y),0};
             }
-            menu_state=direct_keeper_prefix_codecs(menu_state);
-            const auto enter_pass_target=[&](const MatchRuntimeState& st) {
-                MatchContent mc{};mc.data=c;
-                const auto h=select_action(st,2,1);
-                const auto ch=step_match(h,{MatchInputKind::tick,h.last_sequence+1,0,0},mc);
-                const auto ins=step_match(ch.state,{MatchInputKind::tick,ch.state.last_sequence+1,0,0},mc);
-                const auto tgt=step_match(ins.state,{MatchInputKind::tick,ins.state.last_sequence+1,0,0},mc);
-                require(!tgt.unsupported && tgt.state.session.phase==FieldSessionPhase::ordinary_human_pass_target &&
-                    tgt.events.size()==2 && tgt.events[0].presentation.kind==ControlPresentationKind::script &&
-                    tgt.events[0].presentation.id==56 && tgt.events[1].presentation.kind==ControlPresentationKind::display &&
-                    tgt.events[1].presentation.id==15 && tgt.state.session.current.clock.ball_mode==129 &&
-                    tgt.state.session.human_pass_cursor==tgt.state.session.current.field.ball_cell &&
-                    tgt.state.session.human_pass_steps==0,
-                    tgt.diagnostic.empty()?"Pass target entry did not emit script 56 / display 15 or initialize cursor":tgt.diagnostic.c_str());
-                return direct_keeper_prefix_codecs(tgt.state);
+            direct_codecs_into(menu_state,menu_state);
+            const auto enter_pass_target=[&](MatchRuntimeState& out,const MatchRuntimeState& st) {
+                auto mc=std::make_unique<MatchContent>();mc->data=c;
+                auto h=std::make_unique<MatchRuntimeState>();
+                select_action(*h,st,2,1);
+                auto res=std::make_unique<MatchStepResult>();
+                step_into(*res,*h,{MatchInputKind::tick,h->last_sequence+1,0,0},*mc);
+                step_into(*res,res->state,{MatchInputKind::tick,res->state.last_sequence+1,0,0},*mc);
+                step_into(*res,res->state,{MatchInputKind::tick,res->state.last_sequence+1,0,0},*mc);
+                require(!res->unsupported && res->state.session.phase==FieldSessionPhase::ordinary_human_pass_target &&
+                    res->events.size()==2 && res->events[0].presentation.kind==ControlPresentationKind::script &&
+                    res->events[0].presentation.id==56 && res->events[1].presentation.kind==ControlPresentationKind::display &&
+                    res->events[1].presentation.id==15 && res->state.session.current.clock.ball_mode==129 &&
+                    res->state.session.human_pass_cursor==res->state.session.current.field.ball_cell &&
+                    res->state.session.human_pass_steps==0,
+                    res->diagnostic.empty()?"Pass target entry did not emit script 56 / display 15 or initialize cursor":res->diagnostic.c_str());
+                direct_codecs_into(out,res->state);
             };
-            const auto target0=enter_pass_target(menu_state);
-            MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
+            enter_pass_target(*scratch_ptr,menu_state);const auto& target0=*scratch_ptr;
+            *mc_ptr=MatchContent{};mc_ptr->data=c;mc_ptr->pass_distance=distance;mc_ptr->ball_velocity=velocity;
+            const auto& mc=*mc_ptr;
             const auto left_in=client_input(target0,2,2,false);
             require(left_in.kind==MatchInputKind::tick && left_in.held==2 && left_in.pressed==2,
                 "Route3 pass target client_input did not forward D-pad input");
-            const auto moved=step_match(target0,left_in,mc);
-            require(!moved.unsupported && moved.state.session.phase==FieldSessionPhase::ordinary_human_pass_target &&
-                moved.state.session.human_pass_cursor!=target0.session.human_pass_cursor,
+            step_into(*step_ptr,target0,left_in,mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::ordinary_human_pass_target &&
+                step_ptr->state.session.human_pass_cursor!=target0.session.human_pass_cursor,
                 "D-pad Left did not update route3 pass target cursor");
-            const auto canceled=step_match(moved.state,{MatchInputKind::tick,moved.state.last_sequence+1,64,64},mc);
-            require(!canceled.unsupported && canceled.state.session.phase==FieldSessionPhase::human_action_menu &&
-                canceled.state.session.current.clock.ball_mode==0 && canceled.state.session.action->menu_route==3 &&
-                canceled.state.session.action->cursor==0 && canceled.state.session.recovery->attack_subtype==0 &&
-                canceled.state.retained_defense_action==target0.retained_defense_action,
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,64,64},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::human_action_menu &&
+                step_ptr->state.session.current.clock.ball_mode==0 && step_ptr->state.session.action->menu_route==3 &&
+                step_ptr->state.session.action->cursor==0 && step_ptr->state.session.recovery->attack_subtype==0 &&
+                step_ptr->state.retained_defense_action==target0.retained_defense_action,
                 "Route3 pass target B-cancel did not restore route3 menu");
-            const auto target1=enter_pass_target(direct_keeper_prefix_codecs(canceled.state));
-            const auto stepped=step_match(target1,{MatchInputKind::tick,target1.last_sequence+1,2,2},mc);
-            require(!stepped.unsupported && stepped.state.session.ordinary_pass_candidates &&
-                stepped.state.session.ordinary_pass_candidates->candidates.allied_count==(with_teammate?1u:0u),
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            enter_pass_target(*scratch_ptr,*scratch_ptr);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,2,2},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.ordinary_pass_candidates &&
+                step_ptr->state.session.ordinary_pass_candidates->candidates.allied_count==(with_teammate?1u:0u),
                 "Target cursor poll did not refresh pass candidates cleanly");
-            const auto confirmed=step_match(stepped.state,{MatchInputKind::tick,stepped.state.last_sequence+1,128,128},mc);
-            require(!confirmed.unsupported && confirmed.state.session.phase==FieldSessionPhase::ordinary_human_pass_confirmed &&
-                confirmed.state.session.ordinary_pass_recipient==(with_teammate?recip_id:std::uint8_t{255}),
-                confirmed.diagnostic.empty()?"Route3 pass confirm failed":confirmed.diagnostic.c_str());
-            const auto conf_saved=direct_keeper_prefix_codecs(confirmed.state);
-            const auto d70c=step_match(conf_saved,{MatchInputKind::tick,conf_saved.last_sequence+1,0,0},mc);
-            require(!d70c.unsupported && d70c.state.session.phase==FieldSessionPhase::direct_keeper_attack_ready &&
-                d70c.state.session.current.clock.ball_mode==0 && d70c.state.session.area_ai_target &&
-                d70c.state.session.area_ai_target->recipient==(with_teammate?recip_id:std::uint8_t{255}),
-                d70c.diagnostic.empty()?"D70C pass readiness transition failed":d70c.diagnostic.c_str());
-            const auto ready=direct_keeper_prefix_codecs(d70c.state);
-            auto prep_mc=mc;
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,128,128},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::ordinary_human_pass_confirmed &&
+                step_ptr->state.session.ordinary_pass_recipient==(with_teammate?recip_id:std::uint8_t{255}),
+                step_ptr->diagnostic.empty()?"Route3 pass confirm failed":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::direct_keeper_attack_ready &&
+                step_ptr->state.session.current.clock.ball_mode==0 && step_ptr->state.session.area_ai_target &&
+                step_ptr->state.session.area_ai_target->recipient==(with_teammate?recip_id:std::uint8_t{255}),
+                step_ptr->diagnostic.empty()?"D70C pass readiness transition failed":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            *alt_mc_ptr=mc;
             if(mode==MatchTimingMode::original_backed) {
-                prep_mc.field_encounter_observation=FieldEncounterObservation{};
-                prep_mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{29,91};
+                alt_mc_ptr->field_encounter_observation=FieldEncounterObservation{};
+                alt_mc_ptr->field_encounter_observation->random_values=std::array<std::uint8_t,2>{29,91};
             }
-            const auto prep=step_match(ready,{MatchInputKind::tick,ready.last_sequence+1,0,0},prep_mc);
-            require(!prep.unsupported && prep.state.session.phase==FieldSessionPhase::attack_prepared,
-                prep.diagnostic.empty()?"Direct pass prepare_classic_direct_keeper_attack failed":prep.diagnostic.c_str());
-            const auto prepared=direct_keeper_prefix_codecs(prep.state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,0,0},*alt_mc_ptr);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::attack_prepared,
+                step_ptr->diagnostic.empty()?"Direct pass prepare_classic_direct_keeper_attack failed":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);const auto& prepared=*scratch_ptr;
             // Missing required pass-flight content rejects atomically.
-            {auto bad=mc;bad.pass_distance.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},bad);}
-            {auto bad=mc;bad.ball_velocity.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},bad);}
-            {auto bad=mc;bad.data->ai_pass_defense.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},bad);}
-            {auto bad=mc;bad.data->movement.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},bad);}
+            {*alt_mc_ptr=mc;alt_mc_ptr->pass_distance.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},*alt_mc_ptr);}
+            {*alt_mc_ptr=mc;alt_mc_ptr->ball_velocity.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},*alt_mc_ptr);}
+            {*alt_mc_ptr=mc;alt_mc_ptr->data->ai_pass_defense.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},*alt_mc_ptr);}
+            {*alt_mc_ptr=mc;alt_mc_ptr->data->movement.reset();direct_runtime_rejects_atomically(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},*alt_mc_ptr);}
 
             const auto expected_dest=prepared.session.area_ai_target->recipient==255?
                 prepared.session.area_ai_target->cell:
                 current_pass_receiver_position(prepared.session.current.field,prepared.session.area_ai_target->recipient).cell;
             const auto expected_dist=calculate_pass_distance(prepared.session.current.field.ball_x,
                 prepared.session.current.field.ball_y,expected_dest,distance);
-            const auto launched=step_match(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},mc);const auto& launched=*step_ptr;
             require(!launched.unsupported &&
                 launched.state.session.phase==FieldSessionPhase::ordinary_pass_flight_ready &&
                 launched.events.size()==1 && launched.events[0].presentation.kind==ControlPresentationKind::script &&
@@ -3917,14 +4215,13 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
                 !launched.state.session.keeper_menu_action &&
                 launched.state.retained_defense_action==prepared.retained_defense_action,
                 launched.diagnostic.empty()?"Direct pass launch failed 1E:DE52 invariants":launched.diagnostic.c_str());
-            const auto in_flight=direct_keeper_prefix_codecs(launched.state);
-            auto flight=in_flight;
+            direct_codecs_into(*flight_ptr,launched.state);auto& flight=*flight_ptr;
             bool entered_callback=false;
             for(unsigned step=0;step<16;++step) {
-                const auto next_flight=step_match(flight,{MatchInputKind::tick,flight.last_sequence+1,0,0},mc);
-                require(!next_flight.unsupported,
-                    next_flight.diagnostic.empty()?"Launched pass flight failed subsequent tick step":next_flight.diagnostic.c_str());
-                flight=direct_keeper_prefix_codecs(next_flight.state);
+                step_into(*step_ptr,flight,{MatchInputKind::tick,flight.last_sequence+1,0,0},mc);
+                require(!step_ptr->unsupported,
+                    step_ptr->diagnostic.empty()?"Launched pass flight failed subsequent tick step":step_ptr->diagnostic.c_str());
+                direct_codecs_into(flight,step_ptr->state);
                 if(flight.session.phase==FieldSessionPhase::ordinary_pass_flight_callback ||
                    flight.session.phase==FieldSessionPhase::ordinary_pass_flight_arrival) {
                     entered_callback=true;
@@ -3940,7 +4237,7 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
         // 5. Same-cell launch hits ordinary_pass_flight_arrival directly when ball_cell == destination,
         //    and >=2 candidates open target_chooser cleanly in step_match, roundtrip CMJMATCH/CMJSESSION, and confirm.
         {
-            auto multi=open_route3_menu(mode);
+            open_route3_menu(*st_ptr,mode);auto& multi=*st_ptr;
             auto& f0=multi.session.current.field;
             const std::uint8_t t1=static_cast<std::uint8_t>(f0.ball_owner==2?4:2);
             const std::uint8_t t2=static_cast<std::uint8_t>(f0.ball_owner==3?5:3);
@@ -3953,55 +4250,57 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
                 static_cast<std::uint16_t>(unsigned(f0.ball_y)<<8),f0.ball_cell,0};
             f0.motion[field_motion_index(t2)]={static_cast<std::uint16_t>(unsigned(f0.ball_x)<<8),
                 static_cast<std::uint16_t>(unsigned(f0.ball_y)<<8),f0.ball_cell,0};
-            multi=direct_keeper_prefix_codecs(multi);
-            MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
-            const auto h=select_action(multi,2,1);
-            const auto ch=step_match(h,{MatchInputKind::tick,h.last_sequence+1,0,0},mc);
-            const auto ins=step_match(ch.state,{MatchInputKind::tick,ch.state.last_sequence+1,0,0},mc);
-            const auto tgt=step_match(ins.state,{MatchInputKind::tick,ins.state.last_sequence+1,0,0},mc);
-            require(tgt.state.session.ordinary_pass_candidates->candidates.allied_count>=2,
+            direct_codecs_into(multi,multi);
+            *mc_ptr=MatchContent{};mc_ptr->data=c;mc_ptr->pass_distance=distance;mc_ptr->ball_velocity=velocity;
+            auto& mc=*mc_ptr;
+            select_action(*scratch_ptr,multi,2,1);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,0,0},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);
+            require(step_ptr->state.session.ordinary_pass_candidates->candidates.allied_count>=2,
                 "Expected >=2 allied candidates at target cell");
-            const auto cho=step_match(direct_keeper_prefix_codecs(tgt.state),
-                {MatchInputKind::tick,tgt.state.last_sequence+1,128,128},mc);
-            require(!cho.unsupported && cho.events.empty() &&
-                cho.state.session.phase==FieldSessionPhase::ordinary_human_pass_target &&
-                cho.state.target_chooser && cho.state.target_chooser->index==0,
-                cho.diagnostic.empty()?"Multi-candidate A did not open target_chooser in step_match":cho.diagnostic.c_str());
-            const auto cho_saved=direct_keeper_prefix_codecs(cho.state);
-            const auto nav_in=client_input(cho_saved,4,4,false);
+            const auto expected_recip=step_ptr->state.session.ordinary_pass_candidates->candidates.ids[1];
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,128,128},mc);
+            require(!step_ptr->unsupported && step_ptr->events.empty() &&
+                step_ptr->state.session.phase==FieldSessionPhase::ordinary_human_pass_target &&
+                step_ptr->state.target_chooser && step_ptr->state.target_chooser->index==0,
+                step_ptr->diagnostic.empty()?"Multi-candidate A did not open target_chooser in step_match":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            const auto nav_in=client_input(*scratch_ptr,4,4,false);
             require(nav_in.kind==MatchInputKind::tick && nav_in.pressed==4,
                 "target_chooser client_input did not forward D-pad Down");
-            const auto moved_idx=step_match(cho_saved,nav_in,mc);
-            require(!moved_idx.unsupported && moved_idx.state.target_chooser &&
-                moved_idx.state.target_chooser->index==1,
-                moved_idx.diagnostic.empty()?"target_chooser D-pad Down did not advance index":moved_idx.diagnostic.c_str());
-            const auto picked1=step_match(direct_keeper_prefix_codecs(moved_idx.state),
-                {MatchInputKind::tick,moved_idx.state.last_sequence+1,128,128},mc);
-            require(!picked1.unsupported &&
-                picked1.state.session.phase==FieldSessionPhase::ordinary_human_pass_confirmed &&
-                !picked1.state.target_chooser &&
-                picked1.state.session.ordinary_pass_recipient==tgt.state.session.ordinary_pass_candidates->candidates.ids[1],
-                picked1.diagnostic.empty()?"Multi-candidate target_chooser confirm failed":picked1.diagnostic.c_str());
+            step_into(*step_ptr,*scratch_ptr,nav_in,mc);
+            require(!step_ptr->unsupported && step_ptr->state.target_chooser &&
+                step_ptr->state.target_chooser->index==1,
+                step_ptr->diagnostic.empty()?"target_chooser D-pad Down did not advance index":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,128,128},mc);
+            require(!step_ptr->unsupported &&
+                step_ptr->state.session.phase==FieldSessionPhase::ordinary_human_pass_confirmed &&
+                !step_ptr->state.target_chooser &&
+                step_ptr->state.session.ordinary_pass_recipient==expected_recip,
+                step_ptr->diagnostic.empty()?"Multi-candidate target_chooser confirm failed":step_ptr->diagnostic.c_str());
 
             // Launch same-cell route3 pass via D70C -> prepare -> launch -> ordinary_pass_flight_arrival.
-            const auto ready=step_match(direct_keeper_prefix_codecs(picked1.state),
-                {MatchInputKind::tick,picked1.state.last_sequence+1,0,0},mc);
-            require(!ready.unsupported && ready.state.session.phase==FieldSessionPhase::direct_keeper_attack_ready,
-                ready.diagnostic.empty()?"Multi-candidate D70C failed":ready.diagnostic.c_str());
-            auto prep_mc=mc;
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::direct_keeper_attack_ready,
+                step_ptr->diagnostic.empty()?"Multi-candidate D70C failed":step_ptr->diagnostic.c_str());
+            *alt_mc_ptr=mc;
             if(mode==MatchTimingMode::original_backed) {
-                prep_mc.field_encounter_observation=FieldEncounterObservation{};
-                prep_mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{11,22};
+                alt_mc_ptr->field_encounter_observation=FieldEncounterObservation{};
+                alt_mc_ptr->field_encounter_observation->random_values=std::array<std::uint8_t,2>{11,22};
             }
-            const auto prep=step_match(direct_keeper_prefix_codecs(ready.state),
-                {MatchInputKind::tick,ready.state.last_sequence+1,0,0},prep_mc);
-            require(!prep.unsupported && prep.state.session.phase==FieldSessionPhase::attack_prepared,
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,0,0},*alt_mc_ptr);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::attack_prepared,
                 "Same-cell pass preparation failed");
             if(mode==MatchTimingMode::original_backed) {
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->position=AreaShotFlightPosition{17,211,0,0};
             }
-            const auto arrival=step_match(prep.state,{MatchInputKind::tick,prep.state.last_sequence+1,0,0},mc);
+            step_into(*step_ptr,step_ptr->state,{MatchInputKind::tick,step_ptr->state.last_sequence+1,0,0},mc);const auto& arrival=*step_ptr;
             require(!arrival.unsupported &&
                 arrival.state.session.phase==FieldSessionPhase::ordinary_pass_flight_arrival &&
                 arrival.events.size()==1 && arrival.events[0].presentation.id==24,
@@ -4013,68 +4312,78 @@ void route3_directions_and_pass_menu_cancel_denial_and_target_flight() {
     }
 }
 void away_direct_keeper_pass_flight_bypasses_keeper_challenge() {
-    auto c=runtime_cases::direct_keeper_inspection_rules();
-    const auto full=result_and_recovery_rules(5);
-    c.movement=full.movement;
-    c.experience=full.experience;
-    c.field_encounter_comparison=full.field_encounter_comparison;
-    c.field_encounter_flow=full.field_encounter_flow;
-    c.ai_pass_defense=AiPassDefenseContent{};
-    c.ai_pass_defense->profile_rows.resize(118);
-    c.ai_pass_defense->rows.resize(1);
-    c.ai_pass_defense->rows[0].fill(0);
-    c.ai_pass_defense->tackle_options.resize(118);
-    c.ai_pass_defense->block_options.resize(118);
-    c.attack.moves[1][0]={37,4,20,32};
-    PassDistanceContent distance{};distance.values.fill(7);
-    BallVelocityContent velocity{};velocity.quarter_wave.fill(256);
+    auto c=std::make_unique<ShotContent>();dk_direct_rules_into(*c);
+    auto full=std::make_unique<ShotContent>();dk_res_rules_into(*full,5);
+    c->movement=full->movement;
+    c->experience=full->experience;
+    c->field_encounter_comparison=full->field_encounter_comparison;
+    c->field_encounter_flow=full->field_encounter_flow;
+    c->ai_pass_defense=AiPassDefenseContent{};
+    c->ai_pass_defense->profile_rows.resize(118);
+    c->ai_pass_defense->rows.resize(1);
+    c->ai_pass_defense->rows[0].fill(0);
+    c->ai_pass_defense->tackle_options.resize(118);
+    c->ai_pass_defense->block_options.resize(118);
+    c->attack.moves[1][0]={37,4,20,32};
+    auto distance=std::make_unique<PassDistanceContent>();distance->values.fill(7);
+    auto velocity=std::make_unique<BallVelocityContent>();velocity->quarter_wave.fill(256);
+    auto source=std::make_unique<MatchRuntimeState>();
+    auto tmp=std::make_unique<MatchRuntimeState>();
+    auto mc=std::make_unique<MatchContent>();
+    auto ack_mc=std::make_unique<MatchContent>();
+    auto prep_mc=std::make_unique<MatchContent>();
+    auto d70c=std::make_unique<MatchStepResult>();
+    auto prep=std::make_unique<MatchStepResult>();
+    auto launched=std::make_unique<MatchStepResult>();
 
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
-        auto source=runtime_cases::direct_keeper_confirmed_source(11,0,mode,c);
-        source.session.action->action=1;
-        auto& f=source.session.current.field;
+        dk_direct_confirmed_into(*tmp,11,0,mode,*c);
+        tmp->session.action->action=1;
+        auto& f=tmp->session.current.field;
         const auto recipient=static_cast<std::uint8_t>(f.ball_owner==14?15:14);
         f.motion[field_motion_index(recipient)]={static_cast<std::uint16_t>(172u<<8),static_cast<std::uint16_t>(116u<<8),
             field_cell_at(172,116),0};
-        source.session.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,field_cell_at(172,116),0};
-        source=direct_keeper_prefix_codecs(source);
+        tmp->session.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,field_cell_at(172,116),0};
+        runtime_cases::direct_codecs_into(*source,*tmp);
 
-        MatchContent mc{};mc.data=c;mc.pass_distance=distance;mc.ball_velocity=velocity;
-        auto ack_mc=mc;
+        *mc=MatchContent{};mc->data=*c;mc->pass_distance=*distance;mc->ball_velocity=*velocity;
+        *ack_mc=*mc;
         if(mode==MatchTimingMode::original_backed) {
-            ack_mc.field_encounter_observation=FieldEncounterObservation{};
-            ack_mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
+            ack_mc->field_encounter_observation=FieldEncounterObservation{};
+            ack_mc->field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
         }
-        const auto d70c=step_match(source,{MatchInputKind::presentation_complete,source.last_sequence+1,0,0},ack_mc);
-        require(!d70c.unsupported && d70c.state.session.phase==FieldSessionPhase::direct_keeper_attack_ready &&
-            d70c.state.retained_defense_action==source.retained_defense_action,
-            d70c.diagnostic.empty()?"Away direct pass ACK failed":d70c.diagnostic.c_str());
-        auto prep_mc=mc;
+        runtime_cases::step_into(*d70c,*source,{MatchInputKind::presentation_complete,source->last_sequence+1,0,0},*ack_mc);
+        require(!d70c->unsupported && d70c->state.session.phase==FieldSessionPhase::direct_keeper_attack_ready &&
+            d70c->state.retained_defense_action==source->retained_defense_action,
+            d70c->diagnostic.empty()?"Away direct pass ACK failed":d70c->diagnostic.c_str());
+        *prep_mc=*mc;
         if(mode==MatchTimingMode::original_backed) {
-            prep_mc.field_encounter_observation=FieldEncounterObservation{};
-            prep_mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{19,53};
+            prep_mc->field_encounter_observation=FieldEncounterObservation{};
+            prep_mc->field_encounter_observation->random_values=std::array<std::uint8_t,2>{19,53};
         }
-        const auto prep=step_match(direct_keeper_prefix_codecs(d70c.state),
-            {MatchInputKind::tick,d70c.state.last_sequence+1,0,0},prep_mc);
-        require(!prep.unsupported && prep.state.session.phase==FieldSessionPhase::attack_prepared,
-            prep.diagnostic.empty()?"Away direct pass prepare failed":prep.diagnostic.c_str());
-        const auto prepared=direct_keeper_prefix_codecs(prep.state);
-        const auto launched=step_match(prepared,{MatchInputKind::tick,prepared.last_sequence+1,0,0},mc);
-        require(!launched.unsupported &&
-            launched.state.session.phase==FieldSessionPhase::ordinary_pass_flight_ready &&
-            launched.events.size()==1 && launched.events[0].presentation.kind==ControlPresentationKind::script &&
-            launched.events[0].presentation.id==24 &&
-            launched.state.session.saved_ball_flight_flag==1 &&
-            launched.state.session.current.field.selected_defenders==0 &&
-            !launched.state.session.keeper_menu_action &&
-            launched.state.retained_defense_action==prepared.retained_defense_action,
-            launched.diagnostic.empty()?"Away direct pass failed 1E:DE52 bypass of 1A:8732":launched.diagnostic.c_str());
-        (void)direct_keeper_prefix_codecs(launched.state);
+        runtime_cases::direct_codecs_into(*tmp,d70c->state);
+        runtime_cases::step_into(*prep,*tmp,{MatchInputKind::tick,d70c->state.last_sequence+1,0,0},*prep_mc);
+        require(!prep->unsupported && prep->state.session.phase==FieldSessionPhase::attack_prepared,
+            prep->diagnostic.empty()?"Away direct pass prepare failed":prep->diagnostic.c_str());
+        runtime_cases::direct_codecs_into(*tmp,prep->state);
+        runtime_cases::step_into(*launched,*tmp,{MatchInputKind::tick,tmp->last_sequence+1,0,0},*mc);
+        require(!launched->unsupported &&
+            launched->state.session.phase==FieldSessionPhase::ordinary_pass_flight_ready &&
+            launched->events.size()==1 && launched->events[0].presentation.kind==ControlPresentationKind::script &&
+            launched->events[0].presentation.id==24 &&
+            launched->state.session.saved_ball_flight_flag==1 &&
+            launched->state.session.current.field.selected_defenders==0 &&
+            !launched->state.session.keeper_menu_action &&
+            launched->state.retained_defense_action==tmp->retained_defense_action,
+            launched->diagnostic.empty()?"Away direct pass failed 1E:DE52 bypass of 1A:8732":launched->diagnostic.c_str());
+        runtime_cases::direct_codecs_into(*tmp,launched->state);
     }
 }
 void direct_keeper_story_shots_17_and_18_lifecycle() {
-    auto c=runtime_cases::direct_keeper_inspection_rules();
-    const auto full=result_and_recovery_rules(5);
+    auto c_ptr=std::make_unique<ShotContent>(runtime_cases::direct_keeper_inspection_rules());
+    auto& c=*c_ptr;
+    auto full_ptr=std::make_unique<ShotContent>(result_and_recovery_rules(5));
+    const auto& full=*full_ptr;
     c.experience=full.experience;
     c.boundary_restart=full.boundary_restart;
     c.goal_area_keeper_cells=full.goal_area_keeper_cells;
@@ -4085,114 +4394,124 @@ void direct_keeper_story_shots_17_and_18_lifecycle() {
     c.attack.moves[0][18]={43,7,60,24};
     c.attack.skill_selectors[0]={17,18,3};
 
-    const auto make_story_inspected=[&](MatchTimingMode mode,std::uint8_t raw_subtype,std::uint8_t flags448) {
-        auto m=runtime_cases::direct_keeper_confirmed_source(0,0,mode,c);
-        m.session.current.shared_recovery_flags=5;
-        m.session.current.shared_recovery_timer=9;
-        auto sc=c;
-        auto rules_sp=std::make_shared<SpecialMoveContent>(*sc.special_moves);
+    auto st_ptr=std::make_unique<MatchRuntimeState>();
+    auto scratch_ptr=std::make_unique<MatchRuntimeState>();
+    auto sc_ptr=std::make_unique<ShotContent>();
+    auto mc_ptr=std::make_unique<MatchContent>();
+    auto alt_mc_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+
+    const auto make_story_inspected=[&](MatchRuntimeState& out_m,ShotContent& out_sc,
+        MatchTimingMode mode,std::uint8_t raw_subtype,std::uint8_t flags448) {
+        auto m=std::make_unique<MatchRuntimeState>(runtime_cases::direct_keeper_confirmed_source(0,0,mode,c));
+        m->session.current.shared_recovery_flags=5;
+        m->session.current.shared_recovery_timer=9;
+        out_sc=c;
+        auto rules_sp=std::make_shared<SpecialMoveContent>(*out_sc.special_moves);
         rules_sp->types[2].slots[0]={{raw_subtype,{},SpecialMovePredicateKind::always,{}}};
         validate_special_move_content(*rules_sp);
-        sc.special_moves=rules_sp;
-        m.session.special_move_context->flags448=flags448;
-        m=direct_keeper_prefix_codecs(m);
-        MatchContent mc{};mc.data=sc;
-        const auto ch=step_match(m,{MatchInputKind::tick,m.last_sequence+1,0,0},mc);
-        const auto down=step_match(ch.state,{MatchInputKind::tick,ch.state.last_sequence+1,4,4},mc);
-        const auto pk=step_match(down.state,{MatchInputKind::tick,down.state.last_sequence+1,128,128},mc);
-        const auto ins=step_match(pk.state,{MatchInputKind::tick,pk.state.last_sequence+1,0,0},mc);
-        require(!ins.unsupported && ins.state.session.special_move_context->menu &&
-            ins.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::inspected &&
-            ins.state.session.recovery->attack_subtype==raw_subtype,
-            ins.diagnostic.empty()?"Failed to inspect story subtype":ins.diagnostic.c_str());
-        return std::pair<MatchRuntimeState,ShotContent>{direct_keeper_prefix_codecs(ins.state),sc};
+        out_sc.special_moves=rules_sp;
+        m->session.special_move_context->flags448=flags448;
+        direct_codecs_into(*m,*m);
+        auto mc=std::make_unique<MatchContent>();mc->data=out_sc;
+        auto res=std::make_unique<MatchStepResult>();
+        step_into(*res,*m,{MatchInputKind::tick,m->last_sequence+1,0,0},*mc);
+        step_into(*res,res->state,{MatchInputKind::tick,res->state.last_sequence+1,4,4},*mc);
+        step_into(*res,res->state,{MatchInputKind::tick,res->state.last_sequence+1,128,128},*mc);
+        step_into(*res,res->state,{MatchInputKind::tick,res->state.last_sequence+1,0,0},*mc);
+        require(!res->unsupported && res->state.session.special_move_context->menu &&
+            res->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::inspected &&
+            res->state.session.recovery->attack_subtype==raw_subtype,
+            res->diagnostic.empty()?"Failed to inspect story subtype":res->diagnostic.c_str());
+        direct_codecs_into(out_m,res->state);
     };
 
     for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}) {
         // 1. Special 17 clears 0449/044A -> normalized -> proceeds to 1A:8732 direct_keeper_attack_ready.
         {
-            const auto pair=make_story_inspected(mode,17,0);
-            MatchContent mc{};mc.data=pair.second;
-            const auto norm=step_match(pair.first,{MatchInputKind::tick,pair.first.last_sequence+1,0,0},mc);
-            require(!norm.unsupported && norm.events.empty() &&
-                norm.state.session.current.shared_recovery_flags==0 &&
-                norm.state.session.current.shared_recovery_timer==0 &&
-                norm.state.session.special_move_context->menu &&
-                norm.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::normalized,
-                norm.diagnostic.empty()?"Story 17 did not zero 0449/044A":norm.diagnostic.c_str());
+            make_story_inspected(*st_ptr,*sc_ptr,mode,17,0);
+            *mc_ptr=MatchContent{};mc_ptr->data=*sc_ptr;auto& mc=*mc_ptr;
+            step_into(*step_ptr,*st_ptr,{MatchInputKind::tick,st_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->events.empty() &&
+                step_ptr->state.session.current.shared_recovery_flags==0 &&
+                step_ptr->state.session.current.shared_recovery_timer==0 &&
+                step_ptr->state.session.special_move_context->menu &&
+                step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::normalized,
+                step_ptr->diagnostic.empty()?"Story 17 did not zero 0449/044A":step_ptr->diagnostic.c_str());
             if(mode==MatchTimingMode::original_backed) {
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
             }
-            const auto ready=step_match(direct_keeper_prefix_codecs(norm.state),
-                {MatchInputKind::presentation_complete,norm.state.last_sequence+1,0,0},mc);
-            require(!ready.unsupported && ready.state.session.phase==FieldSessionPhase::direct_keeper_attack_ready,
-                ready.diagnostic.empty()?"Story 17 did not enter direct_keeper_attack_ready":ready.diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::presentation_complete,scratch_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::direct_keeper_attack_ready,
+                step_ptr->diagnostic.empty()?"Story 17 did not enter direct_keeper_attack_ready":step_ptr->diagnostic.c_str());
         }
 
         // 2. Story 18 fresh (flags448 == 0): emits script 70 -> story_pending -> story_prepared -> goal_celebration_pending (script 48) -> restart_options.
         {
-            const auto pair=make_story_inspected(mode,18,0);
-            MatchContent mc{};mc.data=pair.second;
-            const auto pending=step_match(pair.first,{MatchInputKind::tick,pair.first.last_sequence+1,0,0},mc);
-            require(!pending.unsupported && pending.events.size()==1 &&
-                pending.events[0].presentation.kind==ControlPresentationKind::script &&
-                pending.events[0].presentation.id==70 &&
-                pending.state.session.current.clock.ball_mode==0 &&
-                pending.state.session.special_move_context->flags448==1 &&
-                pending.state.session.special_move_context->menu &&
-                pending.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::story_pending,
-                pending.diagnostic.empty()?"Fresh story 18 did not emit script 70 / story_pending":pending.diagnostic.c_str());
-            auto prep_mc=mc;
+            make_story_inspected(*st_ptr,*sc_ptr,mode,18,0);
+            *mc_ptr=MatchContent{};mc_ptr->data=*sc_ptr;const auto& mc=*mc_ptr;
+            step_into(*step_ptr,*st_ptr,{MatchInputKind::tick,st_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->events.size()==1 &&
+                step_ptr->events[0].presentation.kind==ControlPresentationKind::script &&
+                step_ptr->events[0].presentation.id==70 &&
+                step_ptr->state.session.current.clock.ball_mode==0 &&
+                step_ptr->state.session.special_move_context->flags448==1 &&
+                step_ptr->state.session.special_move_context->menu &&
+                step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::story_pending,
+                step_ptr->diagnostic.empty()?"Fresh story 18 did not emit script 70 / story_pending":step_ptr->diagnostic.c_str());
+            *alt_mc_ptr=mc;
             if(mode==MatchTimingMode::original_backed) {
-                prep_mc.field_encounter_observation=FieldEncounterObservation{};
-                prep_mc.field_encounter_observation->random_values=std::array<std::uint8_t,2>{41,83};
+                alt_mc_ptr->field_encounter_observation=FieldEncounterObservation{};
+                alt_mc_ptr->field_encounter_observation->random_values=std::array<std::uint8_t,2>{41,83};
             }
-            const auto prepared=step_match(direct_keeper_prefix_codecs(pending.state),
-                {MatchInputKind::tick,pending.state.last_sequence+1,0,0},prep_mc);
-            require(!prepared.unsupported && prepared.state.session.special_move_context->menu &&
-                prepared.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::story_prepared,
-                prepared.diagnostic.empty()?"Fresh story 18 failed story_prepared":prepared.diagnostic.c_str());
-            const auto prepared_codec=direct_keeper_prefix_codecs(prepared.state);
-            const auto old_score=prepared_codec.session.score->left_goals;
-            const auto goal=step_match(prepared_codec,{MatchInputKind::tick,prepared_codec.last_sequence+1,0,0},mc);
-            require(!goal.unsupported && goal.state.session.phase==FieldSessionPhase::goal_celebration_pending &&
-                !is_classic_direct_keeper_result(goal.state.session) &&
-                goal.events.size()==1 && goal.events[0].presentation.kind==ControlPresentationKind::script &&
-                goal.events[0].presentation.id==48 &&
-                goal.state.session.score->left_goals==old_score+1 &&
-                goal.state.session.boundary_restart && goal.state.session.boundary_restart->scored_goal,
-                goal.diagnostic.empty()?"Fresh story 18 failed register_session_scripted_goal":goal.diagnostic.c_str());
-            const auto goal_codec=direct_keeper_prefix_codecs(goal.state);
-            auto restart_mc=mc;
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,0,0},*alt_mc_ptr);
+            require(!step_ptr->unsupported && step_ptr->state.session.special_move_context->menu &&
+                step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::story_prepared,
+                step_ptr->diagnostic.empty()?"Fresh story 18 failed story_prepared":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            const auto old_score=scratch_ptr->session.score->left_goals;
+            step_into(*step_ptr,*scratch_ptr,{MatchInputKind::tick,scratch_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::goal_celebration_pending &&
+                !is_classic_direct_keeper_result(step_ptr->state.session) &&
+                step_ptr->events.size()==1 && step_ptr->events[0].presentation.kind==ControlPresentationKind::script &&
+                step_ptr->events[0].presentation.id==48 &&
+                step_ptr->state.session.score->left_goals==old_score+1 &&
+                step_ptr->state.session.boundary_restart && step_ptr->state.session.boundary_restart->scored_goal,
+                step_ptr->diagnostic.empty()?"Fresh story 18 failed register_session_scripted_goal":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            *alt_mc_ptr=mc;
             if(mode==MatchTimingMode::original_backed) {
-                restart_mc.boundary_restart_observation=BoundaryRestartObservation{};
-                restart_mc.boundary_restart_observation->presentation=BoundaryRestartPresentation{0,0,std::uint8_t{1}};
+                alt_mc_ptr->boundary_restart_observation=BoundaryRestartObservation{};
+                alt_mc_ptr->boundary_restart_observation->presentation=BoundaryRestartPresentation{0,0,std::uint8_t{1}};
             }
-            const auto options=step_match(goal_codec,
-                {MatchInputKind::presentation_complete,goal_codec.last_sequence+1,0,0},restart_mc);
-            require(!options.unsupported && options.state.session.phase==FieldSessionPhase::restart_options,
-                options.diagnostic.empty()?"Story 18 goal celebration did not route to boundary_restart":options.diagnostic.c_str());
-            (void)direct_keeper_prefix_codecs(options.state);
+            step_into(*step_ptr,*scratch_ptr,
+                {MatchInputKind::presentation_complete,scratch_ptr->last_sequence+1,0,0},*alt_mc_ptr);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::restart_options,
+                step_ptr->diagnostic.empty()?"Story 18 goal celebration did not route to boundary_restart":step_ptr->diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
         }
 
         // 3. Story 18 repeat (flags448 == 1): skips script 70 and enters normal GK challenge ready.
         {
-            const auto pair=make_story_inspected(mode,18,1);
-            MatchContent mc{};mc.data=pair.second;
-            const auto norm=step_match(pair.first,{MatchInputKind::tick,pair.first.last_sequence+1,0,0},mc);
-            require(!norm.unsupported && norm.events.empty() &&
-                norm.state.session.special_move_context->menu &&
-                norm.state.session.special_move_context->menu->stage==SpecialMoveMenuStage::normalized,
-                norm.diagnostic.empty()?"Repeat story 18 did not normalize without script 70":norm.diagnostic.c_str());
+            make_story_inspected(*st_ptr,*sc_ptr,mode,18,1);
+            *mc_ptr=MatchContent{};mc_ptr->data=*sc_ptr;auto& mc=*mc_ptr;
+            step_into(*step_ptr,*st_ptr,{MatchInputKind::tick,st_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->events.empty() &&
+                step_ptr->state.session.special_move_context->menu &&
+                step_ptr->state.session.special_move_context->menu->stage==SpecialMoveMenuStage::normalized,
+                step_ptr->diagnostic.empty()?"Repeat story 18 did not normalize without script 70":step_ptr->diagnostic.c_str());
             if(mode==MatchTimingMode::original_backed) {
                 mc.field_encounter_observation=FieldEncounterObservation{};
                 mc.field_encounter_observation->presentation=FieldEncounterPresentation{0,0,std::uint8_t{1}};
             }
-            const auto ready=step_match(direct_keeper_prefix_codecs(norm.state),
-                {MatchInputKind::presentation_complete,norm.state.last_sequence+1,0,0},mc);
-            require(!ready.unsupported && ready.state.session.phase==FieldSessionPhase::direct_keeper_attack_ready,
-                ready.diagnostic.empty()?"Repeat story 18 did not reach direct_keeper_attack_ready":ready.diagnostic.c_str());
+            direct_codecs_into(*scratch_ptr,step_ptr->state);
+            step_into(*step_ptr,*scratch_ptr,
+                {MatchInputKind::presentation_complete,scratch_ptr->last_sequence+1,0,0},mc);
+            require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::direct_keeper_attack_ready,
+                step_ptr->diagnostic.empty()?"Repeat story 18 did not reach direct_keeper_attack_ready":step_ptr->diagnostic.c_str());
         }
     }
 }

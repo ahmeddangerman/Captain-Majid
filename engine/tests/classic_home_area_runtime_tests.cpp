@@ -5,6 +5,7 @@
 #include "captain/phase_session_io.hpp"
 #include "captain/defender_selection.hpp"
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -89,42 +90,51 @@ void absent_special_context_is_established_without_fabricated_bytes(){
     }
 }
 void missing_consumers_reject_atomically_before_any_debit(){
-    const auto input=source();const auto before=bytes(input);(void)prepare(input,content());
-    for(unsigned which=0;which<4;++which){auto c=content();
-        if(which==0)c.data->ai_pass_defense.reset();if(which==1)c.data->home_area_defense_profile_rows.reset();
-        if(which==2)c.data->ai_area_choice.reset();if(which==3)c.data->attack.moves[1].clear();
-        const auto out=step_match(input,client_input(input,0,0),c);
-        require(out.unsupported && bytes(out.state)==before && bytes(input)==before,
+    auto input=std::make_unique<MatchRuntimeState>(source());const auto before=bytes(*input);
+    auto base_c=std::make_unique<MatchContent>(content());
+    (void)prepare(*input,*base_c);
+    auto c=std::make_unique<MatchContent>();
+    auto out=std::make_unique<MatchStepResult>();
+    for(unsigned which=0;which<4;++which){*c=*base_c;
+        if(which==0)c->data->ai_pass_defense.reset();if(which==1)c->data->home_area_defense_profile_rows.reset();
+        if(which==2)c->data->ai_area_choice.reset();if(which==3)c->data->attack.moves[1].clear();
+        *out=step_match(*input,client_input(*input,0,0),*c);
+        require(out->unsupported && bytes(out->state)==before && bytes(*input)==before,
             "Missing consumed home-pass content partially changed history, energy or sequence");
     }
 }
 void terminal_pass_result4_hands_off_without_a_shot_surrogate(){
-    auto m=prepare(source(),content());auto& s=m.session;
+    auto c=std::make_unique<MatchContent>(content());
+    auto m=std::make_unique<MatchRuntimeState>(prepare(source(),*c));
+    auto& s=m->session;
     // A declared valid numeric terminal boundary tests its owning dispatch,
     // not a new original comparison/result-generation claim.
     s.phase=FieldSessionPhase::keeper_area_terminal_result;s.area_defender_cursor=0;s.area_sequence_result=4;
     s.recovery->opposing_player=12;s.human_defense_choices->actions[0]=3;s.human_defense_choices->subtypes[0]=0;
-    s.keeper_menu_action=std::uint8_t{3};m.retained_defense_action=std::uint8_t{3};
+    s.keeper_menu_action=std::uint8_t{3};m->retained_defense_action=std::uint8_t{3};
     s.area_contact=AreaContactContext{0,3,0,0,57,20,36,9,130,4,false};
     s.special_move_context->prepared_strength32=std::uint16_t{57};s.special_move_context->move_cost43f=std::uint16_t{20};
     s.special_move_context->defense_effect445=std::uint8_t{0};s.special_move_context->defense_subtype43e=std::uint8_t{0};
-    m=reload(m);auto c=content();const auto old_xp=s.experience->totals;const auto old_clock=s.current.clock.remaining;
-    const auto dispatched=dispatch_home_area_shot(m.session,*c.data,std::uint8_t{0});
-    require(dispatched.state.phase==FieldSessionPhase::field_restart_pending &&
-        dispatched.state.action->action==1 && dispatched.state.experience->totals==old_xp &&
-        dispatched.state.current.clock.remaining==old_clock,"Area pass foul did not retain its actual terminal result");
-    m.session=dispatched.state;m=reload(m);const auto out=step_match(m,client_input(m,0,0),c);
-    require(!out.unsupported,(std::string("Area pass foul restart: ")+out.diagnostic).c_str());
-    require(!out.unsupported && out.state.session.phase==FieldSessionPhase::restart_options_pending &&
-        out.state.session.boundary_restart && !out.state.session.keeper_area && !out.state.session.area_contact &&
-        !out.state.session.area_ai_target && out.state.session.human_defense_choices &&
-        out.state.session.area_sequence_result==4 && out.state.session.keeper_menu_action==3 &&
-        out.state.retained_defense_action==3 && out.state.session.experience->totals==old_xp &&
-        out.state.session.current.clock.remaining==old_clock,"Area pass foul retained logical area owners or lost physical history");
-    (void)reload(out.state);
+    *m=reload(*m);const auto old_xp=m->session.experience->totals;const auto old_clock=m->session.current.clock.remaining;
+    auto dispatched=std::make_unique<decltype(dispatch_home_area_shot(m->session,*c->data,std::uint8_t{0}))>(
+        dispatch_home_area_shot(m->session,*c->data,std::uint8_t{0}));
+    require(dispatched->state.phase==FieldSessionPhase::field_restart_pending &&
+        dispatched->state.action->action==1 && dispatched->state.experience->totals==old_xp &&
+        dispatched->state.current.clock.remaining==old_clock,"Area pass foul did not retain its actual terminal result");
+    m->session=std::move(dispatched->state);dispatched.reset();
+    *m=reload(*m);
+    auto out=std::make_unique<MatchStepResult>(step_match(*m,client_input(*m,0,0),*c));
+    require(!out->unsupported,(std::string("Area pass foul restart: ")+out->diagnostic).c_str());
+    require(!out->unsupported && out->state.session.phase==FieldSessionPhase::restart_options_pending &&
+        out->state.session.boundary_restart && !out->state.session.keeper_area && !out->state.session.area_contact &&
+        !out->state.session.area_ai_target && out->state.session.human_defense_choices &&
+        out->state.session.area_sequence_result==4 && out->state.session.keeper_menu_action==3 &&
+        out->state.retained_defense_action==3 && out->state.session.experience->totals==old_xp &&
+        out->state.session.current.clock.remaining==old_clock,"Area pass foul retained logical area owners or lost physical history");
+    (void)reload(out->state);
 }
 void initial_pass_keeper_catch_uses_the_away_keeper_observation_for_its_outlet(){
-    auto m=source();auto& s=m.session;
+    auto m=std::make_unique<MatchRuntimeState>(source());auto& s=m->session;
     s.phase=FieldSessionPhase::keeper_possession;s.current.field.side=11;s.current.field.ball_owner=11;
     s.current.field.ball_x=180;s.current.field.ball_y=121;s.current.field.ball_cell=field_cell_at(180,121);
     s.current.field.selected_defenders=1;s.current.field.elapsed=0;s.scheduling->selected_ids[0]=11;
@@ -136,22 +146,23 @@ void initial_pass_keeper_catch_uses_the_away_keeper_observation_for_its_outlet()
     s.area_contact=AreaContactContext{0,3,0,0,57,20,36,9,130,3,false};
     s.special_move_context->prepared_strength32.reset();s.special_move_context->move_cost43f=std::uint16_t{20};
     s.special_move_context->defense_effect445=std::uint8_t{0};s.special_move_context->defense_subtype43e=std::uint8_t{0};
-    s.keeper_menu_action=std::uint8_t{3};m.retained_defense_action=std::uint8_t{3};m=reload(m);
-    auto c=content();c.boundary_restart_observation=BoundaryRestartObservation{};
-    c.boundary_restart_observation->away_keeper_y=std::uint8_t{117};
-    const auto before=bytes(m);const auto out=step_match(m,client_input(m,0,0),c);
-    require(!out.unsupported,(std::string("Initial pass keeper outlet: ")+out.diagnostic).c_str());
-    require(out.state.session.phase==FieldSessionPhase::keeper_outlet_pending && out.state.session.boundary_restart &&
-        out.state.session.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet &&
-        out.state.session.current.field.ball_x==196 && out.state.session.current.field.ball_y==117 &&
-        out.state.session.action->action==1 && !out.state.session.action->auxiliary &&
-        !out.state.session.current.field.keepers[1].stun && out.state.session.area_contact->result==3 &&
-        out.state.session.human_defense_choices->subtypes[4]==154 && bytes(m)==before,
+    s.keeper_menu_action=std::uint8_t{3};m->retained_defense_action=std::uint8_t{3};*m=reload(*m);
+    auto c=std::make_unique<MatchContent>(content());c->boundary_restart_observation=BoundaryRestartObservation{};
+    c->boundary_restart_observation->away_keeper_y=std::uint8_t{117};
+    const auto before=bytes(*m);
+    auto out=std::make_unique<MatchStepResult>(step_match(*m,client_input(*m,0,0),*c));
+    require(!out->unsupported,(std::string("Initial pass keeper outlet: ")+out->diagnostic).c_str());
+    require(out->state.session.phase==FieldSessionPhase::keeper_outlet_pending && out->state.session.boundary_restart &&
+        out->state.session.boundary_restart->caller==BoundaryRestartCaller::keeper_outlet &&
+        out->state.session.current.field.ball_x==196 && out->state.session.current.field.ball_y==117 &&
+        out->state.session.action->action==1 && !out->state.session.action->auxiliary &&
+        !out->state.session.current.field.keepers[1].stun && out->state.session.area_contact->result==3 &&
+        out->state.session.human_defense_choices->subtypes[4]==154 && bytes(*m)==before,
         "Initial pass catch used a home keeper coordinate, lost history or repeated preparation");
-    (void)reload(out.state);
-    c.boundary_restart_observation->away_keeper_y.reset();
-    const auto absent=step_match(m,client_input(m,0,0),c);
-    require(absent.unsupported.has_value() && bytes(absent.state)==before && bytes(m)==before,
+    (void)reload(out->state);
+    c->boundary_restart_observation->away_keeper_y.reset();
+    *out=step_match(*m,client_input(*m,0,0),*c);
+    require(out->unsupported.has_value() && bytes(out->state)==before && bytes(*m)==before,
         "Strict initial catch guessed an unobserved keeper Y");
 }
 }

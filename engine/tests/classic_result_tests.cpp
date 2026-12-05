@@ -60,7 +60,7 @@ int main() {
                 "original extended regulation or opening side mismatch");
 
         const auto direct_penalties = resolve_original_classic_period_end(
-            ClassicMatchPeriod::second_half, {2, 2, 0}, {7, 10, 0, 128});
+            ClassicMatchPeriod::second_half, {2, 2, 0}, {7, 10, 0, std::uint8_t{128}});
         require(direct_penalties.action == ClassicPeriodActionKind::start_penalty_shootout &&
                 direct_penalties.penalty_first_kicker_side == 11 && !direct_penalties.next_period && !direct_penalties.outcome,
                 "original direct penalty branch or captured first side mismatch");

@@ -56,26 +56,35 @@ void view(const ShotContent& selected,unsigned stage){
     for(const auto choice:selected.ai_area_choice->recipient_rows[corner.corner_recipient_row])std::cout<<','<<unsigned(choice);
     std::cout<<"],\"immutable_source\":true}\n";
 }
+#ifdef _MSC_VER
+#define CF_NOINLINE __declspec(noinline)
+#else
+#define CF_NOINLINE
+#endif
+static CF_NOINLINE void load_shot_into(std::optional<ShotContent>& out,std::istream& in){out=load_shot_content(in);}
+static CF_NOINLINE void select_fixture_into(ShotContent& out,const ShotContent& src,std::uint8_t stage){out=select_classic_fixture_content(src,stage);}
 }
 int main(int argc,char** argv){
     try{
         if(argc==2 && std::string(argv[1])=="--self-test"){record_role_self_test();std::cout<<"PASS raw_record_roles\n";return 0;}
         const bool team4_protocol=argc==3 && std::string(argv[2])=="--admit-team4-direct";
         require(argc==2 || team4_protocol,"Usage: classic-fixture-original-driver PACK [--admit-team4-direct] < QUERIES (or --self-test)");std::ifstream file(argv[1],std::ios::binary);require(bool(file),"Unable to open explicit fixture pack");
-        const std::string encoded((std::istreambuf_iterator<char>(file)),{});std::istringstream input(encoded,std::ios::binary);const auto data=load_shot_content(input);
+        const std::string encoded((std::istreambuf_iterator<char>(file)),{});std::istringstream input(encoded,std::ios::binary);
+        auto data_opt=std::make_unique<std::optional<ShotContent>>();load_shot_into(*data_opt,input);const auto& data=**data_opt;
         require(data.classic_fixtures && data.world_step && data.ai_field_choice && data.ai_area_choice && data.ai_keeper_choice && data.boundary_restart,"Fixture driver requires complete typed profile/AI/restart providers");
         const auto before=signature(data);
+        auto selected_ptr=std::make_unique<ShotContent>();
         std::cout<<"{\"contract\":\""<<(team4_protocol?"classic-fixture-views-v2":"classic-fixture-views-v1")<<"\",\"stateful_gameplay\":false,\"continued_codecs\":[],\"outcome_ram_inputs\":false,\"source_immutable\":true}\n";
         std::string line;unsigned count=0;while(std::getline(std::cin,line)){
             std::istringstream in(line);std::string operation;require(bool(in>>operation),"Empty fixture query");const auto stage=static_cast<std::uint8_t>(number(in));
             if(operation=="guard"){
-                end(in);bool rejected=false;try{(void)select_classic_fixture_content(data,stage);}catch(const std::invalid_argument&){rejected=true;}
+                end(in);bool rejected=false;try{select_fixture_into(*selected_ptr,data,stage);}catch(const std::invalid_argument&){rejected=true;}
                 require(signature(data)==before,"Rejected fixture selection changed its source");
                 std::cout<<"{\"op\":\"guard\",\"status\":\""<<(rejected?"rejected":"accepted")<<"\",\"stage\":"<<unsigned(stage)<<",\"immutable_source\":true}\n";++count;continue;
             }
             // A selection error is fatal. It is never mislabeled as one of
             // the explicitly unadmitted goalkeeper action contexts.
-            const auto selected=select_classic_fixture_content(data,stage);
+            select_fixture_into(*selected_ptr,data,stage);const auto& selected=*selected_ptr;
             if(operation=="view"){end(in);require(signature(data)==before,"Fixture view mutated its source");view(selected,stage);++count;continue;}
             require(operation=="maximum" || operation=="field" || operation=="keeper","Unknown fixture helper operation");const auto p=player(in);const auto actual=record(p);
             if(operation=="maximum"){

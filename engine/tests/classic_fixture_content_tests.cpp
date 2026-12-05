@@ -1,6 +1,7 @@
 #include "captain/classic_fixture_content.hpp"
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -36,37 +37,41 @@ ShotContent fixture() {
     data.selected_classic_stage=std::uint8_t{0};return data;
 }
 void all_selected_views_change_as_one_operation() {
-    const auto data=fixture();const auto next=select_classic_fixture_content(data,1);
-    const auto& record=*data.classic_fixtures->team_records[1];
-    require(next.selected_classic_stage==1 && next.field_players.team_types==record && next.goalkeepers.team_types==record &&
-        next.ai_keeper_choice->team_id==4 && next.ai_keeper_choice!=data.ai_keeper_choice &&
-        next.boundary_restart->corner_team_flags==144 && next.boundary_restart->corner_action_row==1 &&
-        next.boundary_restart->corner_recipient_row==2 && next.boundary_restart->corner_action_choices==
+    const auto data=std::make_unique<ShotContent>(fixture());
+    const auto next=std::make_unique<ShotContent>(select_classic_fixture_content(*data,1));
+    const auto& record=*data->classic_fixtures->team_records[1];
+    require(next->selected_classic_stage==1 && next->field_players.team_types==record && next->goalkeepers.team_types==record &&
+        next->ai_keeper_choice->team_id==4 && next->ai_keeper_choice!=data->ai_keeper_choice &&
+        next->boundary_restart->corner_team_flags==144 && next->boundary_restart->corner_action_row==1 &&
+        next->boundary_restart->corner_recipient_row==2 && next->boundary_restart->corner_action_choices==
             std::array<std::uint8_t,4>{0x22,0x22,0x22,0x22},"Fixture selection left an old team-specific view active");
-    require(next.ai_area_choice->recipient_rows.size()==48 && next.ai_area_choice->recipient_rows[2]==
-        data.classic_fixture_restarts->recipient_rows[2],"Corner recipient selection retained a profile-bounded row pool");
-    require(data.ai_keeper_choice->team_id==3 && data.selected_classic_stage==0 &&
-        data.field_players.team_types!=next.field_players.team_types && data.boundary_restart->corner_action_row==0,
+    require(next->ai_area_choice->recipient_rows.size()==48 && next->ai_area_choice->recipient_rows[2]==
+        data->classic_fixture_restarts->recipient_rows[2],"Corner recipient selection retained a profile-bounded row pool");
+    require(data->ai_keeper_choice->team_id==3 && data->selected_classic_stage==0 &&
+        data->field_players.team_types!=next->field_players.team_types && data->boundary_restart->corner_action_row==0,
         "Selecting a fixture mutated the immutable source provider");
 }
 void named_and_generic_namespaces_remain_distinct() {
-    const auto data=fixture();const auto next=select_classic_fixture_content(data,1);
-    const auto generic=resolve_player_profile_reference({12,0,0,0,5},next.field_players);
-    const auto keeper=resolve_player_profile_reference({11,0,0,0,5},next.goalkeepers);
-    require(generic.effective_type==40 && keeper.effective_type==39 && next.field_players.team_types.at(9)==9 &&
-        next.field_players.team_types.at(10)==62,"Selected team record normalized raw generic types or named slot order");
+    const auto data=std::make_unique<ShotContent>(fixture());
+    const auto next=std::make_unique<ShotContent>(select_classic_fixture_content(*data,1));
+    const auto generic=resolve_player_profile_reference({12,0,0,0,5},next->field_players);
+    const auto keeper=resolve_player_profile_reference({11,0,0,0,5},next->goalkeepers);
+    require(generic.effective_type==40 && keeper.effective_type==39 && next->field_players.team_types.at(9)==9 &&
+        next->field_players.team_types.at(10)==62,"Selected team record normalized raw generic types or named slot order");
 }
 void missing_stage_or_consumed_row_rejects_atomically() {
-    const auto data=fixture();rejects([&]{(void)select_classic_fixture_content(data,2);});
+    const auto data=std::make_unique<ShotContent>(fixture());
+    rejects([&]{(void)select_classic_fixture_content(*data,2);});
+    auto bad=std::make_unique<ShotContent>();
     for(unsigned n=0;n<5;++n) {
-        auto bad=data;
-        if(n==0)bad.classic_fixtures.reset();
-        if(n==1)bad.ai_keeper_choice.reset();
-        if(n==2)bad.boundary_restart.reset();
-        if(n==3)bad.classic_fixture_restarts.reset();
-        if(n==4)bad.ai_area_choice.reset();
-        rejects([&]{(void)select_classic_fixture_content(bad,1);});
-        require(data.ai_keeper_choice->team_id==3 && data.boundary_restart->corner_action_row==0,
+        *bad=*data;
+        if(n==0)bad->classic_fixtures.reset();
+        if(n==1)bad->ai_keeper_choice.reset();
+        if(n==2)bad->boundary_restart.reset();
+        if(n==3)bad->classic_fixture_restarts.reset();
+        if(n==4)bad->ai_area_choice.reset();
+        rejects([&]{(void)select_classic_fixture_content(*bad,1);});
+        require(data->ai_keeper_choice->team_id==3 && data->boundary_restart->corner_action_row==0,
             "Rejected fixture selection changed the original provider");
     }
 }
@@ -77,23 +82,25 @@ void restart_pool_reader_is_bounded_and_preserves_unselected_raw_rows() {
         "Raw unselected corner rows were normalized or read beyond their section");
     for(unsigned size=0;size<512;++size)rejects([&]{std::istringstream short_input(wire.substr(0,size),std::ios::binary);
         (void)read_classic_fixture_restart_rows(short_input);});
-    auto bad=fixture();auto pool_copy=std::make_shared<ClassicFixtureRestartRows>(*bad.classic_fixture_restarts);
-    pool_copy->action_rows[1][0]=0;bad.classic_fixture_restarts=pool_copy;
-    rejects([&]{(void)select_classic_fixture_content(bad,1);});
+    auto bad=std::make_unique<ShotContent>(fixture());auto pool_copy=std::make_shared<ClassicFixtureRestartRows>(*bad->classic_fixture_restarts);
+    pool_copy->action_rows[1][0]=0;bad->classic_fixture_restarts=pool_copy;
+    rejects([&]{(void)select_classic_fixture_content(*bad,1);});
 }
 void shared_global_data_and_consistent_base_identity_survive() {
-    const auto data=fixture();const auto next=select_classic_fixture_content(data,0);
-    require(next.source_payload_sha256==data.source_payload_sha256 && next.classic_fixtures==data.classic_fixtures &&
-        next.field_players.ordinary==data.field_players.ordinary && next.field_players.generic_slot_offsets==data.field_players.generic_slot_offsets &&
-        next.ai_field_choice->rows==data.ai_field_choice->rows,"Fixture selection altered global tables or provider identity");
+    const auto data=std::make_unique<ShotContent>(fixture());
+    const auto next=std::make_unique<ShotContent>(select_classic_fixture_content(*data,0));
+    require(next->source_payload_sha256==data->source_payload_sha256 && next->classic_fixtures==data->classic_fixtures &&
+        next->field_players.ordinary==data->field_players.ordinary && next->field_players.generic_slot_offsets==data->field_players.generic_slot_offsets &&
+        next->ai_field_choice->rows==data->ai_field_choice->rows,"Fixture selection altered global tables or provider identity");
 }
 void private_pack(const char* name) {
-    std::ifstream input(name,std::ios::binary);const auto data=load_shot_content(input);
-    require(data.classic_fixtures && data.classic_result_routes && data.classic_progression,"Private W pack lacks a typed suffix");
-    for(unsigned stage=0;stage<34;++stage)if(data.classic_fixtures->team_records[stage]) {
-        const auto selected=select_classic_fixture_content(data,static_cast<std::uint8_t>(stage));
-        require(selected.ai_keeper_choice->team_id==stage+3 && selected.field_players.team_types==*data.classic_fixtures->team_records[stage] &&
-            selected.goalkeepers.team_types==selected.field_players.team_types,"Private pack selected conflicting team views");
+    std::ifstream input(name,std::ios::binary);const auto data=std::make_unique<ShotContent>(load_shot_content(input));
+    require(data->classic_fixtures && data->classic_result_routes && data->classic_progression,"Private W pack lacks a typed suffix");
+    auto selected=std::make_unique<ShotContent>();
+    for(unsigned stage=0;stage<34;++stage)if(data->classic_fixtures->team_records[stage]) {
+        *selected=select_classic_fixture_content(*data,static_cast<std::uint8_t>(stage));
+        require(selected->ai_keeper_choice->team_id==stage+3 && selected->field_players.team_types==*data->classic_fixtures->team_records[stage] &&
+            selected->goalkeepers.team_types==selected->field_players.team_types,"Private pack selected conflicting team views");
     }
     std::cout<<"PASS private fixture views\n";
 }

@@ -140,57 +140,63 @@ void no_stale_field_owners(const MatchRuntimeState& s) {
         "Retained inactive043D disagrees between the session and outer runtime");
 }
 void win_and_summary_are_once_only() {
-    Fixture f;const auto input=source();const auto pending=summary(input,f.c);
-    require(pending.session.score->kickoff==199 && pending.session.campaign->last_result->goals==
+    auto f=std::make_unique<Fixture>();const auto input=std::make_unique<MatchRuntimeState>(source());
+    const auto pending=std::make_unique<MatchRuntimeState>(summary(*input,f->c));
+    require(pending->session.score->kickoff==199 && pending->session.campaign->last_result->goals==
         std::array<std::uint8_t,2>{3,1},"Summary replaced opaque629 or completed goals");
-    const auto out=commit(pending,f.c);const auto& s=out.session;
+    const auto out=std::make_unique<MatchRuntimeState>(commit(*pending,f->c));const auto& s=out->session;
     require(s.phase==FieldSessionPhase::goal_kickoff_pending && s.lifecycle->period27==0 &&
         s.experience->opponent_stage==1 && !s.score->left_goals && !s.score->right_goals &&
         s.campaign->last_result->stage==Stage::continued && s.campaign->last_result->resumed_stage26==1 &&
         s.campaign->last_result->awarded_base==800,"Win did not atomically continue to fixture1");
-    for(unsigned i=0;i<10;++i)require(s.experience->totals[i]==std::min<unsigned>(65535,input.session.experience->totals[i]+800u),
+    for(unsigned i=0;i<10;++i)require(s.experience->totals[i]==std::min<unsigned>(65535,input->session.experience->totals[i]+800u),
         "Win awarded new-stage amount, truncated a word or repeated the award");
     require(s.current.field.roster[1].level==9 && s.current.field.roster[1].stamina==1160 &&
         s.current.field.roster[0].stamina==1140,"Level decreases did not precede restored stamina");
     require(s.current.field.roster[11].stamina==0x7700 && s.current.field.roster[11].level==20,
         "Next fixture restored away stamina/high-byte or level");
-    require(f.c.data->selected_classic_stage==0 && f.c.data->field_players.team_types==*f.catalog->team_records[0],
+    require(f->c.data->selected_classic_stage==0 && f->c.data->field_players.team_types==*f->catalog->team_records[0],
         "Completion mutated its source provider while selecting the next fixture");
-    no_stale_field_owners(out);
-    const auto duplicate=step_match(out,MatchInput{MatchInputKind::presentation_complete,out.last_sequence+1},f.c);
-    require(duplicate.unsupported && bytes(duplicate.state)==bytes(out),
+    no_stale_field_owners(*out);
+    const auto duplicate=std::make_unique<MatchStepResult>(step_match(*out,MatchInput{MatchInputKind::presentation_complete,out->last_sequence+1},f->c));
+    require(duplicate->unsupported && bytes(duplicate->state)==bytes(*out),
         "Duplicate result ACK repeated continuation after leaving the result owner");
-    (void)reload(duplicate.state);
-    auto missing=f.c;missing.data->classic_fixture_restarts.reset();rejected_ack_is_atomic(pending,missing);
+    (void)reload(duplicate->state);
+    auto missing=std::make_unique<MatchContent>(f->c);missing->data->classic_fixture_restarts.reset();rejected_ack_is_atomic(*pending,*missing);
 }
 void loss_and_regulation_draw_use_the_owning_loss_route() {
+    auto f=std::make_unique<Fixture>();
+    auto initial=std::make_unique<MatchRuntimeState>();
+    auto out=std::make_unique<MatchRuntimeState>();
     for(const bool tied:{false,true}) {
-        Fixture f;f.routes->loss_destination[tied?22:0]=1;
-        const auto initial=tied?source(22,1,2,2):source(0,1,1,3);
-        const auto out=commit(summary(initial,f.c),f.c);
+        *f=Fixture{};f->routes->loss_destination[tied?22:0]=1;
+        *initial=tied?source(22,1,2,2):source(0,1,1,3);
+        *out=commit(summary(*initial,f->c),f->c);
         const auto award=tied?100u:200u;
-        require(out.session.experience->opponent_stage==1 && out.session.campaign->last_result->route==ClassicResultRoute::loss_scene &&
-            out.session.campaign->last_result->awarded_base==award && out.session.experience->totals[0]==100+award,
+        require(out->session.experience->opponent_stage==1 && out->session.campaign->last_result->route==ClassicResultRoute::loss_scene &&
+            out->session.campaign->last_result->awarded_base==award && out->session.experience->totals[0]==100+award,
             "Loss destination/word-quarter or tied regulation loss route differs");
-        no_stale_field_owners(out);
+        no_stale_field_owners(*out);
     }
 }
 void draw_replay_has_no_award_or_cleanup() {
-    Fixture f;auto initial=source(6,3,2,2);initial.session.experience->campaign=1;initial=reload(initial);
-    const auto out=commit(summary(initial,f.c),f.c);
-    require(out.session.experience->opponent_stage==6 && out.session.experience->totals[0]==100 &&
-        !out.session.campaign->last_result->awarded_base && out.session.campaign->last_result->route==ClassicResultRoute::replay_after_draw &&
-        out.session.campaign->misugi44d==0,"Draw replay awarded or advanced campaign");
-    no_stale_field_owners(out);
+    auto f=std::make_unique<Fixture>();auto initial=std::make_unique<MatchRuntimeState>(source(6,3,2,2));
+    initial->session.experience->campaign=1;*initial=reload(*initial);
+    const auto out=std::make_unique<MatchRuntimeState>(commit(summary(*initial,f->c),f->c));
+    require(out->session.experience->opponent_stage==6 && out->session.experience->totals[0]==100 &&
+        !out->session.campaign->last_result->awarded_base && out->session.campaign->last_result->route==ClassicResultRoute::replay_after_draw &&
+        out->session.campaign->misugi44d==0,"Draw replay awarded or advanced campaign");
+    no_stale_field_owners(*out);
 }
 void draw32_does_not_advance_a_second_time() {
-    Fixture f;auto initial=source(32,3,2,2,std::uint8_t{33});initial.session.experience->campaign=2;
-    initial=reload(initial);const auto out=commit(summary(initial,f.c),f.c);
-    require(out.session.experience->opponent_stage==33 && out.session.experience->totals[0]==100 &&
-        out.session.campaign->last_result->finished_stage26==32 && out.session.campaign->last_result->resumed_stage26==33 &&
-        !out.session.campaign->last_result->awarded_base && out.session.campaign->last_result->route==ClassicResultRoute::advance_after_draw,
+    auto f=std::make_unique<Fixture>();auto initial=std::make_unique<MatchRuntimeState>(source(32,3,2,2,std::uint8_t{33}));
+    initial->session.experience->campaign=2;*initial=reload(*initial);
+    const auto out=std::make_unique<MatchRuntimeState>(commit(summary(*initial,f->c),f->c));
+    require(out->session.experience->opponent_stage==33 && out->session.experience->totals[0]==100 &&
+        out->session.campaign->last_result->finished_stage26==32 && out->session.campaign->last_result->resumed_stage26==33 &&
+        !out->session.campaign->last_result->awarded_base && out->session.campaign->last_result->route==ClassicResultRoute::advance_after_draw,
         "Draw32 repeated its dispatcher stage write or awarded XP");
-    no_stale_field_owners(out);
+    no_stale_field_owners(*out);
 }
 void remove_unconsumed_fixture_providers(MatchContent& c) {
     c.period_observation.reset();c.data->classic_fixtures.reset();c.data->classic_progression.reset();
@@ -198,49 +204,56 @@ void remove_unconsumed_fixture_providers(MatchContent& c) {
     c.data->ai_area_choice.reset();c.data->boundary_restart.reset();c.data->classic_fixture_restarts.reset();
 }
 void ending_keeps_stage_and_awards_only_once() {
+    auto f=std::make_unique<Fixture>();
+    auto initial=std::make_unique<MatchRuntimeState>();
+    auto out=std::make_unique<MatchRuntimeState>();
+    auto step_res=std::make_unique<MatchStepResult>();
     for(const auto stage:{32,33}) {
-        Fixture f;f.routes->win_event[stage]=7;remove_unconsumed_fixture_providers(f.c);
-        auto initial=source(static_cast<std::uint8_t>(stage));
-        initial.session.experience->campaign=2;initial.session.campaign.reset();
-        initial=reload(initial);const auto out=commit(summary(initial,f.c),f.c);
+        *f=Fixture{};f->routes->win_event[stage]=7;remove_unconsumed_fixture_providers(f->c);
+        *initial=source(static_cast<std::uint8_t>(stage));
+        initial->session.experience->campaign=2;initial->session.campaign.reset();
+        *initial=reload(*initial);*out=commit(summary(*initial,f->c),f->c);
         const auto reward=stage==32?600u:1000u;
-        require(out.session.phase==FieldSessionPhase::match_result_pending && out.session.lifecycle->stage==ClassicMatchLifecycleStage::ending &&
-            out.session.lifecycle->period27==5 && out.session.experience->opponent_stage==stage &&
-            out.session.experience->totals[0]==100+reward && out.session.campaign->last_result->stage==Stage::ending &&
-            !out.session.campaign->last_result->resumed_stage26 && !out.session.campaign->misugi44d &&
-            out.session.current.field.roster[1].stamina==initial.session.current.field.roster[1].stamina,
+        require(out->session.phase==FieldSessionPhase::match_result_pending && out->session.lifecycle->stage==ClassicMatchLifecycleStage::ending &&
+            out->session.lifecycle->period27==5 && out->session.experience->opponent_stage==stage &&
+            out->session.experience->totals[0]==100+reward && out->session.campaign->last_result->stage==Stage::ending &&
+            !out->session.campaign->last_result->resumed_stage26 && !out->session.campaign->misugi44d &&
+            out->session.current.field.roster[1].stamina==initial->session.current.field.roster[1].stamina,
             "Ending performed next-fixture cleanup or lost retained-stage ending facts");
-        const auto repeated=step_match(out,client_input(out,0,0,true),f.c);
-        require(repeated.state.session.experience->totals==out.session.experience->totals &&
-            repeated.state.session.lifecycle->period27==5 && repeated.state.session.campaign->last_result->stage==Stage::ending,
+        *step_res=step_match(*out,client_input(*out,0,0,true),f->c);
+        require(step_res->state.session.experience->totals==out->session.experience->totals &&
+            step_res->state.session.lifecycle->period27==5 && step_res->state.session.campaign->last_result->stage==Stage::ending,
             "Ending ACK re-applied the result transaction");
-        if(repeated.unsupported)require(bytes(repeated.state)==bytes(out),"Rejected ending ACK changed state");
-        (void)reload(repeated.state);
-        const auto again=step_match(out,client_input(out,0,0,false),f.c);
-        require(again.state.session.experience->totals==out.session.experience->totals,
-            "Ending neutral tick repeated XP reward");(void)reload(again.state);
+        if(step_res->unsupported)require(bytes(step_res->state)==bytes(*out),"Rejected ending ACK changed state");
+        (void)reload(step_res->state);
+        *step_res=step_match(*out,client_input(*out,0,0,false),f->c);
+        require(step_res->state.session.experience->totals==out->session.experience->totals,
+            "Ending neutral tick repeated XP reward");(void)reload(step_res->state);
     }
 }
 void cleanup_precedes_stamina_and_reserves_have_distinct_owners() {
-    Fixture f;auto initial=source(16);initial.session.experience->campaign=2;
-    initial.session.campaign->reserves->at(7)={32,20,99};initial=reload(initial);
-    const auto out=commit(summary(initial,f.c),f.c);
-    require(out.session.campaign->misugi44d==1 && out.session.campaign->reserves->at(7).stamina==0 &&
-        out.session.current.field.roster[1].stamina==1160,
+    auto f=std::make_unique<Fixture>();auto initial=std::make_unique<MatchRuntimeState>(source(16));
+    initial->session.experience->campaign=2;initial->session.campaign->reserves->at(7)={32,20,99};
+    *initial=reload(*initial);
+    const auto out=std::make_unique<MatchRuntimeState>(commit(summary(*initial,f->c),f->c));
+    require(out->session.campaign->misugi44d==1 && out->session.campaign->reserves->at(7).stamina==0 &&
+        out->session.current.field.roster[1].stamina==1160,
         "C578 consumed restored stamina instead of old raw32 stamina");
-    Fixture middle;auto stage6=source(6);stage6.session.experience->campaign=1;stage6=reload(stage6);
-    const auto preserved=stage6.session.campaign->reserves->at(3);
-    const auto after=commit(summary(stage6,middle.c),middle.c);
-    require(after.session.campaign->reserves->at(3).stamina==preserved.stamina &&
-        after.session.campaign->reserves->at(3).level==preserved.level,
+    *f=Fixture{};*initial=source(6);initial->session.experience->campaign=1;*initial=reload(*initial);
+    const auto preserved=initial->session.campaign->reserves->at(3);
+    *out=commit(summary(*initial,f->c),f->c);
+    require(out->session.campaign->reserves->at(3).stamina==preserved.stamina &&
+        out->session.campaign->reserves->at(3).level==preserved.level,
         "Campaign1 consumed inactive reserve records during main-roster reset");
 }
 void missing_consumed_e4_and_late_provider_failure_are_atomic() {
-    Fixture f;auto initial=source();initial.random_memory.known[0xe4]=false;initial=reload(initial);
-    const auto pending=summary(initial,f.c);rejected_ack_is_atomic(pending,f.c);
-    auto good=summary(source(),f.c);auto absent=f.c;absent.data->classic_fixtures.reset();rejected_ack_is_atomic(good,absent);
-    auto invalid=f.c;invalid.data->world_step.reset();rejected_ack_is_atomic(good,invalid);
-    auto unobserved=f.c;unobserved.period_observation.reset();rejected_ack_is_atomic(good,unobserved);
+    auto f=std::make_unique<Fixture>();auto initial=std::make_unique<MatchRuntimeState>(source());
+    initial->random_memory.known[0xe4]=false;*initial=reload(*initial);
+    auto pending=std::make_unique<MatchRuntimeState>(summary(*initial,f->c));rejected_ack_is_atomic(*pending,f->c);
+    auto good=std::make_unique<MatchRuntimeState>(summary(source(),f->c));
+    auto scratch=std::make_unique<MatchContent>(f->c);scratch->data->classic_fixtures.reset();rejected_ack_is_atomic(*good,*scratch);
+    *scratch=f->c;scratch->data->world_step.reset();rejected_ack_is_atomic(*good,*scratch);
+    *scratch=f->c;scratch->period_observation.reset();rejected_ack_is_atomic(*good,*scratch);
 }
 MatchRuntimeState penalty_source(std::uint8_t stage=0) {
     auto m=source(stage);auto& s=m.session;s.lifecycle->stage=ClassicMatchLifecycleStage::penalties;
@@ -260,72 +273,75 @@ MatchRuntimeState penalty_source(std::uint8_t stage=0) {
     s.special_move_context->defense_subtype43e=std::uint8_t{0};validate_phase_session(s);return reload(m);
 }
 void original_penalty_completion_retires_the_old_domain() {
-    Fixture f;const auto m=penalty_source();
-    const auto out=commit(summary(m,f.c),f.c);no_stale_field_owners(out);
-    const auto& history=*out.session.campaign->last_result;
+    auto f=std::make_unique<Fixture>();const auto m=std::make_unique<MatchRuntimeState>(penalty_source());
+    const auto out=std::make_unique<MatchRuntimeState>(commit(summary(*m,f->c),f->c));no_stale_field_owners(*out);
+    const auto& history=*out->session.campaign->last_result;
     require(history.penalties && history.penalties->counter616==6 && history.penalties->pair617==2 &&
         history.penalties->goals610==std::array<std::uint8_t,2>{3,0} && history.goals==std::array<std::uint8_t,2>{3,0},
         "PK continuation fabricated enhanced kick counts or lost raw shootout facts");
-    require(out.session.keeper_menu_action==7 && out.retained_defense_action==7 &&
-        out.session.action->action==7 && out.session.recovery->attack_subtype==128,
+    require(out->session.keeper_menu_action==7 && out->retained_defense_action==7 &&
+        out->session.action->action==7 && out->session.recovery->attack_subtype==128,
         "PK retirement erased the unwritten inactive43B/43C/43D history");
     // Stage33's tied extra period actually admits PK; stage32 instead advances
     // a draw and must not be used as an invented PK-ending initializer.
-    Fixture final;final.routes->win_event[33]=7;remove_unconsumed_fixture_providers(final.c);
-    auto pending=penalty_source(33);pending.session.campaign.reset();pending=reload(pending);
-    const auto ended=commit(summary(pending,final.c),final.c);no_stale_field_owners(ended);
-    const auto& completed=*ended.session.campaign->last_result;
-    require(ended.session.phase==FieldSessionPhase::match_result_pending && ended.session.lifecycle->period27==5 &&
-        ended.session.lifecycle->stage==ClassicMatchLifecycleStage::ending && ended.session.experience->opponent_stage==33 &&
+    *f=Fixture{};f->routes->win_event[33]=7;remove_unconsumed_fixture_providers(f->c);
+    auto pending=std::make_unique<MatchRuntimeState>(penalty_source(33));pending->session.campaign.reset();*pending=reload(*pending);
+    const auto ended=std::make_unique<MatchRuntimeState>(commit(summary(*pending,f->c),f->c));no_stale_field_owners(*ended);
+    const auto& completed=*ended->session.campaign->last_result;
+    require(ended->session.phase==FieldSessionPhase::match_result_pending && ended->session.lifecycle->period27==5 &&
+        ended->session.lifecycle->stage==ClassicMatchLifecycleStage::ending && ended->session.experience->opponent_stage==33 &&
         completed.stage==Stage::ending && completed.penalties && completed.penalties->counter616==6 &&
         completed.penalties->pair617==2 && completed.penalties->goals610==std::array<std::uint8_t,2>{3,0} &&
         completed.goals==std::array<std::uint8_t,2>{3,0} && completed.awarded_base==1000 &&
-        ended.session.keeper_menu_action==7 && ended.retained_defense_action==7 &&
-        ended.session.action->action==7 && ended.session.recovery->attack_subtype==128,
+        ended->session.keeper_menu_action==7 && ended->retained_defense_action==7 &&
+        ended->session.action->action==7 && ended->session.recovery->attack_subtype==128,
         "PK ending reinterpreted inactive aliases or lost original raw summary facts");
 }
 void actual_pack(const char* path) {
-    std::ifstream input(path,std::ios::binary);MatchContent c{};c.data=load_shot_content(input);
-    c.period_observation=ClassicLifecyclePeriodObservation{};
-    c.period_observation->kickoff_display_travel=std::uint16_t{0};
-    require(c.data->classic_fixtures && c.data->classic_progression && c.data->classic_result_routes,
+    std::ifstream input(path,std::ios::binary);auto c=std::make_unique<MatchContent>();c->data=load_shot_content(input);
+    c->period_observation=ClassicLifecyclePeriodObservation{};
+    c->period_observation->kickoff_display_travel=std::uint16_t{0};
+    require(c->data->classic_fixtures && c->data->classic_progression && c->data->classic_result_routes,
         "Actual completion requires the full explicit W providers");
-    c.data=select_classic_fixture_content(*c.data,0);
-    auto initial=source();const auto out=commit(summary(initial,c),c);const auto view=select_classic_fixture_content(*c.data,1);
-    require(out.session.experience->opponent_stage==1 && out.session.lifecycle->opponent2b==4 &&
-        out.session.current.field.teams[1].formation==(view.field_players.team_types[0]&15u) &&
-        out.session.current.field.teams[1].defense_tactic==(view.field_players.team_types[0]>>4u),
+    c->data=select_classic_fixture_content(*c->data,0);
+    auto initial=std::make_unique<MatchRuntimeState>(source());
+    const auto out=std::make_unique<MatchRuntimeState>(commit(summary(*initial,*c),*c));
+    const auto view=std::make_unique<ShotContent>(select_classic_fixture_content(*c->data,1));
+    require(out->session.experience->opponent_stage==1 && out->session.lifecycle->opponent2b==4 &&
+        out->session.current.field.teams[1].formation==(view->field_players.team_types[0]&15u) &&
+        out->session.current.field.teams[1].defense_tactic==(view->field_players.team_types[0]>>4u),
         "Actual W continuation did not switch to stage1 team view");
     auto expected=std::array<std::uint8_t,11>{};
-    for(std::size_t n=9;n+1<view.field_players.team_types.size();n+=2)
-        expected[view.field_players.team_types[n]-1]=view.field_players.team_types[n+1];
-    for(unsigned id=11;id<22;++id)require(out.session.current.field.roster[id].type==expected[id-11],
+    for(std::size_t n=9;n+1<view->field_players.team_types.size();n+=2)
+        expected[view->field_players.team_types[n]-1]=view->field_players.team_types[n+1];
+    for(unsigned id=11;id<22;++id)require(out->session.current.field.roster[id].type==expected[id-11],
         "Actual W named override/generic type differs");
-    const auto mapping=c.data->experience->player_mappings[4+c.data->experience->campaign_offsets[out.session.experience->campaign]]&15u;
+    const auto mapping=c->data->experience->player_mappings[4+c->data->experience->campaign_offsets[out->session.experience->campaign]]&15u;
     require(mapping<10,"Actual W test raw4 unexpectedly consumes scratch XP alias");
-    const auto xp=out.session.experience->totals[mapping];unsigned level=0;
-    for(unsigned n=1;n<64;++n)if(c.data->classic_progression->levels.thresholds[n]<=xp)level=n;
-    require(out.session.current.field.roster[1].type==4 && static_cast<unsigned>(out.session.current.field.roster[1].level)==level,
-        "Actual W main type or independent threshold level differs");no_stale_field_owners(out);
-    c.kickoff_observation=ClassicKickoffObservation{};
-    c.kickoff_observation->random_e2=std::uint8_t{0};
-    auto explicit_stage1=c;explicit_stage1.data=view;
-    const auto tick=client_input(out,0,0,false);const auto before=bytes(out);
-    const auto from_base=step_match(out,tick,c),from_selected=step_match(out,tick,explicit_stage1);
-    require(!from_base.unsupported && !from_selected.unsupported,
+    const auto xp=out->session.experience->totals[mapping];unsigned level=0;
+    for(unsigned n=1;n<64;++n)if(c->data->classic_progression->levels.thresholds[n]<=xp)level=n;
+    require(out->session.current.field.roster[1].type==4 && static_cast<unsigned>(out->session.current.field.roster[1].level)==level,
+        "Actual W main type or independent threshold level differs");no_stale_field_owners(*out);
+    c->kickoff_observation=ClassicKickoffObservation{};
+    c->kickoff_observation->random_e2=std::uint8_t{0};
+    auto explicit_stage1=std::make_unique<MatchContent>(*c);explicit_stage1->data=*view;
+    const auto tick=client_input(*out,0,0,false);const auto before=bytes(*out);
+    const auto from_base=std::make_unique<MatchStepResult>(step_match(*out,tick,*c));
+    const auto from_selected=std::make_unique<MatchStepResult>(step_match(*out,tick,*explicit_stage1));
+    require(!from_base->unsupported && !from_selected->unsupported,
         "Next actual W kickoff did not accept its explicitE2 and selected fixture");
-    require(bytes(from_base.state)==bytes(from_selected.state),
+    require(bytes(from_base->state)==bytes(from_selected->state),
         "Runtime retained the original fixture view after the committed stage transition");
-    (void)reload(from_base.state);(void)reload(from_selected.state);
-    auto absent=c;auto sparse=std::make_shared<ClassicFixtureCatalog>(*c.data->classic_fixtures);
-    sparse->team_records[1].reset();absent.data->classic_fixtures=std::move(sparse);
-    require(absent.data->selected_classic_stage==0,"Missing-next-stage fixture did not retain original base view");
-    const auto rejected=step_match(out,tick,absent);
-    require(rejected.unsupported && *rejected.unsupported==UnsupportedCapability::content &&
-        bytes(rejected.state)==before && bytes(out)==before,
+    (void)reload(from_base->state);(void)reload(from_selected->state);
+    auto absent=std::make_unique<MatchContent>(*c);auto sparse=std::make_shared<ClassicFixtureCatalog>(*c->data->classic_fixtures);
+    sparse->team_records[1].reset();absent->data->classic_fixtures=std::move(sparse);
+    require(absent->data->selected_classic_stage==0,"Missing-next-stage fixture did not retain original base view");
+    const auto rejected=std::make_unique<MatchStepResult>(step_match(*out,tick,*absent));
+    require(rejected->unsupported && *rejected->unsupported==UnsupportedCapability::content &&
+        bytes(rejected->state)==before && bytes(*out)==before,
         "Next kickoff ignored absent stage1 content or changed state before rejecting it");
-    (void)reload(rejected.state);
-    require(c.data->selected_classic_stage==0 && c.data->field_players.team_types==*c.data->classic_fixtures->team_records[0],
+    (void)reload(rejected->state);
+    require(c->data->selected_classic_stage==0 && c->data->field_players.team_types==*c->data->classic_fixtures->team_records[0],
         "Ephemeral next-fixture selection mutated the original actual W provider");
 }
 }

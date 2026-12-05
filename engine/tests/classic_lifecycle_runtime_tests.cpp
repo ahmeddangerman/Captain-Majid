@@ -7,6 +7,7 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -100,28 +101,30 @@ void interval_preserves_unwritten_special_aliases_and_clears_the_actual_cursor()
         no_stamina.current.field.roster[1].stamina==200,"No-stamina route invented a32 write or recovery");
 }
 void runtime_resumes_saved_source_with_strict_operation_observations() {
-    MatchRuntimeState s{};s.session=fixture();s.ball_fraction=MatchBallFraction{17,211};
-    auto c=content();s=advance(s,c);require(s.session.lifecycle->period27==1,"Runtime required redundant raw period context");
-    s=advance(s,c);require(s.ball_fraction && !s.ball_fraction->x && !s.ball_fraction->y && s.session.phase==FieldSessionPhase::observed_interval_restart,
+    auto s=std::make_unique<MatchRuntimeState>();s->session=fixture();s->ball_fraction=MatchBallFraction{17,211};
+    auto c=std::make_unique<MatchContent>(content());*s=advance(*s,*c);require(s->session.lifecycle->period27==1,"Runtime required redundant raw period context");
+    *s=advance(*s,*c);require(s->ball_fraction && !s->ball_fraction->x && !s->ball_fraction->y && s->session.phase==FieldSessionPhase::observed_interval_restart,
         "Runtime reset did not clear consumed outer field adapters");
-    const auto before=bytes(s);const auto missing=step_match(s,client_input(s,0,0,true),c);
-    require(missing.unsupported && bytes(missing.state)==before && bytes(s)==before,
+    const auto before=bytes(*s);const auto missing=std::make_unique<MatchStepResult>(step_match(*s,client_input(*s,0,0,true),*c));
+    require(missing->unsupported && bytes(missing->state)==before && bytes(*s)==before,
         "Strict interval guessed absent travel or mutated source");
-    c.period_observation=ClassicLifecyclePeriodObservation{};c.period_observation->kickoff_display_travel=std::uint16_t{0};
-    s=advance(s,c);require(s.session.phase==FieldSessionPhase::goal_kickoff_pending &&
-        s.session.control->travel_accumulator==0 && s.session.lifecycle->opening44f==11 &&
-        s.session.lifecycle->stage==Stage::timed_match && s.demo_rng==0,
+    c->period_observation=ClassicLifecyclePeriodObservation{};c->period_observation->kickoff_display_travel=std::uint16_t{0};
+    *s=advance(*s,*c);require(s->session.phase==FieldSessionPhase::goal_kickoff_pending &&
+        s->session.control->travel_accumulator==0 && s->session.lifecycle->opening44f==11 &&
+        s->session.lifecycle->stage==Stage::timed_match && s->demo_rng==0,
         "Known zero travel or opening side was lost through runtime continuation");
 }
 void runtime_rejects_conflicts_and_duplicate_sequences_atomically() {
-    MatchRuntimeState s{};s.session=fixture(1);const auto raw=bytes(s);auto c=content();
-    c.period_transition=context(0);const auto rejected=step_match(s,client_input(s,0,0,true),c);
-    require(rejected.unsupported && bytes(rejected.state)==raw && bytes(s)==raw,
+    auto s=std::make_unique<MatchRuntimeState>();s->session=fixture(1);const auto raw=bytes(*s);
+    auto c=std::make_unique<MatchContent>(content());
+    c->period_transition=context(0);
+    const auto rejected=std::make_unique<MatchStepResult>(step_match(*s,client_input(*s,0,0,true),*c));
+    require(rejected->unsupported && bytes(rejected->state)==raw && bytes(*s)==raw,
         "Conflicting supplied period overwrote saved27");
-    c.period_transition.reset();const auto recovered=advance(s,c);
-    auto duplicate=client_input(recovered,0,0,true);duplicate.sequence=recovered.last_sequence;
-    const auto replay=step_match(recovered,duplicate,c);
-    require(replay.unsupported==UnsupportedCapability::input_sequence && bytes(replay.state)==bytes(recovered),
+    c->period_transition.reset();const auto recovered=std::make_unique<MatchRuntimeState>(advance(*s,*c));
+    auto duplicate=client_input(*recovered,0,0,true);duplicate.sequence=recovered->last_sequence;
+    const auto replay=std::make_unique<MatchStepResult>(step_match(*recovered,duplicate,*c));
+    require(replay->unsupported==UnsupportedCapability::input_sequence && bytes(replay->state)==bytes(*recovered),
         "Duplicate interval ACK changed state or repeated stamina");
 }
 void terminal_routes_keep_raw_period_and_apply_draw_stage_store_once() {
@@ -143,38 +146,46 @@ void terminal_routes_keep_raw_period_and_apply_draw_stage_store_once() {
     require(rejected && bytes(saved)==raw,"Terminal reload re-entered dispatcher or repeated stage increment");
 }
 void provisional_interval_timing_is_explicit_and_repeatable() {
-    MatchRuntimeState s{};s.session=fixture();s.mode=MatchTimingMode::provisional_demo;s.demo_rng=7654321;
-    const auto c=content();s=advance(s,c);s=advance(s,c);const auto saved=reload(s);
-    const auto first=advance(s,c);const auto again=advance(saved,c);
-    require(bytes(first)==bytes(again) && first.mode==MatchTimingMode::provisional_demo &&
-        first.session.lifecycle->period27==1 && first.demo_rng==s.demo_rng,
+    auto s=std::make_unique<MatchRuntimeState>();s->session=fixture();
+    s->mode=MatchTimingMode::provisional_demo;s->demo_rng=7654321;
+    const auto c=std::make_unique<MatchContent>(content());
+    *s=advance(*s,*c);*s=advance(*s,*c);const auto saved=std::make_unique<MatchRuntimeState>(reload(*s));
+    const auto first=std::make_unique<MatchRuntimeState>(advance(*s,*c));
+    const auto again=std::make_unique<MatchRuntimeState>(advance(*saved,*c));
+    require(bytes(*first)==bytes(*again) && first->mode==MatchTimingMode::provisional_demo &&
+        first->session.lifecycle->period27==1 && first->demo_rng==s->demo_rng,
         "Native interval presentation changed provenance or consumed unrelated demo RNG");
 }
 void highest_stage_changes_only_after_the_actual_interval_menu() {
+    auto s=std::make_unique<MatchRuntimeState>();
+    auto c=std::make_unique<MatchContent>(content());
+    auto stopped=std::make_unique<MatchStepResult>();
     for(const bool known:{false,true})for(const std::uint8_t old:std::array<std::uint8_t,4>{0,1,2,255}) {
-        MatchRuntimeState s{};s.session=fixture();s.session.experience->opponent_stage=1;
-        s.session.lifecycle->opponent2b=std::uint8_t{4};
-        s.random_memory.bytes[0xe4]=old;s.random_memory.known[0xe4]=known;
-        auto c=content();s=advance(s,c);
-        require(s.random_memory.bytes[0xe4]==old && s.random_memory.known[0xe4]==known,
+        *s=MatchRuntimeState{};s->session=fixture();s->session.experience->opponent_stage=1;
+        s->session.lifecycle->opponent2b=std::uint8_t{4};
+        s->random_memory.bytes[0xe4]=old;s->random_memory.known[0xe4]=known;
+        *s=advance(*s,*c);
+        require(s->random_memory.bytes[0xe4]==old && s->random_memory.known[0xe4]==known,
             "Dispatcher moved highest-stage marker before actual interval menu");
-        s=advance(s,c);const auto expected=known?std::max(old,std::uint8_t{1}):old;
-        require(s.random_memory.bytes[0xe4]==expected && s.random_memory.known[0xe4]==known,
+        *s=advance(*s,*c);const auto expected=known?std::max(old,std::uint8_t{1}):old;
+        require(s->random_memory.bytes[0xe4]==expected && s->random_memory.known[0xe4]==known,
             "Post-menu highest-stage store lost byte/max/knownness semantics");
-        const auto raw=bytes(s);const auto stopped=step_match(s,client_input(s,0,0,true),c);
-        require(stopped.unsupported && bytes(stopped.state)==raw,"Rejected missing travel changed highest stage");
+        const auto raw=bytes(*s);*stopped=step_match(*s,client_input(*s,0,0,true),*c);
+        require(stopped->unsupported && bytes(stopped->state)==raw,"Rejected missing travel changed highest stage");
     }
 }
 void saved_period_waits_for_the_host_to_acknowledge_its_panel() {
-    MatchRuntimeState s{};s.session=fixture();const auto c=content();
+    auto s=std::make_unique<MatchRuntimeState>();s->session=fixture();
+    const auto c=std::make_unique<MatchContent>(content());
+    auto stopped=std::make_unique<MatchStepResult>();
     for(unsigned boundary=0;boundary<3;++boundary) {
-        require(is_placeholder_presentation_pending(s.session),"Typed period was absent from host render gate");
-        const auto neutral=client_input(s,128,128,false);
+        require(is_placeholder_presentation_pending(s->session),"Typed period was absent from host render gate");
+        const auto neutral=client_input(*s,128,128,false);
         require(neutral.kind==MatchInputKind::tick && !neutral.held && !neutral.pressed,
             "Typed period automatically acknowledged an unrendered panel");
-        const auto raw=bytes(s);const auto stopped=step_match(s,neutral,c);
-        require(stopped.unsupported && bytes(stopped.state)==raw,"Unrendered period panel advanced lifecycle");
-        if(boundary<2)s=advance(s,c);
+        const auto raw=bytes(*s);*stopped=step_match(*s,neutral,*c);
+        require(stopped->unsupported && bytes(stopped->state)==raw,"Unrendered period panel advanced lifecycle");
+        if(boundary<2)*s=advance(*s,*c);
     }
 }
 void stamina_retirement_removes_a_context_with_no_remaining_known_bytes() {
@@ -227,69 +238,69 @@ void interval_preserves_campaign_reserves_and_known_zero_health_flag() {
     }
 }
 void fresh_lifecycle(const char* path) {
-    std::ifstream in(path,std::ios::binary);auto c=content();c.data=load_shot_content(in);
-    require(bool(c.data->classic_progression),"Fresh lifecycle comparison needs explicit V progression data");
-    const auto started=create_first_match(3,c);
-    require(!started.unsupported,"Fresh V factory rejected available content");
-    auto s=reload(started.state);
-    require(s.session.lifecycle && s.session.lifecycle->stage==Stage::opening_kickoff &&
-        s.session.lifecycle->period27==0 && s.session.lifecycle->opponent2b==3 &&
-        !s.session.lifecycle->opening44f && s.random_memory.known[0xe4] && s.random_memory.bytes[0xe4]==0,
+    std::ifstream in(path,std::ios::binary);auto c=std::make_unique<MatchContent>(content());c->data=load_shot_content(in);
+    require(bool(c->data->classic_progression),"Fresh lifecycle comparison needs explicit V progression data");
+    const auto started=std::make_unique<MatchStepResult>(create_first_match(3,*c));
+    require(!started->unsupported,"Fresh V factory rejected available content");
+    auto s=std::make_unique<MatchRuntimeState>(reload(started->state));
+    require(s->session.lifecycle && s->session.lifecycle->stage==Stage::opening_kickoff &&
+        s->session.lifecycle->period27==0 && s->session.lifecycle->opponent2b==3 &&
+        !s->session.lifecycle->opening44f && s->random_memory.known[0xe4] && s->random_memory.bytes[0xe4]==0,
         "Fresh V factory omitted owning reset observations or guessed opening44F too soon");
-    require(s.session.campaign && s.session.campaign->misugi44d==0 && s.session.campaign->reserves,
+    require(s->session.campaign && s->session.campaign->misugi44d==0 && s->session.campaign->reserves,
         "Fresh reset did not establish44D and reserve knowledge");
-    for(const auto& player:*s.session.campaign->reserves)require(!player.type && !player.level && !player.stamina,
+    for(const auto& player:*s->session.campaign->reserves)require(!player.type && !player.level && !player.stamina,
         "Fresh C667 reserve record retained unexplained data");
-    s=advance(s,c,false);
-    require(s.session.lifecycle && s.session.lifecycle->stage==Stage::timed_match &&
-        s.session.lifecycle->opening44f==0 && s.session.phase==FieldSessionPhase::kickoff_formation_placed,
+    *s=advance(*s,*c,false);
+    require(s->session.lifecycle && s->session.lifecycle->stage==Stage::timed_match &&
+        s->session.lifecycle->opening44f==0 && s->session.phase==FieldSessionPhase::kickoff_formation_placed,
         "Actual opening side selection did not persist44F at formation entry");
-    for(unsigned n=0;n<4;++n)s=advance(s,c);
-    require(s.session.phase==FieldSessionPhase::control_ready && s.session.lifecycle->period27==0 &&
-        s.session.lifecycle->opening44f==0,"Fresh lifecycle did not continue through actual kickoff operations");
+    for(unsigned n=0;n<4;++n)*s=advance(*s,*c);
+    require(s->session.phase==FieldSessionPhase::control_ready && s->session.lifecycle->period27==0 &&
+        s->session.lifecycle->opening44f==0,"Fresh lifecycle did not continue through actual kickoff operations");
     // A context-absent old pack still constructs its historical save format.
-    c.data->classic_progression.reset();const auto legacy=create_first_match(3,c);
-    require(!legacy.unsupported && !legacy.state.session.lifecycle && !legacy.state.session.campaign && !legacy.state.random_memory.known[0xe4],
+    c->data->classic_progression.reset();const auto legacy=std::make_unique<MatchStepResult>(create_first_match(3,*c));
+    require(!legacy->unsupported && !legacy->state.session.lifecycle && !legacy->state.session.campaign && !legacy->state.random_memory.known[0xe4],
         "Old content acquired new lifecycle/reset observations");
 }
 void interval_kickoff_reaches_control_with_retained_physical_action(const char* path) {
-    std::ifstream in(path,std::ios::binary);MatchContent c{};c.data=load_shot_content(in);
-    MatchRuntimeState s{};s.session=fixture();s.mode=MatchTimingMode::provisional_demo;s.demo_rng=7654321;
-    for(unsigned boundary=0;boundary<3;++boundary)s=advance(s,c);
-    require(s.session.phase==FieldSessionPhase::goal_kickoff_pending && s.session.action->action==5,
+    std::ifstream in(path,std::ios::binary);auto c=std::make_unique<MatchContent>();c->data=load_shot_content(in);
+    auto s=std::make_unique<MatchRuntimeState>();s->session=fixture();s->mode=MatchTimingMode::provisional_demo;s->demo_rng=7654321;
+    for(unsigned boundary=0;boundary<3;++boundary)*s=advance(*s,*c);
+    require(s->session.phase==FieldSessionPhase::goal_kickoff_pending && s->session.action->action==5,
         "Interval did not preserve the actual inactive43B byte before kickoff");
-    for(unsigned step=0;step<5;++step)s=advance(s,c);
-    require(s.session.phase==FieldSessionPhase::control_ready && s.session.lifecycle &&
-        s.session.lifecycle->period27==1 && s.session.lifecycle->opening44f==11 &&
-        s.session.action->action==5,"General interval kickoff lost its inactive action or failed to reach control");
+    for(unsigned step=0;step<5;++step)*s=advance(*s,*c);
+    require(s->session.phase==FieldSessionPhase::control_ready && s->session.lifecycle &&
+        s->session.lifecycle->period27==1 && s->session.lifecycle->opening44f==11 &&
+        s->session.action->action==5,"General interval kickoff lost its inactive action or failed to reach control");
     // Controlled DAAA cuts retain these physical aliases through E233/firstE145.
     // They are input observations here, not a claim that the preceding fixture chose PK.
-    MatchRuntimeState aliases{};aliases.session=fixture();aliases.mode=MatchTimingMode::provisional_demo;aliases.demo_rng=7654321;
-    for(unsigned boundary=0;boundary<3;++boundary)aliases=advance(aliases,c);
-    for(unsigned step=0;step<3;++step)aliases=advance(aliases,c);
-    const auto pending_bytes=bytes(aliases);
-    const auto unacknowledged=step_match(aliases,client_input(aliases,0,0,false),c);
-    require(unacknowledged.unsupported==UnsupportedCapability::presentation && bytes(unacknowledged.state)==pending_bytes,
+    auto aliases=std::make_unique<MatchRuntimeState>();aliases->session=fixture();aliases->mode=MatchTimingMode::provisional_demo;aliases->demo_rng=7654321;
+    for(unsigned boundary=0;boundary<3;++boundary)*aliases=advance(*aliases,*c);
+    for(unsigned step=0;step<3;++step)*aliases=advance(*aliases,*c);
+    const auto pending_bytes=bytes(*aliases);
+    auto step_res=std::make_unique<MatchStepResult>(step_match(*aliases,client_input(*aliases,0,0,false),*c));
+    require(step_res->unsupported==UnsupportedCapability::presentation && bytes(step_res->state)==pending_bytes,
         "Saved kickoff display advanced before an explicit host acknowledgement");
-    auto strict=aliases;strict.mode=MatchTimingMode::original_backed;strict.demo_rng=0;strict.random_values_known=false;
-    const auto strict_bytes=bytes(strict);const auto unobserved=step_match(strict,client_input(strict,0,0,true),c);
-    require(unobserved.unsupported && bytes(unobserved.state)==strict_bytes,
+    auto strict=std::make_unique<MatchRuntimeState>(*aliases);strict->mode=MatchTimingMode::original_backed;strict->demo_rng=0;strict->random_values_known=false;
+    const auto strict_bytes=bytes(*strict);*step_res=step_match(*strict,client_input(*strict,0,0,true),*c);
+    require(step_res->unsupported && bytes(step_res->state)==strict_bytes,
         "Strict saved kickoff inferred unobserved display writes");
-    auto observed=c;observed.kickoff_observation=ClassicKickoffObservation{};
-    observed.kickoff_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{1}};
-    strict=advance(strict,observed);const auto control_bytes=bytes(strict);
-    const auto unobserved_control=step_match(strict,client_input(strict,0,0,true),c);
-    require(unobserved_control.unsupported && bytes(unobserved_control.state)==control_bytes,
+    auto observed=std::make_unique<MatchContent>(*c);observed->kickoff_observation=ClassicKickoffObservation{};
+    observed->kickoff_observation->presentation=FieldEncounterPresentation{64,0,std::uint8_t{1}};
+    *strict=advance(*strict,*observed);const auto control_bytes=bytes(*strict);
+    *step_res=step_match(*strict,client_input(*strict,0,0,true),*c);
+    require(step_res->unsupported && bytes(step_res->state)==control_bytes,
         "Strict control handoff inferred unobserved script/scheduler writes");
-    strict=advance(strict,observed);
-    require(strict.session.phase==FieldSessionPhase::control_ready,"Observed strict kickoff did not reach control");
-    aliases={};aliases.session=fixture();aliases.mode=MatchTimingMode::provisional_demo;aliases.demo_rng=7654321;
-    for(unsigned boundary=0;boundary<3;++boundary)aliases=advance(aliases,c);
-    aliases.session.action->action=7;aliases.session.recovery->attack_subtype=128;
-    aliases.session.keeper_menu_action=std::uint8_t{8};aliases.retained_defense_action=std::uint8_t{8};
-    for(unsigned step=0;step<5;++step)aliases=advance(reload(aliases),c);
-    require(aliases.session.action->action==7 && aliases.session.recovery->attack_subtype==128 &&
-        aliases.session.keeper_menu_action==8 && aliases.retained_defense_action==8,
+    *strict=advance(*strict,*observed);
+    require(strict->session.phase==FieldSessionPhase::control_ready,"Observed strict kickoff did not reach control");
+    *aliases=MatchRuntimeState{};aliases->session=fixture();aliases->mode=MatchTimingMode::provisional_demo;aliases->demo_rng=7654321;
+    for(unsigned boundary=0;boundary<3;++boundary)*aliases=advance(*aliases,*c);
+    aliases->session.action->action=7;aliases->session.recovery->attack_subtype=128;
+    aliases->session.keeper_menu_action=std::uint8_t{8};aliases->retained_defense_action=std::uint8_t{8};
+    for(unsigned step=0;step<5;++step)*aliases=advance(reload(*aliases),*c);
+    require(aliases->session.action->action==7 && aliases->session.recovery->attack_subtype==128 &&
+        aliases->session.keeper_menu_action==8 && aliases->retained_defense_action==8,
         "Kickoff normalized physical action aliases instead of retaining their inactive history");
 }
 MatchContent verified_reset_content() {
@@ -321,53 +332,56 @@ void require_known_zero_hdc(const PhaseSessionState& s,const char* message) {
         "Verified scratch reset did not write exactly all ten zero HDC bytes");
 }
 void fresh_scratch_reset_establishes_full_zero_hdc_through_kickoff() {
-    const auto c=verified_reset_content();const auto created=create_first_match(3,c);
-    require(!created.unsupported,"Synthetic complete provider was rejected before testing fresh HDC knownness");
-    require(created.state.session.lifecycle && created.state.session.phase==FieldSessionPhase::goal_kickoff_pending,
+    const auto c=std::make_unique<MatchContent>(verified_reset_content());
+    const auto created=std::make_unique<MatchStepResult>(create_first_match(3,*c));
+    require(!created->unsupported,"Synthetic complete provider was rejected before testing fresh HDC knownness");
+    require(created->state.session.lifecycle && created->state.session.phase==FieldSessionPhase::goal_kickoff_pending,
         "Synthetic factory did not reach its real lifecycle reset boundary");
-    require_known_zero_hdc(created.state.session,"Fresh CF1F did not establish known full HDC zeros");
-    auto s=reset_reload_both(created.state);require_known_zero_hdc(s.session,"Fresh reset codecs lost full HDC");
+    require_known_zero_hdc(created->state.session,"Fresh CF1F did not establish known full HDC zeros");
+    auto s=std::make_unique<MatchRuntimeState>(reset_reload_both(created->state));require_known_zero_hdc(s->session,"Fresh reset codecs lost full HDC");
     for(unsigned step=0;step<5;++step) {
-        s=advance(s,c);s=reset_reload_both(s);
-        require_known_zero_hdc(s.session,"Kickoff operation or codec discarded CF1F-established HDC knowledge");
+        *s=advance(*s,*c);*s=reset_reload_both(*s);
+        require_known_zero_hdc(s->session,"Kickoff operation or codec discarded CF1F-established HDC knowledge");
     }
-    require(s.session.phase==FieldSessionPhase::control_ready,"Fresh HDC history did not continue through five kickoff operations");
+    require(s->session.phase==FieldSessionPhase::control_ready,"Fresh HDC history did not continue through five kickoff operations");
 }
 void interval_actual_reset_establishes_hdc_even_from_unknown_input() {
-    const auto c=verified_reset_content();MatchRuntimeState s{};s.session=fixture();
-    s.mode=MatchTimingMode::provisional_demo;s.demo_rng=7654321;
-    require(!s.session.human_defense_choices,"Unknown interval fixture invented input HDC values");
-    s=reset_reload_both(s);require(!s.session.human_defense_choices,"Loading absent pre-reset HDC fabricated zeros");
-    s=advance(s,c);s=reset_reload_both(s);
-    require(!s.session.human_defense_choices,"Period dispatch/stamina established HDC before actual CF1F");
-    s=advance(s,c);
-    require(s.session.phase==FieldSessionPhase::observed_interval_restart,
+    const auto c=std::make_unique<MatchContent>(verified_reset_content());
+    auto s=std::make_unique<MatchRuntimeState>();s->session=fixture();
+    s->mode=MatchTimingMode::provisional_demo;s->demo_rng=7654321;
+    require(!s->session.human_defense_choices,"Unknown interval fixture invented input HDC values");
+    *s=reset_reload_both(*s);require(!s->session.human_defense_choices,"Loading absent pre-reset HDC fabricated zeros");
+    *s=advance(*s,*c);*s=reset_reload_both(*s);
+    require(!s->session.human_defense_choices,"Period dispatch/stamina established HDC before actual CF1F");
+    *s=advance(*s,*c);
+    require(s->session.phase==FieldSessionPhase::observed_interval_restart,
         "Interval test did not cross actual scratch reset before its header");
-    require_known_zero_hdc(s.session,"Actual interval CF1F did not establish known full HDC zeros");
-    s=reset_reload_both(s);require_known_zero_hdc(s.session,"Interval reset codecs lost its ten known zero bytes");
-    s=advance(s,c);s=reset_reload_both(s);
-    require(s.session.phase==FieldSessionPhase::goal_kickoff_pending,"Interval header did not reach actual kickoff entry");
-    require_known_zero_hdc(s.session,"Interval header discarded freshly reset HDC knowledge");
+    require_known_zero_hdc(s->session,"Actual interval CF1F did not establish known full HDC zeros");
+    *s=reset_reload_both(*s);require_known_zero_hdc(s->session,"Interval reset codecs lost its ten known zero bytes");
+    *s=advance(*s,*c);*s=reset_reload_both(*s);
+    require(s->session.phase==FieldSessionPhase::goal_kickoff_pending,"Interval header did not reach actual kickoff entry");
+    require_known_zero_hdc(s->session,"Interval header discarded freshly reset HDC knowledge");
     for(unsigned step=0;step<5;++step) {
-        s=advance(s,c);s=reset_reload_both(s);
-        require_known_zero_hdc(s.session,"Interval kickoff/control failed to retain reset HDC through both codecs");
+        *s=advance(*s,*c);*s=reset_reload_both(*s);
+        require_known_zero_hdc(s->session,"Interval kickoff/control failed to retain reset HDC through both codecs");
     }
-    require(s.session.phase==FieldSessionPhase::control_ready && s.session.lifecycle->period27==1,
+    require(s->session.phase==FieldSessionPhase::control_ready && s->session.lifecycle->period27==1,
         "Known interval HDC did not reach the next period's control boundary");
 }
 void loaded_hdc_absence_is_not_a_reset_observation() {
-    const auto c=verified_reset_content();const auto created=create_first_match(3,c);
-    require(!created.unsupported,"Synthetic provider cannot construct the old-save absence fixture");
-    auto old=created.state;
+    const auto c=std::make_unique<MatchContent>(verified_reset_content());
+    const auto created=std::make_unique<MatchStepResult>(create_first_match(3,*c));
+    require(!created->unsupported,"Synthetic provider cannot construct the old-save absence fixture");
+    auto old=std::make_unique<MatchRuntimeState>(created->state);
     // Model an older loaded save whose physical HDC bytes were unrepresented.
     // DAE9/formation/display/control do not repeat CF1F or establish them.
-    old.session.human_defense_choices.reset();validate_phase_session(old.session);
-    old=reset_reload_both(old);require(!old.session.human_defense_choices,"Old absent HDC became known during load");
+    old->session.human_defense_choices.reset();validate_phase_session(old->session);
+    *old=reset_reload_both(*old);require(!old->session.human_defense_choices,"Old absent HDC became known during load");
     for(unsigned step=0;step<5;++step) {
-        old=advance(old,c);old=reset_reload_both(old);
-        require(!old.session.human_defense_choices,"Nonreset kickoff invented a full HDC value for an older save");
+        *old=advance(*old,*c);*old=reset_reload_both(*old);
+        require(!old->session.human_defense_choices,"Nonreset kickoff invented a full HDC value for an older save");
     }
-    require(old.session.phase==FieldSessionPhase::control_ready,"Absent old-save history prevented an unrelated valid kickoff");
+    require(old->session.phase==FieldSessionPhase::control_ready,"Absent old-save history prevented an unrelated valid kickoff");
 }
 }
 int main(int argc,char** argv) {

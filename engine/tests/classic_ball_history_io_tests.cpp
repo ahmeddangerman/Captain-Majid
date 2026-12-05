@@ -6,6 +6,7 @@
 #include "classic_direct_keeper_session_tests.cpp"
 #undef main
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace ball_history_tests {
@@ -44,12 +45,12 @@ PhaseSessionState source(std::uint8_t side,bool direct=false,bool special=true) 
     check(!s.physical_ball_distance62b,"Fixture fabricated detached physical062B");
     validate_phase_session(s);return s;
 }
-MatchRuntimeState runtime(const PhaseSessionState& s) {
-    MatchConfig config{};config.initial=s;config.mode=MatchTimingMode::original_backed;
-    config.random_values_known=true;config.retained_defense_action=s.keeper_menu_action;
-    config.ball_fraction=MatchBallFraction{17,211};MatchContent content{};content.data=ShotContent{};
-    const auto made=create_match(config,content);check(!made.unsupported,"Valid history fixture failed public construction");
-    validate_match_runtime(made.state);return made.state;
+std::unique_ptr<MatchRuntimeState> runtime(const PhaseSessionState& s) {
+    auto config=std::make_unique<MatchConfig>();config->initial=s;config->mode=MatchTimingMode::original_backed;
+    config->random_values_known=true;config->retained_defense_action=s.keeper_menu_action;
+    config->ball_fraction=MatchBallFraction{17,211};auto content=std::make_unique<MatchContent>();content->data=ShotContent{};
+    auto made=std::make_unique<MatchStepResult>(create_match(*config,*content));check(!made->unsupported,"Valid history fixture failed public construction");
+    validate_match_runtime(made->state);return std::make_unique<MatchRuntimeState>(std::move(made->state));
 }
 const MatchContentIdentity identity{{41,83,127,211}};
 std::string match_bytes(const MatchRuntimeState& s) {
@@ -62,12 +63,12 @@ void both_codecs(const PhaseSessionState& s) {
     auto expected=phase;expected.physical_ball_distance62b.reset();auto old=s;old.physical_ball_distance62b.reset();
     check(encode(expected)==encode(old) && bool(phase.special_move_context)==bool(s.special_move_context) &&
         bool(phase.shot_flight)==bool(s.shot_flight),"Physical-byte read fabricated a logical shot or special owner");
-    const auto m=runtime(s);const auto saved=match_bytes(m);
-    std::istringstream in(saved,std::ios::binary);const auto loaded=load_match_save(in,identity);
-    check(match_bytes(loaded)==saved && encode(loaded.session)==before &&
-        loaded.session.physical_ball_distance62b==s.physical_ball_distance62b &&
-        loaded.retained_defense_action==m.retained_defense_action && loaded.ball_fraction &&
-        loaded.ball_fraction->x==17 && loaded.ball_fraction->y==211 && encode(s)==before,
+    const auto m=runtime(s);const auto saved=match_bytes(*m);
+    std::istringstream in(saved,std::ios::binary);auto loaded=std::make_unique<MatchRuntimeState>(load_match_save(in,identity));
+    check(match_bytes(*loaded)==saved && encode(loaded->session)==before &&
+        loaded->session.physical_ball_distance62b==s.physical_ball_distance62b &&
+        loaded->retained_defense_action==m->retained_defense_action && loaded->ball_fraction &&
+        loaded->ball_fraction->x==17 && loaded->ball_fraction->y==211 && encode(s)==before,
         "CMJMATCH changed identity, LOW,043D, physical062B or caller state");
 }
 void rejected_read(const std::string& raw,const PhaseSessionState& good) {
@@ -180,11 +181,11 @@ void known_history_without_lifecycle_is_invalid_before_any_write() {
 }
 void full_save_identity_rejection_does_not_replace_the_caller() {
     auto s=source(11,true);s.physical_ball_distance62b=std::uint8_t{255};
-    auto destination=runtime(s);const auto before=match_bytes(destination);auto wrong=identity;wrong[3]^=1;
+    auto destination=runtime(s);const auto before=match_bytes(*destination);auto wrong=identity;wrong[3]^=1;
     bool rejected=false;try {
-        std::istringstream input(before,std::ios::binary);auto parsed=load_match_save(input,wrong);destination=std::move(parsed);
+        std::istringstream input(before,std::ios::binary);auto parsed=load_match_save(input,wrong);*destination=std::move(parsed);
     }catch(const std::invalid_argument&){rejected=true;}
-    check(rejected && match_bytes(destination)==before && destination.session.physical_ball_distance62b==std::uint8_t{255},
+    check(rejected && match_bytes(*destination)==before && destination->session.physical_ball_distance62b==std::uint8_t{255},
         "Wrong full-save identity replaced physical history or caller bytes");
 }
 }

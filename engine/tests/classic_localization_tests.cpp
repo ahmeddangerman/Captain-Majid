@@ -74,7 +74,7 @@ int main() {
         require(classic_roster_entry_text(10, L"Tsubasa", ClassicLanguage::english) == L"#10 Tsubasa", "EN roster entry");
         require(classic_dialogue_prompt_text(L"تقدم", true, ClassicLanguage::arabic) == L"تقدم  \u25cf", "AR advance indicator");
         require(classic_player_type_name(32, ClassicLanguage::arabic) == L"ميسوغي", "AR default uses Japanese name");
-        const ClassicNameBankOverride dub_override{{32u, L"مازن"}};
+        const ClassicNameBankOverride dub_override{{std::uint8_t{32u}, L"مازن"}};
         require(classic_player_type_name(32, ClassicLanguage::arabic, &dub_override) == L"مازن", "AR swappable override");
 
         // 7. Banner coverage across all enum values
@@ -91,8 +91,8 @@ int main() {
             ps.phase = FieldSessionPhase::penalty_shootout_pending;
             ps.original_penalty.emplace();
             ps.original_penalty->stage = ClassicOriginalPenaltyStage::order_menu;
-            ps.original_penalty->count430 = 0u;
-            ps.original_penalty->cursor624 = 0u;
+            ps.original_penalty->count430 = std::uint8_t{0u};
+            ps.original_penalty->cursor624 = std::uint8_t{0u};
             const auto ar_pick = classic_lifecycle_text(ps, ClassicLanguage::arabic);
             require(ar_pick && !ar_pick->rows.empty(), "lifecycle AR order_menu missing");
             require(ar_pick->rows[1].find(L"\u25c4") != std::wstring::npos &&

@@ -7,6 +7,7 @@
 #include "captain/phase_session_io.hpp"
 #include "captain/defender_selection.hpp"
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -134,22 +135,27 @@ void direct_setup_retains_physical_history_and_retires_only_logical_caches(){
     }
 }
 void public_runtime_reloads_then_opens_the_correct_route1_menu(){
+    auto old=std::make_unique<MatchRuntimeState>();
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto c=std::make_unique<MatchContent>();
+    auto setup_content=std::make_unique<MatchContent>();
+    auto step_res=std::make_unique<MatchStepResult>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}){
-        auto m=runtime(receipt(side,side?60:196),mode);auto c=content(side);auto setup_content=c;
-        setup_content.field_encounter_observation.reset();setup_content.away_area_menu_observation.reset();
-        const auto old=m;const auto setup=step_match(m,client_input(m,0,0),setup_content);
-        require(!setup.unsupported,setup.diagnostic.empty()?"Valid556 area handoff was unsupported":setup.diagnostic.c_str());
-        retired(setup.state.session);physical_history(old.session,setup.state.session);
-        require(setup.events.empty() && setup.state.demo_rng==old.demo_rng && setup.state.retained_defense_action==old.retained_defense_action,
+        *m=runtime(receipt(side,side?60:196),mode);*c=content(side);*setup_content=*c;
+        setup_content->field_encounter_observation.reset();setup_content->away_area_menu_observation.reset();
+        *old=*m;*step_res=step_match(*m,client_input(*m,0,0),*setup_content);
+        require(!step_res->unsupported,step_res->diagnostic.empty()?"Valid556 area handoff was unsupported":step_res->diagnostic.c_str());
+        retired(step_res->state.session);physical_history(old->session,step_res->state.session);
+        require(step_res->events.empty() && step_res->state.demo_rng==old->demo_rng && step_res->state.retained_defense_action==old->retained_defense_action,
             "801E area setup requested a script or generated another random sample");
-        m=reload(setup.state);const auto opened=step_match(m,client_input(m,0,0,true),c);
-        require(!opened.unsupported,opened.diagnostic.empty()?"Generic route1 opener was unsupported":opened.diagnostic.c_str());
-        require(opened.state.session.phase==(side?FieldSessionPhase::keeper_area_choices_done:FieldSessionPhase::human_action_menu) &&
-            !opened.state.session.boundary_restart && opened.state.retained_defense_action==old.retained_defense_action &&
-            opened.state.session.area_defender_cursor==old.session.area_defender_cursor &&
-            opened.state.session.area_sequence_result==old.session.area_sequence_result,
+        *m=reload(step_res->state);*step_res=step_match(*m,client_input(*m,0,0,true),*c);
+        require(!step_res->unsupported,step_res->diagnostic.empty()?"Generic route1 opener was unsupported":step_res->diagnostic.c_str());
+        require(step_res->state.session.phase==(side?FieldSessionPhase::keeper_area_choices_done:FieldSessionPhase::human_action_menu) &&
+            !step_res->state.session.boundary_restart && step_res->state.retained_defense_action==old->retained_defense_action &&
+            step_res->state.session.area_defender_cursor==old->session.area_defender_cursor &&
+            step_res->state.session.area_sequence_result==old->session.area_sequence_result,
             "Generic opener ran another setup or reused the consumed restart");
-        (void)reload(opened.state);
+        (void)reload(step_res->state);
     }
 }
 void legacy_boundary65_keeps_its_unchanged_owner(){
@@ -162,50 +168,61 @@ void legacy_boundary65_keeps_its_unchanged_owner(){
     }
 }
 void archived_lifecycle65_retires_metadata_before_its_separate_opener(){
+    auto initial=std::make_unique<PhaseSessionState>();
+    auto archived=std::make_unique<PhaseSessionState>();
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto c=std::make_unique<MatchContent>();
+    auto empty_c=std::make_unique<MatchContent>();
+    auto step_res=std::make_unique<MatchStepResult>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})for(const auto mode:{MatchTimingMode::original_backed,MatchTimingMode::provisional_demo}){
-        auto initial=receipt(side,side?60:196,124,false);
+        *initial=receipt(side,side?60:196,124,false);
         const auto defender=static_cast<std::uint8_t>((side^11u)+1u);
-        auto& selected=initial.current.field.motion[field_motion_index(defender)];
-        selected.x=static_cast<std::uint16_t>((unsigned(initial.current.field.ball_x)<<8u)|77u);
-        selected.y=static_cast<std::uint16_t>((unsigned(initial.current.field.ball_y)<<8u)|99u);
-        auto archived=prepare_session_keeper_area(initial);validate_phase_session(archived);
-        require(archived.current.field.selected_defenders==1 && archived.scheduling->selected_ids[0]==defender,
+        auto& selected=initial->current.field.motion[field_motion_index(defender)];
+        selected.x=static_cast<std::uint16_t>((unsigned(initial->current.field.ball_x)<<8u)|77u);
+        selected.y=static_cast<std::uint16_t>((unsigned(initial->current.field.ball_y)<<8u)|99u);
+        *archived=prepare_session_keeper_area(*initial);validate_phase_session(*archived);
+        require(archived->current.field.selected_defenders==1 && archived->scheduling->selected_ids[0]==defender,
             "Legacy constructor did not establish the independent archived prefix");
-        add_lifecycle_history(archived);archived.scheduling->selected_ids={defender,77,88,99,254};
+        add_lifecycle_history(*archived);archived->scheduling->selected_ids={defender,77,88,99,254};
         // Saved65 owns this already selected prefix. Current random memory is
         // an independent retained observation, not permission to select again.
-        archived.current.field.random_first=134;archived.current.field.random_second=134;
-        auto m=runtime(archived,mode);const auto before=bytes(m);
-        const auto event=client_input(m,128,128,true);
+        archived->current.field.random_first=134;archived->current.field.random_second=134;
+        *m=runtime(*archived,mode);const auto before=bytes(*m);
+        const auto event=client_input(*m,128,128,true);
         require(event.kind==MatchInputKind::tick && !event.held && !event.pressed,
             "Archived area retirement requested a presentation or consumed menu buttons");
-        const auto out=step_match(m,event,MatchContent{});
-        require(!out.unsupported,out.diagnostic.empty()?"Archived65 metadata retirement was unsupported":out.diagnostic.c_str());
-        retired(out.state.session);physical_history(m.session,out.state.session);
-        require(out.state.session.current.field.selected_defenders==1 && out.events.empty() &&
-            out.state.retained_defense_action==m.retained_defense_action && out.state.demo_rng==m.demo_rng &&
-            out.state.random_values_known==m.random_values_known && bytes(m)==before,
+        *step_res=step_match(*m,event,*empty_c);
+        require(!step_res->unsupported,step_res->diagnostic.empty()?"Archived65 metadata retirement was unsupported":step_res->diagnostic.c_str());
+        retired(step_res->state.session);physical_history(m->session,step_res->state.session);
+        require(step_res->state.session.current.field.selected_defenders==1 && step_res->events.empty() &&
+            step_res->state.retained_defense_action==m->retained_defense_action && step_res->state.demo_rng==m->demo_rng &&
+            step_res->state.random_values_known==m->random_values_known && bytes(*m)==before,
             "Archived area retirement reran selection, presentation, random generation or time");
-        m=reload(out.state);auto c=content(side);
-        c.field_encounter_observation->random_values=std::array<std::uint8_t,2>{134,134};
-        const auto opened=step_match(m,client_input(m,0,0,true),c);
-        require(!opened.unsupported && opened.state.session.phase==(side?FieldSessionPhase::keeper_area_defense_ready:FieldSessionPhase::human_action_menu) &&
-            opened.state.session.current.field.selected_defenders==1 && opened.state.session.scheduling->selected_ids[0]==defender,
+        *m=reload(step_res->state);*c=content(side);
+        c->field_encounter_observation->random_values=std::array<std::uint8_t,2>{134,134};
+        *step_res=step_match(*m,client_input(*m,0,0,true),*c);
+        require(!step_res->unsupported && step_res->state.session.phase==(side?FieldSessionPhase::keeper_area_defense_ready:FieldSessionPhase::human_action_menu) &&
+            step_res->state.session.current.field.selected_defenders==1 && step_res->state.session.scheduling->selected_ids[0]==defender,
             "Separate archived65 opening lost its already selected prefix");
-        (void)reload(opened.state);
+        (void)reload(step_res->state);
     }
 }
 void missing_opening_content_and_invalid_owners_are_atomic(){
+    auto c=std::make_unique<MatchContent>();
+    auto missing=std::make_unique<MatchContent>();
+    auto m=std::make_unique<MatchRuntimeState>();
+    auto rejected=std::make_unique<MatchStepResult>();
+    auto bad=std::make_unique<PhaseSessionState>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}){
-        auto c=content(side);auto m=runtime(prepare_session_keeper_area(receipt(side,side?60:196)));
-        const auto before=bytes(m);auto missing=c;missing.data->goal_area_keeper_cells.reset();
-        const auto rejected=step_match(m,client_input(m,0,0,true),missing);
-        require(rejected.unsupported && bytes(rejected.state)==before && bytes(m)==before,
+        *c=content(side);*m=runtime(prepare_session_keeper_area(receipt(side,side?60:196)));
+        const auto before=bytes(*m);*missing=*c;missing->data->goal_area_keeper_cells.reset();
+        *rejected=step_match(*m,client_input(*m,0,0,true),*missing);
+        require(rejected->unsupported && bytes(rejected->state)==before && bytes(*m)==before,
             "Missing owning opener content changed the prepared area state");
-        auto bad=receipt(side,side?60:196);bad.current.field.ball_owner=static_cast<std::uint8_t>(side^11u);
-        rejects([&]{(void)prepare_session_keeper_area(bad);});
+        *bad=receipt(side,side?60:196);bad->current.field.ball_owner=static_cast<std::uint8_t>(side^11u);
+        rejects([&]{(void)prepare_session_keeper_area(*bad);});
         std::ostringstream output(std::ios::binary);output<<"unchanged";
-        rejects([&]{write_phase_session(output,bad);});require(output.str()=="unchanged","Invalid owner emitted a partial session");
+        rejects([&]{write_phase_session(output,*bad);});require(output.str()=="unchanged","Invalid owner emitted a partial session");
     }
 }
 void route2_rejects_home_opener_and_opens_away_route2(){

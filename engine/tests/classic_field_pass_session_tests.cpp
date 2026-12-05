@@ -160,12 +160,13 @@ void retained_control_codecs(const PhaseSessionState& s) {
         "Pass-to-control discarded physical HDC/fifth choice or inactive043D");
     validate_phase_session(s);const auto bare=phase_bytes(s);std::istringstream phase(bare,std::ios::binary);
     require(phase_bytes(load_phase_session(phase))==bare,"Pass-to-control HDC/043D changed through CMJSESSION");
-    MatchRuntimeState m{};m.session=s;m.mode=MatchTimingMode::original_backed;m.random_values_known=false;
-    m.retained_defense_action=std::uint8_t{197};m.ball_fraction=MatchBallFraction{17,211};const MatchContentIdentity identity{{91}};
-    const auto full=match_bytes(m,identity);std::istringstream saved(full,std::ios::binary);const auto restored=load_match_save(saved,identity);
-    require(match_bytes(restored,identity)==full && phase_bytes(restored.session)==bare &&
-        restored.retained_defense_action==197 && restored.session.keeper_menu_action==197 &&
-        restored.ball_fraction->x==17 && restored.ball_fraction->y==211,
+    auto m=std::make_unique<MatchRuntimeState>();m->session=s;m->mode=MatchTimingMode::original_backed;m->random_values_known=false;
+    m->retained_defense_action=std::uint8_t{197};m->ball_fraction=MatchBallFraction{17,211};const MatchContentIdentity identity{{91}};
+    const auto full=match_bytes(*m,identity);m.reset();
+    std::istringstream saved(full,std::ios::binary);const auto restored=std::make_unique<MatchRuntimeState>(load_match_save(saved,identity));
+    require(match_bytes(*restored,identity)==full && phase_bytes(restored->session)==bare &&
+        restored->retained_defense_action==197 && restored->session.keeper_menu_action==197 &&
+        restored->ball_fraction->x==17 && restored->ball_fraction->y==211,
         "Pass-to-control CMJMATCH changed all-ten HDC transport, physical043D or independent LOW fractions");
 }
 void positioned_pass_retires_flight_then_prepares_control(std::uint8_t side,std::uint8_t action) {
@@ -254,12 +255,13 @@ void cached_pass_codecs(const PhaseSessionState& s,const PhaseSessionState& sour
         standalone.human_defense_choices->actions==source.human_defense_choices->actions &&
         standalone.human_defense_choices->subtypes==source.human_defense_choices->subtypes,
         "Stale pass CMJSESSION lost cached cell or full HDC knownness");
-    MatchRuntimeState m{};m.session=s;m.mode=MatchTimingMode::original_backed;m.random_values_known=false;
-    m.retained_defense_action=std::uint8_t{1};m.ball_fraction=MatchBallFraction{17,211};const MatchContentIdentity identity{{92}};
-    if(s.ball_trajectory)m.ball_fraction=MatchBallFraction{static_cast<std::uint8_t>(s.ball_trajectory->x),static_cast<std::uint8_t>(s.ball_trajectory->y)};
-    const auto full=match_bytes(m,identity);std::istringstream saved(full,std::ios::binary);const auto restored=load_match_save(saved,identity);
-    require(match_bytes(restored,identity)==full && phase_bytes(restored.session)==raw && restored.retained_defense_action==1 &&
-        restored.ball_fraction->x==m.ball_fraction->x && restored.ball_fraction->y==m.ball_fraction->y,
+    auto m=std::make_unique<MatchRuntimeState>();m->session=s;m->mode=MatchTimingMode::original_backed;m->random_values_known=false;
+    m->retained_defense_action=std::uint8_t{1};m->ball_fraction=MatchBallFraction{17,211};const MatchContentIdentity identity{{92}};
+    if(s.ball_trajectory)m->ball_fraction=MatchBallFraction{static_cast<std::uint8_t>(s.ball_trajectory->x),static_cast<std::uint8_t>(s.ball_trajectory->y)};
+    const auto full=match_bytes(*m,identity);std::istringstream saved(full,std::ios::binary);
+    const auto restored=std::make_unique<MatchRuntimeState>(load_match_save(saved,identity));
+    require(match_bytes(*restored,identity)==full && phase_bytes(restored->session)==raw && restored->retained_defense_action==1 &&
+        restored->ball_fraction->x==m->ball_fraction->x && restored->ball_fraction->y==m->ball_fraction->y,
         "Stale pass CMJMATCH lost physical LOW/cell/HDC/043D transport");
 }
 MovementGeometryContent cached_pass_geometry(){MovementGeometryContent c{};c.direction_thresholds.fill(65535);return c;}
@@ -374,15 +376,15 @@ MatchRuntimeState reload_cached_free_pass(const MatchRuntimeState& input) {
     return restored;
 }
 MatchContent minimal_cached_free_pass_content(bool race_content) {
-    MatchContent content{};content.data=ShotContent{};
+    auto content=std::make_unique<MatchContent>();content->data=ShotContent{};
     if(race_content) {
         FieldPhaseContent movement{};movement.geometry=cached_pass_geometry();movement.profiles.speeds.resize(1);
-        content.data->movement=movement;
-        content.data->pass_race=std::make_shared<const ClearanceRaceContent>(ClearanceRaceContent{});
+        content->data->movement=std::move(movement);
+        content->data->pass_race=std::make_shared<const ClearanceRaceContent>(ClearanceRaceContent{});
     }
-    require(!content.data->field_encounter_flow && !content.data->field_encounter_comparison,
+    require(!content->data->field_encounter_flow && !content->data->field_encounter_comparison,
         "Free-pass adapter regression accidentally selected the general field dispatcher");
-    return content;
+    return *content;
 }
 void require_free_pass_rejection_atomic(const MatchRuntimeState& state,const MatchInput& input,const MatchContent& content) {
     const MatchContentIdentity identity{{93}};const auto before=match_bytes(state,identity);
@@ -404,42 +406,48 @@ void require_free_pass_history(const MatchRuntimeState& out,const MatchRuntimeSt
         "Public free-pass step rewrote physical history, LOW fractions, cost/power, XP or time");
 }
 void public_free_pass_stale_cell_preview_uses_the_saved_owner() {
-    const auto content=minimal_cached_free_pass_content(false);
+    const auto content=std::make_unique<MatchContent>(minimal_cached_free_pass_content(false));
+    const auto empty_content=std::make_unique<MatchContent>();
+    auto source=std::make_unique<MatchRuntimeState>();
+    auto result=std::make_unique<MatchStepResult>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
-        const auto source=reload_cached_free_pass(runtime_cached_free_pass(side,77));
-        const MatchContentIdentity identity{{93}};const auto before=match_bytes(source,identity);
-        auto input=client_input(source,0,0);require(input.kind==MatchInputKind::tick,"Free flight did not request its public tick");
-        auto stale=input;stale.sequence=source.last_sequence;require_free_pass_rejection_atomic(source,stale,content);
-        require_free_pass_rejection_atomic(source,input,MatchContent{});
-        const auto result=step_match(source,input,content);
-        require(!result.unsupported,"Public free-target preview rejected a valid retained-cell flight");
-        require(result.state.session.phase==FieldSessionPhase::ordinary_pass_flight_callback &&
-            result.state.session.current.field.ball_x==49 && result.state.session.current.field.ball_y==97 &&
-            result.state.session.current.field.ball_cell==2 && result.state.session.ball_trajectory->vx==256 &&
-            result.state.session.ball_trajectory->vy==256 && result.state.session.shot_flight->destination==77 &&
-            result.state.last_sequence==input.sequence && match_bytes(source,identity)==before,
+        *source=reload_cached_free_pass(runtime_cached_free_pass(side,77));
+        const MatchContentIdentity identity{{93}};const auto before=match_bytes(*source,identity);
+        auto input=client_input(*source,0,0);require(input.kind==MatchInputKind::tick,"Free flight did not request its public tick");
+        auto stale=input;stale.sequence=source->last_sequence;require_free_pass_rejection_atomic(*source,stale,*content);
+        require_free_pass_rejection_atomic(*source,input,*empty_content);
+        *result=step_match(*source,input,*content);
+        require(!result->unsupported,"Public free-target preview rejected a valid retained-cell flight");
+        require(result->state.session.phase==FieldSessionPhase::ordinary_pass_flight_callback &&
+            result->state.session.current.field.ball_x==49 && result->state.session.current.field.ball_y==97 &&
+            result->state.session.current.field.ball_cell==2 && result->state.session.ball_trajectory->vx==256 &&
+            result->state.session.ball_trajectory->vy==256 && result->state.session.shot_flight->destination==77 &&
+            result->state.last_sequence==input.sequence && match_bytes(*source,identity)==before,
             "Public free-target preview did not perform exactly its first numeric cell replacement");
-        require_free_pass_history(result.state,source);(void)reload_cached_free_pass(result.state);
+        require_free_pass_history(result->state,*source);(void)reload_cached_free_pass(result->state);
     }
 }
 void public_free_pass_stale_cell_first_addition_arrives_into_the_race() {
-    const auto content=minimal_cached_free_pass_content(true);
+    const auto content=std::make_unique<MatchContent>(minimal_cached_free_pass_content(true));
+    auto missing=std::make_unique<MatchContent>();
+    auto source=std::make_unique<MatchRuntimeState>();
+    auto result=std::make_unique<MatchStepResult>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
-        const auto source=reload_cached_free_pass(runtime_cached_free_pass(side,2));
-        const MatchContentIdentity identity{{93}};const auto before=match_bytes(source,identity);
-        const auto input=client_input(source,0,0);
-        auto stale=input;stale.sequence=source.last_sequence;require_free_pass_rejection_atomic(source,stale,content);
-        auto missing=content;missing.data->movement.reset();require_free_pass_rejection_atomic(source,input,missing);
-        missing=content;missing.data->pass_race.reset();require_free_pass_rejection_atomic(source,input,missing);
-        const auto result=step_match(source,input,content);
-        require(!result.unsupported,"Public free-target arrival fallback rejected the retained-cell numeric owner");
-        const auto& out=result.state.session;
+        *source=reload_cached_free_pass(runtime_cached_free_pass(side,2));
+        const MatchContentIdentity identity{{93}};const auto before=match_bytes(*source,identity);
+        const auto input=client_input(*source,0,0);
+        auto stale=input;stale.sequence=source->last_sequence;require_free_pass_rejection_atomic(*source,stale,*content);
+        *missing=*content;missing->data->movement.reset();require_free_pass_rejection_atomic(*source,input,*missing);
+        *missing=*content;missing->data->pass_race.reset();require_free_pass_rejection_atomic(*source,input,*missing);
+        *result=step_match(*source,input,*content);
+        require(!result->unsupported,"Public free-target arrival fallback rejected the retained-cell numeric owner");
+        const auto& out=result->state.session;
         require(out.phase==FieldSessionPhase::ordinary_free_pass_contest_winner &&
             out.current.field.side==side && out.current.field.ball_owner==side+7u && out.current.field.ball_cell==2 &&
             !out.current.field.selected_defenders && out.area_ai_target->recipient==255 && out.shot_flight->destination==2 &&
-            result.state.last_sequence==input.sequence && match_bytes(source,identity)==before,
+            result->state.last_sequence==input.sequence && match_bytes(*source,identity)==before,
             "First-addition free arrival did not reach its actual same-side in-cell race winner");
-        require_free_pass_history(result.state,source);(void)reload_cached_free_pass(result.state);
+        require_free_pass_history(result->state,*source);(void)reload_cached_free_pass(result->state);
     }
 }
 void require_free_numeric_arrival_only(const PhaseSessionState& out,const PhaseSessionState& source) {
@@ -490,28 +498,31 @@ void pure_life_free_arrival_precedes_contest_and_preserves_legacy_rejection() {
     }
 }
 void strict_public_general_field_free_arrival_stops_before_contest() {
-    auto content=minimal_cached_free_pass_content(false);
-    content.data->field_encounter_flow=FieldEncounterFlowContent{};
-    content.data->field_encounter_comparison=FieldEncounterComparisonContent{};
-    require(!content.data->movement && !content.data->pass_race,
+    auto content=std::make_unique<MatchContent>(minimal_cached_free_pass_content(false));
+    content->data->field_encounter_flow=FieldEncounterFlowContent{};
+    content->data->field_encounter_comparison=FieldEncounterComparisonContent{};
+    require(!content->data->movement && !content->data->pass_race,
         "Strict numeric arrival fixture accidentally supplies a contest implementation");
+    const auto empty_content=std::make_unique<MatchContent>();
+    auto source=std::make_unique<MatchRuntimeState>();
+    auto advanced=std::make_unique<MatchStepResult>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
-        auto initial=runtime_cached_free_pass(side,2);initial.mode=MatchTimingMode::original_backed;
-        initial.demo_rng=0;initial.random_values_known=true;
-        const auto source=reload_cached_free_pass(initial);
-        const MatchContentIdentity identity{{93}};const auto before=match_bytes(source,identity);
-        const auto input=client_input(source,0,0);require(input.kind==MatchInputKind::tick,"Strict saved flight did not request a numeric tick");
-        auto stale=input;stale.sequence=source.last_sequence;require_free_pass_rejection_atomic(source,stale,content);
-        require_free_pass_rejection_atomic(source,input,MatchContent{});
-        const auto advanced=step_match(source,input,content);
-        require(!advanced.unsupported,"Strict general-field numeric free arrival incorrectly demanded its later contest");
-        require(advanced.events.empty() && advanced.state.last_sequence==input.sequence &&
-            advanced.state.random_values_known && advanced.state.demo_rng==source.demo_rng &&
-            advanced.state.random_index==source.random_index,
+        *source=runtime_cached_free_pass(side,2);source->mode=MatchTimingMode::original_backed;
+        source->demo_rng=0;source->random_values_known=true;
+        *source=reload_cached_free_pass(*source);
+        const MatchContentIdentity identity{{93}};const auto before=match_bytes(*source,identity);
+        const auto input=client_input(*source,0,0);require(input.kind==MatchInputKind::tick,"Strict saved flight did not request a numeric tick");
+        auto stale=input;stale.sequence=source->last_sequence;require_free_pass_rejection_atomic(*source,stale,*content);
+        require_free_pass_rejection_atomic(*source,input,*empty_content);
+        *advanced=step_match(*source,input,*content);
+        require(!advanced->unsupported,"Strict general-field numeric free arrival incorrectly demanded its later contest");
+        require(advanced->events.empty() && advanced->state.last_sequence==input.sequence &&
+            advanced->state.random_values_known && advanced->state.demo_rng==source->demo_rng &&
+            advanced->state.random_index==source->random_index,
             "Strict numeric arrival emitted a presentation or manufactured an implicit random frame");
-        require_free_numeric_arrival_only(advanced.state.session,source.session);
-        require_free_pass_history(advanced.state,source);(void)reload_cached_free_pass(advanced.state);
-        require(match_bytes(source,identity)==before,"Strict numeric arrival mutated the immutable source");
+        require_free_numeric_arrival_only(advanced->state.session,source->session);
+        require_free_pass_history(advanced->state,*source);(void)reload_cached_free_pass(advanced->state);
+        require(match_bytes(*source,identity)==before,"Strict numeric arrival mutated the immutable source");
     }
 }
 }

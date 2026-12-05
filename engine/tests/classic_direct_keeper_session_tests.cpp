@@ -8,6 +8,7 @@
 #include "captain/special_move_phase.hpp"
 #include <array>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -80,20 +81,25 @@ PhaseSessionState begin_checked(const PhaseSessionState& source) {
     return out;
 }
 PhaseSessionState codecs_and_constructor(const PhaseSessionState& s) {
-    const auto raw=bytes(s);std::istringstream in(raw,std::ios::binary);const auto phase=load_phase_session(in);
-    require(bytes(phase)==raw,"CMJSESSION changed direct-keeper raw history or knownness");
-    MatchConfig config{};config.initial=phase;config.mode=MatchTimingMode::original_backed;
-    config.random_values_known=true;config.retained_defense_action=s.keeper_menu_action;
-    config.ball_fraction=MatchBallFraction{17,211};MatchContent content{};content.data=ShotContent{};
-    const auto made=create_match(config,content);
-    require(!made.unsupported,"Public constructor rejected an independently valid direct-keeper prefix");
-    MatchContentIdentity identity{{67}};std::ostringstream saved(std::ios::binary);write_match_save(saved,made.state,identity);
-    std::istringstream saved_input(saved.str(),std::ios::binary);const auto loaded=load_match_save(saved_input,identity);
-    std::ostringstream again(std::ios::binary);write_match_save(again,loaded,identity);
-    require(saved.str()==again.str() && bytes(loaded.session)==raw && loaded.retained_defense_action==s.keeper_menu_action &&
-        loaded.ball_fraction && loaded.ball_fraction->x==17 && loaded.ball_fraction->y==211,
+    const auto raw=bytes(s);std::istringstream in(raw,std::ios::binary);
+    auto config=std::make_unique<MatchConfig>();config->initial=load_phase_session(in);
+    require(bytes(*config->initial)==raw,"CMJSESSION changed direct-keeper raw history or knownness");
+    config->mode=MatchTimingMode::original_backed;
+    config->random_values_known=true;config->retained_defense_action=s.keeper_menu_action;
+    config->ball_fraction=MatchBallFraction{17,211};
+    auto content=std::make_unique<MatchContent>();content->data=ShotContent{};
+    auto made=std::make_unique<MatchStepResult>(create_match(*config,*content));
+    config.reset();content.reset();
+    require(!made->unsupported,"Public constructor rejected an independently valid direct-keeper prefix");
+    MatchContentIdentity identity{{67}};std::ostringstream saved(std::ios::binary);write_match_save(saved,made->state,identity);
+    made.reset();
+    std::istringstream saved_input(saved.str(),std::ios::binary);
+    const auto loaded=std::make_unique<MatchRuntimeState>(load_match_save(saved_input,identity));
+    std::ostringstream again(std::ios::binary);write_match_save(again,*loaded,identity);
+    require(saved.str()==again.str() && bytes(loaded->session)==raw && loaded->retained_defense_action==s.keeper_menu_action &&
+        loaded->ball_fraction && loaded->ball_fraction->x==17 && loaded->ball_fraction->y==211,
         "CMJMATCH lost independent043D/fractions or rewrote the route3 prefix");
-    return loaded.session;
+    return loaded->session;
 }
 void classifier_selects_saved_prefix_without_capturing_legacy_or_other_domains() {
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
@@ -262,25 +268,27 @@ PhaseSessionState choose_checked(const PhaseSessionState& s,const ShotContent& c
     return codecs_and_constructor(out);
 }
 void common_field_law_preserves_catalog_order_route_and_candidate_final_mapping() {
-    const auto s=choice_source();const auto before=bytes(s);
+    const auto s=std::make_unique<PhaseSessionState>(choice_source());const auto before=bytes(*s);
+    auto c=std::make_unique<ShotContent>();
     for(const auto candidate:{std::uint8_t{0},std::uint8_t{1},std::uint8_t{3},std::uint8_t{5},std::uint8_t{6}}) {
-        const auto c=chooser_content(candidate);const auto got=choose_classic_field_attack(s,c);
+        *c=chooser_content(candidate);const auto got=choose_classic_field_attack(*s,*c);
         choice_is(got,candidate==3?std::uint8_t{2}:std::uint8_t{0},
-            candidate>=5?static_cast<std::uint8_t>(candidate+7u):std::uint8_t{0},s.current.field.random_first);
+            candidate>=5?static_cast<std::uint8_t>(candidate+7u):std::uint8_t{0},s->current.field.random_first);
     }
-    auto c=chooser_content(3);auto rules=std::make_shared<SpecialMoveContent>(*c.special_moves);
+    *c=chooser_content(3);auto rules=std::make_shared<SpecialMoveContent>(*c->special_moves);
     rules->types[0].slots[2]={{9,{},SpecialMovePredicateKind::route_story_or_flag448,{}},
-        {11,{},SpecialMovePredicateKind::always,{}}};c.special_moves=rules;
-    choice_is(choose_classic_field_attack(s,c),2,9,s.current.field.random_first);
-    auto low=s;low.phase=Phase::control_ready;low.action->menu_route=0;low.current.field.selected_defenders=0;
-    validate_phase_session(low);const auto low_before=bytes(low);
-    choice_is(choose_classic_field_attack(low,c),2,11,low.current.field.random_first);
-    auto shot=s;shot.current.field.random_first=0;shot.recovery->ball_variant=2;c=chooser_content(0);
-    rules=std::make_shared<SpecialMoveContent>(*c.special_moves);rules->types[0].slots[0]={{7,{},SpecialMovePredicateKind::always,{}}};
-    c.special_moves=rules;validate_phase_session(shot);
-    choice_is(choose_classic_field_attack(shot,c),0,2,0);shot.current.field.random_first=32;
-    choice_is(choose_classic_field_attack(shot,c),0,7,32);
-    require(bytes(s)==before && bytes(low)==low_before,"Value-only common chooser wrote phase/route/power/energy or input history");
+        {11,{},SpecialMovePredicateKind::always,{}}};c->special_moves=rules;
+    choice_is(choose_classic_field_attack(*s,*c),2,9,s->current.field.random_first);
+    auto alt=std::make_unique<PhaseSessionState>(*s);alt->phase=Phase::control_ready;alt->action->menu_route=0;alt->current.field.selected_defenders=0;
+    validate_phase_session(*alt);const auto low_before=bytes(*alt);
+    choice_is(choose_classic_field_attack(*alt,*c),2,11,alt->current.field.random_first);
+    require(bytes(*alt)==low_before,"Value-only common chooser wrote phase/route/power/energy or input history");
+    *alt=*s;alt->current.field.random_first=0;alt->recovery->ball_variant=2;*c=chooser_content(0);
+    rules=std::make_shared<SpecialMoveContent>(*c->special_moves);rules->types[0].slots[0]={{7,{},SpecialMovePredicateKind::always,{}}};
+    c->special_moves=rules;validate_phase_session(*alt);
+    choice_is(choose_classic_field_attack(*alt,*c),0,2,0);alt->current.field.random_first=32;
+    choice_is(choose_classic_field_attack(*alt,*c),0,7,32);
+    require(bytes(*s)==before,"Value-only common chooser mutated input history");
 }
 void common_field_law_handles_targets_fallbacks_types_and_legacy_catalog_absence() {
     auto s=choice_source();auto c=chooser_content(2);const auto target=field_cell_at(100,124);
@@ -613,30 +621,32 @@ void home_D717_inspection_writes_stats_only_and_normalization_remains_separate()
     }
 }
 void direct_special_menu_preserves_catalog_stages_and_denial_or_cancel_never_prepares() {
-    const auto c=inspection_content(true);const auto source=attack_confirmed();const auto original=bytes(source);
-    const auto begun=begin_classic_direct_keeper_attack_menu(source,c);
-    require(begun.special_move_context->menu && begun.special_move_context->menu->uses_chooser &&
-        begun.special_move_context->menu->chooser.special_options==std::vector<std::uint8_t>{3} && !begun.recovery->attack_subtype &&
-        begun.special_move_context->cursor622==0,"Direct D77A entry lost its ordered catalog or actual D684 raw clear");
-    auto chosen=poll_session_special_move_menu(begun,4);chosen=poll_session_special_move_menu(chosen,128);
-    auto loaded=inspect_classic_direct_keeper_attack_menu(chosen,c);
-    require(loaded.special_move_context->menu->stage==SpecialMoveMenuStage::inspected && loaded.recovery->attack_subtype==3 &&
-        loaded.special_move_context->prepared_strength32==15 && loaded.special_move_context->move_cost43f==120 &&
-        loaded.action->move_effect==43 && loaded.action->move_flags==3 && loaded.action->power==0xbabe &&
-        loaded.current.field.roster[loaded.current.field.ball_owner].stamina==600,"Special D717 inspection performed an attack roll or energy charge");
-    (void)codecs_and_constructor(loaded);
-    const auto cancel=poll_session_special_move_menu(begun,64);const auto canceled=inspect_classic_direct_keeper_attack_menu(cancel,c);
-    require(canceled.special_move_context->menu->stage==SpecialMoveMenuStage::canceled && !canceled.special_move_context->prepared_strength32 &&
-        canceled.special_move_context->move_cost43f==0xbeef && canceled.action->power==0xbabe,"Canceled raw128 ran the move row loader");
-    rejects([&]{(void)finish_classic_direct_keeper_attack_menu(canceled,menu_observation());});
-    auto short_source=source;short_source.current.field.roster[short_source.current.field.ball_owner].stamina=50;validate_phase_session(short_source);
-    auto denied=begin_classic_direct_keeper_attack_menu(short_source,c);denied=poll_session_special_move_menu(denied,4);denied=poll_session_special_move_menu(denied,128);
-    denied=inspect_classic_direct_keeper_attack_menu(denied,c);
-    require(denied.special_move_context->menu->stage==SpecialMoveMenuStage::denied && denied.special_move_context->prepared_strength32==15 &&
-        denied.current.field.roster[denied.current.field.ball_owner].stamina==50 && denied.action->power==0xbabe,
+    const auto c=std::make_unique<ShotContent>(inspection_content(true));
+    const auto source=std::make_unique<PhaseSessionState>(attack_confirmed());const auto original=bytes(*source);
+    const auto begun=std::make_unique<PhaseSessionState>(begin_classic_direct_keeper_attack_menu(*source,*c));
+    require(begun->special_move_context->menu && begun->special_move_context->menu->uses_chooser &&
+        begun->special_move_context->menu->chooser.special_options==std::vector<std::uint8_t>{3} && !begun->recovery->attack_subtype &&
+        begun->special_move_context->cursor622==0,"Direct D77A entry lost its ordered catalog or actual D684 raw clear");
+    auto s=std::make_unique<PhaseSessionState>(poll_session_special_move_menu(*begun,4));
+    *s=poll_session_special_move_menu(*s,128);
+    *s=inspect_classic_direct_keeper_attack_menu(*s,*c);
+    require(s->special_move_context->menu->stage==SpecialMoveMenuStage::inspected && s->recovery->attack_subtype==3 &&
+        s->special_move_context->prepared_strength32==15 && s->special_move_context->move_cost43f==120 &&
+        s->action->move_effect==43 && s->action->move_flags==3 && s->action->power==0xbabe &&
+        s->current.field.roster[s->current.field.ball_owner].stamina==600,"Special D717 inspection performed an attack roll or energy charge");
+    (void)codecs_and_constructor(*s);
+    *s=poll_session_special_move_menu(*begun,64);*s=inspect_classic_direct_keeper_attack_menu(*s,*c);
+    require(s->special_move_context->menu->stage==SpecialMoveMenuStage::canceled && !s->special_move_context->prepared_strength32 &&
+        s->special_move_context->move_cost43f==0xbeef && s->action->power==0xbabe,"Canceled raw128 ran the move row loader");
+    rejects([&]{(void)finish_classic_direct_keeper_attack_menu(*s,menu_observation());});
+    *s=*source;s->current.field.roster[s->current.field.ball_owner].stamina=50;validate_phase_session(*s);
+    *s=begin_classic_direct_keeper_attack_menu(*s,*c);*s=poll_session_special_move_menu(*s,4);*s=poll_session_special_move_menu(*s,128);
+    *s=inspect_classic_direct_keeper_attack_menu(*s,*c);
+    require(s->special_move_context->menu->stage==SpecialMoveMenuStage::denied && s->special_move_context->prepared_strength32==15 &&
+        s->current.field.roster[s->current.field.ball_owner].stamina==50 && s->action->power==0xbabe,
         "Unaffordable inspection lost its real stats writer or charged/clamped stamina");
-    rejects([&]{(void)finish_classic_direct_keeper_attack_menu(denied,menu_observation());});
-    require(bytes(source)==original,"Special chooser changed the confirmed input");
+    rejects([&]{(void)finish_classic_direct_keeper_attack_menu(*s,menu_observation());});
+    require(bytes(*source)==original,"Special chooser changed the confirmed input");
 }
 void home_handler_return_owns_readiness_and_preserves_inspected_strength_and_old_power() {
     for(const auto action:{std::uint8_t{0},std::uint8_t{2}}) {
@@ -661,30 +671,38 @@ void away_CC46_return_requires_actual_P_and_skips_all_home_inspection() {
     }
 }
 void one_8F72_preparation_uses_actual_samples_and_charges_only_home_once() {
-    const auto c=inspection_content();const std::array<std::uint8_t,2> sample{0,0};
+    auto c=std::make_unique<ShotContent>(inspection_content());const std::array<std::uint8_t,2> sample{0,0};
+    auto s=std::make_unique<PhaseSessionState>();
+    auto expected=std::make_unique<PhaseSessionState>();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})for(const auto action:{std::uint8_t{0},std::uint8_t{2}}) {
-        const auto s=attack_ready(side,action);validate_phase_session(s);const auto before=bytes(s);
-        const auto out=prepare_classic_direct_keeper_attack(s,c,sample);const auto& f=s.current.field;const auto& p=f.roster[f.ball_owner];
+        *s=attack_ready(side,action);validate_phase_session(*s);const auto before=bytes(*s);
+        const auto out=prepare_classic_direct_keeper_attack(*s,*c,sample);const auto& f=s->current.field;const auto& p=f.roster[f.ball_owner];
         const auto numeric=prepare_attacking_action({{f.ball_owner,p.type,static_cast<std::uint8_t>(p.stamina),static_cast<std::uint8_t>(p.stamina>>8),p.level},
-            action,s.recovery->ball_variant,s.recovery->attack_subtype,side,f.selected_defenders,0,0,false},c.field_players,c.attack);
-        auto expected=s;expected.phase=Phase::attack_prepared;expected.current.field.random_first=0;expected.current.field.random_second=0;
-        expected.current.field.roster[f.ball_owner].stamina=numeric.energy.stamina;expected.action->power=numeric.action_power.power;
-        expected.action->move_effect=numeric.preparation.move_effect;expected.action->move_flags=numeric.move_flags;
-        expected.recovery->attack_subtype=numeric.action_power.subtype;expected.special_move_context->move_cost43f=numeric.energy.cost;
-        expected.special_move_context->prepared_strength32=numeric.action_power.base;
-        require(bytes(out.state)==bytes(expected) && bytes(s)==before && out.state.action->power==static_cast<std::uint16_t>(11u+action) &&
+            action,s->recovery->ball_variant,s->recovery->attack_subtype,side,f.selected_defenders,0,0,false},c->field_players,c->attack);
+        *expected=*s;expected->phase=Phase::attack_prepared;expected->current.field.random_first=0;expected->current.field.random_second=0;
+        expected->current.field.roster[f.ball_owner].stamina=numeric.energy.stamina;expected->action->power=numeric.action_power.power;
+        expected->action->move_effect=numeric.preparation.move_effect;expected->action->move_flags=numeric.move_flags;
+        expected->recovery->attack_subtype=numeric.action_power.subtype;expected->special_move_context->move_cost43f=numeric.energy.cost;
+        expected->special_move_context->prepared_strength32=numeric.action_power.base;
+        require(bytes(out.state)==bytes(*expected) && bytes(*s)==before && out.state.action->power==static_cast<std::uint16_t>(11u+action) &&
             out.state.recovery->attack_subtype==128 && out.preparation.energy.stamina==static_cast<std::uint16_t>(side?600:action?560:520),
             "8F72 skipped/repeated energy, used raw443 as power, or lost owning32/critical subtype/sample law");
         (void)codecs_and_constructor(out.state);const auto prepared=bytes(out.state);
-        rejects([&]{(void)prepare_classic_direct_keeper_attack(out.state,c,sample);});
+        rejects([&]{(void)prepare_classic_direct_keeper_attack(out.state,*c,sample);});
         require(bytes(out.state)==prepared,"Replayed8F72 applied a second charge or roll");
     }
-    auto s=attack_ready();auto varied=prepare_classic_direct_keeper_attack(s,c,std::array<std::uint8_t,2>{16,0});
-    require(varied.state.action->power==5 && !varied.state.recovery->attack_subtype && varied.state.current.field.random_first==16 &&
-        !varied.state.current.field.random_second,"Preparation ignored fresh samples or invented a carry/frame input dependency");
-    auto zero=c;zero.attack.strength_curve.fill(0);const auto known_zero=prepare_classic_direct_keeper_attack(s,zero,sample);
-    require(known_zero.state.special_move_context->prepared_strength32==0 && !known_zero.state.action->power,
-        "A real prepared32 zero became absent or inherited the old UI word");(void)codecs_and_constructor(known_zero.state);
+    *s=attack_ready();
+    {
+        const auto varied=prepare_classic_direct_keeper_attack(*s,*c,std::array<std::uint8_t,2>{16,0});
+        require(varied.state.action->power==5 && !varied.state.recovery->attack_subtype && varied.state.current.field.random_first==16 &&
+            !varied.state.current.field.random_second,"Preparation ignored fresh samples or invented a carry/frame input dependency");
+    }
+    c->attack.strength_curve.fill(0);
+    {
+        const auto known_zero=prepare_classic_direct_keeper_attack(*s,*c,sample);
+        require(known_zero.state.special_move_context->prepared_strength32==0 && !known_zero.state.action->power,
+            "A real prepared32 zero became absent or inherited the old UI word");(void)codecs_and_constructor(known_zero.state);
+    }
 }
 void new_inspection_ready_and_prepared_boundaries_have_independent_codec_ownership() {
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}}) {
@@ -833,22 +851,26 @@ void defensive_energy_skip_type_guard_and_fresh_weakness_do_not_reuse_actor_stat
     (void)codecs_and_constructor(weak.state);
 }
 void direct_comparison_uses_shot_and_dribble_rows_and_owns_quarter_loss_without_power_debit() {
-    const auto c=defense_content();const auto o=comparison_observation();
-    auto shot_only=c;shot_only.direct_keeper_flow.reset();const auto shot=defense_prepared();validate_phase_session(shot);
-    const auto h=compare_classic_direct_keeper_defense(shot,shot_only,o);
-    require(h.comparison.result_code==2,"An h-only shot comparison required unconsumed Y/Z content");
-    auto dribble_only=c;dribble_only.direct_keeper_challenge.reset();dribble_only.goalkeepers.skills.clear();
-    const auto dribble=defense_prepared(0,2);validate_phase_session(dribble);
-    require(compare_classic_direct_keeper_defense(dribble,dribble_only,o).comparison.result_code==1,
+    const auto c=std::make_unique<ShotContent>(defense_content());const auto o=comparison_observation();
+    auto scratch_c=std::make_unique<ShotContent>(*c);scratch_c->direct_keeper_flow.reset();
+    auto s=std::make_unique<PhaseSessionState>(defense_prepared());validate_phase_session(*s);
+    {
+        const auto h=compare_classic_direct_keeper_defense(*s,*scratch_c,o);
+        require(h.comparison.result_code==2,"An h-only shot comparison required unconsumed Y/Z content");
+    }
+    *scratch_c=*c;scratch_c->direct_keeper_challenge.reset();scratch_c->goalkeepers.skills.clear();
+    *s=defense_prepared(0,2);validate_phase_session(*s);
+    require(compare_classic_direct_keeper_defense(*s,*scratch_c,o).comparison.result_code==1,
         "An already prepared Y dribble comparison reran GK stats or required the unconsumed shot rows");
+    scratch_c.reset();
     for(const auto side:{std::uint8_t{0},std::uint8_t{11}})for(const auto action:{std::uint8_t{0},std::uint8_t{2}})
     for(const auto defense:{std::uint8_t{5},std::uint8_t{6}}) {
-        auto s=defense_prepared(side,action,defense);s.area_contact->loss=93;validate_phase_session(s);const auto before=bytes(s);
-        const auto out=compare_classic_direct_keeper_defense(s,c,o);const auto numeric=expected_comparison(s,c,o);
-        require(bytes(out.state)==bytes(compared_state(s,numeric,o)) && bytes(s)==before &&
+        *s=defense_prepared(side,action,defense);s->area_contact->loss=93;validate_phase_session(*s);const auto before=bytes(*s);
+        const auto out=compare_classic_direct_keeper_defense(*s,*c,o);const auto numeric=expected_comparison(*s,*c,o);
+        require(bytes(out.state)==bytes(compared_state(*s,numeric,o)) && bytes(*s)==before &&
             out.comparison.result_code==(defense==6?3:action?1:2) && numeric.strength>=4 &&
             out.state.area_contact->loss==static_cast<std::uint8_t>(numeric.strength>>2) && out.state.area_contact->loss!=93 &&
-            out.state.current.field.keepers[side?1:0].stun==6 && out.state.area_defender_cursor==216 && out.state.action->power==s.action->power,
+            out.state.current.field.keepers[side?1:0].stun==6 && out.state.area_defender_cursor==216 && out.state.action->power==s->action->power,
             "Mode4 used a wrong row/ratio, missed619 quarter loss, debited61C, reset616 or ran8E33 before raw classification");
         require(out.state.area_sequence_result<4,"Numeric8771 fabricated the later foul4");(void)codecs_and_constructor(out.state);
     }
@@ -915,26 +937,36 @@ void direct_roll_uses_actual_route3_and_only_high_E3_triggers_eligible_critical(
     }
 }
 void zero_weak_wrap_threshold_and_state_clamps_follow_existing_direct_math() {
-    auto c=defense_content();auto attack=attack_for_defense(11);attack.current.field.roster[0].stamina=10;
-    const auto weak=expected_defense(attack,c).state;validate_phase_session(weak);const auto o=comparison_observation();
-    const auto weakened=compare_classic_direct_keeper_defense(weak,c,o);
-    require(weakened.comparison.base==1 && !weakened.comparison.strength && weakened.comparison.ratio==255 &&
-        weakened.state.special_move_context->prepared_strength32==1 && weakened.state.area_contact->weakened,
-        "Comparison read overwritten3A scratch instead of logical fresh GK weakness");
-    c.keeper.strength_curve.fill(0);const auto zero=expected_defense(attack_for_defense(),c).state;validate_phase_session(zero);
-    const auto divided=compare_classic_direct_keeper_defense(zero,c,o);
-    require(divided.state.special_move_context->prepared_strength32==0 && divided.comparison.ratio==255,
-        "A known zero GK base became unknown or lost the original zero-denominator quotient");(void)codecs_and_constructor(divided.state);
-    c=defense_content();auto s=defense_prepared();s.action->power=1024;validate_phase_session(s);
-    const auto wrapped=compare_classic_direct_keeper_defense(s,c,o);
-    require(!wrapped.comparison.ratio && wrapped.comparison.result_code==3,"Direct numerator used wide power*64 instead of original word wrap");
+    auto c=std::make_unique<ShotContent>(defense_content());
+    auto s=std::make_unique<PhaseSessionState>(attack_for_defense(11));s->current.field.roster[0].stamina=10;
+    *s=expected_defense(*s,*c).state;validate_phase_session(*s);const auto o=comparison_observation();
+    {
+        const auto weakened=compare_classic_direct_keeper_defense(*s,*c,o);
+        require(weakened.comparison.base==1 && !weakened.comparison.strength && weakened.comparison.ratio==255 &&
+            weakened.state.special_move_context->prepared_strength32==1 && weakened.state.area_contact->weakened,
+            "Comparison read overwritten3A scratch instead of logical fresh GK weakness");
+    }
+    c->keeper.strength_curve.fill(0);*s=expected_defense(attack_for_defense(),*c).state;validate_phase_session(*s);
+    {
+        const auto divided=compare_classic_direct_keeper_defense(*s,*c,o);
+        require(divided.state.special_move_context->prepared_strength32==0 && divided.comparison.ratio==255,
+            "A known zero GK base became unknown or lost the original zero-denominator quotient");(void)codecs_and_constructor(divided.state);
+    }
+    *c=defense_content();*s=defense_prepared();s->action->power=1024;validate_phase_session(*s);
+    {
+        const auto wrapped=compare_classic_direct_keeper_defense(*s,*c,o);
+        require(!wrapped.comparison.ratio && wrapped.comparison.result_code==3,"Direct numerator used wide power*64 instead of original word wrap");
+    }
     const std::array<std::uint8_t,4> cuts{200,64,30,0};
-    for(auto& row:c.direct_keeper_challenge->shot_comparisons)row.thresholds=cuts;
-    for(auto& row:c.direct_keeper_flow->dribble_comparisons)row.thresholds=cuts;
-    s=defense_prepared();const auto equal=compare_classic_direct_keeper_defense(s,c,o);
-    require(equal.comparison.score==64 && equal.comparison.result_code==1,"Threshold equality advanced past the owning classifier row");
-    s.current.field.keepers[1].timer=255;s.current.field.keepers[1].penalty=255;validate_phase_session(s);
-    const auto clamp=compare_classic_direct_keeper_defense(s,c,comparison_observation(0,0,0));
+    for(auto& row:c->direct_keeper_challenge->shot_comparisons)row.thresholds=cuts;
+    for(auto& row:c->direct_keeper_flow->dribble_comparisons)row.thresholds=cuts;
+    *s=defense_prepared();
+    {
+        const auto equal=compare_classic_direct_keeper_defense(*s,*c,o);
+        require(equal.comparison.score==64 && equal.comparison.result_code==1,"Threshold equality advanced past the owning classifier row");
+    }
+    s->current.field.keepers[1].timer=255;s->current.field.keepers[1].penalty=255;validate_phase_session(*s);
+    const auto clamp=compare_classic_direct_keeper_defense(*s,*c,comparison_observation(0,0,0));
     require(clamp.comparison.state_adjustment==63,"Timer/penalty clamp did not precede the quarter adjustment");
 }
 void direct_foul_postcheck_is_unconditional_and_separate_from_classifier_and_VM() {
@@ -982,28 +1014,31 @@ void GK_numeric_snapshots_keep_raw_history_and_validate_each_independent_boundar
     }
 }
 void GK_missing_observations_wrong_namespaces_pass_and_replays_reject_atomically() {
-    const auto c=defense_content();const auto s=defense_prepared();validate_phase_session(s);const auto before=bytes(s);
-    rejects([&]{(void)compare_classic_direct_keeper_defense(s,c);});
-    auto o=comparison_observation();o.retained62b.reset();rejects([&]{(void)compare_classic_direct_keeper_defense(s,c,o);});
-    o=comparison_observation();o.random_values.reset();rejects([&]{(void)compare_classic_direct_keeper_defense(s,c,o);});
-    auto known=s;known.physical_ball_distance62b=std::uint8_t{77};validate_phase_session(known);const auto known_before=bytes(known);
-    rejects([&]{(void)compare_classic_direct_keeper_defense(known,c,comparison_observation(0,0,1));});
-    require(bytes(known)==known_before,"Contradictory canonical62B input was not atomic");
-    auto wrong=c;wrong.direct_keeper_challenge->shot_comparisons[0].table_index=4;
-    rejects([&]{(void)compare_classic_direct_keeper_defense(s,wrong,comparison_observation());});
-    wrong=c;wrong.direct_keeper_flow.reset();const auto dribble=defense_prepared(0,2);validate_phase_session(dribble);
-    rejects([&]{(void)compare_classic_direct_keeper_defense(dribble,wrong,comparison_observation());});
-    rejects([&]{(void)prepare_classic_direct_keeper_defense(attack_for_defense(),ShotContent{});});
-    const auto done=classified(0,2);validate_phase_session(done);
-    rejects([&]{(void)compare_classic_direct_keeper_defense(done,c,comparison_observation());});
-    auto missing=done;missing.physical_ball_distance62b.reset();
-    rejects([&]{validate_saved_classic_direct_keeper(missing);});rejects([&]{validate_phase_session(missing);});
-    missing.phase=Phase::direct_keeper_result_pending;
-    rejects([&]{validate_saved_classic_direct_keeper(missing);});rejects([&]{validate_phase_session(missing);});
-    auto pass=attack_ready(11);pass.action->action=1;pass.area_ai_target=PhaseSessionState::AreaAiTarget{16,field_cell_at(100,124),0};
-    validate_phase_session(pass);pass=prepare_classic_direct_keeper_attack(pass,c,std::array<std::uint8_t,2>{0,0}).state;validate_phase_session(pass);
-    rejects([&]{(void)prepare_classic_direct_keeper_defense(pass,c);});
-    require(bytes(s)==before,"Rejected numeric comparison changed its actual GK preparation input");
+    const auto c=std::make_unique<ShotContent>(defense_content());
+    const auto s=std::make_unique<PhaseSessionState>(defense_prepared());validate_phase_session(*s);const auto before=bytes(*s);
+    rejects([&]{(void)compare_classic_direct_keeper_defense(*s,*c);});
+    auto o=comparison_observation();o.retained62b.reset();rejects([&]{(void)compare_classic_direct_keeper_defense(*s,*c,o);});
+    o=comparison_observation();o.random_values.reset();rejects([&]{(void)compare_classic_direct_keeper_defense(*s,*c,o);});
+    auto tmp=std::make_unique<PhaseSessionState>(*s);tmp->physical_ball_distance62b=std::uint8_t{77};validate_phase_session(*tmp);const auto known_before=bytes(*tmp);
+    rejects([&]{(void)compare_classic_direct_keeper_defense(*tmp,*c,comparison_observation(0,0,1));});
+    require(bytes(*tmp)==known_before,"Contradictory canonical62B input was not atomic");
+    auto wrong=std::make_unique<ShotContent>(*c);wrong->direct_keeper_challenge->shot_comparisons[0].table_index=4;
+    rejects([&]{(void)compare_classic_direct_keeper_defense(*s,*wrong,comparison_observation());});
+    *wrong=*c;wrong->direct_keeper_flow.reset();*tmp=defense_prepared(0,2);validate_phase_session(*tmp);
+    rejects([&]{(void)compare_classic_direct_keeper_defense(*tmp,*wrong,comparison_observation());});
+    *wrong=ShotContent{};*tmp=attack_for_defense();
+    rejects([&]{(void)prepare_classic_direct_keeper_defense(*tmp,*wrong);});
+    wrong.reset();
+    *tmp=classified(0,2);validate_phase_session(*tmp);
+    rejects([&]{(void)compare_classic_direct_keeper_defense(*tmp,*c,comparison_observation());});
+    tmp->physical_ball_distance62b.reset();
+    rejects([&]{validate_saved_classic_direct_keeper(*tmp);});rejects([&]{validate_phase_session(*tmp);});
+    tmp->phase=Phase::direct_keeper_result_pending;
+    rejects([&]{validate_saved_classic_direct_keeper(*tmp);});rejects([&]{validate_phase_session(*tmp);});
+    *tmp=attack_ready(11);tmp->action->action=1;tmp->area_ai_target=PhaseSessionState::AreaAiTarget{16,field_cell_at(100,124),0};
+    validate_phase_session(*tmp);*tmp=prepare_classic_direct_keeper_attack(*tmp,*c,std::array<std::uint8_t,2>{0,0}).state;validate_phase_session(*tmp);
+    rejects([&]{(void)prepare_classic_direct_keeper_defense(*tmp,*c);});
+    require(bytes(*s)==before,"Rejected numeric comparison changed its actual GK preparation input");
 }
 }
 int main() {
