@@ -24,6 +24,7 @@ asset and 256 MiB aggregate copied assets. No ROM or private pack is needed.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import copy
 import csv
 from dataclasses import dataclass, field
@@ -35,6 +36,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import socket
 import stat
 import struct
 import subprocess
@@ -15268,6 +15270,354 @@ def diff_studio_project_vs_pack(current: StudioProject | dict[str, Any] | str | 
     }
 
 
+SUPERVISORY_DEFAULT_HOST = "127.0.0.1"
+SUPERVISORY_DEFAULT_PORT = 47820
+SUPERVISORY_BUILTIN_SHADERS = (
+    "crisp_pixel",
+    "crt_scanlines",
+    "crt_aperture_grille",
+    "ntsc_warm",
+    "lcd_handheld",
+)
+SUPERVISORY_BOSS_ARCHETYPES = (
+    "overdrive_aura",
+    "floodlight_surge",
+    "keeper_iron_wall",
+    "stadium_rain",
+)
+
+
+class SupervisoryRpcError(RuntimeError):
+    """JSON-RPC 2.0 error returned by SupervisoryBridge."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(f"JSON-RPC {code}: {message}")
+        self.code = int(code)
+        self.message = str(message)
+
+    @property
+    def is_original_locked_out(self) -> bool:
+        return self.code == -32001
+
+
+class LiveEngineSupervisorClient:
+    """Line-framed JSON-RPC 2.0 loopback TCP client for Captain Majid SupervisoryBridge."""
+
+    _ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+    def __init__(self):
+        self._sock: socket.socket | None = None
+        self._recv_buf = ""
+        self._next_id = 1
+        self.host = SUPERVISORY_DEFAULT_HOST
+        self.port = SUPERVISORY_DEFAULT_PORT
+        self.protocol_version: int | None = None
+        self.original_rules_locked: bool | None = None
+        self.latest_telemetry: dict[str, Any] | None = None
+        self.notifications: deque[dict[str, Any]] = deque(maxlen=128)
+
+    @property
+    def connected(self) -> bool:
+        return self._sock is not None
+
+    @classmethod
+    def validate_loopback_host(cls, host: str) -> str:
+        clean = str(host or "").strip().lower()
+        if clean not in cls._ALLOWED_LOOPBACK_HOSTS:
+            raise ValidationError(
+                f"Live Engine Supervisor only allows loopback hosts ({', '.join(sorted(cls._ALLOWED_LOOPBACK_HOSTS))}), got {host!r}"
+            )
+        return "127.0.0.1" if clean == "localhost" else clean
+
+    def connect(
+        self,
+        host: str = SUPERVISORY_DEFAULT_HOST,
+        port: int = SUPERVISORY_DEFAULT_PORT,
+        *,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        clean_host = self.validate_loopback_host(host)
+        port_int = int(port)
+        if port_int < 1 or port_int > 65535:
+            raise ValidationError(f"Supervisory port must be 1..65535, got {port_int}")
+        self.disconnect()
+        sock = socket.create_connection((clean_host, port_int), timeout=timeout)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(timeout)
+            self._sock = sock
+            self._recv_buf = ""
+            self.host = clean_host
+            self.port = port_int
+            return self.ping(timeout=timeout)
+        except Exception:
+            self.disconnect()
+            raise
+
+    def disconnect(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        self._recv_buf = ""
+
+    def _consume_notification(self, msg: dict[str, Any]) -> None:
+        if msg.get("method") == "telemetry.frame" and isinstance(msg.get("params"), dict):
+            snap = msg["params"]
+            self.latest_telemetry = snap
+            if "original_rules_locked" in snap:
+                self.original_rules_locked = bool(snap["original_rules_locked"])
+            self.notifications.append(snap)
+
+    def _read_lines_nonblocking(self, max_lines: int = 32) -> list[str]:
+        if self._sock is None:
+            return []
+        self._sock.setblocking(False)
+        try:
+            while len(self._recv_buf) < 512 * 1024:
+                try:
+                    chunk = self._sock.recv(8192)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    self.disconnect()
+                    break
+                self._recv_buf += chunk.decode("utf-8", errors="replace")
+                if "\n" in self._recv_buf and self._recv_buf.count("\n") >= max_lines:
+                    break
+        finally:
+            if self._sock is not None:
+                self._sock.setblocking(True)
+
+        lines: list[str] = []
+        while len(lines) < max_lines:
+            nl = self._recv_buf.find("\n")
+            if nl < 0:
+                break
+            line = self._recv_buf[:nl].rstrip("\r")
+            self._recv_buf = self._recv_buf[nl + 1:]
+            if line:
+                lines.append(line)
+        return lines
+
+    def poll_notifications(self, max_lines: int = 32) -> list[dict[str, Any]]:
+        if self._sock is None:
+            return []
+        arrived: list[dict[str, Any]] = []
+        for line in self._read_lines_nonblocking(max_lines=max_lines):
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(msg, dict) and "id" not in msg and msg.get("method") == "telemetry.frame":
+                self._consume_notification(msg)
+                if isinstance(msg.get("params"), dict):
+                    arrived.append(msg["params"])
+        return arrived
+
+    def call(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        if self._sock is None:
+            raise ValidationError("Not connected to SupervisoryBridge")
+        req_id = self._next_id
+        self._next_id += 1
+        payload = {"jsonrpc": "2.0", "id": req_id, "method": str(method)}
+        if params is not None:
+            payload["params"] = params
+        wire = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        self._sock.settimeout(timeout)
+        try:
+            self._sock.sendall(wire)
+            while True:
+                nl = self._recv_buf.find("\n")
+                if nl >= 0:
+                    line = self._recv_buf[:nl].rstrip("\r")
+                    self._recv_buf = self._recv_buf[nl + 1:]
+                    if not line:
+                        continue
+                    msg = json.loads(line)
+                    if not isinstance(msg, dict):
+                        continue
+                    if "id" not in msg:
+                        self._consume_notification(msg)
+                        continue
+                    if msg.get("id") != req_id:
+                        continue
+                    if "error" in msg and isinstance(msg["error"], dict):
+                        err = msg["error"]
+                        raise SupervisoryRpcError(
+                            int(err.get("code", -32000)),
+                            str(err.get("message", "Unknown RPC error")),
+                        )
+                    res = msg.get("result")
+                    return res if isinstance(res, dict) else {"value": res}
+                chunk = self._sock.recv(8192)
+                if not chunk:
+                    self.disconnect()
+                    raise ConnectionError("SupervisoryBridge closed connection")
+                self._recv_buf += chunk.decode("utf-8", errors="replace")
+        except (OSError, TimeoutError):
+            raise
+
+    def ping(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        res = self.call("ping", {}, timeout=timeout)
+        if "protocol_version" in res:
+            self.protocol_version = int(res["protocol_version"])
+        if "original_rules_locked" in res:
+            self.original_rules_locked = bool(res["original_rules_locked"])
+        return res
+
+    def get_telemetry(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        res = self.call("get_telemetry", {}, timeout=timeout)
+        self.latest_telemetry = res
+        if "original_rules_locked" in res:
+            self.original_rules_locked = bool(res["original_rules_locked"])
+        return res
+
+    def subscribe_telemetry(self, interval_frames: int = 1, *, timeout: float = 1.5) -> dict[str, Any]:
+        interval = max(1, min(600, int(interval_frames)))
+        return self.call("subscribe_telemetry", {"interval_frames": interval}, timeout=timeout)
+
+    def unsubscribe_telemetry(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("unsubscribe_telemetry", {}, timeout=timeout)
+
+    def set_environment_lighting(
+        self,
+        *,
+        ambient_r: float = 1.0,
+        ambient_g: float = 1.0,
+        ambient_b: float = 1.0,
+        ambient_intensity: float = 1.0,
+        flash_alpha: float = 0.0,
+        flash_r: float = 1.0,
+        flash_g: float = 1.0,
+        flash_b: float = 1.0,
+        vignette_boost: float = 0.0,
+        desaturate: float = 0.0,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self.call(
+            "set_environment_lighting",
+            {
+                "ambient_r": float(ambient_r),
+                "ambient_g": float(ambient_g),
+                "ambient_b": float(ambient_b),
+                "ambient_intensity": float(ambient_intensity),
+                "flash_alpha": float(flash_alpha),
+                "flash_r": float(flash_r),
+                "flash_g": float(flash_g),
+                "flash_b": float(flash_b),
+                "vignette_boost": float(vignette_boost),
+                "desaturate": float(desaturate),
+            },
+            timeout=timeout,
+        )
+
+    def spawn_point_light(
+        self,
+        *,
+        entity_id: int = 100000,
+        x: float = 128.0,
+        y: float = 120.0,
+        radius: float = 96.0,
+        intensity: float = 1.25,
+        r: float = 1.0,
+        g: float = 0.9,
+        b: float = 0.65,
+        active: bool = True,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self.call(
+            "spawn_point_light",
+            {
+                "entity_id": int(entity_id),
+                "x": float(x),
+                "y": float(y),
+                "radius": float(radius),
+                "intensity": float(intensity),
+                "r": float(r),
+                "g": float(g),
+                "b": float(b),
+                "active": bool(active),
+            },
+            timeout=timeout,
+        )
+
+    def clear_point_lights(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("clear_point_lights", {}, timeout=timeout)
+
+    def trigger_particle_burst(
+        self,
+        *,
+        x: float = 128.0,
+        y: float = 120.0,
+        count: int = 24,
+        lifetime_sec: float = 0.85,
+        speed_min: float = 20.0,
+        speed_max: float = 120.0,
+        size_px: float = 3.0,
+        color_start_rgba: int = 0xFFE066FF,
+        color_end_rgba: int = 0xFF660000,
+        additive: bool = True,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self.call(
+            "trigger_particle_burst",
+            {
+                "x": float(x),
+                "y": float(y),
+                "count": int(count),
+                "lifetime_sec": float(lifetime_sec),
+                "speed_min": float(speed_min),
+                "speed_max": float(speed_max),
+                "size_px": float(size_px),
+                "color_start_rgba": int(color_start_rgba),
+                "color_end_rgba": int(color_end_rgba),
+                "additive": bool(additive),
+            },
+            timeout=timeout,
+        )
+
+    def set_shader_preset(
+        self,
+        preset: str = "crisp_pixel",
+        *,
+        scanline_strength: float | None = None,
+        mask_strength: float | None = None,
+        curvature: float | None = None,
+        bloom_strength: float | None = None,
+        gamma: float | None = None,
+        saturation: float | None = None,
+        warmth: float | None = None,
+        vignette_strength: float | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"preset": str(preset)}
+        for key, val in (
+            ("scanline_strength", scanline_strength),
+            ("mask_strength", mask_strength),
+            ("curvature", curvature),
+            ("bloom_strength", bloom_strength),
+            ("gamma", gamma),
+            ("saturation", saturation),
+            ("warmth", warmth),
+            ("vignette_strength", vignette_strength),
+        ):
+            if val is not None:
+                params[key] = float(val)
+        return self.call("set_shader_preset", params, timeout=timeout)
+
+    def trigger_boss_moment(self, archetype: str = "overdrive_aura", *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("trigger_boss_moment", {"archetype": str(archetype)}, timeout=timeout)
+
+
 # Qt is intentionally imported below this boundary, on demand only.
 _QT_TYPES = None
 
@@ -15289,7 +15639,8 @@ def _qt_types():
             QKeySequence, QPainter, QPen, QPixmap, QShortcut, QTransform,
         )
         from PySide6.QtWidgets import (
-            QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+            QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+            QDockWidget, QDoubleSpinBox, QFileDialog,
             QFormLayout, QFrame, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
             QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox,
@@ -23151,6 +23502,383 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class LiveEngineSupervisorWidget(QWidget):
+        """Real-time JSON-RPC 2.0 telemetry & Rebirth FX live-tuning panel."""
+
+        def __init__(self, parent=None, client: LiveEngineSupervisorClient | None = None):
+            super().__init__(parent)
+            self.client = client or LiveEngineSupervisorClient()
+            self.last_error_text = ""
+            root = QVBoxLayout(self)
+
+            conn_box = QGroupBox("Localhost Engine Connection (127.0.0.1)")
+            conn_form = QGridLayout(conn_box)
+            self.host_edit = QLineEdit(SUPERVISORY_DEFAULT_HOST)
+            self.port_spin = QSpinBox()
+            self.port_spin.setRange(1, 65535)
+            self.port_spin.setValue(SUPERVISORY_DEFAULT_PORT)
+            self.connect_button = QPushButton("Connect")
+            self.connect_button.clicked.connect(self.toggle_connection)
+            self.refresh_button = QPushButton("Get Telemetry")
+            self.refresh_button.clicked.connect(self.refresh_telemetry)
+            self.subscribe_check = QCheckBox("Stream")
+            self.subscribe_check.toggled.connect(self._on_subscribe_toggled)
+            self.interval_spin = QSpinBox()
+            self.interval_spin.setRange(1, 600)
+            self.interval_spin.setValue(2)
+            self.interval_spin.setSuffix("f")
+            conn_form.addWidget(QLabel("Host"), 0, 0)
+            conn_form.addWidget(self.host_edit, 0, 1)
+            conn_form.addWidget(QLabel("Port"), 0, 2)
+            conn_form.addWidget(self.port_spin, 0, 3)
+            conn_form.addWidget(self.connect_button, 1, 0, 1, 2)
+            conn_form.addWidget(self.refresh_button, 1, 2)
+            stream_row = QHBoxLayout()
+            stream_row.addWidget(self.subscribe_check)
+            stream_row.addWidget(self.interval_spin)
+            conn_form.addLayout(stream_row, 1, 3)
+            root.addWidget(conn_box)
+
+            self.status_label = QLabel("Disconnected · Start engine with --supervisory-port 47820")
+            self.status_label.setWordWrap(True)
+            self.status_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            root.addWidget(self.status_label)
+
+            telem_box = QGroupBox("Live Telemetry & Arena Watermarks")
+            telem_layout = QVBoxLayout(telem_box)
+            self.match_label = QLabel("Frame: - | FPS: - | Phase: - | Clock: - | Score: - | Backend: - | Shader: -")
+            self.match_label.setWordWrap(True)
+            telem_layout.addWidget(self.match_label)
+
+            self.frame_scratch_label = QLabel("FrameScratchArena: -")
+            self.frame_scratch_bar = QProgressBar()
+            self.frame_scratch_bar.setRange(0, 100)
+            self.frame_scratch_bar.setValue(0)
+            telem_layout.addWidget(self.frame_scratch_label)
+            telem_layout.addWidget(self.frame_scratch_bar)
+
+            self.persistent_label = QLabel("MatchPersistentArena: -")
+            self.persistent_bar = QProgressBar()
+            self.persistent_bar.setRange(0, 100)
+            self.persistent_bar.setValue(0)
+            telem_layout.addWidget(self.persistent_label)
+            telem_layout.addWidget(self.persistent_bar)
+
+            self.ecs_label = QLabel("SoA ECS: transforms=0 | lights=0 | emitters=0 | particles=0 | boss_auras=0")
+            self.ecs_label.setWordWrap(True)
+            telem_layout.addWidget(self.ecs_label)
+            root.addWidget(telem_box)
+
+            self.lock_banner = QLabel("Disconnected: connect to inspect live engine telemetry.")
+            self.lock_banner.setWordWrap(True)
+            self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #555; background: #1d2228;")
+            root.addWidget(self.lock_banner)
+
+            self.controls_group = QGroupBox("Live Rebirth Presentation Controls (Locked in Classic Original)")
+            ctrl_layout = QVBoxLayout(self.controls_group)
+
+            # Ambient Lighting
+            amb_grid = QGridLayout()
+            self.ambient_r_spin = self._make_float_spin(0.0, 4.0, 1.0, 0.05)
+            self.ambient_g_spin = self._make_float_spin(0.0, 4.0, 1.0, 0.05)
+            self.ambient_b_spin = self._make_float_spin(0.0, 4.0, 1.0, 0.05)
+            self.ambient_intensity_spin = self._make_float_spin(0.0, 4.0, 1.0, 0.05)
+            self.vignette_boost_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            self.desaturate_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            amb_grid.addWidget(QLabel("Amb R/G/B"), 0, 0)
+            amb_grid.addWidget(self.ambient_r_spin, 0, 1)
+            amb_grid.addWidget(self.ambient_g_spin, 0, 2)
+            amb_grid.addWidget(self.ambient_b_spin, 0, 3)
+            amb_grid.addWidget(QLabel("Int/Vig/Desat"), 1, 0)
+            amb_grid.addWidget(self.ambient_intensity_spin, 1, 1)
+            amb_grid.addWidget(self.vignette_boost_spin, 1, 2)
+            amb_grid.addWidget(self.desaturate_spin, 1, 3)
+            self.apply_lighting_button = QPushButton("Apply Ambient Lighting")
+            self.apply_lighting_button.clicked.connect(self.apply_lighting)
+            amb_grid.addWidget(self.apply_lighting_button, 2, 0, 1, 4)
+            ctrl_layout.addLayout(amb_grid)
+
+            # Point Light
+            pl_grid = QGridLayout()
+            self.pl_entity_spin = QSpinBox()
+            self.pl_entity_spin.setRange(1, 0x7FFFFFFF)
+            self.pl_entity_spin.setValue(100000)
+            self.pl_x_spin = self._make_float_spin(-4096.0, 4096.0, 128.0, 4.0)
+            self.pl_y_spin = self._make_float_spin(-4096.0, 4096.0, 120.0, 4.0)
+            self.pl_radius_spin = self._make_float_spin(1.0, 1024.0, 96.0, 4.0)
+            self.pl_intensity_spin = self._make_float_spin(0.0, 8.0, 1.25, 0.1)
+            pl_grid.addWidget(QLabel("Light ID/X/Y"), 0, 0)
+            pl_grid.addWidget(self.pl_entity_spin, 0, 1)
+            pl_grid.addWidget(self.pl_x_spin, 0, 2)
+            pl_grid.addWidget(self.pl_y_spin, 0, 3)
+            pl_grid.addWidget(QLabel("Rad / Int"), 1, 0)
+            pl_grid.addWidget(self.pl_radius_spin, 1, 1)
+            pl_grid.addWidget(self.pl_intensity_spin, 1, 2)
+            self.spawn_light_button = QPushButton("Spawn Light")
+            self.spawn_light_button.clicked.connect(self.spawn_point_light)
+            self.clear_lights_button = QPushButton("Clear Lights")
+            self.clear_lights_button.clicked.connect(self.clear_point_lights)
+            pl_btns = QHBoxLayout()
+            pl_btns.addWidget(self.spawn_light_button)
+            pl_btns.addWidget(self.clear_lights_button)
+            pl_grid.addLayout(pl_btns, 1, 3)
+            ctrl_layout.addLayout(pl_grid)
+
+            # Particle Burst
+            pb_row = QHBoxLayout()
+            self.pb_x_spin = self._make_float_spin(-4096.0, 4096.0, 128.0, 4.0)
+            self.pb_y_spin = self._make_float_spin(-4096.0, 4096.0, 120.0, 4.0)
+            self.pb_count_spin = QSpinBox()
+            self.pb_count_spin.setRange(1, 256)
+            self.pb_count_spin.setValue(24)
+            self.trigger_burst_button = QPushButton("Particle Burst")
+            self.trigger_burst_button.clicked.connect(self.trigger_particle_burst)
+            pb_row.addWidget(QLabel("Burst X/Y/N"))
+            pb_row.addWidget(self.pb_x_spin)
+            pb_row.addWidget(self.pb_y_spin)
+            pb_row.addWidget(self.pb_count_spin)
+            pb_row.addWidget(self.trigger_burst_button)
+            ctrl_layout.addLayout(pb_row)
+
+            # Shader Preset & Boss Moment Archetype
+            sh_row = QHBoxLayout()
+            self.shader_preset_combo = QComboBox()
+            for pid in SUPERVISORY_BUILTIN_SHADERS:
+                self.shader_preset_combo.addItem(pid, pid)
+            self.apply_shader_button = QPushButton("Apply Shader")
+            self.apply_shader_button.clicked.connect(self.apply_shader_preset)
+            sh_row.addWidget(QLabel("Shader"))
+            sh_row.addWidget(self.shader_preset_combo, 1)
+            sh_row.addWidget(self.apply_shader_button)
+            ctrl_layout.addLayout(sh_row)
+
+            boss_row = QHBoxLayout()
+            self.boss_archetype_combo = QComboBox()
+            for arch in SUPERVISORY_BOSS_ARCHETYPES:
+                self.boss_archetype_combo.addItem(arch, arch)
+            self.trigger_boss_button = QPushButton("Trigger Boss FX")
+            self.trigger_boss_button.clicked.connect(self.trigger_boss_moment)
+            boss_row.addWidget(QLabel("Boss/Weather"))
+            boss_row.addWidget(self.boss_archetype_combo, 1)
+            boss_row.addWidget(self.trigger_boss_button)
+            ctrl_layout.addLayout(boss_row)
+
+            root.addWidget(self.controls_group)
+            root.addStretch(1)
+
+            self.poll_timer = QTimer(self)
+            self.poll_timer.setInterval(100)
+            self.poll_timer.timeout.connect(self.poll_notifications)
+            self._sync_controls_lock_state(connected=False, locked=True)
+
+        @staticmethod
+        def _make_float_spin(lo: float, hi: float, val: float, step: float):
+            spin = QDoubleSpinBox()
+            spin.setRange(lo, hi)
+            spin.setSingleStep(step)
+            spin.setDecimals(2)
+            spin.setValue(val)
+            return spin
+
+        def _sync_controls_lock_state(self, *, connected: bool, locked: bool):
+            can_mutate = connected and not locked
+            self.refresh_button.setEnabled(connected)
+            self.subscribe_check.setEnabled(connected)
+            self.controls_group.setEnabled(can_mutate)
+            if not connected:
+                self.lock_banner.setText("Disconnected: connect to inspect live engine telemetry.")
+                self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #555; background: #1d2228;")
+            elif locked:
+                self.lock_banner.setText("Classic Original mode: live FX mutations locked out (-32001).")
+                self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #d18f4b; background: #4a2a12; color: #ffe4c4;")
+            else:
+                self.lock_banner.setText("Rebirth Live FX unlocked: real-time lighting, particles & shaders active.")
+                self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
+
+        def connect_client(self) -> dict[str, Any] | None:
+            try:
+                ping_res = self.client.connect(self.host_edit.text().strip(), self.port_spin.value())
+                self.connect_button.setText("Disconnect")
+                locked = bool(ping_res.get("original_rules_locked", True))
+                self.status_label.setText(
+                    f"Connected to {self.client.host}:{self.client.port} "
+                    f"(proto v{ping_res.get('protocol_version', 1)}, locked={locked})"
+                )
+                self._sync_controls_lock_state(connected=True, locked=locked)
+                self.refresh_telemetry()
+                if self.subscribe_check.isChecked():
+                    self.client.subscribe_telemetry(self.interval_spin.value())
+                    self.poll_timer.start()
+                return ping_res
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Connection failed: {exc}")
+                self._sync_controls_lock_state(connected=False, locked=True)
+                return None
+
+        def disconnect_client(self) -> None:
+            self.poll_timer.stop()
+            if self.client.connected and self.subscribe_check.isChecked():
+                try:
+                    self.client.unsubscribe_telemetry(timeout=0.3)
+                except Exception:
+                    pass
+            self.client.disconnect()
+            self.connect_button.setText("Connect")
+            self.status_label.setText("Disconnected")
+            self._sync_controls_lock_state(connected=False, locked=True)
+
+        def toggle_connection(self) -> None:
+            if self.client.connected:
+                self.disconnect_client()
+            else:
+                self.connect_client()
+
+        def _on_subscribe_toggled(self, checked: bool) -> None:
+            if not self.client.connected:
+                self.poll_timer.stop()
+                return
+            try:
+                if checked:
+                    self.client.subscribe_telemetry(self.interval_spin.value())
+                    self.poll_timer.start()
+                else:
+                    self.poll_timer.stop()
+                    self.client.unsubscribe_telemetry()
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Stream error: {exc}")
+
+        def apply_telemetry(self, snap: dict[str, Any]) -> None:
+            locked = bool(snap.get("original_rules_locked", True))
+            self.match_label.setText(
+                f"Frame: {snap.get('frame_index', 0)} | FPS: {float(snap.get('fps', 0.0)):.1f} | "
+                f"Phase: {snap.get('match_phase', '-')} ({snap.get('match_phase_id', 0)}) | "
+                f"Clock: {snap.get('match_clock', 0)} | "
+                f"Score: {snap.get('home_goals', 0)}-{snap.get('away_goals', 0)} | "
+                f"Backend: {snap.get('active_backend', '-')} | Shader: {snap.get('active_shader', '-')}"
+            )
+            arenas = snap.get("arenas") or {}
+            fs = arenas.get("frame_scratch") or {}
+            mp = arenas.get("match_persistent") or {}
+            fs_cap = max(1, int(fs.get("capacity_bytes", 0) or 0))
+            fs_used = int(fs.get("used_bytes", 0) or 0)
+            fs_peak = int(fs.get("peak_bytes", 0) or 0)
+            self.frame_scratch_bar.setValue(min(100, int((fs_peak if fs_peak else fs_used) * 100 / fs_cap)))
+            self.frame_scratch_label.setText(
+                f"FrameScratch: used {fs_used}/{fs_cap} B | peak {fs_peak} B | "
+                f"resets {fs.get('reset_count', 0)} | failed {fs.get('failed_allocations', 0)}"
+            )
+            mp_cap = max(1, int(mp.get("capacity_bytes", 0) or 0))
+            mp_used = int(mp.get("used_bytes", 0) or 0)
+            mp_peak = int(mp.get("peak_bytes", 0) or 0)
+            self.persistent_bar.setValue(min(100, int(mp_used * 100 / mp_cap)))
+            self.persistent_label.setText(
+                f"MatchPersistent: used {mp_used}/{mp_cap} B | peak {mp_peak} B | "
+                f"cached_stages {arenas.get('cached_stage_slices', 0)}"
+            )
+            ecs = snap.get("ecs") or {}
+            self.ecs_label.setText(
+                f"SoA ECS: transforms={ecs.get('transforms', 0)} | "
+                f"lights={ecs.get('point_lights', 0)} | "
+                f"emitters={ecs.get('emitters', 0)} | "
+                f"particles={ecs.get('particles', 0)} | "
+                f"boss_auras={ecs.get('boss_auras', 0)}"
+            )
+            self._sync_controls_lock_state(connected=self.client.connected, locked=locked)
+
+        def refresh_telemetry(self) -> dict[str, Any] | None:
+            if not self.client.connected:
+                return None
+            try:
+                snap = self.client.get_telemetry()
+                self.apply_telemetry(snap)
+                return snap
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Telemetry error: {exc}")
+                return None
+
+        def poll_notifications(self) -> list[dict[str, Any]]:
+            if not self.client.connected:
+                self.poll_timer.stop()
+                return []
+            try:
+                updates = self.client.poll_notifications()
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Stream disconnected: {exc}")
+                self.disconnect_client()
+                return []
+            if updates:
+                self.apply_telemetry(updates[-1])
+            return updates
+
+        def _run_mutation(self, label: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any] | None:
+            if not self.client.connected:
+                self.status_label.setText(f"{label}: not connected")
+                return None
+            try:
+                res = fn()
+                self.status_label.setText(f"{label}: OK ({res})")
+                return res
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                if exc.is_original_locked_out:
+                    self._sync_controls_lock_state(connected=True, locked=True)
+                return None
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"{label} failed: {exc}")
+                return None
+
+        def apply_lighting(self) -> dict[str, Any] | None:
+            return self._run_mutation(
+                "set_environment_lighting",
+                lambda: self.client.set_environment_lighting(
+                    ambient_r=self.ambient_r_spin.value(),
+                    ambient_g=self.ambient_g_spin.value(),
+                    ambient_b=self.ambient_b_spin.value(),
+                    ambient_intensity=self.ambient_intensity_spin.value(),
+                    vignette_boost=self.vignette_boost_spin.value(),
+                    desaturate=self.desaturate_spin.value(),
+                ),
+            )
+
+        def spawn_point_light(self) -> dict[str, Any] | None:
+            return self._run_mutation(
+                "spawn_point_light",
+                lambda: self.client.spawn_point_light(
+                    entity_id=self.pl_entity_spin.value(),
+                    x=self.pl_x_spin.value(),
+                    y=self.pl_y_spin.value(),
+                    radius=self.pl_radius_spin.value(),
+                    intensity=self.pl_intensity_spin.value(),
+                ),
+            )
+
+        def clear_point_lights(self) -> dict[str, Any] | None:
+            return self._run_mutation("clear_point_lights", self.client.clear_point_lights)
+
+        def trigger_particle_burst(self) -> dict[str, Any] | None:
+            return self._run_mutation(
+                "trigger_particle_burst",
+                lambda: self.client.trigger_particle_burst(
+                    x=self.pb_x_spin.value(),
+                    y=self.pb_y_spin.value(),
+                    count=self.pb_count_spin.value(),
+                ),
+            )
+
+        def apply_shader_preset(self) -> dict[str, Any] | None:
+            preset = str(self.shader_preset_combo.currentData() or "crisp_pixel")
+            return self._run_mutation("set_shader_preset", lambda: self.client.set_shader_preset(preset))
+
+        def trigger_boss_moment(self) -> dict[str, Any] | None:
+            archetype = str(self.boss_archetype_combo.currentData() or "overdrive_aura")
+            return self._run_mutation("trigger_boss_moment", lambda: self.client.trigger_boss_moment(archetype))
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -23235,14 +23963,27 @@ def _qt_types():
             self.workspace_search_button.clicked.connect(lambda: self.open_workspace_search(self.workspace_search_edit.text()))
             self.rules_inspector_toolbar_button = QPushButton("Rules & Presets…")
             self.rules_inspector_toolbar_button.clicked.connect(lambda: self.open_rules_campaign_inspector())
+            self.supervisor_toolbar_button = QPushButton("Live Supervisor…")
+            self.supervisor_toolbar_button.clicked.connect(lambda: self.open_live_supervisor())
             self.workspace_search_toolbar.addWidget(QLabel(" Search: "))
             self.workspace_search_toolbar.addWidget(self.workspace_search_edit)
             self.workspace_search_toolbar.addWidget(self.workspace_search_button)
             self.workspace_search_toolbar.addWidget(self.rules_inspector_toolbar_button)
+            self.workspace_search_toolbar.addWidget(self.supervisor_toolbar_button)
             self.addToolBar(self.workspace_search_toolbar)
+            self.supervisor_widget = LiveEngineSupervisorWidget(self)
+            self.supervisor_dock = QDockWidget("Live Engine Supervisor", self)
+            self.supervisor_dock.setObjectName("LiveEngineSupervisorDock")
+            self.supervisor_dock.setWidget(self.supervisor_widget)
+            self.addDockWidget(Qt.RightDockWidgetArea, self.supervisor_dock)
+            self.supervisor_dock.hide()
             self.ui_theme = "dark"
             self.ui_font_scale = 100
             view_menu = self.menuBar().addMenu("View")
+            self.supervisor_dock_action = self.supervisor_dock.toggleViewAction()
+            self.supervisor_dock_action.setText("Live Engine Supervisor")
+            view_menu.addAction(self.supervisor_dock_action)
+            view_menu.addSeparator()
             for vtitle, vshort, vcb in (
                 ("Keyboard Shortcuts & Help…", "F1", self.open_shortcuts_help),
                 ("Theme: Classic Dark", "", lambda: self.set_studio_theme("dark")),
@@ -23722,6 +24463,12 @@ def _qt_types():
                 self._rules_inspector_dialog.raise_()
             return self._rules_inspector_dialog
 
+        def open_live_supervisor(self, *, show: bool = True):
+            if show:
+                self.supervisor_dock.show()
+                self.supervisor_dock.raise_()
+            return self.supervisor_dock
+
         def apply_ui_preferences(self, *, theme_id: str | None = None, font_scale_percent: int | None = None) -> dict[str, Any]:
             if theme_id is not None:
                 self.ui_theme = str(theme_id)
@@ -24136,6 +24883,7 @@ def _qt_types():
             if self.maybe_save():
                 self.scene_tab.timer.stop()
                 self.script_tab.validation_timer.stop()
+                self.supervisor_widget.disconnect_client()
                 event.accept()
             else:
                 event.ignore()
@@ -24173,6 +24921,7 @@ def _qt_types():
                  "CampaignBracketDialog": CampaignBracketDialog,
                  "ArabicCsvMergeWizardWidget": ArabicCsvMergeWizardWidget,
                  "ArabicCsvMergeWizardDialog": ArabicCsvMergeWizardDialog,
+                 "LiveEngineSupervisorWidget": LiveEngineSupervisorWidget,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,

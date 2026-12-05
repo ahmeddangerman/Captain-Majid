@@ -4024,6 +4024,203 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertTrue(any(".nes" in e.lower() for e in ver_nes["errors"]))
 
 
+class _MockSupervisoryRpcServer:
+    """Thread-safe newline-framed JSON-RPC 2.0 loopback mock matching SupervisoryBridge."""
+
+    def __init__(self, *, original_rules_locked: bool = True):
+        import socket
+        import threading
+        self.original_rules_locked = original_rules_locked
+        self.received_requests: list[dict] = []
+        self.frame_index = 10
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(4)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _snapshot(self) -> dict:
+        return {
+            "frame_index": self.frame_index,
+            "fps": 60.10,
+            "match_phase": "player_control",
+            "match_phase_id": 1,
+            "match_clock": 118,
+            "home_goals": 2,
+            "away_goals": 1,
+            "original_rules_locked": self.original_rules_locked,
+            "active_backend": "software_reference",
+            "active_shader": "crt_scanlines",
+            "arenas": {
+                "frame_scratch": {
+                    "capacity_bytes": 65536,
+                    "used_bytes": 4096,
+                    "peak_bytes": 8192,
+                    "allocation_count": 3,
+                    "peak_allocation_count": 5,
+                    "reset_count": self.frame_index,
+                    "failed_allocations": 0,
+                },
+                "match_persistent": {
+                    "capacity_bytes": 1048576,
+                    "used_bytes": 262144,
+                    "peak_bytes": 262144,
+                    "allocation_count": 34,
+                    "peak_allocation_count": 34,
+                    "reset_count": 0,
+                    "failed_allocations": 0,
+                },
+                "cached_stage_slices": 34,
+            },
+            "ecs": {
+                "transforms": 24,
+                "point_lights": 2,
+                "emitters": 1,
+                "particles": 48,
+                "boss_auras": 1,
+            },
+        }
+
+    def _serve(self):
+        import socket
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(0.2)
+                buf = ""
+                subscribed = False
+                while not self._stop.is_set():
+                    try:
+                        chunk = conn.recv(4096)
+                    except socket.timeout:
+                        if subscribed:
+                            self.frame_index += 1
+                            note = {"jsonrpc": "2.0", "method": "telemetry.frame", "params": self._snapshot()}
+                            try:
+                                conn.sendall((json.dumps(note) + "\n").encode("utf-8"))
+                            except OSError:
+                                break
+                        continue
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk.decode("utf-8", errors="replace")
+                    while "\n" in buf:
+                        line, buf = buf.split("\n", 1)
+                        line = line.strip()
+                        if not line:
+                            continue
+                        req = json.loads(line)
+                        self.received_requests.append(req)
+                        rid = req.get("id")
+                        method = req.get("method")
+                        params = req.get("params") or {}
+                        if method == "ping":
+                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                "pong": True,
+                                "protocol_version": 1,
+                                "original_rules_locked": self.original_rules_locked,
+                            }}
+                        elif method == "get_telemetry":
+                            resp = {"jsonrpc": "2.0", "id": rid, "result": self._snapshot()}
+                        elif method == "subscribe_telemetry":
+                            subscribed = True
+                            self.frame_index += 1
+                            note = {"jsonrpc": "2.0", "method": "telemetry.frame", "params": self._snapshot()}
+                            conn.sendall((json.dumps(note) + "\n").encode("utf-8"))
+                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                "subscribed": True,
+                                "interval_frames": int(params.get("interval_frames", 1)),
+                            }}
+                        elif method == "unsubscribe_telemetry":
+                            subscribed = False
+                            resp = {"jsonrpc": "2.0", "id": rid, "result": {"subscribed": False}}
+                        elif method in (
+                            "set_environment_lighting",
+                            "spawn_point_light",
+                            "clear_point_lights",
+                            "trigger_particle_burst",
+                            "set_shader_preset",
+                            "trigger_boss_moment",
+                        ):
+                            if self.original_rules_locked:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                    "code": -32001,
+                                    "message": "Locked out in Classic Original gameplay rules mode",
+                                }}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}
+                        else:
+                            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+
+    def close(self):
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2.0)
+
+
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class LiveEngineSupervisorClientTests(unittest.TestCase):
+    def test_loopback_host_validation_rejects_remote_hosts(self):
+        client = studio.LiveEngineSupervisorClient()
+        self.assertEqual(client.validate_loopback_host("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(client.validate_loopback_host("localhost"), "127.0.0.1")
+        with self.assertRaises(studio.ValidationError):
+            client.connect("192.168.1.10", 47820)
+        with self.assertRaises(studio.ValidationError):
+            client.connect("example.com", 47820)
+
+    def test_jsonrpc_telemetry_lockout_and_live_mutations(self):
+        srv = _MockSupervisoryRpcServer(original_rules_locked=True)
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            ping = client.connect("127.0.0.1", srv.port)
+            self.assertTrue(ping["pong"])
+            self.assertEqual(ping["protocol_version"], 1)
+            self.assertTrue(ping["original_rules_locked"])
+
+            snap = client.get_telemetry()
+            self.assertEqual(snap["arenas"]["cached_stage_slices"], 34)
+            self.assertEqual(snap["ecs"]["point_lights"], 2)
+
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.set_environment_lighting(ambient_r=0.5)
+            self.assertTrue(ctx.exception.is_original_locked_out)
+            self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            self.assertTrue(client.set_environment_lighting(ambient_r=0.8, vignette_boost=0.3)["accepted"])
+            self.assertTrue(client.spawn_point_light(entity_id=100001, x=64.0, y=80.0, radius=120.0)["accepted"])
+            self.assertTrue(client.trigger_particle_burst(x=128.0, y=120.0, count=32)["accepted"])
+            self.assertTrue(client.set_shader_preset("ntsc_warm", warmth=0.35)["accepted"])
+            self.assertTrue(client.trigger_boss_moment("overdrive_aura")["accepted"])
+            self.assertTrue(client.clear_point_lights()["accepted"])
+
+            sub = client.subscribe_telemetry(interval_frames=2)
+            self.assertTrue(sub["subscribed"])
+            self.assertEqual(sub["interval_frames"], 2)
+            # Subscribe emitted an interleaved telemetry.frame notification already buffered
+            self.assertGreaterEqual(len(client.notifications), 1)
+            client.poll_notifications()
+            self.assertFalse(client.unsubscribe_telemetry()["subscribed"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -5898,6 +6095,76 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue(ver["valid"])
             self.assertTrue(ver["has_export_audit"])
             self.assertIn("PASS", window.exporter_tab.report.toPlainText())
+
+    def test_qt_wave2_live_engine_supervisor_dock_and_rpc(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QDockWidget
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        self.assertIsInstance(window.supervisor_dock, QDockWidget)
+        self.assertEqual(window.dockWidgetArea(window.supervisor_dock), Qt.RightDockWidgetArea)
+        self.assertEqual(window.supervisor_dock_action.text(), "Live Engine Supervisor")
+
+        dock = window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        self.assertTrue(dock.isVisible())
+
+        srv = _MockSupervisoryRpcServer(original_rules_locked=True)
+        sw = window.supervisor_widget
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            ping = sw.connect_client()
+            self.assertIsNotNone(ping)
+            self.assertTrue(sw.client.connected)
+            self.assertFalse(sw.controls_group.isEnabled())
+            self.assertIn("-32001", sw.lock_banner.text())
+            self.assertIn("FrameScratch: used 4096/65536 B", sw.frame_scratch_label.text())
+            self.assertIn("cached_stages 34", sw.persistent_label.text())
+            self.assertIn("lights=2", sw.ecs_label.text())
+
+            # Unlock Rebirth mode and refresh telemetry -> controls unlock and emit JSON-RPC commands
+            srv.original_rules_locked = False
+            snap = sw.refresh_telemetry()
+            self.assertFalse(snap["original_rules_locked"])
+            self.assertTrue(sw.controls_group.isEnabled())
+            self.assertIn("unlocked", sw.lock_banner.text().lower())
+
+            sw.ambient_r_spin.setValue(0.75)
+            sw.vignette_boost_spin.setValue(0.40)
+            self.assertTrue(sw.apply_lighting()["accepted"])
+            self.assertTrue(sw.spawn_point_light()["accepted"])
+            self.assertTrue(sw.trigger_particle_burst()["accepted"])
+            sidx = sw.shader_preset_combo.findData("crt_scanlines")
+            sw.shader_preset_combo.setCurrentIndex(max(0, sidx))
+            self.assertTrue(sw.apply_shader_preset()["accepted"])
+            self.assertTrue(sw.trigger_boss_moment()["accepted"])
+            self.assertTrue(sw.clear_point_lights()["accepted"])
+
+            sw.subscribe_check.setChecked(True)
+            self.app.processEvents()
+            sw.poll_notifications()
+            sw.subscribe_check.setChecked(False)
+            self.app.processEvents()
+
+            methods = [r["method"] for r in srv.received_requests]
+            for expected in (
+                "ping",
+                "get_telemetry",
+                "set_environment_lighting",
+                "spawn_point_light",
+                "trigger_particle_burst",
+                "set_shader_preset",
+                "trigger_boss_moment",
+                "clear_point_lights",
+                "subscribe_telemetry",
+                "unsubscribe_telemetry",
+            ):
+                self.assertIn(expected, methods)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
 
 
 if __name__ == "__main__":

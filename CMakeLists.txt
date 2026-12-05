@@ -104,6 +104,26 @@ endif()
 target_sources(captain_core PRIVATE engine/src/practice_match.cpp engine/src/practice_run.cpp engine/src/practice_catalog.cpp
     engine/src/practice_capture.cpp engine/src/practice_playback.cpp engine/src/practice_view.cpp engine/src/practice_peer.cpp
     engine/src/rebirth_scenario.cpp)
+target_sources(captain_core PRIVATE
+    engine/src/memory_arena.cpp
+    engine/src/presentation_ecs.cpp
+    engine/src/render_backend_software.cpp
+    engine/src/render_backend_opengl33.cpp
+    engine/src/supervisory_bridge.cpp
+    engine/src/classic_host_foundation_runtime.cpp)
+if(MSVC)
+    set_property(SOURCE
+        engine/src/memory_arena.cpp
+        engine/src/presentation_ecs.cpp
+        engine/src/render_backend_software.cpp
+        engine/src/render_backend_opengl33.cpp
+        engine/src/supervisory_bridge.cpp
+        engine/src/classic_host_foundation_runtime.cpp
+        APPEND PROPERTY COMPILE_OPTIONS /W4 /WX /permissive- /utf-8)
+endif()
+if(WIN32)
+    target_link_libraries(captain_core PUBLIC ws2_32)
+endif()
 if(MSVC)
     set_property(SOURCE engine/src/practice_view.cpp engine/src/match_window_win32.cpp
         engine/src/classic_localization.cpp engine/tests/classic_localization_tests.cpp
@@ -341,6 +361,18 @@ if(BUILD_TESTING)
             target_compile_options(${task010_target}-tests PRIVATE -UNDEBUG)
         endif()
         add_test(NAME ${task010_integration} COMMAND ${task010_target}-tests)
+    endforeach()
+    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge boss_moment_bindings classic_host_foundation_runtime)
+        string(REPLACE "_" "-" foundation_target ${foundation_test})
+        add_executable(${foundation_target}-tests engine/tests/${foundation_test}_tests.cpp)
+        target_link_libraries(${foundation_target}-tests PRIVATE captain_core)
+        if(MSVC)
+            target_compile_options(${foundation_target}-tests PRIVATE /W4 /WX /permissive- /utf-8 /UNDEBUG)
+            target_link_options(${foundation_target}-tests PRIVATE /STACK:8388608)
+        else()
+            target_compile_options(${foundation_target}-tests PRIVATE -UNDEBUG)
+        endif()
+        add_test(NAME ${foundation_test} COMMAND ${foundation_target}-tests)
     endforeach()
     add_executable(classic-original-penalty-original-driver EXCLUDE_FROM_ALL
         engine/tests/classic_original_penalty_original_driver.cpp)
