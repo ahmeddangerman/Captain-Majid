@@ -133,7 +133,6 @@ def _host_supports_supervisory_port(
     save_path: pathlib.Path,
     scratch: pathlib.Path,
 ) -> bool:
-    mod_pack_dir = mod_pack_dir.resolve()
     env = dict(os.environ)
     if host_kind == "sdl":
         env["SDL_VIDEODRIVER"] = "dummy"
