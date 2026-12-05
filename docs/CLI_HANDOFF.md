@@ -1,5 +1,15 @@
 # Codex CLI handoff
 
+## 2026-12-05 - Overnight Swarm Shift Completion (Blocks 22-29, Core Wave D, 13-Gate Master QA) verified (Release 211/211, Debug 211/211)
+
+Completed the second overnight `/swarm` sprint on branch `work`:
+- **Classic Hosts & UX (Blocks 22, 24, 26, 29)**: Live `F1` Keybind Rebinding (`--save-dir/keybinds.json`) + XInput/Gamepad button badges (`cff3156`, `6215351`), Frontend `1..34` Stage Selector & Interactive Mod Pack Browser (`cff3156`, `fcf366c`), `F12` RTL-mirrored Live Match Stats & Campaign Progress Drawer (`6215351`), RTL-mirrored 11-Player Tactics Mini-Pitch Formation Radar (`fcf366c`), and Interactive Classic Audio/Settings Card (`--save-dir/audio_settings.json`, BGM/SFX/Mute/Test Chime) + Replay Clip Metadata & Opt-in Auto-Goal Replay (`3424745`). Visually verified Win32 & SDL2 EN/AR(RTL)/JA screenshots.
+- **Creator Studio (Blocks 25, 27, 28)**: Starter Project Templates (`arabic_story_episode`, `custom_rival_matchup`, `hardcore_tournament_rules`) & lossless `import_classic_mod_pack` roundtrip (`4c17692`), Visual Arabic/EN/JA Player Dub Name-Bank CSV/JSON Table Editor + Baseline Pack Diff Inspector (`ee4d04c`), and Custom PNG Portrait Palette Quantizer + `ClassicAudioCue` BGM/SFX Pack Router (`f8c5cd4`).
+- **Core Purity (Wave D)**: Reduced `engine/src/match_runtime.cpp` to `103` regex inline literal comparisons (`84` inline tokens, down from `2,045` pre-Task011) and `engine/src/phase_session.cpp` to `2` with `0` MSVC `/W4 /WX` warnings across Release & Debug (`16aef00`).
+- **Master Verification (`4012087`)**: MSVC **Release (`build\task013-msvc-final`) 211/211 CTests** (`130.11s`), assertions-enabled **Debug (`build\task013-debug-final`) 211/211 CTests** (`148.85s`), full non-`--quick` **`tools/verify_all_offline.py --skip-ctest` 12/12 non-CTest gates PASS** (`160.88s`, incl. **388/388 Python/Qt tests**, `76` deterministic host renders, portable `.zip` extract+launch smoke, `607`-file hygiene `0` violations, `445` trilingual tuples `0` hard errors, and all 5 optional 6502 suites against `..\Captain-Majid-analysis`), plus `git fsck --full --no-dangling` exit `0`.
+
+Overall progress is unmeasured. Next: review captured Arabic RTL/UI screenshots, supply Arabic player dub names in Creator Studio Name-Bank Editor, design expanded `16:9` tiles, and plan online multiplayer when ready. Suggested model: Gemini 4 Hydrogen (High).
+
 ## 2026-12-04 - Overnight Swarm Milestone (Blocks 11-21, Wave C Core Purity, 11-Gate Offline QA) verified (Release 211/211, Debug 211/211)
 
 Merged and verified the overnight `/swarm` milestones on branch `work`:
