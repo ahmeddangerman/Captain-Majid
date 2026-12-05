@@ -9899,6 +9899,402 @@ def preview_and_merge_arabic_review_csv(base_csv: str | Path,
     }
 
 
+def _collect_workspace_quick_fixes(mod_root: Path) -> list[dict[str, Any]]:
+    """Inspect a mod workspace for safe, reversible auto-fixes that never alter human Arabic translations."""
+    fixes: list[dict[str, Any]] = []
+    for csv_name in ("arabic_dub_template.csv", "arabic_moves_and_ui_review.csv"):
+        csv_path = mod_root / csv_name
+        if not csv_path.is_file():
+            continue
+        try:
+            enc = detect_csv_encoding_and_mojibake(csv_path)
+            if not enc["has_bom"]:
+                fixes.append({
+                    "fix_id": "rewrite_csv_utf8_bom",
+                    "path": csv_name,
+                    "description": f"Add UTF-8-BOM header to '{csv_name}' for Excel/Sheets safety without altering text",
+                })
+        except ValidationError:
+            pass
+
+    rules_path = mod_root / "rules.json"
+    if rules_path.is_file():
+        try:
+            raw_rules = json.loads(rules_path.read_text(encoding="utf-8"))
+            try:
+                normalize_and_clamp_rules_config(raw_rules, strict=True)
+            except ValidationError:
+                clamped = normalize_and_clamp_rules_config(raw_rules, strict=False)
+                fixes.append({
+                    "fix_id": "normalize_rules_bounds",
+                    "path": "rules.json",
+                    "description": "Clamp out-of-range numeric rules.json bounds: " + "; ".join(clamped["warnings"]),
+                })
+        except (OSError, ValueError):
+            pass
+
+    audio_manifest = mod_root / "audio_pack" / "audio_manifest.json"
+    if audio_manifest.is_file():
+        try:
+            adoc = json.loads(audio_manifest.read_text(encoding="utf-8"))
+            if isinstance(adoc, dict):
+                missing_fields = [k for k in ("format_version", "pack_name", "track_overrides") if k not in adoc]
+                if missing_fields or not isinstance(adoc.get("track_overrides"), dict):
+                    fixes.append({
+                        "fix_id": "repair_audio_manifest_defaults",
+                        "path": "audio_pack/audio_manifest.json",
+                        "description": f"Restore missing audio_manifest.json keys ({', '.join(missing_fields) or 'track_overrides'})",
+                    })
+        except (OSError, ValueError):
+            pass
+
+    return fixes
+
+
+def apply_quick_fix_to_workspace(mod_dir: str | Path,
+                                 fix_id: str | None = None,
+                                 *,
+                                 backup_before_write: bool = True) -> dict[str, Any]:
+    """Apply safe, backed-up quick fixes (UTF-8-BOM CSV rewrite, rules bounds clamp, audio manifest defaults)."""
+    mod_root = Path(mod_dir)
+    _reject_links(mod_root)
+    _require(mod_root.is_dir(), f"Mod workspace directory does not exist: {mod_root}")
+    valid_ids = ("rewrite_csv_utf8_bom", "normalize_rules_bounds", "repair_audio_manifest_defaults")
+    if fix_id is not None:
+        _require(fix_id in valid_ids, f"Unknown workspace quick-fix '{fix_id}'")
+
+    candidates = _collect_workspace_quick_fixes(mod_root)
+    selected = [f for f in candidates if fix_id is None or f["fix_id"] == fix_id]
+    applied_fixes: list[dict[str, Any]] = []
+    backups: list[str] = []
+
+    for fx in selected:
+        fid = fx["fix_id"]
+        target = mod_root.joinpath(*fx["path"].split("/"))
+        _reject_links(target)
+        if not target.is_file():
+            continue
+        if fid == "rewrite_csv_utf8_bom":
+            enc = detect_csv_encoding_and_mojibake(target)
+            if not enc["has_bom"]:
+                if backup_before_write:
+                    backups.append(str(backup_studio_file(target)))
+                payload = enc["text"].encode("utf-8-sig")
+                tmp = target.with_name(f".{target.name}.bomfix.tmp.{os.getpid()}")
+                _reject_links(tmp)
+                try:
+                    tmp.write_bytes(payload)
+                    tmp.replace(target)
+                finally:
+                    if tmp.exists():
+                        tmp.unlink(missing_ok=True)
+                applied_fixes.append({**fx, "status": "applied"})
+        elif fid == "normalize_rules_bounds":
+            raw_rules = json.loads(target.read_text(encoding="utf-8"))
+            clamped = normalize_and_clamp_rules_config(raw_rules, strict=False)
+            if backup_before_write:
+                backups.append(str(backup_studio_file(target)))
+            tmp = target.with_name(f".{target.name}.rulesfix.tmp.{os.getpid()}")
+            _reject_links(tmp)
+            try:
+                tmp.write_text(clamped["serialized_json"] + "\n", encoding="utf-8")
+                tmp.replace(target)
+            finally:
+                if tmp.exists():
+                    tmp.unlink(missing_ok=True)
+            applied_fixes.append({**fx, "status": "applied", "clamped_fields": clamped["clamped_fields"]})
+        elif fid == "repair_audio_manifest_defaults":
+            adoc = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(adoc, dict):
+                if backup_before_write:
+                    backups.append(str(backup_studio_file(target)))
+                repaired = {
+                    "format_version": int(adoc.get("format_version") or adoc.get("schema_version") or 1),
+                    "pack_name": str(adoc.get("pack_name") or mod_root.name or "studio_audio_pack"),
+                    "track_overrides": adoc.get("track_overrides") if isinstance(adoc.get("track_overrides"), dict) else {},
+                }
+                for extra_k in ("author", "license", "notes"):
+                    if extra_k in adoc:
+                        repaired[extra_k] = adoc[extra_k]
+                tmp = target.with_name(f".{target.name}.audiofix.tmp.{os.getpid()}")
+                _reject_links(tmp)
+                try:
+                    tmp.write_text(json.dumps(repaired, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    tmp.replace(target)
+                finally:
+                    if tmp.exists():
+                        tmp.unlink(missing_ok=True)
+                applied_fixes.append({**fx, "status": "applied"})
+
+    return {
+        "ok": True,
+        "mod_dir": str(mod_root),
+        "applied_count": len(applied_fixes),
+        "applied_fixes": applied_fixes,
+        "backups": backups,
+        "summary": f"Applied {len(applied_fixes)} safe quick-fix(es) with {len(backups)} backup(s).",
+    }
+
+
+def audit_and_repair_mod_workspace(mod_dir: str | Path | None = None,
+                                   *,
+                                   project: StudioProject | None = None,
+                                   asset_root: str | Path = ".",
+                                   campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                   apply_fixes: bool = False) -> dict[str, Any]:
+    """Aggregate CSV encoding, dub readiness, sprite alignment, audio slots, rules & bracket health + optional safe quick-fixes."""
+    mod_root = Path(mod_dir) if mod_dir is not None else None
+    if mod_root is not None:
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod workspace directory does not exist: {mod_root}")
+
+    fix_result = None
+    if apply_fixes and mod_root is not None:
+        fix_result = apply_quick_fix_to_workspace(mod_root)
+
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    available_fixes = _collect_workspace_quick_fixes(mod_root) if mod_root is not None else []
+
+    # 1. CSV Encoding / BOM / Mojibake
+    if mod_root is not None:
+        for csv_name in ("arabic_dub_template.csv", "arabic_moves_and_ui_review.csv"):
+            cpath = mod_root / csv_name
+            if cpath.is_file():
+                try:
+                    enc = detect_csv_encoding_and_mojibake(cpath)
+                    if not enc["has_bom"]:
+                        warnings.append({"code": "MISSING_UTF8_BOM", "source": csv_name, "message": f"{csv_name} lacks UTF-8 BOM"})
+                    for ml in enc["mojibake_lines"]:
+                        warnings.append({"code": "MOJIBAKE_WARNING", "source": csv_name, "message": f"{csv_name} line {ml['line']} mojibake marker"})
+                except ValidationError as exc:
+                    errors.append({"code": "CSV_ENCODING_ERROR", "source": csv_name, "message": str(exc)})
+
+    # 2. Arabic Dub & UI Readiness
+    dub_path = (mod_root / "arabic_dub_template.csv") if (mod_root and (mod_root / "arabic_dub_template.csv").is_file()) else None
+    rev_path = (mod_root / "arabic_moves_and_ui_review.csv") if (mod_root and (mod_root / "arabic_moves_and_ui_review.csv").is_file()) else None
+    dub_report = analyze_arabic_dub_readiness(dub_template_path=dub_path, review_csv_path=rev_path)
+    for diag in dub_report["diagnostics"]:
+        bucket = errors if diag.get("severity") == "error" else warnings
+        bucket.append({"code": diag.get("code", "DUB"), "source": diag.get("source", ""), "message": diag.get("message", "")})
+
+    # 3. Sprite / Portrait Alignment & Pack Health
+    eff_project = project
+    if eff_project is None and mod_root is not None and (mod_root / "manifest.json").is_file():
+        try:
+            eff_project = import_classic_mod_bundle(mod_root)["project"]
+        except (ValidationError, OSError):
+            eff_project = None
+    asset_report = inspect_custom_sprite_portrait_pack(eff_project, asset_root, pack_dir=mod_root)
+    for af in asset_report["findings"]:
+        bucket = errors if af.get("severity") == "error" else warnings
+        bucket.append({"code": af.get("code", "ASSET"), "source": af.get("path", ""), "message": af.get("message", "")})
+
+    # 4. Audio Manifest Slots & WAV Integrity
+    if mod_root is not None and ((mod_root / "audio_pack" / "audio_manifest.json").is_file() or (mod_root / "audio_manifest.json").is_file()):
+        audio_res = validate_audio_pack_files(mod_root)
+        for ae in audio_res.get("errors", []):
+            errors.append({"code": ae.get("code", "AUDIO"), "source": ae.get("path", ""), "message": ae.get("message", "")})
+        valid_cues = {s["cue_id"] for s in CLASSIC_AUDIO_PACK_SLOTS}
+        for cue in audio_res.get("tracks", ()):
+            cid = str(cue.get("cue_id", "") if isinstance(cue, dict) else cue)
+            if cid and cid not in valid_cues:
+                warnings.append({"code": "UNKNOWN_AUDIO_SLOT", "source": cid, "message": f"Audio cue '{cid}' is outside standard CLASSIC_AUDIO_PACK_SLOTS"})
+
+    # 5. Rules & Campaign Bracket Checks
+    if mod_root is not None and (mod_root / "rules.json").is_file():
+        try:
+            raw_r = json.loads((mod_root / "rules.json").read_text(encoding="utf-8"))
+            normalize_and_clamp_rules_config(raw_r, strict=True)
+        except (ValidationError, OSError, ValueError) as exc:
+            errors.append({"code": "RULES_BOUNDS_ERROR", "source": "rules.json", "message": str(exc)})
+
+    eff_bracket = campaign_bracket
+    if eff_bracket is None and mod_root is not None and (mod_root / "story_pack.json").is_file():
+        try:
+            sdoc = json.loads((mod_root / "story_pack.json").read_text(encoding="utf-8"))
+            if isinstance(sdoc, dict) and isinstance(sdoc.get("campaign_bracket"), list) and sdoc["campaign_bracket"]:
+                eff_bracket = sdoc["campaign_bracket"]
+        except (OSError, ValueError):
+            pass
+    if eff_bracket:
+        brep = validate_campaign_schedule_graph(eff_bracket)
+        for be in brep["errors"]:
+            errors.append({"code": be["code"], "source": f"stage:{be['stage_id']}", "message": be["message"]})
+        for bw in brep["warnings"]:
+            warnings.append({"code": bw["code"], "source": f"stage:{bw['stage_id']}", "message": bw["message"]})
+
+    ok = not errors
+    summary = (
+        f"Recovery Audit: {'PASS' if ok else 'ISSUES FOUND'} · "
+        f"{len(errors)} error(s), {len(warnings)} warning(s), {len(available_fixes)} auto-fix(es) available."
+    )
+    lines = [summary]
+    for e in errors[:20]:
+        lines.append(f"[ERROR:{e['code']}] {e['source']}: {e['message']}")
+    for w in warnings[:20]:
+        lines.append(f"[WARN:{w['code']}] {w['source']}: {w['message']}")
+    for fx in available_fixes[:10]:
+        lines.append(f"[FIXABLE:{fx['fix_id']}] {fx['description']}")
+
+    return {
+        "ok": ok,
+        "valid": ok,
+        "errors": errors,
+        "warnings": warnings,
+        "available_fixes": available_fixes,
+        "fix_result": fix_result,
+        "dub_readiness": dub_report,
+        "asset_health": asset_report,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def run_exported_mod_host_smoke(mod_or_project: StudioProject | str | Path,
+                                asset_root: str | Path = ".",
+                                *,
+                                host: str = "win32",
+                                preview_scene: str = "campaign_intro",
+                                languages: tuple[str, ...] | list[str] = ("en", "ar", "ja"),
+                                repo_root: str | Path | None = None,
+                                runner=None,
+                                dry_run: bool = False,
+                                shader_preset: str | dict | None = None,
+                                team_lineup: dict[str, Any] | None = None,
+                                rules_config: dict[str, Any] | str | None = None,
+                                stage_overrides=None,
+                                campaign_bracket=None) -> dict[str, Any]:
+    """Export/validate a Classic mod pack and verify EN/AR(RTL)/JA `--no-audio --render-check` parity on host."""
+    _require(host in ("sdl", "win32"), f"Unsupported host '{host}'")
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    exe = resolve_classic_host_executable(root, host=host)
+    eff_host = host
+    if exe is None:
+        alt_host = "sdl" if host == "win32" else "win32"
+        alt_exe = resolve_classic_host_executable(root, host=alt_host)
+        if alt_exe is not None:
+            exe = alt_exe
+            eff_host = alt_host
+
+    analysis = root.parent / "Captain-Majid-analysis"
+    pack = analysis / "field-ai-pipe-20261204.cmjpack"
+    dist = analysis / "pass-distance-20261109.cmjpdist"
+    vel = analysis / "shot-velocity-20261111.cmjball"
+
+    with tempfile.TemporaryDirectory(prefix="cmj-host-smoke-") as tmp:
+        tmp_path = Path(tmp)
+        if isinstance(mod_or_project, StudioProject):
+            mod_dir = export_classic_mod_pack(
+                mod_or_project,
+                tmp_path / "smoke_mod_pack",
+                asset_root,
+                shader_preset=shader_preset,
+                team_lineup=team_lineup,
+                rules_config=rules_config,
+                stage_overrides=stage_overrides,
+                campaign_bracket=campaign_bracket,
+            )
+        else:
+            mod_dir = Path(mod_or_project)
+            _reject_links(mod_dir)
+            _require(mod_dir.is_dir(), f"Mod pack folder does not exist: {mod_dir}")
+
+        val = inspect_classic_mod_pack(mod_dir)
+        _require(val["valid"], f"Host smoke aborted — validator failed: {val['summary']}")
+
+        scene_id, scene_flags = _resolve_preview_scene_flags(preview_scene, exe)
+        exe_str = str(exe) if exe is not None else str(
+            root / "build" / "task013-msvc-final" / ("captain-classic-sdl.exe" if eff_host == "sdl" else "captain-match-window.exe")
+        )
+        lang_flag = "--lang" if eff_host == "sdl" else "--language"
+
+        missing: list[str] = []
+        if exe is None or not exe.is_file():
+            missing.append(exe_str)
+        for req in (pack, dist, vel):
+            if not req.is_file():
+                missing.append(str(req))
+
+        commands: dict[str, list[str]] = {}
+        bmp_paths: dict[str, Path] = {}
+        for lang in languages:
+            _require(lang in LANGUAGES, f"Unsupported language '{lang}'")
+            out_bmp = tmp_path / f"smoke_{eff_host}_{lang}.bmp"
+            bmp_paths[lang] = out_bmp
+            cmd = [
+                exe_str,
+                str(pack),
+                "--first-match",
+                "--no-audio",
+                "--render-check",
+                str(out_bmp),
+                "--distance",
+                str(dist),
+                "--velocity",
+                str(vel),
+                lang_flag,
+                lang,
+                "--mod-pack",
+                str(mod_dir),
+                *scene_flags,
+            ]
+            commands[lang] = cmd
+
+        if missing or dry_run:
+            reason = (
+                "Dry-run host smoke command preview"
+                if dry_run and not missing
+                else "Skipped host render smoke (missing runtime dependency: " + ", ".join(missing) + ")"
+            )
+            return {
+                "ok": True,
+                "skipped": True,
+                "skip_reason": reason,
+                "host": eff_host,
+                "validator_valid": True,
+                "validator_sha256": val["sha256"],
+                "preview_scene": scene_id,
+                "commands": commands,
+                "digests": {},
+                "distinct_count": 0,
+                "summary": f"Host Smoke [SKIPPED] · validator PASS · {reason}",
+            }
+
+        digests: dict[str, str] = {}
+        env = os.environ.copy()
+        if eff_host == "sdl":
+            env.setdefault("SDL_VIDEODRIVER", "dummy")
+        for lang, cmd in commands.items():
+            if runner is not None:
+                runner(cmd, bmp_paths[lang], lang)
+            else:
+                proc = subprocess.run(cmd, cwd=exe.parent, env=env, capture_output=True, text=True, timeout=30)
+                _require(proc.returncode == 0, f"Host smoke ({eff_host}/{lang}) failed: {proc.stderr or proc.stdout}")
+            out_bmp = bmp_paths[lang]
+            _require(out_bmp.is_file() and out_bmp.stat().st_size > 54, f"Missing BMP render for {lang}")
+            raw_bmp = out_bmp.read_bytes()
+            _require(raw_bmp.startswith(b"BM"), f"Invalid BMP signature for {lang}")
+            digests[lang] = hashlib.sha256(raw_bmp).hexdigest()
+
+        distinct_count = len(set(digests.values()))
+        _require(distinct_count == len(languages),
+                 f"Expected {len(languages)} distinct EN/AR/JA host renders, got {distinct_count}: {digests}")
+        return {
+            "ok": True,
+            "skipped": False,
+            "skip_reason": None,
+            "host": eff_host,
+            "validator_valid": True,
+            "validator_sha256": val["sha256"],
+            "preview_scene": scene_id,
+            "commands": commands,
+            "digests": digests,
+            "distinct_count": distinct_count,
+            "summary": f"Host Smoke [PASS] ({eff_host}/{scene_id}) · validator PASS · {distinct_count}/{len(languages)} distinct EN/AR/JA renders.",
+        }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -12823,6 +13219,8 @@ def _qt_types():
                 lambda: self.window.open_campaign_bracket_designer(),
                 preview_bar,
             )
+            self.recovery_audit_button = self.button("Recovery Audit & Fix", lambda: self.run_recovery_audit(apply_fixes=True), preview_bar)
+            self.host_smoke_button = self.button("Host Smoke Verify", lambda: self.run_host_smoke_verify(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -13319,6 +13717,51 @@ def _qt_types():
             if dry_run or runner is not None:
                 return do_launch()
             return self.run(do_launch, refresh=False)
+
+        def run_recovery_audit(self, mod_dir=None, *, apply_fixes: bool = False):
+            eff_dir = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            res = audit_and_repair_mod_workspace(
+                eff_dir,
+                project=self.prepared_project(),
+                asset_root=self.asset_root_field.text().strip() or self.window.asset_root,
+                campaign_bracket=self.campaign_bracket_stages or None,
+                apply_fixes=apply_fixes,
+            )
+            self.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def run_host_smoke_verify(self, *, host=None, preview_scene=None, dry_run: bool = False, runner=None, repo_root=None):
+            eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "win32")
+            eff_scene = (
+                preview_scene
+                if isinstance(preview_scene, str) and preview_scene
+                else (self.preview_scene_combo.currentData() or "campaign_intro")
+            )
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            def do_smoke():
+                res = run_exported_mod_host_smoke(
+                    self.prepared_project(),
+                    self.window.pending_asset_root(),
+                    host=eff_host,
+                    preview_scene=eff_scene,
+                    repo_root=repo_root,
+                    runner=runner,
+                    dry_run=dry_run,
+                    shader_preset=self.shader_preset_combo.currentData() or None,
+                    team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
+                    rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
+                    stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+                    campaign_bracket=self.campaign_bracket_stages or None,
+                )
+                self.report.setPlainText(res["summary"])
+                self.window.statusBar().showMessage(res["summary"])
+                return res
+            if dry_run or runner is not None:
+                return do_smoke()
+            return self.run(do_smoke, refresh=False)
 
         def export_classic_mod(self):
             def action():
@@ -17925,6 +18368,8 @@ def _qt_types():
                                             ("Special-Move Balance Tuner…", "", self.open_move_balance_tuner),
                                             ("Trilingual Heatmap…", "", self.open_trilingual_heatmap),
                                             ("Modder Preflight Checklist…", "", self.open_preflight_dashboard),
+                                            ("Workspace Recovery Audit & Quick-Fix", "", lambda: self.run_recovery_audit(apply_fixes=True)),
+                                            ("Headless Host Smoke Verify", "", self.run_host_smoke_verify),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
@@ -18285,6 +18730,14 @@ def _qt_types():
         def launch_live_preview(self, *, host=None, language=None, preview_scene=None, dry_run: bool = False, runner=None):
             return self.exporter_tab.launch_live_preview(
                 host=host, language=language, preview_scene=preview_scene, dry_run=dry_run, runner=runner
+            )
+
+        def run_recovery_audit(self, mod_dir=None, *, apply_fixes: bool = False):
+            return self.exporter_tab.run_recovery_audit(mod_dir=mod_dir, apply_fixes=apply_fixes)
+
+        def run_host_smoke_verify(self, *, host=None, preview_scene=None, dry_run: bool = False, runner=None, repo_root=None):
+            return self.exporter_tab.run_host_smoke_verify(
+                host=host, preview_scene=preview_scene, dry_run=dry_run, runner=runner, repo_root=repo_root
             )
 
         def jump_to_search_result(self, entry: dict[str, Any]) -> bool:

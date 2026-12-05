@@ -1636,6 +1636,36 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_recovery_audit_and_host_smoke(self):
+        import json
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_recovery_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Rebirth Recovery", preset_id="classic_mod_kit")
+            (ws / "rules.json").write_text('{"preset": "custom", "halftime_recovery_percent": 999}', encoding="utf-8")
+
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            audit = window.run_recovery_audit_and_fix(ws, apply_fixes=True)
+            self.assertTrue(audit["ok"])
+            self.assertEqual(audit["fix_result"]["applied_count"], 1)
+            self.assertEqual(
+                json.loads((ws / "rules.json").read_text(encoding="utf-8"))["halftime_recovery_percent"],
+                200,
+            )
+
+            smoke = window.run_host_smoke_verify(dry_run=True)
+            self.assertTrue(smoke["ok"])
+            self.assertTrue(smoke["validator_valid"])
+            self.assertEqual(smoke["commands"]["ja"][2:5], ["--first-match", "--no-audio", "--render-check"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

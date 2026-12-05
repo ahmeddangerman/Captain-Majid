@@ -2969,6 +2969,82 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertEqual(dub_merged["csv_kind"], "dub_template")
             self.assertEqual(dub_merged["changed_count"], 1)
 
+    def test_block69_recovery_diagnostics_quick_fix_and_host_smoke(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "recovery_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Recovery Cup", preset_id="classic_mod_kit")
+
+            # Preserve a human-authored Arabic entry while introducing BOM, rules bounds & audio manifest issues
+            rev_path = ws / "arabic_moves_and_ui_review.csv"
+            rows = studio.load_arabic_moves_and_ui_review_csv(rev_path)
+            rows[0]["human_approved_arabic_dub"] = "ضربة محفوظة"
+            studio.save_arabic_moves_and_ui_review_csv(rows, rev_path, create_backup=False)
+            # Strip BOM cleanly without touching Arabic text
+            no_bom_bytes = rev_path.read_bytes()[3:]
+            rev_path.write_bytes(no_bom_bytes)
+
+            (ws / "rules.json").write_text(
+                json.dumps({"preset": "custom", "halftime_recovery_percent": -20, "carrier_speed_scale_permille": 9999}),
+                encoding="utf-8",
+            )
+            audio_manifest = ws / "audio_pack" / "audio_manifest.json"
+            audio_manifest.write_text(json.dumps({"format_version": 1}), encoding="utf-8")
+
+            pre = studio.audit_and_repair_mod_workspace(ws, apply_fixes=False)
+            self.assertFalse(pre["ok"])
+            fix_ids = {f["fix_id"] for f in pre["available_fixes"]}
+            self.assertEqual(
+                fix_ids,
+                {"rewrite_csv_utf8_bom", "normalize_rules_bounds", "repair_audio_manifest_defaults"},
+            )
+
+            repaired = studio.audit_and_repair_mod_workspace(ws, apply_fixes=True)
+            self.assertTrue(repaired["ok"])
+            self.assertIsNotNone(repaired["fix_result"])
+            self.assertEqual(repaired["fix_result"]["applied_count"], 3)
+            self.assertEqual(len(repaired["fix_result"]["backups"]), 3)
+            self.assertTrue(rev_path.read_bytes().startswith(b"\xef\xbb\xbf"))
+            reloaded_rows = studio.load_arabic_moves_and_ui_review_csv(rev_path)
+            self.assertEqual(reloaded_rows[0]["human_approved_arabic_dub"], "ضربة محفوظة")
+            fixed_rules = json.loads((ws / "rules.json").read_text(encoding="utf-8"))
+            self.assertEqual(fixed_rules["halftime_recovery_percent"], 0)
+            self.assertEqual(fixed_rules["carrier_speed_scale_permille"], 5000)
+
+            # Host smoke verify: graceful skip on absent binaries + exact --no-audio --render-check order
+            fake_repo = root / "fake_repo"
+            fake_repo.mkdir()
+            smoke_skip = studio.run_exported_mod_host_smoke(ws, repo_root=fake_repo)
+            self.assertTrue(smoke_skip["ok"])
+            self.assertTrue(smoke_skip["skipped"])
+            self.assertTrue(smoke_skip["validator_valid"])
+            en_cmd = smoke_skip["commands"]["en"]
+            self.assertEqual(en_cmd[2:5], ["--first-match", "--no-audio", "--render-check"])
+
+            # Fake runtime binaries + runner -> verifies 3-way distinct BMPs
+            bdir = fake_repo / "build" / "task013-msvc-final"
+            bdir.mkdir(parents=True)
+            (bdir / "captain-match-window.exe").write_bytes(b"MZ_FAKE_WIN32")
+            roms = fake_repo.parent / "Captain-Majid-analysis"
+            roms.mkdir(exist_ok=True)
+            for req in (
+                "field-ai-pipe-20261204.cmjpack",
+                "pass-distance-20261109.cmjpdist",
+                "shot-velocity-20261111.cmjball",
+            ):
+                (roms / req).write_bytes(b"CMJ_STUB")
+
+            def _fake_host_runner(cmd, out_bmp, lang):
+                self.assertEqual(cmd[2:5], ["--first-match", "--no-audio", "--render-check"])
+                out_bmp.write_bytes(b"BM" + (lang.encode("ascii") * 32))
+
+            smoke_run = studio.run_exported_mod_host_smoke(
+                ws, host="win32", repo_root=fake_repo, runner=_fake_host_runner
+            )
+            self.assertTrue(smoke_run["ok"])
+            self.assertFalse(smoke_run["skipped"])
+            self.assertEqual(smoke_run["distinct_count"], 3)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4338,6 +4414,36 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIsNotNone(res["backup_path"])
             reloaded = window.arabic_review_tab.review_widget.rows()
             self.assertEqual(reloaded[0]["human_approved_arabic_dub"], "تصويبة السحاب المعتمدة")
+
+    def test_qt_block69_recovery_audit_and_host_smoke_buttons(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            window.exporter_tab.asset_root_field.setText(str(root))
+            window.asset_root = root
+            ws = root / "qt_recovery_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Qt Recovery Cup", preset_id="classic_mod_kit")
+            rev_path = ws / "arabic_moves_and_ui_review.csv"
+            rev_path.write_bytes(rev_path.read_bytes()[3:])
+
+            audit_res = window.run_recovery_audit(ws, apply_fixes=True)
+            self.assertTrue(audit_res["ok"])
+            self.assertEqual(audit_res["fix_result"]["applied_count"], 1)
+            self.assertTrue(rev_path.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            for code, txt in (("en", "Smoke mod"), ("ar", "اختبار الدخان"), ("ja", "スモーク")):
+                fld = window.exporter_tab.fields[f"description_{code}"]
+                if hasattr(fld, "setPlainText"):
+                    fld.setPlainText(txt)
+                else:
+                    fld.setText(txt)
+
+            smoke_res = window.run_host_smoke_verify(dry_run=True)
+            self.assertTrue(smoke_res["ok"])
+            self.assertTrue(smoke_res["validator_valid"])
+            self.assertEqual(smoke_res["commands"]["ar"][2:5], ["--first-match", "--no-audio", "--render-check"])
 
 
 if __name__ == "__main__":

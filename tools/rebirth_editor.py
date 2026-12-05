@@ -434,6 +434,10 @@ class Editor(QMainWindow):
         self.campaign_bracket_button.clicked.connect(lambda: self.open_campaign_bracket_designer())
         self.merge_csv_button = QPushButton("Merge Arabic CSV…")
         self.merge_csv_button.clicked.connect(lambda: self.open_arabic_csv_merge_wizard())
+        self.recovery_audit_button = QPushButton("Recovery Audit & Fix")
+        self.recovery_audit_button.clicked.connect(lambda: self.run_recovery_audit_and_fix())
+        self.host_smoke_button = QPushButton("Host Smoke Verify")
+        self.host_smoke_button.clicked.connect(lambda: self.run_host_smoke_verify())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -442,6 +446,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.apply_export_profile_button)
         mod_actions.addWidget(self.campaign_bracket_button)
         mod_actions.addWidget(self.merge_csv_button)
+        mod_actions.addWidget(self.recovery_audit_button)
+        mod_actions.addWidget(self.host_smoke_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -1759,6 +1765,48 @@ class Editor(QMainWindow):
         if show:
             self.arabic_csv_merge_dialog.exec()
         return self.arabic_csv_merge_dialog
+
+    def run_recovery_audit_and_fix(self, mod_dir=None, *, apply_fixes=True):
+        eff_dir = mod_dir or self.last_exported_mod_dir
+        res = studio.audit_and_repair_mod_workspace(
+            eff_dir,
+            project=self.build_classic_mod_project(),
+            asset_root=ROOT,
+            campaign_bracket=self.campaign_bracket_stages or None,
+            apply_fixes=apply_fixes,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
+    def run_host_smoke_verify(self, *, host=None, preview_scene=None, dry_run=False, runner=None, repo_root=None):
+        eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "win32")
+        eff_scene = (
+            preview_scene
+            if isinstance(preview_scene, str) and preview_scene
+            else (self.preview_scene_combo.currentData() or "campaign_intro")
+        )
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        stage_overrides = self.build_classic_stage_overrides()
+        res = studio.run_exported_mod_host_smoke(
+            self.build_classic_mod_project(),
+            ROOT,
+            host=eff_host,
+            preview_scene=eff_scene,
+            repo_root=repo_root or ROOT,
+            runner=runner,
+            dry_run=dry_run,
+            shader_preset=self.shader_preset.currentData() or None,
+            team_lineup=team_lineup,
+            rules_config=rules_config,
+            stage_overrides=stage_overrides,
+            campaign_bracket=self.campaign_bracket_stages or None,
+        )
+        self.script_diagnostics.setText(res["summary"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")
