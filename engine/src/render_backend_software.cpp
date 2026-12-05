@@ -437,6 +437,58 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
     }
 }
 
+bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& commands) {
+    if (surface_.empty()) {
+        return false;
+    }
+
+    float cam_x = 0.0f;
+    float cam_y = 0.0f;
+    commands.for_each([&](const RenderCommand& cmd) {
+        switch (cmd.type) {
+            case RenderCommandType::clear:
+                surface_.clear(cmd.clear.color);
+                break;
+            case RenderCommandType::set_camera_offset:
+                cam_x = cmd.camera_offset.offset_x;
+                cam_y = cmd.camera_offset.offset_y;
+                break;
+            case RenderCommandType::draw_rect: {
+                const int rx = cmd.rect.x + static_cast<int>(std::round(cam_x));
+                const int ry = cmd.rect.y + static_cast<int>(std::round(cam_y));
+                if (cmd.rect.filled) {
+                    surface_.fill_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, cmd.rect.alpha_blend);
+                } else {
+                    surface_.stroke_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, 1);
+                }
+                break;
+            }
+            case RenderCommandType::draw_boss_aura: {
+                const int cx = static_cast<int>(std::round(cmd.boss_aura.x + cam_x));
+                const int cy = static_cast<int>(std::round(cmd.boss_aura.y + cam_y));
+                const float pulse = 0.85f + 0.15f * std::sin(cmd.boss_aura.phase_sec * cmd.boss_aura.pulse_hz * 6.2831853f);
+                const int rad = std::max(4, static_cast<int>(std::round(cmd.boss_aura.radius * pulse)));
+                ClassicRgbaColor ring = cmd.boss_aura.primary;
+                ring.a = clamp_u8(160.0f * std::min(1.0f, cmd.boss_aura.intensity));
+                surface_.stroke_rect(cx - rad, cy - rad, rad * 2, rad * 2, ring, 1);
+                break;
+            }
+            case RenderCommandType::draw_sprite_quad: {
+                const int w = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.w)));
+                const int h = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.h)));
+                const int x = static_cast<int>(std::round(cmd.sprite_quad.x - cmd.sprite_quad.anchor_x + cam_x));
+                const int y = static_cast<int>(std::round(cmd.sprite_quad.y - cmd.sprite_quad.anchor_y + cam_y));
+                surface_.fill_rect(x, y, w, h, cmd.sprite_quad.tint, true);
+                break;
+            }
+            default:
+                break;
+        }
+    });
+    post_surface_active_ = false;
+    return true;
+}
+
 bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     if (surface_.empty()) {
         return false;

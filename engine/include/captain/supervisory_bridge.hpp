@@ -1,5 +1,6 @@
 #pragma once
 
+#include "captain/boss_moment_bindings.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/memory_arena.hpp"
@@ -62,7 +63,13 @@ enum class SupervisoryCommandKind : std::uint8_t {
     spawn_point_light = 1,
     clear_point_lights = 2,
     trigger_particle_burst = 3,
-    set_shader_preset = 4
+    set_shader_preset = 4,
+    trigger_boss_moment = 5
+};
+
+struct SupervisoryBossMomentCommand {
+    agy::BossMomentArchetype archetype = agy::BossMomentArchetype::overdrive_aura;
+    EntityId target_entity = kBallEntityId;
 };
 
 struct SupervisoryPointLightCommand {
@@ -85,6 +92,7 @@ struct SupervisoryCommand {
     SupervisoryPointLightCommand point_light{};
     SupervisoryParticleBurstCommand particle_burst{};
     ClassicShaderPreset shader_preset{};
+    SupervisoryBossMomentCommand boss_moment{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.

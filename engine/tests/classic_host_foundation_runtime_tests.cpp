@@ -187,6 +187,20 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
     check(applied == 1u && rt.ecs().point_lights().contains(1050u),
         "supervisory command polled and applied to ECS");
 
+    check(rt.trigger_boss_moment_archetype(agy::BossMomentArchetype::overdrive_aura),
+        "trigger_boss_moment_archetype succeeds in Rebirth mode");
+    check(rt.active_boss_banner().has_value() &&
+          rt.active_boss_banner()->en == "OVERDRIVE STRIKE AURA",
+        "active_boss_banner exposes trilingual banner metadata");
+    check(rt.trigger_weather_effect(StadiumWeatherKind::stadium_rain, 0.9f),
+        "trigger_weather_effect succeeds in Rebirth mode");
+
+    rt.set_original_rules_locked(true);
+    check(!rt.trigger_boss_moment_archetype(agy::BossMomentArchetype::floodlight_surge),
+        "Original mode locks out trigger_boss_moment_archetype");
+    check(!rt.trigger_weather_effect(StadiumWeatherKind::dusk_floodlights, 1.0f),
+        "Original mode locks out trigger_weather_effect");
+
 #ifdef _WIN32
     closesocket(sock);
     WSACleanup();

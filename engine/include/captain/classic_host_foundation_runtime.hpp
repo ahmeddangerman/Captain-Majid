@@ -100,6 +100,16 @@ public:
         const ClassicPresentViewport& viewport,
         const ClassicShaderPreset& preset);
 
+    bool trigger_boss_moment_archetype(
+        agy::BossMomentArchetype archetype,
+        EntityId target_entity = kBallEntityId);
+    bool trigger_weather_effect(
+        StadiumWeatherKind kind,
+        float intensity = 1.0f);
+    std::optional<agy::BossMomentBannerText> active_boss_banner() const noexcept {
+        return active_boss_banner_;
+    }
+
     void set_original_rules_locked(bool locked) noexcept;
     bool original_rules_locked() const noexcept { return config_.original_rules_locked; }
 
@@ -127,6 +137,7 @@ private:
     std::unique_ptr<IRenderBackend> backend_{};
     std::unique_ptr<SupervisoryBridge> supervisory_{};
     ClassicShaderPreset active_shader_{};
+    std::optional<agy::BossMomentBannerText> active_boss_banner_{};
 
     bool initialized_ = false;
     bool frame_active_ = false;

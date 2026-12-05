@@ -106,6 +106,20 @@ struct BossMomentAura {
     std::uint32_t secondary_rgba = 0x00C8FFFFu;
 };
 
+enum class StadiumWeatherKind : std::uint8_t {
+    clear = 0u,
+    stadium_rain = 1u,
+    dusk_floodlights = 2u,
+    golden_overdrive = 3u
+};
+
+struct StadiumWeatherState {
+    StadiumWeatherKind kind = StadiumWeatherKind::clear;
+    float intensity = 0.0f;
+    float wind_x = -24.0f;
+    float phase_sec = 0.0f;
+};
+
 struct Transform2DPool {
     std::vector<EntityId> entities{};
     std::vector<float> x{};
@@ -315,6 +329,13 @@ public:
         std::uint32_t count,
         const ParticleEmitter2D& spec);
 
+    bool apply_weather_effect(
+        StadiumWeatherKind kind,
+        float intensity,
+        bool allow_rebirth_fx);
+
+    const StadiumWeatherState& weather_state() const noexcept { return weather_; }
+
     EnvironmentLightingState active_environment_lighting() const noexcept;
     CameraImpulse active_camera_impulse() const noexcept;
 
@@ -360,6 +381,7 @@ private:
     CameraImpulsePool camera_impulses_{};
     BossMomentAuraPool boss_auras_{};
     ParticlePoolSoA particles_{};
+    StadiumWeatherState weather_{};
     std::uint32_t visual_rng_state_ = 0x9E3779B9u;
     std::uint64_t sync_count_ = 0u;
 };

@@ -334,6 +334,13 @@ bool apply_supervisory_command(
             }
             active_shader = cmd.shader_preset;
             return true;
+        case SupervisoryCommandKind::trigger_boss_moment:
+            return agy::apply_boss_moment_archetype(
+                cmd.boss_moment.archetype,
+                ecs,
+                cmd.boss_moment.target_entity,
+                true,
+                nullptr);
     }
     return false;
 }
@@ -476,7 +483,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "spawn_point_light" ||
         method == "clear_point_lights" ||
         method == "trigger_particle_burst" ||
-        method == "set_shader_preset";
+        method == "set_shader_preset" ||
+        method == "trigger_boss_moment";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -589,6 +597,46 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         cmd.shader_preset = std::move(preset);
         pending_commands.push_back(std::move(cmd));
         return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+    }
+
+    if (method == "trigger_boss_moment") {
+        const ClassicJsonValue* arch_val = params->find("archetype");
+        if (arch_val == nullptr || arch_val->type != ClassicJsonType::string) {
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Missing archetype string");
+        }
+        agy::BossMomentArchetype archetype = agy::BossMomentArchetype::overdrive_aura;
+        if (!agy::parse_boss_moment_archetype(arch_val->string_value, archetype)) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                "Unsupported archetype (expected overdrive_aura|floodlight_surge|keeper_iron_wall|stadium_rain)");
+        }
+        std::uint32_t entity_id = kBallEntityId;
+        if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id)) {
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid entity_id parameter");
+        }
+
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::trigger_boss_moment;
+        cmd.boss_moment = SupervisoryBossMomentCommand{archetype, entity_id};
+        pending_commands.push_back(std::move(cmd));
+
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        const agy::BossMomentArchetypePreset preset = agy::builtin_boss_moment_archetype(archetype);
+        std::string res = "{\"accepted\":true,\"archetype\":";
+        res += json_escape(preset.id);
+        res += ",\"banner\":{\"en\":";
+        res += json_escape(preset.banner.en);
+        res += ",\"ar\":";
+        res += json_escape(preset.banner.ar);
+        res += ",\"ja\":";
+        res += json_escape(preset.banner.ja);
+        res += ",\"ar_is_rtl\":";
+        res += (preset.banner.ar_is_rtl ? "true" : "false");
+        res += "}}";
+        return make_jsonrpc_result(id_val, res);
     }
 
     return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");

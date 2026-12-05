@@ -22,18 +22,30 @@ constexpr unsigned int kGlCompileStatus = 0x8B81u;
 constexpr unsigned int kGlLinkStatus = 0x8B82u;
 constexpr unsigned int kGlArrayBuffer = 0x8892u;
 constexpr unsigned int kGlStaticDraw = 0x88E4u;
+constexpr unsigned int kGlDynamicDraw = 0x88E8u;
 constexpr unsigned int kGlTexture2D = 0x0DE1u;
+constexpr unsigned int kGlTexture0 = 0x84C0u;
 constexpr unsigned int kGlTextureMinFilter = 0x2801u;
 constexpr unsigned int kGlTextureMagFilter = 0x2800u;
+constexpr unsigned int kGlTextureWrapS = 0x2802u;
+constexpr unsigned int kGlTextureWrapT = 0x2803u;
+constexpr unsigned int kGlClampToEdge = 0x812Fu;
 constexpr unsigned int kGlNearest = 0x2600u;
 constexpr unsigned int kGlRgba = 0x1908u;
+constexpr unsigned int kGlRgba8 = 0x8058u;
 constexpr unsigned int kGlUnsignedByte = 0x1401u;
+constexpr unsigned int kGlFloat = 0x1406u;
 constexpr unsigned int kGlBlend = 0x0BE2u;
+constexpr unsigned int kGlProgramPointSize = 0x8642u;
 constexpr unsigned int kGlSrcAlpha = 0x0302u;
+constexpr unsigned int kGlOneMinusSrcAlpha = 0x0303u;
 constexpr unsigned int kGlOne = 0x0001u;
 constexpr unsigned int kGlTriangles = 0x0004u;
 constexpr unsigned int kGlPoints = 0x0000u;
 constexpr unsigned int kGlColorBufferBit = 0x00004000u;
+constexpr unsigned int kGlFramebuffer = 0x8D40u;
+constexpr unsigned int kGlColorAttachment0 = 0x8CE0u;
+constexpr unsigned int kGlFramebufferComplete = 0x8CD5u;
 
 bool parse_gl_major_minor(const char* version_str, int& major, int& minor) noexcept {
     if (version_str == nullptr) {
@@ -102,7 +114,17 @@ bool Gl33FunctionTable::is_complete() const noexcept {
            glViewport != nullptr &&
            glClearColor != nullptr &&
            glClear != nullptr &&
-           glDrawArrays != nullptr;
+           glDrawArrays != nullptr &&
+           glEnableVertexAttribArray != nullptr &&
+           glVertexAttribPointer != nullptr &&
+           glActiveTexture != nullptr &&
+           glGenFramebuffers != nullptr &&
+           glBindFramebuffer != nullptr &&
+           glFramebufferTexture2D != nullptr &&
+           glDeleteFramebuffers != nullptr &&
+           glCheckFramebufferStatus != nullptr &&
+           glReadPixels != nullptr &&
+           glGetError != nullptr;
 }
 
 std::string emit_glsl_330_lighting_vertex_shader() {
@@ -133,7 +155,7 @@ std::string emit_glsl_330_lighting_fragment_shader() {
         "uniform vec4 uLightColorIntensity[16];\n"
         "void main() {\n"
         "    vec4 base = texture(uSceneTex, vTexCoord);\n"
-        "    vec2 pixelPos = vTexCoord * uCanvasSize;\n"
+        "    vec2 pixelPos = vec2(vTexCoord.x * uCanvasSize.x, (1.0 - vTexCoord.y) * uCanvasSize.y);\n"
         "    vec3 lightAccum = uAmbient.rgb * uAmbient.a;\n"
         "    for (int i = 0; i < uLightCount && i < 16; ++i) {\n"
         "        vec2 delta = pixelPos - uLightPosRadius[i].xy;\n"
@@ -248,6 +270,16 @@ bool probe_current_gl33_table(Gl33FunctionTable& out_table, std::string& out_dia
     tbl.glClearColor = reinterpret_cast<decltype(tbl.glClearColor)>(resolve_proc("glClearColor"));
     tbl.glClear = reinterpret_cast<decltype(tbl.glClear)>(resolve_proc("glClear"));
     tbl.glDrawArrays = reinterpret_cast<decltype(tbl.glDrawArrays)>(resolve_proc("glDrawArrays"));
+    tbl.glEnableVertexAttribArray = reinterpret_cast<decltype(tbl.glEnableVertexAttribArray)>(resolve_proc("glEnableVertexAttribArray"));
+    tbl.glVertexAttribPointer = reinterpret_cast<decltype(tbl.glVertexAttribPointer)>(resolve_proc("glVertexAttribPointer"));
+    tbl.glActiveTexture = reinterpret_cast<decltype(tbl.glActiveTexture)>(resolve_proc("glActiveTexture"));
+    tbl.glGenFramebuffers = reinterpret_cast<decltype(tbl.glGenFramebuffers)>(resolve_proc("glGenFramebuffers"));
+    tbl.glBindFramebuffer = reinterpret_cast<decltype(tbl.glBindFramebuffer)>(resolve_proc("glBindFramebuffer"));
+    tbl.glFramebufferTexture2D = reinterpret_cast<decltype(tbl.glFramebufferTexture2D)>(resolve_proc("glFramebufferTexture2D"));
+    tbl.glDeleteFramebuffers = reinterpret_cast<decltype(tbl.glDeleteFramebuffers)>(resolve_proc("glDeleteFramebuffers"));
+    tbl.glCheckFramebufferStatus = reinterpret_cast<decltype(tbl.glCheckFramebufferStatus)>(resolve_proc("glCheckFramebufferStatus"));
+    tbl.glReadPixels = reinterpret_cast<decltype(tbl.glReadPixels)>(resolve_proc("glReadPixels"));
+    tbl.glGetError = reinterpret_cast<decltype(tbl.glGetError)>(resolve_proc("glGetError"));
 
     if (!tbl.is_complete()) {
         out_diagnostic = "Incomplete OpenGL 3.3 entry points; falling back to software renderer";
@@ -320,9 +352,16 @@ void OpenGl33RenderBackend::release_gl_resources() noexcept {
         postprocess_program_ = 0u;
         quad_vao_ = 0u;
         quad_vbo_ = 0u;
+        particle_vao_ = 0u;
+        particle_vbo_ = 0u;
         scene_texture_ = 0u;
+        lit_fbo_ = 0u;
+        lit_texture_ = 0u;
+        post_fbo_ = 0u;
+        post_texture_ = 0u;
         return;
     }
+    gl_.glBindFramebuffer(kGlFramebuffer, 0u);
     if (lighting_program_ != 0u) {
         gl_.glDeleteProgram(lighting_program_);
         lighting_program_ = 0u;
@@ -343,9 +382,33 @@ void OpenGl33RenderBackend::release_gl_resources() noexcept {
         gl_.glDeleteVertexArrays(1, &quad_vao_);
         quad_vao_ = 0u;
     }
+    if (particle_vbo_ != 0u) {
+        gl_.glDeleteBuffers(1, &particle_vbo_);
+        particle_vbo_ = 0u;
+    }
+    if (particle_vao_ != 0u) {
+        gl_.glDeleteVertexArrays(1, &particle_vao_);
+        particle_vao_ = 0u;
+    }
     if (scene_texture_ != 0u) {
         gl_.glDeleteTextures(1, &scene_texture_);
         scene_texture_ = 0u;
+    }
+    if (lit_texture_ != 0u) {
+        gl_.glDeleteTextures(1, &lit_texture_);
+        lit_texture_ = 0u;
+    }
+    if (post_texture_ != 0u) {
+        gl_.glDeleteTextures(1, &post_texture_);
+        post_texture_ = 0u;
+    }
+    if (lit_fbo_ != 0u) {
+        gl_.glDeleteFramebuffers(1, &lit_fbo_);
+        lit_fbo_ = 0u;
+    }
+    if (post_fbo_ != 0u) {
+        gl_.glDeleteFramebuffers(1, &post_fbo_);
+        post_fbo_ = 0u;
     }
 }
 
@@ -478,33 +541,80 @@ bool OpenGl33RenderBackend::initialize(int width, int height, ClassicPixelFormat
         return true;
     }
 
-    if (!compile_all_pipelines()) {
-        activate_software_fallback("GLSL 330 shader compilation failed; falling back to software");
-        return true;
+    gpu_readback_surface_ = ClassicRgbaSurface::create(width, height, format);
+
+    if (lighting_program_ == 0u || particle_program_ == 0u || postprocess_program_ == 0u) {
+        if (!compile_all_pipelines()) {
+            activate_software_fallback("GLSL 330 shader compilation failed; falling back to software");
+            return true;
+        }
     }
 
     if (quad_vao_ == 0u) {
         gl_.glGenVertexArrays(1, &quad_vao_);
         gl_.glGenBuffers(1, &quad_vbo_);
+        gl_.glGenVertexArrays(1, &particle_vao_);
+        gl_.glGenBuffers(1, &particle_vbo_);
         gl_.glGenTextures(1, &scene_texture_);
+        gl_.glGenTextures(1, &lit_texture_);
+        gl_.glGenTextures(1, &post_texture_);
+        gl_.glGenFramebuffers(1, &lit_fbo_);
+        gl_.glGenFramebuffers(1, &post_fbo_);
     }
 
     static constexpr float kFullscreenQuad[24] = {
-        -1.0f, -1.0f, 0.0f, 1.0f,
-         1.0f, -1.0f, 1.0f, 1.0f,
-         1.0f,  1.0f, 1.0f, 0.0f,
-        -1.0f, -1.0f, 0.0f, 1.0f,
-         1.0f,  1.0f, 1.0f, 0.0f,
-        -1.0f,  1.0f, 0.0f, 0.0f
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f
     };
     gl_.glBindVertexArray(quad_vao_);
     gl_.glBindBuffer(kGlArrayBuffer, quad_vbo_);
     gl_.glBufferData(kGlArrayBuffer, sizeof(kFullscreenQuad), kFullscreenQuad, kGlStaticDraw);
-    gl_.glBindTexture(kGlTexture2D, scene_texture_);
-    gl_.glTexParameteri(kGlTexture2D, kGlTextureMinFilter, static_cast<int>(kGlNearest));
-    gl_.glTexParameteri(kGlTexture2D, kGlTextureMagFilter, static_cast<int>(kGlNearest));
-    gl_.glTexImage2D(kGlTexture2D, 0, static_cast<int>(kGlRgba), width_, height_, 0, kGlRgba, kGlUnsignedByte, nullptr);
-    gl_.glViewport(0, 0, width_, height_);
+    gl_.glEnableVertexAttribArray(0u);
+    gl_.glVertexAttribPointer(0u, 2, kGlFloat, 0u, static_cast<int>(4u * sizeof(float)), nullptr);
+    gl_.glEnableVertexAttribArray(1u);
+    gl_.glVertexAttribPointer(
+        1u, 2, kGlFloat, 0u, static_cast<int>(4u * sizeof(float)),
+        reinterpret_cast<const void*>(2u * sizeof(float)));
+
+    static constexpr float kInitPoint[2] = {0.0f, 0.0f};
+    gl_.glBindVertexArray(particle_vao_);
+    gl_.glBindBuffer(kGlArrayBuffer, particle_vbo_);
+    gl_.glBufferData(kGlArrayBuffer, sizeof(kInitPoint), kInitPoint, kGlDynamicDraw);
+    gl_.glEnableVertexAttribArray(0u);
+    gl_.glVertexAttribPointer(0u, 2, kGlFloat, 0u, static_cast<int>(2u * sizeof(float)), nullptr);
+    gl_.glBindVertexArray(0u);
+
+    const auto setup_tex = [&](unsigned int tex) {
+        gl_.glBindTexture(kGlTexture2D, tex);
+        gl_.glTexParameteri(kGlTexture2D, kGlTextureMinFilter, static_cast<int>(kGlNearest));
+        gl_.glTexParameteri(kGlTexture2D, kGlTextureMagFilter, static_cast<int>(kGlNearest));
+        gl_.glTexParameteri(kGlTexture2D, kGlTextureWrapS, static_cast<int>(kGlClampToEdge));
+        gl_.glTexParameteri(kGlTexture2D, kGlTextureWrapT, static_cast<int>(kGlClampToEdge));
+        gl_.glTexImage2D(kGlTexture2D, 0, static_cast<int>(kGlRgba8), width_, height_, 0, kGlRgba, kGlUnsignedByte, nullptr);
+    };
+    setup_tex(scene_texture_);
+    setup_tex(lit_texture_);
+    setup_tex(post_texture_);
+
+    gl_.glBindFramebuffer(kGlFramebuffer, lit_fbo_);
+    gl_.glFramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D, lit_texture_, 0);
+    const unsigned int lit_status = gl_.glCheckFramebufferStatus(kGlFramebuffer);
+
+    gl_.glBindFramebuffer(kGlFramebuffer, post_fbo_);
+    gl_.glFramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D, post_texture_, 0);
+    const unsigned int post_status = gl_.glCheckFramebufferStatus(kGlFramebuffer);
+    gl_.glBindFramebuffer(kGlFramebuffer, 0u);
+
+    if (lit_status != kGlFramebufferComplete || post_status != kGlFramebufferComplete) {
+        activate_software_fallback("OpenGL 3.3 FBO incomplete; falling back to software");
+        return true;
+    }
+
+    last_gl_error_ = gl_.glGetError();
     return true;
 }
 
@@ -536,19 +646,24 @@ bool OpenGl33RenderBackend::set_shader_preset(const ClassicShaderPreset& preset)
 }
 
 bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
-    if (!software_backend_.execute(commands)) {
-        return false;
-    }
     if (fallback_active_) {
-        return true;
+        return software_backend_.execute(commands);
+    }
+    if (!software_backend_.execute_base_geometry_only(commands)) {
+        return false;
     }
 
     EnvironmentLightingState env{};
+    float cam_x = 0.0f;
+    float cam_y = 0.0f;
     std::vector<RenderPointLightPayload> lights;
     std::vector<RenderParticlePayload> particles;
     commands.for_each([&](const RenderCommand& cmd) {
         if (cmd.type == RenderCommandType::set_environment_lighting) {
             env = cmd.lighting;
+        } else if (cmd.type == RenderCommandType::set_camera_offset) {
+            cam_x = cmd.camera_offset.offset_x;
+            cam_y = cmd.camera_offset.offset_y;
         } else if (cmd.type == RenderCommandType::add_point_light && lights.size() < kMaxGpuPointLights) {
             lights.push_back(cmd.point_light);
         } else if (cmd.type == RenderCommandType::draw_particle) {
@@ -556,17 +671,19 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         }
     });
 
-    const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(false);
+    // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
+    const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);
+    gl_.glActiveTexture(kGlTexture0);
+    gl_.glBindTexture(kGlTexture2D, scene_texture_);
+    gl_.glTexSubImage2D(kGlTexture2D, 0, 0, 0, width_, height_, kGlRgba, kGlUnsignedByte, rgba_upload.data());
+
+    // Pass 1: 2D ambient & multi-point-light shader pass into lit_fbo_.
+    gl_.glBindFramebuffer(kGlFramebuffer, lit_fbo_);
     gl_.glViewport(0, 0, width_, height_);
     gl_.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     gl_.glClear(kGlColorBufferBit);
-
-    gl_.glBindTexture(kGlTexture2D, scene_texture_);
-    gl_.glTexSubImage2D(kGlTexture2D, 0, 0, 0, width_, height_, kGlRgba, kGlUnsignedByte, rgba_upload.data());
-    gl_.glBindVertexArray(quad_vao_);
-
-    // Pass 1: 2D ambient & multi-point-light shader pass.
     gl_.glDisable(kGlBlend);
+    gl_.glBindVertexArray(quad_vao_);
     gl_.glUseProgram(lighting_program_);
     gl_.glUniform1i(gl_.glGetUniformLocation(lighting_program_, "uSceneTex"), 0);
     gl_.glUniform2f(gl_.glGetUniformLocation(lighting_program_, "uCanvasSize"),
@@ -584,24 +701,29 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         std::snprintf(pos_name, sizeof(pos_name), "uLightPosRadius[%u]", static_cast<unsigned>(i));
         std::snprintf(col_name, sizeof(col_name), "uLightColorIntensity[%u]", static_cast<unsigned>(i));
         gl_.glUniform4f(gl_.glGetUniformLocation(lighting_program_, pos_name),
-            lights[i].x, lights[i].y, lights[i].radius, 0.0f);
+            lights[i].x + cam_x, lights[i].y + cam_y, lights[i].radius, 0.0f);
         gl_.glUniform4f(gl_.glGetUniformLocation(lighting_program_, col_name),
             lights[i].r, lights[i].g, lights[i].b, lights[i].intensity);
     }
     gl_.glDrawArrays(kGlTriangles, 0, 6);
     ++lighting_pass_count_;
 
-    // Pass 2: Additive particle pass.
+    // Pass 2: Additive particle pass into lit_fbo_.
     if (!particles.empty()) {
         gl_.glEnable(kGlBlend);
+        gl_.glEnable(kGlProgramPointSize);
+        gl_.glBindVertexArray(particle_vao_);
+        gl_.glBindBuffer(kGlArrayBuffer, particle_vbo_);
         gl_.glUseProgram(particle_program_);
         gl_.glUniform2f(gl_.glGetUniformLocation(particle_program_, "uCanvasSize"),
             static_cast<float>(width_), static_cast<float>(height_));
         for (const RenderParticlePayload& pt : particles) {
+            const float pos[2] = {pt.x + cam_x, pt.y + cam_y};
+            gl_.glBufferData(kGlArrayBuffer, sizeof(pos), pos, kGlDynamicDraw);
             if (pt.additive) {
                 gl_.glBlendFunc(kGlSrcAlpha, kGlOne);
             } else {
-                gl_.glBlendFunc(kGlSrcAlpha, 0x0303u);
+                gl_.glBlendFunc(kGlSrcAlpha, kGlOneMinusSrcAlpha);
             }
             gl_.glUniform1f(gl_.glGetUniformLocation(particle_program_, "uPointSize"), pt.size_px);
             gl_.glUniform4f(gl_.glGetUniformLocation(particle_program_, "uParticleColor"),
@@ -611,11 +733,15 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
                 static_cast<float>(pt.color.a) / 255.0f);
             gl_.glDrawArrays(kGlPoints, 0, 1);
         }
+        gl_.glDisable(kGlProgramPointSize);
         gl_.glDisable(kGlBlend);
         ++particle_pass_count_;
     }
 
-    // Pass 3: ClassicShaderPreset GLSL 330 post-processing pass.
+    // Pass 3: ClassicShaderPreset GLSL 330 post-processing pass from lit_texture_ into post_fbo_.
+    gl_.glBindFramebuffer(kGlFramebuffer, post_fbo_);
+    gl_.glBindTexture(kGlTexture2D, lit_texture_);
+    gl_.glBindVertexArray(quad_vao_);
     gl_.glUseProgram(postprocess_program_);
     gl_.glUniform1i(gl_.glGetUniformLocation(postprocess_program_, "uTexture"), 0);
     gl_.glUniform2f(gl_.glGetUniformLocation(postprocess_program_, "uSourceSize"),
@@ -641,11 +767,37 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     gl_.glDrawArrays(kGlTriangles, 0, 6);
     ++postprocess_pass_count_;
 
-    return true;
+    // Read back rendered pixels from post_fbo_ into top-down gpu_readback_surface_.
+    std::vector<std::uint8_t> bottom_up(
+        static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * 4u, 0u);
+    gl_.glReadPixels(0, 0, width_, height_, kGlRgba, kGlUnsignedByte, bottom_up.data());
+    gl_.glBindFramebuffer(kGlFramebuffer, 0u);
+
+    const std::size_t row_bytes = static_cast<std::size_t>(width_) * 4u;
+    for (int y = 0; y < height_; ++y) {
+        const std::uint8_t* src_row = bottom_up.data() + static_cast<std::size_t>(height_ - 1 - y) * row_bytes;
+        std::uint8_t* dst_row = gpu_readback_surface_.row_bytes(y);
+        if (format_ == ClassicPixelFormat::rgba8888) {
+            std::memcpy(dst_row, src_row, row_bytes);
+        } else {
+            for (int x = 0; x < width_; ++x) {
+                dst_row[static_cast<std::size_t>(x) * 4u + 0u] = src_row[static_cast<std::size_t>(x) * 4u + 2u];
+                dst_row[static_cast<std::size_t>(x) * 4u + 1u] = src_row[static_cast<std::size_t>(x) * 4u + 1u];
+                dst_row[static_cast<std::size_t>(x) * 4u + 2u] = src_row[static_cast<std::size_t>(x) * 4u + 0u];
+                dst_row[static_cast<std::size_t>(x) * 4u + 3u] = src_row[static_cast<std::size_t>(x) * 4u + 3u];
+            }
+        }
+    }
+
+    last_gl_error_ = gl_.glGetError();
+    return last_gl_error_ == 0u;
 }
 
 const ClassicRgbaSurface* OpenGl33RenderBackend::present_surface() const noexcept {
-    return software_backend_.present_surface();
+    if (fallback_active_) {
+        return software_backend_.present_surface();
+    }
+    return gpu_readback_surface_.empty() ? nullptr : &gpu_readback_surface_;
 }
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind) {

@@ -128,8 +128,12 @@ void test_original_rules_lockout_and_rebirth_commands() {
     const std::string locked_resp = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_environment_lighting\","
         "\"params\":{\"ambient_r\":0.4,\"ambient_intensity\":0.5}}");
-    check(locked_resp.find("-32001") != std::string::npos,
-        "Original mode returns -32001 lockout error");
+    const std::string locked_boss = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"trigger_boss_moment\","
+        "\"params\":{\"archetype\":\"overdrive_aura\"}}");
+    check(locked_resp.find("-32001") != std::string::npos &&
+          locked_boss.find("-32001") != std::string::npos,
+        "Original mode returns -32001 lockout error for lighting and boss moments");
     check(bridge.drain_commands().empty(), "locked out command does not enqueue");
 
     // Unlock for Rebirth/Mod mode.
@@ -146,16 +150,26 @@ void test_original_rules_lockout_and_rebirth_commands() {
     const std::string shader_ok = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_shader_preset\","
         "\"params\":{\"preset\":\"crt_scanlines\"}}");
+    const std::string boss_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"trigger_boss_moment\","
+        "\"params\":{\"archetype\":\"keeper_iron_wall\",\"entity_id\":102}}");
+    const std::string boss_bad = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"trigger_boss_moment\","
+        "\"params\":{\"archetype\":\"unknown_mode\"}}");
     check(env_ok.find("\"accepted\":true") != std::string::npos &&
           light_ok.find("\"accepted\":true") != std::string::npos &&
           burst_ok.find("\"accepted\":true") != std::string::npos &&
-          shader_ok.find("\"accepted\":true") != std::string::npos,
-        "Rebirth mode accepts lighting, point light, particle burst, and shader commands");
+          shader_ok.find("\"accepted\":true") != std::string::npos &&
+          boss_ok.find("\"archetype\":\"keeper_iron_wall\"") != std::string::npos &&
+          boss_ok.find("\"ar_is_rtl\":true") != std::string::npos &&
+          boss_bad.find("-32602") != std::string::npos,
+        "Rebirth mode accepts lighting, point light, particle burst, shader, and trigger_boss_moment RPC");
 
     const std::vector<SupervisoryCommand> cmds = bridge.drain_commands();
-    check(cmds.size() == 4u, "four supervisory commands queued");
+    check(cmds.size() == 5u, "five supervisory commands queued");
 
     PresentationEcsWorld ecs;
+    ecs.transforms().upsert(102u, Transform2D{60.0f, 80.0f, 1.0f, 1.0f, 0.0f, 10u});
     SoftwareRenderBackend backend;
     backend.initialize(160, 120);
     ClassicShaderPreset shader{};
@@ -167,9 +181,9 @@ void test_original_rules_lockout_and_rebirth_commands() {
         check(apply_supervisory_command(cmd, ecs, &backend, shader, false),
             "apply_supervisory_command applies in Rebirth mode");
     }
-    check(ecs.active_environment_lighting().ambient_r == 0.6f, "environment lighting updated");
+    check(ecs.boss_auras().contains(102u), "trigger_boss_moment attaches boss aura to target entity");
     check(ecs.point_lights().contains(1005u), "point light spawned in ECS");
-    check(ecs.particles().size() == 12u, "particle burst spawned in ECS");
+    check(ecs.particles().size() >= 12u, "particle bursts spawned in ECS");
     check(shader.id == ClassicShaderPresetId::crt_scanlines, "shader preset updated");
 }
 

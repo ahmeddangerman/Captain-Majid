@@ -404,6 +404,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
     initialized_ = true;
     frame_active_ = false;
     last_rebirth_fx_allowed_ = !config.original_rules_locked;
+    active_boss_banner_.reset();
     return true;
 }
 
@@ -416,6 +417,7 @@ void ClassicHostFoundationRuntime::shutdown() noexcept {
     ecs_.reset();
     persistent_arena_.reset_match();
     frame_scratch_.reset();
+    active_boss_banner_.reset();
     initialized_ = false;
     frame_active_ = false;
 }
@@ -514,10 +516,36 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
     supervisory_->poll();
     const std::vector<SupervisoryCommand> cmds = supervisory_->drain_commands();
     for (const SupervisoryCommand& cmd : cmds) {
-        apply_supervisory_command(
-            cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked);
+        if (apply_supervisory_command(
+                cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked) &&
+            cmd.kind == SupervisoryCommandKind::trigger_boss_moment) {
+            active_boss_banner_ = agy::builtin_boss_moment_archetype(cmd.boss_moment.archetype).banner;
+        }
     }
     return cmds.size();
+}
+
+bool ClassicHostFoundationRuntime::trigger_boss_moment_archetype(
+    agy::BossMomentArchetype archetype,
+    EntityId target_entity) {
+    if (!initialized_ || config_.original_rules_locked) {
+        return false;
+    }
+    agy::BossMomentBannerText banner{};
+    if (!agy::apply_boss_moment_archetype(archetype, ecs_, target_entity, true, &banner)) {
+        return false;
+    }
+    active_boss_banner_ = banner;
+    return true;
+}
+
+bool ClassicHostFoundationRuntime::trigger_weather_effect(
+    StadiumWeatherKind kind,
+    float intensity) {
+    if (!initialized_ || config_.original_rules_locked) {
+        return false;
+    }
+    return ecs_.apply_weather_effect(kind, intensity, true);
 }
 
 bool ClassicHostFoundationRuntime::render_fx_and_lighting(

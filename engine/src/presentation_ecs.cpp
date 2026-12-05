@@ -806,6 +806,7 @@ void PresentationEcsWorld::reset() noexcept {
     camera_impulses_.clear();
     boss_auras_.clear();
     particles_.clear();
+    weather_ = StadiumWeatherState{};
     visual_rng_state_ = 0x9E3779B9u;
     sync_count_ = 0u;
 
@@ -897,6 +898,7 @@ void PresentationEcsWorld::sync_from_simulation(
         environment_lights_.upsert(kEnvironmentEntityId, EnvironmentLightingState{});
         camera_impulses_.upsert(kCameraEntityId, CameraImpulse{});
         boss_auras_.clear();
+        weather_ = StadiumWeatherState{};
         step_presentation(dt_sec);
         return;
     }
@@ -966,9 +968,94 @@ void PresentationEcsWorld::sync_from_step_result(
     sync_from_simulation(result.state, result.events, dt_sec, allow_rebirth_fx);
 }
 
+bool PresentationEcsWorld::apply_weather_effect(
+    StadiumWeatherKind kind,
+    float intensity,
+    bool allow_rebirth_fx) {
+    if (!allow_rebirth_fx) {
+        return false;
+    }
+    const float clamped = clamp01(intensity);
+    weather_.kind = kind;
+    weather_.intensity = clamped;
+    weather_.phase_sec = 0.0f;
+
+    EnvironmentLightingState env = active_environment_lighting();
+    switch (kind) {
+        case StadiumWeatherKind::clear:
+            env.ambient_r = 1.0f;
+            env.ambient_g = 1.0f;
+            env.ambient_b = 1.0f;
+            env.ambient_intensity = 1.0f;
+            env.desaturate = 0.0f;
+            env.vignette_boost = 0.0f;
+            break;
+        case StadiumWeatherKind::stadium_rain:
+            weather_.wind_x = -36.0f * clamped;
+            env.ambient_r = 0.65f;
+            env.ambient_g = 0.75f;
+            env.ambient_b = 0.95f;
+            env.ambient_intensity = 0.78f;
+            env.desaturate = 0.18f * clamped;
+            env.vignette_boost = 0.20f * clamped;
+            for (std::uint32_t i = 0u; i < 24u; ++i) {
+                if (particles_.size() >= kMaxActivePresentationParticles) {
+                    break;
+                }
+                particles_.x.push_back(next_unit_float() * 256.0f);
+                particles_.y.push_back(next_unit_float() * 200.0f);
+                particles_.vx.push_back(weather_.wind_x);
+                particles_.vy.push_back(180.0f + next_unit_float() * 80.0f);
+                particles_.age_sec.push_back(0.0f);
+                particles_.lifetime_sec.push_back(0.65f);
+                particles_.size_px.push_back(1.5f);
+                particles_.color_start_rgba.push_back(0x90C8FFFFu);
+                particles_.color_end_rgba.push_back(0x5088D880u);
+                particles_.additive.push_back(0u);
+            }
+            break;
+        case StadiumWeatherKind::dusk_floodlights:
+            env.ambient_r = 0.58f;
+            env.ambient_g = 0.52f;
+            env.ambient_b = 0.72f;
+            env.ambient_intensity = 0.70f;
+            env.vignette_boost = 0.30f * clamped;
+            break;
+        case StadiumWeatherKind::golden_overdrive:
+            env.ambient_r = 1.15f;
+            env.ambient_g = 0.96f;
+            env.ambient_b = 0.72f;
+            env.ambient_intensity = 1.05f;
+            env.vignette_boost = 0.25f * clamped;
+            break;
+    }
+    environment_lights_.upsert(kEnvironmentEntityId, env);
+    return true;
+}
+
 void PresentationEcsWorld::step_presentation(float dt_sec) {
     if (dt_sec <= 0.0f) {
         return;
+    }
+
+    if (weather_.kind == StadiumWeatherKind::stadium_rain && weather_.intensity > 0.01f) {
+        weather_.phase_sec += dt_sec;
+        const std::uint32_t drops = static_cast<std::uint32_t>(std::max(1.0f, std::round(4.0f * weather_.intensity)));
+        for (std::uint32_t i = 0u; i < drops; ++i) {
+            if (particles_.size() >= kMaxActivePresentationParticles) {
+                break;
+            }
+            particles_.x.push_back(next_unit_float() * 256.0f);
+            particles_.y.push_back(next_unit_float() * 24.0f);
+            particles_.vx.push_back(weather_.wind_x);
+            particles_.vy.push_back(180.0f + next_unit_float() * 80.0f);
+            particles_.age_sec.push_back(0.0f);
+            particles_.lifetime_sec.push_back(0.65f);
+            particles_.size_px.push_back(1.5f);
+            particles_.color_start_rgba.push_back(0x90C8FFFFu);
+            particles_.color_end_rgba.push_back(0x5088D880u);
+            particles_.additive.push_back(0u);
+        }
     }
 
     // 1. Integrate Velocity2D onto matching Transform2D entities.

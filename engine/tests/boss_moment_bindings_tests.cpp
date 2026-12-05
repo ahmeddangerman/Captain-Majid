@@ -96,11 +96,56 @@ void test_boss_moment_script_vm_pack_and_ecs_binding() {
         "environment lighting applied to ECS");
 }
 
+void test_archetypes_weather_and_trilingual_banners() {
+    ScriptHookRegistry arch_reg;
+    ScriptError err;
+    check(arch_reg.load(boss_moment_archetype_pack(), err),
+        "boss_moment_archetype_pack compiles cleanly in ScriptHookRegistry");
+
+    const BossMomentArchetype all_arch[4] = {
+        BossMomentArchetype::overdrive_aura,
+        BossMomentArchetype::floodlight_surge,
+        BossMomentArchetype::keeper_iron_wall,
+        BossMomentArchetype::stadium_rain
+    };
+
+    for (BossMomentArchetype a : all_arch) {
+        const auto preset = builtin_boss_moment_archetype(a);
+        BossMomentArchetype parsed = BossMomentArchetype::overdrive_aura;
+        check(parse_boss_moment_archetype(preset.id, parsed) && parsed == a,
+            "archetype name round-trips");
+        check(!preset.banner.en.empty() && !preset.banner.ar.empty() &&
+              !preset.banner.ja.empty() && preset.banner.ar_is_rtl,
+            "trilingual EN/AR(RTL)/JA banner metadata populated");
+
+        PresentationEcsWorld ecs;
+        ecs.transforms().upsert(kBallEntityId, Transform2D{128.0f, 120.0f, 1.0f, 1.0f, 0.0f, 10u});
+        BossMomentBannerText banner{};
+        check(!apply_boss_moment_archetype(a, ecs, kBallEntityId, false, &banner),
+            "Original mode locks out archetype FX");
+        check(apply_boss_moment_archetype(a, ecs, kBallEntityId, true, &banner),
+            "Rebirth mode applies archetype FX");
+        check(banner.en == preset.banner.en, "banner returned on apply");
+    }
+
+    PresentationEcsWorld rain_ecs;
+    check(!rain_ecs.apply_weather_effect(StadiumWeatherKind::stadium_rain, 1.0f, false),
+        "Original mode locks out stadium rain weather");
+    check(rain_ecs.apply_weather_effect(StadiumWeatherKind::stadium_rain, 1.0f, true),
+        "Rebirth mode enables stadium rain weather");
+    check(rain_ecs.weather_state().kind == StadiumWeatherKind::stadium_rain &&
+          rain_ecs.particles().size() >= 24u,
+        "stadium rain spawns rain streak particles");
+    rain_ecs.step_presentation(0.05f);
+    check(rain_ecs.particles().size() >= 24u, "rain weather sustains drops across presentation step");
+}
+
 } // namespace
 
 int main() {
     try {
         test_boss_moment_script_vm_pack_and_ecs_binding();
+        test_archetypes_weather_and_trilingual_banners();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

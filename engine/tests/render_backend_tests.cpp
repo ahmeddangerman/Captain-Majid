@@ -1,9 +1,16 @@
 #include "captain/render_backend.hpp"
 
 #include <cstring>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -111,6 +118,22 @@ void CAPTAIN_GL_APIENTRY mock_glDrawArrays(unsigned int mode, int, int) {
         ++g_mock_gl->draw_points_calls;
     }
 }
+void CAPTAIN_GL_APIENTRY mock_glEnableVertexAttribArray(unsigned int) {}
+void CAPTAIN_GL_APIENTRY mock_glVertexAttribPointer(unsigned int, int, unsigned int, unsigned char, int, const void*) {}
+void CAPTAIN_GL_APIENTRY mock_glActiveTexture(unsigned int) {}
+void CAPTAIN_GL_APIENTRY mock_glGenFramebuffers(int n, unsigned int* fbos) {
+    for (int i = 0; i < n; ++i) { fbos[i] = g_mock_gl->next_id++; }
+}
+void CAPTAIN_GL_APIENTRY mock_glBindFramebuffer(unsigned int, unsigned int) {}
+void CAPTAIN_GL_APIENTRY mock_glFramebufferTexture2D(unsigned int, unsigned int, unsigned int, unsigned int, int) {}
+void CAPTAIN_GL_APIENTRY mock_glDeleteFramebuffers(int, const unsigned int*) {}
+unsigned int CAPTAIN_GL_APIENTRY mock_glCheckFramebufferStatus(unsigned int) { return 0x8CD5u; }
+void CAPTAIN_GL_APIENTRY mock_glReadPixels(int, int, int w, int h, unsigned int, unsigned int, void* pixels) {
+    if (pixels != nullptr && w > 0 && h > 0) {
+        std::memset(pixels, 0x80, static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
+    }
+}
+unsigned int CAPTAIN_GL_APIENTRY mock_glGetError() { return 0u; }
 
 Gl33FunctionTable make_mock_gl33_table() {
     Gl33FunctionTable t{};
@@ -152,6 +175,16 @@ Gl33FunctionTable make_mock_gl33_table() {
     t.glClearColor = mock_glClearColor;
     t.glClear = mock_glClear;
     t.glDrawArrays = mock_glDrawArrays;
+    t.glEnableVertexAttribArray = mock_glEnableVertexAttribArray;
+    t.glVertexAttribPointer = mock_glVertexAttribPointer;
+    t.glActiveTexture = mock_glActiveTexture;
+    t.glGenFramebuffers = mock_glGenFramebuffers;
+    t.glBindFramebuffer = mock_glBindFramebuffer;
+    t.glFramebufferTexture2D = mock_glFramebufferTexture2D;
+    t.glDeleteFramebuffers = mock_glDeleteFramebuffers;
+    t.glCheckFramebufferStatus = mock_glCheckFramebufferStatus;
+    t.glReadPixels = mock_glReadPixels;
+    t.glGetError = mock_glGetError;
     return t;
 }
 
@@ -184,7 +217,6 @@ void test_render_command_list_and_software_lighting_particles() {
     check(lit_center.b > dark_corner.b && lit_center.r > dark_corner.r,
         "point light + additive particle brighten center vs ambient-dimmed corner");
 
-    // Verify CRT shader preset applies cleanly.
     check(sw.set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crt_scanlines)),
         "crt_scanlines preset accepted");
     check(sw.execute(cmds), "software backend executes CRT post-process");
@@ -248,10 +280,209 @@ void test_opengl33_graceful_fallback_and_mock_gl33_passes() {
     scratch.end_frame();
 }
 
+void test_real_hardware_gpu_opengl33_if_available() {
+#ifdef _WIN32
+    HMODULE ogl = LoadLibraryA("opengl32.dll");
+    HMODULE user32 = LoadLibraryA("user32.dll");
+    HMODULE gdi32 = LoadLibraryA("gdi32.dll");
+    if (ogl == nullptr || user32 == nullptr || gdi32 == nullptr) {
+        std::cout << "[GPU_GL33_SKIP] opengl32/user32/gdi32 unavailable\n";
+        return;
+    }
+
+    using RegisterClassExAFn = ATOM(WINAPI*)(const WNDCLASSEXA*);
+    using UnregisterClassAFn = BOOL(WINAPI*)(LPCSTR, HINSTANCE);
+    using CreateWindowExAFn = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+    using DestroyWindowFn = BOOL(WINAPI*)(HWND);
+    using GetDCFn = HDC(WINAPI*)(HWND);
+    using ReleaseDCFn = int(WINAPI*)(HWND, HDC);
+    using DefWindowProcAFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
+    using ChoosePixelFormatFn = int(WINAPI*)(HDC, const PIXELFORMATDESCRIPTOR*);
+    using SetPixelFormatFn = BOOL(WINAPI*)(HDC, int, const PIXELFORMATDESCRIPTOR*);
+
+    auto p_RegisterClassExA = reinterpret_cast<RegisterClassExAFn>(
+        reinterpret_cast<void*>(GetProcAddress(user32, "RegisterClassExA")));
+    auto p_UnregisterClassA = reinterpret_cast<UnregisterClassAFn>(
+        reinterpret_cast<void*>(GetProcAddress(user32, "UnregisterClassA")));
+    auto p_CreateWindowExA = reinterpret_cast<CreateWindowExAFn>(
+        reinterpret_cast<void*>(GetProcAddress(user32, "CreateWindowExA")));
+    auto p_DestroyWindow = reinterpret_cast<DestroyWindowFn>(
+        reinterpret_cast<void*>(GetProcAddress(user32, "DestroyWindow")));
+    auto p_GetDC = reinterpret_cast<GetDCFn>(
+        reinterpret_cast<void*>(GetProcAddress(user32, "GetDC")));
+    auto p_ReleaseDC = reinterpret_cast<ReleaseDCFn>(
+        reinterpret_cast<void*>(GetProcAddress(user32, "ReleaseDC")));
+    auto p_DefWindowProcA = reinterpret_cast<DefWindowProcAFn>(
+        reinterpret_cast<void*>(GetProcAddress(user32, "DefWindowProcA")));
+    auto p_ChoosePixelFormat = reinterpret_cast<ChoosePixelFormatFn>(
+        reinterpret_cast<void*>(GetProcAddress(gdi32, "ChoosePixelFormat")));
+    auto p_SetPixelFormat = reinterpret_cast<SetPixelFormatFn>(
+        reinterpret_cast<void*>(GetProcAddress(gdi32, "SetPixelFormat")));
+
+    using WglCreateContextFn = HGLRC(WINAPI*)(HDC);
+    using WglDeleteContextFn = BOOL(WINAPI*)(HGLRC);
+    using WglMakeCurrentFn = BOOL(WINAPI*)(HDC, HGLRC);
+    using WglGetProcAddressFn = PROC(WINAPI*)(LPCSTR);
+    using WglCreateContextAttribsArbFn = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
+
+    auto p_wglCreateContext = reinterpret_cast<WglCreateContextFn>(
+        reinterpret_cast<void*>(GetProcAddress(ogl, "wglCreateContext")));
+    auto p_wglDeleteContext = reinterpret_cast<WglDeleteContextFn>(
+        reinterpret_cast<void*>(GetProcAddress(ogl, "wglDeleteContext")));
+    auto p_wglMakeCurrent = reinterpret_cast<WglMakeCurrentFn>(
+        reinterpret_cast<void*>(GetProcAddress(ogl, "wglMakeCurrent")));
+    auto p_wglGetProcAddress = reinterpret_cast<WglGetProcAddressFn>(
+        reinterpret_cast<void*>(GetProcAddress(ogl, "wglGetProcAddress")));
+
+    if (p_RegisterClassExA == nullptr || p_UnregisterClassA == nullptr ||
+        p_CreateWindowExA == nullptr || p_DestroyWindow == nullptr ||
+        p_GetDC == nullptr || p_ReleaseDC == nullptr || p_DefWindowProcA == nullptr ||
+        p_ChoosePixelFormat == nullptr || p_SetPixelFormat == nullptr ||
+        p_wglCreateContext == nullptr || p_wglDeleteContext == nullptr ||
+        p_wglMakeCurrent == nullptr || p_wglGetProcAddress == nullptr) {
+        std::cout << "[GPU_GL33_SKIP] WGL/Win32 entry points unavailable\n";
+        return;
+    }
+
+    WNDCLASSEXA wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_OWNDC;
+    wc.lpfnWndProc = p_DefWindowProcA;
+    wc.hInstance = GetModuleHandleA(nullptr);
+    wc.lpszClassName = "CaptainGl33ProbeClass";
+    p_RegisterClassExA(&wc);
+
+    HWND hwnd = p_CreateWindowExA(
+        0, wc.lpszClassName, "GL33Probe", WS_OVERLAPPEDWINDOW,
+        0, 0, 128, 128, nullptr, nullptr, wc.hInstance, nullptr);
+    if (hwnd == nullptr) {
+        p_UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        std::cout << "[GPU_GL33_SKIP] hidden probe window unavailable\n";
+        return;
+    }
+    HDC hdc = p_GetDC(hwnd);
+
+    PIXELFORMATDESCRIPTOR pfd{};
+    pfd.nSize = sizeof(pfd);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 32;
+    pfd.cDepthBits = 24;
+    pfd.iLayerType = PFD_MAIN_PLANE;
+
+    const int pf = p_ChoosePixelFormat(hdc, &pfd);
+    if (pf == 0 || !p_SetPixelFormat(hdc, pf, &pfd)) {
+        p_ReleaseDC(hwnd, hdc);
+        p_DestroyWindow(hwnd);
+        p_UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        std::cout << "[GPU_GL33_SKIP] pixel format unavailable\n";
+        return;
+    }
+
+    HGLRC legacy_ctx = p_wglCreateContext(hdc);
+    if (legacy_ctx == nullptr || !p_wglMakeCurrent(hdc, legacy_ctx)) {
+        if (legacy_ctx != nullptr) {
+            p_wglDeleteContext(legacy_ctx);
+        }
+        p_ReleaseDC(hwnd, hdc);
+        p_DestroyWindow(hwnd);
+        p_UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        std::cout << "[GPU_GL33_SKIP] legacy WGL context failed\n";
+        return;
+    }
+
+    auto p_wglCreateContextAttribsARB = reinterpret_cast<WglCreateContextAttribsArbFn>(
+        reinterpret_cast<void*>(p_wglGetProcAddress("wglCreateContextAttribsARB")));
+
+    HGLRC core_ctx = nullptr;
+    if (p_wglCreateContextAttribsARB != nullptr) {
+        constexpr int kWglContextMajorVersionArb = 0x2091;
+        constexpr int kWglContextMinorVersionArb = 0x2092;
+        constexpr int kWglContextProfileMaskArb = 0x9126;
+        constexpr int kWglContextCoreProfileBitArb = 0x00000001;
+        const int attribs[] = {
+            kWglContextMajorVersionArb, 3,
+            kWglContextMinorVersionArb, 3,
+            kWglContextProfileMaskArb, kWglContextCoreProfileBitArb,
+            0
+        };
+        core_ctx = p_wglCreateContextAttribsARB(hdc, nullptr, attribs);
+    }
+
+    if (core_ctx == nullptr || !p_wglMakeCurrent(hdc, core_ctx)) {
+        if (core_ctx != nullptr) {
+            p_wglDeleteContext(core_ctx);
+        }
+        p_wglMakeCurrent(nullptr, nullptr);
+        p_wglDeleteContext(legacy_ctx);
+        p_ReleaseDC(hwnd, hdc);
+        p_DestroyWindow(hwnd);
+        p_UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        std::cout << "[GPU_GL33_SKIP] OpenGL 3.3 Core context unavailable in headless session\n";
+        return;
+    }
+    p_wglDeleteContext(legacy_ctx);
+
+    // Run real hardware GPU OpenGL 3.3 Core backend!
+    {
+        FrameScratchArena scratch(65536u);
+        scratch.begin_frame();
+
+        RenderCommandList cmds(scratch);
+        cmds.push_clear(ClassicRgbaColor{60u, 110u, 70u, 255u});
+        cmds.push_environment_lighting(EnvironmentLightingState{
+            0.35f, 0.40f, 0.55f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f});
+        cmds.push_point_light(RenderPointLightPayload{64.0f, 64.0f, 36.0f, 1.6f, 1.0f, 0.9f, 0.7f});
+        cmds.push_particle(RenderParticlePayload{64.0f, 64.0f, 5.0f, ClassicRgbaColor{120u, 140u, 255u, 255u}, true});
+
+        OpenGl33RenderBackend gpu;
+        check(!gpu.is_using_software_fallback(), "real GL 3.3 Core context active without SW fallback");
+        check(gpu.capabilities().hardware_accelerated, "GPU reports hardware_accelerated=true");
+        check(gpu.initialize(128, 128, ClassicPixelFormat::rgba8888), "real GPU backend initializes");
+        check(!gpu.is_using_software_fallback(), "GLSL 330 shaders compiled & FBOs complete on real GPU");
+        check(gpu.compiled_shader_count() == 3u, "compiled 3 GLSL 330 Core shader programs on real GPU");
+        check(gpu.execute(cmds), "real GPU OpenGL 3.3 Core execute succeeded");
+        check(gpu.last_gl_error() == 0u, "real GPU glGetError() == 0");
+
+        const ClassicRgbaSurface* gpu_surf = gpu.present_surface();
+        check(gpu_surf != nullptr && !gpu_surf->empty(), "real GPU readback surface valid");
+        if (gpu_surf != nullptr) {
+            const ClassicRgbaColor lit_center = gpu_surf->get_pixel(64, 64);
+            const ClassicRgbaColor dark_corner = gpu_surf->get_pixel(4, 4);
+            check(lit_center.b > dark_corner.b && lit_center.r > dark_corner.r,
+                "real GPU point light + additive particle brighten center vs dark stadium corner");
+        }
+
+        check(gpu.set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crt_scanlines)),
+            "real GPU compiles crt_scanlines GLSL 330 preset");
+        check(gpu.execute(cmds) && gpu.last_gl_error() == 0u,
+            "real GPU executes crt_scanlines pass with glGetError() == 0");
+
+        std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
+        scratch.end_frame();
+    }
+
+    p_wglMakeCurrent(nullptr, nullptr);
+    p_wglDeleteContext(core_ctx);
+    p_ReleaseDC(hwnd, hdc);
+    p_DestroyWindow(hwnd);
+    p_UnregisterClassA(wc.lpszClassName, wc.hInstance);
+#else
+    std::cout << "[GPU_GL33_SKIP] POSIX headless test uses mock GL 3.3 + software fallback\n";
+#endif
+}
+
 } // namespace
 
 int main() {
-    test_render_command_list_and_software_lighting_particles();
-    test_opengl33_graceful_fallback_and_mock_gl33_passes();
-    return g_checks > 0u ? 0 : 1;
+    try {
+        test_render_command_list_and_software_lighting_particles();
+        test_opengl33_graceful_fallback_and_mock_gl33_passes();
+        test_real_hardware_gpu_opengl33_if_available();
+        return g_checks > 0u ? 0 : 1;
+    } catch (const std::exception& ex) {
+        std::cerr << "FAIL: " << ex.what() << "\n";
+        return 1;
+    }
 }

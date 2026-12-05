@@ -227,6 +227,7 @@ public:
     bool resize(int width, int height) override;
     bool set_shader_preset(const ClassicShaderPreset& preset) override;
     bool execute(const RenderCommandList& commands) override;
+    bool execute_base_geometry_only(const RenderCommandList& commands);
     const ClassicRgbaSurface* present_surface() const noexcept override;
     std::uint64_t compiled_shader_count() const noexcept override { return 0u; }
 
@@ -302,6 +303,16 @@ struct Gl33FunctionTable {
     void (CAPTAIN_GL_APIENTRY *glClearColor)(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) = nullptr;
     void (CAPTAIN_GL_APIENTRY *glClear)(GLbitfield mask) = nullptr;
     void (CAPTAIN_GL_APIENTRY *glDrawArrays)(GLenum mode, GLint first, GLsizei count) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glEnableVertexAttribArray)(GLuint index) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glVertexAttribPointer)(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void* pointer) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glActiveTexture)(GLenum texture) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glGenFramebuffers)(GLsizei n, GLuint* framebuffers) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glBindFramebuffer)(GLenum target, GLuint framebuffer) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glFramebufferTexture2D)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glDeleteFramebuffers)(GLsizei n, const GLuint* framebuffers) = nullptr;
+    GLenum (CAPTAIN_GL_APIENTRY *glCheckFramebufferStatus)(GLenum target) = nullptr;
+    void (CAPTAIN_GL_APIENTRY *glReadPixels)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels) = nullptr;
+    GLenum (CAPTAIN_GL_APIENTRY *glGetError)(void) = nullptr;
 
     bool is_complete() const noexcept;
 };
@@ -332,6 +343,7 @@ public:
     bool resize(int width, int height) override;
     bool set_shader_preset(const ClassicShaderPreset& preset) override;
     bool execute(const RenderCommandList& commands) override;
+    bool execute_base_geometry_only(const RenderCommandList& commands);
     const ClassicRgbaSurface* present_surface() const noexcept override;
     std::uint64_t compiled_shader_count() const noexcept override { return compiled_shader_count_; }
 
@@ -339,6 +351,7 @@ public:
     std::uint64_t lighting_pass_count() const noexcept { return lighting_pass_count_; }
     std::uint64_t particle_pass_count() const noexcept { return particle_pass_count_; }
     std::uint64_t postprocess_pass_count() const noexcept { return postprocess_pass_count_; }
+    unsigned int last_gl_error() const noexcept { return last_gl_error_; }
 
 private:
     bool compile_all_pipelines();
@@ -362,13 +375,21 @@ private:
     unsigned int postprocess_program_ = 0u;
     unsigned int quad_vao_ = 0u;
     unsigned int quad_vbo_ = 0u;
+    unsigned int particle_vao_ = 0u;
+    unsigned int particle_vbo_ = 0u;
     unsigned int scene_texture_ = 0u;
+    unsigned int lit_fbo_ = 0u;
+    unsigned int lit_texture_ = 0u;
+    unsigned int post_fbo_ = 0u;
+    unsigned int post_texture_ = 0u;
+    unsigned int last_gl_error_ = 0u;
 
     std::uint64_t compiled_shader_count_ = 0u;
     std::uint64_t lighting_pass_count_ = 0u;
     std::uint64_t particle_pass_count_ = 0u;
     std::uint64_t postprocess_pass_count_ = 0u;
 
+    ClassicRgbaSurface gpu_readback_surface_{};
     SoftwareRenderBackend software_backend_{};
 };
 
