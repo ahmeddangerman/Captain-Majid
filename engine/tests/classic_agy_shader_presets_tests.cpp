@@ -2567,6 +2567,52 @@ void test_block62_tactics_formation_and_strategy_card() {
     CHECK(ja_532.offside_label == L"\u30AA\u30F3");
 }
 
+void test_block64_lineup_scouting_overlay() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicBenchState bench{};
+    captain::ClassicMatchFlowState flow{};
+    for (std::uint8_t s = 0u; s < 22u; ++s) {
+        st.session.current.field.roster[s].type = static_cast<std::uint8_t>((s % 20u) + 1u);
+        st.session.current.field.roster[s].level = (s == 21u) ? std::uint8_t{6u} : std::uint8_t{2u};
+    }
+    bench.slots[0] = captain::ClassicBenchEntry{std::uint8_t{12u}, std::uint8_t{2u}, std::uint16_t{500u}};
+    bench.slots[1] = captain::ClassicBenchEntry{std::uint8_t{32u}, std::uint8_t{4u}, std::uint16_t{480u}};
+
+    // 1. Inactive by default without active request or --preview-lineup.
+    const auto idle = extras.build_match_lineup_scouting_view(
+        st, bench, flow, false, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Active Scouting view: 11 Home XI (GK + #10 Captain) vs 11 Rival XI (#21 Ace) + Bench 2/10.
+    const auto en = extras.build_match_lineup_scouting_view(
+        st, bench, flow, true, captain::ClassicLanguage::english);
+    CHECK(en.active && !en.right_to_left);
+    CHECK(en.home_xi.size() == 11u && en.rival_xi.size() == 11u);
+    CHECK(en.home_xi[0].is_gk && en.home_xi[0].pos_tag == L"GK");
+    CHECK(en.home_xi[10].is_captain && en.home_xi[10].role_or_move == L"CAPTAIN");
+    CHECK(en.rival_xi[10].is_rival_ace && en.rival_xi[10].role_or_move == L"RIVAL ACE");
+    CHECK(en.starting_vs_bench_line == L"Starting XI: 11  \u00B7  Bench: 2/10");
+    CHECK(en.display_left_header == en.home_header && en.display_right_header == en.rival_header);
+
+    // 3. Arabic RTL mirrors Your Starting XI to the right and Rival Scouting to the left.
+    const auto ar = extras.build_match_lineup_scouting_view(
+        st, bench, flow, true, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left);
+    CHECK(ar.display_left_header == ar.rival_header && ar.display_right_header == ar.home_header);
+    CHECK(ar.display_left_xi.size() == 11u && ar.display_right_xi.size() == 11u);
+    CHECK(ar.display_right_xi[10].is_captain && ar.display_left_xi[10].is_rival_ace);
+
+    // 4. Japanese labels + --preview-lineup flag.
+    extras.set_preview_lineup(true);
+    CHECK(extras.preview_lineup());
+    const auto ja = extras.build_match_lineup_scouting_view(
+        st, bench, flow, false, captain::ClassicLanguage::japanese);
+    CHECK(ja.active && !ja.right_to_left && ja.home_xi[10].role_or_move == L"\u4E3B\u5C06");
+}
+
 } // namespace
 
 int main() {
@@ -2603,6 +2649,7 @@ int main() {
         test_block58_match_stats_summary_and_rtl_badge();
         test_block60_substitution_and_bench_stamina_overlay();
         test_block62_tactics_formation_and_strategy_card();
+        test_block64_lineup_scouting_overlay();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

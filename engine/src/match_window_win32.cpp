@@ -3120,6 +3120,94 @@ void render(HDC dc,const App& app) {
     }
    }
   }
+  {
+   if(!pbanner.active && !spb.active && !app.extras.preview_xp_card() && !app.extras.preview_match_stats() &&
+      !app.extras.preview_subs() && !app.extras.preview_tactics() && app.extras.preview_lineup()) {
+    const auto lv=app.extras.build_match_lineup_scouting_view(
+     state,app.classic_bench,app.classic_flow,false,language,app.mod_manager.name_overrides(language));
+    if(lv.active) {
+     const bool rtl=lv.right_to_left;
+     const UINT reading=rtl ? DT_RTLREADING : 0;
+     const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+     const UINT centered=DT_TOP|DT_CENTER|reading;
+     const int bx=pitch_left+16,by=pitch_y+12,bw=pitch_w-32,bh=pitch_h-24;
+     fill(dc,bx,by,bw,bh,ink);
+     outline(dc,bx,by,bw,bh,gold,2);
+     outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
+
+     constexpr int pill_w=204;
+     const int hdr_x=rtl ? (bx+14+pill_w+8) : (bx+14);
+     const int hdr_w=std::max(180,bw-28-pill_w-8);
+     const int pill_x=rtl ? (bx+14) : (bx+bw-14-pill_w);
+     label(dc,lv.title,hdr_x,by+8,hdr_w,22,15,gold,true,aligned,true);
+     fill(dc,pill_x,by+7,pill_w,22,RGB(22,74,56));
+     outline(dc,pill_x,by+7,pill_w,22,gold,1);
+     label(dc,lv.stage_diff_pill,pill_x+4,by+10,pill_w-8,16,11,RGB(196,255,214),true,centered,true);
+
+     // Ace Key-Player Scouting Strip
+     const int ace_y=by+33,ace_h=52;
+     fill(dc,bx+14,ace_y,bw-28,ace_h,RGB(22,46,64));
+     outline(dc,bx+14,ace_y,bw-28,ace_h,RGB(96,174,196),1);
+     constexpr int p_sz=44;
+     const int lp_x=bx+18,rp_x=bx+bw-18-p_sz;
+     const auto& left_p=rtl ? lv.rival_ace_portrait : lv.home_captain_portrait;
+     const auto& right_p=rtl ? lv.home_captain_portrait : lv.rival_ace_portrait;
+     render_classic_story_portrait_card(dc,app,left_p,lp_x,ace_y+4,p_sz);
+     render_classic_story_portrait_card(dc,app,right_p,rp_x,ace_y+4,p_sz);
+
+     const int mid_x=lp_x+p_sz+10,mid_w=std::max(200,rp_x-mid_x-10);
+     const int half_mw=(mid_w-8)/2;
+     const int mc1=rtl ? (mid_x+half_mw+8) : mid_x;
+     const int mc2=rtl ? mid_x : (mid_x+half_mw+8);
+     label(dc,lv.ace_callout_title,mc1,ace_y+5,half_mw,18,12,RGB(255,198,136),true,aligned,true);
+     label(dc,lv.ace_player_line,mc2,ace_y+5,half_mw,18,12,paper,true,aligned,true);
+     label(dc,lv.ace_special_shot,mc1,ace_y+27,half_mw,18,12,gold,true,aligned,true);
+     label(dc,lv.starting_vs_bench_line,mc2,ace_y+27,half_mw,18,12,RGB(168,236,196),false,aligned,true);
+
+     // Side-by-Side Starting XI Columns
+     const int col_w=(bw-40)/2;
+     const int lx=bx+14,rx=bx+bw-14-col_w;
+     const int col_y=by+90;
+     label(dc,lv.display_left_header,lx,col_y,col_w,18,13,
+           rtl ? RGB(255,168,156) : RGB(142,218,255),true,centered,true);
+     label(dc,lv.display_right_header,rx,col_y,col_w,18,13,
+           rtl ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
+     fill(dc,bx+14,col_y+19,bw-28,1,RGB(72,104,124));
+
+     const auto draw_xi=[&](const std::vector<ClassicLineupScoutRow>& rows,int cx) {
+      for(std::size_t idx=0u;idx<rows.size() && idx<11u;++idx) {
+       const auto& r=rows[idx];
+       const int ry=col_y+23+static_cast<int>(idx)*27;
+       const int rh=24;
+       const bool hi=(r.is_captain || r.is_rival_ace);
+       const COLORREF bg=r.is_captain ? RGB(28,64,54) : (r.is_rival_ace ? RGB(66,28,36) : RGB(16,38,52));
+       const COLORREF bd=r.is_captain ? gold : (r.is_rival_ace ? RGB(240,118,112) : RGB(52,88,108));
+       fill(dc,cx,ry,col_w,rh,bg);
+       outline(dc,cx,ry,col_w,rh,bd,hi ? 2 : 1);
+
+       constexpr int pos_w=42,num_w=30,tag_w=78;
+       const int pos_x=rtl ? (cx+col_w-4-pos_w) : (cx+4);
+       const int num_x=rtl ? (pos_x-2-num_w) : (pos_x+pos_w+2);
+       const int tag_x=rtl ? (cx+4) : (cx+col_w-4-tag_w);
+       const int nm_x=rtl ? (tag_x+tag_w+4) : (num_x+num_w+4);
+       const int nm_w=std::max(60,col_w-8-pos_w-num_w-tag_w-10);
+       const COLORREF pos_bg=r.is_gk ? RGB(36,118,96) : (hi ? RGB(116,74,24) : RGB(36,78,124));
+       fill(dc,pos_x,ry+3,pos_w,rh-6,pos_bg);
+       label(dc,r.pos_tag,pos_x+1,ry+4,pos_w-2,rh-8,10,paper,true,centered,true);
+       label(dc,r.shirt_num,num_x,ry+4,num_w,rh-8,11,gold,true,centered,true);
+       label(dc,r.player_label,nm_x,ry+4,nm_w,rh-8,12,paper,hi,aligned,true);
+       label(dc,r.role_or_move,tag_x,ry+4,tag_w,rh-8,11,
+             r.is_captain ? gold : (r.is_rival_ace ? RGB(255,184,176) : RGB(176,214,226)),
+             hi,rtl ? (DT_TOP|DT_RTLREADING|DT_LEFT) : (DT_TOP|DT_RIGHT),true);
+      }
+     };
+     draw_xi(lv.display_left_xi,lx);
+     draw_xi(lv.display_right_xi,rx);
+
+     label(dc,lv.controls_hint,bx+16,by+bh-21,bw-32,16,11,RGB(187,212,198),false,centered,true);
+    }
+   }
+  }
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.extras.campaign_loop().intro_active())render_classic_campaign_intro_overlay(dc,app,language,pitch_left);
@@ -5295,7 +5383,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -5347,6 +5435,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-match-stats" && !launch_match_stats_preview)launch_match_stats_preview=true;
    else if(option==L"--preview-subs" && !launch_subs_preview)launch_subs_preview=true;
    else if(option==L"--preview-tactics" && !launch_tactics_card_preview)launch_tactics_card_preview=true;
+   else if(option==L"--preview-lineup" && !launch_lineup_preview)launch_lineup_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -5504,6 +5593,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_match_stats_preview)app->extras.set_preview_match_stats(true);
   if(launch_subs_preview)app->extras.set_preview_subs(true);
   if(launch_tactics_card_preview)app->extras.set_preview_tactics(true);
+  if(launch_lineup_preview)app->extras.set_preview_lineup(true);
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;

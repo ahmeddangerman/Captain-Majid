@@ -1725,6 +1725,43 @@ struct ClassicTacticsFormationView {
     std::array<ClassicTacticsPitchMarker, 11> markers{};
 };
 
+struct ClassicLineupScoutRow {
+    std::uint8_t slot_id = 0u;
+    std::uint8_t player_type = 0u;
+    std::uint8_t level = 1u;
+    bool is_gk = false;
+    bool is_captain = false;
+    bool is_rival_ace = false;
+    std::wstring pos_tag{};
+    std::wstring shirt_num{};
+    std::wstring player_label{};
+    std::wstring role_or_move{};
+};
+
+struct ClassicMatchLineupScoutingView {
+    bool active = false;
+    bool right_to_left = false;
+    std::uint8_t stage_zero_based = 0u;
+    std::uint8_t rival_team_id = 3u;
+    std::wstring title{};
+    std::wstring stage_diff_pill{};
+    std::wstring home_header{};
+    std::wstring rival_header{};
+    std::wstring display_left_header{};
+    std::wstring display_right_header{};
+    std::wstring ace_callout_title{};
+    std::wstring ace_player_line{};
+    std::wstring ace_special_shot{};
+    std::wstring starting_vs_bench_line{};
+    std::wstring controls_hint{};
+    ClassicStoryPortraitSlotView home_captain_portrait{};
+    ClassicStoryPortraitSlotView rival_ace_portrait{};
+    std::vector<ClassicLineupScoutRow> home_xi{};
+    std::vector<ClassicLineupScoutRow> rival_xi{};
+    std::vector<ClassicLineupScoutRow> display_left_xi{};
+    std::vector<ClassicLineupScoutRow> display_right_xi{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2720,6 +2757,12 @@ public:
     bool offside_trap() const noexcept { return offside_trap_; }
     void set_offside_trap(bool enabled) noexcept { offside_trap_ = enabled; }
 
+    bool preview_lineup() const noexcept { return preview_lineup_; }
+    void set_preview_lineup(bool enabled) noexcept { preview_lineup_ = enabled; }
+
+    bool lineup_scouting_open() const noexcept { return lineup_scouting_open_; }
+    void set_lineup_scouting_open(bool enabled) noexcept { lineup_scouting_open_ = enabled; }
+
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
         const MatchContent& content,
@@ -3632,6 +3675,193 @@ public:
         return out;
     }
 
+    ClassicMatchLineupScoutingView build_match_lineup_scouting_view(
+        const MatchRuntimeState& state,
+        const ClassicBenchState& bench,
+        const ClassicMatchFlowState& flow,
+        bool active_requested,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr) const {
+        ClassicMatchLineupScoutingView out{};
+        if (!active_requested && !preview_lineup_ && !lineup_scouting_open_) {
+            return out;
+        }
+        const bool rtl = is_classic_rtl(lang);
+        out.active = true;
+        out.right_to_left = rtl;
+
+        const auto& session = state.session;
+        const auto& field = session.current.field;
+        const std::uint8_t stg0 = session.experience
+            ? std::min<std::uint8_t>(session.experience->opponent_stage, 33u)
+            : (flow.original.stage < 34u ? flow.original.stage : std::uint8_t{0u});
+        out.stage_zero_based = stg0;
+        out.rival_team_id = (session.lifecycle && session.lifecycle->opponent2b && *session.lifecycle->opponent2b > 0u)
+                                ? *session.lifecycle->opponent2b
+                                : static_cast<std::uint8_t>(stg0 + 3u);
+
+        const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+            return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        const auto pos_tag_for = [&](std::uint8_t local_slot) -> std::wstring {
+            if (local_slot == 0u) return std::wstring(extras_pick(lang, L"GK", L"\u062D\u0627\u0631\u0633", L"GK\u5B88"));
+            if (local_slot <= 4u) return std::wstring(extras_pick(lang, L"DF", L"\u062F\u0641\u0627\u0639", L"DF\u5B88"));
+            if (local_slot <= 8u) return std::wstring(extras_pick(lang, L"MF", L"\u0648\u0633\u0637", L"MF\u4E2D"));
+            return std::wstring(extras_pick(lang, L"FW", L"\u0647\u062C\u0648\u0645", L"FW\u653B"));
+        };
+        const auto gk_short = std::wstring(extras_pick(lang, L"GK", L"\u062D", L"GK\u5B88"));
+
+        // Identify Rival Ace (highest level among rival outfielders 12..21, breaking ties toward #10 slot 21)
+        std::uint8_t ace_slot = 21u;
+        std::uint8_t best_lv = 0u;
+        for (std::uint8_t s = 12u; s < 22u; ++s) {
+            const auto& rp = field.roster[s];
+            if (rp.level > best_lv || (rp.level == best_lv && s >= 20u)) {
+                best_lv = rp.level;
+                ace_slot = s;
+            }
+        }
+        const std::uint8_t home_cap_type = field.roster[10].type != 0u ? field.roster[10].type : std::uint8_t{1u};
+        const std::uint8_t rival_ace_type = field.roster[ace_slot].type != 0u ? field.roster[ace_slot].type : std::uint8_t{10u};
+
+        out.home_xi.reserve(11u);
+        out.rival_xi.reserve(11u);
+        for (std::uint8_t local = 0u; local < 11u; ++local) {
+            const auto make_row = [&](std::uint8_t abs_slot, bool is_rival) -> ClassicLineupScoutRow {
+                const auto& p = field.roster[abs_slot];
+                ClassicLineupScoutRow row{};
+                row.slot_id = abs_slot;
+                row.player_type = p.type;
+                row.level = p.level;
+                row.is_gk = (local == 0u);
+                row.is_captain = (!is_rival && local == 10u);
+                row.is_rival_ace = (is_rival && abs_slot == ace_slot);
+                row.pos_tag = pos_tag_for(local);
+                row.shirt_num = row.is_gk ? gk_short : rtl_wrap(L"#" + std::to_wstring(static_cast<unsigned>(local)));
+                row.player_label = p.type != 0u
+                    ? classic_player_type_name(p.type, lang, name_overrides)
+                    : classic_player_slot_text(abs_slot, lang);
+                if (row.is_captain) {
+                    row.role_or_move = std::wstring(extras_pick(
+                        lang, L"CAPTAIN", L"\u0627\u0644\u0642\u0627\u0626\u062F", L"\u4E3B\u5C06"));
+                } else if (row.is_rival_ace) {
+                    row.role_or_move = std::wstring(extras_pick(
+                        lang, L"RIVAL ACE", L"\u0646\u062C\u0645 \u0627\u0644\u062E\u0635\u0645", L"\u30A8\u30FC\u30B9"));
+                } else {
+                    switch (lang) {
+                    case ClassicLanguage::arabic:
+                        row.role_or_move = L"\u0645." + rtl_wrap(std::to_wstring(static_cast<unsigned>(p.level)));
+                        break;
+                    case ClassicLanguage::japanese:
+                        row.role_or_move = L"\u30EC\u30D9\u30EB " + std::to_wstring(static_cast<unsigned>(p.level));
+                        break;
+                    case ClassicLanguage::english:
+                    default:
+                        row.role_or_move = L"Lv " + std::to_wstring(static_cast<unsigned>(p.level));
+                        break;
+                    }
+                }
+                return row;
+            };
+            out.home_xi.push_back(make_row(local, false));
+            out.rival_xi.push_back(make_row(static_cast<std::uint8_t>(11u + local), true));
+        }
+
+        const std::wstring stg_ratio = rtl_wrap(std::to_wstring(static_cast<unsigned>(stg0) + 1u)) +
+                                       L"/" + rtl_wrap(L"34");
+        const std::wstring diff_s = localized_difficulty_name(difficulty_.id, lang);
+        out.title = std::wstring(extras_pick(
+            lang,
+            L"PRE-MATCH STARTING XI & SCOUTING",
+            L"\u0627\u0644\u062A\u0634\u0643\u064A\u0644\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 \u0648\u0643\u0634\u0641 \u0627\u0644\u062E\u0635\u0645",
+            L"\u30B9\u30BF\u30FC\u30C6\u30A3\u30F3\u30B0XI\u30FB\u30E9\u30A4\u30D0\u30EB\u60C5\u5831"));
+
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.stage_diff_pill = L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + stg_ratio + L"  \u00B7  " + diff_s;
+            out.ace_player_line = classic_player_type_name(rival_ace_type, lang, name_overrides) +
+                                  L"  \u00B7  \u0645." + rtl_wrap(std::to_wstring(field.roster[ace_slot].level));
+            break;
+        case ClassicLanguage::japanese:
+            out.stage_diff_pill = L"\u30B9\u30C6\u30FC\u30B8 " + stg_ratio + L"  \u00B7  " + diff_s;
+            out.ace_player_line = classic_player_type_name(rival_ace_type, lang, name_overrides) +
+                                  L"  \u00B7  \u30EC\u30D9\u30EB " + std::to_wstring(field.roster[ace_slot].level);
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.stage_diff_pill = L"Stage " + stg_ratio + L"  \u00B7  " + diff_s;
+            out.ace_player_line = classic_player_type_name(rival_ace_type, lang, name_overrides) +
+                                  L"  \u00B7  Lv " + std::to_wstring(field.roster[ace_slot].level);
+            break;
+        }
+
+        out.ace_callout_title = std::wstring(extras_pick(
+            lang, L"RIVAL ACE SCOUTING", L"\u0643\u0634\u0641 \u0646\u062C\u0645 \u0627\u0644\u062E\u0635\u0645", L"\u6CE8\u76EE\u30E9\u30A4\u30D0\u30EB\u30A8\u30FC\u30B9"));
+        out.ace_special_shot = std::wstring(extras_pick(
+            lang, L"Signature Shot: ", L"\u0627\u0644\u062A\u0633\u062F\u064A\u062F\u0629 \u0627\u0644\u062E\u0627\u0635\u0629: ", L"\u5FC5\u6BBA\u30B7\u30E5\u30FC\u30C8: ")) +
+            classic_special_move_label(static_cast<unsigned>(rival_ace_type % 3u) + 1u, lang);
+
+        unsigned bench_cnt = 0u;
+        for (const auto& b : bench.slots) {
+            if (b.type != 0u) {
+                ++bench_cnt;
+            }
+        }
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.starting_vs_bench_line =
+                L"\u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0648\u0646: " + rtl_wrap(L"11") +
+                L"  \u00B7  \u0627\u0644\u0628\u062F\u0644\u0627\u0621: " +
+                rtl_wrap(std::to_wstring(bench_cnt) + L"/10");
+            break;
+        case ClassicLanguage::japanese:
+            out.starting_vs_bench_line =
+                L"\u5148\u767A: 11  \u00B7  \u30D9\u30F3\u30C1: " +
+                std::to_wstring(bench_cnt) + L"/10";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.starting_vs_bench_line =
+                L"Starting XI: 11  \u00B7  Bench: " +
+                std::to_wstring(bench_cnt) + L"/10";
+            break;
+        }
+
+        out.home_header = std::wstring(extras_pick(
+            lang, L"YOUR STARTING XI", L"\u062A\u0634\u0643\u064A\u0644\u0629 \u0641\u0631\u064A\u0642\u0643 (\u202A11\u202C)", L"\u5473\u65B9\u30B9\u30BF\u30E1\u30F3 (11)"));
+        out.rival_header = std::wstring(extras_pick(
+            lang, L"RIVAL XI SCOUTING", L"\u062A\u0634\u0643\u064A\u0644\u0629 \u0627\u0644\u062E\u0635\u0645 (\u202A11\u202C)", L"\u76F8\u624B\u30B9\u30BF\u30E1\u30F3 (11)"));
+        out.controls_hint = std::wstring(extras_pick(
+            lang,
+            L"Enter/Z: Kickoff  \u00B7  T: Tactics  \u00B7  Esc: Close",
+            L"Enter/Z: \u0631\u0643\u0644\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629  \u00B7  T: \u0627\u0644\u062E\u0637\u0637  \u00B7  Esc: \u0625\u063A\u0644\u0627\u0642",
+            L"Enter/Z: \u30AD\u30C3\u30AF\u30AA\u30D5  \u00B7  T: \u4F5C\u6226  \u00B7  Esc: \u9589\u3058\u308B"));
+
+        out.home_captain_portrait.visible = true;
+        out.home_captain_portrait.active = true;
+        out.home_captain_portrait.actor_id = home_cap_type;
+        out.home_captain_portrait.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(home_cap_type));
+        out.home_captain_portrait.expression = "determined";
+        out.home_captain_portrait.team_id = 0u;
+        out.home_captain_portrait.away_kit = false;
+        out.home_captain_portrait.mirror_horizontal = rtl;
+
+        out.rival_ace_portrait.visible = true;
+        out.rival_ace_portrait.active = true;
+        out.rival_ace_portrait.actor_id = rival_ace_type;
+        out.rival_ace_portrait.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(rival_ace_type));
+        out.rival_ace_portrait.expression = "confident";
+        out.rival_ace_portrait.team_id = static_cast<std::uint8_t>(out.rival_team_id % 16u);
+        out.rival_ace_portrait.away_kit = true;
+        out.rival_ace_portrait.mirror_horizontal = !rtl;
+
+        out.display_left_header = rtl ? out.rival_header : out.home_header;
+        out.display_right_header = rtl ? out.home_header : out.rival_header;
+        out.display_left_xi = rtl ? out.rival_xi : out.home_xi;
+        out.display_right_xi = rtl ? out.home_xi : out.rival_xi;
+        return out;
+    }
+
     static std::wstring_view set_piece_kind_label(ClassicSetPieceKind kind, ClassicLanguage lang) noexcept {
         switch (kind) {
         case ClassicSetPieceKind::corner_kick:
@@ -4073,6 +4303,8 @@ private:
     bool preview_match_stats_ = false;
     bool preview_subs_ = false;
     bool preview_tactics_ = false;
+    bool preview_lineup_ = false;
+    bool lineup_scouting_open_ = false;
     std::uint8_t wing_focus_ = 0u;
     bool offside_trap_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
