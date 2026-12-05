@@ -207,7 +207,7 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                 if stem == "classic-agy-shader-presets-tests":
                     m = re.search(r"PASS\s+\((\d+)\s+test groups", proc.stdout)
                     self.assertIsNotNone(m, f"Expected PASS group count in {exe.name}: {proc.stdout}")
-                    self.assertGreaterEqual(int(m.group(1)), 38)
+                    self.assertGreaterEqual(int(m.group(1)), 40)
 
         optional_save_tests = BUILD_DIR / f"classic-campaign-save-tests{suffix}"
         if optional_save_tests.is_file():

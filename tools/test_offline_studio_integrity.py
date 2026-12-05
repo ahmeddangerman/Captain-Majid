@@ -1616,6 +1616,97 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertTrue(val_after["valid"], f"Validator rejected mod pack with MOD_RELEASE_SUMMARY.md: {val_after}")
             self.assertEqual(val_after["errors"], [])
 
+    def test_block73_exported_pack_reimport_and_batch_approve(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="captain_b73_reimport_batch_") as tmp:
+            work = Path(tmp)
+            kit_dir = work / "kit_ws"
+            out_pack = work / "exported_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+            project = studio.import_classic_mod_bundle(kit_dir)["project"]
+
+            applied_kit = studio.apply_team_kit_palette_to_project(
+                project,
+                {
+                    "preset": "custom",
+                    "home_primary": "#0F4C81",
+                    "home_trim": "#FFFFFF",
+                    "away_primary": "#B91C1C",
+                    "away_trim": "#FDE047",
+                    "gk_primary": "#15803D",
+                    "gk_trim": "#FFFFFF",
+                    "emblem_accent": "#F59E0B",
+                },
+            )
+            rules_cfg = {"preset": "hard", "halftime_recovery_percent": 90, "carrier_speed_scale_permille": 1080}
+            studio.export_classic_mod_pack(
+                project,
+                out_pack,
+                kit_dir,
+                team_lineup=applied_kit["team_lineup"],
+                rules_config=rules_cfg,
+                stage_overrides=(),
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+                synth_audio_cues=("referee_whistle_short",),
+            )
+            shutil.copy2(kit_dir / "arabic_dub_template.csv", out_pack / "arabic_dub_template.csv")
+            shutil.copy2(kit_dir / "arabic_moves_and_ui_review.csv", out_pack / "arabic_moves_and_ui_review.csv")
+            pre_manifest = (out_pack / "manifest.json").read_bytes()
+
+            loaded = studio.load_exported_mod_pack_into_project(out_pack)
+            self.assertTrue(loaded["validator_report"]["valid"])
+            self.assertTrue(loaded["validator_sha256"])
+            self.assertEqual(loaded["kit_palette"]["hex"]["home_primary"], "#0F4C81")
+            self.assertEqual(loaded["kit_palette"]["hex"]["home_trim"], "#FFFFFF")
+            self.assertEqual(loaded["rules_config"]["preset"], "hard")
+            self.assertEqual(len(loaded.get("campaign_bracket") or loaded.get("stage_overrides") or ()), 5)
+            self.assertGreaterEqual(len(loaded["project"].scenes), 1)
+            self.assertIn("referee_whistle_short", loaded.get("audio_routes") or {})
+            self.assertTrue(Path(loaded["arabic_csv_refs"]["dub_template_csv"]).is_file())
+            self.assertTrue(Path(loaded["arabic_csv_refs"]["review_csv"]).is_file())
+            self.assertEqual((out_pack / "manifest.json").read_bytes(), pre_manifest)
+
+            # Corrupt & path-traversal exported packs are rejected atomically without mutating state
+            bad_pack = work / "bad_pack"
+            shutil.copytree(out_pack, bad_pack)
+            (bad_pack / "manifest.json").write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.load_exported_mod_pack_into_project(bad_pack)
+
+            trav_pack = work / "trav_pack"
+            shutil.copytree(out_pack, trav_pack)
+            tdoc = json.loads((trav_pack / "manifest.json").read_text(encoding="utf-8"))
+            tdoc.setdefault("layers", {})["rules"] = "../escape.json"
+            (trav_pack / "manifest.json").write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.load_exported_mod_pack_into_project(trav_pack)
+
+            # validate_and_batch_approve_arabic_rows: atomic rejection vs valid selective approval
+            rev_rows = loaded["arabic_csv_refs"]["review_rows"]
+            snapshot_rows = copy.deepcopy(rev_rows)
+            with self.assertRaises(studio.ValidationError):
+                studio.validate_and_batch_approve_arabic_rows(
+                    rev_rows,
+                    {"move_drive_shot": "التسديدة اللولبية", "move_twin_shot": "ASCII Only"},
+                )
+            with self.assertRaises(studio.ValidationError):
+                studio.validate_and_batch_approve_arabic_rows(
+                    rev_rows,
+                    {"move_drive_shot": "ØªØ³Ø¯ÙŠØ¯Ø©"},
+                )
+            self.assertEqual(rev_rows, snapshot_rows)
+
+            updated, batch_rep = studio.validate_and_batch_approve_arabic_rows(
+                rev_rows,
+                {"move_drive_shot": "التسديدة اللولبية المعتمدة", "move_twin_shot": ""},
+                mark_verified_note=True,
+            )
+            self.assertTrue(batch_rep["ok"])
+            self.assertEqual(batch_rep["newly_applied_ids"], ["move_drive_shot"])
+            self.assertEqual(batch_rep["approved_count"], 1)
+            self.assertEqual(batch_rep["preserved_empty_count"], len(rev_rows) - 1)
+            self.assertEqual(updated[0]["human_approved_arabic_dub"], "التسديدة اللولبية المعتمدة")
+            self.assertEqual(updated[1]["human_approved_arabic_dub"], "")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
