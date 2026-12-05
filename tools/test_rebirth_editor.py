@@ -1,3 +1,4 @@
+import csv
 import os
 import sys
 import tempfile
@@ -989,8 +990,25 @@ time.sleep(10)
             root = Path(directory)
             window = Editor(root / "captain-match-window.exe", recording_dir=root)
             template_csv = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit" / "arabic_dub_template.csv"
+            with template_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                raw_rows = list(csv.DictReader(fh))
+            raw_by_id = {int(r["type_id"]): r for r in raw_rows}
+            self.assertEqual(raw_by_id[32]["current_arabic_default"], "جون ميسوغي")
+
             imported = window.import_name_bank_csv_from(template_csv)
             self.assertEqual(len(imported), 63)
+            expected_32 = raw_by_id[32]["human_arabic_dub"].strip() or "جون ميسوغي"
+            self.assertEqual(window.character_names["ar"].text(), expected_32)
+
+            # Synthetic blank CSV confirms empty human_arabic_dub falls back to transliterated Japanese default.
+            blank_csv = root / "blank_dub.csv"
+            with blank_csv.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(raw_rows[0].keys()), lineterminator="\n")
+                writer.writeheader()
+                for row in raw_rows:
+                    writer.writerow(dict(row, human_arabic_dub=""))
+            blank_imported = window.import_name_bank_csv_from(blank_csv)
+            self.assertEqual(len(blank_imported), 63)
             self.assertEqual(window.character_names["ar"].text(), "جون ميسوغي")
 
             custom_csv = root / "edited_dub.csv"
@@ -1063,10 +1081,41 @@ time.sleep(10)
             review_widget = window.open_arabic_moves_review(show=False)
             report = review_widget.readiness_report()
             self.assertTrue(report["ok"])
-            self.assertEqual(report["totals"]["approved_custom"], 0)
-            self.assertEqual(report["totals"]["japanese_default"], 63)
-            self.assertEqual(report["totals"]["pending_review"], 60)
+            actors_approved = report["actors"]["approved_custom"]
+            moves_approved = report["moves_and_ui"]["approved_custom"]
+            self.assertGreaterEqual(actors_approved, 0)
+            self.assertLessEqual(actors_approved, 63)
+            self.assertGreaterEqual(moves_approved, 0)
+            self.assertLessEqual(moves_approved, 60)
+            self.assertEqual(report["totals"]["approved_custom"], actors_approved + moves_approved)
+            self.assertEqual(report["totals"]["japanese_default"], 63 - actors_approved)
+            self.assertEqual(report["totals"]["pending_review"], 60 - moves_approved)
             self.assertIn("READY", review_widget.readiness_summary_label.text())
+
+            # Isolated synthetic blank CSV copy verifies exact 0-custom readiness counts.
+            try:
+                import classic_creator_studio as studio
+            except ImportError:
+                from tools import classic_creator_studio as studio
+            blank_dir = root / "blank_readiness_kit"
+            blank_dir.mkdir(parents=True, exist_ok=True)
+            with studio.default_arabic_dub_template_csv_path().open("r", encoding="utf-8-sig", newline="") as fh:
+                blank_dub_rows = [dict(r, human_arabic_dub="") for r in csv.DictReader(fh)]
+            blank_rev_rows = [
+                dict(r, human_approved_arabic_dub="")
+                for r in studio.load_arabic_moves_and_ui_review_csv(studio.default_arabic_moves_review_csv_path())
+            ]
+            blank_dub = studio.save_arabic_dub_template_csv(blank_dub_rows, blank_dir / "arabic_dub_template.csv", create_backup=False)
+            blank_rev = studio.save_arabic_moves_and_ui_review_csv(blank_rev_rows, blank_dir / "arabic_moves_and_ui_review.csv", create_backup=False)
+            blank_report = studio.analyze_arabic_dub_readiness(
+                dub_template_path=blank_dub,
+                review_csv_path=blank_rev,
+                require_files=True,
+            )
+            self.assertTrue(blank_report["ok"], blank_report["formatted_report"])
+            self.assertEqual(blank_report["totals"]["approved_custom"], 0)
+            self.assertEqual(blank_report["totals"]["japanese_default"], 63)
+            self.assertEqual(blank_report["totals"]["pending_review"], 60)
 
             # Wizard succeeds even with 0 approved overrides (Japanese-default packs export cleanly).
             window.mod_pack_id.setText("rebirth.jpdefault.mod")
@@ -1980,7 +2029,25 @@ time.sleep(10)
 
             gl = window.run_glossary_consistency_check(dest)
             self.assertTrue(gl["ok"])
-            self.assertEqual(gl["warning_count"], 0)
+            self.assertEqual(gl["placeholder_count"], 0)
+            for finding in gl["findings"]:
+                self.assertEqual(finding["severity"], "warning")
+                self.assertNotEqual(finding["code"], "LEFTOVER_PLACEHOLDER")
+
+            try:
+                import classic_creator_studio as studio
+            except ImportError:
+                from tools import classic_creator_studio as studio
+            dub_path = dest / "arabic_dub_template.csv"
+            with dub_path.open("r", encoding="utf-8-sig", newline="") as fh:
+                dub_rows = [dict(r, human_arabic_dub="") for r in csv.DictReader(fh)]
+            studio.save_arabic_dub_template_csv(dub_rows, dub_path, create_backup=False)
+            rev_path = dest / "arabic_moves_and_ui_review.csv"
+            rev_rows = [dict(r, human_approved_arabic_dub="") for r in studio.load_arabic_moves_and_ui_review_csv(rev_path)]
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_path, create_backup=False)
+            blank_gl = window.run_glossary_consistency_check(dest)
+            self.assertTrue(blank_gl["ok"])
+            self.assertEqual(blank_gl["warning_count"], 0)
             self.assertIn("Arabic Glossary Consistency", window.script_diagnostics.text())
 
             window.setWindowModified(False)
