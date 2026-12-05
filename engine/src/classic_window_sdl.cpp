@@ -115,6 +115,7 @@ struct Options {
     bool xp_card_preview=false;
     bool match_stats_preview=false;
     bool subs_preview=false;
+    bool tactics_card_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -200,6 +201,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-subs" && !result.subs_preview) {
             result.subs_preview=true;
+            continue;
+        }
+        if(option=="--preview-tactics" && !result.tactics_card_preview) {
+            result.tactics_card_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -748,6 +753,9 @@ void load(Match& match,const Options& options) {
     }
     if(options.subs_preview) {
         match.extras.set_preview_subs(true);
+    }
+    if(options.tactics_card_preview) {
+        match.extras.set_preview_tactics(true);
     }
     if(options.focus_pause_preview) {
         match.extras.set_focus_loss_paused(true);
@@ -2695,6 +2703,106 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     draw_col(subs.display_left,lx);
                     draw_col(subs.display_right,rx);
                     cache.draw_label(renderer,subs.controls_hint,"Select/Confirm Sub",bx+12,by+bh-19,bw-24,15,10,
+                                     SDL_Color{187,212,198,255},false,rtl,true,false);
+                }
+            }
+        }
+        {
+            const bool in_halftime_now=match.flow.stage==ClassicMatchFlowStage::interval ||
+                (session.phase>=FieldSessionPhase::observed_period_display &&
+                 session.phase<=FieldSessionPhase::observed_interval_restart);
+            const bool form_tactics=tactics_active(match) && match.tactics_ui.tab==ClassicTacticsTab::formation_defense && !in_halftime_now;
+            if(!pbanner.active && !spb.active && !match.extras.preview_xp_card() && !match.extras.preview_match_stats() &&
+               !match.extras.preview_subs() && (form_tactics || match.extras.preview_tactics())) {
+                const auto tv=match.extras.build_tactics_formation_view(state,form_tactics,match.language);
+                if(tv.active) {
+                    const int bx=pitch.x+10,by=pitch.y+8,bw=pitch.w-20,bh=pitch.h-16;
+                    fill(renderer,bx,by,bw,bh,ink);
+                    outline(renderer,{bx,by,bw,bh},gold);
+                    outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{78,128,148,255});
+
+                    constexpr int code_w=92;
+                    const int hdr_x=rtl ? (bx+12+code_w+8) : (bx+12);
+                    const int hdr_w=std::max(140,bw-24-code_w-8);
+                    const int code_x=rtl ? (bx+12) : (bx+bw-12-code_w);
+                    cache.draw_label(renderer,tv.title,"Tactical Formation",hdr_x,by+6,hdr_w,18,13,gold,true,rtl,false,false);
+                    fill(renderer,code_x,by+5,code_w,18,SDL_Color{22,74,56,255});
+                    outline(renderer,{code_x,by+5,code_w,18},gold);
+                    cache.draw_label(renderer,tv.formation_code,ascii_text(tv.formation_code),code_x+3,by+6,code_w-6,16,11,
+                                     SDL_Color{196,255,214,255},true,rtl,true,false);
+                    fill(renderer,bx+10,by+27,bw-20,1,SDL_Color{72,104,124,255});
+
+                    constexpr int gap=10;
+                    const int body_y=by+34,body_h=bh-58;
+                    const int p_w=(bw-24-gap)*56/100;
+                    const int s_w=bw-24-gap-p_w;
+                    const int p_x=rtl ? (bx+bw-12-p_w) : (bx+12);
+                    const int s_x=rtl ? (bx+12) : (p_x+p_w+gap);
+
+                    const int pitch_box_h=body_h-38;
+                    fill(renderer,p_x,body_y,p_w,pitch_box_h,SDL_Color{22,78,50,255});
+                    for(int st=0;st<8;st+=2) {
+                        fill(renderer,p_x+(st*p_w)/8,body_y,p_w/8,pitch_box_h,SDL_Color{27,92,59,255});
+                    }
+                    outline(renderer,{p_x,body_y,p_w,pitch_box_h},paper);
+                    fill(renderer,p_x+p_w/2,body_y+2,1,pitch_box_h-4,SDL_Color{190,224,204,255});
+                    outline(renderer,{p_x+p_w/2-26,body_y+pitch_box_h/2-26,52,52},SDL_Color{190,224,204,255});
+                    outline(renderer,{p_x+2,body_y+pitch_box_h/4,38,pitch_box_h/2},SDL_Color{190,224,204,255});
+                    outline(renderer,{p_x+p_w-40,body_y+pitch_box_h/4,38,pitch_box_h/2},SDL_Color{190,224,204,255});
+                    for(const auto& mk:tv.markers) {
+                        const int mx=p_x+14+static_cast<int>(mk.nx*static_cast<float>(p_w-28));
+                        const int my=body_y+14+static_cast<int>(mk.ny*static_cast<float>(pitch_box_h-28));
+                        const int r=mk.is_gk ? 10 : (mk.is_captain ? 10 : 9);
+                        if(mk.is_captain)disc(renderer,mx,my,r+3,gold);
+                        disc(renderer,mx,my,r+1,paper);
+                        disc(renderer,mx,my,r,mk.is_gk ? SDL_Color{38,208,166,255} : SDL_Color{48,124,224,255});
+                        cache.draw_label(renderer,mk.shirt_label,ascii_text(mk.shirt_label),mx-r,my-6,r*2,12,9,
+                                         SDL_Color{255,255,255,255},true,rtl,true,false);
+                    }
+                    fill(renderer,p_x,body_y+pitch_box_h+4,p_w,17,SDL_Color{18,46,60,255});
+                    outline(renderer,{p_x,body_y+pitch_box_h+4,p_w,17},SDL_Color{88,164,148,255});
+                    cache.draw_label(renderer,tv.attack_direction_label,"ATTACK DIRECTION",p_x+4,body_y+pitch_box_h+5,p_w-8,15,10,
+                                     gold,true,rtl,true,false);
+                    cache.draw_label(renderer,tv.pitch_caption,"Starting XI",p_x,body_y+pitch_box_h+23,p_w,14,10,
+                                     SDL_Color{187,212,198,255},false,rtl,true,false);
+
+                    fill(renderer,s_x,body_y,s_w,body_h,SDL_Color{18,40,54,255});
+                    outline(renderer,{s_x,body_y,s_w,body_h},SDL_Color{78,128,148,255});
+                    int sy=body_y+6;
+                    cache.draw_label(renderer,tv.formation_heading,"Formation",s_x+8,sy,s_w-16,15,11,
+                                     SDL_Color{168,218,236,255},true,rtl,false,false);
+                    sy+=17;
+                    const int fp_gap=4;
+                    const int fp_w=(s_w-16-fp_gap*3)/4;
+                    const unsigned active_pill=tv.formation<3u ? static_cast<unsigned>(tv.formation) : 3u;
+                    for(std::size_t idx=0u;idx<4u;++idx) {
+                        const int fx=s_x+8+static_cast<int>(idx)*(fp_gap+fp_w);
+                        const bool sel=(idx==active_pill);
+                        fill(renderer,fx,sy,fp_w,22,sel ? SDL_Color{26,86,62,255} : SDL_Color{22,48,66,255});
+                        outline(renderer,{fx,sy,fp_w,22},sel ? gold : SDL_Color{78,118,138,255});
+                        cache.draw_label(renderer,tv.formation_pills[idx],ascii_text(tv.formation_pills[idx]),
+                                         fx+2,sy+4,fp_w-4,14,10,sel ? gold : paper,true,rtl,true,false);
+                    }
+                    sy+=28;
+                    const auto draw_strat=[&](std::wstring_view head,std::wstring_view val,SDL_Color bg,SDL_Color bd,SDL_Color fg) {
+                        cache.draw_label(renderer,head,"Strategy",s_x+8,sy,s_w-16,14,10,
+                                         SDL_Color{168,218,236,255},true,rtl,false,false);
+                        sy+=15;
+                        fill(renderer,s_x+8,sy,s_w-16,23,bg);
+                        outline(renderer,{s_x+8,sy,s_w-16,23},bd);
+                        cache.draw_label(renderer,val,"Value",s_x+12,sy+4,s_w-24,15,11,fg,true,rtl,true,false);
+                        sy+=29;
+                    };
+                    draw_strat(tv.stance_heading,tv.stance_label,
+                               tv.defense_tactic==1u ? SDL_Color{92,34,38,255} : (tv.defense_tactic==2u ? SDL_Color{24,62,88,255} : SDL_Color{22,74,56,255}),
+                               gold,gold);
+                    draw_strat(tv.wing_heading,tv.wing_label,SDL_Color{22,52,70,255},SDL_Color{96,172,196,255},paper);
+                    draw_strat(tv.offside_heading,tv.offside_label,
+                               tv.offside_trap ? SDL_Color{22,82,56,255} : SDL_Color{44,56,66,255},
+                               tv.offside_trap ? SDL_Color{96,214,152,255} : SDL_Color{112,132,144,255},
+                               tv.offside_trap ? SDL_Color{196,255,214,255} : SDL_Color{190,204,212,255});
+
+                    cache.draw_label(renderer,tv.controls_hint,"Tactics Hint",bx+12,by+bh-18,bw-24,14,10,
                                      SDL_Color{187,212,198,255},false,rtl,true,false);
                 }
             }

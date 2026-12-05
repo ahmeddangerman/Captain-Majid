@@ -1693,6 +1693,38 @@ struct ClassicSubstitutionOverlayView {
     std::vector<ClassicSubPlayerCardRow> display_right{};
 };
 
+struct ClassicTacticsPitchMarker {
+    std::uint8_t slot = 0u;
+    bool is_gk = false;
+    bool is_captain = false;
+    float nx = 0.5f;
+    float ny = 0.5f;
+    std::wstring shirt_label{};
+};
+
+struct ClassicTacticsFormationView {
+    bool active = false;
+    bool right_to_left = false;
+    std::uint8_t formation = 0u;
+    std::uint8_t defense_tactic = 0u;
+    std::uint8_t wing_focus = 0u;
+    bool offside_trap = false;
+    std::wstring title{};
+    std::wstring formation_heading{};
+    std::wstring formation_code{};
+    std::array<std::wstring, 4> formation_pills{};
+    std::wstring stance_heading{};
+    std::wstring stance_label{};
+    std::wstring wing_heading{};
+    std::wstring wing_label{};
+    std::wstring offside_heading{};
+    std::wstring offside_label{};
+    std::wstring attack_direction_label{};
+    std::wstring pitch_caption{};
+    std::wstring controls_hint{};
+    std::array<ClassicTacticsPitchMarker, 11> markers{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2679,6 +2711,15 @@ public:
     bool preview_subs() const noexcept { return preview_subs_; }
     void set_preview_subs(bool enabled) noexcept { preview_subs_ = enabled; }
 
+    bool preview_tactics() const noexcept { return preview_tactics_; }
+    void set_preview_tactics(bool enabled) noexcept { preview_tactics_ = enabled; }
+
+    std::uint8_t attack_wing_focus() const noexcept { return wing_focus_; }
+    void set_attack_wing_focus(std::uint8_t focus) noexcept { wing_focus_ = static_cast<std::uint8_t>(focus % 3u); }
+
+    bool offside_trap() const noexcept { return offside_trap_; }
+    void set_offside_trap(bool enabled) noexcept { offside_trap_ = enabled; }
+
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
         const MatchContent& content,
@@ -3460,6 +3501,137 @@ public:
         return out;
     }
 
+    ClassicTacticsFormationView build_tactics_formation_view(
+        const MatchRuntimeState& state,
+        bool tactics_formation_active,
+        ClassicLanguage lang,
+        std::optional<std::uint8_t> override_formation = std::nullopt,
+        std::optional<std::uint8_t> override_defense = std::nullopt) const {
+        ClassicTacticsFormationView out{};
+        if (!tactics_formation_active && !preview_tactics_) {
+            return out;
+        }
+        const bool rtl = is_classic_rtl(lang);
+        out.active = true;
+        out.right_to_left = rtl;
+        const auto& shape = state.session.current.field.teams[0];
+        const std::uint8_t raw_form = override_formation.value_or(shape.formation);
+        out.formation = static_cast<std::uint8_t>(raw_form <= 4u ? raw_form : (raw_form % 4u));
+        out.defense_tactic = static_cast<std::uint8_t>(override_defense.value_or(shape.defense_tactic) % 3u);
+        out.wing_focus = wing_focus_;
+        out.offside_trap = (preview_tactics_ && !tactics_formation_active) ? true : offside_trap_;
+
+        const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+            return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        const auto code_for = [&](std::uint8_t f) -> std::wstring {
+            if (f == 4u) return rtl_wrap(L"5-3-2");
+            return rtl_wrap(std::wstring(classic_formation_code_label(f)));
+        };
+
+        out.formation_code = code_for(out.formation);
+        out.formation_pills = {{
+            code_for(0u),
+            code_for(1u),
+            code_for(2u),
+            code_for(out.formation == 3u ? std::uint8_t{3u} : std::uint8_t{4u}),
+        }};
+
+        out.title = std::wstring(extras_pick(
+            lang,
+            L"TACTICAL FORMATION & STRATEGY",
+            L"\u0627\u0644\u062A\u0634\u0643\u064A\u0644 \u0648\u0627\u0644\u062E\u0637\u0629 \u0627\u0644\u062A\u0643\u062A\u064A\u0643\u064A\u0629",
+            L"\u30D5\u30A9\u30FC\u30E1\u30FC\u30B7\u30E7\u30F3\u30FB\u6226\u8853"));
+        out.formation_heading = std::wstring(extras_pick(
+            lang, L"Formation", L"\u0627\u0644\u062A\u0634\u0643\u064A\u0644", L"\u9663\u5F62"));
+        out.stance_heading = std::wstring(extras_pick(
+            lang, L"Strategy Stance", L"\u0646\u0647\u062C \u0627\u0644\u0644\u0639\u0628", L"\u57FA\u672C\u6226\u8853"));
+        switch (out.defense_tactic) {
+        case 1u:
+            out.stance_label = std::wstring(extras_pick(
+                lang, L"All-Out Attack", L"\u0647\u062C\u0648\u0645 \u0634\u0627\u0645\u0644", L"\u5168\u529B\u653B\u6483"));
+            break;
+        case 2u:
+            out.stance_label = std::wstring(extras_pick(
+                lang, L"Tight Defense", L"\u062F\u0641\u0627\u0639 \u0645\u062D\u0643\u0645", L"\u5805\u5B88\u30D6\u30ED\u30C3\u30AF"));
+            break;
+        case 0u:
+        default:
+            out.stance_label = std::wstring(extras_pick(
+                lang, L"Balanced", L"\u0645\u062A\u0648\u0627\u0632\u0646", L"\u30D0\u30E9\u30F3\u30B9"));
+            break;
+        }
+        out.wing_heading = std::wstring(extras_pick(
+            lang, L"Attack Wing Focus", L"\u062A\u0631\u0643\u064A\u0632 \u0627\u0644\u0647\u062C\u0648\u0645", L"\u653B\u6483\u30B5\u30A4\u30C9"));
+        switch (out.wing_focus) {
+        case 1u:
+            out.wing_label = std::wstring(extras_pick(
+                lang, L"Left Wing", L"\u0627\u0644\u062C\u0646\u0627\u062D \u0627\u0644\u0623\u064A\u0633\u0631", L"\u5DE6\u30B5\u30A4\u30C9"));
+            break;
+        case 2u:
+            out.wing_label = std::wstring(extras_pick(
+                lang, L"Right Wing", L"\u0627\u0644\u062C\u0646\u0627\u062D \u0627\u0644\u0623\u064A\u0645\u0646", L"\u53F3\u30B5\u30A4\u30C9"));
+            break;
+        case 0u:
+        default:
+            out.wing_label = std::wstring(extras_pick(
+                lang, L"Balanced / Center", L"\u0645\u062A\u0648\u0627\u0632\u0646 / \u0627\u0644\u0639\u0645\u0642", L"\u30D0\u30E9\u30F3\u30B9\u30FB\u4E2D\u592E"));
+            break;
+        }
+        out.offside_heading = std::wstring(extras_pick(
+            lang, L"Offside Trap", L"\u0645\u0635\u064A\u062F\u0629 \u0627\u0644\u062A\u0633\u0644\u0644", L"\u30AA\u30D5\u30B5\u30A4\u30C9\u30C8\u30E9\u30C3\u30D7"));
+        out.offside_label = out.offside_trap
+            ? std::wstring(extras_pick(lang, L"ON", L"\u0645\u0641\u0639\u0651\u0644", L"\u30AA\u30F3"))
+            : std::wstring(extras_pick(lang, L"OFF", L"\u0645\u0639\u0637\u0651\u0644", L"\u30AA\u30D5"));
+        out.attack_direction_label = std::wstring(extras_pick(
+            lang,
+            L"ATTACK DIRECTION  \u2192",
+            L"\u2190  \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0647\u062C\u0648\u0645",
+            L"\u653B\u6483\u65B9\u5411  \u2192"));
+        out.pitch_caption = std::wstring(extras_pick(
+            lang,
+            L"Starting XI Shape  \u00B7  #10 Captain",
+            L"\u062A\u0648\u0632\u064A\u0639 \u0627\u0644\u0641\u0631\u064A\u0642  \u00B7  \u0627\u0644\u0642\u0627\u0626\u062F \u202A#10\u202C",
+            L"\u51FA\u5834\u30E1\u30F3\u30D0\u30FC\u914D\u7F6E  \u00B7  \u4E3B\u5C06 #10"));
+        out.controls_hint = std::wstring(extras_pick(
+            lang,
+            L"Up/Dn: Row  \u00B7  L/R: Formation/Stance  \u00B7  Enter: Apply",
+            L"\u0623\u0639\u0644\u0649/\u0623\u0633\u0641\u0644: \u0627\u0644\u0628\u0646\u062F  \u00B7  \u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631: \u0627\u0644\u062A\u0634\u0643\u064A\u0644/\u0627\u0644\u0646\u0647\u062C  \u00B7  Enter: \u062A\u0637\u0628\u064A\u0642",
+            L"\u4E0A\u4E0B: \u9805\u76EE  \u00B7  \u5DE6\u53F3: \u9663\u5F62/\u6226\u8853  \u00B7  Enter: \u6C7A\u5B9A"));
+
+        std::array<ClassicMiniPitchDot, 11u> dots{};
+        if (out.formation == 4u) {
+            dots[0] = {0u, 0.09f, 0.50f, true};
+            dots[1] = {1u, 0.25f, 0.12f, false};
+            dots[2] = {2u, 0.25f, 0.31f, false};
+            dots[3] = {3u, 0.25f, 0.50f, false};
+            dots[4] = {4u, 0.25f, 0.69f, false};
+            dots[5] = {5u, 0.25f, 0.88f, false};
+            dots[6] = {6u, 0.54f, 0.24f, false};
+            dots[7] = {7u, 0.54f, 0.50f, false};
+            dots[8] = {8u, 0.54f, 0.76f, false};
+            dots[9] = {9u, 0.81f, 0.34f, false};
+            dots[10] = {10u, 0.81f, 0.66f, false};
+            if (rtl) {
+                for (auto& d : dots) d.nx = 1.0f - d.nx;
+            }
+        } else {
+            dots = classic_formation_diagram_dots(out.formation, rtl);
+        }
+
+        const auto gk_lbl = std::wstring(extras_pick(lang, L"GK", L"\u062D", L"\u5B88"));
+        for (std::size_t i = 0u; i < 11u; ++i) {
+            auto& mk = out.markers[i];
+            mk.slot = dots[i].slot;
+            mk.is_gk = dots[i].is_gk;
+            mk.is_captain = (dots[i].slot == 10u);
+            mk.nx = dots[i].nx;
+            mk.ny = dots[i].ny;
+            mk.shirt_label = mk.is_gk ? gk_lbl : std::to_wstring(static_cast<unsigned>(mk.slot));
+        }
+        return out;
+    }
+
     static std::wstring_view set_piece_kind_label(ClassicSetPieceKind kind, ClassicLanguage lang) noexcept {
         switch (kind) {
         case ClassicSetPieceKind::corner_kick:
@@ -3900,6 +4072,9 @@ private:
     bool preview_xp_card_ = false;
     bool preview_match_stats_ = false;
     bool preview_subs_ = false;
+    bool preview_tactics_ = false;
+    std::uint8_t wing_focus_ = 0u;
+    bool offside_trap_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};

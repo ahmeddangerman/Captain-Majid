@@ -2525,6 +2525,48 @@ void test_block60_substitution_and_bench_stamina_overlay() {
     CHECK(ja_prev.reserves[4].status == captain::ClassicSubPlayerStatus::subbed);
 }
 
+void test_block62_tactics_formation_and_strategy_card() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    st.session.current.field.teams[0].formation = std::uint8_t{1u};
+    st.session.current.field.teams[0].defense_tactic = std::uint8_t{1u};
+
+    // 1. Inactive by default when not viewing tactics formation and --preview-tactics is off.
+    const auto idle = extras.build_tactics_formation_view(st, false, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Active during tactics menu mode: 4-3-3 + All-Out Attack + Attack Wing Focus + Offside Trap + 11 markers.
+    extras.set_attack_wing_focus(std::uint8_t{2u});
+    extras.set_offside_trap(true);
+    const auto en = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::english);
+    CHECK(en.active && !en.right_to_left && en.formation == 1u && en.defense_tactic == 1u);
+    CHECK(en.formation_code == L"4-3-3");
+    CHECK(en.formation_pills[3] == L"5-3-2");
+    CHECK(en.stance_label == L"All-Out Attack" && en.wing_label == L"Right Wing" && en.offside_label == L"ON");
+    CHECK(en.markers[0].is_gk && en.markers[0].shirt_label == L"GK");
+    CHECK(en.markers[10].is_captain && en.markers[10].shirt_label == L"10");
+
+    // 3. Arabic RTL mirrors pitch markers & flips attack direction arrow.
+    const auto ar = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left);
+    CHECK_NEAR(en.markers[0].nx + ar.markers[0].nx, 1.0f, 1e-5f);
+    CHECK_NEAR(en.markers[10].nx + ar.markers[10].nx, 1.0f, 1e-5f);
+    CHECK(ar.attack_direction_label.find(L"\u2190") != std::wstring::npos);
+    CHECK(ar.offside_label == L"\u0645\u0641\u0639\u0651\u0644");
+
+    // 4. Japanese labels + 5-3-2 formation + --preview-tactics flag.
+    extras.set_preview_tactics(true);
+    CHECK(extras.preview_tactics());
+    const auto ja_532 = extras.build_tactics_formation_view(
+        st, false, captain::ClassicLanguage::japanese, std::uint8_t{4u}, std::uint8_t{2u});
+    CHECK(ja_532.active && !ja_532.right_to_left && ja_532.formation == 4u);
+    CHECK(ja_532.formation_code == L"5-3-2");
+    CHECK(ja_532.stance_label == L"\u5805\u5B88\u30D6\u30ED\u30C3\u30AF");
+    CHECK(ja_532.offside_label == L"\u30AA\u30F3");
+}
+
 } // namespace
 
 int main() {
@@ -2560,6 +2602,7 @@ int main() {
         test_block56_xp_progression_and_radar_polish();
         test_block58_match_stats_summary_and_rtl_badge();
         test_block60_substitution_and_bench_stamina_overlay();
+        test_block62_tactics_formation_and_strategy_card();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
