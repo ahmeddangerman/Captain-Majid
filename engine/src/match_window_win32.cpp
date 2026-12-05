@@ -1534,6 +1534,7 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  fill(dc,box_x+32,box_y+102,box_w-64,1,RGB(80,104,116));
 
  const auto camp=build_classic_post_match_campaign_summary(state,flow,language,app.mod_manager.name_overrides(language));
+ const auto xp=app.extras.build_xp_progression_card(state,flow,app.content,language,app.mod_manager.name_overrides(language));
  const auto stat_row=[&](int row_idx,std::wstring_view name,std::wstring h_val,std::wstring a_val) {
   const int y=box_y+106+row_idx*22;
   label(dc,name,col_label_x,y,220,20,15,paper,false,aligned);
@@ -1560,18 +1561,39 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   classic_ltr(std::to_wstring(h_duels)+L" ("+std::to_wstring(th.interceptions)+L"/"+std::to_wstring(th.special_moves)+L")",rtl),
   classic_ltr(std::to_wstring(a_duels)+L" ("+std::to_wstring(ta.interceptions)+L"/"+std::to_wstring(ta.special_moves)+L")",rtl));
 
- const int camp_y=box_y+240;
- fill(dc,box_x+24,camp_y,box_w-48,100,RGB(20,44,58));
- outline(dc,box_x+24,camp_y,box_w-48,100,gold,1);
- label(dc,camp.header_line,box_x+36,camp_y+5,box_w-72,20,14,gold,true,aligned,true);
+ const int camp_y=box_y+236;
+ fill(dc,box_x+24,camp_y,box_w-48,105,RGB(20,44,58));
+ outline(dc,box_x+24,camp_y,box_w-48,105,gold,1);
+ constexpr int lv_badge_w=220;
+ const int hdr_x=rtl ? (box_x+36+lv_badge_w+10) : (box_x+36);
+ const int hdr_w=std::max(140,box_w-72-lv_badge_w-10);
+ const int lv_x=rtl ? (box_x+36) : (box_x+box_w-36-lv_badge_w);
+ label(dc,camp.header_line,hdr_x,camp_y+4,hdr_w,19,14,gold,true,aligned,true);
+ fill(dc,lv_x,camp_y+3,lv_badge_w,19,xp.leveled_up ? RGB(22,82,56) : RGB(24,52,70));
+ outline(dc,lv_x,camp_y+3,lv_badge_w,19,xp.leveled_up ? gold : RGB(96,156,176),1);
+ label(dc,xp.level_badge,lv_x+4,camp_y+5,lv_badge_w-8,15,12,xp.leveled_up ? RGB(196,255,214) : gold,true,centered,true);
  const int half_w=(box_w-84)/2;
  const int left_col_x=rtl ? (box_x+box_w-36-half_w) : (box_x+36);
  const int right_col_x=rtl ? (box_x+36) : (box_x+box_w-36-half_w);
- label(dc,camp.stage_line,left_col_x,camp_y+29,half_w,20,14,paper,true,aligned,true);
- label(dc,camp.rival_line,right_col_x,camp_y+29,half_w,20,14,RGB(187,212,198),false,aligned,true);
- label(dc,camp.xp_line,left_col_x,camp_y+53,half_w,20,14,RGB(168,232,184),true,aligned,true);
- label(dc,camp.level_ups_line,right_col_x,camp_y+53,half_w,20,13,gold,false,aligned,true);
- label(dc,camp.next_stage_line,box_x+36,camp_y+76,box_w-72,20,14,paper,true,aligned,true);
+ label(dc,camp.stage_line,left_col_x,camp_y+24,half_w,19,13,paper,true,aligned,true);
+ label(dc,camp.rival_line,right_col_x,camp_y+24,half_w,19,13,RGB(187,212,198),false,aligned,true);
+ label(dc,xp.xp_gained_line,left_col_x,camp_y+44,half_w,19,13,RGB(168,232,184),true,aligned,true);
+ label(dc,camp.level_ups_line,right_col_x,camp_y+44,half_w,19,13,gold,false,aligned,true);
+ label(dc,xp.progress_bar_label,left_col_x,camp_y+64,half_w,18,12,RGB(190,224,236),false,aligned,true);
+ {
+  const int bar_y=camp_y+66,bar_h=13;
+  fill(dc,right_col_x,bar_y,half_w,bar_h,RGB(14,30,42));
+  const int fw=(half_w*static_cast<int>(xp.progress_pct))/100;
+  if(fw>0) {
+   const int fx=rtl ? (right_col_x+half_w-fw) : right_col_x;
+   fill(dc,fx,bar_y,fw,bar_h,xp.leveled_up ? RGB(72,214,148) : RGB(84,192,232));
+   const int tip_x=rtl ? fx : (fx+fw-std::min(3,fw));
+   fill(dc,tip_x,bar_y,std::min(3,fw),bar_h,gold);
+  }
+  outline(dc,right_col_x,bar_y,half_w,bar_h,xp.leveled_up ? gold : RGB(88,168,142),1);
+ }
+ label(dc,camp.next_stage_line,left_col_x,camp_y+84,half_w,18,13,paper,true,aligned,true);
+ label(dc,xp.next_level_hint,right_col_x,camp_y+84,half_w,18,12,RGB(180,226,204),false,aligned,true);
 
  const auto stepper=app.extras.build_campaign_cup_stepper(camp.stage_zero_based,camp.campaign_complete,language);
  const int step_y=box_y+345,step_h=34,step_bx=box_x+24,step_bw=box_w-48;
@@ -1751,7 +1773,7 @@ void render_classic_sprite_pitch(HDC dc,const App& app,const MatchRuntimeState& 
  spec.camera_mode=app.camera_mode;
  spec.render_scale=2;
  spec.rtl_hud=rtl;
- spec.show_radar=true;
+ spec.show_radar=false;
  spec.show_shadows=true;
 
  const ClassicPitchViewport vp=ClassicPitchViewport::create(spec);
@@ -2318,6 +2340,61 @@ void render_classic_pass_target_highlight(HDC dc,const App& app,const MatchRunti
   label(dc,hl.receiver_badge,bx+10,by+4,bw-20,20,14,gold,true,centered,true);
  }
 }
+void render_classic_radar_minimap(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
+ const auto radar=app.extras.build_radar_minimap_view(state,language,app.mod_manager.name_overrides(language));
+ const bool rtl=is_classic_rtl(language);
+ constexpr int rw=196,rh=52;
+ const int rx=rtl ? (pitch_left+12) : (pitch_left+pitch_w-rw-12);
+ const int ry=pitch_y+pitch_h-rh-8;
+ fill(dc,rx,ry,rw,rh,RGB(12,36,28));
+ outline(dc,rx,ry,rw,rh,RGB(216,232,224),1);
+ const int ix=rx+6,iy=ry+4,iw=rw-12,ih=rh-8;
+ fill(dc,rx+rw/2,ry+1,1,rh-2,RGB(152,190,168));
+ outline(dc,rx+rw/2-8,ry+rh/2-8,16,16,RGB(130,170,148),1);
+ outline(dc,rx+1,ry+rh/2-12,14,24,RGB(152,190,168),1);
+ outline(dc,rx+rw-15,ry+rh/2-12,14,24,RGB(152,190,168),1);
+ fill(dc,rx+1,ry+rh/2-7,3,14,RGB(245,247,235));
+ fill(dc,rx+rw-4,ry+rh/2-7,3,14,RGB(245,247,235));
+ const auto map_pt=[&](std::uint16_t nx,std::uint16_t ny) -> std::pair<int,int> {
+  return {ix+(static_cast<int>(nx)*iw)/1000,iy+(static_cast<int>(ny)*ih)/1000};
+ };
+ if(radar.carrier_index && radar.pass_target_index && *radar.carrier_index!=*radar.pass_target_index) {
+  const auto [cx,cy]=map_pt(radar.markers[*radar.carrier_index].norm_x_permille,
+                             radar.markers[*radar.carrier_index].norm_y_permille);
+  const auto [tx,ty]=map_pt(radar.markers[*radar.pass_target_index].norm_x_permille,
+                             radar.markers[*radar.pass_target_index].norm_y_permille);
+  const auto pen=CreatePen(PS_DOT,1,RGB(72,232,255));
+  const auto old_pen=SelectObject(dc,pen);
+  SetBkMode(dc,TRANSPARENT);
+  MoveToEx(dc,cx,cy,nullptr);
+  LineTo(dc,tx,ty);
+  SelectObject(dc,old_pen);
+  DeleteObject(pen);
+ }
+ for(const auto& m:radar.markers) {
+  const auto [mx,my]=map_pt(m.norm_x_permille,m.norm_y_permille);
+  if(m.is_gk) {
+   const COLORREF gk_c=m.is_home ? RGB(42,218,172) : RGB(236,108,206);
+   fill(dc,mx-3,my-3,7,7,paper);
+   fill(dc,mx-2,my-2,5,5,gk_c);
+  } else {
+   const COLORREF pl_c=m.is_home ? RGB(74,152,240) : RGB(232,92,82);
+   fill(dc,mx-2,my-2,5,5,pl_c);
+  }
+  if(m.is_carrier) {
+   outline(dc,mx-5,my-5,11,11,gold,2);
+  }
+  if(m.is_pass_target) {
+   outline(dc,mx-6,my-6,13,13,RGB(72,232,255),2);
+   outline(dc,mx-7,my-7,15,15,gold,1);
+  }
+ }
+ if(radar.has_ball) {
+  const auto [bx,by]=map_pt(radar.ball_x_permille,radar.ball_y_permille);
+  fill(dc,bx-3,by-3,7,7,ink);
+  fill(dc,bx-2,by-2,5,5,RGB(255,255,255));
+ }
+}
 void render(HDC dc,const App& app) {
  if(app.practice_setup){render_practice_setup(dc,app);return;}
  if(app.practice || app.playback){
@@ -2443,6 +2520,7 @@ void render(HDC dc,const App& app) {
   if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
  }
  render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
+ render_classic_radar_minimap(dc,app,state,language,pitch_left);
  if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
   const int banner_width=banner.right-banner.left;
@@ -2791,6 +2869,51 @@ void render(HDC dc,const App& app) {
    label(dc,spb.cost_pill_text,cost_x+6,by+37,cost_w-12,18,13,spb.affordable ? RGB(180,248,208) : RGB(255,176,168),true,centered,true);
 
    label(dc,spb.cutscene_strip,tx,by+bh-24,tw,18,12,paper,false,aligned,true);
+  }
+  if(!pbanner.active && !spb.active && app.extras.preview_xp_card()) {
+   const auto xp=app.extras.build_xp_progression_card(
+    state,app.classic_flow,app.content,language,app.mod_manager.name_overrides(language));
+   if(xp.active) {
+    const bool rtl=xp.right_to_left;
+    const UINT reading=rtl ? DT_RTLREADING : 0;
+    const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+    const UINT centered=DT_TOP|DT_CENTER|reading;
+    const int bx=pitch_left+56,by=pitch_y+pitch_h-188,bw=pitch_w-112,bh=122;
+    const COLORREF bd_col=xp.leveled_up ? gold : RGB(96,214,152);
+    fill(dc,bx,by,bw,bh,ink);
+    outline(dc,bx,by,bw,bh,bd_col,2);
+    outline(dc,bx+3,by+3,bw-6,bh-6,RGB(60,198,138),1);
+
+    constexpr int badge_w=236;
+    const int hdr_x=rtl ? (bx+16+badge_w+10) : (bx+16);
+    const int hdr_w=std::max(160,bw-32-badge_w-10);
+    const int bdg_x=rtl ? (bx+16) : (bx+bw-16-badge_w);
+    label(dc,xp.header_label,hdr_x,by+10,hdr_w,22,15,gold,true,aligned,true);
+    fill(dc,bdg_x,by+9,badge_w,24,xp.leveled_up ? RGB(22,82,56) : RGB(24,52,70));
+    outline(dc,bdg_x,by+9,badge_w,24,bd_col,1);
+    label(dc,xp.level_badge,bdg_x+6,by+12,badge_w-12,18,13,xp.leveled_up ? RGB(196,255,214) : gold,true,centered,true);
+    fill(dc,bx+12,by+37,bw-24,2,RGB(48,88,108));
+
+    const int half_w=(bw-44)/2;
+    const int col1_x=rtl ? (bx+bw-16-half_w) : (bx+16);
+    const int col2_x=rtl ? (bx+16) : (bx+bw-16-half_w);
+    label(dc,xp.player_label,col1_x,by+43,half_w,20,14,RGB(187,224,240),true,aligned,true);
+    label(dc,xp.xp_gained_line,col2_x,by+43,half_w,20,14,RGB(168,242,192),true,aligned,true);
+
+    const int bar_x=bx+16,bar_y=by+68,bar_w=bw-32,bar_h=16;
+    fill(dc,bar_x,bar_y,bar_w,bar_h,RGB(16,38,52));
+    const int fw=(bar_w*static_cast<int>(xp.progress_pct))/100;
+    if(fw>0) {
+     const int fx=rtl ? (bar_x+bar_w-fw) : bar_x;
+     fill(dc,fx,bar_y,fw,bar_h,xp.leveled_up ? RGB(72,216,148) : RGB(84,192,232));
+     const int tip_x=rtl ? fx : (fx+fw-std::min(4,fw));
+     fill(dc,tip_x,bar_y,std::min(4,fw),bar_h,gold);
+    }
+    outline(dc,bar_x,bar_y,bar_w,bar_h,bd_col,1);
+
+    label(dc,xp.progress_bar_label,col1_x,by+92,half_w,20,13,paper,true,aligned,true);
+    label(dc,xp.next_level_hint,col2_x,by+92,half_w,20,13,gold,false,aligned,true);
+   }
   }
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
@@ -4967,7 +5090,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -5015,6 +5138,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-password" && !launch_password_preview)launch_password_preview=true;
    else if(option==L"--preview-set-piece" && !launch_set_piece_preview)launch_set_piece_preview=true;
    else if(option==L"--preview-special-banner" && !launch_special_banner_preview)launch_special_banner_preview=true;
+   else if(option==L"--preview-xp-card" && !launch_xp_card_preview)launch_xp_card_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -5168,6 +5292,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_keybinds_preview)app->extras.mutable_keybind_help().open();
   if(launch_set_piece_preview)app->extras.set_preview_set_piece(true);
   if(launch_special_banner_preview)app->extras.set_preview_special_banner(true);
+  if(launch_xp_card_preview)app->extras.set_preview_xp_card(true);
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;

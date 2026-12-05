@@ -2326,6 +2326,78 @@ void test_block54_special_move_guts_preview_and_cutscene_strip() {
     CHECK(prev_en.active && prev_en.affordable && prev_en.is_cutscene_active && prev_en.move_cost == 240u && prev_en.after_guts == 160u);
 }
 
+void test_block56_xp_progression_and_radar_polish() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchFlowState flow{};
+    captain::MatchContent content{};
+    st.session.current.field.ball_owner = std::uint8_t{10u};
+    st.session.current.field.roster[10].type = std::uint8_t{1u};
+    st.session.current.field.roster[10].level = std::uint8_t{4u};
+
+    // 1. Inactive before full-time when --preview-xp-card is off.
+    const auto idle = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Post-match result with level-up & progression threshold curve.
+    auto progression = std::make_shared<captain::ClassicProgressionContent>();
+    for (std::size_t i = 0u; i < 64u; ++i) {
+        progression->levels.thresholds[i] = static_cast<std::uint16_t>(i * 100u);
+    }
+    content.data.emplace();
+    content.data->classic_progression = progression;
+
+    st.session.experience.emplace();
+    st.session.experience->totals[10] = std::uint16_t{465u};
+    st.session.campaign.emplace();
+    st.session.campaign->last_result.emplace();
+    st.session.campaign->last_result->awarded_base = std::uint16_t{140u};
+    st.session.campaign->last_result->changed_types = {std::uint8_t{1u}};
+    flow.stage = captain::ClassicMatchFlowStage::finished;
+
+    const auto xp_en = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    CHECK(xp_en.active && xp_en.leveled_up && !xp_en.right_to_left);
+    CHECK(xp_en.level_before == 3u && xp_en.level_after == 4u);
+    CHECK(xp_en.xp_gained == 140u && xp_en.xp_total == 465u && xp_en.progress_pct == 65u);
+    CHECK(xp_en.level_badge == L"LEVEL UP! Lv 3 \u2192 Lv 4");
+    CHECK(xp_en.progress_bar_label.find(L"65%") != std::wstring::npos);
+
+    const auto xp_ar = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::arabic);
+    CHECK(xp_ar.active && xp_ar.right_to_left && xp_ar.leveled_up);
+    CHECK(xp_ar.level_badge.find(L"\u2190") != std::wstring::npos);
+
+    const auto xp_ja = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::japanese);
+    CHECK(xp_ja.active && !xp_ja.right_to_left && xp_ja.leveled_up);
+    CHECK(xp_ja.level_badge.find(L"\u30EC\u30D9\u30EB\u30A2\u30C3\u30D7") != std::wstring::npos);
+
+    // 3. --preview-xp-card preview state works cleanly on fresh state.
+    captain::MatchRuntimeState fresh{};
+    captain::ClassicMatchFlowState live_flow{};
+    fresh.session.current.field.ball_owner = std::uint8_t{10u};
+    fresh.session.current.field.roster[10].type = std::uint8_t{1u};
+    extras.set_preview_xp_card(true);
+    CHECK(extras.preview_xp_card());
+    const auto prev = extras.build_xp_progression_card(fresh, live_flow, content, captain::ClassicLanguage::english);
+    CHECK(prev.active && prev.leveled_up && prev.xp_gained == 180u && prev.progress_pct == 65u);
+
+    // 4. Radar minimap markers: home GK (0), away GK (11), carrier ring, ball dot & pass target.
+    fresh.session.current.field.motion[captain::field_motion_index(std::uint8_t{10u})].x = static_cast<std::uint16_t>(128u << 8u);
+    fresh.session.current.field.motion[captain::field_motion_index(std::uint8_t{10u})].y = static_cast<std::uint16_t>(128u << 8u);
+    fresh.session.current.field.motion[captain::field_motion_index(std::uint8_t{2u})].x = static_cast<std::uint16_t>(164u << 8u);
+    fresh.session.current.field.motion[captain::field_motion_index(std::uint8_t{2u})].y = static_cast<std::uint16_t>(104u << 8u);
+    fresh.session.current.field.ball_owner = std::uint8_t{10u};
+    extras.set_preview_pass_target(true);
+    const auto radar = extras.build_radar_minimap_view(fresh, captain::ClassicLanguage::english);
+    CHECK(radar.has_ball && radar.carrier_index.has_value() && radar.pass_target_index.has_value());
+    CHECK(radar.markers.size() >= 2u);
+    CHECK(radar.markers[0].slot_id == 0u && radar.markers[0].is_gk && radar.markers[0].is_home);
+    CHECK(radar.markers[1].slot_id == 11u && radar.markers[1].is_gk && !radar.markers[1].is_home);
+    CHECK(radar.markers[*radar.carrier_index].is_carrier && radar.markers[*radar.carrier_index].slot_id == 10u);
+    CHECK(radar.markers[*radar.pass_target_index].is_pass_target);
+}
+
 } // namespace
 
 int main() {
@@ -2358,6 +2430,7 @@ int main() {
         test_block50_password_overlay_polish();
         test_block52_set_piece_and_pk_shootout_hud();
         test_block54_special_move_guts_preview_and_cutscene_strip();
+        test_block56_xp_progression_and_radar_polish();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

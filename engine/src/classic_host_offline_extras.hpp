@@ -1583,6 +1583,46 @@ struct ClassicSpecialMoveBannerView {
     ClassicStoryPortraitSlotView portrait{};
 };
 
+struct ClassicXpProgressionView {
+    bool active = false;
+    bool right_to_left = false;
+    bool leveled_up = false;
+    std::uint8_t slot_id = 0u;
+    std::uint8_t player_type = 0u;
+    std::uint8_t level_before = 1u;
+    std::uint8_t level_after = 1u;
+    std::uint16_t xp_gained = 0u;
+    std::uint16_t xp_total = 0u;
+    std::uint16_t xp_into_level = 0u;
+    std::uint16_t xp_to_next_level = 100u;
+    std::uint8_t progress_pct = 0u;
+    std::wstring header_label{};
+    std::wstring player_label{};
+    std::wstring xp_gained_line{};
+    std::wstring level_badge{};
+    std::wstring progress_bar_label{};
+    std::wstring next_level_hint{};
+};
+
+struct ClassicRadarMarker {
+    std::uint8_t slot_id = 0u;
+    bool is_home = true;
+    bool is_gk = false;
+    bool is_carrier = false;
+    bool is_pass_target = false;
+    std::uint16_t norm_x_permille = 500u;
+    std::uint16_t norm_y_permille = 500u;
+};
+
+struct ClassicRadarMinimapView {
+    bool has_ball = false;
+    std::uint16_t ball_x_permille = 500u;
+    std::uint16_t ball_y_permille = 500u;
+    std::optional<std::size_t> carrier_index{};
+    std::optional<std::size_t> pass_target_index{};
+    std::vector<ClassicRadarMarker> markers{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2560,6 +2600,9 @@ public:
     bool preview_special_banner() const noexcept { return preview_special_banner_; }
     void set_preview_special_banner(bool enabled) noexcept { preview_special_banner_ = enabled; }
 
+    bool preview_xp_card() const noexcept { return preview_xp_card_; }
+    void set_preview_xp_card(bool enabled) noexcept { preview_xp_card_ = enabled; }
+
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
         const MatchContent& content,
@@ -2697,6 +2740,283 @@ public:
                 L"Insufficient Guts \u2014 choose Normal Move or conserve stamina.",
                 L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629 \u2014 \u0627\u062E\u062A\u0631 \u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0639\u0627\u062F\u064A\u0629 \u0623\u0648 \u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u0627\u0644\u0644\u064A\u0627\u0642\u0629.",
                 L"\u30AC\u30C3\u30C4\u4E0D\u8DB3 \u2014 \u901A\u5E38\u30E0\u30FC\u30D6\u3092\u9078\u3076\u304B\u4F53\u529B\u3092\u6E29\u5B58\u3057\u3066\u304F\u3060\u3055\u3044\u3002"));
+        return out;
+    }
+
+    ClassicXpProgressionView build_xp_progression_card(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        const MatchContent& content,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr) const {
+        ClassicXpProgressionView out{};
+        const bool rtl = is_classic_rtl(lang);
+        out.right_to_left = rtl;
+        const auto& session = state.session;
+        const auto& field = session.current.field;
+        const auto* last_result = (session.campaign && session.campaign->last_result)
+                                      ? &*session.campaign->last_result
+                                      : nullptr;
+        const bool post_match_active =
+            flow.stage == ClassicMatchFlowStage::finished ||
+            session.phase == FieldSessionPhase::match_result_pending ||
+            last_result != nullptr;
+        if (!post_match_active && !preview_xp_card_) {
+            return out;
+        }
+        out.active = true;
+
+        std::uint8_t slot_id = (field.ball_owner < 11u) ? field.ball_owner : std::uint8_t{10u};
+        if (last_result && !last_result->changed_types.empty()) {
+            const std::uint8_t target_type = last_result->changed_types.front();
+            for (std::uint8_t i = 0u; i < 11u; ++i) {
+                if (field.roster[i].type == target_type) {
+                    slot_id = i;
+                    break;
+                }
+            }
+        } else if (field.roster[10].type != 0u) {
+            slot_id = 10u;
+        }
+        out.slot_id = slot_id;
+        out.player_type = field.roster[slot_id].type;
+
+        std::uint16_t slot_total_xp = 0u;
+        std::uint32_t squad_total_xp = 0u;
+        if (session.experience) {
+            for (std::size_t i = 0u; i < 11u; ++i) {
+                squad_total_xp += session.experience->totals[i];
+            }
+            if (content.data && content.data->experience &&
+                out.player_type < content.data->experience->player_mappings.size()) {
+                const std::uint8_t mapped = content.data->experience->player_mappings[out.player_type];
+                if (mapped < 11u) {
+                    slot_total_xp = session.experience->totals[mapped];
+                }
+            } else {
+                slot_total_xp = session.experience->totals[slot_id < 11u ? slot_id : 0u];
+            }
+        }
+
+        const std::uint8_t roster_lvl = field.roster[slot_id].level;
+        bool has_level_up = false;
+        if (last_result && !last_result->changed_types.empty()) {
+            for (const auto t : last_result->changed_types) {
+                if (t == out.player_type) {
+                    has_level_up = true;
+                    break;
+                }
+            }
+            if (!has_level_up) {
+                has_level_up = true;
+            }
+        }
+
+        const bool use_preview_fallback = preview_xp_card_ && !post_match_active;
+
+        if (use_preview_fallback) {
+            out.leveled_up = true;
+            out.level_before = std::max<std::uint8_t>(1u, roster_lvl);
+            out.level_after = static_cast<std::uint8_t>(std::min<unsigned>(out.level_before + 1u, 63u));
+            out.xp_gained = 180u;
+            out.xp_total = 465u;
+            out.xp_into_level = 65u;
+            out.xp_to_next_level = 100u;
+            out.progress_pct = 65u;
+        } else {
+            out.leveled_up = has_level_up;
+            out.level_after = roster_lvl;
+            out.level_before = (out.leveled_up && roster_lvl > 0u)
+                                   ? static_cast<std::uint8_t>(roster_lvl - 1u)
+                                   : roster_lvl;
+            if (last_result && last_result->awarded_base) {
+                out.xp_gained = *last_result->awarded_base;
+            } else {
+                out.xp_gained = static_cast<std::uint16_t>(std::min<std::uint32_t>(squad_total_xp, 65535u));
+            }
+            out.xp_total = (slot_total_xp > 0u) ? slot_total_xp : out.xp_gained;
+
+            bool computed_from_curve = false;
+            if (content.data && content.data->classic_progression) {
+                const auto& thresholds = content.data->classic_progression->levels.thresholds;
+                const std::size_t idx = std::min<std::size_t>(out.level_after, 62u);
+                const std::uint16_t cur_th = thresholds[idx];
+                const std::uint16_t next_th = thresholds[idx + 1u];
+                if (next_th > cur_th) {
+                    const std::uint16_t span = static_cast<std::uint16_t>(next_th - cur_th);
+                    const std::uint16_t into = (out.xp_total > cur_th)
+                                                   ? std::min<std::uint16_t>(static_cast<std::uint16_t>(out.xp_total - cur_th), span)
+                                                   : std::uint16_t{0u};
+                    out.xp_into_level = into;
+                    out.xp_to_next_level = span;
+                    out.progress_pct = static_cast<std::uint8_t>((static_cast<unsigned>(into) * 100u) / span);
+                    computed_from_curve = true;
+                }
+            }
+            if (!computed_from_curve) {
+                const std::uint16_t span = 100u;
+                const std::uint16_t into = static_cast<std::uint16_t>(out.xp_total % span);
+                out.xp_into_level = into;
+                out.xp_to_next_level = span;
+                out.progress_pct = static_cast<std::uint8_t>(into);
+            }
+        }
+
+        const auto rtl_wrap = [rtl](const std::wstring& num) -> std::wstring {
+            return rtl ? (L"\u202A" + num + L"\u202C") : num;
+        };
+        const auto pname = classic_player_type_name(out.player_type, lang, name_overrides);
+        out.player_label = classic_roster_entry_text(out.slot_id, pname, lang);
+        out.header_label = std::wstring(extras_pick(
+            lang,
+            L"POST-MATCH XP & LEVEL-UP",
+            L"\u0627\u0644\u062E\u0628\u0631\u0629 \u0648\u062A\u0631\u0642\u064A\u0629 \u0627\u0644\u0645\u0633\u062A\u0648\u0649",
+            L"\u7372\u5F97\u7D4C\u9A13\u5024\u30FB\u30EC\u30D9\u30EB\u30A2\u30C3\u30D7"));
+
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.xp_gained_line =
+                L"\u062E\u0628\u0631\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629: " +
+                rtl_wrap(L"+" + std::to_wstring(out.xp_gained)) +
+                L"  (\u0627\u0644\u0625\u062C\u0645\u0627\u0644\u064A " +
+                rtl_wrap(std::to_wstring(out.xp_total)) + L")";
+            if (out.leveled_up) {
+                out.level_badge =
+                    L"\u062A\u0631\u0642\u064A\u0629 \u0645\u0633\u062A\u0648\u0649! " +
+                    rtl_wrap(std::to_wstring(out.level_before)) + L" \u2190 " +
+                    rtl_wrap(std::to_wstring(out.level_after));
+            } else {
+                out.level_badge =
+                    L"\u0627\u0644\u0645\u0633\u062A\u0648\u0649 " +
+                    rtl_wrap(std::to_wstring(out.level_after));
+            }
+            out.progress_bar_label =
+                L"\u0627\u0644\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u062A\u0627\u0644\u064A " +
+                rtl_wrap(std::to_wstring(out.progress_pct) + L"% (" +
+                         std::to_wstring(out.xp_into_level) + L"/" +
+                         std::to_wstring(out.xp_to_next_level) + L")");
+            break;
+        case ClassicLanguage::japanese:
+            out.xp_gained_line =
+                L"\u8A66\u5408\u7D4C\u9A13\u5024: +" + std::to_wstring(out.xp_gained) +
+                L"  (\u7D2F\u8A08 " + std::to_wstring(out.xp_total) + L")";
+            if (out.leveled_up) {
+                out.level_badge =
+                    L"\u30EC\u30D9\u30EB\u30A2\u30C3\u30D7\uFF01 Lv " +
+                    std::to_wstring(out.level_before) + L" \u2192 Lv " +
+                    std::to_wstring(out.level_after);
+            } else {
+                out.level_badge = L"\u30EC\u30D9\u30EB " + std::to_wstring(out.level_after);
+            }
+            out.progress_bar_label =
+                L"\u6B21\u30EC\u30D9\u30EB " + std::to_wstring(out.progress_pct) + L"%  (" +
+                std::to_wstring(out.xp_into_level) + L"/" +
+                std::to_wstring(out.xp_to_next_level) + L")";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.xp_gained_line =
+                L"Match XP: +" + std::to_wstring(out.xp_gained) +
+                L"  (Total " + std::to_wstring(out.xp_total) + L")";
+            if (out.leveled_up) {
+                out.level_badge =
+                    L"LEVEL UP! Lv " + std::to_wstring(out.level_before) +
+                    L" \u2192 Lv " + std::to_wstring(out.level_after);
+            } else {
+                out.level_badge = L"Lv " + std::to_wstring(out.level_after);
+            }
+            out.progress_bar_label =
+                L"Next Lv " + std::to_wstring(out.progress_pct) + L"%  (" +
+                std::to_wstring(out.xp_into_level) + L"/" +
+                std::to_wstring(out.xp_to_next_level) + L")";
+            break;
+        }
+
+        const std::uint16_t rem = (out.xp_to_next_level > out.xp_into_level)
+                                      ? static_cast<std::uint16_t>(out.xp_to_next_level - out.xp_into_level)
+                                      : std::uint16_t{0u};
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.next_level_hint = rtl_wrap(std::to_wstring(rem)) +
+                                  L" \u0646\u0642\u0637\u0629 \u062E\u0628\u0631\u0629 \u0644\u0644\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u062A\u0627\u0644\u064A";
+            break;
+        case ClassicLanguage::japanese:
+            out.next_level_hint = L"\u6B21\u30EC\u30D9\u30EB\u307E\u3067\u3042\u3068 " + std::to_wstring(rem);
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.next_level_hint = std::to_wstring(rem) + L" XP to next level";
+            break;
+        }
+        return out;
+    }
+
+    ClassicRadarMinimapView build_radar_minimap_view(
+        const MatchRuntimeState& state,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr) const {
+        ClassicRadarMinimapView out{};
+        static constexpr int kMinX = 48;
+        static constexpr int kMaxX = 208;
+        static constexpr int kMinY = 80;
+        static constexpr int kMaxY = 176;
+        const auto norm_x = [](int wx) -> std::uint16_t {
+            const int clamped = std::clamp(wx, kMinX, kMaxX);
+            return static_cast<std::uint16_t>(((clamped - kMinX) * 1000) / (kMaxX - kMinX));
+        };
+        const auto norm_y = [](int wy) -> std::uint16_t {
+            const int clamped = std::clamp(wy, kMinY, kMaxY);
+            return static_cast<std::uint16_t>(((clamped - kMinY) * 1000) / (kMaxY - kMinY));
+        };
+
+        const auto& field = state.session.current.field;
+        const auto hl = pass_target_highlight(state, lang, name_overrides);
+
+        auto add_marker = [&](std::uint8_t slot_id, bool is_gk, int wx, int wy) {
+            ClassicRadarMarker m{};
+            m.slot_id = slot_id;
+            m.is_home = (slot_id < 11u);
+            m.is_gk = is_gk;
+            m.is_carrier = (slot_id == field.ball_owner);
+            m.is_pass_target = (hl.active && hl.slot_id == slot_id);
+            if (m.is_pass_target) {
+                wx = static_cast<int>(hl.world_x_8_8 >> 8u);
+                wy = static_cast<int>(hl.world_y_8_8 >> 8u);
+            }
+            m.norm_x_permille = norm_x(wx);
+            m.norm_y_permille = norm_y(wy);
+            const std::size_t idx = out.markers.size();
+            if (m.is_carrier) {
+                out.carrier_index = idx;
+            }
+            if (m.is_pass_target) {
+                out.pass_target_index = idx;
+            }
+            out.markers.push_back(m);
+        };
+
+        add_marker(0u, true, 50, static_cast<int>(state.home_keeper_y.value_or(128u)));
+        add_marker(11u, true, 205, 128);
+        for (std::uint8_t id = 1u; id <= 21u; ++id) {
+            if (id == 11u) {
+                continue;
+            }
+            const auto& p = field.motion[field_motion_index(id)];
+            const int wx = static_cast<int>(p.x >> 8u);
+            const int wy = static_cast<int>(p.y >> 8u);
+            const bool force_target = (hl.active && hl.slot_id == id);
+            if (!force_target && (wx < kMinX || wx > kMaxX || wy < kMinY || wy > kMaxY)) {
+                continue;
+            }
+            add_marker(id, false, wx, wy);
+        }
+
+        const auto ball = match_ball_view(state);
+        if (ball.x >= kMinX && ball.x <= kMaxX && ball.y >= kMinY && ball.y <= kMaxY) {
+            out.has_ball = true;
+            out.ball_x_permille = norm_x(static_cast<int>(ball.x));
+            out.ball_y_permille = norm_y(static_cast<int>(ball.y));
+        }
         return out;
     }
 
@@ -3137,6 +3457,7 @@ private:
     bool preview_stats_compare_ = false;
     bool preview_set_piece_ = false;
     bool preview_special_banner_ = false;
+    bool preview_xp_card_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};
