@@ -845,6 +845,114 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             if story_file.is_file():
                 self.assertEqual(broken_map["story_graph"]["status"], "FAIL")
 
+    def test_block57_snapshot_diff_restore_and_live_preview_commands(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="captain_b57_diff_restore_") as tmp:
+            work = Path(tmp)
+            ref_dir = work / "ref_mod"
+            cur_dir = work / "cur_mod"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", ref_dir)
+            shutil.copytree(ref_dir, cur_dir)
+
+            # Mutate cur_dir: 1 modified JSON, 1 modified CSV, 1 added file, 1 removed file.
+            manifest_path = cur_dir / "manifest.json"
+            orig_manifest_bytes = manifest_path.read_bytes()
+            mdoc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            mdoc["title"]["ar"] = "حزمة معدلة للاختبار"
+            manifest_path.write_text(json.dumps(mdoc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            rev_csv = cur_dir / "arabic_moves_and_ui_review.csv"
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            rev_rows[0]["human_approved_arabic_dub"] = "ضربة اختبارية"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv, create_backup=True)
+
+            added_note = cur_dir / "notes_extra.txt"
+            added_note.write_text("added for diff check\n", encoding="utf-8")
+
+            removed_target = cur_dir / "roster_override.json"
+            had_roster = removed_target.is_file()
+            if had_roster:
+                removed_target.unlink()
+
+            diff_dir = studio.compare_mod_directories(cur_dir, ref_dir)
+            self.assertTrue(diff_dir["ok"])
+            self.assertEqual(diff_dir["mode"], "directory")
+            self.assertTrue(diff_dir["has_changes"])
+            self.assertIn("notes_extra.txt", diff_dir["added_files"])
+            self.assertIn("manifest.json", diff_dir["modified_files"])
+            self.assertIn("arabic_moves_and_ui_review.csv", diff_dir["modified_files"])
+            self.assertGreaterEqual(len(diff_dir["unchanged_files"]), 1)
+            self.assertEqual(diff_dir["key_diffs"]["manifest.json"]["kind"], "json")
+            self.assertIn("title", diff_dir["key_diffs"]["manifest.json"]["changed_keys"])
+            self.assertEqual(diff_dir["key_diffs"]["arabic_moves_and_ui_review.csv"]["kind"], "csv")
+            self.assertIn(rev_rows[0]["id"], diff_dir["key_diffs"]["arabic_moves_and_ui_review.csv"]["changed_ids"])
+            if had_roster:
+                self.assertIn("roster_override.json", diff_dir["removed_files"])
+
+            # Restore modified manifest.json from ref_dir and verify rolling safety backup + byte identity.
+            restore_res = studio.restore_mod_file_from_snapshot(
+                cur_dir,
+                "manifest.json",
+                ref_dir,
+                backup_before_restore=True,
+            )
+            self.assertTrue(restore_res["ok"])
+            self.assertEqual(restore_res["relative_path"], "manifest.json")
+            self.assertIsNotNone(restore_res["safety_backup"])
+            self.assertTrue(Path(restore_res["safety_backup"]).is_file())
+            self.assertEqual(manifest_path.read_bytes(), orig_manifest_bytes)
+
+            # Backup-snapshot diff mode works via `.studio_backups/`.
+            diff_snap = studio.compare_mod_directories(cur_dir)
+            self.assertTrue(diff_snap["ok"])
+            self.assertEqual(diff_snap["mode"], "backup_snapshot")
+            self.assertGreaterEqual(len(diff_snap["available_backups"]), 1)
+
+            # Reject path traversal on restore_mod_file_from_snapshot.
+            with self.assertRaises(studio.ValidationError):
+                studio.restore_mod_file_from_snapshot(cur_dir, "../escape.json", ref_dir)
+            with self.assertRaises(studio.ValidationError):
+                studio.restore_mod_file_from_snapshot(cur_dir, "sub/../../escape.json", ref_dir)
+
+            # Build Classic live preview commands across SDL2 (--lang) vs Win32 (--language) and EN/AR/JA.
+            self.assertGreaterEqual(len(studio.CLASSIC_PREVIEW_SCENES), 8)
+            for sc in studio.CLASSIC_PREVIEW_SCENES:
+                sc_id = sc["id"]
+                for lang in ("ar", "en", "ja"):
+                    sdl_cmd = studio.build_classic_launch_command(
+                        cur_dir,
+                        repo_root=REPO_ROOT,
+                        host="sdl",
+                        language=lang,
+                        preview_scene=sc_id,
+                    )
+                    win_cmd = studio.build_classic_launch_command(
+                        cur_dir,
+                        repo_root=REPO_ROOT,
+                        host="win32",
+                        language=lang,
+                        preview_scene=sc_id,
+                    )
+                    self.assertEqual(sdl_cmd["preview_scene"], sc_id)
+                    self.assertEqual(win_cmd["preview_scene"], sc_id)
+                    self.assertIn("--lang", sdl_cmd["command"])
+                    self.assertNotIn("--language", sdl_cmd["command"])
+                    self.assertEqual(sdl_cmd["command"][sdl_cmd["command"].index("--lang") + 1], lang)
+                    self.assertIn("--language", win_cmd["command"])
+                    self.assertNotIn("--lang", win_cmd["command"])
+                    self.assertEqual(win_cmd["command"][win_cmd["command"].index("--language") + 1], lang)
+                    self.assertIn("--mod-pack", sdl_cmd["command"])
+                    self.assertIn("--no-audio", sdl_cmd["command"])
+                    self.assertIn("--no-audio", win_cmd["command"])
+                    for flg in sdl_cmd["preview_flags"]:
+                        self.assertIn(flg, sdl_cmd["command"])
+                    for flg in win_cmd["preview_flags"]:
+                        self.assertIn(flg, win_cmd["command"])
+
+            with self.assertRaises(studio.ValidationError):
+                studio.build_classic_launch_command(cur_dir, host="invalid_host", repo_root=REPO_ROOT)
+            with self.assertRaises(studio.ValidationError):
+                studio.build_classic_launch_command(cur_dir, preview_scene="nonexistent_scene", repo_root=REPO_ROOT)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

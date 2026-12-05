@@ -135,6 +135,7 @@ class CliAndPackagerParityTests(unittest.TestCase):
             ("tactics_preview", ["--tactics-preview"]),
             ("preview_xp_card", ["--preview-xp-card"]),
             ("preview_match_stats", ["--preview-match-stats"]),
+            ("preview_subs", ["--preview-subs"]),
             ("shader_crt", ["--shader", "crt_scanlines"]),
             ("shader_lcd", ["--shader", "lcd_handheld"]),
             ("difficulty_hard", ["--difficulty", "hard"]),
