@@ -3394,6 +3394,86 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
         self.assertIn("Translation Category", rel["markdown"])
         self.assertEqual(rel["dual_csv_summary"]["totals"]["total"], 123)
 
+    def test_block81_unified_pre_export_readiness_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "readiness_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Ready Cup", preset_id="classic_mod_kit")
+
+            clean_review = [
+                {
+                    "id": "m1",
+                    "category": "special_move",
+                    "english": "Drive Shot",
+                    "japanese": "ドライブ",
+                    "current_arabic_draft": "ضربة لولبية",
+                    "human_approved_arabic_dub": "ضربة لولبية",
+                    "notes": "",
+                }
+            ]
+            clean_dub = [
+                {
+                    "type_id": "1",
+                    "role_hint": "captain",
+                    "english": "Tsubasa",
+                    "japanese": "大空翼",
+                    "current_arabic_default": "ماجد",
+                    "human_arabic_dub": "ماجد",
+                    "notes": "",
+                }
+            ]
+            stage_ai = [
+                {
+                    "stage_id": 0,
+                    "opponent_team_id": 2,
+                    "rival_name": {"en": "Shutetsu", "ar": "شوتيتسو", "ja": "修哲"},
+                    "ai_tactics_profile": {
+                        "formation_stance": "pressing",
+                        "pressure_intensity_pct": 140,
+                        "keeper_aggression_bias": 20,
+                        "signature_move_freq_pct": 120,
+                    },
+                }
+            ]
+            ready_rep = studio.build_pre_export_readiness_report(
+                ws,
+                rules_config={"preset": "original"},
+                team_lineup=studio.default_team_lineup(),
+                campaign_bracket=stage_ai,
+                review_rows=clean_review,
+                dub_template_rows=clean_dub,
+            )
+            self.assertEqual(ready_rep["status"], "ready")
+            self.assertTrue(ready_rep["ready"])
+            self.assertEqual(len(ready_rep["checks"]), 4)
+
+            # Extreme speed triggers non-blocking warnings
+            warn_rep = studio.build_pre_export_readiness_report(
+                ws,
+                rules_config={"preset": "custom", "carrier_speed_scale_permille": 2500},
+                team_lineup=studio.default_team_lineup(),
+                campaign_bracket=stage_ai,
+                review_rows=clean_review,
+                dub_template_rows=clean_dub,
+            )
+            self.assertEqual(warn_rep["status"], "warnings")
+            self.assertTrue(warn_rep["ready"])
+
+            # Dangling trigger blocks pre-export readiness with plain-English action item
+            tdoc = json.loads((ws / "triggers.json").read_text(encoding="utf-8"))
+            tdoc["rules"].append({
+                "rule_id": "broken_ready_rule",
+                "priority": 1,
+                "fire_policy": "once_per_match",
+                "when": {"kind": "match_event", "event": "goal"},
+                "then": [{"kind": "play_cutscene", "scene_id": "missing_readiness_scene"}],
+            })
+            (ws / "triggers.json").write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+            blocked_rep = studio.build_pre_export_readiness_report(ws)
+            self.assertEqual(blocked_rep["status"], "blocked")
+            self.assertFalse(blocked_rep["ready"])
+            self.assertTrue(any("missing_readiness_scene" in a for a in blocked_rep["action_items"]))
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -5000,6 +5080,31 @@ class QtSmokeTests(unittest.TestCase):
         self.assertIn("Actors:", rev_tab.dual_csv_summary_label.text())
         dual = rev_tab.dual_csv_summary()
         self.assertEqual(dual["totals"]["total"], 123)
+
+    def test_qt_block81_pre_export_readiness_button(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        self.assertEqual(window.exporter_tab.pre_export_readiness_button.text(), "Pre-Export Readiness")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "qt_ready_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Qt Ready", preset_id="classic_mod_kit")
+            ok_rep = window.run_pre_export_readiness(ws)
+            self.assertTrue(ok_rep["ready"])
+            self.assertIn("Pre-Export Readiness", window.exporter_tab.report.toPlainText())
+
+            tdoc = json.loads((ws / "triggers.json").read_text(encoding="utf-8"))
+            tdoc["rules"].append({
+                "rule_id": "qt_broken_ready",
+                "priority": 1,
+                "fire_policy": "once_per_match",
+                "when": {"kind": "match_event", "event": "kickoff"},
+                "then": [{"kind": "play_cutscene", "scene_id": "missing_qt_ready_scene"}],
+            })
+            (ws / "triggers.json").write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+            blk = window.run_pre_export_readiness(ws)
+            self.assertEqual(blk["status"], "blocked")
+            self.assertFalse(blk["ready"])
 
 
 if __name__ == "__main__":

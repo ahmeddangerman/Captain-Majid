@@ -1816,6 +1816,74 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_playtest_cleanup_retry_and_pre_export_readiness(self):
+        import json
+        import shutil
+        from rebirth_editor import PlaytestDirectory
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # 1. Transient WinError 32 PermissionError retries before clean removal
+            pt = PlaytestDirectory(root)
+            marker = Path(pt.name) / "recording.tmp"
+            marker.write_bytes(b"busy")
+            real_rmtree = shutil.rmtree
+            attempts = {"count": 0}
+
+            def flaky_rmtree(target, ignore_errors=False, **kwargs):
+                attempts["count"] += 1
+                if attempts["count"] < 3 and not ignore_errors:
+                    raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+                return real_rmtree(target, ignore_errors=ignore_errors, **kwargs)
+
+            with patch("rebirth_editor.shutil.rmtree", side_effect=flaky_rmtree), patch("rebirth_editor.time.sleep"):
+                pt.cleanup()
+            self.assertEqual(attempts["count"], 3)
+            self.assertFalse(Path(pt.name).exists())
+
+            # 2. Persistent PermissionError falls back cleanly without crashing
+            pt2 = PlaytestDirectory(root)
+            fallback_calls = []
+
+            def always_locked(target, ignore_errors=False, **kwargs):
+                fallback_calls.append(bool(ignore_errors))
+                if not ignore_errors:
+                    raise PermissionError(32, "locked")
+
+            with patch("rebirth_editor.shutil.rmtree", side_effect=always_locked), patch("rebirth_editor.time.sleep"):
+                pt2.cleanup(max_attempts=3, retry_delay=0)
+            self.assertEqual(fallback_calls, [False, False, False, True])
+            real_rmtree(pt2.name, ignore_errors=True)
+
+            # 3. Unified Pre-Export Readiness wired cleanly into Rebirth Editor
+            ws = root / "rebirth_ready_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Rebirth Ready", preset_id="classic_mod_kit")
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.pre_export_readiness_button.text(), "Pre-Export Readiness")
+            ready = window.run_pre_export_readiness(ws)
+            self.assertTrue(ready["ready"])
+            self.assertIn("Pre-Export Readiness", window.script_diagnostics.text())
+
+            tdoc = json.loads((ws / "triggers.json").read_text(encoding="utf-8"))
+            tdoc["rules"].append({
+                "rule_id": "rebirth_broken_ready",
+                "priority": 1,
+                "fire_policy": "once_per_match",
+                "when": {"kind": "match_event", "event": "goal"},
+                "then": [{"kind": "play_cutscene", "scene_id": "missing_rebirth_ready"}],
+            })
+            (ws / "triggers.json").write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+            blocked = window.run_pre_export_readiness(ws)
+            self.assertEqual(blocked["status"], "blocked")
+            self.assertFalse(blocked["ready"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

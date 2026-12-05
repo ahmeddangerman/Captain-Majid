@@ -8,6 +8,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 from PySide6.QtCore import QProcess, QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QFont, QImage, QKeySequence, QPixmap, QShortcut
@@ -53,14 +54,25 @@ class PlaytestDirectory:
     def __init__(self, parent):
         self.name = tempfile.mkdtemp(prefix="rebirth-play-", dir=parent)
 
-    def cleanup(self):
+    def cleanup(self, *, max_attempts=8, retry_delay=0.025):
         def remove_readonly(function, path, _error):
-            os.chmod(path, stat.S_IRWXU)
+            try:
+                os.chmod(path, stat.S_IRWXU)
+            except OSError:
+                pass
             function(path)
-        try:
-            shutil.rmtree(self.name, onerror=remove_readonly)
-        except FileNotFoundError:
-            pass
+
+        attempts = max(1, int(max_attempts))
+        for attempt in range(attempts):
+            try:
+                shutil.rmtree(self.name, onerror=remove_readonly)
+                return
+            except FileNotFoundError:
+                return
+            except (PermissionError, OSError):
+                if attempt + 1 < attempts and retry_delay > 0:
+                    time.sleep(retry_delay)
+        shutil.rmtree(self.name, ignore_errors=True)
 
 
 def restored_playtest(directory):
@@ -479,6 +491,8 @@ class Editor(QMainWindow):
         self.save_draft_button.clicked.connect(lambda: self.save_draft_snapshot())
         self.restore_draft_button = QPushButton("Restore Draft Snapshot")
         self.restore_draft_button.clicked.connect(lambda: self.restore_draft_snapshot())
+        self.pre_export_readiness_button = QPushButton("Pre-Export Readiness")
+        self.pre_export_readiness_button.clicked.connect(lambda: self.run_pre_export_readiness())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -494,6 +508,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.cross_ref_button)
         mod_actions.addWidget(self.save_draft_button)
         mod_actions.addWidget(self.restore_draft_button)
+        mod_actions.addWidget(self.pre_export_readiness_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -1916,6 +1931,26 @@ class Editor(QMainWindow):
         )
         self.script_diagnostics.setText(res["formatted_report"])
         self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
+    def run_pre_export_readiness(self, mod_dir=None):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        routes, _cues = self.effective_audio_config()
+        res = studio.build_pre_export_readiness_report(
+            eff_mod if (eff_mod and Path(eff_mod).is_dir()) else None,
+            project=self.build_classic_mod_project(),
+            team_lineup=team_lineup,
+            rules_config=rules_config,
+            stage_overrides=self.build_classic_stage_overrides(),
+            campaign_bracket=self.campaign_bracket_stages or None,
+            audio_routes=routes or None,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet(
+            "color: #9e2a2b" if res["status"] == "blocked" else "color: #16523c"
+        )
         self.status.setText(res["summary"])
         return res
 

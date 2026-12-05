@@ -12012,6 +12012,181 @@ def summarize_arabic_translation_bundle(
     }
 
 
+def build_pre_export_readiness_report(
+    mod_dir_or_project: StudioProject | str | Path | None = None,
+    *,
+    project: StudioProject | None = None,
+    team_lineup: dict[str, Any] | None = None,
+    rules_config: dict[str, Any] | None = None,
+    stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    audio_routes: dict[str, Any] | None = None,
+    review_rows: list[dict[str, str]] | None = None,
+    dub_template_rows: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Read-only unified pre-export checklist: cross-refs, pacing, Arabic dual-CSV, and Stage AI tactics."""
+    mod_root: Path | None = None
+    eff_project = project
+    if isinstance(mod_dir_or_project, StudioProject):
+        if eff_project is None:
+            eff_project = mod_dir_or_project
+    elif mod_dir_or_project is not None:
+        mod_root = Path(mod_dir_or_project)
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod directory does not exist: {mod_dir_or_project}")
+
+    audio_doc = (
+        {"format_version": 1, "pack_name": "Pre-Export Check", "track_overrides": audio_routes}
+        if isinstance(audio_routes, dict) and audio_routes
+        else None
+    )
+    xref = validate_mod_cross_references(mod_root, project=eff_project, audio_manifest=audio_doc)
+    pacing = compute_mod_balance_delta_table(
+        mod_root if mod_root is not None else eff_project,
+        rules_config=rules_config,
+        team_lineup=team_lineup,
+        stage_overrides=stage_overrides,
+    )
+    dual = summarize_arabic_translation_bundle(
+        mod_root,
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+    )
+
+    eff_bracket = list(campaign_bracket) if campaign_bracket is not None else []
+    if not eff_bracket and mod_root is not None and (mod_root / "story_pack.json").is_file():
+        try:
+            sdoc = json.loads((mod_root / "story_pack.json").read_text(encoding="utf-8"))
+            if isinstance(sdoc, dict) and isinstance(sdoc.get("campaign_bracket"), list):
+                eff_bracket = sdoc["campaign_bracket"]
+        except (OSError, ValueError):
+            pass
+
+    eff_stages = eff_bracket if eff_bracket else list(stage_overrides or ())
+    total_stages = len(eff_stages)
+    configured_ai = 0
+    clamped_ai_count = 0
+    for st in eff_stages:
+        if isinstance(st, dict) and isinstance(st.get("ai_tactics_profile"), dict):
+            configured_ai += 1
+            norm = normalize_stage_ai_tactics_profile(st["ai_tactics_profile"], stage_id=st.get("stage_id"), strict=False)
+            if norm["clamped_fields"]:
+                clamped_ai_count += 1
+
+    checks: list[dict[str, str]] = []
+    action_items: list[str] = []
+
+    # 1. Cross-layer references
+    if xref["errors_count"] > 0:
+        x_status = "error"
+        for f in xref["findings"]:
+            if f["severity"] == "error":
+                action_items.append(f"[Cross-Ref] {f['message']} — {f['suggestion']}")
+    elif xref["warnings_count"] > 0:
+        x_status = "warnings"
+        for f in xref["findings"]:
+            action_items.append(f"[Cross-Ref] {f['message']} — {f['suggestion']}")
+    else:
+        x_status = "pass"
+    checks.append({
+        "id": "cross_references",
+        "label": "Cross-Layer References",
+        "status": x_status,
+        "detail": xref["summary"],
+        "action": "Resolve broken triggers, choice jumps, or missing WAV cues." if x_status != "pass" else "All cross-file references valid.",
+    })
+
+    # 2. Balance pacing comparator
+    p_status = "warnings" if pacing["alert_count"] > 0 else "pass"
+    for al in pacing["alerts"]:
+        action_items.append(f"[Pacing] {al['message']}")
+    checks.append({
+        "id": "balance_pacing",
+        "label": "Balance & Pacing Comparator",
+        "status": p_status,
+        "detail": pacing["summary"],
+        "action": "Review extreme speed/Guts deltas in Rules & Pacing Comparator." if p_status != "pass" else "Within Classic pacing guidelines.",
+    })
+
+    # 3. Arabic dual-CSV readiness
+    if not dual["ok"]:
+        a_status = "error"
+        action_items.append("[Arabic CSV] Fix corrupt/malformed Arabic CSV entries before export.")
+    elif dual["totals"]["rtl_fit_warnings"] > 0:
+        a_status = "warnings"
+        action_items.append(
+            f"[Arabic RTL Fit] {dual['totals']['rtl_fit_warnings']} string(s) are tight or likely to wrap in 960x720 / 1200x760."
+        )
+    else:
+        a_status = "pass"
+    checks.append({
+        "id": "arabic_dual_csv",
+        "label": "Arabic Dual-CSV Readiness",
+        "status": a_status,
+        "detail": dual["summary"],
+        "action": "Review RTL fit hints; empty human dub rows safely keep Japanese defaults." if a_status != "pass" else "Dual-CSV integrity valid.",
+    })
+
+    # 4. Stage AI tactics completeness
+    if clamped_ai_count > 0:
+        ai_status = "warnings"
+        action_items.append(f"[Stage AI] {clamped_ai_count} stage AI tactics profile(s) had out-of-range fields clamped.")
+    elif total_stages > 0 and configured_ai == 0:
+        ai_status = "warnings"
+        action_items.append("[Stage AI] Custom campaign stages use default Rival AI stance; optionally tune in Campaign Bracket.")
+    else:
+        ai_status = "pass"
+    ai_detail = (
+        f"Stage AI Tactics: {configured_ai}/{total_stages} stage(s) customized."
+        if total_stages > 0
+        else "Stage AI Tactics: using Classic built-in stage AI."
+    )
+    checks.append({
+        "id": "stage_ai_tactics",
+        "label": "Stage AI Tactics Completeness",
+        "status": ai_status,
+        "detail": ai_detail,
+        "action": "Tune Rival AI stance/pressure in Campaign Bracket Designer." if ai_status != "pass" else "Stage AI profiles complete.",
+    })
+
+    if any(c["status"] == "error" for c in checks):
+        overall = "blocked"
+    elif any(c["status"] == "warnings" for c in checks):
+        overall = "warnings"
+    else:
+        overall = "ready"
+
+    summary = (
+        f"Pre-Export Readiness [{overall.upper()}]: "
+        f"{sum(1 for c in checks if c['status'] == 'pass')}/{len(checks)} PASS · "
+        f"{sum(1 for c in checks if c['status'] == 'warnings')} WARN · "
+        f"{sum(1 for c in checks if c['status'] == 'error')} BLOCKED"
+    )
+    lines = [summary]
+    for chk in checks:
+        lines.append(f"[{chk['status'].upper()}] {chk['label']}: {chk['detail']}")
+    for act in action_items[:15]:
+        lines.append(f"  -> {act}")
+
+    return {
+        "ok": overall != "blocked",
+        "ready": overall != "blocked",
+        "status": overall,
+        "checks": checks,
+        "action_items": action_items,
+        "cross_references": xref,
+        "balance_pacing": pacing,
+        "arabic_dual_csv": dual,
+        "stage_ai_completeness": {
+            "total_stages": total_stages,
+            "configured_stages": configured_ai,
+            "clamped_stages": clamped_ai_count,
+        },
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -14941,6 +15116,7 @@ def _qt_types():
             self.release_summary_button = self.button("Release Summary (MD)…", lambda: self.generate_release_summary(), preview_bar)
             self.balance_comparator_button = self.button("Balance Pacing Diff", lambda: self.compare_balance_pacing(), preview_bar)
             self.cross_ref_button = self.button("Cross-Ref Check", lambda: self.run_cross_reference_check(), preview_bar)
+            self.pre_export_readiness_button = self.button("Pre-Export Readiness", lambda: self.run_pre_export_readiness(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -15548,6 +15724,27 @@ def _qt_types():
                 eff_mod if (eff_mod and Path(eff_mod).is_dir()) else None,
                 project=self.prepared_project(),
                 audio_manifest=audio_doc,
+            )
+            self.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def run_pre_export_readiness(self, mod_dir=None):
+            eff_mod = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            review_tab = getattr(self.window, "arabic_review_tab", None)
+            routes = self.audio_routes_config()
+            res = build_pre_export_readiness_report(
+                eff_mod if (eff_mod and Path(eff_mod).is_dir()) else None,
+                project=self.prepared_project(),
+                team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
+                rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
+                stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+                campaign_bracket=self.campaign_bracket_stages or None,
+                audio_routes=routes or None,
+                review_rows=review_tab.review_widget.rows() if review_tab is not None else None,
             )
             self.report.setPlainText(res["formatted_report"])
             self.window.statusBar().showMessage(res["summary"])
@@ -20526,6 +20723,7 @@ def _qt_types():
                                             ("Generate Mod Release Summary (MD)…", "", self.generate_mod_release_summary),
                                             ("Compare Classic vs Custom Balance Pacing", "", self.compare_mod_balance_pacing),
                                             ("Validate Cross-Layer References", "", self.run_cross_reference_check),
+                                            ("Pre-Export Readiness Report", "", self.run_pre_export_readiness),
                                             ("Save Opt-In Draft Snapshot…", "", self.save_draft_snapshot),
                                             ("Restore Opt-In Draft Snapshot…", "", self.restore_draft_snapshot),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
@@ -21132,6 +21330,9 @@ def _qt_types():
 
         def run_cross_reference_check(self, mod_dir=None):
             return self.exporter_tab.run_cross_reference_check(mod_dir=mod_dir)
+
+        def run_pre_export_readiness(self, mod_dir=None):
+            return self.exporter_tab.run_pre_export_readiness(mod_dir=mod_dir)
 
         def save_draft_snapshot(self, workspace_dir=None, *, notes: str = ""):
             target = workspace_dir
