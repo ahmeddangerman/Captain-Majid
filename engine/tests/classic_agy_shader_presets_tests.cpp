@@ -3750,6 +3750,46 @@ void test_block92_shot_accuracy_and_sub_freshness_tiers() {
           sub_ja.starters[3].freshness_badge == L"\u6D88\u8017");
 }
 
+void test_block94_tactics_strategy_effect_and_pause_config_strip() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicMatchFlowState flow{};
+    auto st = make_valid_state(100u, 0u, 2u, 1u, 0u);
+    st.session.experience->opponent_stage = 14u; // Stage 15 (Nationals)
+
+    // 1. Tactical Strategy Effect Hint across Balanced, Attack Push, Tight Defense, Counter Wing (EN/AR RTL/JA)
+    const auto tv_bal = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::english, std::uint8_t{0u}, std::uint8_t{0u});
+    const auto tv_att = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::english, std::uint8_t{1u}, std::uint8_t{1u});
+    const auto tv_def = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::english, std::uint8_t{2u}, std::uint8_t{2u});
+    extras.set_attack_wing_focus(1u);
+    const auto tv_wing = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::english, std::uint8_t{0u}, std::uint8_t{0u});
+    CHECK(tv_bal.active && tv_bal.strategy_effect_hint.find(L"Steady Stamina") != std::wstring::npos);
+    CHECK(tv_att.strategy_effect_hint.find(L"+Forward Push") != std::wstring::npos);
+    CHECK(tv_def.strategy_effect_hint.find(L"+Area Block") != std::wstring::npos);
+    CHECK(tv_wing.strategy_effect_hint.find(L"+Flank Counter") != std::wstring::npos);
+
+    const auto tv_ar = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::arabic, std::uint8_t{1u}, std::uint8_t{1u});
+    const auto tv_ja = extras.build_tactics_formation_view(st, true, captain::ClassicLanguage::japanese, std::uint8_t{2u}, std::uint8_t{2u});
+    CHECK(tv_ar.right_to_left && tv_ar.strategy_effect_hint.find(L"\u0636\u063A\u0637 \u0647\u062C\u0648\u0645\u064A") != std::wstring::npos);
+    CHECK(!tv_ja.right_to_left && tv_ja.strategy_effect_hint.find(L"\u5B88\u5099\u30D6\u30ED\u30C3\u30AF") != std::wstring::npos);
+
+    // 2. Pause Session Config Strip across EN / AR(RTL) / JA (Sound On vs Muted)
+    captain::ClassicAudioMixer mixer{};
+    mixer.set_muted(false);
+    const auto p_en = extras.build_pause_config_strip(st, flow, mixer, captain::ClassicLanguage::english);
+    CHECK(!p_en.right_to_left && !p_en.audio_muted);
+    CHECK(p_en.pills[2] == L"Sound On" && p_en.display_pills[2] == L"Sound On");
+    CHECK(p_en.pills[3].find(L"S15") != std::wstring::npos && p_en.pills[3].find(L"Nationals") != std::wstring::npos);
+
+    mixer.set_muted(true);
+    const auto p_ar = extras.build_pause_config_strip(st, flow, mixer, captain::ClassicLanguage::arabic);
+    const auto p_ja = extras.build_pause_config_strip(st, flow, mixer, captain::ClassicLanguage::japanese);
+    CHECK(p_ar.right_to_left && p_ar.audio_muted);
+    CHECK(p_ar.sound_label == L"\u0645\u0643\u062A\u0648\u0645" && p_ar.display_pills[1] == L"\u0645\u0643\u062A\u0648\u0645");
+    CHECK(p_ar.display_pills[0] == p_ar.stage_label && p_ar.display_pills[3] == p_ar.difficulty_label);
+    CHECK(!p_ja.right_to_left && p_ja.audio_muted && p_ja.sound_label == L"\u6D88\u97F3");
+}
+
 } // namespace
 
 int main() {
@@ -3801,6 +3841,7 @@ int main() {
         test_block88_campaign_stage_badge_and_restart_pills();
         test_block90_post_match_next_stage_teaser_and_mute_toolbar();
         test_block92_shot_accuracy_and_sub_freshness_tiers();
+        test_block94_tactics_strategy_effect_and_pause_config_strip();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

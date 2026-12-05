@@ -2060,8 +2060,21 @@ struct ClassicTacticsFormationView {
     std::wstring offside_label{};
     std::wstring attack_direction_label{};
     std::wstring pitch_caption{};
+    std::wstring strategy_effect_hint{};
     std::wstring controls_hint{};
     std::array<ClassicTacticsPitchMarker, 11> markers{};
+};
+
+struct ClassicPauseConfigStripView {
+    bool right_to_left = false;
+    bool audio_muted = false;
+    std::wstring difficulty_label{};
+    std::wstring shader_label{};
+    std::wstring sound_label{};
+    std::wstring stage_label{};
+    std::array<std::wstring, 4> pills{};
+    std::array<std::wstring, 4> display_pills{};
+    std::wstring joined_line{};
 };
 
 struct ClassicLineupScoutRow {
@@ -5135,6 +5148,31 @@ public:
             L"Starting XI Shape  \u00B7  #10 Captain",
             L"\u062A\u0648\u0632\u064A\u0639 \u0627\u0644\u0641\u0631\u064A\u0642  \u00B7  \u0627\u0644\u0642\u0627\u0626\u062F \u202A#10\u202C",
             L"\u51FA\u5834\u30E1\u30F3\u30D0\u30FC\u914D\u7F6E  \u00B7  \u4E3B\u5C06 #10"));
+        if (out.defense_tactic == 1u) {
+            out.strategy_effect_hint = std::wstring(extras_pick(
+                lang,
+                L"Effect: +Forward Push / -Backline Cover",
+                L"\u0627\u0644\u0623\u062B\u0631: +\u0636\u063A\u0637 \u0647\u062C\u0648\u0645\u064A / -\u062A\u063A\u0637\u064A\u0629 \u062F\u0641\u0627\u0639\u064A\u0629",
+                L"\u52B9\u679C: \u524D\u7DDA\u62BC\u3057\u4E0A\u3052\u2191 / \u5B88\u5099\u30AB\u30D0\u30FC\u2193"));
+        } else if (out.defense_tactic == 2u) {
+            out.strategy_effect_hint = std::wstring(extras_pick(
+                lang,
+                L"Effect: +Area Block / -Wing Overlap",
+                L"\u0627\u0644\u0623\u062B\u0631: +\u062A\u0643\u062A\u0644 \u062F\u0641\u0627\u0639\u064A / -\u0645\u0633\u0627\u0646\u062F\u0629 \u0627\u0644\u0623\u0637\u0631\u0627\u0641",
+                L"\u52B9\u679C: \u5B88\u5099\u30D6\u30ED\u30C3\u30AF\u2191 / \u653B\u6483\u53C2\u52A0\u2193"));
+        } else if (out.wing_focus != 0u) {
+            out.strategy_effect_hint = std::wstring(extras_pick(
+                lang,
+                L"Effect: +Flank Counter / +Midfield Balance",
+                L"\u0627\u0644\u0623\u062B\u0631: +\u0645\u0631\u062A\u062F\u0627\u062A \u0627\u0644\u0623\u0637\u0631\u0627\u0641 / \u062A\u0648\u0627\u0632\u0646 \u0627\u0644\u0648\u0633\u0637",
+                L"\u52B9\u679C: \u30B5\u30A4\u30C9\u901F\u653B\u2191 / \u4E2D\u76E4\u30D0\u30E9\u30F3\u30B9"));
+        } else {
+            out.strategy_effect_hint = std::wstring(extras_pick(
+                lang,
+                L"Effect: Steady Stamina / Equal Lane Spacing",
+                L"\u0627\u0644\u0623\u062B\u0631: \u062A\u0648\u0627\u0632\u0646 \u0627\u0644\u0644\u064A\u0627\u0642\u0629 / \u062A\u0648\u0632\u064A\u0639 \u0645\u062A\u0633\u0627\u0648\u064D",
+                L"\u52B9\u679C: \u4F53\u529B\u6E29\u5B58 / \u5747\u7B49\u30DD\u30B8\u30B7\u30E7\u30CB\u30F3\u30B0"));
+        }
         out.controls_hint = std::wstring(extras_pick(
             lang,
             L"Up/Dn: Row  \u00B7  L/R: Formation/Stance  \u00B7  Enter: Apply",
@@ -5421,6 +5459,30 @@ public:
         const std::wstring s_num = L"S" + std::to_wstring(stg1);
         out.stage_tag = rtl ? (L"\u202A" + s_num + L"\u202C") : s_num;
         out.badge_text = out.stage_tag + L" \u00B7 " + out.cup_tier_label;
+        return out;
+    }
+
+    ClassicPauseConfigStripView build_pause_config_strip(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        const ClassicAudioMixer& mixer,
+        ClassicLanguage lang) const {
+        ClassicPauseConfigStripView out{};
+        const bool rtl = is_classic_rtl(lang);
+        out.right_to_left = rtl;
+        out.audio_muted = mixer.is_muted();
+        out.difficulty_label = localized_difficulty_name(difficulty_.id, lang);
+        out.shader_label = shader_label(lang);
+        out.sound_label = out.audio_muted
+            ? std::wstring(extras_pick(lang, L"Muted", L"\u0645\u0643\u062A\u0648\u0645", L"\u6D88\u97F3"))
+            : std::wstring(extras_pick(lang, L"Sound On", L"\u0627\u0644\u0635\u0648\u062A \u0645\u0641\u0639\u0651\u0644", L"\u97F3\u58F0\u30AA\u30F3"));
+        out.stage_label = build_campaign_stage_badge(state, flow, lang).badge_text;
+        out.pills = {{out.difficulty_label, out.shader_label, out.sound_label, out.stage_label}};
+        for (std::size_t i = 0u; i < 4u; ++i) {
+            out.display_pills[i] = rtl ? out.pills[3u - i] : out.pills[i];
+            if (i > 0u) out.joined_line += L" \u00B7 ";
+            out.joined_line += out.display_pills[i];
+        }
         return out;
     }
 

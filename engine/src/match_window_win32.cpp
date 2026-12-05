@@ -3111,29 +3111,45 @@ void render(HDC dc,const App& app) {
            !app.extras.save_browser().active() && !app.extras.frontend_active() &&
            !app.extras.campaign_loop().intro_active()){
   const int pause_x=pitch_left+(pitch_w-520)/2;
-  fill(dc,pause_x,292,520,158,ink);outline(dc,pause_x,292,520,158,gold,3);
+  fill(dc,pause_x,280,520,184,ink);outline(dc,pause_x,280,520,184,gold,3);
   const auto pause_sb=app.extras.build_campaign_stage_badge(state,app.classic_flow,language);
   constexpr int psb_w=150;
   const int psb_x=rtl ? (pause_x+20) : (pause_x+520-20-psb_w);
-  fill(dc,psb_x,312,psb_w,22,RGB(22,74,56));
-  outline(dc,psb_x,312,psb_w,22,gold,1);
-  label(dc,pause_sb.badge_text,psb_x+4,315,psb_w-8,16,11,RGB(196,255,214),true,centered,true);
+  fill(dc,psb_x,298,psb_w,22,RGB(22,74,56));
+  outline(dc,psb_x,298,psb_w,22,gold,1);
+  label(dc,pause_sb.badge_text,psb_x+4,301,psb_w-8,16,11,RGB(196,255,214),true,centered,true);
   const int ph_x=rtl ? (pause_x+20+psb_w+10) : (pause_x+24);
   const int ph_w=472-psb_w-10;
   if(app.problem.empty() && app.extras.focus_loss_paused()) {
    const auto [ftitle,fhelp]=ClassicHostOfflineExtras::focus_loss_pause_texts(language);
-   label(dc,ftitle,ph_x,309,ph_w,40,22,gold,true,aligned,true);
-   label(dc,fhelp,pause_x+24,358,472,76,18,paper,false,centered|DT_WORDBREAK,true);
+   label(dc,ftitle,ph_x,295,ph_w,38,22,gold,true,aligned,true);
+   label(dc,fhelp,pause_x+24,342,472,74,17,paper,false,centered|DT_WORDBREAK,true);
   } else {
    const auto status_banner=app.problem.empty() ? Banner::paused : Banner::play_stopped;
-   label(dc,classic_banner_text(status_banner,language),ph_x,309,ph_w,38,25,paper,true,aligned,true);
+   label(dc,classic_banner_text(status_banner,language),ph_x,295,ph_w,36,24,paper,true,aligned,true);
    auto message=app.checkpoint_message;
    if(!app.problem.empty()) {
     if(!message.empty())message+=L"\n";
     message+=app.problem;
    }
    if(message.empty())message=classic_pause_text(language).resume_help;
-   label(dc,message,pause_x+24,354,472,80,18,paper,false,wrapped);
+   label(dc,message,pause_x+24,340,472,76,17,paper,false,wrapped);
+  }
+  {
+   const auto pcfg=app.extras.build_pause_config_strip(state,app.classic_flow,app.audio_mixer,language);
+   constexpr int cfg_gap=6;
+   const int cfg_w=(480-cfg_gap*3)/4;
+   for(std::size_t col=0u;col<4u;++col) {
+    const int cx_p=pause_x+20+static_cast<int>(col)*(cfg_w+cfg_gap);
+    const std::size_t logical_idx=rtl ? (3u-col) : col;
+    const bool is_muted_pill=(logical_idx==2u && pcfg.audio_muted);
+    const COLORREF cbg=is_muted_pill ? RGB(118,32,36) : RGB(22,48,64);
+    const COLORREF cbd=is_muted_pill ? RGB(255,196,86) : RGB(86,120,136);
+    const COLORREF cfg=is_muted_pill ? RGB(255,228,162) : RGB(204,236,222);
+    fill(dc,cx_p,428,cfg_w,22,cbg);
+    outline(dc,cx_p,428,cfg_w,22,cbd,1);
+    label(dc,pcfg.display_pills[col],cx_p+4,430,cfg_w-8,18,11,cfg,true,centered,true);
+   }
   }
  }
  if(!app.password_ui.active && !app.story.active() && !app.extras.frontend_active() &&
@@ -3500,6 +3516,14 @@ void render(HDC dc,const App& app) {
                     tv.offside_trap ? RGB(22,82,56) : RGB(44,56,66),
                     tv.offside_trap ? RGB(96,214,152) : RGB(112,132,144),
                     tv.offside_trap ? RGB(196,255,214) : RGB(190,204,212));
+     if(!tv.strategy_effect_hint.empty()) {
+      const COLORREF ef_bg=tv.defense_tactic==1u ? RGB(64,26,30) : (tv.defense_tactic==2u ? RGB(20,48,68) : RGB(20,56,48));
+      const COLORREF ef_bd=tv.defense_tactic==1u ? RGB(240,124,112) : (tv.defense_tactic==2u ? RGB(112,192,236) : RGB(96,214,152));
+      const COLORREF ef_fg=tv.defense_tactic==1u ? RGB(255,216,204) : (tv.defense_tactic==2u ? RGB(196,236,255) : RGB(196,255,218));
+      fill(dc,s_x+12,sy,s_w-24,32,ef_bg);
+      outline(dc,s_x+12,sy,s_w-24,32,ef_bd,1);
+      label(dc,tv.strategy_effect_hint,s_x+16,sy+7,s_w-32,18,11,ef_fg,true,centered,true);
+     }
 
      label(dc,tv.controls_hint,bx+16,by+bh-24,bw-32,18,12,RGB(187,212,198),false,centered,true);
     }

@@ -3229,6 +3229,18 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                                tv.offside_trap ? SDL_Color{22,82,56,255} : SDL_Color{44,56,66,255},
                                tv.offside_trap ? SDL_Color{96,214,152,255} : SDL_Color{112,132,144,255},
                                tv.offside_trap ? SDL_Color{196,255,214,255} : SDL_Color{190,204,212,255});
+                    if(!tv.strategy_effect_hint.empty()) {
+                        const SDL_Color ef_bg=tv.defense_tactic==1u ? SDL_Color{64,26,30,255}
+                            : (tv.defense_tactic==2u ? SDL_Color{20,48,68,255} : SDL_Color{20,56,48,255});
+                        const SDL_Color ef_bd=tv.defense_tactic==1u ? SDL_Color{240,124,112,255}
+                            : (tv.defense_tactic==2u ? SDL_Color{112,192,236,255} : SDL_Color{96,214,152,255});
+                        const SDL_Color ef_fg=tv.defense_tactic==1u ? SDL_Color{255,216,204,255}
+                            : (tv.defense_tactic==2u ? SDL_Color{196,236,255,255} : SDL_Color{196,255,218,255});
+                        fill(renderer,s_x+8,sy,s_w-16,24,ef_bg);
+                        outline(renderer,{s_x+8,sy,s_w-16,24},ef_bd);
+                        cache.draw_label(renderer,tv.strategy_effect_hint,ascii_text(tv.strategy_effect_hint),
+                                         s_x+12,sy+4,s_w-24,16,10,ef_fg,true,rtl,true,false);
+                    }
 
                     cache.draw_label(renderer,tv.controls_hint,"Tactics Hint",bx+12,by+bh-18,bw-24,14,10,
                                      SDL_Color{187,212,198,255},false,rtl,true,false);
@@ -4458,21 +4470,37 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         !match.extras.campaign_loop().intro_active()) || !message.empty()) {
         const auto pause_sb=match.extras.build_campaign_stage_badge(state,match.flow,match.language);
         if(paused && message.empty() && match.extras.focus_loss_paused()) {
-            const int bw=std::min(460,pitch.w-32),bh=112;
+            const int bw=std::min(460,pitch.w-32),bh=142;
             const int bx=pitch.x+(pitch.w-bw)/2,by=pitch.y+(pitch.h-bh)/2;
             fill(renderer,bx,by,bw,bh,ink);
             outline(renderer,{bx,by,bw,bh},gold);
             outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
             constexpr int sb_w=138;
             const int sb_x=rtl ? (bx+14) : (bx+bw-14-sb_w);
-            fill(renderer,sb_x,by+18,sb_w,20,SDL_Color{22,74,56,255});
-            outline(renderer,{sb_x,by+18,sb_w,20},gold);
+            fill(renderer,sb_x,by+16,sb_w,20,SDL_Color{22,74,56,255});
+            outline(renderer,{sb_x,by+16,sb_w,20},gold);
             cache.draw_label(renderer,pause_sb.badge_text,ascii_text(pause_sb.badge_text),
-                             sb_x+4,by+19,sb_w-8,18,10,SDL_Color{196,255,214,255},true,rtl,true,false);
+                             sb_x+4,by+17,sb_w-8,18,10,SDL_Color{196,255,214,255},true,rtl,true,false);
             const auto [ftitle,fhelp]=ClassicHostOfflineExtras::focus_loss_pause_texts(match.language);
             const int ftx=rtl ? (bx+14+sb_w+8) : (bx+16);
-            cache.draw_label(renderer,std::wstring(ftitle),"Paused (window unfocused)",ftx,by+16,bw-30-sb_w-8,32,19,gold,true,rtl,false,false);
-            cache.draw_label(renderer,std::wstring(fhelp),"Press Space or click window to resume",bx+16,by+56,bw-32,38,15,paper,false,rtl,true,false);
+            cache.draw_label(renderer,std::wstring(ftitle),"Paused (window unfocused)",ftx,by+14,bw-30-sb_w-8,30,18,gold,true,rtl,false,false);
+            cache.draw_label(renderer,std::wstring(fhelp),"Press Space or click window to resume",bx+16,by+50,bw-32,40,14,paper,false,rtl,true,true);
+            const auto pcfg=match.extras.build_pause_config_strip(state,match.flow,match.audio_mixer,match.language);
+            constexpr int cfg_gap=5;
+            const int cfg_w=(bw-28-cfg_gap*3)/4;
+            const int cfg_y=by+bh-34;
+            for(std::size_t col=0u;col<4u;++col) {
+                const int cx_p=bx+14+static_cast<int>(col)*(cfg_w+cfg_gap);
+                const std::size_t logical_idx=rtl ? (3u-col) : col;
+                const bool is_muted_pill=(logical_idx==2u && pcfg.audio_muted);
+                const SDL_Color cbg=is_muted_pill ? SDL_Color{118,32,36,255} : SDL_Color{22,48,64,255};
+                const SDL_Color cbd=is_muted_pill ? SDL_Color{255,196,86,255} : SDL_Color{86,120,136,255};
+                const SDL_Color cfg=is_muted_pill ? SDL_Color{255,228,162,255} : SDL_Color{204,236,222,255};
+                fill(renderer,cx_p,cfg_y,cfg_w,22,cbg);
+                outline(renderer,{cx_p,cfg_y,cfg_w,22},cbd);
+                cache.draw_label(renderer,pcfg.display_pills[col],ascii_text(pcfg.display_pills[col]),
+                                 cx_p+3,cfg_y+2,cfg_w-6,18,10,cfg,true,rtl,true,false);
+            }
         }
         fill(renderer,0,664,width,56,ink);
         const std::wstring wmsg=!message.empty()
