@@ -1707,6 +1707,93 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertEqual(updated[0]["human_approved_arabic_dub"], "التسديدة اللولبية المعتمدة")
             self.assertEqual(updated[1]["human_approved_arabic_dub"], "")
 
+    def test_block75_balance_pacing_comparator_and_next_unapproved_arabic(self) -> None:
+        # 1. Balanced config -> zero pacing alerts (non-blocking)
+        bal_rep = studio.compute_mod_balance_delta_table(
+            rules_config={"preset": "original"},
+            special_moves=[{"key": "move_drive_shot", "base_power": 180, "stamina_cost": 200}],
+        )
+        self.assertTrue(bal_rep["ok"])
+        self.assertTrue(bal_rep["non_blocking"])
+        self.assertEqual(bal_rep["alert_count"], 0)
+        self.assertEqual(bal_rep["alerts"], [])
+
+        # 2. Extreme carrier speed (> 2000‰), speed gap (> 800‰), and low-guts special spam -> alerts emitted cleanly
+        ext_rep = studio.compute_mod_balance_delta_table(
+            rules_config={"preset": "custom", "carrier_speed_scale_permille": 2400, "defender_speed_scale_permille": 1000},
+            special_moves=[{"key": "move_drive_shot", "base_power": 280, "stamina_cost": 100}],
+        )
+        self.assertTrue(ext_rep["ok"])
+        self.assertTrue(ext_rep["non_blocking"])
+        self.assertGreaterEqual(ext_rep["delta_count"], 2)
+        self.assertGreaterEqual(ext_rep["alert_count"], 3)
+        alert_ids = {a["id"] for a in ext_rep["alerts"]}
+        self.assertIn("carrier_speed_scale_permille", alert_ids)
+        self.assertIn("speed_gap", alert_ids)
+        self.assertIn("move_101", alert_ids)
+
+        # 3. next_unapproved_arabic_row advances across move/UI + actor rows without modifying CSV inputs
+        rev_rows = [
+            {
+                "id": "move_drive_shot",
+                "category": "special_move",
+                "english": "Drive Shot",
+                "japanese": "ドライブシュート",
+                "current_arabic_draft": "التسديدة اللولبية",
+                "human_approved_arabic_dub": "التسديدة اللولبية المعتمدة",
+            },
+            {
+                "id": "move_twin_shot",
+                "category": "special_move",
+                "english": "Twin Shot",
+                "japanese": "ツインシュート",
+                "current_arabic_draft": "التسديدة المزدوجة",
+                "human_approved_arabic_dub": "",
+            },
+        ]
+        dub_rows = [
+            {
+                "type_id": "1",
+                "english": "Tsubasa Oozora",
+                "japanese": "大空翼",
+                "current_arabic_default": "تسوباسا أوزورا",
+                "human_arabic_dub": "كابتن ماجد",
+            },
+            {
+                "type_id": "2",
+                "english": "Taro Misaki",
+                "japanese": "岬太郎",
+                "current_arabic_default": "تارو ميساكي",
+                "human_arabic_dub": "",
+            },
+        ]
+        rev_snap = copy.deepcopy(rev_rows)
+        dub_snap = copy.deepcopy(dub_rows)
+
+        step1 = studio.next_unapproved_arabic_row(rev_rows, dub_template_rows=dub_rows)
+        self.assertTrue(step1["found"])
+        self.assertEqual(step1["remaining_count"], 2)
+        self.assertEqual(step1["entry"]["id"], "move_twin_shot")
+        self.assertEqual(step1["entry"]["line_fit"]["rtl_alignment"], "right")
+
+        step2 = studio.next_unapproved_arabic_row(rev_rows, dub_template_rows=dub_rows, after_id="move_twin_shot")
+        self.assertTrue(step2["found"])
+        self.assertEqual(step2["entry"]["source"], "arabic_dub_template.csv")
+        self.assertEqual(step2["entry"]["id"], "actor_2")
+        self.assertEqual(step2["entry"]["line_fit"]["rtl_alignment"], "right")
+
+        # Input lists remain untouched
+        self.assertEqual(rev_rows, rev_snap)
+        self.assertEqual(dub_rows, dub_snap)
+
+        # When all entries are approved -> found=False
+        rev_done = [dict(r, human_approved_arabic_dub="معتمد") for r in rev_rows]
+        dub_done = [dict(r, human_arabic_dub="معتمد") for r in dub_rows]
+        step_done = studio.next_unapproved_arabic_row(rev_done, dub_template_rows=dub_done)
+        self.assertFalse(step_done["found"])
+        self.assertEqual(step_done["remaining_count"], 0)
+        self.assertIsNone(step_done["entry"])
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
