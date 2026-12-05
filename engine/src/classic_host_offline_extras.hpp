@@ -9,13 +9,16 @@
 #include "captain/classic_agy_replay_theater.hpp"
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
+#include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/classic_original_password.hpp"
 #include "captain/classic_roster_setup.hpp"
+#include "captain/field_player_profile.hpp"
 #include "captain/match_client.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/match_save.hpp"
+#include "captain/shot_power.hpp"
 #include "classic_host_audio.hpp"
 #include "classic_host_story.hpp"
 
@@ -368,6 +371,50 @@ struct ClassicAudioStatusPill {
     bool muted = false;
     std::wstring label{};
     std::wstring settings_mix_summary{};
+};
+
+struct ClassicPlayerCompareSide {
+    std::uint8_t slot_id = 0u;
+    std::uint8_t player_type = 0u;
+    std::uint8_t level = 0u;
+    std::uint16_t stamina = 0u;
+    bool is_reserve = false;
+    bool is_home = true;
+    std::wstring role_tag{};
+    std::wstring name{};
+    std::wstring lv_label{};
+};
+
+struct ClassicPlayerCompareRow {
+    std::wstring label{};
+    std::uint16_t candidate_val = 0u;
+    std::uint16_t baseline_val = 0u;
+    std::int32_t delta = 0;
+    std::int8_t delta_sign = 0; // +1 positive (emerald), -1 negative (amber/crimson), 0 neutral
+    std::wstring left_val_text{};
+    std::wstring right_val_text{};
+    std::wstring delta_text{};
+};
+
+struct ClassicPlayerCompareView {
+    bool active = false;
+    bool right_to_left = false;
+    std::wstring title{};
+    ClassicPlayerCompareSide display_left{};
+    ClassicPlayerCompareSide display_right{};
+    std::array<ClassicPlayerCompareRow, 5> rows{};
+};
+
+struct ClassicHotkeyLegendPill {
+    std::wstring key_text{};
+    std::wstring action_text{};
+    std::wstring full_text{};
+};
+
+struct ClassicHotkeyFooterView {
+    bool right_to_left = false;
+    std::array<ClassicHotkeyLegendPill, 6> pills{};
+    std::wstring joined_line{};
 };
 
 class ClassicGoalAtmosphereFx {
@@ -2215,6 +2262,9 @@ public:
     bool preview_muted() const noexcept { return preview_muted_; }
     void set_preview_muted(bool enabled) noexcept { preview_muted_ = enabled; }
 
+    bool preview_stats_compare() const noexcept { return preview_stats_compare_; }
+    void set_preview_stats_compare(bool enabled) noexcept { preview_stats_compare_ = enabled; }
+
     ClassicCampaignCupStepperView build_campaign_cup_stepper(
         std::uint8_t stage_zero_based,
         bool campaign_completed,
@@ -2223,6 +2273,25 @@ public:
     ClassicAudioStatusPill build_audio_status_pill(
         const ClassicAudioMixer& mixer,
         ClassicLanguage lang) const;
+
+    ClassicPlayerCompareView build_player_compare(
+        const ClassicPlayerCompareSide& candidate,
+        const std::array<std::uint16_t, 5>& candidate_stats,
+        const ClassicPlayerCompareSide& baseline,
+        const std::array<std::uint16_t, 5>& baseline_stats,
+        ClassicLanguage lang) const;
+
+    ClassicPlayerCompareView build_match_player_compare(
+        const MatchRuntimeState& state,
+        const MatchContent& content,
+        std::uint8_t candidate_slot,
+        bool candidate_is_reserve,
+        const ClassicBenchEntry* candidate_bench,
+        std::uint8_t baseline_slot,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* custom_names = nullptr) const;
+
+    ClassicHotkeyFooterView build_hotkey_footer_bar(ClassicLanguage lang) const;
 
     ClassicGoalAtmosphereFx& goal_fx() noexcept { return goal_fx_; }
     const ClassicGoalAtmosphereFx& goal_fx() const noexcept { return goal_fx_; }
@@ -2423,6 +2492,7 @@ private:
     bool preview_period_banner_ = false;
     bool preview_urgent_clock_ = false;
     bool preview_muted_ = false;
+    bool preview_stats_compare_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};
@@ -3231,6 +3301,253 @@ inline ClassicAudioStatusPill ClassicHostOfflineExtras::build_audio_status_pill(
         ? extras_pick(lang, L"Muted (M)", L"\u0645\u0643\u062A\u0648\u0645 (\u202AM\u202C)", L"\u30DF\u30E5\u30FC\u30C8 (M)")
         : extras_pick(lang, L"Active (M Mute)", L"\u0646\u0634\u0637 (\u202AM\u202C \u0643\u062A\u0645)", L"\u6709\u52B9 (M \u6D88\u97F3)"));
     out.settings_mix_summary = prefix + bgm_lbl + fmt_pct(bgm_pct) + L" \u00B7 " + sfx_lbl + fmt_pct(sfx_pct) + L" \u00B7 " + state_lbl;
+    return out;
+}
+
+inline std::array<std::uint16_t, 5> classic_resolve_player_compare_metrics(
+    std::uint8_t slot_id,
+    std::uint8_t type,
+    std::uint8_t flags,
+    std::uint8_t alternate_type,
+    std::uint8_t level,
+    std::uint16_t stamina,
+    bool is_gk,
+    const ShotContent* data) noexcept {
+    std::uint16_t kick = 0u;
+    std::uint16_t dribble = 0u;
+    std::uint16_t pass = 0u;
+    std::uint16_t tackle_block = 0u;
+    const std::uint16_t guts = stamina;
+
+    if (data != nullptr) {
+        if (!is_gk && !data->field_players.skills.empty()) {
+            const std::uint8_t probe_id = (slot_id > 0u && slot_id <= 21u && slot_id != 11u)
+                ? slot_id
+                : std::uint8_t{10u};
+            if (type != 0u || probe_id >= 11u) {
+                try {
+                    const FieldPlayerRecord rec{probe_id, type, flags, alternate_type, level};
+                    const auto prof = resolve_field_player_profile(rec, data->field_players);
+                    const auto eval_table = [&](const FieldDefenseContent& table, std::uint8_t act) -> std::uint16_t {
+                        if (act >= table.moves.size() || table.moves[act].empty()) {
+                            return 0u;
+                        }
+                        const std::uint8_t skill = table.skill_selectors[act][0];
+                        if (skill == 0u || skill >= prof.skills.size()) {
+                            return 0u;
+                        }
+                        return prepare_field_defender({prof.skills, level, act, 0u, 0u}, table).base_strength;
+                    };
+                    kick = eval_table(data->attack, 0u);
+                    pass = eval_table(data->attack, 1u);
+                    dribble = eval_table(data->attack, 2u);
+                    const std::uint16_t tackle = eval_table(data->defense, 0u);
+                    const std::uint16_t block = eval_table(data->defense, 2u);
+                    tackle_block = (tackle > 0u && block > 0u)
+                        ? static_cast<std::uint16_t>((unsigned(tackle) + unsigned(block) + 1u) / 2u)
+                        : std::max(tackle, block);
+                } catch (...) {
+                    // Fall through to deterministic level/type scaling if pack tables are incomplete.
+                }
+            }
+        } else if (is_gk && !data->goalkeepers.skills.empty()) {
+            const std::uint8_t probe_id = (slot_id == 11u) ? std::uint8_t{11u} : std::uint8_t{0u};
+            if (type != 0u || probe_id == 11u) {
+                try {
+                    const FieldPlayerRecord rec{probe_id, type, flags, alternate_type, level};
+                    const auto ref = resolve_player_profile_reference(rec, data->goalkeepers);
+                    if (ref.profile_id < data->goalkeepers.skills.size()) {
+                        const auto& kskills = data->goalkeepers.skills[ref.profile_id];
+                        const auto eval_keeper = [&](std::uint8_t act) -> std::uint16_t {
+                            if (act >= data->keeper.moves.size() || data->keeper.moves[act].empty()) {
+                                return 0u;
+                            }
+                            const std::uint8_t sel = data->keeper.skill_selectors[act];
+                            if (sel < 23u || static_cast<std::size_t>(sel - 23u) >= kskills.size()) {
+                                return 0u;
+                            }
+                            const std::uint8_t idx = standard_skill_index(
+                                kskills[sel - 23u], level, data->keeper.moves[act][0].skill_modifier);
+                            return idx < data->keeper.strength_curve.size()
+                                ? data->keeper.strength_curve[idx]
+                                : std::uint16_t{0u};
+                        };
+                        const std::uint16_t catch_val = eval_keeper(0u);
+                        const std::uint16_t punch_val = eval_keeper(1u);
+                        tackle_block = std::max(catch_val, punch_val);
+                    }
+                } catch (...) {
+                }
+            }
+        }
+    }
+
+    const unsigned base = 24u + std::min<unsigned>(level, 60u) * 2u + ((unsigned(type) * 7u) % 19u);
+    if (kick == 0u) kick = static_cast<std::uint16_t>(base + 4u);
+    if (dribble == 0u) dribble = static_cast<std::uint16_t>(base + 2u);
+    if (pass == 0u) pass = static_cast<std::uint16_t>(base + 1u);
+    if (tackle_block == 0u) tackle_block = static_cast<std::uint16_t>(base > 2u ? base - 2u : base);
+    return {kick, dribble, pass, tackle_block, guts};
+}
+
+inline ClassicPlayerCompareView ClassicHostOfflineExtras::build_player_compare(
+    const ClassicPlayerCompareSide& candidate,
+    const std::array<std::uint16_t, 5>& candidate_stats,
+    const ClassicPlayerCompareSide& baseline,
+    const std::array<std::uint16_t, 5>& baseline_stats,
+    ClassicLanguage lang) const {
+    ClassicPlayerCompareView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+    out.title = std::wstring(extras_pick(
+        lang,
+        L"PLAYER COMPARISON",
+        L"\u0645\u0642\u0627\u0631\u0646\u0629 \u0627\u0644\u0644\u0627\u0639\u0628\u064A\u0646",
+        L"\u9078\u624B\u80FD\u529B\u6BD4\u8F03"));
+
+    if (rtl) {
+        out.display_left = baseline;
+        out.display_right = candidate;
+    } else {
+        out.display_left = candidate;
+        out.display_right = baseline;
+    }
+
+    const std::array<std::wstring_view, 5> labels{{
+        extras_pick(lang, L"Kick", L"\u0627\u0644\u062A\u0633\u062F\u064A\u062F", L"\u30AD\u30C3\u30AF"),
+        extras_pick(lang, L"Dribble", L"\u0627\u0644\u0645\u0631\u0627\u0648\u063A\u0629", L"\u30C9\u30EA\u30D6\u30EB"),
+        extras_pick(lang, L"Pass", L"\u0627\u0644\u062A\u0645\u0631\u064A\u0631", L"\u30D1\u30B9"),
+        extras_pick(lang, L"Tackle/Block", L"\u0627\u0644\u0627\u0641\u062A\u0643\u0627\u0643", L"\u5B88\u5099\u529B"),
+        extras_pick(lang, L"Guts", L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629", L"\u30AC\u30C3\u30C4"),
+    }};
+
+    const auto fmt_num = [rtl](unsigned v) -> std::wstring {
+        const auto s = std::to_wstring(v);
+        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    };
+
+    for (std::size_t idx = 0u; idx < 5u; ++idx) {
+        auto& row = out.rows[idx];
+        const std::uint16_t cand_v = candidate_stats[idx];
+        const std::uint16_t base_v = baseline_stats[idx];
+        const std::int32_t diff = static_cast<std::int32_t>(cand_v) - static_cast<std::int32_t>(base_v);
+        row.label = std::wstring(labels[idx]);
+        row.candidate_val = cand_v;
+        row.baseline_val = base_v;
+        row.delta = diff;
+        row.delta_sign = diff > 0 ? std::int8_t{1} : (diff < 0 ? std::int8_t{-1} : std::int8_t{0});
+        row.left_val_text = rtl ? fmt_num(base_v) : fmt_num(cand_v);
+        row.right_val_text = rtl ? fmt_num(cand_v) : fmt_num(base_v);
+        const std::wstring raw_delta = diff > 0
+            ? (L"+" + std::to_wstring(diff))
+            : (diff < 0 ? std::to_wstring(diff) : L"0");
+        row.delta_text = rtl ? (L"\u202A" + raw_delta + L"\u202C") : raw_delta;
+    }
+    return out;
+}
+
+inline ClassicPlayerCompareView ClassicHostOfflineExtras::build_match_player_compare(
+    const MatchRuntimeState& state,
+    const MatchContent& content,
+    std::uint8_t candidate_slot,
+    bool candidate_is_reserve,
+    const ClassicBenchEntry* candidate_bench,
+    std::uint8_t baseline_slot,
+    ClassicLanguage lang,
+    const ClassicNameBankOverride* custom_names) const {
+    const bool rtl = is_classic_rtl(lang);
+    const auto& field = state.session.current.field;
+    const ShotContent* shot_data = content.data ? &*content.data : nullptr;
+    const auto fmt_lv = [&](std::uint8_t lv) -> std::wstring {
+        const std::wstring pfx = std::wstring(extras_pick(lang, L"Lv", L"\u0645.", L"Lv"));
+        const std::wstring num = std::to_wstring(static_cast<unsigned>(lv));
+        return rtl ? (pfx + L"\u202A" + num + L"\u202C") : (pfx + num);
+    };
+
+    const auto make_roster_side = [&](std::uint8_t slot, std::wstring_view role_tag,
+                                      std::array<std::uint16_t, 5>& out_stats) -> ClassicPlayerCompareSide {
+        const std::uint8_t clamped = slot < 22u ? slot : std::uint8_t{0u};
+        const auto& p = field.roster[clamped];
+        ClassicPlayerCompareSide side{};
+        side.slot_id = clamped;
+        side.player_type = p.type;
+        side.level = p.level;
+        side.stamina = p.stamina;
+        side.is_reserve = false;
+        side.is_home = (clamped < 11u);
+        side.role_tag = std::wstring(role_tag);
+        side.name = (p.type != 0u)
+            ? classic_player_type_name(p.type, lang, custom_names)
+            : classic_player_slot_text(clamped, lang);
+        side.lv_label = fmt_lv(p.level);
+        out_stats = classic_resolve_player_compare_metrics(
+            clamped, p.type, 0u, 0u, p.level, p.stamina,
+            (clamped == 0u || clamped == 11u), shot_data);
+        return side;
+    };
+
+    std::array<std::uint16_t, 5> cand_stats{};
+    std::array<std::uint16_t, 5> base_stats{};
+    ClassicPlayerCompareSide cand_side{};
+    if (candidate_is_reserve && candidate_bench != nullptr && candidate_bench->type != 0u) {
+        const auto& b = *candidate_bench;
+        const bool is_gk = (candidate_slot >= kClassicOutfieldBenchCount);
+        cand_side.slot_id = candidate_slot;
+        cand_side.player_type = b.type;
+        cand_side.level = b.level;
+        cand_side.stamina = b.stamina;
+        cand_side.is_reserve = true;
+        cand_side.is_home = true;
+        cand_side.role_tag = std::wstring(extras_pick(
+            lang, L"SUB IN", L"\u0627\u0644\u0628\u062F\u064A\u0644", L"\u4EA4\u4EE3"));
+        cand_side.name = classic_player_type_name(b.type, lang, custom_names);
+        cand_side.lv_label = fmt_lv(b.level);
+        cand_stats = classic_resolve_player_compare_metrics(
+            is_gk ? std::uint8_t{0u} : std::uint8_t{10u},
+            b.type, 0u, 0u, b.level, b.stamina,
+            is_gk, shot_data);
+    } else {
+        const auto cand_tag = (candidate_slot < 11u && baseline_slot < 11u)
+            ? extras_pick(lang, L"PICK", L"\u0627\u0644\u0645\u062E\u062A\u0627\u0631", L"\u9078\u629E")
+            : extras_pick(lang, L"HOME", L"\u0627\u0644\u0645\u0646\u062A\u062E\u0628", L"\u5473\u65B9");
+        cand_side = make_roster_side(candidate_slot, cand_tag, cand_stats);
+    }
+
+    const auto base_tag = (baseline_slot >= 11u)
+        ? extras_pick(lang, L"RIVAL", L"\u0627\u0644\u062E\u0635\u0645", L"\u76F8\u624B")
+        : extras_pick(lang, L"ACTIVE", L"\u0627\u0644\u062D\u0627\u0644\u064A", L"\u73FE\u5728");
+    const auto base_side = make_roster_side(baseline_slot, base_tag, base_stats);
+
+    return build_player_compare(cand_side, cand_stats, base_side, base_stats, lang);
+}
+
+inline ClassicHotkeyFooterView ClassicHostOfflineExtras::build_hotkey_footer_bar(ClassicLanguage lang) const {
+    ClassicHotkeyFooterView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    const std::wstring tactics_k = ClassicKeybindHelpOverlay::format_physical_key_name(custom_keybinds_.tactics_vk, lang);
+    const std::array<std::pair<std::wstring, std::wstring_view>, 6> items{{
+        {L"F1", extras_pick(lang, L"Controls", L"\u0627\u0644\u062A\u062D\u0643\u0645", L"\u64CD\u4F5C")},
+        {L"F2", extras_pick(lang, L"Lang", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E")},
+        {L"F6", extras_pick(lang, L"Shader", L"\u0627\u0644\u0645\u0638\u0647\u0631", L"\u63CF\u753B")},
+        {tactics_k, extras_pick(lang, L"Tactics", L"\u0627\u0644\u062E\u0637\u0637", L"\u4F5C\u6226")},
+        {L"M", extras_pick(lang, L"Mute", L"\u0643\u062A\u0645", L"\u6D88\u97F3")},
+        {L"F11", extras_pick(lang, L"Replay", L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u30EA\u30D7\u30EC\u30A4")},
+    }};
+    for (std::size_t col = 0u; col < 6u; ++col) {
+        const std::size_t src = rtl ? (5u - col) : col;
+        auto& pill = out.pills[col];
+        pill.key_text = items[src].first;
+        pill.action_text = std::wstring(items[src].second);
+        pill.full_text = rtl
+            ? (pill.action_text + L" \u202A" + pill.key_text + L"\u202C")
+            : (pill.key_text + L" " + pill.action_text);
+        if (!out.joined_line.empty()) {
+            out.joined_line += L"  \u00B7  ";
+        }
+        out.joined_line += pill.full_text;
+    }
     return out;
 }
 

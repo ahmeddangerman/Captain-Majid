@@ -104,6 +104,7 @@ struct Options {
     bool urgent_clock_preview=false;
     bool goal_flash_preview=false;
     bool muted_preview=false;
+    bool stats_compare_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -201,6 +202,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-muted" && !result.muted_preview) {
             result.muted_preview=true;
+            continue;
+        }
+        if(option=="--preview-stats-compare" && !result.stats_compare_preview) {
+            result.stats_compare_preview=true;
             continue;
         }
         if(i==argc)throw std::invalid_argument("Missing value for "+option);
@@ -663,6 +668,10 @@ void load(Match& match,const Options& options) {
     }
     if(options.muted_preview) {
         match.extras.set_preview_muted(true);
+    }
+    if(options.stats_compare_preview) {
+        match.extras.set_preview_stats_compare(true);
+        match.extras.mutable_stats_drawer().open();
     }
     if(options.focus_pause_preview) {
         match.extras.set_focus_loss_paused(true);
@@ -1928,6 +1937,46 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                          "Form",info_x,my+16,info_w,18,12,gold,true,rtl,true,false);
         const std::wstring fcode(classic_formation_code_label(form));
         cache.draw_label(renderer,fcode,ascii_text(fcode),info_x,my+40,info_w,22,16,paper,true,false,true,false);
+        if(match.tactics_ui.tab==ClassicTacticsTab::substitution || match.tactics_ui.tab==ClassicTacticsTab::outfield_swap) {
+            const bool is_sub=(match.tactics_ui.tab==ClassicTacticsTab::substitution && match.tactics_ui.selecting_bench);
+            const std::uint8_t cand_slot=is_sub
+                ? static_cast<std::uint8_t>(match.tactics_ui.bench_cursor)
+                : match.tactics_ui.cursor_slot;
+            const std::uint8_t base_slot=is_sub
+                ? (match.tactics_ui.bench_cursor>=kClassicOutfieldBenchCount ? std::uint8_t{0u} : match.tactics_ui.cursor_slot)
+                : (match.tactics_ui.swap_first_slot
+                   ? *match.tactics_ui.swap_first_slot
+                   : (cand_slot==10u ? std::uint8_t{9u} : std::uint8_t{10u}));
+            const auto& b_slot=match.bench.slots[std::min(match.tactics_ui.bench_cursor,kClassicBenchSlotCount-1u)];
+            const auto cmp=match.extras.build_match_player_compare(
+                state,match.content,cand_slot,is_sub,&b_slot,base_slot,match.language,
+                match.mod_manager.name_overrides(match.language));
+            const int cy=my+mh+8,ch=114;
+            fill(renderer,side,cy,sidebar_width,ch,SDL_Color{16,40,52,255});
+            outline(renderer,{side,cy,sidebar_width,ch},gold);
+            const int sw=94,mw_c=104;
+            cache.draw_label(renderer,cmp.display_left.name,"Left",side+4,cy+3,sw,16,11,
+                             SDL_Color{142,218,255,255},true,rtl,true,false);
+            cache.draw_label(renderer,cmp.title,"COMPARE",side+sw+6,cy+3,mw_c,16,10,gold,true,rtl,true,false);
+            cache.draw_label(renderer,cmp.display_right.name,"Right",side+sidebar_width-sw-4,cy+3,sw,16,11,
+                             SDL_Color{255,196,136,255},true,rtl,true,false);
+            fill(renderer,side+6,cy+21,sidebar_width-12,1,SDL_Color{72,96,112,255});
+            for(std::size_t r=0;r<5u;++r) {
+                const int ry=cy+24+static_cast<int>(r)*17;
+                const auto& row=cmp.rows[r];
+                const SDL_Color dcol=row.delta_sign>0
+                    ? SDL_Color{110,235,168,255}
+                    : (row.delta_sign<0 ? SDL_Color{246,128,112,255} : SDL_Color{187,212,198,255});
+                cache.draw_label(renderer,row.left_val_text,ascii_text(row.left_val_text),
+                                 side+4,ry,48,15,11,paper,true,false,true,false);
+                cache.draw_label(renderer,row.label,"Stat",
+                                 side+54,ry,112,15,11,SDL_Color{187,212,198,255},false,rtl,true,false);
+                cache.draw_label(renderer,row.delta_text,ascii_text(row.delta_text),
+                                 side+168,ry,48,15,11,dcol,true,false,true,false);
+                cache.draw_label(renderer,row.right_val_text,ascii_text(row.right_val_text),
+                                 side+sidebar_width-52,ry,48,15,11,paper,true,false,true,false);
+            }
+        }
     }
     if((!paused || match.extras.preview_low_guts()) && !match.playback && !tactics_active(match)) {
         const auto pid=field.ball_owner<22u ? field.ball_owner : (field.side<22u ? field.side : std::uint8_t{0});
@@ -2426,34 +2475,24 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
         cache.draw_label(renderer,snap.title,"MATCH STATS & CAMPAIGN (F12)",
-                         bx+14,by+8,bw-28,22,16,gold,true,rtl,true,false);
+                         bx+14,by+6,bw-28,20,14,gold,true,rtl,true,false);
         cache.draw_label(renderer,snap.campaign_line,"Stage Campaign",
-                         bx+16,by+32,bw-32,18,12,paper,true,rtl,true,false);
-        cache.draw_label(renderer,snap.xp_line,"XP & Clock",
-                         bx+16,by+50,bw-32,16,11,SDL_Color{185,224,202,255},false,rtl,true,false);
+                         bx+16,by+26,bw-32,16,11,paper,true,rtl,true,false);
         const int col_w=104;
         const int hx=rtl ? (bx+bw-18-col_w) : (bx+18);
         const int ax=rtl ? (bx+18) : (bx+bw-18-col_w);
         const int mid_x=bx+18+col_w+6;
         const int mid_w=bw-36-col_w*2-12;
-        cache.draw_label(renderer,snap.home_header,"HOME",hx,by+72,col_w,18,12,SDL_Color{122,208,248,255},true,rtl,true,false);
-        cache.draw_label(renderer,snap.away_header,"AWAY",ax,by+72,col_w,18,12,SDL_Color{255,156,144,255},true,rtl,true,false);
-        cache.draw_label(renderer,snap.stamina_label,"Avg Stamina",mid_x,by+72,mid_w,18,11,gold,true,rtl,true,false);
-        const int sy=by+92,bar_h=8;
-        fill(renderer,hx,sy,col_w,bar_h,SDL_Color{24,44,58,255});
-        fill(renderer,hx,sy,(col_w*static_cast<int>(snap.home_stamina_pct))/100,bar_h,SDL_Color{84,196,154,255});
-        outline(renderer,{hx,sy,col_w,bar_h},gold);
-        fill(renderer,ax,sy,col_w,bar_h,SDL_Color{24,44,58,255});
-        fill(renderer,ax,sy,(col_w*static_cast<int>(snap.away_stamina_pct))/100,bar_h,SDL_Color{224,112,96,255});
-        outline(renderer,{ax,sy,col_w,bar_h},gold);
+        cache.draw_label(renderer,snap.home_header,"HOME",hx,by+44,col_w,16,11,SDL_Color{122,208,248,255},true,rtl,true,false);
+        cache.draw_label(renderer,snap.away_header,"AWAY",ax,by+44,col_w,16,11,SDL_Color{255,156,144,255},true,rtl,true,false);
         const std::string avg_s=std::to_string(snap.home_avg_stamina)+" vs "+std::to_string(snap.away_avg_stamina);
         cache.draw_label(renderer,std::wstring(avg_s.begin(),avg_s.end()),avg_s,
-                         mid_x,sy-4,mid_w,16,10,paper,false,false,true,false);
-        const int row_h=24;
+                         mid_x,by+44,mid_w,16,10,paper,false,false,true,false);
+        const int row_h=16;
         for(std::size_t idx=0;idx<snap.rows.size() && idx<6u;++idx) {
-            const int ry=by+110+static_cast<int>(idx)*row_h;
-            fill(renderer,bx+16,ry,bw-32,row_h-3,SDL_Color{22,48,64,255});
-            const int bar_y=ry+row_h-7;
+            const int ry=by+64+static_cast<int>(idx)*row_h;
+            fill(renderer,bx+16,ry,bw-32,row_h-2,SDL_Color{22,48,64,255});
+            const int bar_y=ry+row_h-4;
             const int bar_w=bw-40;
             const int h_bw=(bar_w*static_cast<int>(snap.rows[idx].home_pct))/100;
             if(rtl) {
@@ -2464,14 +2503,50 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 fill(renderer,bx+20+h_bw,bar_y,bar_w-h_bw,2,SDL_Color{218,108,94,255});
             }
             cache.draw_label(renderer,snap.rows[idx].home_val,ascii_text(snap.rows[idx].home_val),
-                             hx,ry+1,col_w,16,12,SDL_Color{142,218,255,255},true,false,true,false);
+                             hx,ry,col_w,13,10,SDL_Color{142,218,255,255},true,false,true,false);
             cache.draw_label(renderer,snap.rows[idx].label,"Stat",
-                             mid_x,ry+1,mid_w,16,11,paper,false,rtl,true,false);
+                             mid_x,ry,mid_w,13,10,paper,false,rtl,true,false);
             cache.draw_label(renderer,snap.rows[idx].away_val,ascii_text(snap.rows[idx].away_val),
-                             ax,ry+1,col_w,16,12,SDL_Color{255,168,156,255},true,false,true,false);
+                             ax,ry,col_w,13,10,SDL_Color{255,168,156,255},true,false,true,false);
+        }
+        {
+            const std::uint8_t h_slot=field.ball_owner<11u ? field.ball_owner : std::uint8_t{10u};
+            const std::uint8_t a_slot=(field.ball_owner>=11u && field.ball_owner<22u) ? field.ball_owner : std::uint8_t{20u};
+            const auto cmp=match.extras.build_match_player_compare(
+                state,match.content,h_slot,false,nullptr,a_slot,match.language,
+                match.mod_manager.name_overrides(match.language));
+            const int cy=by+166,ch=126;
+            fill(renderer,bx+16,cy,bw-32,ch,SDL_Color{18,40,54,255});
+            outline(renderer,{bx+16,cy,bw-32,ch},gold);
+            const int c_col=124;
+            const int clx=bx+22,crx=bx+bw-22-c_col;
+            const int cmx=bx+22+c_col+6,cmw=bw-44-c_col*2-12;
+            cache.draw_label(renderer,cmp.display_left.name+L" ("+cmp.display_left.lv_label+L")","Left",
+                             clx,cy+4,c_col,17,11,
+                             cmp.display_left.is_home ? SDL_Color{142,218,255,255} : SDL_Color{255,168,156,255},true,rtl,true,false);
+            cache.draw_label(renderer,cmp.title,"PLAYER COMPARISON",cmx,cy+4,cmw,17,11,gold,true,rtl,true,false);
+            cache.draw_label(renderer,cmp.display_right.name+L" ("+cmp.display_right.lv_label+L")","Right",
+                             crx,cy+4,c_col,17,11,
+                             cmp.display_right.is_home ? SDL_Color{142,218,255,255} : SDL_Color{255,168,156,255},true,rtl,true,false);
+            fill(renderer,bx+22,cy+23,bw-44,1,SDL_Color{72,96,112,255});
+            for(std::size_t r=0;r<5u;++r) {
+                const int ry=cy+26+static_cast<int>(r)*19;
+                const auto& row=cmp.rows[r];
+                const SDL_Color dcol=row.delta_sign>0
+                    ? SDL_Color{110,235,168,255}
+                    : (row.delta_sign<0 ? SDL_Color{246,128,112,255} : SDL_Color{187,212,198,255});
+                cache.draw_label(renderer,row.left_val_text,ascii_text(row.left_val_text),
+                                 clx,ry,c_col,16,11,paper,true,false,true,false);
+                cache.draw_label(renderer,row.label,"Stat",
+                                 cmx-20,ry,cmw-14,16,10,SDL_Color{187,212,198,255},false,rtl,true,false);
+                cache.draw_label(renderer,row.delta_text,ascii_text(row.delta_text),
+                                 cmx+cmw-30,ry,58,16,11,dcol,true,false,true,false);
+                cache.draw_label(renderer,row.right_val_text,ascii_text(row.right_val_text),
+                                 crx,ry,c_col,16,11,paper,true,false,true,false);
+            }
         }
         cache.draw_label(renderer,snap.controls_hint,"F12 / Esc Close | F2 Lang",
-                         bx+14,by+bh-22,bw-28,16,11,SDL_Color{187,212,198,255},false,rtl,true,false);
+                         bx+14,by+bh-20,bw-28,16,10,SDL_Color{187,212,198,255},false,rtl,true,false);
     }
     if(match.extras.settings_card().active()) {
         const auto& scard=match.extras.settings_card();
@@ -2548,6 +2623,20 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const std::string amsg=!message.empty() ? message
             : (match.extras.focus_loss_paused() ? "Paused (window unfocused). Space/Click to resume." : "Paused. Press Space to continue.");
         cache.draw_label(renderer,wmsg,amsg,26,678,width-52,32,18,paper,false,rtl,false,true);
+    } else {
+        const auto hk=match.extras.build_hotkey_footer_bar(match.language);
+        const int f_x=26,f_y=682,f_w=width-52,f_h=26;
+        fill(renderer,f_x,f_y,f_w,f_h,ink);
+        outline(renderer,{f_x,f_y,f_w,f_h},SDL_Color{72,96,112,255});
+        constexpr int gap=5;
+        const int pill_w=(f_w-14-gap*5)/6;
+        for(std::size_t col=0;col<6u;++col) {
+            const int px_box=f_x+7+static_cast<int>(col)*(pill_w+gap);
+            fill(renderer,px_box,f_y+3,pill_w,f_h-6,SDL_Color{22,48,64,255});
+            outline(renderer,{px_box,f_y+3,pill_w,f_h-6},SDL_Color{86,120,136,255});
+            cache.draw_label(renderer,hk.pills[col].full_text,ascii_text(hk.pills[col].full_text),
+                             px_box+4,f_y+4,pill_w-8,f_h-8,11,SDL_Color{218,236,226,255},true,rtl,true,false);
+        }
     }
     if(match.mod_hook_banner && match.mod_hook_banner->has_notification && match.mod_banner_ticks>0u &&
        !match.extras.frontend_active() && !match.extras.mod_browser().active() &&

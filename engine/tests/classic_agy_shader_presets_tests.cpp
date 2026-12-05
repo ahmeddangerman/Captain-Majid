@@ -1866,6 +1866,101 @@ void test_block38_cup_stepper_and_audio_mute_polish() {
     CHECK(!extras.build_audio_status_pill(mixer, captain::ClassicLanguage::english).active);
 }
 
+void test_block40_player_compare_and_hotkey_footer() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    CHECK(!extras.preview_stats_compare());
+    extras.set_preview_stats_compare(true);
+    CHECK(extras.preview_stats_compare());
+
+    // 1. Side-by-side stat comparison & RTL column mirroring with positive/negative/zero deltas.
+    captain::ClassicPlayerCompareSide cand{};
+    cand.slot_id = 1u;
+    cand.player_type = 5u;
+    cand.level = 12u;
+    cand.stamina = 720u;
+    cand.is_reserve = true;
+    cand.is_home = true;
+    cand.role_tag = L"SUB IN";
+    cand.name = L"Hyuga";
+    cand.lv_label = L"Lv12";
+
+    captain::ClassicPlayerCompareSide base{};
+    base.slot_id = 9u;
+    base.player_type = 4u;
+    base.level = 10u;
+    base.stamina = 600u;
+    base.is_reserve = false;
+    base.is_home = true;
+    base.role_tag = L"ACTIVE";
+    base.name = L"Nitta";
+    base.lv_label = L"Lv10";
+
+    const std::array<std::uint16_t, 5> cand_stats{92u, 64u, 70u, 55u, 720u};
+    const std::array<std::uint16_t, 5> base_stats{78u, 74u, 70u, 48u, 600u};
+
+    const auto cmp_en = extras.build_player_compare(cand, cand_stats, base, base_stats, captain::ClassicLanguage::english);
+    CHECK(cmp_en.active && !cmp_en.right_to_left);
+    CHECK(cmp_en.display_left.name == L"Hyuga" && cmp_en.display_right.name == L"Nitta");
+    CHECK(cmp_en.rows[0].label == L"Kick" && cmp_en.rows[0].delta == 14 && cmp_en.rows[0].delta_sign == 1);
+    CHECK(cmp_en.rows[0].delta_text == L"+14" && cmp_en.rows[0].left_val_text == L"92" && cmp_en.rows[0].right_val_text == L"78");
+    CHECK(cmp_en.rows[1].label == L"Dribble" && cmp_en.rows[1].delta == -10 && cmp_en.rows[1].delta_sign == -1);
+    CHECK(cmp_en.rows[1].delta_text == L"-10");
+    CHECK(cmp_en.rows[2].label == L"Pass" && cmp_en.rows[2].delta == 0 && cmp_en.rows[2].delta_sign == 0);
+    CHECK(cmp_en.rows[2].delta_text == L"0");
+    CHECK(cmp_en.rows[3].label == L"Tackle/Block" && cmp_en.rows[3].delta == 7 && cmp_en.rows[3].delta_sign == 1);
+    CHECK(cmp_en.rows[4].label == L"Guts" && cmp_en.rows[4].delta == 120 && cmp_en.rows[4].delta_sign == 1);
+
+    const auto cmp_ar = extras.build_player_compare(cand, cand_stats, base, base_stats, captain::ClassicLanguage::arabic);
+    CHECK(cmp_ar.active && cmp_ar.right_to_left);
+    CHECK(cmp_ar.display_left.name == L"Nitta" && cmp_ar.display_right.name == L"Hyuga");
+    CHECK(cmp_ar.rows[0].delta == 14 && cmp_ar.rows[0].delta_sign == 1);
+    CHECK(cmp_ar.rows[0].left_val_text.find(L"78") != std::wstring::npos);
+    CHECK(cmp_ar.rows[0].right_val_text.find(L"92") != std::wstring::npos);
+    for (const auto& r : cmp_ar.rows) {
+        CHECK(!r.label.empty());
+    }
+
+    const auto cmp_ja = extras.build_player_compare(cand, cand_stats, base, base_stats, captain::ClassicLanguage::japanese);
+    CHECK(cmp_ja.active && !cmp_ja.right_to_left);
+    for (const auto& r : cmp_ja.rows) {
+        CHECK(!r.label.empty());
+    }
+
+    // 2. MatchRuntimeState + reserve slot resolution via build_match_player_compare.
+    auto st = make_valid_state(40u, 3u, 1u, 0u, 160u);
+    st.session.current.field.roster[10].type = 2u;
+    st.session.current.field.roster[10].level = 9u;
+    st.session.current.field.roster[10].stamina = 640u;
+    captain::ClassicBenchEntry bench_sub{};
+    bench_sub.type = 5u;
+    bench_sub.level = 14u;
+    bench_sub.stamina = 810u;
+    captain::MatchContent empty_content{};
+    const auto m_cmp = extras.build_match_player_compare(
+        st, empty_content, 1u, true, &bench_sub, 10u, captain::ClassicLanguage::english);
+    CHECK(m_cmp.active && m_cmp.rows[4].candidate_val == 810u && m_cmp.rows[4].baseline_val == 640u);
+    CHECK(m_cmp.rows[4].delta_sign == 1);
+
+    // 3. Compact localized hotkey footer bar across EN / AR(RTL) / JA + custom tactics keybind.
+    const auto hk_en = extras.build_hotkey_footer_bar(captain::ClassicLanguage::english);
+    const auto hk_ar = extras.build_hotkey_footer_bar(captain::ClassicLanguage::arabic);
+    const auto hk_ja = extras.build_hotkey_footer_bar(captain::ClassicLanguage::japanese);
+    CHECK(!hk_en.right_to_left && hk_ar.right_to_left && !hk_ja.right_to_left);
+    CHECK(hk_en.pills[0].key_text == L"F1" && hk_en.pills[5].key_text == L"F11");
+    CHECK(hk_ar.pills[0].key_text == L"F11" && hk_ar.pills[5].key_text == L"F1");
+    CHECK(hk_ja.pills[0].key_text == L"F1" && hk_ja.pills[3].key_text == L"T");
+    for (std::size_t idx = 0u; idx < 6u; ++idx) {
+        CHECK(!hk_en.pills[idx].full_text.empty());
+        CHECK(!hk_ar.pills[idx].full_text.empty());
+        CHECK(!hk_ja.pills[idx].full_text.empty());
+    }
+    extras.mutable_custom_keybinds().tactics_vk = 'Y';
+    const auto hk_rebound = extras.build_hotkey_footer_bar(captain::ClassicLanguage::english);
+    CHECK(hk_rebound.pills[3].key_text == L"Y");
+}
+
 } // namespace
 
 int main() {
@@ -1890,6 +1985,7 @@ int main() {
         test_block34_live_playtest_polish();
         test_block36_match_atmosphere_and_hud_polish();
         test_block38_cup_stepper_and_audio_mute_polish();
+        test_block40_player_compare_and_hotkey_footer();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

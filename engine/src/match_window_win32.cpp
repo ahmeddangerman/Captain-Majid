@@ -1302,22 +1302,59 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
   }
   const auto& active_p=field.roster[std::min<std::size_t>(inspect_slot,10u)];
   const auto& reserve_b=app.classic_bench.slots[std::min(ui.sub_bench_index,kClassicBenchSlotCount-1u)];
-  const auto spec_type=show_reserve && reserve_b.type!=0u ? reserve_b.type : active_p.type;
-  const auto spec_lvl=show_reserve && reserve_b.type!=0u ? reserve_b.level : active_p.level;
-  const auto spec_stam=show_reserve && reserve_b.type!=0u ? reserve_b.stamina : active_p.stamina;
-  fill(dc,panel_x,584,285,88,paper);
-  outline(dc,panel_x,584,285,88,ink,2);
-  label(dc,classic_pick(language,L"Player Specs",L"مواصفات اللاعب",L"選手ステータス"),
-        panel_x+10,589,265,20,14,RGB(147,72,20),true,aligned,true);
-  label(dc,classic_roster_entry_text(show_reserve ? static_cast<std::uint8_t>(ui.sub_bench_index+1u) : inspect_slot,
-                                     classic_player_type_name(spec_type,language,app.mod_manager.name_overrides(language)),language),
-        panel_x+10,610,265,20,14,ink,true,aligned,true);
-  const std::wstring stats_line=std::wstring(classic_pick(language,L"Lv ",L"المستوى ",L"Lv "))+
-   classic_ltr_num(spec_lvl,rtl)+L" · "+std::wstring(classic_pick(language,L"Stamina ",L"اللياقة ",L"ガッツ "))+
-   classic_ltr_num(spec_stam,rtl);
-  label(dc,stats_line,panel_x+10,632,265,18,13,ink,false,aligned,true);
-  label(dc,classic_pick(language,L"Z:Confirm  X/Bksp:Back",L"Z: تأكيد  X/رجوع: عودة",L"Z:決定  X/戻る"),
-        panel_x+10,652,265,16,11,RGB(71,94,82),false,aligned,true);
+  const bool has_compare=(ui.mode==ClassicTacticsSubMode::bench_reserve ||
+                          ui.mode==ClassicTacticsSubMode::bench_active ||
+                          ui.mode==ClassicTacticsSubMode::swap);
+  if(has_compare) {
+   const std::uint8_t cand_slot=(ui.mode==ClassicTacticsSubMode::bench_reserve)
+    ? static_cast<std::uint8_t>(ui.sub_bench_index)
+    : (ui.mode==ClassicTacticsSubMode::swap ? ui.swap_cursor : ui.sub_active_slot);
+   const std::uint8_t base_slot=(ui.mode==ClassicTacticsSubMode::bench_reserve)
+    ? ui.sub_active_slot
+    : (ui.mode==ClassicTacticsSubMode::swap && ui.swap_first_slot
+       ? *ui.swap_first_slot
+       : (cand_slot==10u ? std::uint8_t{9u} : std::uint8_t{10u}));
+   const auto cmp=app.extras.build_match_player_compare(
+    state,app.content,cand_slot,show_reserve,&reserve_b,base_slot,language,app.mod_manager.name_overrides(language));
+   const int cy=582,cw=285,ch=124;
+   fill(dc,panel_x,cy,cw,ch,RGB(16,40,52));
+   outline(dc,panel_x,cy,cw,ch,gold,1);
+   const int side_w=90,mid_w=96;
+   const int lx=panel_x+4,mx=panel_x+side_w+4,rx=panel_x+cw-side_w-4;
+   const UINT c_center=DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0);
+   label(dc,cmp.display_left.name,lx,cy+4,side_w,18,12,RGB(142,218,255),true,c_center,true);
+   label(dc,cmp.title,mx,cy+4,mid_w,18,11,gold,true,c_center,true);
+   label(dc,cmp.display_right.name,rx,cy+4,side_w,18,12,RGB(255,196,136),true,c_center,true);
+   fill(dc,panel_x+6,cy+23,cw-12,1,RGB(72,96,112));
+   for(std::size_t r=0;r<5u;++r) {
+    const int ry=cy+26+static_cast<int>(r)*16;
+    const auto& row=cmp.rows[r];
+    const COLORREF dcol=row.delta_sign>0 ? RGB(110,235,168) : (row.delta_sign<0 ? RGB(246,128,112) : RGB(187,212,198));
+    label(dc,row.left_val_text,lx,ry,44,15,11,paper,true,c_center,true);
+    label(dc,row.label,panel_x+50,ry,102,15,11,RGB(187,212,198),false,c_center,true);
+    label(dc,row.delta_text,panel_x+154,ry,44,15,11,dcol,true,c_center,true);
+    label(dc,row.right_val_text,panel_x+cw-48,ry,44,15,11,paper,true,c_center,true);
+   }
+   label(dc,classic_pick(language,L"Z:Confirm  X/Bksp:Back",L"Z: تأكيد  X/رجوع: عودة",L"Z:決定  X/戻る"),
+         panel_x+8,cy+106,cw-16,15,11,RGB(187,212,198),false,c_center,true);
+  } else {
+   const auto spec_type=show_reserve && reserve_b.type!=0u ? reserve_b.type : active_p.type;
+   const auto spec_lvl=show_reserve && reserve_b.type!=0u ? reserve_b.level : active_p.level;
+   const auto spec_stam=show_reserve && reserve_b.type!=0u ? reserve_b.stamina : active_p.stamina;
+   fill(dc,panel_x,584,285,88,paper);
+   outline(dc,panel_x,584,285,88,ink,2);
+   label(dc,classic_pick(language,L"Player Specs",L"مواصفات اللاعب",L"選手ステータス"),
+         panel_x+10,589,265,20,14,RGB(147,72,20),true,aligned,true);
+   label(dc,classic_roster_entry_text(show_reserve ? static_cast<std::uint8_t>(ui.sub_bench_index+1u) : inspect_slot,
+                                      classic_player_type_name(spec_type,language,app.mod_manager.name_overrides(language)),language),
+         panel_x+10,610,265,20,14,ink,true,aligned,true);
+   const std::wstring stats_line=std::wstring(classic_pick(language,L"Lv ",L"المستوى ",L"Lv "))+
+    classic_ltr_num(spec_lvl,rtl)+L" · "+std::wstring(classic_pick(language,L"Stamina ",L"اللياقة ",L"ガッツ "))+
+    classic_ltr_num(spec_stam,rtl);
+   label(dc,stats_line,panel_x+10,632,265,18,13,ink,false,aligned,true);
+   label(dc,classic_pick(language,L"Z:Confirm  X/Bksp:Back",L"Z: تأكيد  X/رجوع: عودة",L"Z:決定  X/戻る"),
+         panel_x+10,652,265,16,11,RGB(71,94,82),false,aligned,true);
+  }
  }
 }
 constexpr ClassicDifficulty to_classic_difficulty(agy::DifficultyProfileId id) noexcept {
@@ -2441,6 +2478,21 @@ void render(HDC dc,const App& app) {
  }
  label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
  label(dc,chrome.placeholder_Subline,pitch_left,688,780,24,16,RGB(71,94,82),false,aligned);
+ {
+  const auto hk=app.extras.build_hotkey_footer_bar(language);
+  const int f_x=36,f_y=718,f_w=width-72,f_h=28;
+  fill(dc,f_x,f_y,f_w,f_h,ink);
+  outline(dc,f_x,f_y,f_w,f_h,RGB(72,96,112),1);
+  constexpr int gap=6;
+  const int pill_w=(f_w-16-gap*5)/6;
+  const UINT f_center=DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0);
+  for(std::size_t col=0;col<6u;++col) {
+   const int px_box=f_x+8+static_cast<int>(col)*(pill_w+gap);
+   fill(dc,px_box,f_y+3,pill_w,f_h-6,RGB(22,48,64));
+   outline(dc,px_box,f_y+3,pill_w,f_h-6,RGB(86,120,136),1);
+   label(dc,hk.pills[col].full_text,px_box+4,f_y+5,pill_w-8,f_h-10,12,RGB(218,236,226),true,f_center,true);
+  }
+ }
  if(app.recording)label(dc,chrome.checkpoint_hint,panel_x,627,290,28,17,ink,false,aligned);
  if(!app.classic_playback && !is_classic_tactics_active(app) && !app.paused)render_classic_stamina_card(dc,app,state,language,panel_x);
  if(app.classic_playback) {
@@ -2569,23 +2621,50 @@ void render(HDC dc,const App& app) {
   outline(dc,ax,sy,col_w,bar_h,gold,1);
   label(dc,std::to_wstring(snap.home_avg_stamina)+L" vs "+std::to_wstring(snap.away_avg_stamina),
    mid_x,sy-4,mid_w,18,12,paper,false,centered);
-  const int row_h=30;
+  const int row_h=22;
   for(std::size_t idx=0;idx<snap.rows.size() && idx<6u;++idx) {
-   const int ry=by+140+static_cast<int>(idx)*row_h;
-   fill(dc,bx+22,ry,bw-44,row_h-4,RGB(22,48,64));
-   const int bar_y=ry+row_h-9;
+   const int ry=by+134+static_cast<int>(idx)*row_h;
+   fill(dc,bx+22,ry,bw-44,row_h-3,RGB(22,48,64));
+   const int bar_y=ry+row_h-6;
    const int bar_w=bw-52;
    const int h_bw=(bar_w*static_cast<int>(snap.rows[idx].home_pct))/100;
    if(rtl) {
-    fill(dc,bx+26,bar_y,bar_w-h_bw,3,RGB(218,108,94));
-    fill(dc,bx+26+(bar_w-h_bw),bar_y,h_bw,3,RGB(92,196,240));
+    fill(dc,bx+26,bar_y,bar_w-h_bw,2,RGB(218,108,94));
+    fill(dc,bx+26+(bar_w-h_bw),bar_y,h_bw,2,RGB(92,196,240));
    } else {
-    fill(dc,bx+26,bar_y,h_bw,3,RGB(92,196,240));
-    fill(dc,bx+26+h_bw,bar_y,bar_w-h_bw,3,RGB(218,108,94));
+    fill(dc,bx+26,bar_y,h_bw,2,RGB(92,196,240));
+    fill(dc,bx+26+h_bw,bar_y,bar_w-h_bw,2,RGB(218,108,94));
    }
-   label(dc,snap.rows[idx].home_val,hx,ry+2,col_w,20,14,RGB(142,218,255),true,centered);
-   label(dc,snap.rows[idx].label,mid_x,ry+2,mid_w,20,13,paper,false,centered);
-   label(dc,snap.rows[idx].away_val,ax,ry+2,col_w,20,14,RGB(255,168,156),true,centered);
+   label(dc,snap.rows[idx].home_val,hx,ry+1,col_w,15,12,RGB(142,218,255),true,centered,true);
+   label(dc,snap.rows[idx].label,mid_x,ry+1,mid_w,15,12,paper,false,centered,true);
+   label(dc,snap.rows[idx].away_val,ax,ry+1,col_w,15,12,RGB(255,168,156),true,centered,true);
+  }
+  {
+   const std::uint8_t h_slot=field.ball_owner<11u ? field.ball_owner : std::uint8_t{10u};
+   const std::uint8_t a_slot=(field.ball_owner>=11u && field.ball_owner<22u) ? field.ball_owner : std::uint8_t{20u};
+   const auto cmp=app.extras.build_match_player_compare(
+    state,app.content,h_slot,false,nullptr,a_slot,language,app.mod_manager.name_overrides(language));
+   const int cy=by+270,ch=144;
+   fill(dc,bx+22,cy,bw-44,ch,RGB(18,40,54));
+   outline(dc,bx+22,cy,bw-44,ch,gold,1);
+   const int c_col=175;
+   const int clx=bx+28,crx=bx+bw-28-c_col;
+   const int cmx=bx+28+c_col+8,cmw=bw-56-c_col*2-16;
+   label(dc,cmp.display_left.name+L" ("+cmp.display_left.lv_label+L")",clx,cy+5,c_col,20,13,
+         cmp.display_left.is_home ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
+   label(dc,cmp.title,cmx,cy+5,cmw,20,13,gold,true,centered,true);
+   label(dc,cmp.display_right.name+L" ("+cmp.display_right.lv_label+L")",crx,cy+5,c_col,20,13,
+         cmp.display_right.is_home ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
+   fill(dc,bx+28,cy+27,bw-56,1,RGB(72,96,112));
+   for(std::size_t r=0;r<5u;++r) {
+    const int ry=cy+31+static_cast<int>(r)*21;
+    const auto& row=cmp.rows[r];
+    const COLORREF dcol=row.delta_sign>0 ? RGB(110,235,168) : (row.delta_sign<0 ? RGB(246,128,112) : RGB(187,212,198));
+    label(dc,row.left_val_text,clx,ry,c_col,18,13,paper,true,centered,true);
+    label(dc,row.label,cmx-36,ry,cmw-14,18,12,RGB(187,212,198),false,centered,true);
+    label(dc,row.delta_text,cmx+cmw-44,ry,80,18,13,dcol,true,centered,true);
+    label(dc,row.right_val_text,crx,ry,c_col,18,13,paper,true,centered,true);
+   }
   }
   label(dc,snap.controls_hint,bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered);
  }
@@ -4580,7 +4659,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_duel_preview=false,launch_campaign_intro=false;
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
-  bool launch_muted_preview=false;
+  bool launch_muted_preview=false,launch_stats_compare_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4620,6 +4699,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-urgent-clock" && !launch_urgent_clock_preview)launch_urgent_clock_preview=true;
    else if(option==L"--preview-goal-flash" && !launch_goal_flash_preview)launch_goal_flash_preview=true;
    else if(option==L"--preview-muted" && !launch_muted_preview)launch_muted_preview=true;
+   else if(option==L"--preview-stats-compare" && !launch_stats_compare_preview)launch_stats_compare_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4764,6 +4844,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_urgent_clock_preview)app->extras.set_preview_urgent_clock(true);
   if(launch_goal_flash_preview)app->extras.goal_fx().set_preview(true);
   if(launch_muted_preview)app->extras.set_preview_muted(true);
+  if(launch_stats_compare_preview) {
+   app->extras.set_preview_stats_compare(true);
+   app->extras.mutable_stats_drawer().open();
+  }
   if(launch_focus_pause_preview){app->paused=true;app->extras.set_focus_loss_paused(true);}
   if(launch_campaign_intro) {
    app->extras.mutable_campaign_loop().open_pre_match_intro(
