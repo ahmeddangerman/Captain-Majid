@@ -258,6 +258,8 @@ class Editor(QMainWindow):
         form_layout.addWidget(self.script_diagnostics)
 
         self.last_exported_mod_dir = None
+        self.baseline_mod_dir = None
+        self.name_bank_entries = []
         lineup_row = QHBoxLayout()
         self.include_lineup_rules = QCheckBox("Include lineup & rules.json")
         self.include_lineup_rules.setChecked(False)
@@ -324,6 +326,8 @@ class Editor(QMainWindow):
         self.self_audit_button.clicked.connect(self.run_studio_self_audit)
         self.inspect_pack_button = QPushButton("Inspect Mod Pack")
         self.inspect_pack_button.clicked.connect(lambda: self.inspect_exported_mod_pack())
+        self.diff_baseline_button = QPushButton("Diff vs Baseline")
+        self.diff_baseline_button.clicked.connect(lambda: self.diff_against_baseline())
         self.import_mod_button = QPushButton("Import Classic Mod…")
         self.import_mod_button.clicked.connect(lambda: self.import_classic_mod())
         self.dry_run_difficulty = QComboBox()
@@ -339,6 +343,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.lint_mod_button)
         mod_actions.addWidget(self.self_audit_button)
         mod_actions.addWidget(self.inspect_pack_button)
+        mod_actions.addWidget(self.diff_baseline_button)
         mod_actions.addWidget(self.import_mod_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
@@ -765,18 +770,24 @@ class Editor(QMainWindow):
         else:
             scripts = studio.ScriptPack.new()
         characters = studio.CharacterCatalog.new()
-        if self.character_override_enabled.isChecked():
-            characters = studio.CharacterCatalog.from_dict({
-                "version": 1,
-                "characters": [self.build_character_profile()],
-            })
-        return studio.StudioProject(
+        project = studio.StudioProject(
             manifest=manifest,
             scenes=[scene],
             characters=characters,
             scripts=scripts,
             asset_root=".",
         )
+        if self.name_bank_entries:
+            project = studio.apply_name_bank_to_project(
+                project, self.name_bank_entries, replace_classic_ids=False, strict=False
+            )
+        if self.character_override_enabled.isChecked():
+            profile = self.build_character_profile()
+            chars_list = [c for c in project.characters.to_dict()["characters"] if int(c["id"]) != int(profile["id"])]
+            chars_list.append(profile)
+            chars_list.sort(key=lambda c: int(c["id"]))
+            project.characters = studio.CharacterCatalog.from_dict({"version": 1, "characters": chars_list})
+        return project
 
     def build_classic_lineup_and_rules(self):
         if not self.include_lineup_rules.isChecked():
@@ -837,6 +848,8 @@ class Editor(QMainWindow):
         else:
             self.stage_override_enabled.setChecked(False)
         self.last_exported_mod_dir = Path(folder)
+        self.baseline_mod_dir = Path(folder)
+        self.name_bank_entries = studio.extract_name_bank_from_project(project)
         self.validate_classic_script()
         self.update_character_preview()
         self.status.setText(f"Imported Classic Mod Pack from {Path(folder).name}.")
@@ -888,6 +901,55 @@ class Editor(QMainWindow):
         self.script_diagnostics.setStyleSheet("color: #16523c" if res["valid"] else "color: #9e2a2b")
         self.status.setText(res["summary"])
         return res
+
+    def diff_against_baseline(self, baseline=None):
+        target = baseline or self.baseline_mod_dir or self.last_exported_mod_dir
+        if target is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose baseline Classic Mod Pack folder")
+            if not chosen:
+                return None
+            target = chosen
+        project = self.build_classic_mod_project()
+        shader = self.shader_preset.currentData() or None
+        cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        stage_overrides = self.build_classic_stage_overrides()
+        current_bundle = {
+            "project": project,
+            "team_lineup": team_lineup,
+            "rules_config": rules_config,
+            "stage_overrides": stage_overrides,
+            "shader_preset": shader,
+            "synth_audio_cues": cues,
+        }
+        res = studio.diff_studio_project_vs_pack(current_bundle, target)
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #1b4d7e" if res["has_changes"] else "color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def import_name_bank_csv_from(self, source):
+        entries = studio.import_name_bank_csv(source)
+        self.name_bank_entries = entries
+        target_id = int(self.character_id.value())
+        match = next((row for row in entries if row["actor_id"] == target_id), None)
+        if match is not None:
+            for code in ("en", "ar", "ja"):
+                self.character_names[code].setText(match[code])
+            self.character_override_enabled.setChecked(True)
+        self.status.setText(f"Loaded {len(entries)} actor dub name overrides.")
+        return entries
+
+    def export_name_bank_csv_to(self, destination):
+        entries = self.name_bank_entries or [
+            {
+                "actor_id": int(self.character_id.value()),
+                "en": self.character_names["en"].text() or "Tsubasa",
+                "ar": self.character_names["ar"].text() or "ماجد",
+                "ja": self.character_names["ja"].text() or "翼",
+            }
+        ]
+        return studio.export_name_bank_csv(entries, destination)
 
     def export_classic_mod_to(self, destination):
         project = self.build_classic_mod_project()

@@ -908,6 +908,41 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_baseline_diff_and_name_bank_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+            window.import_classic_mod(kit_dir)
+            self.assertEqual(window.baseline_mod_dir, kit_dir)
+
+            # Import CSV dub names and export back out.
+            csv_in = root / "actor_names.csv"
+            csv_in.write_text(
+                "actor_id,en,ar,ja\n32,Tsubasa Dub,ماجد المدبلج,翼ダブ\n4,Kojiro Hyuga,بسام,日向小次郎\n",
+                encoding="utf-8",
+            )
+            imported = window.import_name_bank_csv_from(csv_in)
+            self.assertEqual(len(imported), 2)
+            self.assertEqual(window.character_names["ar"].text(), "ماجد المدبلج")
+            csv_out = root / "actor_names_out.csv"
+            window.export_name_bank_csv_to(csv_out)
+            self.assertTrue(csv_out.is_file())
+
+            # Edit script & manifest title, then verify Diff vs Baseline detects name_overrides, scripts, manifest.
+            window.prompts["en"].setText("Modified Rebirth Classic Mod")
+            window.script_source.setPlainText("halftime_recovery_bonus_bps = 400bp;")
+            diff_res = window.diff_against_baseline()
+            self.assertTrue(diff_res["has_changes"], diff_res["formatted_report"])
+            changed = {e["category"] for e in diff_res["entries"]}
+            self.assertIn("name_overrides", changed)
+            self.assertIn("manifest", changed)
+            self.assertIn("scripts", changed)
+            self.assertIn("Diff vs baseline:", window.script_diagnostics.text())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1048,6 +1048,162 @@ class CLITests(unittest.TestCase):
                     self.assertIsNotNone(reimported["synth_audio_cues"])
                     self.assertTrue((dest / "triggers.json").is_file())
 
+    def test_block27_name_bank_defaults_validation_and_rtl_advisories(self):
+        defaults = studio.default_classic_dub_name_bank()
+        self.assertGreaterEqual(len(defaults), 20)
+        self.assertTrue(all(1 <= row["actor_id"] <= 63 for row in defaults))
+        res_ok = studio.validate_name_bank_entries(defaults)
+        self.assertTrue(res_ok["ok"], res_ok["diagnostics"])
+        self.assertEqual(res_ok["errors"], 0)
+        self.assertEqual(res_ok["warnings"], 0)
+
+        # type_id alias 1..63 works cleanly; 0 and >255 are rejected.
+        alias_res = studio.validate_name_bank_entries([
+            {"type_id": 10, "en": "Makoto Soda", "ar": "حازم", "ja": "早田誠"},
+        ])
+        self.assertTrue(alias_res["ok"])
+        self.assertEqual(alias_res["entries"][0]["actor_id"], 10)
+
+        # Warnings for >16 display columns & missing Arabic letters; errors for bad ID / empty / U+FFFD / >64 chars.
+        mixed = studio.validate_name_bank_entries([
+            {"actor_id": 0, "en": "Zero", "ar": "صفر", "ja": "ゼロ"},
+            {"type_id": 0, "en": "Zero", "ar": "صفر", "ja": "ゼロ"},
+            {"actor_id": 256, "en": "High", "ar": "عالي", "ja": "高い"},
+            {"actor_id": 1, "en": "Tsubasa Oozora Very Long HUD Name", "ar": "Tsubasa", "ja": "大空翼"},
+            {"actor_id": 1, "en": "Duplicate", "ar": "مكرر", "ja": "重複"},
+            {"actor_id": 2, "en": "", "ar": "ياسين\ufffd", "ja": "A" * 65},
+        ])
+        self.assertFalse(mixed["ok"])
+        codes = {d["code"] for d in mixed["diagnostics"]}
+        self.assertTrue({
+            "invalid_actor_id",
+            "duplicate_actor_id",
+            "empty_name",
+            "replacement_char",
+            "name_too_long",
+            "classic_hud_overflow",
+            "arabic_script_missing",
+        }.issubset(codes), codes)
+
+    def test_block27_name_bank_csv_json_and_mod_pack_roundtrip(self):
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+
+            project = make_project(True)
+            m = project.manifest.to_dict()
+            m["description"] = text("Arabic dub test", "اختبار الدبلجة العربية", "アラビア語ダブ")
+            project.manifest = studio.ModManifest.from_dict(m)
+            project.characters = studio.CharacterCatalog.from_dict(
+                {"version": 1, "characters": [character_data(1)]}
+            )
+            entries = [
+                {"actor_id": 1, "en": "Tsubasa Oozora", "ar": "ماجد كامل", "ja": "大空翼"},
+                {"actor_id": 4, "en": "Kojiro Hyuga", "ar": "بسام", "ja": "日向小次郎"},
+            ]
+            updated = studio.apply_name_bank_to_project(project, entries)
+            # Preserves existing character #1 palette & special_moves while updating Classic names.
+            char1 = next(c for c in updated.characters.to_dict()["characters"] if c["id"] == 1)
+            self.assertEqual(char1["names"]["ar"], "ماجد كامل")
+            self.assertIn("assets/hero.png", char1["portraits"].values())
+
+            csv_path = root / "dub_names.csv"
+            csv_text = studio.export_name_bank_csv(updated, csv_path)
+            self.assertIn("actor_id,en,ar,ja", csv_text)
+            imported_csv = studio.import_name_bank_csv("\ufeff" + csv_path.read_text(encoding="utf-8"))
+            self.assertEqual([r["actor_id"] for r in imported_csv], [1, 4])
+            self.assertEqual(imported_csv[1]["ar"], "بسام")
+
+            json_path = root / "dub_names.json"
+            json_payload = studio.export_name_bank_json(updated, json_path)
+            self.assertIn("players", json_payload)
+            imported_json = studio.import_name_bank_json(json_path)
+            self.assertEqual(imported_json[0]["ar"], "ماجد كامل")
+
+            # Roundtrips cleanly through roster_override.json["players"] and passes C++ validator schema.
+            dest = root / "dub_pack_export"
+            studio.export_classic_mod_pack(updated, dest, source)
+            roster = json.loads((dest / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual({p["actor_id"] for p in roster["players"]}, {1, 4})
+            report = validator.validate_pack(dest)
+            self.assertTrue(report["valid"], report["errors"])
+
+            reimported = studio.import_classic_mod_bundle(dest)
+            extracted = studio.extract_name_bank_from_project(reimported["project"])
+            self.assertEqual([r["actor_id"] for r in extracted], [1, 4])
+            self.assertEqual(extracted[0]["ar"], "ماجد كامل")
+            self.assertEqual(extracted[1]["ar"], "بسام")
+
+    def test_block27_diff_studio_project_vs_pack(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_bundle = studio.get_starter_template_bundle("arabic_story_episode")
+            baseline_dir = root / "baseline_pack"
+            studio.export_classic_mod_pack(
+                baseline_bundle["project"],
+                baseline_dir,
+                root,
+                shader_preset=baseline_bundle["shader_preset"],
+                synth_audio_cues=baseline_bundle["synth_audio_cues"],
+                team_lineup=baseline_bundle["team_lineup"],
+                rules_config=baseline_bundle["rules_config"],
+                stage_overrides=baseline_bundle["stage_overrides"],
+            )
+
+            # Re-imported bundle matches baseline folder cleanly with 0 diffs.
+            reimported = studio.import_classic_mod_bundle(baseline_dir)
+            no_diff = studio.diff_studio_project_vs_pack(reimported, baseline_dir)
+            self.assertFalse(no_diff["has_changes"], no_diff["formatted_report"])
+            self.assertEqual(no_diff["total_changes"], 0)
+
+            # Edit manifest, actor dub name, scene, script, lineup, rules, stage, shader, audio.
+            edited_proj = copy.deepcopy(reimported["project"])
+            m = edited_proj.manifest.to_dict()
+            m["title"]["en"] = "Edited Arabic Dub"
+            edited_proj.manifest = studio.ModManifest.from_dict(m)
+
+            edited_proj = studio.apply_name_bank_to_project(edited_proj, [
+                {"actor_id": 1, "en": "Captain Tsubasa", "ar": "الكابتن ماجد", "ja": "大空翼"},
+            ])
+            s0 = edited_proj.scenes[0].to_dict()
+            s0["dialogue_cues"][0]["text"]["en"] = "Kickoff changed!"
+            edited_proj.scenes[0] = studio.SceneDocument.from_dict(s0)
+
+            sc = edited_proj.scripts.to_dict()
+            sc["scripts"][0]["source"] = "halftime_recovery_bonus_bps = 250bp;"
+            edited_proj.scripts = studio.ScriptPack.from_dict(sc)
+
+            edited_lineup = copy.deepcopy(reimported["team_lineup"])
+            edited_lineup["formation_id"] = 2
+            edited_rules = copy.deepcopy(reimported["rules_config"])
+            edited_rules["halftime_recovery_percent"] = 150
+            edited_stages = copy.deepcopy(reimported["stage_overrides"])
+            edited_stages[0]["enemy_scale_bps"] = 13000
+
+            diff_res = studio.diff_studio_project_vs_pack(
+                {
+                    "project": edited_proj,
+                    "team_lineup": edited_lineup,
+                    "rules_config": edited_rules,
+                    "stage_overrides": edited_stages,
+                    "shader_preset": "crt_aperture_grille",
+                    "synth_audio_cues": ["text_typewriter_blip", "ball_kick_shot"],
+                },
+                baseline_dir,
+            )
+            self.assertTrue(diff_res["has_changes"])
+            self.assertTrue(diff_res["sections"]["scripts"]["fingerprint_changed"])
+            changed_cats = {e["category"] for e in diff_res["entries"]}
+            for expected_cat in (
+                "manifest", "characters", "name_overrides", "scenes", "scripts",
+                "team_lineup", "rules_config", "stage_overrides", "shader_preset", "synth_audio_cues",
+            ):
+                self.assertIn(expected_cat, changed_cats, diff_res["formatted_report"])
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -1502,6 +1658,52 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.lineup_tab.stage_table.topLevelItemCount(), 1)
             self.assertEqual(window.exporter_tab.shader_preset_combo.currentData(), "crt_aperture_grille")
             self.assertTrue(window.exporter_tab.run_self_audit()["ok"])
+
+    def test_qt_block27_name_bank_table_and_baseline_diff_tab_jump(self):
+        from PySide6.QtCore import Qt
+
+        window = self.window
+        window.new_from_template("arabic_story_episode")
+        self.assertIsNotNone(window.baseline_bundle)
+
+        window.tabs.setCurrentWidget(window.character_tab)
+        window.character_tab.load_classic_name_bank_defaults()
+        table = window.character_tab.name_bank_table
+        self.assertGreaterEqual(table.rowCount(), 20)
+        self.assertEqual(window.character_tab.name_bank_rtl_preview.layoutDirection(), Qt.RightToLeft)
+
+        # Edit actor 1 Arabic name in the visual table and verify live RTL preview + project apply.
+        table.setCurrentCell(0, 2)
+        table.item(0, 2).setText("ماجد البطل")
+        self.assertIn("ماجد البطل", window.character_tab.name_bank_rtl_preview.text())
+
+        with tempfile.TemporaryDirectory() as directory:
+            csv_file = Path(directory) / "qt_name_bank.csv"
+            window.character_tab.export_name_bank(csv_file)
+            self.assertTrue(csv_file.is_file())
+            window.character_tab.apply_name_bank()
+            extracted = studio.extract_name_bank_from_project(window.controller.project)
+            actor1 = next(row for row in extracted if row["actor_id"] == 1)
+            self.assertEqual(actor1["ar"], "ماجد البطل")
+
+        # Edit a script in ScriptEditorTab too, then compare against the captured baseline starter bundle.
+        window.tabs.setCurrentWidget(window.script_tab)
+        window.script_tab.source.setPlainText("halftime_recovery_bonus_bps = 350bp;")
+
+        window.tabs.setCurrentWidget(window.exporter_tab)
+        diff_res = window.exporter_tab.compare_vs_baseline()
+        self.assertTrue(diff_res["has_changes"], diff_res["formatted_report"])
+        self.assertGreater(window.exporter_tab.pack_issues_tree.topLevelItemCount(), 0)
+        self.assertIn("Diff vs baseline:", window.exporter_tab.report.toPlainText())
+
+        # Double-clicking a name_overrides or scripts diff row jumps to the owning tab.
+        row = next(
+            window.exporter_tab.pack_issues_tree.topLevelItem(i)
+            for i in range(window.exporter_tab.pack_issues_tree.topLevelItemCount())
+            if window.exporter_tab.pack_issues_tree.topLevelItem(i).data(0, Qt.UserRole) == "Script & Logic Editor"
+        )
+        window.exporter_tab._jump_to_finding_tab(row, 0)
+        self.assertEqual(window.tabs.currentWidget(), window.script_tab)
 
 
 if __name__ == "__main__":

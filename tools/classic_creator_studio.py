@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
 from dataclasses import dataclass, field
+import io
 import json
 import os
 from pathlib import Path
@@ -35,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 from typing import Any, Callable
+import unicodedata
 
 
 LANGUAGES = ("en", "ar", "ja")
@@ -3280,6 +3283,611 @@ def preview_in_classic_engine(project: StudioProject,
     return None
 
 
+MAX_CLASSIC_ACTOR_ID = 255
+MAX_CLASSIC_TYPE_ID = 63
+MAX_CLASSIC_HUD_NAME_COLUMNS = 16
+MAX_NAME_BANK_CHARS = 64
+
+# Curated Classic actor IDs (within 1..63; 0 is rejected by decode_player) pre-seeded
+# with authentic English, Arabic RTL dub, and Japanese display names.
+CLASSIC_DEFAULT_DUB_ACTORS: tuple[dict[str, Any], ...] = (
+    {"actor_id": 1, "en": "Tsubasa Oozora", "ar": "كابتن ماجد", "ja": "大空翼"},
+    {"actor_id": 2, "en": "Taro Misaki", "ar": "ياسين", "ja": "岬太郎"},
+    {"actor_id": 3, "en": "Wakabayashi", "ar": "وليد", "ja": "若林源三"},
+    {"actor_id": 4, "en": "Kojiro Hyuga", "ar": "بسام", "ja": "日向小次郎"},
+    {"actor_id": 5, "en": "Ken Wakashimazu", "ar": "رعد", "ja": "若島津健"},
+    {"actor_id": 6, "en": "Jun Misugi", "ar": "مازن", "ja": "三杉淳"},
+    {"actor_id": 7, "en": "Hikaru Matsuyama", "ar": "مالك", "ja": "松山光"},
+    {"actor_id": 8, "en": "Ryo Ishizaki", "ar": "عمر", "ja": "石崎了"},
+    {"actor_id": 9, "en": "Shun Nitta", "ar": "حسام", "ja": "新田瞬"},
+    {"actor_id": 10, "en": "Makoto Soda", "ar": "حازم", "ja": "早田誠"},
+    {"actor_id": 11, "en": "Hiroshi Jito", "ar": "حيدر", "ja": "次藤洋"},
+    {"actor_id": 12, "en": "Kazuo Tachibana", "ar": "منير", "ja": "立花和夫"},
+    {"actor_id": 13, "en": "Masao Tachibana", "ar": "أنور", "ja": "立花政夫"},
+    {"actor_id": 14, "en": "Yuzo Morisaki", "ar": "ربيع", "ja": "森崎有三"},
+    {"actor_id": 15, "en": "Teppei Kisugi", "ar": "غسان", "ja": "来生哲兵"},
+    {"actor_id": 16, "en": "Hajime Taki", "ar": "منصور", "ja": "滝一"},
+    {"actor_id": 17, "en": "Mamoru Izawa", "ar": "عمار", "ja": "井沢守"},
+    {"actor_id": 18, "en": "Shingo Takasugi", "ar": "طارق", "ja": "高杉真吾"},
+    {"actor_id": 19, "en": "Carlos Santana", "ar": "كارلوس", "ja": "サンターナ"},
+    {"actor_id": 20, "en": "Karl Schneider", "ar": "شنايدر", "ja": "シュナイダー"},
+)
+
+
+def _visible_display_columns(text: str) -> int:
+    """Count visible glyphs/columns while ignoring Unicode combining marks and Cf bidi controls."""
+    return sum(
+        1 for ch in str(text)
+        if unicodedata.category(ch) != "Cf" and not unicodedata.combining(ch)
+    )
+
+
+def normalize_name_bank_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Classic actor dub name entry supporting actor_id (1..255) or type_id (1..63)."""
+    _require(isinstance(raw, dict), "Name bank entry must be an object")
+    if "actor_id" in raw and raw["actor_id"] not in (None, ""):
+        aid_raw = raw["actor_id"]
+        _require(not isinstance(aid_raw, bool), "actor_id must be an integer (1..255)")
+        try:
+            actor_id = int(aid_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(f"Invalid actor_id {aid_raw!r}; expected integer 1..255") from exc
+        _require(1 <= actor_id <= MAX_CLASSIC_ACTOR_ID,
+                 f"actor_id {actor_id} out of range (must be 1..{MAX_CLASSIC_ACTOR_ID}; 0 is invalid for decode_player)")
+    elif "type_id" in raw and raw["type_id"] not in (None, ""):
+        tid_raw = raw["type_id"]
+        _require(not isinstance(tid_raw, bool), "type_id must be an integer (1..63)")
+        try:
+            actor_id = int(tid_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(f"Invalid type_id {tid_raw!r}; expected integer 1..{MAX_CLASSIC_TYPE_ID}") from exc
+        _require(1 <= actor_id <= MAX_CLASSIC_TYPE_ID,
+                 f"type_id {actor_id} out of range (must be 1..{MAX_CLASSIC_TYPE_ID}; 0 is invalid for decode_player)")
+    else:
+        raise ValidationError("Name bank entry must specify actor_id (1..255) or type_id (1..63)")
+
+    nested = raw.get("display_name") if isinstance(raw.get("display_name"), dict) else raw.get("names")
+    names = {}
+    for lang in LANGUAGES:
+        if nested is not None and lang in nested and raw.get(lang) is None:
+            val = nested.get(lang, "")
+        else:
+            val = raw.get(lang, nested.get(lang, "") if nested else "")
+        names[lang] = str("" if val is None else val).strip()
+    return {
+        "actor_id": actor_id,
+        "en": names["en"],
+        "ar": names["ar"],
+        "ja": names["ja"],
+        "display_name": dict(names),
+    }
+
+
+def default_classic_dub_name_bank() -> list[dict[str, Any]]:
+    """Return a clean deep copy of starter Classic actor dub names (actor_id 1..20)."""
+    return [normalize_name_bank_entry(row) for row in CLASSIC_DEFAULT_DUB_ACTORS]
+
+
+def validate_name_bank_entries(entries: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> dict[str, Any]:
+    """Validate EN/AR(RTL)/JA player dub name bank rows and emit length/RTL advisories."""
+    _require(isinstance(entries, (list, tuple)), "Name bank entries must be a list")
+    diagnostics: list[dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    for idx, raw in enumerate(entries):
+        try:
+            entry = normalize_name_bank_entry(raw)
+        except ValidationError as exc:
+            diagnostics.append({
+                "severity": "error",
+                "code": "invalid_actor_id",
+                "actor_id": raw.get("actor_id", raw.get("type_id")) if isinstance(raw, dict) else None,
+                "path": f"name_bank[{idx}]",
+                "message": str(exc),
+            })
+            continue
+        aid = entry["actor_id"]
+        if aid in seen_ids:
+            diagnostics.append({
+                "severity": "error",
+                "code": "duplicate_actor_id",
+                "actor_id": aid,
+                "path": f"name_bank[{idx}].actor_id",
+                "message": f"Duplicate actor_id {aid} in name bank",
+            })
+            continue
+        seen_ids.add(aid)
+        normalized.append(entry)
+
+        for lang in LANGUAGES:
+            val = entry[lang]
+            path = f"name_bank[actor_id={aid}].{lang}"
+            if not val:
+                diagnostics.append({
+                    "severity": "error",
+                    "code": "empty_name",
+                    "actor_id": aid,
+                    "path": path,
+                    "message": f"Actor {aid} is missing {lang.upper()} display name",
+                })
+                continue
+            if "\ufffd" in val:
+                diagnostics.append({
+                    "severity": "error",
+                    "code": "replacement_char",
+                    "actor_id": aid,
+                    "path": path,
+                    "message": f"Actor {aid} {lang.upper()} name contains U+FFFD replacement character",
+                })
+            if len(val) > MAX_NAME_BANK_CHARS:
+                diagnostics.append({
+                    "severity": "error",
+                    "code": "name_too_long",
+                    "actor_id": aid,
+                    "path": path,
+                    "message": f"Actor {aid} {lang.upper()} name exceeds {MAX_NAME_BANK_CHARS} characters",
+                })
+            cols = _visible_display_columns(val)
+            if cols > MAX_CLASSIC_HUD_NAME_COLUMNS:
+                diagnostics.append({
+                    "severity": "warning",
+                    "code": "classic_hud_overflow",
+                    "actor_id": aid,
+                    "path": path,
+                    "message": (
+                        f"Actor {aid} {lang.upper()} name uses {cols} display columns "
+                        f"(>{MAX_CLASSIC_HUD_NAME_COLUMNS} Classic HUD limit)"
+                    ),
+                })
+            if lang == "ar":
+                has_ar = any("\u0600" <= ch <= "\u06ff" or "\u0750" <= ch <= "\u077f" or "\u08a0" <= ch <= "\u08ff"
+                             for ch in val)
+                if not has_ar:
+                    diagnostics.append({
+                        "severity": "warning",
+                        "code": "arabic_script_missing",
+                        "actor_id": aid,
+                        "path": path,
+                        "message": f"Actor {aid} Arabic slot contains no Arabic letters",
+                    })
+
+    normalized.sort(key=lambda row: row["actor_id"])
+    errors = sum(1 for d in diagnostics if d["severity"] == "error")
+    warnings = sum(1 for d in diagnostics if d["severity"] == "warning")
+    return {
+        "ok": errors == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "count": len(normalized),
+        "entries": normalized,
+        "diagnostics": diagnostics,
+        "summary": f"Name bank: {len(normalized)} actors, {errors} error(s), {warnings} warning(s).",
+    }
+
+
+def extract_name_bank_from_project(project: StudioProject) -> list[dict[str, Any]]:
+    """Extract Classic actor (1..255) EN/AR/JA dub names from project.characters sorted by actor_id."""
+    rows: list[dict[str, Any]] = []
+    for ch in project.characters.to_dict().get("characters", []):
+        cid = int(ch.get("id", 0))
+        if 1 <= cid <= MAX_CLASSIC_ACTOR_ID:
+            names = ch.get("names", {})
+            rows.append(normalize_name_bank_entry({
+                "actor_id": cid,
+                "en": names.get("en", ""),
+                "ar": names.get("ar", ""),
+                "ja": names.get("ja", ""),
+            }))
+    rows.sort(key=lambda row: row["actor_id"])
+    return rows
+
+
+def apply_name_bank_to_project(project: StudioProject,
+                               entries: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                               *,
+                               replace_classic_ids: bool = False,
+                               strict: bool = True) -> StudioProject:
+    """Sync validated Classic actor (1..255) dub names into project.characters while preserving palettes/assets."""
+    report = validate_name_bank_entries(entries)
+    if strict and not report["ok"]:
+        first = report["diagnostics"][0]
+        raise ValidationError(first["message"])
+
+    by_actor = {row["actor_id"]: row["display_name"] for row in report["entries"]}
+    existing_chars = project.characters.to_dict().get("characters", [])
+    updated_chars: list[dict[str, Any]] = []
+    seen_classic: set[int] = set()
+
+    for ch in existing_chars:
+        cid = int(ch.get("id", 0))
+        if cid == 0 or cid > MAX_CLASSIC_ACTOR_ID:
+            updated_chars.append(copy.deepcopy(ch))
+            continue
+        if cid in by_actor:
+            copied = copy.deepcopy(ch)
+            copied["names"] = dict(by_actor[cid])
+            updated_chars.append(copied)
+            seen_classic.add(cid)
+        elif not replace_classic_ids:
+            updated_chars.append(copy.deepcopy(ch))
+            seen_classic.add(cid)
+
+    for aid in sorted(by_actor):
+        if aid not in seen_classic:
+            profile = new_character(aid)
+            profile["names"] = dict(by_actor[aid])
+            updated_chars.append(profile)
+
+    updated_chars.sort(key=lambda item: int(item["id"]))
+    data = project.to_dict()
+    data["characters"] = {"version": 1, "characters": updated_chars}
+    rebuilt = StudioProject.from_dict(data)
+    extras = getattr(project, "_mod_extras", None)
+    if extras is not None:
+        rebuilt._mod_extras = copy.deepcopy(extras)
+    return rebuilt
+
+
+def _resolve_name_bank_rows(source: StudioProject | list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                            *,
+                            strict: bool = True) -> list[dict[str, Any]]:
+    raw = extract_name_bank_from_project(source) if isinstance(source, StudioProject) else list(source)
+    report = validate_name_bank_entries(raw)
+    if strict and not report["ok"]:
+        raise ValidationError(report["diagnostics"][0]["message"])
+    return report["entries"]
+
+
+def export_name_bank_csv(source: StudioProject | list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                         output_path: str | Path | None = None) -> str:
+    """Export Classic actor dub names to UTF-8 CSV (columns: actor_id,en,ar,ja)."""
+    rows = _resolve_name_bank_rows(source, strict=True)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=["actor_id", "en", "ar", "ja"], lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({
+            "actor_id": row["actor_id"],
+            "en": row["en"],
+            "ar": row["ar"],
+            "ja": row["ja"],
+        })
+    csv_text = buf.getvalue()
+    if output_path is not None:
+        out = Path(output_path)
+        _reject_links(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(csv_text, encoding="utf-8")
+    return csv_text
+
+
+def import_name_bank_csv(source: str | Path) -> list[dict[str, Any]]:
+    """Parse and validate a Classic actor dub name bank CSV string or file path."""
+    if isinstance(source, Path):
+        _reject_links(source)
+        text = source.read_text(encoding="utf-8-sig")
+    elif isinstance(source, str):
+        if "\n" not in source and "\r" not in source and "," not in source and Path(source).is_file():
+            p = Path(source)
+            _reject_links(p)
+            text = p.read_text(encoding="utf-8-sig")
+        else:
+            text = source.lstrip("\ufeff")
+    else:
+        raise ValidationError("CSV source must be a string or file Path")
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise ValidationError("Name bank CSV must include a header row")
+    headers = {h.strip() for h in reader.fieldnames if h is not None}
+    _require("actor_id" in headers or "type_id" in headers,
+             "Name bank CSV header must include 'actor_id' (or 'type_id')")
+    _require(all(lang in headers for lang in LANGUAGES),
+             "Name bank CSV header must include columns 'en', 'ar', 'ja'")
+
+    parsed: list[dict[str, Any]] = []
+    for raw_row in reader:
+        cleaned = {k.strip(): (v or "") for k, v in raw_row.items() if k is not None}
+        if not any(val.strip() for val in cleaned.values()):
+            continue
+        parsed.append(cleaned)
+    report = validate_name_bank_entries(parsed)
+    if not report["ok"]:
+        raise ValidationError(report["diagnostics"][0]["message"])
+    return report["entries"]
+
+
+def export_name_bank_json(source: StudioProject | list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                          output_path: str | Path | None = None) -> dict[str, Any]:
+    """Export Classic actor dub names in roster_override-compatible JSON structure."""
+    rows = _resolve_name_bank_rows(source, strict=True)
+    payload = {
+        "version": 1,
+        "players": [
+            {
+                "actor_id": row["actor_id"],
+                "display_name": dict(row["display_name"]),
+                "base_guts": 100,
+            }
+            for row in rows
+        ],
+    }
+    if output_path is not None:
+        out = Path(output_path)
+        _reject_links(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return payload
+
+
+def import_name_bank_json(source: str | Path | dict[str, Any] | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Load and validate a Classic actor dub name bank JSON dict/list/string/file."""
+    if isinstance(source, Path):
+        _reject_links(source)
+        data = json.loads(source.read_text(encoding="utf-8"))
+    elif isinstance(source, str):
+        stripped = source.lstrip()
+        if not stripped.startswith(("{", "[")) and Path(source).is_file():
+            p = Path(source)
+            _reject_links(p)
+            data = json.loads(p.read_text(encoding="utf-8"))
+        else:
+            data = json.loads(source)
+    else:
+        data = source
+
+    if isinstance(data, dict):
+        if "players" in data:
+            raw_entries = data["players"]
+        elif "entries" in data:
+            raw_entries = data["entries"]
+        elif "name_overrides" in data:
+            raw_entries = data["name_overrides"]
+        else:
+            raise ValidationError("Name bank JSON object must contain 'players' or 'entries'")
+    elif isinstance(data, list):
+        raw_entries = data
+    else:
+        raise ValidationError("Name bank JSON must be an object or array")
+
+    report = validate_name_bank_entries(raw_entries)
+    if not report["ok"]:
+        raise ValidationError(report["diagnostics"][0]["message"])
+    return report["entries"]
+
+
+def _snapshot_for_diff(source: StudioProject | dict[str, Any] | str | Path) -> dict[str, Any]:
+    """Normalize a StudioProject, mod bundle dict, or exported Classic mod folder into diff sections."""
+    if isinstance(source, (str, Path)):
+        path = Path(source)
+        _reject_links(path)
+        if path.is_dir():
+            bundle = import_classic_mod_bundle(path)
+        elif path.is_file():
+            bundle = {"project": load_project(path)}
+        else:
+            raise ValidationError(f"Baseline path not found: {source}")
+    elif isinstance(source, dict) and "project" in source:
+        bundle = dict(source)
+    elif isinstance(source, StudioProject):
+        extras = getattr(source, "_mod_extras", None) or {}
+        bundle = {"project": source, **copy.deepcopy(extras)}
+    else:
+        raise ValidationError("Diff source must be a StudioProject, mod bundle dict, or pack folder")
+
+    project = bundle["project"]
+    _require(isinstance(project, StudioProject), "Diff bundle 'project' must be a StudioProject")
+    script_diag = validate_script_pack_diagnostics(project.scripts)
+    scripts_dict = project.scripts.to_dict()
+    vars_list = scripts_dict.get("variables", [])
+    scripts_map: dict[str, Any] = {}
+    for s in scripts_dict.get("scripts", []):
+        sid = str(s["id"])
+        single_fp = f"{script_pack_fingerprint({'version': 1, 'variables': vars_list, 'scripts': [s]}):016x}"
+        scripts_map[sid] = {
+            "hook": s.get("hook", ""),
+            "enabled": bool(s.get("enabled", True)),
+            "source": s.get("source", ""),
+            "fingerprint_hex": single_fp,
+        }
+
+    shader = bundle.get("shader_preset")
+    shader_norm = shader["id"] if isinstance(shader, dict) and "id" in shader else shader
+    cues_raw = bundle.get("synth_audio_cues")
+    cues_norm = sorted(str(c) for c in cues_raw) if cues_raw else None
+    stages_map = {
+        int(st["stage_id"]): copy.deepcopy(st)
+        for st in (bundle.get("stage_overrides") or ())
+    }
+    chars_map = {
+        int(ch["id"]): copy.deepcopy(ch)
+        for ch in project.characters.to_dict().get("characters", [])
+    }
+    names_map = {
+        row["actor_id"]: dict(row["display_name"])
+        for row in extract_name_bank_from_project(project)
+    }
+    scenes_map = {
+        str(sc["id"]): sc
+        for sc in (scene.to_dict() for scene in project.scenes)
+    }
+    return {
+        "manifest": project.manifest.to_dict(),
+        "characters": chars_map,
+        "name_overrides": names_map,
+        "scenes": scenes_map,
+        "scripts": scripts_map,
+        "scripts_fingerprint_hex": script_diag["fingerprint_hex"],
+        "team_lineup": copy.deepcopy(bundle.get("team_lineup")),
+        "rules_config": copy.deepcopy(bundle.get("rules_config")),
+        "stage_overrides": stages_map,
+        "shader_preset": shader_norm,
+        "synth_audio_cues": cues_norm,
+    }
+
+
+def _diff_mapping(cur_map: dict[Any, Any],
+                  base_map: dict[Any, Any],
+                  *,
+                  category: str,
+                  tab_hint: str,
+                  label_prefix: str = "") -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    cur_keys = set(cur_map)
+    base_keys = set(base_map)
+    added = sorted(cur_keys - base_keys, key=str)
+    removed = sorted(base_keys - cur_keys, key=str)
+    modified: list[dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
+
+    for key in added:
+        klabel = f"{label_prefix}{key}"
+        entries.append({
+            "category": category,
+            "kind": "added",
+            "key": klabel,
+            "detail": f"Added {category} entry '{klabel}'",
+            "tab_hint": tab_hint,
+        })
+    for key in removed:
+        klabel = f"{label_prefix}{key}"
+        entries.append({
+            "category": category,
+            "kind": "removed",
+            "key": klabel,
+            "detail": f"Removed {category} entry '{klabel}'",
+            "tab_hint": tab_hint,
+        })
+    for key in sorted(cur_keys & base_keys, key=str):
+        cur_val, base_val = cur_map[key], base_map[key]
+        if cur_val != base_val:
+            if isinstance(cur_val, dict) and isinstance(base_val, dict):
+                changed_fields = sorted(
+                    k for k in set(cur_val) | set(base_val)
+                    if cur_val.get(k) != base_val.get(k)
+                )
+            else:
+                changed_fields = []
+            klabel = f"{label_prefix}{key}"
+            field_desc = ", ".join(changed_fields) if changed_fields else "value"
+            modified.append({"key": key, "changed_fields": changed_fields})
+            entries.append({
+                "category": category,
+                "kind": "modified",
+                "key": klabel,
+                "detail": f"Modified {category} '{klabel}' ({field_desc})",
+                "tab_hint": tab_hint,
+            })
+    return {"added": added, "removed": removed, "modified": modified}, entries
+
+
+def diff_studio_project_vs_pack(current: StudioProject | dict[str, Any] | str | Path,
+                                baseline: StudioProject | dict[str, Any] | str | Path) -> dict[str, Any]:
+    """Compare an edited StudioProject/bundle against a baseline pack folder, bundle, or project."""
+    cur = _snapshot_for_diff(current)
+    base = _snapshot_for_diff(baseline)
+    entries: list[dict[str, Any]] = []
+
+    manifest_sec, manifest_entries = _diff_mapping(
+        cur["manifest"], base["manifest"], category="manifest", tab_hint="Mod Pack Exporter"
+    )
+    entries.extend(manifest_entries)
+
+    chars_sec, chars_entries = _diff_mapping(
+        cur["characters"], base["characters"], category="characters", tab_hint="Character Asset Manager", label_prefix="id="
+    )
+    entries.extend(chars_entries)
+
+    names_sec, names_entries = _diff_mapping(
+        cur["name_overrides"], base["name_overrides"], category="name_overrides", tab_hint="Character Asset Manager", label_prefix="actor="
+    )
+    entries.extend(names_entries)
+
+    scenes_sec, scenes_entries = _diff_mapping(
+        cur["scenes"], base["scenes"], category="scenes", tab_hint="Scene Builder"
+    )
+    entries.extend(scenes_entries)
+
+    scripts_sec, scripts_entries = _diff_mapping(
+        cur["scripts"], base["scripts"], category="scripts", tab_hint="Script & Logic Editor"
+    )
+    scripts_sec["baseline_fingerprint_hex"] = base["scripts_fingerprint_hex"]
+    scripts_sec["current_fingerprint_hex"] = cur["scripts_fingerprint_hex"]
+    scripts_sec["fingerprint_changed"] = base["scripts_fingerprint_hex"] != cur["scripts_fingerprint_hex"]
+    entries.extend(scripts_entries)
+
+    stages_sec, stages_entries = _diff_mapping(
+        cur["stage_overrides"], base["stage_overrides"], category="stage_overrides", tab_hint="Team Lineup & Tactics", label_prefix="stage="
+    )
+    entries.extend(stages_entries)
+
+    sections: dict[str, Any] = {
+        "manifest": manifest_sec,
+        "characters": chars_sec,
+        "name_overrides": names_sec,
+        "scenes": scenes_sec,
+        "scripts": scripts_sec,
+        "stage_overrides": stages_sec,
+    }
+
+    for key, cat, tab_hint in (
+        ("team_lineup", "team_lineup", "Team Lineup & Tactics"),
+        ("rules_config", "rules_config", "Team Lineup & Tactics"),
+        ("shader_preset", "shader_preset", "Mod Pack Exporter"),
+        ("synth_audio_cues", "synth_audio_cues", "Mod Pack Exporter"),
+    ):
+        c_val, b_val = cur[key], base[key]
+        changed = c_val != b_val
+        if c_val is None and b_val is None:
+            status = "unchanged"
+        elif b_val is None and c_val is not None:
+            status = "added"
+        elif b_val is not None and c_val is None:
+            status = "removed"
+        elif changed:
+            status = "modified"
+        else:
+            status = "unchanged"
+        sections[key] = {"status": status, "changed": changed, "baseline": b_val, "current": c_val}
+        if changed:
+            entries.append({
+                "category": cat,
+                "kind": status,
+                "key": key,
+                "detail": f"{status.capitalize()} {cat}: {b_val!r} -> {c_val!r}",
+                "tab_hint": tab_hint,
+            })
+
+    has_changes = bool(entries)
+    counts = {
+        "added": sum(1 for e in entries if e["kind"] == "added"),
+        "removed": sum(1 for e in entries if e["kind"] == "removed"),
+        "modified": sum(1 for e in entries if e["kind"] == "modified"),
+    }
+    if not has_changes:
+        summary = f"No changes vs baseline pack (scripts FNV-1a {cur['scripts_fingerprint_hex']})."
+    else:
+        summary = (
+            f"Diff vs baseline: {len(entries)} change(s) "
+            f"({counts['added']} added, {counts['modified']} modified, {counts['removed']} removed; "
+            f"scripts {base['scripts_fingerprint_hex']} -> {cur['scripts_fingerprint_hex']})."
+        )
+    lines = [summary]
+    for e in entries[:40]:
+        lines.append(f"[{e['kind'].upper()}] {e['category']} ({e['key']}) -> {e['detail']} [{e['tab_hint']}]")
+    if len(entries) > 40:
+        lines.append(f"... and {len(entries) - 40} more change(s).")
+    return {
+        "has_changes": has_changes,
+        "total_changes": len(entries),
+        "counts": counts,
+        "sections": sections,
+        "entries": entries,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
 # Qt is intentionally imported below this boundary, on demand only.
 _QT_TYPES = None
 
@@ -3302,7 +3910,8 @@ def _qt_types():
             QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow,
             QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
-            QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+            QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem,
+            QVBoxLayout, QWidget,
         )
     except ImportError as error:
         raise ValidationError("PySide6 is required for the desktop UI; CLI validation/export work without it") from error
@@ -3933,6 +4542,142 @@ def _qt_types():
                 identity = record["tick"] if collection in ("keyframes", "camera_track") else record["id"]
                 self.run(lambda: self.controller.delete_record(self.scenes.currentText(), collection, identity, track_id=track))
 
+    class PlayerNameBankTable(QWidget):
+        """Tabular EN / Arabic(RTL) / JA dub name-bank editor for Classic actor IDs 1..255."""
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._updating = False
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setSpacing(6)
+            self.table = QTableWidget(0, 4)
+            self.table.setHorizontalHeaderLabels(["Actor ID", "English", "Arabic (RTL)", "Japanese"])
+            self.table.setColumnWidth(0, 72)
+            self.table.setColumnWidth(1, 150)
+            self.table.setColumnWidth(2, 160)
+            self.table.setColumnWidth(3, 140)
+            self.table.setMinimumHeight(130)
+            self.table.setMaximumHeight(190)
+            self.table.itemChanged.connect(self._on_table_changed)
+            self.table.currentCellChanged.connect(self._on_current_cell_changed)
+            outer.addWidget(self.table)
+
+            preview_row = QHBoxLayout()
+            preview_row.addWidget(QLabel("RTL Preview:"))
+            self.rtl_preview = QLabel("—")
+            self.rtl_preview.setLayoutDirection(Qt.RightToLeft)
+            self.rtl_preview.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.rtl_preview.setStyleSheet("border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; border-radius: 4px;")
+            preview_row.addWidget(self.rtl_preview, 1)
+            outer.addLayout(preview_row)
+
+            self.diagnostics_label = QLabel("Name bank: 0 actors, 0 error(s), 0 warning(s).")
+            self.diagnostics_label.setWordWrap(True)
+            outer.addWidget(self.diagnostics_label)
+
+        def load_entries(self, entries):
+            self._updating = True
+            try:
+                self.table.setRowCount(0)
+                for row_data in entries:
+                    row = self.table.rowCount()
+                    self.table.insertRow(row)
+                    aid = row_data.get("actor_id", "")
+                    names = row_data.get("display_name") if isinstance(row_data.get("display_name"), dict) else row_data
+                    vals = (
+                        str(aid),
+                        str(row_data.get("en", names.get("en", ""))),
+                        str(row_data.get("ar", names.get("ar", ""))),
+                        str(row_data.get("ja", names.get("ja", ""))),
+                    )
+                    for col, text in enumerate(vals):
+                        item = QTableWidgetItem(text)
+                        if col == 2:
+                            item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                        self.table.setItem(row, col, item)
+            finally:
+                self._updating = False
+            self.validate_entries()
+            self._update_rtl_preview(0 if self.table.rowCount() else -1)
+
+        def raw_entries(self):
+            rows = []
+            for row in range(self.table.rowCount()):
+                aid_item = self.table.item(row, 0)
+                en_item = self.table.item(row, 1)
+                ar_item = self.table.item(row, 2)
+                ja_item = self.table.item(row, 3)
+                aid_text = aid_item.text().strip() if aid_item else ""
+                en_text = en_item.text() if en_item else ""
+                ar_text = ar_item.text() if ar_item else ""
+                ja_text = ja_item.text() if ja_item else ""
+                if not (aid_text or en_text.strip() or ar_text.strip() or ja_text.strip()):
+                    continue
+                rows.append({
+                    "actor_id": aid_text,
+                    "en": en_text,
+                    "ar": ar_text,
+                    "ja": ja_text,
+                })
+            return rows
+
+        def add_empty_row(self, actor_id=None):
+            used = set()
+            for r in self.raw_entries():
+                try:
+                    used.add(int(r["actor_id"]))
+                except (TypeError, ValueError):
+                    pass
+            if actor_id is None:
+                actor_id = next((i for i in range(1, MAX_CLASSIC_ACTOR_ID + 1) if i not in used), 1)
+            self._updating = True
+            try:
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                for col, text in enumerate((str(actor_id), "", "", "")):
+                    item = QTableWidgetItem(text)
+                    if col == 2:
+                        item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    self.table.setItem(row, col, item)
+                self.table.setCurrentCell(row, 1)
+            finally:
+                self._updating = False
+            self.validate_entries()
+
+        def validate_entries(self):
+            report = validate_name_bank_entries(self.raw_entries())
+            notes = ""
+            if report["diagnostics"]:
+                top = "; ".join(d["message"] for d in report["diagnostics"][:3])
+                notes = f" · {top}"
+            self.diagnostics_label.setText(f"{report['summary']}{notes}")
+            return report
+
+        def _update_rtl_preview(self, row):
+            if row < 0 or row >= self.table.rowCount():
+                self.rtl_preview.setText("—")
+                return
+            aid_item = self.table.item(row, 0)
+            ar_item = self.table.item(row, 2)
+            ar_text = (ar_item.text() if ar_item else "").strip()
+            aid_text = (aid_item.text() if aid_item else "").strip()
+            if ar_text:
+                cols = _visible_display_columns(ar_text)
+                tag = f" ({cols} cols!)" if cols > MAX_CLASSIC_HUD_NAME_COLUMNS else f" ({cols} cols)"
+                self.rtl_preview.setText(f"#{aid_text}: {ar_text}{tag}")
+            else:
+                self.rtl_preview.setText("—")
+
+        def _on_current_cell_changed(self, row, _col, _prev_row, _prev_col):
+            self._update_rtl_preview(row)
+
+        def _on_table_changed(self, item):
+            if self._updating:
+                return
+            self.validate_entries()
+            self._update_rtl_preview(item.row())
+
     class CharacterManagerTab(Page):
         def __init__(self, window):
             super().__init__(window)
@@ -4018,6 +4763,21 @@ def _qt_types():
             self.button("Delete move", self.delete_special_move, move_buttons)
             right.addLayout(move_buttons)
 
+            name_bank_group = QGroupBox("Classic Actor Dub Name Bank (1–255)")
+            nb_layout = QVBoxLayout(name_bank_group)
+            self.name_bank_widget = PlayerNameBankTable()
+            self.name_bank_table = self.name_bank_widget.table
+            self.name_bank_rtl_preview = self.name_bank_widget.rtl_preview
+            nb_layout.addWidget(self.name_bank_widget)
+            nb_buttons = QHBoxLayout()
+            self.load_name_defaults_button = self.button("Load Classic Defaults", self.load_classic_name_bank_defaults, nb_buttons)
+            self.add_name_row_button = self.button("Add Row", self.add_name_bank_row, nb_buttons)
+            self.import_name_bank_button = self.button("Import CSV/JSON…", self.import_name_bank, nb_buttons)
+            self.export_name_bank_button = self.button("Export CSV…", self.export_name_bank, nb_buttons)
+            self.apply_name_bank_button = self.button("Apply Name Bank", self.apply_name_bank, nb_buttons)
+            nb_layout.addLayout(nb_buttons)
+            right.addWidget(name_bank_group)
+
             self.safety = QLabel("Relative paths only · no ROM, patches, private packs, or executable assets")
             self.safety.setWordWrap(True)
             right.addWidget(self.safety)
@@ -4042,6 +4802,68 @@ def _qt_types():
             self.characters.setCurrentRow(index if profiles else -1)
             self.characters.blockSignals(False)
             self.select_character()
+            self.name_bank_widget.load_entries(extract_name_bank_from_project(self.controller.project))
+
+        def load_classic_name_bank_defaults(self):
+            existing = {r["actor_id"]: r for r in validate_name_bank_entries(self.name_bank_widget.raw_entries())["entries"]}
+            for row in default_classic_dub_name_bank():
+                existing.setdefault(row["actor_id"], row)
+            self.name_bank_widget.load_entries(sorted(existing.values(), key=lambda r: r["actor_id"]))
+
+        def add_name_bank_row(self):
+            self.name_bank_widget.add_empty_row()
+
+        def import_name_bank(self, file_path=None):
+            if file_path is None or isinstance(file_path, bool):
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, "Import Classic Actor Name Bank", "", "Name Bank (*.csv *.json);;All Files (*)"
+                )
+                if not chosen:
+                    return None
+                target = Path(chosen)
+            else:
+                target = Path(file_path)
+            def do_import():
+                entries = (
+                    import_name_bank_json(target)
+                    if target.suffix.lower() == ".json"
+                    else import_name_bank_csv(target)
+                )
+                self.name_bank_widget.load_entries(entries)
+                return entries
+            return self.run(do_import, refresh=False)
+
+        def export_name_bank(self, file_path=None):
+            if file_path is None or isinstance(file_path, bool):
+                chosen, _ = QFileDialog.getSaveFileName(
+                    self, "Export Classic Actor Name Bank", "classic_name_bank.csv", "CSV (*.csv);;JSON (*.json)"
+                )
+                if not chosen:
+                    return None
+                target = Path(chosen)
+            else:
+                target = Path(file_path)
+            def do_export():
+                raw = self.name_bank_widget.raw_entries()
+                if target.suffix.lower() == ".json":
+                    export_name_bank_json(raw, target)
+                else:
+                    export_name_bank_csv(raw, target)
+                return target
+            return self.run(do_export, refresh=False)
+
+        def apply_name_bank(self):
+            def do_apply():
+                updated = apply_name_bank_to_project(
+                    self.controller.project,
+                    self.name_bank_widget.raw_entries(),
+                    replace_classic_ids=True,
+                    strict=True,
+                )
+                self._drafts.clear()
+                self.controller.replace_project(updated)
+                self.show_profile_fields(self.profile())
+            self.run(do_apply)
 
         def select_character(self, *args):
             self.capture_draft()
@@ -4606,6 +5428,7 @@ def _qt_types():
             self.lint_localization_button = self.button("Lint AR RTL & Text", self.lint_localization, buttons)
             self.self_audit_button = self.button("Run Studio Self-Audit", self.run_self_audit, buttons)
             self.inspect_pack_button = self.button("Inspect Exported Pack…", self.inspect_exported_pack, buttons)
+            self.diff_baseline_button = self.button("Compare vs Baseline Pack…", self.compare_vs_baseline, buttons)
             self.button("Export kit", self.export, buttons)
             self.button("Export Classic mod", self.export_classic_mod, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
@@ -4857,6 +5680,49 @@ def _qt_types():
                 self.report.setPlainText(res["formatted_report"])
                 return res
             return self.run(run_inspect, refresh=False)
+
+        def compare_vs_baseline(self, baseline=None):
+            if baseline is None or isinstance(baseline, bool):
+                target = self.window.baseline_bundle
+                if target is None:
+                    candidate = str(self.last_exported_pack or "").strip()
+                    if candidate and Path(candidate).is_dir():
+                        target = candidate
+                    else:
+                        chosen = QFileDialog.getExistingDirectory(self, "Choose baseline Classic Mod Pack folder")
+                        if not chosen:
+                            return None
+                        target = chosen
+            else:
+                target = baseline
+            def run_diff():
+                project = self.prepared_project()
+                selected_shader = self.shader_preset_combo.currentData() or None
+                cues = DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+                lineup_tab = getattr(self.window, "lineup_tab", None)
+                current_bundle = {
+                    "project": project,
+                    "team_lineup": lineup_tab.lineup_config() if lineup_tab is not None else None,
+                    "rules_config": lineup_tab.rules_config() if lineup_tab is not None else None,
+                    "stage_overrides": lineup_tab.stage_overrides() if lineup_tab is not None else None,
+                    "shader_preset": selected_shader,
+                    "synth_audio_cues": cues,
+                }
+                res = diff_studio_project_vs_pack(current_bundle, target)
+                self.pack_issues_tree.clear()
+                if res["entries"]:
+                    for item in res["entries"]:
+                        row = QTreeWidgetItem(
+                            self.pack_issues_tree,
+                            [f"{item['kind'].upper()} · {item['category']}", f"{item['key']} · {item['tab_hint']}", item["detail"]],
+                        )
+                        row.setData(0, Qt.UserRole, item["tab_hint"])
+                else:
+                    row = QTreeWidgetItem(self.pack_issues_tree, ["NO DIFF", "All Tabs", res["summary"]])
+                    row.setData(0, Qt.UserRole, "Mod Pack Exporter")
+                self.report.setPlainText(res["formatted_report"])
+                return res
+            return self.run(run_diff, refresh=False)
 
         def export_classic_mod(self):
             def action():
@@ -5251,6 +6117,7 @@ def _qt_types():
             self.controller, self.asset_root = controller, asset_root.absolute()
             self.saved_asset_root = self.asset_root.resolve()
             self.project_path = None
+            self.baseline_bundle = None
             self.saved_revision = controller.revision
             self.resize(1200, 870)
             self.setMinimumSize(880, 650)
@@ -5303,6 +6170,15 @@ def _qt_types():
         def load_mod_bundle(self, bundle):
             project = bundle["project"] if isinstance(bundle, dict) else bundle
             extras = bundle if isinstance(bundle, dict) else (getattr(project, "_mod_extras", None) or {})
+            baseline_project = StudioProject.from_dict(project.to_dict())
+            self.baseline_bundle = {
+                "project": baseline_project,
+                "team_lineup": copy.deepcopy(extras.get("team_lineup")),
+                "rules_config": copy.deepcopy(extras.get("rules_config")),
+                "stage_overrides": copy.deepcopy(extras.get("stage_overrides")),
+                "shader_preset": copy.deepcopy(extras.get("shader_preset")),
+                "synth_audio_cues": copy.deepcopy(extras.get("synth_audio_cues")),
+            }
             self.replace_project(project)
             self.lineup_tab.apply_extras(
                 extras.get("team_lineup"),
@@ -5407,6 +6283,7 @@ def _qt_types():
 
         def new_project(self):
             if self.maybe_save():
+                self.baseline_bundle = None
                 self.replace_project(StudioProject.new())
 
         def open_project(self):
@@ -5415,7 +6292,9 @@ def _qt_types():
             path, _ = QFileDialog.getOpenFileName(self, "Open studio project", "", "Studio JSON (*.json)")
             if path:
                 try:
-                    self.replace_project(load_project(path), Path(path).absolute())
+                    loaded = load_project(path)
+                    self.baseline_bundle = {"project": StudioProject.from_dict(loaded.to_dict())}
+                    self.replace_project(loaded, Path(path).absolute())
                 except (ValidationError, OSError) as error:
                     QMessageBox.warning(self, "Cannot open project", str(error))
 
@@ -5465,6 +6344,7 @@ def _qt_types():
     _QT_TYPES = {"CreatorStudioWindow": CreatorStudioWindow, "FormDialog": FormDialog,
                  "JsonDialog": JsonDialog, "SceneCanvas": SceneCanvas,
                  "SceneEditorTab": SceneBuilderTab, "LineupTacticsTab": LineupTacticsTab,
+                 "PlayerNameBankTable": PlayerNameBankTable,
                  "ensure_fonts": ensure_fonts}
     return _QT_TYPES
 
