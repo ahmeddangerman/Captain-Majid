@@ -304,6 +304,64 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
                 studio.import_shareable_mod_package(tampered_folder, work / "tampered_dest")
             self.assertFalse((work / "tampered_dest").exists())
 
+    def test_block43_batch_sync_and_asset_health_checks(self) -> None:
+        src_kit = REPO_ROOT / "examples" / "classic_mod_kit"
+        with tempfile.TemporaryDirectory(prefix="captain_b43_integrity_") as tmp:
+            work = Path(tmp)
+            mod_dir = work / "batch_sync_kit"
+            shutil.copytree(src_kit, mod_dir)
+
+            rev_csv = mod_dir / "arabic_moves_and_ui_review.csv"
+            dub_csv = mod_dir / "arabic_dub_template.csv"
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            for r in rev_rows:
+                if r["id"] == "move_drive_shot":
+                    r["human_approved_arabic_dub"] = "تسديدة القيادة المجمعة"
+                    break
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv)
+
+            with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                dub_rows = list(csv.DictReader(fh))
+            for d in dub_rows:
+                if str(d.get("type_id", "")).strip() == "1":
+                    d["human_arabic_dub"] = "الكابتن ماجد المجمع"
+                    break
+            with dub_csv.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(dub_rows[0].keys()), lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(dub_rows)
+
+            preview_rep = studio.preview_and_apply_arabic_dub_batch_sync(mod_dir, apply=False)
+            self.assertTrue(preview_rep["ok"])
+            self.assertEqual(preview_rep["preview_count"], 2)
+            self.assertIsNone(preview_rep["override_report"])
+
+            apply_rep = studio.preview_and_apply_arabic_dub_batch_sync(mod_dir, apply=True, create_backup=True)
+            self.assertTrue(apply_rep["ok"])
+            self.assertEqual(apply_rep["preview_count"], 2)
+            self.assertTrue(apply_rep["validator_report"]["valid"])
+            self.assertGreaterEqual(apply_rep["override_report"]["story_applied"], 1)
+            self.assertGreaterEqual(apply_rep["override_report"]["roster_applied"], 2)
+            self.assertTrue((mod_dir / ".studio_backups").is_dir())
+            self.assertTrue(validator.validate_pack(mod_dir).get("valid"))
+
+            # Portrait / sprite asset health check: valid template vs corrupt PNG
+            story_tpl = work / "story_tpl"
+            studio.create_mod_kit_from_template("custom_cutscene_story_kit", story_tpl)
+            proj = studio.StudioProject.from_json((story_tpl / "creator_project.json").read_bytes())
+            healthy = studio.analyze_mod_asset_health(proj, story_tpl, pack_dir=story_tpl)
+            self.assertTrue(healthy["ok"], healthy["summary"])
+            self.assertEqual(healthy["error_count"], 0)
+            self.assertGreater(healthy["checked_images"], 0)
+
+            png_files = sorted((story_tpl / "assets" / "portraits").rglob("*.png"))
+            self.assertTrue(png_files, "Expected portrait PNGs in custom_cutscene_story_kit/assets/portraits")
+            png_files[0].write_bytes(b"NOT_A_VALID_PNG_HEADER")
+            corrupt = studio.analyze_mod_asset_health(proj, story_tpl, pack_dir=story_tpl)
+            self.assertFalse(corrupt["ok"])
+            self.assertGreaterEqual(corrupt["error_count"], 1)
+            self.assertTrue(any(f.get("code") == "ASSET_CORRUPT_PNG" for f in corrupt["findings"]))
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
