@@ -3790,6 +3790,77 @@ void test_block94_tactics_strategy_effect_and_pause_config_strip() {
     CHECK(!p_ja.right_to_left && p_ja.audio_muted && p_ja.sound_label == L"\u6D88\u97F3");
 }
 
+void test_block96_save_slot_badges_and_lineup_footer() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchContentIdentity id{};
+    id.fill(0x55u);
+    auto& browser = extras.mutable_save_browser();
+
+    // 1. Save Browser OCCUPIED / EMPTY SLOT tags + UTC timestamp across EN / AR(RTL) / JA.
+    browser.open_preview(extras, id, captain::ClassicLanguage::english);
+    const auto occ_en = browser.slot_card_view(0u, false, captain::ClassicLanguage::english);
+    const auto emp_en = browser.slot_card_view(4u, false, captain::ClassicLanguage::english);
+    CHECK(occ_en.occupied && !occ_en.has_error && occ_en.status_pill == L"OCCUPIED");
+    CHECK(occ_en.meta_line.find(L"2023-11-14") != std::wstring::npos);
+    CHECK(!emp_en.occupied && !emp_en.has_error && emp_en.status_pill == L"EMPTY SLOT");
+
+    browser.open_preview(extras, id, captain::ClassicLanguage::arabic);
+    const auto occ_ar = browser.slot_card_view(1u, false, captain::ClassicLanguage::arabic);
+    const auto emp_ar = browser.slot_card_view(5u, false, captain::ClassicLanguage::arabic);
+    CHECK(occ_ar.right_to_left && occ_ar.status_pill == L"\u0645\u062D\u0641\u0648\u0638");
+    CHECK(emp_ar.right_to_left && emp_ar.status_pill == L"\u062E\u0627\u0646\u0629 \u0641\u0627\u0631\u063A\u0629");
+
+    browser.open_preview(extras, id, captain::ClassicLanguage::japanese);
+    const auto occ_ja = browser.slot_card_view(2u, false, captain::ClassicLanguage::japanese);
+    const auto emp_ja = browser.slot_card_view(6u, false, captain::ClassicLanguage::japanese);
+    CHECK(!occ_ja.right_to_left && occ_ja.status_pill == L"\u4FDD\u5B58\u6E08");
+    CHECK(!emp_ja.right_to_left && emp_ja.status_pill == L"\u7A7A\u304D\u30B9\u30ED\u30C3\u30C8");
+
+    // 2. Error status tags (e.g. MISMATCH) remain preserved when has_error is true.
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "captain_block96_save_slot_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+    extras.configure_save_directory(tmp_dir);
+    CHECK(extras.has_save_directory());
+    captain::ClassicSaveBrowserOverlay disk_browser;
+    disk_browser.open(extras, id, captain::ClassicLanguage::english);
+    disk_browser.set_cursor(0u);
+    const auto st_saved = make_valid_state(77u, 2u, 1u, 0u, 120u);
+    captain::ClassicCampaignState camp{};
+    camp.current_stage = 2u;
+    CHECK(disk_browser.save_selected(extras, st_saved, id, camp, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::saved);
+    captain::MatchContentIdentity other_id{};
+    other_id.fill(0x77u);
+    disk_browser.open(extras, other_id, captain::ClassicLanguage::english);
+    const auto err_card = disk_browser.slot_card_view(0u, false, captain::ClassicLanguage::english);
+    CHECK(err_card.occupied && err_card.has_error && err_card.status_pill == L"MISMATCH");
+    std::filesystem::remove_all(tmp_dir, ec);
+
+    // 3. Starting XI localized footer includes Kickoff, Tactics, Difficulty, and Back across EN/AR(RTL)/JA.
+    auto lineup_st = make_valid_state(100u, 27u, 0u, 0u, 180u);
+    captain::ClassicBenchState bench{};
+    captain::ClassicMatchFlowState flow{};
+    const auto lv_en = extras.build_match_lineup_scouting_view(
+        lineup_st, bench, flow, true, captain::ClassicLanguage::english);
+    const auto lv_ar = extras.build_match_lineup_scouting_view(
+        lineup_st, bench, flow, true, captain::ClassicLanguage::arabic);
+    const auto lv_ja = extras.build_match_lineup_scouting_view(
+        lineup_st, bench, flow, true, captain::ClassicLanguage::japanese);
+    CHECK(lv_en.controls_hint.find(L"ENTER/Z: Kickoff") != std::wstring::npos);
+    CHECK(lv_en.controls_hint.find(L"T: Tactics") != std::wstring::npos);
+    CHECK(lv_en.controls_hint.find(L"D: Difficulty") != std::wstring::npos);
+    CHECK(lv_en.controls_hint.find(L"Esc: Back") != std::wstring::npos);
+    CHECK(!lv_en.stage_diff_pill.empty());
+    CHECK(lv_ar.right_to_left && lv_ar.controls_hint.find(L"D: \u0627\u0644\u0635\u0639\u0648\u0628\u0629") != std::wstring::npos);
+    CHECK(lv_ar.controls_hint.find(L"Esc: \u0631\u062C\u0648\u0639") != std::wstring::npos);
+    CHECK(!lv_ja.right_to_left && lv_ja.controls_hint.find(L"D: \u96E3\u6613\u5EA6") != std::wstring::npos);
+    CHECK(lv_ja.controls_hint.find(L"Esc: \u623B\u308B") != std::wstring::npos);
+}
+
 } // namespace
 
 int main() {
@@ -3842,6 +3913,7 @@ int main() {
         test_block90_post_match_next_stage_teaser_and_mute_toolbar();
         test_block92_shot_accuracy_and_sub_freshness_tiers();
         test_block94_tactics_strategy_effect_and_pause_config_strip();
+        test_block96_save_slot_badges_and_lineup_footer();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

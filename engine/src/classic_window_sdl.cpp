@@ -4013,25 +4013,31 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             fill(renderer,bx+14,ry,bw-28,row_h,row_bg);
             outline(renderer,{bx+14,ry,bw-28,row_h},
                     sel ? gold : (card.occupied ? SDL_Color{72,112,128,255} : SDL_Color{44,64,76,255}));
-            constexpr int slot_w=28,stat_w=54,score_w=46,mod_w=40,pad=4;
+            constexpr int slot_w=28,stat_w=78,score_w=46,mod_w=40,pad=4;
             const int sx=rtl ? (bx+bw-18-slot_w) : (bx+18);
             fill(renderer,sx,ry+2,slot_w,row_h-4,
-                 sel ? gold : (card.occupied ? SDL_Color{30,82,102,255} : SDL_Color{26,44,56,255}));
+                 sel ? gold : (card.occupied ? SDL_Color{30,82,102,255} : SDL_Color{24,38,48,255}));
+            if(sel) {
+                outline(renderer,{bx+14,ry,bw-28,row_h},gold);
+            }
             cache.draw_label(renderer,card.slot_badge,ascii_text(card.slot_badge),
                              sx+2,ry+5,slot_w-4,row_h-10,11,
                              sel ? ink : (card.occupied ? paper : SDL_Color{150,170,166,255}),true,false,true,false);
             int trail_x=rtl ? (bx+18) : (bx+bw-18-stat_w);
             const SDL_Color st_bg=card.has_error
                 ? SDL_Color{108,32,36,255}
-                : (card.occupied ? SDL_Color{22,74,56,255} : SDL_Color{28,44,54,255});
+                : (card.occupied ? SDL_Color{20,82,58,255} : SDL_Color{24,38,48,255});
             const SDL_Color st_bd=card.has_error
                 ? SDL_Color{236,112,104,255}
-                : (card.occupied ? SDL_Color{96,214,152,255} : SDL_Color{72,92,102,255});
+                : (card.occupied ? SDL_Color{104,224,158,255} : SDL_Color{84,104,116,255});
+            const SDL_Color st_fg=card.has_error
+                ? SDL_Color{255,214,210,255}
+                : (card.occupied ? SDL_Color{224,255,236,255} : SDL_Color{166,184,180,255});
             fill(renderer,trail_x,ry+4,stat_w,row_h-8,st_bg);
             outline(renderer,{trail_x,ry+4,stat_w,row_h-8},st_bd);
             cache.draw_label(renderer,card.status_pill,ascii_text(card.status_pill),
                              trail_x+2,ry+6,stat_w-4,row_h-12,10,
-                             card.occupied ? paper : SDL_Color{155,175,168,255},true,rtl,true,false);
+                             st_fg,true,rtl,true,false);
             int inner_left=rtl ? (trail_x+stat_w+pad) : (sx+slot_w+pad);
             int inner_right=rtl ? (sx-pad) : (trail_x-pad);
             if(card.occupied) {

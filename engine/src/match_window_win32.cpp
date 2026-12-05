@@ -1983,17 +1983,18 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
   const bool sel=card.selected;
   const COLORREF row_bg=sel ? RGB(34,74,98) : (card.occupied ? RGB(20,52,66) : RGB(16,32,44));
   fill(dc,bx+18,ry,bw-36,row_h,row_bg);
-  outline(dc,bx+18,ry,bw-36,row_h,sel ? gold : (card.occupied ? RGB(72,112,128) : RGB(44,64,76)),1);
-  constexpr int slot_w=36,stat_w=68,score_w=58,mod_w=46,pad=4;
+  outline(dc,bx+18,ry,bw-36,row_h,sel ? gold : (card.occupied ? RGB(78,122,140) : RGB(44,64,76)),sel ? 2 : 1);
+  constexpr int slot_w=36,stat_w=84,score_w=58,mod_w=46,pad=4;
   const int sx=rtl ? (bx+bw-22-slot_w) : (bx+22);
-  fill(dc,sx,ry+3,slot_w,row_h-6,sel ? gold : (card.occupied ? RGB(30,82,102) : RGB(26,44,56)));
+  fill(dc,sx,ry+3,slot_w,row_h-6,sel ? gold : (card.occupied ? RGB(30,82,102) : RGB(24,38,48)));
   label(dc,card.slot_badge,sx+2,ry+6,slot_w-4,row_h-12,13,sel ? ink : (card.occupied ? paper : RGB(150,170,166)),true,centered,true);
   int trail_x=rtl ? (bx+22) : (bx+bw-22-stat_w);
-  const COLORREF st_bg=card.has_error ? RGB(108,32,36) : (card.occupied ? RGB(22,74,56) : RGB(28,44,54));
-  const COLORREF st_bd=card.has_error ? RGB(236,112,104) : (card.occupied ? RGB(96,214,152) : RGB(72,92,102));
+  const COLORREF st_bg=card.has_error ? RGB(108,32,36) : (card.occupied ? RGB(20,82,58) : RGB(24,38,48));
+  const COLORREF st_bd=card.has_error ? RGB(236,112,104) : (card.occupied ? RGB(104,224,158) : RGB(84,104,116));
+  const COLORREF st_fg=card.has_error ? RGB(255,214,210) : (card.occupied ? RGB(224,255,236) : RGB(166,184,180));
   fill(dc,trail_x,ry+4,stat_w,row_h-8,st_bg);
   outline(dc,trail_x,ry+4,stat_w,row_h-8,st_bd,1);
-  label(dc,card.status_pill,trail_x+3,ry+7,stat_w-6,row_h-14,11,card.occupied ? paper : RGB(155,175,168),true,centered,true);
+  label(dc,card.status_pill,trail_x+3,ry+7,stat_w-6,row_h-14,11,st_fg,true,centered,true);
   int inner_left=rtl ? (trail_x+stat_w+pad) : (sx+slot_w+pad);
   int inner_right=rtl ? (sx-pad) : (trail_x-pad);
   if(card.occupied) {

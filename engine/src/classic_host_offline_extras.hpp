@@ -5371,9 +5371,9 @@ public:
             lang, L"RIVAL XI SCOUTING", L"\u062A\u0634\u0643\u064A\u0644\u0629 \u0627\u0644\u062E\u0635\u0645 (\u202A11\u202C)", L"\u76F8\u624B\u30B9\u30BF\u30E1\u30F3 (11)"));
         out.controls_hint = std::wstring(extras_pick(
             lang,
-            L"Enter/Z: Kickoff  \u00B7  T: Tactics  \u00B7  Esc: Close",
-            L"Enter/Z: \u0631\u0643\u0644\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629  \u00B7  T: \u0627\u0644\u062E\u0637\u0637  \u00B7  Esc: \u0625\u063A\u0644\u0627\u0642",
-            L"Enter/Z: \u30AD\u30C3\u30AF\u30AA\u30D5  \u00B7  T: \u4F5C\u6226  \u00B7  Esc: \u9589\u3058\u308B"));
+            L"ENTER/Z: Kickoff  \u00B7  T: Tactics  \u00B7  D: Difficulty  \u00B7  Esc: Back",
+            L"ENTER/Z: \u0631\u0643\u0644\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629  \u00B7  T: \u0627\u0644\u062E\u0637\u0637  \u00B7  D: \u0627\u0644\u0635\u0639\u0648\u0628\u0629  \u00B7  Esc: \u0631\u062C\u0648\u0639",
+            L"ENTER/Z: \u30AD\u30C3\u30AF\u30AA\u30D5  \u00B7  T: \u4F5C\u6226  \u00B7  D: \u96E3\u6613\u5EA6  \u00B7  Esc: \u623B\u308B"));
 
         out.home_captain_portrait.visible = true;
         out.home_captain_portrait.active = true;
@@ -6150,7 +6150,7 @@ inline void ClassicSaveBrowserOverlay::open_preview(const ClassicHostOfflineExtr
         s.difficulty = diff;
         s.saved_timestamp_utc = 1700000000ULL + static_cast<std::uint64_t>(idx) * 3600ULL;
         s.status_tag = std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"OK", L"\u062C\u0627\u0647\u0632", L"\u6709\u52B9"));
+            lang, L"OCCUPIED", L"\u0645\u062D\u0641\u0648\u0638", L"\u4FDD\u5B58\u6E08"));
     };
 
     if (!slots_[0].occupied) {
@@ -6164,7 +6164,7 @@ inline void ClassicSaveBrowserOverlay::open_preview(const ClassicHostOfflineExtr
             slots_[i].slot_index = i;
             slots_[i].display_slot = static_cast<std::uint8_t>(i + 1u);
             slots_[i].status_tag = std::wstring(ClassicHostOfflineExtras::extras_pick(
-                lang, L"EMPTY", L"\u0641\u0627\u0631\u063A\u0629", L"\u7A7A\u304D"));
+                lang, L"EMPTY SLOT", L"\u062E\u0627\u0646\u0629 \u0641\u0627\u0631\u063A\u0629", L"\u7A7A\u304D\u30B9\u30ED\u30C3\u30C8"));
         }
     }
 }
@@ -6296,13 +6296,15 @@ inline ClassicSaveBrowserOverlay::SlotCardView ClassicSaveBrowserOverlay::slot_c
     out.has_error = s.occupied && s.has_match_file && !s.loadable;
     out.mod_active = s.occupied && mod_active;
     out.slot_badge = ltr_wrap(L"#" + std::to_wstring(static_cast<unsigned>(s.display_slot)));
-    out.status_pill = s.status_tag.empty()
-        ? std::wstring(ClassicHostOfflineExtras::extras_pick(
-              lang,
-              s.occupied ? L"OK" : L"EMPTY",
-              s.occupied ? L"\u062C\u0627\u0647\u0632" : L"\u0641\u0627\u0631\u063A\u0629",
-              s.occupied ? L"\u6709\u52B9" : L"\u7A7A\u304D"))
-        : s.status_tag;
+    if (out.has_error && !s.status_tag.empty()) {
+        out.status_pill = s.status_tag;
+    } else {
+        out.status_pill = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            s.occupied ? L"OCCUPIED" : L"EMPTY SLOT",
+            s.occupied ? L"\u0645\u062D\u0641\u0648\u0638" : L"\u062E\u0627\u0646\u0629 \u0641\u0627\u0631\u063A\u0629",
+            s.occupied ? L"\u4FDD\u5B58\u6E08" : L"\u7A7A\u304D\u30B9\u30ED\u30C3\u30C8"));
+    }
     if (out.mod_active) {
         out.mod_pill = std::wstring(ClassicHostOfflineExtras::extras_pick(
             lang, L"MOD", L"\u0625\u0636\u0627\u0641\u0629", L"\u30E2\u30C3\u30C9"));
@@ -6356,6 +6358,9 @@ inline ClassicSaveBrowserOverlay::SlotCardView ClassicSaveBrowserOverlay::slot_c
         (s.clock_remaining ? ltr_wrap(std::to_wstring(*s.clock_remaining)) : std::wstring(L"--"));
     const std::wstring diff_lbl = ClassicHostOfflineExtras::localized_difficulty_name(s.difficulty, lang);
     out.meta_line = std::wstring(half_lbl) + L" \u00B7 " + clk_lbl + L" \u00B7 " + diff_lbl;
+    if (s.saved_timestamp_utc > 0u) {
+        out.meta_line += L" \u00B7 " + ClassicHostOfflineExtras::format_utc_timestamp(s.saved_timestamp_utc, lang);
+    }
     return out;
 }
 
