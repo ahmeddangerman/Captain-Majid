@@ -1904,6 +1904,118 @@ class Block41ShareableImportTests(unittest.TestCase):
             self.assertFalse(tamper_dest.exists())
 
 
+@unittest.skipIf(studio is None, "classic_creator_studio failed to import")
+class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
+    def test_preview_and_apply_arabic_dub_batch_sync_creates_backups_and_preserves_defaults(self):
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "sync_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+
+            # Customize 1 actor dub + 1 special move dub; leave all other rows empty.
+            dub_rows = [
+                {
+                    "type_id": "1",
+                    "role_hint": "FW",
+                    "english": "Tsubasa Oozora",
+                    "japanese": "大空翼",
+                    "current_arabic_default": "تسوباسا أوزورا",
+                    "human_arabic_dub": "الكابتن ماجد المعتمد",
+                    "notes": "Batch sync actor",
+                },
+                {
+                    "type_id": "4",
+                    "role_hint": "FW",
+                    "english": "Kojiro Hyuga",
+                    "japanese": "日向小次郎",
+                    "current_arabic_default": "كوجيرو هيوغا",
+                    "human_arabic_dub": "",
+                    "notes": "Keep default",
+                },
+            ]
+            studio.save_arabic_dub_template_csv(dub_rows, pack_dir / "arabic_dub_template.csv")
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(pack_dir / "arabic_moves_and_ui_review.csv")
+            rev_rows[0]["human_approved_arabic_dub"] = "ضربة المزامنة الموحدة"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, pack_dir / "arabic_moves_and_ui_review.csv")
+
+            # 1. Dry-run preview does not write overrides or backups yet.
+            story_before = (pack_dir / "story_pack.json").read_text(encoding="utf-8")
+            preview = studio.preview_and_apply_arabic_dub_batch_sync(pack_dir, apply=False)
+            self.assertTrue(preview["ok"], preview["formatted_report"])
+            self.assertFalse(preview["applied"])
+            self.assertEqual(preview["preview_count"], 2)
+            self.assertEqual(len(preview["actor_overrides"]), 1)
+            self.assertEqual(len(preview["move_and_ui_overrides"]), 1)
+            self.assertEqual((pack_dir / "story_pack.json").read_text(encoding="utf-8"), story_before)
+            self.assertEqual(studio.list_studio_backups(pack_dir / "story_pack.json"), [])
+
+            # 2. Apply sync -> creates .studio_backups/, writes overrides cleanly, leaves empty actor 4 untouched.
+            applied = studio.preview_and_apply_arabic_dub_batch_sync(pack_dir, apply=True)
+            self.assertTrue(applied["ok"], applied["formatted_report"])
+            self.assertTrue(applied["applied"])
+            self.assertTrue(applied["validator_report"]["valid"])
+            self.assertTrue(validator.validate_pack(pack_dir)["valid"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(pack_dir / "story_pack.json")), 1)
+            roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
+            players_by_id = {int(p["actor_id"]): p for p in roster_doc["players"]}
+            self.assertEqual(players_by_id[1]["display_name"]["ar"], "الكابتن ماجد المعتمد")
+            self.assertNotIn(4, players_by_id)
+            self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "ضربة المزامنة الموحدة")
+
+            # 3. Corrupted CSV blocks sync cleanly before writing.
+            (pack_dir / "arabic_moves_and_ui_review.csv").write_text("bad_col\n1\n", encoding="utf-8")
+            blocked = studio.preview_and_apply_arabic_dub_batch_sync(pack_dir, apply=True)
+            self.assertFalse(blocked["ok"])
+            self.assertFalse(blocked["applied"])
+
+    def test_analyze_mod_asset_health_catches_corrupt_png_and_invalid_sprite_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            (root / "assets" / "portraits").mkdir(parents=True, exist_ok=True)
+            (root / "assets" / "scenes").mkdir(parents=True, exist_ok=True)
+
+            # 1. Valid portrait PNG + valid sprite_pack.json pass cleanly.
+            import classic_scene_renderer as renderer
+            good_png = renderer.ImageRGBA(16, 16, bytes((10, 80, 180, 255)) * (16 * 16)).to_png()
+            (root / "assets" / "portraits" / "hero.png").write_bytes(good_png)
+            (root / "assets" / "portraits" / "sheet.png").write_bytes(good_png)
+            (root / "sprite_pack.json").write_text(
+                json.dumps({"format_version": 1, "sheets": [{"id": "main", "image": "assets/portraits/sheet.png"}]}),
+                encoding="utf-8",
+            )
+            project = make_project(True)
+            chars = project.characters.to_dict()
+            chars["characters"][0]["portraits"]["neutral"] = "assets/portraits/hero.png"
+            project.characters = studio.CharacterCatalog.from_dict(chars)
+            manifest = project.manifest.to_dict()
+            manifest["layers"]["sprites"] = "sprite_pack.json"
+            project.manifest = studio.ModManifest.from_dict(manifest)
+
+            healthy = studio.analyze_mod_asset_health(project, root)
+            self.assertTrue(healthy["ok"], healthy)
+            self.assertGreaterEqual(healthy["checked_images"], 2)
+            self.assertEqual(healthy["checked_json"], 1)
+
+            # 2. Corrupt PNG header in portrait triggers ASSET_CORRUPT_PNG in analyze_mod_asset_health & run_studio_self_audit.
+            (root / "assets" / "portraits" / "hero.png").write_bytes(b"\x89PNG\r\n\x1a\nCORRUPT")
+            corrupt = studio.analyze_mod_asset_health(project, root)
+            self.assertFalse(corrupt["ok"])
+            self.assertIn("ASSET_CORRUPT_PNG", {f["code"] for f in corrupt["findings"]})
+            audit = studio.run_studio_self_audit(project, root)
+            self.assertFalse(audit["ok"])
+            self.assertIn("ASSET_CORRUPT_PNG", {f["code"] for f in audit["findings"]})
+
+            # 3. Invalid sprite_pack.json triggers ASSET_SPRITE_JSON_INVALID.
+            (root / "assets" / "portraits" / "hero.png").write_bytes(good_png)
+            (root / "sprite_pack.json").write_text("{not valid json", encoding="utf-8")
+            bad_json = studio.analyze_mod_asset_health(project, root)
+            self.assertFalse(bad_json["ok"])
+            self.assertIn("ASSET_SPRITE_JSON_INVALID", {f["code"] for f in bad_json["findings"]})
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -2745,6 +2857,48 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(jumped1, "move_golden_combi")
             jumped2 = widget.jump_to_next_untranslated()
             self.assertEqual(jumped2, "move_tiger_shot")
+
+    def test_qt_block43_arabic_dub_batch_sync_dialog_and_audit_asset_health(self):
+        window = self.window
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "qt_batch_sync_kit"
+            created = window.open_template_gallery(
+                preset_id="classic_arabic_dub_kit",
+                dest_dir=str(pack_dir),
+                dry_run=True,
+            )
+            dub_rows = [
+                {
+                    "type_id": "1",
+                    "role_hint": "FW",
+                    "english": "Tsubasa Oozora",
+                    "japanese": "大空翼",
+                    "current_arabic_default": "تسوباسا أوزورا",
+                    "human_arabic_dub": "ماجد المزامنة",
+                    "notes": "Qt sync",
+                }
+            ]
+            studio.save_arabic_dub_template_csv(dub_rows, created["dub_template_csv"])
+
+            window.tabs.setCurrentWidget(window.arabic_review_tab)
+            window.arabic_review_tab.review_widget.set_row_approval("move_drive_shot", "الضربة اللولبية المتزامنة")
+
+            preview = window.open_arabic_dub_batch_sync(
+                pack_dir, dub_template_path=created["dub_template_csv"], dry_run=True, apply=False
+            )
+            self.assertTrue(preview["ok"], preview["formatted_report"])
+            self.assertFalse(preview["applied"])
+            self.assertEqual(preview["preview_count"], 2)
+
+            applied = window.open_arabic_dub_batch_sync(
+                pack_dir, dub_template_path=created["dub_template_csv"], dry_run=True, apply=True
+            )
+            self.assertTrue(applied["ok"])
+            self.assertTrue(applied["applied"])
+            roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["players"][0]["display_name"]["ar"], "ماجد المزامنة")
+            self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "الضربة اللولبية المتزامنة")
 
 
 if __name__ == "__main__":

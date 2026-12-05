@@ -1165,6 +1165,39 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_arabic_dub_batch_sync_and_backup(self):
+        import json
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            pack_dir = root / "rebirth_batch_sync"
+            window.open_template_gallery(
+                preset_id="classic_arabic_dub_kit",
+                dest_dir=str(pack_dir),
+                dry_run=True,
+            )
+            window.arabic_review_widget.set_row_approval("move_tiger_shot", "تسديدة النمر المزامنة")
+
+            preview = window.open_arabic_dub_batch_sync(pack_dir, dry_run=True, apply=False)
+            self.assertTrue(preview["ok"], preview["formatted_report"])
+            self.assertFalse(preview["applied"])
+            self.assertEqual(len(preview["move_and_ui_overrides"]), 1)
+
+            applied = window.open_arabic_dub_batch_sync(pack_dir, dry_run=True, apply=True)
+            self.assertTrue(applied["ok"])
+            self.assertTrue(applied["applied"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(pack_dir / "story_pack.json")), 1)
+            roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "تسديدة النمر المزامنة")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

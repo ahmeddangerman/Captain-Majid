@@ -2829,6 +2829,157 @@ def build_campaign_stage_scripts(stage_overrides: list[dict[str, Any]] | tuple[d
     return ScriptPack.from_dict(data)
 
 
+def analyze_mod_asset_health(project: StudioProject,
+                             asset_root: str | Path = ".",
+                             *,
+                             pack_dir: str | Path | None = None) -> dict[str, Any]:
+    """Verify portrait/clip/scene PNG headers and declared sprite_pack JSON + sheet integrity."""
+    asset_builder = _import_tool_sibling("classic_asset_pack_builder")
+    root = Path(asset_root).absolute()
+    staged = getattr(project, "_staged_assets", None)
+    findings: list[dict[str, str]] = []
+    checked_images = 0
+    checked_json = 0
+
+    def _read_rel(rel: str) -> bytes | None:
+        if isinstance(staged, dict) and rel in staged:
+            return bytes(staged[rel])
+        candidate = (root / rel).resolve()
+        if candidate.is_relative_to(root.resolve()) and candidate.is_file():
+            return candidate.read_bytes()
+        if pack_dir is not None:
+            p_root = Path(pack_dir).resolve()
+            p_cand = (p_root / rel).resolve()
+            if p_cand.is_relative_to(p_root) and p_cand.is_file():
+                return p_cand.read_bytes()
+        return None
+
+    def _check_image(rel: str, tab_hint: str, context: str):
+        nonlocal checked_images
+        raw = _read_rel(rel)
+        if raw is None:
+            findings.append({
+                "severity": "error",
+                "code": "ASSET_MISSING",
+                "tab_hint": tab_hint,
+                "path": rel,
+                "message": f"Missing {context} asset '{rel}'",
+            })
+            return
+        if rel.lower().endswith(".png"):
+            checked_images += 1
+            try:
+                asset_builder.inspect_png(raw)
+            except (ValueError, OSError) as exc:
+                findings.append({
+                    "severity": "error",
+                    "code": "ASSET_CORRUPT_PNG",
+                    "tab_hint": tab_hint,
+                    "path": rel,
+                    "message": f"Corrupt PNG header/chunks in '{rel}': {exc}",
+                })
+
+    seen_paths: set[tuple[str, str]] = set()
+    for profile in project.characters.to_dict().get("characters", []):
+        cid = profile.get("id")
+        for expr, rel in sorted((profile.get("portraits") or {}).items()):
+            if rel and (rel, "Character Asset Manager") not in seen_paths:
+                seen_paths.add((rel, "Character Asset Manager"))
+                _check_image(rel, "Character Asset Manager", f"character {cid} portrait ({expr})")
+        for clip_id, clip in sorted((profile.get("field_clips") or {}).items()):
+            for rel in clip.get("frames", []):
+                if rel and (rel, "Character Asset Manager") not in seen_paths:
+                    seen_paths.add((rel, "Character Asset Manager"))
+                    _check_image(rel, "Character Asset Manager", f"character {cid} clip ({clip_id})")
+        for layer_id, rel in sorted((profile.get("cinema_layers") or {}).items()):
+            if rel and (rel, "Character Asset Manager") not in seen_paths:
+                seen_paths.add((rel, "Character Asset Manager"))
+                _check_image(rel, "Character Asset Manager", f"character {cid} cinema layer ({layer_id})")
+        for move_id, spec in sorted((profile.get("special_moves") or {}).items()):
+            if isinstance(spec, dict):
+                vis = spec.get("visual")
+                if vis and (vis, "Character Asset Manager") not in seen_paths:
+                    seen_paths.add((vis, "Character Asset Manager"))
+                    _check_image(vis, "Character Asset Manager", f"character {cid} move {move_id}")
+
+    for scene in project.scenes:
+        sdict = scene.to_dict()
+        for lyr in sdict.get("layers", []):
+            rel = lyr.get("asset_path", "")
+            if rel and (rel, "Scene Builder") not in seen_paths:
+                seen_paths.add((rel, "Scene Builder"))
+                _check_image(rel, "Scene Builder", f"scene {sdict['id']} layer ({lyr['id']})")
+
+    sprites_rel = (project.manifest.to_dict().get("layers") or {}).get("sprites", "")
+    if not sprites_rel and pack_dir is not None:
+        for fallback in ("sprite_pack.json", "sprites/manifest.json", "sprites/sprite_pack.json"):
+            if (Path(pack_dir) / fallback).is_file():
+                sprites_rel = fallback
+                break
+    if sprites_rel:
+        raw_json = _read_rel(sprites_rel)
+        if raw_json is None:
+            findings.append({
+                "severity": "error",
+                "code": "ASSET_MISSING",
+                "tab_hint": "Mod Pack Exporter",
+                "path": sprites_rel,
+                "message": f"Missing declared sprite_pack JSON '{sprites_rel}'",
+            })
+        else:
+            checked_json += 1
+            try:
+                sprite_doc = strict_json_loads(raw_json.decode("utf-8", errors="strict"))
+                _require(isinstance(sprite_doc, dict), "Sprite manifest root must be a JSON object")
+                sheet_refs: list[str] = []
+                def _walk_refs(node: Any):
+                    if isinstance(node, dict):
+                        for k, v in node.items():
+                            if k in ("image", "sheet", "path", "src", "texture") and isinstance(v, str) and v.strip():
+                                sheet_refs.append(v.strip())
+                            else:
+                                _walk_refs(v)
+                    elif isinstance(node, list):
+                        for item in node:
+                            _walk_refs(item)
+                _walk_refs(sprite_doc)
+                for ref in sorted(set(sheet_refs)):
+                    if (ref, "Mod Pack Exporter") not in seen_paths:
+                        seen_paths.add((ref, "Mod Pack Exporter"))
+                        _check_image(ref, "Mod Pack Exporter", f"sprite_pack ({sprites_rel})")
+            except (ValidationError, UnicodeDecodeError, ValueError) as exc:
+                findings.append({
+                    "severity": "error",
+                    "code": "ASSET_SPRITE_JSON_INVALID",
+                    "tab_hint": "Mod Pack Exporter",
+                    "path": sprites_rel,
+                    "message": f"Invalid sprite_pack JSON '{sprites_rel}': {exc}",
+                })
+
+    if pack_dir is not None:
+        portraits_dir = Path(pack_dir) / "portraits"
+        if portraits_dir.is_dir():
+            for png_path in sorted(portraits_dir.rglob("*.png")):
+                rel = png_path.relative_to(Path(pack_dir)).as_posix()
+                if (rel, "Character Asset Manager") not in seen_paths:
+                    seen_paths.add((rel, "Character Asset Manager"))
+                    _check_image(rel, "Character Asset Manager", "pack portraits/")
+
+    error_count = sum(1 for f in findings if f["severity"] == "error")
+    return {
+        "ok": error_count == 0,
+        "error_count": error_count,
+        "checked_images": checked_images,
+        "checked_json": checked_json,
+        "findings": findings,
+        "summary": (
+            f"Asset Health PASS · verified {checked_images} PNG(s) and {checked_json} sprite JSON(s)."
+            if error_count == 0
+            else f"Asset Health FAIL · {error_count} error(s) across {checked_images} PNG(s) / {checked_json} sprite JSON(s)."
+        ),
+    }
+
+
 def run_studio_self_audit(project: StudioProject,
                           asset_root: str | Path = ".",
                           *,
@@ -2851,13 +3002,21 @@ def run_studio_self_audit(project: StudioProject,
             "message": message,
         })
 
-    # 1. Schema & Asset Safety
+    # 1. Schema & Asset Safety + Portrait/Sprite Health Check
+    asset_health: dict[str, Any] | None = None
+    safety_paths: set[str] = set()
     try:
         project.validate()
         safety = validate_project_files(project, asset_root)
         if not safety.passed:
             for v in safety.violations:
+                safety_paths.add(v.path)
                 emit("error", "schema_assets", "Mod Pack Exporter", "ASSET_SAFETY", f"{v.path}: {v.reason}")
+        asset_health = analyze_mod_asset_health(project, asset_root)
+        for af in asset_health["findings"]:
+            if af["code"] == "ASSET_MISSING" and af["path"] in safety_paths:
+                continue
+            emit(af["severity"], "asset_health", af["tab_hint"], af["code"], af["message"])
     except (ValidationError, OSError, ValueError) as exc:
         emit("error", "schema_assets", "Mod Pack Exporter", "PROJECT_SCHEMA", str(exc))
 
@@ -3013,6 +3172,7 @@ def run_studio_self_audit(project: StudioProject,
         "validator_ready": validator_ready,
         "findings": findings,
         "hook_matrix": hook_matrix,
+        "asset_health": asset_health,
         "summary": summary,
         "formatted_report": "\n".join(lines),
     }
@@ -5558,6 +5718,149 @@ def import_shareable_mod_package(pkg_path: str | Path,
         "dub_template_csv": str(dub_csv) if dub_csv.is_file() else None,
         "review_csv": str(rev_csv) if rev_csv.is_file() else None,
         "summary": f"PASS · imported & verified shareable package ({len(report['files'])} files) into {dest.name}.",
+    }
+
+
+def _load_dub_template_rows_strict(path: Path) -> list[dict[str, str]]:
+    """Read UTF-8-BOM `arabic_dub_template.csv` cleanly into row dicts."""
+    _reject_links(path)
+    _require(path.is_file(), f"Arabic dub template CSV does not exist: {path}")
+    raw = path.read_bytes()
+    _require(raw.startswith(b"\xef\xbb\xbf"), f"{path.name}: missing UTF-8 BOM")
+    text = raw.decode("utf-8-sig", errors="strict")
+    reader = csv.DictReader(io.StringIO(text))
+    rows: list[dict[str, str]] = []
+    for raw_row in reader:
+        cleaned = {k.strip(): (v or "").strip() for k, v in raw_row.items() if k is not None}
+        if any(cleaned.values()):
+            rows.append(cleaned)
+    return rows
+
+
+def preview_and_apply_arabic_dub_batch_sync(mod_dir: str | Path,
+                                            *,
+                                            dub_template_path: str | Path | None = None,
+                                            review_csv_path: str | Path | None = None,
+                                            dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                            review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                            apply: bool = True,
+                                            create_backup: bool = True) -> dict[str, Any]:
+    """Validate both Arabic review CSVs, preview every non-empty override, backup, and sync to pack JSONs."""
+    pack_dir = Path(mod_dir)
+    _reject_links(pack_dir)
+    _require(pack_dir.is_dir(), f"Mod pack directory does not exist: {pack_dir}")
+
+    eff_dub_path = (
+        Path(dub_template_path) if dub_template_path is not None
+        else (pack_dir / "arabic_dub_template.csv" if (pack_dir / "arabic_dub_template.csv").is_file()
+              else default_arabic_dub_template_csv_path())
+    )
+    eff_rev_path = (
+        Path(review_csv_path) if review_csv_path is not None
+        else (pack_dir / "arabic_moves_and_ui_review.csv" if (pack_dir / "arabic_moves_and_ui_review.csv").is_file()
+              else default_arabic_moves_review_csv_path())
+    )
+
+    readiness = analyze_arabic_dub_readiness(
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+        dub_template_path=None if dub_template_rows is not None else eff_dub_path,
+        review_csv_path=None if review_rows is not None else eff_rev_path,
+        require_files=(dub_template_rows is None or review_rows is None),
+    )
+    if not readiness["ok"]:
+        errors = [f"{d['source']} ({d['code']}): {d['message']}" for d in readiness["diagnostics"] if d["severity"] == "error"]
+        return {
+            "ok": False,
+            "applied": False,
+            "mod_dir": str(pack_dir),
+            "dub_template_path": str(eff_dub_path),
+            "review_csv_path": str(eff_rev_path),
+            "readiness": readiness,
+            "errors": errors,
+            "actor_overrides": [],
+            "move_and_ui_overrides": [],
+            "preview_count": 0,
+            "untouched_defaults_count": readiness["totals"]["japanese_default"] + readiness["totals"]["pending_review"],
+            "override_report": None,
+            "validator_report": None,
+            "summary": f"Batch Sync BLOCKED ({len(errors)} error(s)): {errors[0]}",
+            "formatted_report": readiness["formatted_report"],
+        }
+
+    eff_dub_rows = list(dub_template_rows) if dub_template_rows is not None else _load_dub_template_rows_strict(eff_dub_path)
+    eff_rev_rows = normalize_arabic_moves_review_rows(review_rows) if review_rows is not None else load_arabic_moves_and_ui_review_csv(eff_rev_path)
+
+    actor_overrides = [
+        {
+            "actor_id": int(r.get("type_id", r.get("actor_id", 0))),
+            "en": str(r.get("english", r.get("en", ""))).strip(),
+            "ar": str(r.get("human_arabic_dub", "")).strip(),
+            "ja": str(r.get("japanese", r.get("ja", ""))).strip(),
+            "default_ar": str(r.get("current_arabic_default", "")).strip(),
+        }
+        for r in eff_dub_rows
+        if str(r.get("human_arabic_dub", "")).strip()
+    ]
+    move_and_ui_overrides = [
+        {
+            "id": r["id"],
+            "category": r["category"],
+            "en": r["english"],
+            "ar": r["human_approved_arabic_dub"],
+            "ja": r["japanese"],
+            "draft_ar": r["current_arabic_draft"],
+        }
+        for r in eff_rev_rows
+        if r["human_approved_arabic_dub"]
+    ]
+    preview_count = len(actor_overrides) + len(move_and_ui_overrides)
+    untouched = readiness["totals"]["japanese_default"] + readiness["totals"]["pending_review"]
+
+    override_report = None
+    validator_report = None
+    if apply:
+        override_report = export_approved_arabic_dub_overrides(
+            eff_rev_rows,
+            pack_dir,
+            dub_template_rows=eff_dub_rows,
+            create_backup=create_backup,
+        )
+        validator = _import_tool_sibling("classic_mod_validator")
+        validator_report = validator.validate_pack(pack_dir)
+        _require(
+            validator_report["valid"],
+            "Mod pack validation failed after batch sync: "
+            + "; ".join(f"{e['path']}: {e['message']}" for e in validator_report.get("errors", [])),
+        )
+
+    action_word = "Applied" if apply else "Preview"
+    summary = (
+        f"Arabic Dub Batch Sync [{action_word}]: {len(actor_overrides)} actor + "
+        f"{len(move_and_ui_overrides)} move/UI override(s) · {untouched} default/empty row(s) untouched."
+    )
+    lines = [summary, readiness["summary"]]
+    for item in actor_overrides[:20]:
+        lines.append(f"[ACTOR #{item['actor_id']}] {item['en']} -> {item['ar']} (default: {item['default_ar']})")
+    for item in move_and_ui_overrides[:20]:
+        lines.append(f"[{item['category'].upper()}] {item['id']}: {item['en']} -> {item['ar']}")
+
+    return {
+        "ok": True,
+        "applied": bool(apply),
+        "mod_dir": str(pack_dir),
+        "dub_template_path": str(eff_dub_path),
+        "review_csv_path": str(eff_rev_path),
+        "readiness": readiness,
+        "errors": [],
+        "actor_overrides": actor_overrides,
+        "move_and_ui_overrides": move_and_ui_overrides,
+        "preview_count": preview_count,
+        "untouched_defaults_count": untouched,
+        "override_report": override_report,
+        "validator_report": validator_report,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
     }
 
 
@@ -8439,10 +8742,12 @@ def _qt_types():
             self.save_as_button.clicked.connect(lambda: self.save_csv_as())
             self.export_overrides_button = QPushButton("Export Approved Overrides…")
             self.export_overrides_button.clicked.connect(lambda: self.export_overrides())
+            self.batch_sync_button = QPushButton("Arabic Dub Batch Sync…")
+            self.batch_sync_button.clicked.connect(lambda: self.open_batch_sync())
             self.restore_backup_button = QPushButton("Restore Backup…")
             self.restore_backup_button.clicked.connect(lambda: self.restore_backup())
             for btn in (self.load_button, self.save_button, self.save_as_button,
-                        self.export_overrides_button, self.restore_backup_button):
+                        self.export_overrides_button, self.batch_sync_button, self.restore_backup_button):
                 file_row.addWidget(btn)
             outer.addLayout(file_row)
 
@@ -8622,6 +8927,28 @@ def _qt_types():
             self.load_csv(target)
             self._update_status(f"Restored {target.name} from {Path(res['from_backup']).name}.")
             return res
+
+        def open_batch_sync(self, mod_pack_dir=None, *, dub_template_path=None, dry_run=False, apply=True):
+            target = mod_pack_dir
+            if target is None or isinstance(target, bool):
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder for Arabic Dub Batch Sync")
+                if not chosen:
+                    return None
+                target = chosen
+            dlg = ArabicDubBatchSyncDialog(
+                default_mod_dir=str(target),
+                default_dub_path=str(dub_template_path or (Path(target) / "arabic_dub_template.csv" if (Path(target) / "arabic_dub_template.csv").is_file() else default_arabic_dub_template_csv_path())),
+                default_review_path=str(self.csv_path or default_arabic_moves_review_csv_path()),
+                review_rows=self._rows,
+                parent=self,
+            )
+            if dry_run:
+                res = dlg.run_sync(apply=apply)
+                if res.get("summary"):
+                    self._update_status(res["summary"])
+                return res
+            dlg.exec()
+            return dlg.last_result
 
         def set_category_filter(self, category: str):
             idx = self.category_filter.findData(category)
@@ -8814,6 +9141,20 @@ def _qt_types():
                         target = candidate
                 return self.review_widget.export_overrides(target)
             return self.run(do_export, refresh=False)
+
+        def open_batch_sync(self, mod_pack_dir=None, *, dub_template_path=None, dry_run=False, apply=True):
+            target = mod_pack_dir
+            if target is None or isinstance(target, bool):
+                candidate = str(
+                    self.window.exporter_tab.last_exported_pack
+                    or self.window.exporter_tab.output_field.text()
+                    or ""
+                ).strip()
+                if candidate and Path(candidate).is_dir():
+                    target = candidate
+            return self.review_widget.open_batch_sync(
+                target, dub_template_path=dub_template_path, dry_run=dry_run, apply=apply
+            )
 
         def refresh(self):
             self.review_widget._update_status()
@@ -9131,6 +9472,73 @@ def _qt_types():
             btns.addStretch()
             btns.addWidget(close_btn)
             layout.addLayout(btns)
+
+    class ArabicDubBatchSyncDialog(QDialog):
+        """Unified preview -> backup -> apply batch sync dialog for actor + move/UI Arabic dubs."""
+
+        def __init__(self,
+                     *,
+                     default_mod_dir: str = "",
+                     default_dub_path: str = "",
+                     default_review_path: str = "",
+                     review_rows: list[dict[str, str]] | None = None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Unified Arabic Dub Batch Sync")
+            self.resize(700, 440)
+            self._review_rows = review_rows
+            self._default_review_path = str(default_review_path or default_arabic_moves_review_csv_path())
+            self.last_result = None
+
+            layout = QVBoxLayout(self)
+            form = QFormLayout()
+            self.mod_dir_edit = QLineEdit(default_mod_dir)
+            self.dub_csv_edit = QLineEdit(default_dub_path or str(default_arabic_dub_template_csv_path()))
+            self.review_csv_edit = QLineEdit(self._default_review_path)
+            form.addRow("Target mod pack", self.mod_dir_edit)
+            form.addRow("Actors dub CSV", self.dub_csv_edit)
+            form.addRow("Moves/UI CSV", self.review_csv_edit)
+            layout.addLayout(form)
+
+            self.readiness_label = QLabel()
+            self.readiness_label.setWordWrap(True)
+            layout.addWidget(self.readiness_label)
+
+            self.preview_edit = QPlainTextEdit()
+            self.preview_edit.setReadOnly(True)
+            layout.addWidget(self.preview_edit, 1)
+
+            btns = QHBoxLayout()
+            self.preview_btn = QPushButton("Preview Sync")
+            self.preview_btn.clicked.connect(lambda: self.run_sync(apply=False))
+            self.apply_btn = QPushButton("Apply Batch Sync")
+            self.apply_btn.clicked.connect(lambda: self.run_sync(apply=True))
+            self.close_btn = QPushButton("Close")
+            self.close_btn.clicked.connect(self.accept)
+            btns.addStretch()
+            btns.addWidget(self.preview_btn)
+            btns.addWidget(self.apply_btn)
+            btns.addWidget(self.close_btn)
+            layout.addLayout(btns)
+            if default_mod_dir and Path(default_mod_dir).is_dir():
+                self.run_sync(apply=False)
+
+        def run_sync(self, *, apply: bool = True) -> dict[str, Any]:
+            mod_dir = self.mod_dir_edit.text().strip()
+            dub_path = self.dub_csv_edit.text().strip() or None
+            rev_path = self.review_csv_edit.text().strip() or None
+            use_rows = self._review_rows if (self._review_rows is not None and rev_path == self._default_review_path) else None
+            res = preview_and_apply_arabic_dub_batch_sync(
+                mod_dir,
+                dub_template_path=dub_path,
+                review_csv_path=rev_path,
+                review_rows=use_rows,
+                apply=apply,
+            )
+            self.last_result = res
+            self.readiness_label.setText(res["readiness"]["summary"])
+            self.preview_edit.setPlainText(res["formatted_report"])
+            return res
 
     class LineupTacticsTab(Page):
         """Author Classic 11-slot starting lineup, bench, formation, tactics, captain/ace flags, and rules.json."""
@@ -9496,6 +9904,7 @@ def _qt_types():
                                             ("Mod Diff / Change Summary…", "", self.open_mod_diff_summary),
                                             ("Export Shareable Package…", "", self.export_shareable_package),
                                             ("Import Shareable Package…", "", self.import_shareable_package),
+                                            ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -9590,6 +9999,11 @@ def _qt_types():
         def import_shareable_package(self, pkg_path=None, dest_dir=None, *, dry_run=False):
             return self.exporter_tab.import_shareable_package(
                 pkg_path=pkg_path, dest_dir=dest_dir, dry_run=dry_run
+            )
+
+        def open_arabic_dub_batch_sync(self, mod_pack_dir=None, *, dub_template_path=None, dry_run=False, apply=True):
+            return self.arabic_review_tab.open_batch_sync(
+                mod_pack_dir=mod_pack_dir, dub_template_path=dub_template_path, dry_run=dry_run, apply=apply
             )
 
         def restore_backup_for_file(self, target_path=None, backup_path=None):
@@ -9751,6 +10165,7 @@ def _qt_types():
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
+                 "ArabicDubBatchSyncDialog": ArabicDubBatchSyncDialog,
                  "ensure_fonts": ensure_fonts}
     return _QT_TYPES
 

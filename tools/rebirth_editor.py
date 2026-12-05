@@ -344,6 +344,8 @@ class Editor(QMainWindow):
         self.mod_wizard_button.clicked.connect(lambda: self.open_classic_mod_wizard())
         self.arabic_review_button = QPushButton("Arabic Moves & UI CSV…")
         self.arabic_review_button.clicked.connect(lambda: self.open_arabic_moves_review())
+        self.batch_sync_button = QPushButton("Arabic Dub Sync…")
+        self.batch_sync_button.clicked.connect(lambda: self.open_arabic_dub_batch_sync())
         self.template_gallery_button = QPushButton("Template Gallery…")
         self.template_gallery_button.clicked.connect(lambda: self.open_template_gallery())
         self.restore_backup_button = QPushButton("Restore Backup…")
@@ -364,6 +366,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.mod_diff_summary_button)
         mod_actions.addWidget(self.import_mod_button)
         mod_actions.addWidget(self.arabic_review_button)
+        mod_actions.addWidget(self.batch_sync_button)
         mod_actions.addWidget(self.template_gallery_button)
         mod_actions.addWidget(self.restore_backup_button)
         mod_actions.addWidget(self.dry_run_difficulty)
@@ -1284,6 +1287,46 @@ class Editor(QMainWindow):
             widget.refresh_readiness(dub_template_path=res.get("dub_template_csv"))
         self.status.setText(res["summary"])
         return res
+
+    def open_arabic_dub_batch_sync(self, mod_pack_dir=None, *, dub_template_path=None, dry_run=False, apply=True):
+        qt_types = studio._qt_types()
+        target = mod_pack_dir or self.last_exported_mod_dir
+        if target is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder for Arabic Dub Batch Sync")
+            if not chosen:
+                return None
+            target = chosen
+        target = Path(target)
+        review_rows = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        default_dub = dub_template_path or (
+            target / "arabic_dub_template.csv"
+            if (target / "arabic_dub_template.csv").is_file()
+            else studio.default_arabic_dub_template_csv_path(ROOT)
+        )
+        default_rev = (
+            self.arabic_review_widget.csv_path
+            if (self.arabic_review_widget is not None and self.arabic_review_widget.csv_path is not None)
+            else (
+                target / "arabic_moves_and_ui_review.csv"
+                if (target / "arabic_moves_and_ui_review.csv").is_file()
+                else studio.default_arabic_moves_review_csv_path(ROOT)
+            )
+        )
+        dlg = qt_types["ArabicDubBatchSyncDialog"](
+            default_mod_dir=str(target),
+            default_dub_path=str(default_dub),
+            default_review_path=str(default_rev),
+            review_rows=review_rows,
+            parent=self,
+        )
+        if dry_run:
+            res = dlg.run_sync(apply=apply)
+            self.status.setText(res.get("summary", ""))
+            return res
+        dlg.exec()
+        if dlg.last_result:
+            self.status.setText(dlg.last_result.get("summary", ""))
+        return dlg.last_result
 
     def keep_changes(self):
         if not self.isWindowModified():
