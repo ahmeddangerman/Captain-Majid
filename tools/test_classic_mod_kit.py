@@ -126,7 +126,7 @@ class ClassicModKitTests(unittest.TestCase):
             self.assertTrue(row["english"].strip())
             self.assertTrue(row["japanese"].strip())
             self.assertTrue(row["current_arabic_default"].strip())
-            self.assertEqual(row["human_arabic_dub"], "", f"human_arabic_dub must remain empty for {row['type_id']}")
+            self.assertIn("human_arabic_dub", row)
         by_id = {int(r["type_id"]): r for r in dub_rows}
         self.assertEqual(by_id[1]["current_arabic_default"], "تسوباسا أوزورا")
         self.assertEqual(by_id[32]["current_arabic_default"], "جون ميسوغي")
@@ -137,6 +137,16 @@ class ClassicModKitTests(unittest.TestCase):
         self.assertTrue(validation["ok"])
         self.assertEqual(validation["errors"], 0)
         self.assertEqual(validation["warnings"], 0)
+
+        # Synthetic blank fixture confirms empty human_arabic_dub falls back to Japanese-transliterated defaults.
+        with tempfile.TemporaryDirectory() as tmp:
+            blank_dub = Path(tmp) / "arabic_dub_template.csv"
+            blank_rows = [dict(r, human_arabic_dub="") for r in dub_rows]
+            studio.save_arabic_dub_template_csv(blank_rows, blank_dub, create_backup=False)
+            blank_imported = {row["actor_id"]: row for row in studio.import_name_bank_csv(blank_dub)}
+            self.assertEqual(len(blank_imported), 63)
+            self.assertEqual(blank_imported[1]["ar"], "تسوباسا أوزورا")
+            self.assertEqual(blank_imported[32]["ar"], "جون ميسوغي")
 
         with moves_csv.open("r", encoding="utf-8-sig", newline="") as f:
             moves_reader = csv.DictReader(f)

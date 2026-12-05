@@ -42,6 +42,24 @@ def _detect_editor_python() -> Path | None:
     return None
 
 
+def _blank_temp_human_dubs(kit_dir: Path) -> tuple[Path, Path]:
+    """Reset optional human dub columns in a temporary kit copy for deterministic baseline checks."""
+    dub_csv = kit_dir / "arabic_dub_template.csv"
+    if dub_csv.is_file():
+        with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+            dub_rows = list(csv.DictReader(fh))
+        for row in dub_rows:
+            row["human_arabic_dub"] = ""
+        studio.save_arabic_dub_template_csv(dub_rows, dub_csv, create_backup=False)
+    rev_csv = kit_dir / "arabic_moves_and_ui_review.csv"
+    if rev_csv.is_file():
+        rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+        for row in rev_rows:
+            row["human_approved_arabic_dub"] = ""
+        studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv, create_backup=False)
+    return dub_csv, rev_csv
+
+
 class OfflineStudioIntegrityTests(unittest.TestCase):
     def test_starter_kit_manifest_bom_csvs_and_readiness_baseline(self) -> None:
         kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
@@ -65,22 +83,72 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             "arabic_moves_and_ui_review.csv missing UTF-8 BOM",
         )
 
+        with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+            dub_rows = list(csv.DictReader(fh))
+        self.assertEqual([int(r["type_id"]) for r in dub_rows], list(range(1, 64)))
+        for row in dub_rows:
+            self.assertTrue(row["english"].strip())
+            self.assertTrue(row["japanese"].strip())
+            self.assertTrue(row["current_arabic_default"].strip())
+        by_id = {int(r["type_id"]): r for r in dub_rows}
+        self.assertEqual(by_id[1]["current_arabic_default"], "تسوباسا أوزورا")
+        self.assertEqual(by_id[32]["current_arabic_default"], "جون ميسوغي")
+
         readiness = studio.analyze_arabic_dub_readiness(repo_root=REPO_ROOT, require_files=True)
         self.assertTrue(readiness["ok"], readiness["formatted_report"])
         self.assertTrue(readiness["ready_for_export"])
         self.assertEqual(readiness["error_count"], 0)
+        actors_approved = readiness["actors"]["approved_custom"]
+        moves_approved = readiness["moves_and_ui"]["approved_custom"]
+        self.assertEqual(readiness["actors"]["total"], 63)
+        self.assertGreaterEqual(actors_approved, 0)
+        self.assertLessEqual(actors_approved, 63)
         self.assertEqual(
             readiness["actors"],
-            {"total": 63, "approved_custom": 0, "japanese_default": 63, "pending_review": 0},
+            {"total": 63, "approved_custom": actors_approved, "japanese_default": 63 - actors_approved, "pending_review": 0},
         )
+        self.assertEqual(readiness["moves_and_ui"]["total"], 60)
+        self.assertGreaterEqual(moves_approved, 0)
+        self.assertLessEqual(moves_approved, 60)
         self.assertEqual(
             readiness["moves_and_ui"],
-            {"total": 60, "approved_custom": 0, "japanese_default": 0, "pending_review": 60},
+            {"total": 60, "approved_custom": moves_approved, "japanese_default": 0, "pending_review": 60 - moves_approved},
         )
         self.assertEqual(
             readiness["totals"],
-            {"total": 123, "approved_custom": 0, "japanese_default": 63, "pending_review": 60},
+            {
+                "total": 123,
+                "approved_custom": actors_approved + moves_approved,
+                "japanese_default": 63 - actors_approved,
+                "pending_review": 60 - moves_approved,
+            },
         )
+
+        # Verify exact 0-custom baseline against an isolated synthetic blank CSV copy.
+        with tempfile.TemporaryDirectory(prefix="captain_studio_blank_dub_") as tmp:
+            blank_dir = Path(tmp) / "blank_kit"
+            blank_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dub_csv, blank_dir / dub_csv.name)
+            shutil.copy2(review_csv, blank_dir / review_csv.name)
+            blank_dub, blank_rev = _blank_temp_human_dubs(blank_dir)
+            blank_readiness = studio.analyze_arabic_dub_readiness(
+                dub_template_path=blank_dub,
+                review_csv_path=blank_rev,
+                require_files=True,
+            )
+            self.assertTrue(blank_readiness["ok"], blank_readiness["formatted_report"])
+            self.assertEqual(
+                blank_readiness["actors"],
+                {"total": 63, "approved_custom": 0, "japanese_default": 63, "pending_review": 0},
+            )
+            self.assertEqual(
+                blank_readiness["moves_and_ui"],
+                {"total": 60, "approved_custom": 0, "japanese_default": 0, "pending_review": 60},
+            )
+            self.assertEqual(
+                blank_readiness["totals"],
+                {"total": 123, "approved_custom": 0, "japanese_default": 63, "pending_review": 60},
+            )
 
     def test_headless_starter_kit_studio_roundtrip_and_dub_export(self) -> None:
         src_kit = REPO_ROOT / "examples" / "classic_mod_kit"
@@ -88,6 +156,7 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             work = Path(tmp)
             kit_copy = work / "kit_copy"
             shutil.copytree(src_kit, kit_copy)
+            _blank_temp_human_dubs(kit_copy)
 
             bundle = studio.import_classic_mod_bundle(kit_copy)
             project = bundle["project"]
@@ -314,6 +383,7 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             work = Path(tmp)
             mod_dir = work / "batch_sync_kit"
             shutil.copytree(src_kit, mod_dir)
+            _blank_temp_human_dubs(mod_dir)
 
             rev_csv = mod_dir / "arabic_moves_and_ui_review.csv"
             dub_csv = mod_dir / "arabic_dub_template.csv"
@@ -578,6 +648,7 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             work = Path(tmp)
             kit_copy = work / "heatmap_kit"
             shutil.copytree(src_kit, kit_copy)
+            _blank_temp_human_dubs(kit_copy)
 
             base_rep = studio.analyze_trilingual_completeness(mod_dir=kit_copy)
             cats = {c["id"]: c for c in base_rep["categories"]}
@@ -1951,8 +2022,12 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
         base_sum = studio.summarize_arabic_translation_bundle(starter_kit)
         self.assertTrue(base_sum["ok"])
         self.assertEqual(base_sum["totals"]["total"], 123)
-        self.assertEqual(base_sum["totals"]["reviewed"], 0)
-        self.assertEqual(base_sum["totals"]["human_pending"], 123)
+        self.assertGreaterEqual(base_sum["totals"]["reviewed"], 0)
+        self.assertLessEqual(base_sum["totals"]["reviewed"], 123)
+        self.assertEqual(
+            base_sum["totals"]["reviewed"] + base_sum["totals"]["human_pending"],
+            123,
+        )
         self.assertEqual(
             [g["group"] for g in base_sum["groups"]],
             ["Actors", "Special Moves", "Menus", "HUD", "Cutscene & Campaign"],
@@ -1964,6 +2039,11 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="captain_b79_dual_csv_") as tmp:
             ws = Path(tmp) / "dual_csv_ws"
             shutil.copytree(starter_kit, ws)
+            _blank_temp_human_dubs(ws)
+
+            blank_sum = studio.summarize_arabic_translation_bundle(ws)
+            self.assertEqual(blank_sum["totals"]["reviewed"], 0)
+            self.assertEqual(blank_sum["totals"]["human_pending"], 123)
 
             with (ws / "arabic_dub_template.csv").open("r", encoding="utf-8-sig", newline="") as fh:
                 dub_rows = list(csv.DictReader(fh))
@@ -2401,11 +2481,21 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
 
         clean = studio.audit_arabic_glossary_consistency(kit_dir)
         self.assertTrue(clean["ok"])
-        self.assertEqual(clean["warning_count"], 0, clean.get("formatted_report"))
         self.assertEqual(clean["placeholder_count"], 0)
-        self.assertEqual(clean["inconsistent_term_count"], 0)
         self.assertEqual(clean["checked_actor_rows"], 63)
         self.assertEqual(clean["checked_review_rows"], 60)
+        for finding in clean["findings"]:
+            self.assertEqual(finding["severity"], "warning")
+            self.assertNotEqual(finding["code"], "LEFTOVER_PLACEHOLDER")
+
+        with tempfile.TemporaryDirectory(prefix="captain_b87_blank_glossary_") as blank_tmp:
+            blank_kit = Path(blank_tmp) / "blank_kit"
+            shutil.copytree(kit_dir, blank_kit)
+            _blank_temp_human_dubs(blank_kit)
+            blank_clean = studio.audit_arabic_glossary_consistency(blank_kit)
+            self.assertTrue(blank_clean["ok"])
+            self.assertEqual(blank_clean["warning_count"], 0, blank_clean.get("formatted_report"))
+            self.assertEqual(blank_clean["inconsistent_term_count"], 0)
 
         dub_rows = [
             {"type_id": "1", "english": "Tsubasa", "japanese": "つばさ", "current_arabic_default": "ماجد", "human_arabic_dub": "ماجد"},

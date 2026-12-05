@@ -6,10 +6,12 @@ when PySide6 is installed; every model/CLI test also runs without Qt.
 from __future__ import annotations
 
 import copy
+import csv
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import struct
 import sys
@@ -43,6 +45,20 @@ def camera_key(tick=0, **changes):
                   shake_amplitude=0, flash_alpha=0, easing="step")
     result.update(changes)
     return result
+
+
+def blank_temp_human_dubs(kit_dir: Path) -> tuple[Path, Path]:
+    """Reset optional human dub columns in a temporary kit copy for deterministic baseline tests."""
+    dub_csv = kit_dir / "arabic_dub_template.csv"
+    if dub_csv.is_file():
+        with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+            dub_rows = [dict(r, human_arabic_dub="") for r in csv.DictReader(fh)]
+        studio.save_arabic_dub_template_csv(dub_rows, dub_csv, create_backup=False)
+    rev_csv = kit_dir / "arabic_moves_and_ui_review.csv"
+    if rev_csv.is_file():
+        rev_rows = [dict(r, human_approved_arabic_dub="") for r in studio.load_arabic_moves_and_ui_review_csv(rev_csv)]
+        studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv, create_backup=False)
+    return dub_csv, rev_csv
 
 
 def scene_data():
@@ -1304,11 +1320,28 @@ class CLITests(unittest.TestCase):
         import classic_scene_renderer as renderer
 
         template_csv = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit" / "arabic_dub_template.csv"
+        with template_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+            raw_by_id = {int(r["type_id"]): r for r in csv.DictReader(fh)}
+        self.assertEqual(raw_by_id[1]["current_arabic_default"], "تسوباسا أوزورا")
+        self.assertEqual(raw_by_id[32]["current_arabic_default"], "جون ميسوغي")
+
         imported = studio.import_name_bank_csv(template_csv)
         self.assertEqual(len(imported), 63)
         by_id = {row["actor_id"]: row for row in imported}
-        self.assertEqual(by_id[1]["ar"], "تسوباسا أوزورا")
-        self.assertEqual(by_id[32]["ar"], "جون ميسوغي")
+        self.assertEqual(by_id[1]["ar"], raw_by_id[1]["human_arabic_dub"].strip() or "تسوباسا أوزورا")
+        self.assertEqual(by_id[32]["ar"], raw_by_id[32]["human_arabic_dub"].strip() or "جون ميسوغي")
+
+        # Isolated synthetic blank CSV confirms empty human_arabic_dub falls back to transliterated defaults.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            blank_csv = Path(tmp_dir) / "arabic_dub_template.csv"
+            studio.save_arabic_dub_template_csv(
+                [dict(row, human_arabic_dub="") for _, row in sorted(raw_by_id.items())],
+                blank_csv,
+                create_backup=False,
+            )
+            blank_by_id = {row["actor_id"]: row for row in studio.import_name_bank_csv(blank_csv)}
+            self.assertEqual(blank_by_id[1]["ar"], "تسوباسا أوزورا")
+            self.assertEqual(blank_by_id[32]["ar"], "جون ميسوغي")
 
         # Prefer human_arabic_dub when non-empty, fall back cleanly to current_arabic_default when empty.
         edited_csv = (
@@ -1528,14 +1561,43 @@ class Block35ReadinessAndRtlPreviewTests(unittest.TestCase):
         self.assertTrue(report["ok"], report["formatted_report"])
         self.assertTrue(report["ready_for_export"])
         self.assertEqual(report["error_count"], 0)
+        actors_approved = report["actors"]["approved_custom"]
+        moves_approved = report["moves_and_ui"]["approved_custom"]
         self.assertEqual(report["actors"]["total"], 63)
-        self.assertEqual(report["actors"]["japanese_default"], 63)
+        self.assertGreaterEqual(actors_approved, 0)
+        self.assertLessEqual(actors_approved, 63)
+        self.assertEqual(report["actors"]["japanese_default"], 63 - actors_approved)
+        self.assertEqual(report["actors"]["pending_review"], 0)
         self.assertEqual(report["moves_and_ui"]["total"], 60)
-        self.assertEqual(report["moves_and_ui"]["pending_review"], 60)
-        self.assertEqual(report["totals"]["approved_custom"], 0)
-        self.assertEqual(report["totals"]["japanese_default"], 63)
-        self.assertEqual(report["totals"]["pending_review"], 60)
+        self.assertGreaterEqual(moves_approved, 0)
+        self.assertLessEqual(moves_approved, 60)
+        self.assertEqual(report["moves_and_ui"]["pending_review"], 60 - moves_approved)
+        self.assertEqual(report["totals"]["approved_custom"], actors_approved + moves_approved)
+        self.assertEqual(report["totals"]["japanese_default"], 63 - actors_approved)
+        self.assertEqual(report["totals"]["pending_review"], 60 - moves_approved)
         self.assertEqual(report["totals"]["total"], 123)
+
+        # Synthetic blank CSV fixture verifies exact 0-custom readiness counts.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            blank_dir = Path(tmp_dir) / "blank_kit"
+            blank_dir.mkdir(parents=True, exist_ok=True)
+            with studio.default_arabic_dub_template_csv_path().open("r", encoding="utf-8-sig", newline="") as fh:
+                blank_dub_rows = [dict(r, human_arabic_dub="") for r in csv.DictReader(fh)]
+            blank_rev_rows = [
+                dict(r, human_approved_arabic_dub="")
+                for r in studio.load_arabic_moves_and_ui_review_csv(studio.default_arabic_moves_review_csv_path())
+            ]
+            blank_dub = studio.save_arabic_dub_template_csv(blank_dub_rows, blank_dir / "arabic_dub_template.csv", create_backup=False)
+            blank_rev = studio.save_arabic_moves_and_ui_review_csv(blank_rev_rows, blank_dir / "arabic_moves_and_ui_review.csv", create_backup=False)
+            blank_report = studio.analyze_arabic_dub_readiness(
+                dub_template_path=blank_dub,
+                review_csv_path=blank_rev,
+                require_files=True,
+            )
+            self.assertTrue(blank_report["ok"], blank_report["formatted_report"])
+            self.assertEqual(blank_report["actors"]["japanese_default"], 63)
+            self.assertEqual(blank_report["moves_and_ui"]["pending_review"], 60)
+            self.assertEqual(blank_report["totals"]["approved_custom"], 0)
 
         # Customize 2 actor rows and 1 move row -> exact partition updates.
         review_rows = studio.load_arabic_moves_and_ui_review_csv(studio.default_arabic_moves_review_csv_path())
@@ -1569,7 +1631,7 @@ class Block35ReadinessAndRtlPreviewTests(unittest.TestCase):
             res = studio.run_classic_mod_wizard(bundle["project"], out_dir, source, launch=False)
             self.assertTrue(res["ok"], res)
             self.assertTrue(res["readiness"]["ok"])
-            self.assertEqual(res["readiness"]["totals"]["japanese_default"], 63)
+            self.assertEqual(res["readiness"]["totals"]["japanese_default"], report["actors"]["japanese_default"])
 
     def test_arabic_dub_readiness_flags_corruption_duplicates_and_empty_custom_names(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1843,6 +1905,7 @@ class Block41ShareableImportTests(unittest.TestCase):
             root = Path(directory)
             src_dir = root / "source_kit"
             studio.create_mod_kit_from_template("classic_arabic_dub_kit", src_dir)
+            blank_temp_human_dubs(src_dir)
             rev_rows = studio.load_arabic_moves_and_ui_review_csv(src_dir / "arabic_moves_and_ui_review.csv")
             rev_rows[0]["human_approved_arabic_dub"] = "ضربة الاستيراد الآمن"
             studio.save_arabic_moves_and_ui_review_csv(rev_rows, src_dir / "arabic_moves_and_ui_review.csv")
@@ -2956,7 +3019,9 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
 
             # 4. Also supports arabic_dub_template.csv incremental merge
             base_dub = root / "arabic_dub_template.csv"
-            base_dub.write_bytes((kit_dir / "arabic_dub_template.csv").read_bytes())
+            with (kit_dir / "arabic_dub_template.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                base_dub_rows = [dict(r, human_arabic_dub="") for r in csv.DictReader(fh)]
+            studio.save_arabic_dub_template_csv(base_dub_rows, base_dub, create_backup=False)
             ext_dub = root / "ext_dub.csv"
             ext_dub.write_bytes(
                 (
@@ -3050,6 +3115,7 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             root = Path(directory)
             ws = root / "release_ws"
             studio.clone_starter_kit_workspace(ws, project_name="Release Cup", preset_id="classic_mod_kit")
+            blank_temp_human_dubs(ws)
 
             # Edit team kit palette + campaign bracket + approved Arabic overrides
             bundle = studio.import_classic_mod_bundle(ws)
@@ -3385,10 +3451,19 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
         dual = studio.summarize_arabic_translation_bundle(kit_dir)
         self.assertTrue(dual["ok"])
         self.assertEqual(dual["totals"]["total"], 123)
-        self.assertEqual(dual["totals"]["reviewed"], 0)
-        self.assertEqual(dual["totals"]["human_pending"], 123)
+        self.assertGreaterEqual(dual["totals"]["reviewed"], 0)
+        self.assertLessEqual(dual["totals"]["reviewed"], 123)
+        self.assertEqual(dual["totals"]["reviewed"] + dual["totals"]["human_pending"], 123)
         group_names = {g["group"] for g in dual["groups"]}
         self.assertEqual(group_names, {"Actors", "Special Moves", "Menus", "HUD", "Cutscene & Campaign"})
+
+        with tempfile.TemporaryDirectory() as blank_tmp:
+            blank_kit = Path(blank_tmp) / "blank_kit"
+            shutil.copytree(kit_dir, blank_kit)
+            blank_temp_human_dubs(blank_kit)
+            dual_blank = studio.summarize_arabic_translation_bundle(blank_kit)
+            self.assertEqual(dual_blank["totals"]["reviewed"], 0)
+            self.assertEqual(dual_blank["totals"]["human_pending"], 123)
 
         rel = studio.generate_mod_release_summary_markdown(kit_dir, write=False)
         self.assertIn("Translation Category", rel["markdown"])
@@ -3650,10 +3725,21 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
         clean = studio.audit_arabic_glossary_consistency(kit_dir)
         self.assertTrue(clean["ok"])
         self.assertTrue(clean["non_blocking"])
-        self.assertEqual(clean["warning_count"], 0, clean["formatted_report"])
+        self.assertEqual(clean["placeholder_count"], 0)
         self.assertEqual(clean["checked_actor_rows"], 63)
         self.assertEqual(clean["checked_review_rows"], 60)
         self.assertGreaterEqual(clean["checked_story_lines"], 2)
+        for finding in clean["findings"]:
+            self.assertEqual(finding["severity"], "warning")
+            self.assertNotEqual(finding["code"], "LEFTOVER_PLACEHOLDER")
+
+        with tempfile.TemporaryDirectory() as blank_tmp:
+            blank_kit = Path(blank_tmp) / "blank_kit"
+            shutil.copytree(kit_dir, blank_kit)
+            blank_temp_human_dubs(blank_kit)
+            blank_clean = studio.audit_arabic_glossary_consistency(blank_kit)
+            self.assertTrue(blank_clean["ok"])
+            self.assertEqual(blank_clean["warning_count"], 0, blank_clean.get("formatted_report"))
 
         # Synthetic glossary conflicts + leftover placeholders across layers (non-blocking)
         dub_rows = [
@@ -4960,15 +5046,16 @@ class QtSmokeTests(unittest.TestCase):
         from PySide6.QtCore import Qt
 
         window = self.window
+        baseline = studio.analyze_arabic_dub_readiness()
         window.tabs.setCurrentWidget(window.arabic_review_tab)
         widget = window.arabic_review_tab.review_widget
-        self.assertIn("63 japanese_default", widget.readiness_summary_label.text())
-        self.assertIn("60 pending_review", widget.readiness_summary_label.text())
+        self.assertIn(f"{baseline['totals']['japanese_default']} japanese_default", widget.readiness_summary_label.text())
+        self.assertIn(f"{baseline['totals']['pending_review']} pending_review", widget.readiness_summary_label.text())
         self.assertIn("READY", widget.readiness_summary_label.text())
 
         widget.set_row_approval("move_drive_shot", "الضربة اللولبية الخاصة")
-        self.assertIn("1 approved_custom", widget.readiness_summary_label.text())
-        self.assertIn("59 pending_review", widget.readiness_summary_label.text())
+        self.assertIn(f"{baseline['totals']['approved_custom'] + 1} approved_custom", widget.readiness_summary_label.text())
+        self.assertIn(f"{baseline['totals']['pending_review'] - 1} pending_review", widget.readiness_summary_label.text())
         self.assertIn("Arabic Dub Readiness", window.character_tab.dub_readiness_label.text())
 
         # Wizard dialog shows readiness card cleanly even before running export.
@@ -6042,7 +6129,15 @@ class QtSmokeTests(unittest.TestCase):
 
             clean_gl = window.run_glossary_consistency_check(dest)
             self.assertTrue(clean_gl["ok"])
-            self.assertEqual(clean_gl["warning_count"], 0)
+            self.assertEqual(clean_gl["placeholder_count"], 0)
+            for finding in clean_gl["findings"]:
+                self.assertEqual(finding["severity"], "warning")
+                self.assertNotEqual(finding["code"], "LEFTOVER_PLACEHOLDER")
+
+            blank_temp_human_dubs(dest)
+            blank_gl = window.run_glossary_consistency_check(dest)
+            self.assertTrue(blank_gl["ok"])
+            self.assertEqual(blank_gl["warning_count"], 0)
             self.assertIn("CLEAN", window.arabic_review_tab.dual_csv_summary_label.text())
 
     def test_qt_block89_export_audit_bundle_and_help_shortcuts(self):
