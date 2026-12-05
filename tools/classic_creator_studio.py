@@ -5432,6 +5432,135 @@ def export_shareable_mod_package(source_dir: str | Path,
     }
 
 
+def _safe_zip_member_rel(raw_name: str) -> str:
+    """Validate and normalize a zip archive entry path, rejecting Zip Slip traversal."""
+    normalized = raw_name.replace("\\", "/")
+    _require(bool(normalized) and not normalized.startswith("/"), f"Unsafe archive path: {raw_name!r}")
+    _require(":" not in normalized, f"Drive-qualified archive path rejected: {raw_name!r}")
+    parts = [p for p in normalized.split("/") if p != ""]
+    _require(bool(parts), f"Empty archive path: {raw_name!r}")
+    _require(all(p not in (".", "..") for p in parts), f"Zip Slip path traversal rejected: {raw_name!r}")
+    rel = "/".join(parts)
+    validate_asset_path(rel, ascii_only=False, max_bytes=260)
+    return rel
+
+
+def _verify_sha256sums_file(root: Path, sums_path: Path) -> int:
+    """Strictly verify SHA256SUMS.txt digests against extracted/copied files."""
+    try:
+        text = sums_path.read_text(encoding="utf-8", errors="strict")
+    except UnicodeError as exc:
+        raise ValidationError(f"SHA256SUMS.txt is not valid UTF-8: {exc}") from exc
+    verified = 0
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = re.fullmatch(r"([0-9a-fA-F]{64})\s+\*?(.+)", line)
+        _require(match is not None, f"SHA256SUMS.txt line {lineno}: invalid format")
+        expected_hex = match.group(1).lower()
+        rel = _safe_zip_member_rel(match.group(2).strip())
+        target = root.joinpath(*rel.split("/")).resolve()
+        _require(target.is_relative_to(root.resolve()), f"SHA256SUMS.txt escapes root: {rel}")
+        _reject_links(target)
+        _require(target.is_file(), f"SHA256SUMS.txt references missing file: {rel}")
+        actual_hex = hashlib.sha256(target.read_bytes()).hexdigest()
+        _require(
+            actual_hex == expected_hex,
+            f"SHA256SUMS.txt mismatch for '{rel}': expected {expected_hex}, got {actual_hex}",
+        )
+        verified += 1
+    return verified
+
+
+def import_shareable_mod_package(pkg_path: str | Path,
+                                 dest_dir: str | Path) -> dict[str, Any]:
+    """Safely verify and import a standalone `.zip` or folder shareable mod package."""
+    src = Path(pkg_path)
+    _reject_links(src)
+    _require(src.exists(), f"Shareable mod package does not exist: {src}")
+    dest = Path(dest_dir)
+    _reject_links(dest)
+    _require(not dest.exists(), f"Import destination already exists; choose a new folder: {dest}")
+    _require(dest.parent.is_dir(), f"Import parent folder does not exist: {dest.parent}")
+
+    validator = _import_tool_sibling("classic_mod_validator")
+    with tempfile.TemporaryDirectory(prefix=".cmj-import-", dir=dest.parent) as tmp:
+        stage = Path(tmp) / "extracted"
+        stage.mkdir()
+        stage_resolved = stage.resolve()
+
+        if src.is_file():
+            _require(zipfile.is_zipfile(src), f"Not a valid .zip archive: {src}")
+            total_bytes = 0
+            with zipfile.ZipFile(src, "r") as zf:
+                for info in zf.infolist():
+                    mode = info.external_attr >> 16
+                    _require(not stat.S_ISLNK(mode), f"Symlink entry rejected in archive: {info.filename!r}")
+                    if info.is_dir():
+                        _safe_zip_member_rel(info.filename.rstrip("/"))
+                        continue
+                    rel = _safe_zip_member_rel(info.filename)
+                    _require(
+                        not _is_shareable_excluded(tuple(rel.split("/"))),
+                        f"Unsafe or excluded file in archive: {rel}",
+                    )
+                    _require(info.file_size <= 64 * 1024 * 1024, f"Archive member exceeds 64 MiB: {rel}")
+                    total_bytes += info.file_size
+                    _require(total_bytes <= 256 * 1024 * 1024, "Archive uncompressed size exceeds 256 MiB")
+                    out_file = (stage / Path(*rel.split("/"))).resolve()
+                    _require(out_file.is_relative_to(stage_resolved), f"Zip Slip path rejected: {info.filename!r}")
+                    out_file.parent.mkdir(parents=True, exist_ok=True)
+                    payload = zf.read(info.filename)
+                    out_file.write_bytes(payload)
+        elif src.is_dir():
+            hashes, _ = _collect_pack_hashes(src)
+            _require(bool(hashes), f"Shareable mod folder contains no pack files: {src}")
+            for rel in sorted(hashes):
+                rel_safe = _safe_zip_member_rel(rel)
+                src_file = src.joinpath(*rel_safe.split("/"))
+                dst_file = (stage / Path(*rel_safe.split("/"))).resolve()
+                _require(dst_file.is_relative_to(stage_resolved), f"Path escapes root: {rel}")
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                dst_file.write_bytes(src_file.read_bytes())
+        else:
+            raise ValidationError(f"Unsupported package path type: {src}")
+
+        sums_path = stage / "SHA256SUMS.txt"
+        has_sums = sums_path.is_file()
+        verified_count = _verify_sha256sums_file(stage, sums_path) if has_sums else 0
+
+        report = validator.validate_pack(stage)
+        _require(
+            report["valid"],
+            "Imported shareable package failed validation: "
+            + "; ".join(f"{e['path']}: {e['message']}" for e in report.get("errors", [])),
+        )
+        _reject_links(dest)
+        _require(not dest.exists(), f"Import destination appeared during extraction: {dest}")
+        stage.rename(dest)
+
+    dub_csv = dest / "arabic_dub_template.csv"
+    rev_csv = dest / "arabic_moves_and_ui_review.csv"
+    readiness = analyze_arabic_dub_readiness(
+        dub_template_path=dub_csv if dub_csv.is_file() else None,
+        review_csv_path=rev_csv if rev_csv.is_file() else None,
+    )
+    bundle = import_classic_mod_bundle(dest)
+    return {
+        "source_package": str(src),
+        "dest_dir": str(dest),
+        "sha256_verified": has_sums,
+        "verified_file_count": verified_count,
+        "validator_report": report,
+        "readiness": readiness,
+        "bundle": bundle,
+        "dub_template_csv": str(dub_csv) if dub_csv.is_file() else None,
+        "review_csv": str(rev_csv) if rev_csv.is_file() else None,
+        "summary": f"PASS · imported & verified shareable package ({len(report['files'])} files) into {dest.name}.",
+    }
+
+
 def resolve_classic_host_executable(repo_root: str | Path | None = None,
                                     host: str = "sdl") -> Path | None:
     """Locate the Classic native host binary (`captain-classic-sdl` or `captain-match-window`)."""
@@ -7699,6 +7828,7 @@ def _qt_types():
             self.button("Export Classic mod", self.export_classic_mod, buttons)
             self.mod_diff_button = self.button("Mod Diff Summary…", self.open_mod_diff_summary, buttons)
             self.share_export_button = self.button("Export Shareable Package…", self.export_shareable_package, buttons)
+            self.share_import_button = self.button("Import Shareable Package…", self.import_shareable_package, buttons)
             self.template_gallery_button = self.button("Template Gallery…", self.open_template_gallery, buttons)
             self.wizard_button = self.button("Validate -> Export -> Launch Wizard…", self.open_mod_wizard, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
@@ -8246,6 +8376,45 @@ def _qt_types():
             self.report.setPlainText(f"{res['summary']}\nOutput: {res['output_path']}")
             return res
 
+        def import_shareable_package(self, pkg_path=None, dest_dir=None, *, dry_run=False):
+            src = pkg_path
+            if src is None or isinstance(src, bool):
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, "Import Shareable Mod Package (.zip)", str(self.window.asset_root), "ZIP Archive (*.zip)"
+                )
+                if not chosen:
+                    chosen = QFileDialog.getExistingDirectory(
+                        self, "Or choose Shareable Mod folder", str(self.window.asset_root)
+                    )
+                if not chosen:
+                    return None
+                src = chosen
+            dest = dest_dir
+            if dest is None or isinstance(dest, bool):
+                parent = QFileDialog.getExistingDirectory(
+                    self, "Choose parent folder for extracted Classic Mod Pack", str(self.window.asset_root)
+                )
+                if not parent:
+                    return None
+                stem = Path(src).stem if Path(src).is_file() else Path(src).name
+                dest = str(Path(parent) / f"{stem}-imported")
+            def do_import():
+                res = import_shareable_mod_package(src, dest)
+                self.window.load_mod_bundle(res["bundle"])
+                self.last_exported_pack = Path(res["dest_dir"])
+                if res.get("review_csv") and hasattr(self.window, "arabic_review_tab"):
+                    self.window.arabic_review_tab.review_widget.load_csv(res["review_csv"])
+                    self.window.arabic_review_tab.review_widget.refresh_readiness(
+                        dub_template_path=res.get("dub_template_csv")
+                    )
+                if hasattr(self.window, "character_tab"):
+                    self.window.character_tab._refresh_dub_readiness()
+                self.report.setPlainText(f"{res['summary']}\n{res['readiness']['summary']}")
+                return res
+            if dry_run:
+                return do_import()
+            return self.run(do_import, refresh=False)
+
     class ArabicMovesReviewWidget(QWidget):
         """Side-by-side EN / JA / Arabic Draft / Approved Arabic Dub CSV editor (UTF-8-BOM)."""
 
@@ -8281,13 +8450,33 @@ def _qt_types():
             self.category_filter = QComboBox()
             self.category_filter.addItem("All Categories", "")
             self.category_filter.currentIndexChanged.connect(lambda *_: self._populate_table())
+            self.status_filter = QComboBox()
+            self.status_filter.setAccessibleName("Translation status filter")
+            for label, code in (
+                ("All", ""),
+                ("Needs Translation", "needs_translation"),
+                ("Approved Custom", "approved_custom"),
+                ("Japanese Default", "japanese_default"),
+            ):
+                self.status_filter.addItem(label, code)
+            self.status_filter.currentIndexChanged.connect(lambda *_: self._populate_table())
             self.search_edit = QLineEdit()
             self.search_edit.setPlaceholderText("Filter by ID, English, Japanese, or Arabic text…")
             self.search_edit.textChanged.connect(lambda *_: self._populate_table())
+            self.next_untranslated_button = QPushButton("Next Untranslated")
+            self.next_untranslated_button.clicked.connect(lambda: self.jump_to_next_untranslated())
+            self.remaining_badge_label = QLabel("Remaining to review: 0 / 0")
+            self.remaining_badge_label.setStyleSheet(
+                "border: 1px solid #385366; background: #10202e; padding: 3px 8px; border-radius: 4px; color: #ffbe6f;"
+            )
             filter_row.addWidget(QLabel("Category:"))
             filter_row.addWidget(self.category_filter)
+            filter_row.addWidget(QLabel("Status:"))
+            filter_row.addWidget(self.status_filter)
             filter_row.addWidget(QLabel("Search:"))
             filter_row.addWidget(self.search_edit, 1)
+            filter_row.addWidget(self.next_untranslated_button)
+            filter_row.addWidget(self.remaining_badge_label)
             outer.addLayout(filter_row)
 
             self.table = QTableWidget(0, 7)
@@ -8438,6 +8627,40 @@ def _qt_types():
             idx = self.category_filter.findData(category)
             self.category_filter.setCurrentIndex(max(0, idx))
 
+        def set_status_filter(self, status_code: str):
+            idx = self.status_filter.findData(status_code)
+            if idx < 0:
+                idx = self.status_filter.findText(status_code)
+            self.status_filter.setCurrentIndex(max(0, idx))
+
+        def jump_to_next_untranslated(self) -> str | None:
+            if not self._filtered_indices:
+                return None
+            current = self.table.currentRow()
+            total_visible = len(self._filtered_indices)
+            start = (current + 1) % total_visible if current >= 0 else 0
+            for offset in range(total_visible):
+                trow = (start + offset) % total_visible
+                row = self._rows[self._filtered_indices[trow]]
+                if not row.get("human_approved_arabic_dub", "").strip():
+                    self.table.setCurrentCell(trow, 5)
+                    self.table.scrollToItem(self.table.item(trow, 5))
+                    self._update_preview_for_table_row(trow)
+                    return row["id"]
+            self._update_status("All visible items translated!")
+            return None
+
+        @staticmethod
+        def _row_matches_status(row: dict[str, str], status_code: str) -> bool:
+            if not status_code:
+                return True
+            approved = bool(row.get("human_approved_arabic_dub", "").strip())
+            if status_code == "approved_custom":
+                return approved
+            if status_code in ("needs_translation", "japanese_default"):
+                return not approved
+            return True
+
         def visible_row_ids(self) -> list[str]:
             return [self._rows[idx]["id"] for idx in self._filtered_indices]
 
@@ -8489,10 +8712,13 @@ def _qt_types():
 
         def _populate_table(self):
             cat_filter = self.category_filter.currentData() or ""
+            status_code = self.status_filter.currentData() or ""
             query = self.search_edit.text().strip().casefold()
             self._filtered_indices = []
             for idx, row in enumerate(self._rows):
                 if cat_filter and row["category"] != cat_filter:
+                    continue
+                if not self._row_matches_status(row, status_code):
                     continue
                 if query and not any(query in row[col].casefold() for col in ARABIC_MOVES_UI_REVIEW_COLUMNS):
                     continue
@@ -8554,10 +8780,12 @@ def _qt_types():
 
         def _update_status(self, prefix: str | None = None):
             approved = len(self.approved_rows())
+            remaining = len(self._rows) - approved
+            self.remaining_badge_label.setText(f"Remaining to review: {remaining} / {len(self._rows)}")
             base = (
                 f"{len(self._rows)} entries ({len(self._filtered_indices)} shown) · "
                 f"{approved} approved Arabic override(s) · "
-                f"{len(self._rows) - approved} empty (defaults preserved)."
+                f"{remaining} empty (defaults preserved)."
             )
             self.status_label.setText(f"{prefix} · {base}" if prefix else base)
             self.refresh_readiness()
@@ -9267,6 +9495,7 @@ def _qt_types():
                                             ("Classic Mod Wizard…", "", self.open_classic_mod_wizard),
                                             ("Mod Diff / Change Summary…", "", self.open_mod_diff_summary),
                                             ("Export Shareable Package…", "", self.export_shareable_package),
+                                            ("Import Shareable Package…", "", self.import_shareable_package),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -9356,6 +9585,11 @@ def _qt_types():
         def export_shareable_package(self, source_dir=None, out_path=None, *, format: str = "zip", dry_run=False):
             return self.exporter_tab.export_shareable_package(
                 source_dir=source_dir, out_path=out_path, format=format, dry_run=dry_run
+            )
+
+        def import_shareable_package(self, pkg_path=None, dest_dir=None, *, dry_run=False):
+            return self.exporter_tab.import_shareable_package(
+                pkg_path=pkg_path, dest_dir=dest_dir, dry_run=dry_run
             )
 
         def restore_backup_for_file(self, target_path=None, backup_path=None):

@@ -1141,6 +1141,30 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_imports_verified_shareable_zip_and_updates_review_widget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            src = root / "rebirth_share_src"
+            window.open_template_gallery(
+                preset_id="classic_arabic_dub_kit",
+                dest_dir=str(src),
+                dry_run=True,
+            )
+            zip_out = root / "rebirth_pkg.zip"
+            window.export_shareable_package(src, zip_out, format="zip", dry_run=True)
+
+            imported_dir = root / "rebirth_imported_pack"
+            res = window.import_shareable_package(zip_out, imported_dir, dry_run=True)
+            self.assertTrue(res["sha256_verified"])
+            self.assertTrue(res["validator_report"]["valid"])
+            self.assertEqual(window.last_exported_mod_dir, imported_dir)
+            self.assertIsNotNone(window.arabic_review_widget)
+            self.assertIn("Remaining to review:", window.arabic_review_widget.remaining_badge_label.text())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

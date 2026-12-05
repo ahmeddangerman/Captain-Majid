@@ -352,6 +352,8 @@ class Editor(QMainWindow):
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
         self.share_export_button.clicked.connect(lambda: self.export_shareable_package())
+        self.share_import_button = QPushButton("Import Shareable…")
+        self.share_import_button.clicked.connect(lambda: self.import_shareable_package())
         self.preview_classic_button = QPushButton("Preview in Classic")
         self.preview_classic_button.clicked.connect(self.preview_classic)
         mod_actions.addWidget(self.validate_script_button)
@@ -369,6 +371,7 @@ class Editor(QMainWindow):
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
+        mod_actions.addWidget(self.share_import_button)
         mod_actions.addWidget(self.mod_wizard_button)
         mod_actions.addWidget(self.preview_classic_button)
         form_layout.addLayout(mod_actions)
@@ -1253,6 +1256,32 @@ class Editor(QMainWindow):
                 return None
             dest = chosen
         res = studio.export_shareable_mod_package(src, dest, format=format)
+        self.status.setText(res["summary"])
+        return res
+
+    def import_shareable_package(self, pkg_path=None, dest_dir=None, *, dry_run=False):
+        src = pkg_path
+        if src is None or isinstance(src, bool):
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, "Import Shareable Mod Package (.zip)", str(ROOT), "ZIP Archive (*.zip)"
+            )
+            if not chosen:
+                chosen = QFileDialog.getExistingDirectory(self, "Or choose Shareable Mod folder", str(ROOT))
+            if not chosen:
+                return None
+            src = chosen
+        dest = dest_dir
+        if dest is None or isinstance(dest, bool):
+            parent = QFileDialog.getExistingDirectory(self, "Choose parent folder for extracted Classic Mod Pack", str(ROOT))
+            if not parent:
+                return None
+            stem = Path(src).stem if Path(src).is_file() else Path(src).name
+            dest = str(Path(parent) / f"{stem}-imported")
+        res = studio.import_shareable_mod_package(src, dest)
+        self.import_classic_mod(res["dest_dir"])
+        if res.get("review_csv"):
+            widget = self.ensure_arabic_moves_review_widget(res["review_csv"])
+            widget.refresh_readiness(dub_template_path=res.get("dub_template_csv"))
         self.status.setText(res["summary"])
         return res
 

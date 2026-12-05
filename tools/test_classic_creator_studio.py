@@ -1836,6 +1836,74 @@ class Block39DiffAndShareableExportTests(unittest.TestCase):
             self.assertTrue(validator.validate_pack(extract_dir)["valid"])
 
 
+@unittest.skipIf(studio is None, "classic_creator_studio failed to import")
+class Block41ShareableImportTests(unittest.TestCase):
+    def test_import_shareable_mod_package_zip_and_folder_verifies_sha256_and_opens_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src_dir = root / "source_kit"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", src_dir)
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(src_dir / "arabic_moves_and_ui_review.csv")
+            rev_rows[0]["human_approved_arabic_dub"] = "ضربة الاستيراد الآمن"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, src_dir / "arabic_moves_and_ui_review.csv")
+            studio.export_approved_arabic_dub_overrides(rev_rows, src_dir)
+
+            zip_pkg = root / "shareable.zip"
+            studio.export_shareable_mod_package(src_dir, zip_pkg, format="zip")
+            folder_pkg = root / "shareable_folder"
+            studio.export_shareable_mod_package(src_dir, folder_pkg, format="folder")
+
+            zip_dest = root / "imported_from_zip"
+            zip_res = studio.import_shareable_mod_package(zip_pkg, zip_dest)
+            self.assertTrue(zip_res["sha256_verified"])
+            self.assertGreaterEqual(zip_res["verified_file_count"], 5)
+            self.assertTrue(zip_res["validator_report"]["valid"])
+            self.assertTrue(zip_res["readiness"]["ok"])
+            self.assertEqual(zip_res["readiness"]["totals"]["approved_custom"], 1)
+
+            folder_dest = root / "imported_from_folder"
+            folder_res = studio.import_shareable_mod_package(folder_pkg, folder_dest)
+            self.assertTrue(folder_res["sha256_verified"])
+            self.assertTrue(folder_res["validator_report"]["valid"])
+            self.assertEqual(folder_res["bundle"]["project"].manifest.to_dict()["pack_id"], "studio.template.arabic_dub")
+
+    def test_import_shareable_mod_package_rejects_zip_slip_and_sha256_tamper(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # 1. Zip Slip relative traversal (`../../evil.txt`).
+            slip_zip = root / "zip_slip.zip"
+            with zipfile.ZipFile(slip_zip, "w") as zf:
+                zf.writestr("../../evil.txt", "pwned")
+            slip_dest = root / "slip_out"
+            with self.assertRaises(studio.ValidationError):
+                studio.import_shareable_mod_package(slip_zip, slip_dest)
+            self.assertFalse(slip_dest.exists())
+            self.assertFalse((root / "evil.txt").exists())
+
+            # 2. Drive/absolute traversal inside zip (`C:/abs.txt`).
+            abs_zip = root / "abs_slip.zip"
+            with zipfile.ZipFile(abs_zip, "w") as zf:
+                zf.writestr("C:/abs.txt", "pwned")
+            abs_dest = root / "abs_out"
+            with self.assertRaises(studio.ValidationError):
+                studio.import_shareable_mod_package(abs_zip, abs_dest)
+            self.assertFalse(abs_dest.exists())
+
+            # 3. Tampered file fails SHA256SUMS.txt verification cleanly before creating destination.
+            src_dir = root / "valid_src"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", src_dir)
+            share_folder = root / "tampered_share"
+            studio.export_shareable_mod_package(src_dir, share_folder, format="folder")
+            (share_folder / "README.md").write_text("tampered content!", encoding="utf-8")
+            tamper_dest = root / "tamper_out"
+            with self.assertRaises(studio.ValidationError) as ctx:
+                studio.import_shareable_mod_package(share_folder, tamper_dest)
+            self.assertIn("SHA256SUMS.txt mismatch", str(ctx.exception))
+            self.assertFalse(tamper_dest.exists())
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -2635,6 +2703,48 @@ class QtSmokeTests(unittest.TestCase):
             folder_res = window.export_shareable_package(dest, folder_out, format="folder", dry_run=True)
             self.assertTrue(folder_res["validator_report"]["valid"])
             self.assertTrue(validator.validate_pack(folder_out)["valid"])
+
+    def test_qt_block41_shareable_import_and_translator_status_filter_jump(self):
+        window = self.window
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "src_for_share"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", src)
+            zip_pkg = root / "pkg_to_import.zip"
+            studio.export_shareable_mod_package(src, zip_pkg, format="zip")
+
+            imported_dest = root / "imported_workspace_pack"
+            res = window.import_shareable_package(zip_pkg, imported_dest, dry_run=True)
+            self.assertTrue(res["sha256_verified"])
+            self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], "studio.template.arabic_dub")
+
+            window.tabs.setCurrentWidget(window.arabic_review_tab)
+            widget = window.arabic_review_tab.review_widget
+            total = len(widget.rows())
+            self.assertGreaterEqual(total, 60)
+            self.assertIn(f"Remaining to review: {total} / {total}", widget.remaining_badge_label.text())
+
+            # Approve first 2 rows (`move_drive_shot`, `move_twin_shot`) and verify counters & filters.
+            widget.set_row_approval("move_drive_shot", "التسديدة اللولبية ١")
+            widget.set_row_approval("move_twin_shot", "التسديدة المزدوجة ٢")
+            self.assertIn(f"Remaining to review: {total - 2} / {total}", widget.remaining_badge_label.text())
+
+            widget.set_status_filter("approved_custom")
+            self.assertEqual(widget.visible_row_ids(), ["move_drive_shot", "move_twin_shot"])
+
+            widget.set_status_filter("japanese_default")
+            self.assertEqual(len(widget.visible_row_ids()), total - 2)
+
+            widget.set_status_filter("needs_translation")
+            self.assertEqual(len(widget.visible_row_ids()), total - 2)
+
+            # Switch back to All, position on row 0 (`move_drive_shot`, approved), and jump to Next Untranslated!
+            widget.set_status_filter("")
+            widget.table.setCurrentCell(0, 5)
+            jumped1 = widget.jump_to_next_untranslated()
+            self.assertEqual(jumped1, "move_golden_combi")
+            jumped2 = widget.jump_to_next_untranslated()
+            self.assertEqual(jumped2, "move_tiger_shot")
 
 
 if __name__ == "__main__":
