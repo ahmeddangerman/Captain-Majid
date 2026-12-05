@@ -2,9 +2,12 @@
 #include "captain/ai_action_candidate.hpp"
 #include "captain/boundary_restart_content.hpp"
 #include "captain/classic_agy_difficulty_profiles.hpp"
+#include "captain/classic_agy_event_triggers.hpp"
 #include "captain/classic_agy_logic_rules.hpp"
 #include "captain/classic_agy_replay_theater.hpp"
 #include "captain/classic_agy_save_slots.hpp"
+#include "captain/classic_agy_script_vm.hpp"
+#include "captain/classic_agy_story_dialogue.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_direct_keeper_session.hpp"
@@ -2708,6 +2711,319 @@ void test_rival_ai_invalid_bounds_and_session_atomicity(const EnduranceFixture& 
             "step_match did not reject corrupt ball_cell >= 240 atomically");
 }
 
+void test_multistep_runtime_modes_and_match_client_rollback(const EnduranceFixture& fx) {
+    auto ai = make_rival_ai_tables();
+    auto dk_src = make_rival_direct_keeper_source();
+
+    auto dk_content = std::make_unique<MatchContent>(fx.match_content);
+    dk_content->data = *fx.match_content.data;
+    static_cast<PlayerProfileMappings&>(dk_content->data->field_players) = ai->profiles;
+    static_cast<PlayerProfileMappings&>(dk_content->data->goalkeepers) = ai->profiles;
+    dk_content->data->ai_field_choice = ai->field;
+    dk_content->data->ai_area_choice = ai->area;
+    auto keeper_ptr = std::make_shared<AiKeeperContent>(ai->keeper);
+    keeper_ptr->team_id = 3u;
+    dk_content->data->ai_keeper_choice = std::move(keeper_ptr);
+
+    // 1. Original-backed mode: multi-step client_input trajectory + CMJMATCH rollback & replay parity.
+    {
+        auto cfg = std::make_unique<MatchConfig>();
+        cfg->mode = MatchTimingMode::original_backed;
+        cfg->seed = 0u;
+        cfg->random_values_known = true;
+        cfg->initial = *dk_src;
+        cfg->retained_defense_action = dk_src->keeper_menu_action;
+        cfg->ball_fraction = MatchBallFraction{17u, 211u};
+
+        auto run_a = std::make_unique<MatchStepResult>(create_match(*cfg, *dk_content));
+        auto run_b = std::make_unique<MatchStepResult>(create_match(*cfg, *dk_content));
+        require(!run_a->unsupported && !run_b->unsupported &&
+                    serialize_runtime(run_a->state, 11u) == serialize_runtime(run_b->state, 11u),
+                "original_backed create_match parity drifted");
+
+        // Step 1: C54B selector2 -> direct_keeper_menu_pending.
+        const auto ev_a1 = client_input(run_a->state, 0u, 0u);
+        const auto ev_b1 = client_input(run_b->state, 0u, 0u);
+        *run_a = *step_match_heap(run_a->state, ev_a1, *dk_content);
+        *run_b = *step_match_heap(run_b->state, ev_b1, *dk_content);
+        require(!run_a->unsupported && !run_b->unsupported &&
+                    run_a->state.session.phase == FieldSessionPhase::direct_keeper_menu_pending &&
+                    serialize_runtime(run_a->state, 11u) == serialize_runtime(run_b->state, 11u),
+                "original_backed multi-step AI selector2 parity drifted");
+
+        // Save checkpoint, reload, verify byte-for-byte continuity & identical step 2 behavior.
+        const auto checkpoint_bytes = serialize_runtime(run_a->state, 11u);
+        auto restored = roundtrip_runtime(run_a->state, 11u);
+        require(serialize_runtime(*restored, 11u) == checkpoint_bytes &&
+                    classic_host_can_step(restored->session, 0u),
+                "original_backed CMJMATCH checkpoint rollback failed");
+
+        const auto ev_a2 = client_input(run_a->state, 0u, 0u);
+        const auto ev_r2 = client_input(*restored, 0u, 0u);
+        const auto step_a2 = step_match_heap(run_a->state, ev_a2, *dk_content);
+        const auto step_r2 = step_match_heap(*restored, ev_r2, *dk_content);
+        require(step_a2->unsupported == step_r2->unsupported &&
+                    serialize_runtime(step_a2->state, 11u) == serialize_runtime(step_r2->state, 11u),
+                "Rollback continuation diverged from original_backed run");
+    }
+
+    // 2. Provisional-demo mode + ClientButtons edge tracking + stage-boundary continuity across stages 0/16/33.
+    {
+        ClientButtons buttons;
+        buttons.press(0x01u);
+        const auto s1 = buttons.take();
+        const auto s2 = buttons.take();
+        require(s1.held == 0x01u && s1.pressed == 0x01u && s2.held == 0x01u && s2.pressed == 0x00u,
+                "ClientButtons edge-trigger pressed invariant failed");
+        buttons.cancel(0x01u);
+        const auto s3 = buttons.take();
+        require(s3.held == 0x00u && s3.pressed == 0x00u, "ClientButtons cancel failed");
+
+        for (std::uint8_t stage : {std::uint8_t{0}, std::uint8_t{16}, std::uint8_t{33}}) {
+            auto stage_mc = std::make_unique<MatchContent>(*dk_content);
+            stage_mc->data = select_classic_fixture_content(*fx.match_content.data, stage);
+            stage_mc->period_transition = ClassicPeriodSessionInput{};
+            stage_mc->period_transition->finished_period = ClassicMatchPeriod::first_half;
+            stage_mc->period_transition->original = ClassicOriginalPeriodContext{
+                0u, static_cast<std::uint8_t>(stage + 3u), 0u, std::uint8_t{0}};
+
+            auto rt_a = make_period_end_runtime(stage, 2u, 1u);
+            auto rt_b = make_period_end_runtime(stage, 2u, 1u);
+            const auto id_byte = static_cast<std::uint8_t>(stage + 1u);
+            for (unsigned tick = 0; tick < 4u; ++tick) {
+                const auto kind = is_placeholder_presentation_pending(rt_a->session)
+                                      ? MatchInputKind::presentation_complete
+                                      : MatchInputKind::tick;
+                const auto res_a = step_match_heap(
+                    *rt_a, {kind, rt_a->last_sequence + 1u, 0u, 0u}, *stage_mc);
+                const auto res_b = step_match_heap(
+                    *rt_b, {kind, rt_b->last_sequence + 1u, 0u, 0u}, *stage_mc);
+                require(res_a->unsupported == res_b->unsupported &&
+                            serialize_runtime(res_a->state, id_byte) == serialize_runtime(res_b->state, id_byte),
+                        "Multi-step period trajectory drifted across identical provisional_demo runs");
+                *rt_a = res_a->state;
+                *rt_b = res_b->state;
+                if (res_a->period_resolution.has_value()) {
+                    break;
+                }
+            }
+            (void)roundtrip_runtime(*rt_a, id_byte);
+        }
+    }
+}
+
+void test_story_trigger_and_script_vm_determinism_and_bounds() {
+    // 1. ClassicStoryScript + Arabic BiDi + ClassicCutsceneRunner binary checkpoint determinism & atomicity.
+    {
+        ClassicStoryScript script{};
+        script.script_id = "wave_o_story";
+        script.entry_scene_id = "intro";
+
+        ClassicStoryScene intro{};
+        intro.scene_id = "intro";
+        intro.background_key = "stadium_night";
+        intro.skippable = true;
+        ClassicDialogueLine line0{};
+        line0.speaker = {"Tsubasa", u8"ماجد", "翼"};
+        line0.body = {"Half 1 score 2-1!", u8"الشوط 1 النتيجة 2-1 الآن!", "前半 2-1！"};
+        line0.choices = {
+            {"c_attack", {"Attack", u8"هجوم", "攻撃"}, "branch_attack"},
+            {"c_defend", {"Defend", u8"دفاع", "守備"}, "branch_defend"},
+        };
+        intro.lines.push_back(line0);
+
+        ClassicStoryScene branch_a{};
+        branch_a.scene_id = "branch_attack";
+        branch_a.lines.push_back(ClassicDialogueLine{
+            {}, {}, {}, ClassicPortraitSlot::left, {}, {}, false, 0u,
+            {"Coach", u8"المدرب", "監督"}, {"Drive Shot ready!", u8"الرمية الملتهبة جاهزة!", "ドライブシュート！"}, {}});
+        ClassicStoryScene branch_b{};
+        branch_b.scene_id = "branch_defend";
+        branch_b.lines.push_back(branch_a.lines[0]);
+
+        script.scenes = {intro, branch_a, branch_b};
+        validate_classic_story_script(script);
+
+        const auto json = serialize_classic_story_script_json(script);
+        const auto reparsed = parse_classic_story_script_json(json);
+        require(reparsed.scenes.size() == 3u && reparsed.entry_scene_id == "intro",
+                "ClassicStoryScript JSON roundtrip mismatch");
+
+        const auto bidi = reorder_bidi_visual_line_utf8(u8"الشوط 1 - النتيجة 2-1", true);
+        require(bidi.find("2-1") != std::string::npos,
+                "Arabic RTL BiDi reordering corrupted embedded LTR score 2-1");
+
+        ClassicTypewriterConfig tw{1u, 4u, ClassicSkipPolicy::never};
+        ClassicCutsceneRunner r1(script, ClassicLanguage::arabic, ClassicDialogueLayoutConfig{}, tw);
+        ClassicCutsceneRunner r2(script, ClassicLanguage::arabic, ClassicDialogueLayoutConfig{}, tw);
+        r1.confirm(); // instant reveal page
+        r2.confirm();
+        r1.select_choice(1u);
+        r2.select_choice(1u);
+        const auto saved_bin = r1.save_binary_state();
+        r1.confirm();
+        r2.confirm();
+        require(r1.state().current_scene_id == "branch_defend" &&
+                    r1.save_binary_state() == r2.save_binary_state(),
+                "ClassicCutsceneRunner branching replay drifted");
+
+        r1.restore_binary_state(saved_bin);
+        require(r1.state().current_scene_id == "intro" && r1.state().selected_choice_index == 1u,
+                "ClassicCutsceneRunner binary restore rollback failed");
+        require(!r1.skip_all() && r1.state().current_scene_id == "intro",
+                "Disallowed skip_all altered cutscene state");
+        expect_invalid([&] { r1.select_choice(99u); }, "Out-of-range choice index accepted");
+        expect_invalid([&] {
+            (void)deserialize_classic_cutscene_state(std::vector<std::uint8_t>{1u, 2u, 3u});
+        }, "Corrupt binary cutscene state accepted");
+    }
+
+    // 2. ClassicEventTriggerGraph: priority evaluation, cooldowns, JSON/binary roundtrip, atomic failures.
+    {
+        ClassicEventTriggerGraph graph{};
+        graph.graph_id = "wave_o_triggers";
+
+        ClassicTriggerRule r_goal{};
+        r_goal.rule_id = "boost_shot";
+        r_goal.priority = 100;
+        r_goal.fire_policy = ClassicFirePolicy::cooldown_ticks;
+        r_goal.cooldown_ticks = 3u;
+        r_goal.when = ClassicTriggerCondition::make_all_of({
+            ClassicTriggerCondition::make_period_equals(1u),
+            ClassicTriggerCondition::make_ball_in_zone(ClassicBallZoneCondition{48, 208, 80, 176}),
+            ClassicTriggerCondition::make_score_state(
+                ClassicScoreStateCondition{std::nullopt, std::nullopt, ClassicComparisonOp::le, -1}),
+        });
+        r_goal.then = {
+            ClassicTriggerAction::modify_actor_stat(10u, ClassicActorStatKind::shot_power_bonus, 15, 0, 30),
+            ClassicTriggerAction::unlock_or_lock_special_move(10u, "drive_shot", true),
+            ClassicTriggerAction::switch_audio_track("comeback_bgm"),
+            ClassicTriggerAction::switch_shader_preset("retro_crt"),
+            ClassicTriggerAction::complete_objective("rally", 250u, {"Rally", u8"عودة", "反撃"}),
+        };
+        graph.rules.push_back(r_goal);
+        validate_trigger_graph(graph);
+
+        const auto tjson = to_json(graph);
+        const auto parsed_graph = parse_trigger_graph_json(tjson);
+        require(parsed_graph == graph, "ClassicEventTriggerGraph JSON roundtrip mismatch");
+
+        auto rt_a = graph.create_runtime_state();
+        auto rt_b = graph.create_runtime_state();
+        ClassicMatchObservation obs{};
+        obs.event = ClassicMatchEventKind::kickoff;
+        obs.period = 1u;
+        obs.clock_ticks = 10u;
+        obs.tick_advance = 1u;
+        obs.home_goals = 0u;
+        obs.away_goals = 1u;
+        obs.ball_x = 120;
+        obs.ball_y = 124;
+
+        const auto eff_a = evaluate_triggers(graph, obs, rt_a);
+        const auto eff_b = evaluate_triggers(parsed_graph, obs, rt_b);
+        require(eff_a == eff_b && eff_a.size() == 5u && rt_a == rt_b &&
+                    rt_a.rule_cooldown_remaining("boost_shot") == 3u && rt_a.awarded_xp_total == 250u,
+                "Trigger graph evaluation determinism or reward/cooldown invariant failed");
+
+        // Cooldown decay + binary rollback.
+        const auto trig_bin = rt_a.serialize_state();
+        obs.tick_advance = 1u;
+        const auto blocked = evaluate_triggers(graph, obs, rt_a);
+        require(blocked.empty() && rt_a.rule_cooldown_remaining("boost_shot") == 2u,
+                "Trigger cooldown did not block or decrement cleanly");
+        rt_a = ClassicTriggerRuntimeState::deserialize_state(trig_bin);
+        require(rt_a.rule_cooldown_remaining("boost_shot") == 3u,
+                "Trigger runtime binary rollback failed");
+
+        expect_invalid([&] { (void)parse_trigger_graph_json("{not valid json"); },
+                       "Invalid trigger JSON accepted");
+        expect_invalid([&] {
+            (void)ClassicTriggerRuntimeState::deserialize_state(std::vector<std::uint8_t>{9u, 8u});
+        }, "Corrupt trigger binary accepted");
+    }
+
+    // 3. captain::agy::ScriptHookRegistry: fixed-point scaling, JSON fingerprint, and loop-budget protection.
+    {
+        using namespace captain::agy;
+        ScriptPack pack{};
+        pack.variables = {
+            {"shot_pwr", ScriptType::integer, 0, 999, 120, false},
+            {"stamina_pct", ScriptType::integer, 0, 100, 80, true},
+            {"bonus", ScriptType::integer, 0, 2000, 0, true},
+        };
+        pack.scripts = {
+            ScriptEntry{
+                "rule_scale",
+                ScriptHook::on_shot_compare,
+                true,
+                "bonus = scale(shot_pwr, 12500bp); stamina_pct = clamp(stamina_pct - 10, 0, 100);",
+            },
+        };
+
+        std::string json;
+        ScriptError err;
+        require(script_pack_to_json(pack, json, err) && err.code == ScriptErrorCode::none,
+                "script_pack_to_json failed on valid pack");
+
+        ScriptPack reloaded;
+        require(script_pack_from_json(json, reloaded, err) && reloaded.scripts.size() == 1u,
+                "script_pack_from_json roundtrip failed");
+
+        std::uint64_t fp_a = 0u;
+        std::uint64_t fp_b = 0u;
+        require(active_script_fingerprint(pack, fp_a, err) &&
+                    active_script_fingerprint(reloaded, fp_b, err) &&
+                    fp_a == fp_b && fp_a != 0u,
+                "ScriptPack fingerprint drifted across JSON roundtrip");
+
+        ScriptHookRegistry reg_a;
+        ScriptHookRegistry reg_b;
+        require(reg_a.load(pack, err) && reg_b.load(reloaded, err) &&
+                    reg_a.fingerprint() == fp_a && reg_b.fingerprint() == fp_a,
+                "ScriptHookRegistry load failed");
+
+        ScriptContext ctx_a;
+        ScriptContext ctx_b;
+        require(make_script_context(reg_a.variables(), ctx_a, err) &&
+                    make_script_context(reg_b.variables(), ctx_b, err),
+                "make_script_context failed");
+        const auto run_a = reg_a.run(ScriptHook::on_shot_compare, ctx_a, 10000u);
+        const auto run_b = reg_b.run(ScriptHook::on_shot_compare, ctx_b, 10000u);
+        require(run_a.ok && run_b.ok && run_a.instructions == run_b.instructions &&
+                    ctx_a.values == ctx_b.values &&
+                    ctx_a.values[0] == 150 && ctx_a.values[2] == 70,
+                "ScriptHookRegistry evaluation determinism or fixed-point scaling failed");
+
+        // Loop-budget protection & runtime failure atomicity (context unchanged on budget_exceeded / div-by-zero).
+        const std::vector<ScriptVariable> loop_vars{
+            {"counter", ScriptType::integer, 0, 10000000, 5, true},
+        };
+        ScriptProgram loop_prog;
+        require(compile_script("while (counter < 1000000) { counter = counter + 1; }", loop_vars, loop_prog, err) &&
+                    validate_script_bytecode(loop_prog, err),
+                "Failed to compile bounded loop script");
+        ScriptContext loop_ctx;
+        require(make_script_context(loop_vars, loop_ctx, err), "make_script_context failed for loop");
+        const auto before_loop_values = loop_ctx.values;
+        const auto budget_res = run_script(loop_prog, loop_ctx, 200u);
+        require(!budget_res.ok && budget_res.error.code == ScriptErrorCode::budget_exceeded &&
+                    loop_ctx.values == before_loop_values,
+                "Script VM loop-budget overflow mutated context or succeeded");
+
+        ScriptProgram div_prog;
+        require(compile_script("counter = 10 / (counter - 5);", loop_vars, div_prog, err),
+                "Failed to compile division script");
+        const auto div_res = run_script(div_prog, loop_ctx, 1000u);
+        require(!div_res.ok && div_res.error.code == ScriptErrorCode::division_by_zero &&
+                    loop_ctx.values == before_loop_values,
+                "Script VM division by zero mutated context or succeeded");
+
+        require(!script_pack_from_json("{invalid", reloaded, err) && reloaded.scripts.size() == 1u,
+                "Invalid JSON mutated existing ScriptPack");
+    }
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -2728,6 +3044,8 @@ void run_all_checks() {
     test_field_duel_exhaustion_and_custom_ruleset_scaling_invariants();
     test_rival_ai_field_area_decision_determinism(*fx);
     test_rival_ai_invalid_bounds_and_session_atomicity(*fx);
+    test_multistep_runtime_modes_and_match_client_rollback(*fx);
+    test_story_trigger_and_script_vm_determinism_and_bounds();
 }
 
 } // namespace
