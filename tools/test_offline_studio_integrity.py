@@ -434,6 +434,85 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertFalse(val_bad["valid"])
             self.assertGreaterEqual(len(val_bad["errors"]), 1)
 
+    def test_block47_story_branch_graph_analysis(self) -> None:
+        starter_story = REPO_ROOT / "examples" / "classic_mod_kit" / "story_pack.json"
+        healthy = studio.analyze_story_branch_graph(starter_story)
+        self.assertTrue(healthy["ok"], healthy["summary"])
+        self.assertEqual(healthy["errors"], 0)
+        self.assertEqual(healthy["orphan_scenes"], [])
+        self.assertEqual(healthy["broken_targets"], [])
+        self.assertEqual(healthy["cycle_traps"], [])
+        self.assertGreaterEqual(healthy["node_count"], 2)
+
+        def _line(en_text: str, choices: list[dict] | None = None) -> dict:
+            return {
+                "speaker": {"en": "Hero", "ar": "البطل", "ja": "翼"},
+                "body": {"en": en_text, "ar": "نص تجريبي", "ja": "テスト"},
+                "choices": choices or [],
+            }
+
+        # Orphan scene detection (strict_orphans=True flags error; default flags warning)
+        orphan_doc = {
+            "entry_scene_id": "start",
+            "scenes": [
+                {"scene_id": "start", "lines": [_line("Start")]},
+                {"scene_id": "orphan_node", "lines": [_line("Orphan")]},
+            ],
+        }
+        orphan_rep = studio.analyze_story_branch_graph(orphan_doc, strict_orphans=True)
+        self.assertFalse(orphan_rep["ok"])
+        self.assertEqual(orphan_rep["orphan_scenes"], ["orphan_node"])
+        self.assertIn("STORY_ORPHAN_SCENE", {f["code"] for f in orphan_rep["findings"]})
+
+        # Broken branch target detection
+        broken_doc = {
+            "entry_scene_id": "start",
+            "scenes": [
+                {
+                    "scene_id": "start",
+                    "lines": [
+                        _line(
+                            "Choose",
+                            [{"choice_id": "c1", "label": {"en": "Go", "ar": "انطلق", "ja": "進む"}, "next_scene_id": "missing_target"}],
+                        )
+                    ],
+                }
+            ],
+        }
+        broken_rep = studio.analyze_story_branch_graph(broken_doc)
+        self.assertFalse(broken_rep["ok"])
+        self.assertIn("STORY_BROKEN_TARGET", {f["code"] for f in broken_rep["findings"]})
+        self.assertEqual(broken_rep["broken_targets"][0]["target_id"], "missing_target")
+
+        # Infinite cycle-only trap detection
+        cycle_doc = {
+            "entry_scene_id": "loop_a",
+            "scenes": [
+                {
+                    "scene_id": "loop_a",
+                    "lines": [
+                        _line(
+                            "A",
+                            [{"choice_id": "ab", "label": {"en": "To B", "ar": "إلى ب", "ja": "Bへ"}, "next_scene_id": "loop_b"}],
+                        )
+                    ],
+                },
+                {
+                    "scene_id": "loop_b",
+                    "lines": [
+                        _line(
+                            "B",
+                            [{"choice_id": "ba", "label": {"en": "To A", "ar": "إلى أ", "ja": "Aへ"}, "next_scene_id": "loop_a"}],
+                        )
+                    ],
+                },
+            ],
+        }
+        cycle_rep = studio.analyze_story_branch_graph(cycle_doc)
+        self.assertFalse(cycle_rep["ok"])
+        self.assertEqual(cycle_rep["cycle_traps"], ["loop_a", "loop_b"])
+        self.assertIn("STORY_CYCLE_TRAP", {f["code"] for f in cycle_rep["findings"]})
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
