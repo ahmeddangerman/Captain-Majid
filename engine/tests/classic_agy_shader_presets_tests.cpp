@@ -2030,6 +2030,35 @@ void test_block44_rich_save_browser_cards() {
     CHECK(c3_ja.stage_cup_text.find(L"34/34") != std::wstring::npos);
 }
 
+void test_block46_rich_mod_browser_cards() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    auto& mb = extras.mutable_mod_browser();
+    const auto empty_root = std::filesystem::path("nonexistent_mod_root_block46_test");
+    mb.open_preview(extras, empty_root, captain::ClassicLanguage::english);
+    CHECK(mb.active() && !mb.entries().empty());
+
+    const auto def_active = mb.classic_default_card("", captain::ClassicLanguage::english);
+    const auto def_inactive = mb.classic_default_card(mb.entries()[0].pack_id, captain::ClassicLanguage::english);
+    CHECK(def_active.is_classic_default && def_active.is_active && !def_inactive.is_active);
+    CHECK(def_active.status_badge == L"CLASSIC DEFAULTS");
+
+    const auto card_en_active = mb.pack_card_view(0u, mb.entries()[0].pack_id, captain::ClassicLanguage::english);
+    const auto card_en_ready = mb.pack_card_view(0u, "other_pack", captain::ClassicLanguage::english);
+    CHECK(card_en_active.is_active && card_en_active.status_badge == L"ACTIVE");
+    CHECK(!card_en_ready.is_active && card_en_ready.status_badge == L"READY");
+    CHECK(!card_en_active.capability_badges.empty());
+    CHECK(card_en_active.capability_badges.front() == L"Story");
+
+    const auto card_ar = mb.pack_card_view(0u, mb.entries()[0].pack_id, captain::ClassicLanguage::arabic);
+    const auto card_ja = mb.pack_card_view(0u, mb.entries()[0].pack_id, captain::ClassicLanguage::japanese);
+    CHECK(card_ar.right_to_left && card_ar.is_active && card_ar.status_badge == L"\u0645\u0641\u0639\u0651\u0644");
+    CHECK(card_ar.capability_badges.size() == card_en_active.capability_badges.size());
+    CHECK(card_ar.capability_badges.back() == L"\u0642\u0635\u0629");
+    CHECK(!card_ja.right_to_left && !card_ja.title_line.empty() && !card_ja.meta_line.empty());
+}
+
 } // namespace
 
 int main() {
@@ -2057,6 +2086,7 @@ int main() {
         test_block40_player_compare_and_hotkey_footer();
         test_block42_keybind_gamepad_strip();
         test_block44_rich_save_browser_cards();
+        test_block46_rich_mod_browser_cards();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

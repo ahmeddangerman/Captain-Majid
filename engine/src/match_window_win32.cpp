@@ -2075,32 +2075,65 @@ void render_classic_mod_browser_overlay(HDC dc,const App& app,ClassicLanguage la
  fill(dc,bx,by,bw,bh,ink);
  outline(dc,bx,by,bw,bh,gold,3);
  outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
- label(dc,mb.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered);
- const std::wstring active_line=std::wstring(classic_pick(language,L"Active Mod: ",L"\u0627\u0644\u0625\u0636\u0627\u0641\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629: ",L"\u6709\u52B9MOD: "))+
-  (app.mod_manager.has_mod() ? app.mod_manager.active_mod_title(language) : std::wstring(classic_pick(language,L"None (Classic)",L"\u0644\u0627 \u064A\u0648\u062C\u062F (\u0643\u0644\u0627\u0633\u064A\u0643)",L"\u306A\u3057 (\u30AF\u30E9\u30B7\u30C3\u30AF)")));
- label(dc,active_line,bx+22,by+42,bw-44,22,14,RGB(185,224,202),true,centered);
- fill(dc,bx+22,by+68,bw-44,1,RGB(80,104,116));
+ label(dc,mb.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered,true);
+ const auto def_card=mb.classic_default_card(app.mod_manager.has_mod() ? app.mod_manager.manifest().pack_id : std::string{},language);
+ {
+  const int dy=by+46,dh=34;
+  fill(dc,bx+22,dy,bw-44,dh,def_card.is_active ? RGB(20,66,52) : RGB(22,42,56));
+  outline(dc,bx+22,dy,bw-44,dh,def_card.is_active ? RGB(96,214,152) : RGB(72,96,112),1);
+  constexpr int badge_w=156;
+  const int badge_x=rtl ? (bx+28) : (bx+bw-28-badge_w);
+  const int txt_x=rtl ? (badge_x+badge_w+8) : (bx+30);
+  const int txt_w=std::max(100,bw-68-badge_w);
+  fill(dc,badge_x,dy+5,badge_w,dh-10,def_card.is_active ? RGB(24,96,72) : RGB(30,54,70));
+  outline(dc,badge_x,dy+5,badge_w,dh-10,def_card.is_active ? RGB(130,240,180) : RGB(96,124,140),1);
+  label(dc,def_card.status_badge,badge_x+4,dy+8,badge_w-8,dh-16,12,
+        def_card.is_active ? RGB(196,255,220) : RGB(180,204,212),true,centered,true);
+  label(dc,def_card.title_line+L" \u00B7 "+def_card.meta_line,txt_x,dy+8,txt_w,dh-16,13,paper,def_card.is_active,aligned,true);
+ }
  const auto& entries=mb.entries();
  const std::string active_id=app.mod_manager.has_mod() ? app.mod_manager.manifest().pack_id : std::string{};
  if(entries.empty()) {
-  label(dc,mb.empty_hint_text(language),bx+28,by+130,bw-56,48,16,paper,false,centered);
+  label(dc,mb.empty_hint_text(language),bx+28,by+140,bw-56,48,16,paper,false,centered,true);
  } else {
-  const std::size_t first=mb.cursor()>=4u ? std::min<std::size_t>(mb.cursor()-4u,entries.size()-1u) : 0u;
-  const int row_h=44;
-  for(std::size_t idx=first;idx<entries.size() && idx<first+5u;++idx) {
-   const int ry=by+76+static_cast<int>(idx-first)*row_h;
-   const bool sel=(idx==mb.cursor());
-   fill(dc,bx+22,ry,bw-44,row_h-6,sel ? RGB(36,74,94) : RGB(22,48,64));
-   if(sel)outline(dc,bx+22,ry,bw-44,row_h-6,gold,1);
-   const auto line=classic_menu_item_text(mb.format_entry_line(idx,active_id,language),sel,language);
-   label(dc,line,bx+30,ry+3,bw-60,20,14,sel ? gold : paper,sel,aligned);
-   label(dc,mb.format_layers_line(entries[idx],language),bx+30,ry+22,bw-60,16,12,RGB(178,214,196),false,aligned);
+  const std::size_t first=mb.cursor()>=3u ? std::min<std::size_t>(mb.cursor()-3u,entries.size()-1u) : 0u;
+  const int row_h=72;
+  for(std::size_t idx=first;idx<entries.size() && idx<first+4u;++idx) {
+   const int ry=by+88+static_cast<int>(idx-first)*row_h;
+   const auto card=mb.pack_card_view(idx,active_id,language);
+   const bool sel=card.selected;
+   fill(dc,bx+22,ry,bw-44,row_h-6,sel ? RGB(34,74,94) : RGB(22,46,62));
+   outline(dc,bx+22,ry,bw-44,row_h-6,sel ? gold : (card.is_active ? RGB(96,214,152) : RGB(68,94,110)),sel ? 2 : 1);
+   constexpr int badge_w=96;
+   const int badge_x=rtl ? (bx+28) : (bx+bw-28-badge_w);
+   const int tx=rtl ? (badge_x+badge_w+8) : (bx+30);
+   const int tw=std::max(100,bw-68-badge_w);
+   fill(dc,badge_x,ry+6,badge_w,22,card.is_active ? RGB(22,88,64) : RGB(28,54,72));
+   outline(dc,badge_x,ry+6,badge_w,22,card.is_active ? RGB(110,235,168) : RGB(96,124,140),1);
+   label(dc,card.status_badge,badge_x+4,ry+8,badge_w-8,18,12,
+         card.is_active ? RGB(188,255,214) : RGB(185,208,214),true,centered,true);
+   const auto title_txt=classic_menu_item_text(card.title_line,sel,language);
+   label(dc,title_txt,tx,ry+5,tw,20,15,sel ? gold : paper,sel || card.is_active,aligned,true);
+   label(dc,card.meta_line,tx,ry+25,tw,16,12,RGB(178,214,196),false,aligned,true);
+   const int cap_count=static_cast<int>(std::min<std::size_t>(card.capability_badges.size(),6u));
+   if(cap_count>0) {
+    constexpr int cap_w=78,cap_gap=6,cap_h=18;
+    for(int ci=0;ci<cap_count;++ci) {
+     const int px_cap=rtl
+      ? (bx+bw-30-cap_w-ci*(cap_w+cap_gap))
+      : (bx+30+ci*(cap_w+cap_gap));
+     fill(dc,px_cap,ry+43,cap_w,cap_h,RGB(20,56,70));
+     outline(dc,px_cap,ry+43,cap_w,cap_h,RGB(112,174,186),1);
+     label(dc,card.capability_badges[static_cast<std::size_t>(ci)],
+           px_cap+3,ry+44,cap_w-6,cap_h-2,11,RGB(196,238,232),true,centered,true);
+    }
+   }
   }
  }
  if(!mb.status_message().empty()) {
-  label(dc,mb.status_message(),bx+20,by+bh-52,bw-40,20,13,gold,true,centered);
+  label(dc,mb.status_message(),bx+20,by+bh-52,bw-40,20,13,gold,true,centered,true);
  }
- label(dc,mb.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered);
+ label(dc,mb.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered,true);
 }
 bool activate_classic_mod_pack_from_browser(App& app,const std::filesystem::path& dir) {
  const auto lang=app.classic_language;
@@ -4705,7 +4738,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
-  bool launch_save_browser_preview=false;
+  bool launch_save_browser_preview=false,launch_mod_browser_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4748,6 +4781,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-stats-compare" && !launch_stats_compare_preview)launch_stats_compare_preview=true;
    else if(option==L"--preview-keybinds" && !launch_keybinds_preview)launch_keybinds_preview=true;
    else if(option==L"--preview-save-browser" && !launch_save_browser_preview)launch_save_browser_preview=true;
+   else if(option==L"--preview-mod-browser" && !launch_mod_browser_preview)launch_mod_browser_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4884,6 +4918,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   else if(launch_help_card)app->extras.mutable_keybind_help().open();
   else if(launch_stats_drawer)app->extras.mutable_stats_drawer().open();
   else if(launch_mod_browser)app->extras.mutable_mod_browser().open(app->extras,app->mod_manager.mod_root(),app->classic_language);
+  else if(launch_mod_browser_preview)app->extras.mutable_mod_browser().open_preview(app->extras,app->mod_manager.mod_root(),app->classic_language);
   else if(launch_settings_card)app->extras.mutable_settings_card().open();
   if(launch_tactics_preview)app->tactics_overlay=true;
   if(launch_duel_preview)app->extras.mutable_duel_overlay().set_preview_enabled(true);

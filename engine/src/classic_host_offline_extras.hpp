@@ -1207,7 +1207,26 @@ public:
     void open(const ClassicHostOfflineExtras& extras,
               const std::filesystem::path& active_root,
               ClassicLanguage lang);
+    void open_preview(const ClassicHostOfflineExtras& extras,
+                      const std::filesystem::path& active_root,
+                      ClassicLanguage lang);
     void close() noexcept { active_ = false; }
+
+    struct PackCardView {
+        bool selected = false;
+        bool is_active = false;
+        bool is_classic_default = false;
+        bool right_to_left = false;
+        std::wstring title_line{};
+        std::wstring meta_line{};
+        std::wstring status_badge{};
+        std::vector<std::wstring> capability_badges{};
+    };
+
+    PackCardView classic_default_card(std::string_view active_pack_id, ClassicLanguage lang) const;
+    PackCardView pack_card_view(std::size_t index,
+                                std::string_view active_pack_id,
+                                ClassicLanguage lang) const;
 
     void move_cursor(int delta) noexcept {
         if (entries_.empty() || delta == 0) {
@@ -4041,6 +4060,31 @@ inline void ClassicModBrowserOverlay::open(const ClassicHostOfflineExtras& extra
     scan(extras, active_root, lang);
 }
 
+inline std::wstring classic_mod_preview_title(ClassicLanguage lang) {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Classic Mod Starter Kit",
+        L"\u062D\u0632\u0645\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u0644\u0644\u0637\u0648\u0631 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A",
+        L"\u30AF\u30E9\u30B7\u30C3\u30AFMOD\u30B9\u30BF\u30FC\u30BF\u30FC"));
+}
+
+inline void ClassicModBrowserOverlay::open_preview(const ClassicHostOfflineExtras& extras,
+                                                   const std::filesystem::path& active_root,
+                                                   ClassicLanguage lang) {
+    open(extras, active_root, lang);
+    if (entries_.empty()) {
+        ClassicModBrowserEntry kit{};
+        kit.pack_id = "classic_starter_kit";
+        kit.version = "1.0.0";
+        kit.author = "Captain Majid Team";
+        kit.title_en = classic_mod_preview_title(ClassicLanguage::english);
+        kit.title_ar = classic_mod_preview_title(ClassicLanguage::arabic);
+        kit.title_ja = classic_mod_preview_title(ClassicLanguage::japanese);
+        kit.layers = {"Story", "Audio", "Sprites", "Roster", "Shader", "Rules"};
+        entries_.push_back(std::move(kit));
+    }
+}
+
 inline void ClassicModBrowserOverlay::scan(const ClassicHostOfflineExtras& extras,
                                            const std::filesystem::path& active_root,
                                            ClassicLanguage lang) {
@@ -4198,6 +4242,88 @@ inline std::wstring ClassicModBrowserOverlay::format_layers_line(const ClassicMo
         joined += std::wstring(localized_layer(entry.layers[i]));
     }
     return joined;
+}
+
+inline ClassicModBrowserOverlay::PackCardView ClassicModBrowserOverlay::classic_default_card(
+    std::string_view active_pack_id,
+    ClassicLanguage lang) const {
+    PackCardView out{};
+    out.is_classic_default = true;
+    out.is_active = active_pack_id.empty();
+    out.right_to_left = is_classic_rtl(lang);
+    out.title_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Classic Defaults",
+        L"\u0627\u0644\u0648\u0636\u0639 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A",
+        L"\u30AF\u30E9\u30B7\u30C3\u30AF\u6A19\u6E96\u8A2D\u5B9A"));
+    out.meta_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Original Rules & Baseline Assets",
+        L"\u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0648\u0627\u0644\u0623\u0635\u0648\u0644 \u0627\u0644\u0623\u0635\u0644\u064A\u0629",
+        L"\u30AA\u30EA\u30B8\u30CA\u30EB\u30EB\u30FC\u30EB\u30FB\u57FA\u6E96\u30C7\u30FC\u30BF"));
+    out.status_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"CLASSIC DEFAULTS",
+        L"\u0627\u0644\u0648\u0636\u0639 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A",
+        L"\u6A19\u6E96\u8A2D\u5B9A"));
+    return out;
+}
+
+inline ClassicModBrowserOverlay::PackCardView ClassicModBrowserOverlay::pack_card_view(
+    std::size_t index,
+    std::string_view active_pack_id,
+    ClassicLanguage lang) const {
+    PackCardView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    if (index >= entries_.size()) {
+        return out;
+    }
+    const auto& e = entries_[index];
+    out.selected = (index == cursor_);
+    out.is_active = !active_pack_id.empty() && e.pack_id == active_pack_id;
+    out.title_line = e.title_for(lang);
+
+    const std::wstring ver_s = e.version.empty()
+        ? std::wstring{}
+        : (rtl ? (L"\u202Av" + classic_story_utf8_to_wide(e.version) + L"\u202C")
+               : (L"v" + classic_story_utf8_to_wide(e.version)));
+    const std::wstring auth_s = classic_story_utf8_to_wide(e.author);
+    if (!ver_s.empty() && !auth_s.empty()) {
+        out.meta_line = ver_s + L" \u00B7 " + auth_s;
+    } else if (!ver_s.empty()) {
+        out.meta_line = ver_s;
+    } else if (!auth_s.empty()) {
+        out.meta_line = auth_s;
+    } else {
+        out.meta_line = classic_story_utf8_to_wide(e.pack_id);
+    }
+
+    out.status_badge = out.is_active
+        ? std::wstring(ClassicHostOfflineExtras::extras_pick(
+              lang, L"ACTIVE", L"\u0645\u0641\u0639\u0651\u0644", L"\u6709\u52B9"))
+        : std::wstring(ClassicHostOfflineExtras::extras_pick(
+              lang, L"READY", L"\u062C\u0627\u0647\u0632", L"\u5229\u7528\u53EF"));
+
+    const auto localized_layer = [&](std::string_view key) -> std::wstring_view {
+        if (key == "Story") return ClassicHostOfflineExtras::extras_pick(lang, L"Story", L"\u0642\u0635\u0629", L"\u7269\u8A9E");
+        if (key == "Events") return ClassicHostOfflineExtras::extras_pick(lang, L"Events", L"\u0623\u062D\u062F\u0627\u062B", L"\u30A4\u30D9\u30F3\u30C8");
+        if (key == "Scripts") return ClassicHostOfflineExtras::extras_pick(lang, L"Scripts", L"\u0628\u0631\u0645\u062C\u0629", L"\u30B9\u30AF\u30EA\u30D7\u30C8");
+        if (key == "Roster") return ClassicHostOfflineExtras::extras_pick(lang, L"Roster", L"\u062A\u0634\u0643\u064A\u0644\u0629", L"\u9078\u624B");
+        if (key == "Shader") return ClassicHostOfflineExtras::extras_pick(lang, L"Shader", L"\u0645\u0638\u0647\u0631", L"\u30B7\u30A7\u30FC\u30C0\u30FC");
+        if (key == "Audio") return ClassicHostOfflineExtras::extras_pick(lang, L"Audio", L"\u0635\u0648\u062A", L"\u97F3\u58F0");
+        if (key == "Rules") return ClassicHostOfflineExtras::extras_pick(lang, L"Rules", L"\u0642\u0648\u0627\u0639\u062F", L"\u30EB\u30FC\u30EB");
+        if (key == "Sprites") return ClassicHostOfflineExtras::extras_pick(lang, L"Sprites", L"\u0631\u0633\u0648\u0645", L"\u30B9\u30D7\u30E9\u30A4\u30C8");
+        return ClassicHostOfflineExtras::extras_pick(lang, L"Layer", L"\u0637\u0628\u0642\u0629", L"\u30EC\u30A4\u30E4\u30FC");
+    };
+    out.capability_badges.reserve(e.layers.size());
+    for (const auto& layer : e.layers) {
+        out.capability_badges.emplace_back(localized_layer(layer));
+    }
+    if (rtl) {
+        std::reverse(out.capability_badges.begin(), out.capability_badges.end());
+    }
+    return out;
 }
 
 inline bool ClassicSettingsOverlay::adjust_or_activate(int delta,

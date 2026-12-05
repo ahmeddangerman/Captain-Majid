@@ -107,6 +107,7 @@ struct Options {
     bool stats_compare_preview=false;
     bool keybinds_preview=false;
     bool save_browser_preview=false;
+    bool mod_browser_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -160,6 +161,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-save-browser" && !result.save_browser_preview) {
             result.save_browser_preview=true;
+            continue;
+        }
+        if(option=="--preview-mod-browser" && !result.mod_browser_preview) {
+            result.mod_browser_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -657,6 +662,8 @@ void load(Match& match,const Options& options) {
         match.extras.mutable_stats_drawer().open();
     } else if(options.mod_browser) {
         match.extras.mutable_mod_browser().open(match.extras,match.mod_manager.mod_root(),match.language);
+    } else if(options.mod_browser_preview) {
+        match.extras.mutable_mod_browser().open_preview(match.extras,match.mod_manager.mod_root(),match.language);
     } else if(options.settings_card) {
         match.extras.mutable_settings_card().open();
     }
@@ -2346,29 +2353,75 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
         cache.draw_label(renderer,mb.title_text(match.language),"MOD PACK BROWSER",
-                         bx+14,by+10,bw-28,22,17,gold,true,rtl,true,false);
-        const std::wstring active_line=pick_wide(match.language,L"Active Mod: ",L"\u0627\u0644\u0625\u0636\u0627\u0641\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629: ",L"\u6709\u52B9MOD: ")+
-            (match.mod_manager.has_mod() ? match.mod_manager.active_mod_title(match.language)
-             : pick_wide(match.language,L"None (Classic)",L"\u0644\u0627 \u064A\u0648\u062C\u062F (\u0643\u0644\u0627\u0633\u064A\u0643)",L"\u306A\u3057 (\u30AF\u30E9\u30B7\u30C3\u30AF)"));
-        cache.draw_label(renderer,active_line,"Active Mod",bx+16,by+34,bw-32,18,12,
-                         SDL_Color{185,224,202,255},true,rtl,true,false);
-        const auto& entries=mb.entries();
+                         bx+14,by+8,bw-28,22,16,gold,true,rtl,true,false);
         const std::string active_id=match.mod_manager.has_mod() ? match.mod_manager.manifest().pack_id : std::string{};
+        const auto def_card=mb.classic_default_card(active_id,match.language);
+        {
+            const int dy=by+34,dh=26;
+            fill(renderer,bx+16,dy,bw-32,dh,def_card.is_active ? SDL_Color{20,66,52,255} : SDL_Color{22,42,56,255});
+            outline(renderer,{bx+16,dy,bw-32,dh},
+                    def_card.is_active ? SDL_Color{96,214,152,255} : SDL_Color{72,96,112,255});
+            constexpr int badge_w=126;
+            const int badge_x=rtl ? (bx+20) : (bx+bw-20-badge_w);
+            const int txt_x=rtl ? (badge_x+badge_w+8) : (bx+22);
+            const int txt_w=std::max(80,bw-52-badge_w);
+            fill(renderer,badge_x,dy+3,badge_w,dh-6,
+                 def_card.is_active ? SDL_Color{24,96,72,255} : SDL_Color{30,54,70,255});
+            outline(renderer,{badge_x,dy+3,badge_w,dh-6},
+                    def_card.is_active ? SDL_Color{130,240,180,255} : SDL_Color{96,124,140,255});
+            cache.draw_label(renderer,def_card.status_badge,"CLASSIC DEFAULTS",
+                             badge_x+3,dy+5,badge_w-6,dh-10,10,
+                             def_card.is_active ? SDL_Color{196,255,220,255} : SDL_Color{180,204,212,255},
+                             true,rtl,true,false);
+            cache.draw_label(renderer,def_card.title_line+L" \u00B7 "+def_card.meta_line,"Classic Defaults",
+                             txt_x,dy+5,txt_w,dh-10,11,paper,def_card.is_active,rtl,false,false);
+        }
+        const auto& entries=mb.entries();
         if(entries.empty()) {
             cache.draw_label(renderer,mb.empty_hint_text(match.language),"No mod packs found",
                              bx+20,by+100,bw-40,40,14,paper,false,rtl,true,true);
         } else {
-            const std::size_t first=mb.cursor()>=4u ? std::min<std::size_t>(mb.cursor()-4u,entries.size()-1u) : 0u;
-            const int row_h=38;
-            for(std::size_t idx=first;idx<entries.size() && idx<first+5u;++idx) {
-                const int ry=by+58+static_cast<int>(idx-first)*row_h;
-                const bool sel=(idx==mb.cursor());
-                fill(renderer,bx+16,ry,bw-32,row_h-5,sel ? SDL_Color{36,74,94,255} : SDL_Color{22,48,64,255});
-                if(sel)outline(renderer,{bx+16,ry,bw-32,row_h-5},gold);
-                const auto line=classic_menu_item_text(mb.format_entry_line(idx,active_id,match.language),sel,match.language);
-                cache.draw_label(renderer,line,entries[idx].pack_id,bx+22,ry+2,bw-44,17,12,sel ? gold : paper,sel,rtl,false,false);
-                cache.draw_label(renderer,mb.format_layers_line(entries[idx],match.language),"Layers",
-                                 bx+22,ry+19,bw-44,14,10,SDL_Color{178,214,196,255},false,rtl,false,false);
+            const std::size_t first=mb.cursor()>=3u ? std::min<std::size_t>(mb.cursor()-3u,entries.size()-1u) : 0u;
+            const int row_h=54;
+            for(std::size_t idx=first;idx<entries.size() && idx<first+4u;++idx) {
+                const int ry=by+64+static_cast<int>(idx-first)*row_h;
+                const auto card=mb.pack_card_view(idx,active_id,match.language);
+                const bool sel=card.selected;
+                fill(renderer,bx+16,ry,bw-32,row_h-4,sel ? SDL_Color{34,74,94,255} : SDL_Color{22,46,62,255});
+                outline(renderer,{bx+16,ry,bw-32,row_h-4},
+                        sel ? gold : (card.is_active ? SDL_Color{96,214,152,255} : SDL_Color{68,94,110,255}));
+                constexpr int badge_w=78;
+                const int badge_x=rtl ? (bx+20) : (bx+bw-20-badge_w);
+                const int tx=rtl ? (badge_x+badge_w+8) : (bx+22);
+                const int tw=std::max(80,bw-52-badge_w);
+                fill(renderer,badge_x,ry+4,badge_w,18,
+                     card.is_active ? SDL_Color{22,88,64,255} : SDL_Color{28,54,72,255});
+                outline(renderer,{badge_x,ry+4,badge_w,18},
+                        card.is_active ? SDL_Color{110,235,168,255} : SDL_Color{96,124,140,255});
+                cache.draw_label(renderer,card.status_badge,ascii_text(card.status_badge),
+                                 badge_x+3,ry+5,badge_w-6,16,10,
+                                 card.is_active ? SDL_Color{188,255,214,255} : SDL_Color{185,208,214,255},
+                                 true,rtl,true,false);
+                const auto title_txt=classic_menu_item_text(card.title_line,sel,match.language);
+                cache.draw_label(renderer,title_txt,entries[idx].pack_id,
+                                 tx,ry+2,tw,16,12,sel ? gold : paper,sel || card.is_active,rtl,false,false);
+                cache.draw_label(renderer,card.meta_line,ascii_text(card.meta_line),
+                                 tx,ry+17,tw,14,10,SDL_Color{178,214,196,255},false,rtl,false,false);
+                const int cap_count=static_cast<int>(std::min<std::size_t>(card.capability_badges.size(),6u));
+                if(cap_count>0) {
+                    constexpr int cap_gap=4,cap_h=17;
+                    const int cap_w=std::min(74,(bw-48-cap_gap*(cap_count-1))/cap_count);
+                    for(int ci=0;ci<cap_count;++ci) {
+                        const int px_cap=rtl
+                            ? (bx+bw-22-cap_w-ci*(cap_w+cap_gap))
+                            : (bx+22+ci*(cap_w+cap_gap));
+                        fill(renderer,px_cap,ry+31,cap_w,cap_h,SDL_Color{20,56,70,255});
+                        outline(renderer,{px_cap,ry+31,cap_w,cap_h},SDL_Color{112,174,186,255});
+                        cache.draw_label(renderer,card.capability_badges[static_cast<std::size_t>(ci)],"Cap",
+                                         px_cap+2,ry+32,cap_w-4,cap_h-2,10,
+                                         SDL_Color{196,238,232,255},true,rtl,true,false);
+                    }
+                }
             }
         }
         if(!mb.status_message().empty()) {
