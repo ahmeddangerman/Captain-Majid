@@ -761,6 +761,48 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("23. Audio Pack & Doc Integrity", gate_audio_docs_integrity)
 
+    # 24. Rebirth Showcase Kit & Supervisory JSON-RPC E2E
+    def gate_rebirth_supervisory() -> str:
+        showcase_dir = repo_root / "examples" / "rebirth_showcase_kit"
+        val_proc = run_step(
+            [
+                sys.executable,
+                repo_root / "tools" / "classic_mod_validator.py",
+                showcase_dir,
+            ],
+            cwd=repo_root,
+            timeout=30,
+        )
+        val_report = json.loads(val_proc.stdout)
+        if not val_report.get("valid") or val_report.get("errors"):
+            raise RuntimeError(f"examples/rebirth_showcase_kit invalid: {val_report}")
+
+        run_step(
+            [
+                sys.executable,
+                repo_root / "tools" / "test_supervisory_e2e_live.py",
+                "--self-test",
+            ],
+            cwd=repo_root,
+            timeout=30,
+        )
+        e2e_proc = run_step(
+            [
+                sys.executable,
+                repo_root / "tools" / "test_supervisory_e2e_live.py",
+                "--build-dir",
+                build_dir,
+            ],
+            cwd=repo_root,
+            timeout=90,
+        )
+        last = e2e_proc.stdout.strip().splitlines()[-1] if e2e_proc.stdout.strip() else "OK"
+        summary = f"rebirth_showcase_kit=valid(sha256={val_report['sha256'][:12]}); {last}"
+        print(f"  [supervisory] {summary}")
+        return summary
+
+    record("24. Rebirth Showcase & Supervisory E2E", gate_rebirth_supervisory)
+
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
     print(f"{'Gate':<36} {'Status':<8} {'Time':>7}  Detail")

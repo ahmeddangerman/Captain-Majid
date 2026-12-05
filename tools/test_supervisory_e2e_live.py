@@ -124,17 +124,41 @@ def _connect_with_retry(port: int, proc: subprocess.Popen[str], timeout_s: float
     raise TimeoutError(f"Timed out connecting to supervisory port {port}: {last_err}")
 
 
-def _host_supports_supervisory_port(exe_path: pathlib.Path, build_dir: pathlib.Path) -> bool:
+def _host_supports_supervisory_port(
+    exe_path: pathlib.Path,
+    *,
+    host_kind: str,
+    build_dir: pathlib.Path,
+    pack_path: pathlib.Path,
+    save_path: pathlib.Path,
+    scratch: pathlib.Path,
+) -> bool:
+    mod_pack_dir = mod_pack_dir.resolve()
+    env = dict(os.environ)
+    if host_kind == "sdl":
+        env["SDL_VIDEODRIVER"] = "dummy"
+        env["SDL_AUDIODRIVER"] = "dummy"
+    probe_bmp = scratch / f"probe_{host_kind}.bmp"
     try:
         res = subprocess.run(
-            [str(exe_path), "--help"],
+            [
+                str(exe_path),
+                str(pack_path),
+                "--resume",
+                str(save_path),
+                "--no-audio",
+                "--supervisory-port",
+                "0",
+                "--render-check",
+                str(probe_bmp),
+            ],
             cwd=build_dir,
+            env=env,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=15,
         )
-        combined = (res.stdout or "") + "\n" + (res.stderr or "")
-        return "--supervisory-port" in combined
+        return res.returncode == 0
     except Exception:
         return False
 
@@ -148,6 +172,7 @@ def verify_live_host(
     save_path: pathlib.Path,
     mod_pack_dir: pathlib.Path,
 ) -> dict[str, object]:
+    mod_pack_dir = mod_pack_dir.resolve()
     env = dict(os.environ)
     if host_kind == "sdl":
         env["SDL_VIDEODRIVER"] = "dummy"
@@ -179,6 +204,7 @@ def verify_live_host(
         for fn in (
             lambda: client.set_environment_lighting(ambient_r=0.5),
             lambda: client.trigger_particle_burst(x=100.0, y=100.0, count=12),
+            lambda: client.trigger_boss_moment("overdrive_aura"),
         ):
             try:
                 fn()
@@ -198,13 +224,15 @@ def verify_live_host(
             proc.kill()
             proc.wait(timeout=2.0)
 
-    # 2. Modded Rebirth mode -> must accept lighting, particles, shader & telemetry subscription
+    # 2. Modded Rebirth mode (--difficulty story + --mod-pack) -> must accept lighting, particles, shader, boss moment & telemetry subscription
     port_mod = _reserve_loopback_port()
     cmd_mod = [
         str(exe_path),
         str(pack_path),
         "--resume",
         str(save_path),
+        "--difficulty",
+        "story",
         "--mod-pack",
         str(mod_pack_dir),
         "--no-audio",
@@ -217,7 +245,7 @@ def verify_live_host(
         client2 = _connect_with_retry(port_mod, proc2)
         ping2 = client2.ping()
         if ping2.get("original_rules_locked", True):
-            raise AssertionError(f"{exe_path.name} --mod-pack expected original_rules_locked=False, got {ping2}")
+            raise AssertionError(f"{exe_path.name} --difficulty story --mod-pack expected original_rules_locked=False, got {ping2}")
         if not client2.set_environment_lighting(ambient_r=0.8, ambient_g=0.9, vignette_boost=0.25).get("accepted"):
             raise AssertionError("set_environment_lighting not accepted")
         if not client2.spawn_point_light(entity_id=100001, x=128.0, y=120.0, radius=96.0).get("accepted"):
@@ -226,6 +254,9 @@ def verify_live_host(
             raise AssertionError("trigger_particle_burst not accepted")
         if not client2.set_shader_preset("crt_scanlines").get("accepted"):
             raise AssertionError("set_shader_preset not accepted")
+        boss_res = client2.trigger_boss_moment("overdrive_aura")
+        if not boss_res.get("accepted"):
+            raise AssertionError(f"trigger_boss_moment not accepted: {boss_res}")
         if not client2.clear_point_lights().get("accepted"):
             raise AssertionError("clear_point_lights not accepted")
         sub = client2.subscribe_telemetry(interval_frames=1)
@@ -234,6 +265,7 @@ def verify_live_host(
         time.sleep(0.25)
         client2.poll_notifications()
         results["rebirth_fx_unlocked"] = True
+        results["boss_moment"] = boss_res.get("archetype", "overdrive_aura")
         results["latest_frame"] = (client2.latest_telemetry or {}).get("frame_index")
     finally:
         if client2 is not None:
@@ -270,7 +302,14 @@ def run_supervisory_e2e(build_dir: pathlib.Path, *, require_live_hosts: bool = F
             if not exe.is_file():
                 skipped_hosts.append(f"{exe.name}:missing")
                 continue
-            if not _host_supports_supervisory_port(exe, build_dir):
+            if not _host_supports_supervisory_port(
+                exe,
+                host_kind=kind,
+                build_dir=build_dir,
+                pack_path=pack_path,
+                save_path=save_path,
+                scratch=scratch,
+            ):
                 if require_live_hosts:
                     raise AssertionError(f"{exe.name} in {build_dir} does not support --supervisory-port")
                 skipped_hosts.append(f"{exe.name}:pending_host_wiring")
