@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 
 from tools import classic_mod_validator as validator
 
@@ -150,7 +151,15 @@ def package_windows_portable(source_root: str | Path,
         (staging / "SHA256SUMS").write_text(validator.checksum_lines(entries), encoding="utf-8")
         if os.path.lexists(output):
             raise ValueError("Output folder appeared unexpectedly")
-        staging.rename(output)
+        # Windows Defender / Search Indexer can briefly hold a handle on newly copied EXEs.
+        for attempt in range(8):
+            try:
+                staging.rename(output)
+                break
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.1)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)

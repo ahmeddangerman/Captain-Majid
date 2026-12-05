@@ -335,6 +335,7 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
             "--preview-muted",
             "--preview-stats-compare",
             "--preview-keybinds",
+            "--preview-save-browser",
         )
         for hname, exe, lang_flag, env in self._hosts():
             baseline: dict[str, str] = {}
