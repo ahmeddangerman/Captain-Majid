@@ -10522,6 +10522,8 @@ def generate_mod_release_summary_markdown(
     audio_routes: dict[str, Any] | None = None,
     review_rows: list[dict[str, str]] | None = None,
     dub_template_rows: list[dict[str, str]] | None = None,
+    stage_ai_profile: dict[str, Any] | None = None,
+    include_preset_delta: bool = True,
     output_dir: str | Path | None = None,
     filename: str = "MOD_RELEASE_SUMMARY.md",
     write: bool = False,
@@ -10866,6 +10868,21 @@ def generate_mod_release_summary_markdown(
     else:
         md.append("- No workspace file diffs vs baseline.")
 
+    preset_delta = None
+    if include_preset_delta:
+        preset_delta = format_preset_delta_summary(
+            mod_root if mod_root is not None else eff_project,
+            rules_config=rules_config,
+            team_lineup=eff_lineup,
+            stage_overrides=stage_overrides,
+            campaign_bracket=campaign_bracket,
+            audio_routes=audio_routes,
+            stage_ai_profile=stage_ai_profile,
+            baseline_dir=base_root,
+            format="markdown",
+        )
+        md.extend(["", "## 8. Classic 1990 vs Active Preset Delta", "", preset_delta["markdown"]])
+
     markdown_text = "\n".join(md) + "\n"
     written_path: Path | None = None
     if write:
@@ -10911,6 +10928,7 @@ def generate_mod_release_summary_markdown(
         "arabic_audit": arabic_audit,
         "dual_csv_summary": dual_bundle,
         "line_fit": line_fit,
+        "preset_delta": preset_delta,
         "markdown": markdown_text,
         "output_path": str(written_path) if written_path is not None else None,
         "summary": summary_line,
@@ -11280,6 +11298,363 @@ def compute_mod_balance_delta_table(
     }
 
 
+def format_preset_delta_summary(
+    mod_dir_or_project: StudioProject | str | Path | None = None,
+    *,
+    rules_config: dict[str, Any] | None = None,
+    team_lineup: dict[str, Any] | None = None,
+    stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    audio_routes: dict[str, Any] | None = None,
+    stage_ai_profile: dict[str, Any] | None = None,
+    baseline_dir: str | Path | None = None,
+    format: str = "markdown",
+) -> dict[str, Any]:
+    """Build a plain-English Classic 1990 vs active preset side-by-side delta summary."""
+    _require(format in ("markdown", "text"), f"Unsupported delta summary format {format!r}; expected 'markdown' or 'text'")
+
+    mod_root: Path | None = None
+    eff_project: StudioProject | None = None
+    if isinstance(mod_dir_or_project, StudioProject):
+        eff_project = mod_dir_or_project
+    elif mod_dir_or_project is not None:
+        mod_root = Path(mod_dir_or_project)
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod pack directory does not exist: {mod_dir_or_project}")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    default_kit = repo_root / "examples" / "classic_mod_kit"
+    base_root: Path | None = None
+    if baseline_dir is not None:
+        base_root = Path(baseline_dir)
+        _reject_links(base_root)
+        _require(base_root.is_dir(), f"Baseline directory does not exist: {baseline_dir}")
+    elif default_kit.is_dir():
+        _reject_links(default_kit)
+        base_root = default_kit
+
+    eff_rules = copy.deepcopy(rules_config) if rules_config is not None else None
+    raw_roster: dict[str, Any] = {}
+    file_audio_routes: dict[str, Any] = {}
+    if mod_root is not None:
+        if eff_rules is None and (mod_root / "rules.json").is_file():
+            try:
+                eff_rules = json.loads((mod_root / "rules.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                eff_rules = None
+        if (mod_root / "roster_override.json").is_file():
+            try:
+                raw_roster = json.loads((mod_root / "roster_override.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw_roster = {}
+        if eff_project is None and (mod_root / "manifest.json").is_file():
+            try:
+                eff_project = import_classic_mod_bundle(mod_root)["project"]
+            except (ValidationError, OSError, ValueError):
+                eff_project = None
+        audio_manifest_path = mod_root / "audio_pack" / "audio_manifest.json"
+        if not audio_manifest_path.is_file():
+            audio_manifest_path = mod_root / "audio_manifest.json"
+        if audio_manifest_path.is_file():
+            try:
+                adoc = json.loads(audio_manifest_path.read_text(encoding="utf-8"))
+                if isinstance(adoc, dict) and isinstance(adoc.get("track_overrides"), dict):
+                    file_audio_routes = dict(adoc["track_overrides"])
+            except (OSError, ValueError):
+                file_audio_routes = {}
+
+    # 1. Rules delta vs faithful Classic 1990 ('original') baseline
+    base_rules = dict(CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS[0]["rules"])
+    norm_rules = normalize_and_clamp_rules_config(eff_rules, strict=False)["rules"]
+    rule_labels = {
+        "halftime_recovery_percent": "Halftime Stamina Recovery (%)",
+        "enable_extra_time": "Extra Time Enabled",
+        "enable_penalty_shootout": "Penalty Shootout Enabled",
+        "carrier_speed_scale_permille": "Ball-Carrier Speed (permille)",
+        "defender_speed_scale_permille": "Defender Speed (permille)",
+        "pass_speed_scale_permille": "Pass Speed (permille)",
+    }
+    rules_deltas: list[dict[str, Any]] = []
+    for rkey, base_val in base_rules.items():
+        cur_val = norm_rules.get(rkey, base_val)
+        if cur_val != base_val:
+            label = rule_labels.get(rkey, rkey)
+            rules_deltas.append({
+                "category": "rules",
+                "field": rkey,
+                "label": label,
+                "classic": base_val,
+                "current": cur_val,
+                "description": f"{label}: Classic {base_val} -> Active {cur_val}",
+            })
+
+    # 2. Rival AI tactics override delta vs balanced 100% Classic baseline
+    base_ai = normalize_stage_ai_tactics_profile({}, strict=False)["profile"]
+    ai_deltas: list[dict[str, Any]] = []
+    ai_labels = {
+        "formation_stance": "Formation Stance",
+        "pressure_intensity_pct": "Pressing Intensity (%)",
+        "keeper_aggression_bias": "Keeper Aggression Bias",
+        "signature_move_freq_pct": "Signature Move Frequency (%)",
+    }
+
+    def _collect_ai_deltas(scope_label: str, raw_ai: dict[str, Any] | None) -> None:
+        if not isinstance(raw_ai, dict):
+            return
+        norm_ai = normalize_stage_ai_tactics_profile(raw_ai, strict=False)["profile"]
+        for akey, base_val in base_ai.items():
+            cur_val = norm_ai.get(akey, base_val)
+            if cur_val != base_val:
+                label = ai_labels.get(akey, akey)
+                ai_deltas.append({
+                    "category": "ai_tactics",
+                    "scope": scope_label,
+                    "field": akey,
+                    "label": f"{scope_label} {label}",
+                    "classic": base_val,
+                    "current": cur_val,
+                    "description": f"{scope_label} {label}: Classic {base_val} -> Active {cur_val}",
+                })
+
+    if stage_ai_profile is not None:
+        sid = stage_ai_profile.get("stage_id")
+        scope = f"Stage {sid}" if sid not in (None, "") else "Active Stage"
+        _collect_ai_deltas(scope, stage_ai_profile)
+    elif isinstance(raw_roster.get("stage_ai_tactics"), dict):
+        _collect_ai_deltas("Roster Stage", raw_roster["stage_ai_tactics"])
+
+    # 3. Kit palette delta vs faithful Classic baseline (#1E6BD6 / #FFFFFF)
+    base_lineup = default_team_lineup()
+    base_teams: dict[int, dict[str, Any]] = {
+        int(base_lineup.get("team_id", 1)): base_lineup,
+    }
+    if base_root is not None and (base_root / "roster_override.json").is_file():
+        try:
+            bdoc = json.loads((base_root / "roster_override.json").read_text(encoding="utf-8"))
+            for bt in bdoc.get("teams", ()):
+                if isinstance(bt, dict) and "team_id" in bt:
+                    base_teams[int(bt["team_id"])] = bt
+        except (OSError, ValueError):
+            pass
+
+    raw_teams: list[dict[str, Any]] = []
+    if isinstance(team_lineup, dict):
+        raw_teams = [team_lineup]
+    elif isinstance(raw_roster.get("teams"), list):
+        raw_teams = [t for t in raw_roster["teams"] if isinstance(t, dict)]
+
+    def _rgb_to_hex_and_dict(raw_val: Any, fallback: tuple[int, int, int]) -> tuple[str, dict[str, int]]:
+        if isinstance(raw_val, dict):
+            rgb = (
+                max(0, min(255, int(raw_val.get("r", fallback[0])))),
+                max(0, min(255, int(raw_val.get("g", fallback[1])))),
+                max(0, min(255, int(raw_val.get("b", fallback[2])))),
+            )
+        elif isinstance(raw_val, (list, tuple)) and len(raw_val) >= 3:
+            rgb = (
+                max(0, min(255, int(raw_val[0]))),
+                max(0, min(255, int(raw_val[1]))),
+                max(0, min(255, int(raw_val[2]))),
+            )
+        else:
+            rgb = fallback
+        return "#{:02X}{:02X}{:02X}".format(*rgb), {"r": rgb[0], "g": rgb[1], "b": rgb[2]}
+
+    kit_deltas: list[dict[str, Any]] = []
+    for raw_t in raw_teams:
+        tid = int(raw_t.get("team_id", 1) or 1)
+        ref_t = base_teams.get(tid, base_lineup)
+        base_pri_hex, base_pri = _rgb_to_hex_and_dict(ref_t.get("primary_rgb"), (30, 107, 214))
+        base_sec_hex, base_sec = _rgb_to_hex_and_dict(ref_t.get("secondary_rgb"), (255, 255, 255))
+        cur_pri_hex, cur_pri = _rgb_to_hex_and_dict(raw_t.get("primary_rgb"), (base_pri["r"], base_pri["g"], base_pri["b"]))
+        cur_sec_hex, cur_sec = _rgb_to_hex_and_dict(raw_t.get("secondary_rgb"), (base_sec["r"], base_sec["g"], base_sec["b"]))
+        cur_contrast = round(float(evaluate_kit_contrast_ratio(cur_pri, cur_sec)), 2)
+        if cur_pri_hex != base_pri_hex or cur_sec_hex != base_sec_hex:
+            kit_deltas.append({
+                "category": "kit",
+                "team_id": tid,
+                "field": "palette",
+                "label": f"Team {tid} Kit Colors",
+                "classic": f"{base_pri_hex} / {base_sec_hex}",
+                "current": f"{cur_pri_hex} / {cur_sec_hex} (contrast {cur_contrast:.2f}:1)",
+                "contrast_ratio": cur_contrast,
+                "description": (
+                    f"Team {tid} kit palette: Classic {base_pri_hex}/{base_sec_hex} -> "
+                    f"Active {cur_pri_hex}/{cur_sec_hex} (contrast {cur_contrast:.2f}:1)"
+                ),
+            })
+        base_form = str(ref_t.get("formation_id", "") or "").strip()
+        cur_form = str(raw_t.get("formation_id", "") or "").strip()
+        if base_form and cur_form and cur_form != base_form:
+            kit_deltas.append({
+                "category": "kit",
+                "team_id": tid,
+                "field": "formation_id",
+                "label": f"Team {tid} Formation",
+                "classic": base_form,
+                "current": cur_form,
+                "description": f"Team {tid} formation: Classic {base_form} -> Active {cur_form}",
+            })
+
+    # 4. Audio cue delta vs built-in Classic audio cues
+    eff_audio = dict(file_audio_routes)
+    if isinstance(audio_routes, dict):
+        eff_audio.update(audio_routes)
+    audio_deltas: list[dict[str, Any]] = []
+    for cue_id in sorted(eff_audio):
+        route = eff_audio[cue_id]
+        if isinstance(route, dict):
+            mode = str(route.get("mode", "custom") or "custom").strip()
+            target = str(
+                route.get("wav_path") or route.get("path") or route.get("builtin_cue") or route.get("cue") or mode
+            ).strip()
+            if mode == "builtin" and target in ("", cue_id):
+                continue
+            cur_desc = f"{mode}: {target}" if target and target != mode else mode
+        else:
+            cur_desc = str(route or "").strip()
+            if not cur_desc or cur_desc == cue_id:
+                continue
+        audio_deltas.append({
+            "category": "audio",
+            "cue_id": cue_id,
+            "field": cue_id,
+            "label": f"Audio Cue `{cue_id}`",
+            "classic": "Built-in Classic cue",
+            "current": cur_desc,
+            "description": f"Audio cue '{cue_id}': Classic built-in -> {cur_desc}",
+        })
+
+    # 5. Campaign stage & bracket deltas vs Classic 1990 stage templates / defaults
+    eff_stages = list(stage_overrides) if stage_overrides is not None else []
+    if not eff_stages and isinstance(raw_roster.get("stage_overrides"), list):
+        eff_stages = [s for s in raw_roster["stage_overrides"] if isinstance(s, dict)]
+    eff_bracket = list(campaign_bracket) if campaign_bracket is not None else []
+    if not eff_bracket and isinstance(raw_roster.get("campaign_bracket"), list):
+        eff_bracket = [s for s in raw_roster["campaign_bracket"] if isinstance(s, dict)]
+
+    base_bracket_map = {int(s["stage_id"]): s for s in CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES}
+    stage_deltas: list[dict[str, Any]] = []
+    seen_stage_fields: set[tuple[int, str]] = set()
+
+    def _record_stage_delta(sid: int, field: str, label: str, base_val: Any, cur_val: Any) -> None:
+        if cur_val == base_val or (sid, field) in seen_stage_fields:
+            return
+        seen_stage_fields.add((sid, field))
+        stage_deltas.append({
+            "category": "campaign_stage",
+            "stage_id": sid,
+            "field": field,
+            "label": f"Stage {sid} {label}",
+            "classic": base_val,
+            "current": cur_val,
+            "description": f"Stage {sid} {label}: Classic {base_val} -> Active {cur_val}",
+        })
+
+    for st in eff_stages:
+        sid = int(st.get("stage_id", st.get("stage_index", 0)) or 0)
+        _record_stage_delta(sid, "enemy_scale_bps", "Enemy Scale (bps)", 10000, int(st.get("enemy_scale_bps", 10000)))
+        _record_stage_delta(
+            sid,
+            "halftime_recovery_percent",
+            "Halftime Recovery (%)",
+            100,
+            int(st.get("halftime_recovery_percent", 100)),
+        )
+        _record_stage_delta(sid, "xp_multiplier_bps", "XP Multiplier (bps)", 10000, int(st.get("xp_multiplier_bps", 10000)))
+        if "enable_extra_time" in st:
+            _record_stage_delta(sid, "enable_extra_time", "Extra Time", True, bool(st["enable_extra_time"]))
+        if "enable_penalty_shootout" in st:
+            _record_stage_delta(sid, "enable_penalty_shootout", "Penalty Shootout", True, bool(st["enable_penalty_shootout"]))
+        if isinstance(st.get("ai_tactics"), dict):
+            _collect_ai_deltas(f"Stage {sid}", st["ai_tactics"])
+
+    for bst in eff_bracket:
+        sid = int(bst.get("stage_id", 0) or 0)
+        bref = base_bracket_map.get(sid, {"enemy_scale_bps": 10000, "halftime_recovery_percent": 100, "xp_multiplier_bps": 10000})
+        _record_stage_delta(
+            sid,
+            "enemy_scale_bps",
+            "Enemy Scale (bps)",
+            int(bref.get("enemy_scale_bps", 10000)),
+            int(bst.get("enemy_scale_bps", bref.get("enemy_scale_bps", 10000))),
+        )
+        _record_stage_delta(
+            sid,
+            "halftime_recovery_percent",
+            "Halftime Recovery (%)",
+            int(bref.get("halftime_recovery_percent", 100)),
+            int(bst.get("halftime_recovery_percent", bref.get("halftime_recovery_percent", 100))),
+        )
+        _record_stage_delta(
+            sid,
+            "xp_multiplier_bps",
+            "XP Multiplier (bps)",
+            int(bref.get("xp_multiplier_bps", 10000)),
+            int(bst.get("xp_multiplier_bps", bref.get("xp_multiplier_bps", 10000))),
+        )
+        if isinstance(bst.get("ai_tactics"), dict):
+            _collect_ai_deltas(f"Bracket Stage {sid}", bst["ai_tactics"])
+
+    delta_sections = {
+        "rules": rules_deltas,
+        "ai_tactics": ai_deltas,
+        "kit": kit_deltas,
+        "audio": audio_deltas,
+        "campaign_stages": stage_deltas,
+    }
+    all_deltas = [*rules_deltas, *ai_deltas, *kit_deltas, *audio_deltas, *stage_deltas]
+    has_deltas = bool(all_deltas)
+
+    summary = (
+        f"Classic vs Rebirth Delta: {len(all_deltas)} difference(s) "
+        f"(rules={len(rules_deltas)}, ai={len(ai_deltas)}, kit={len(kit_deltas)}, "
+        f"audio={len(audio_deltas)}, stages={len(stage_deltas)})."
+        if has_deltas
+        else "Classic vs Rebirth Delta: matches faithful Classic 1990 original baseline (0 differences)."
+    )
+
+    md_lines = ["# Classic 1990 vs Active Preset Delta Summary", "", summary, ""]
+    text_lines = [summary]
+    if has_deltas:
+        md_lines.extend([
+            "| Category | Setting | Classic 1990 Baseline | Active Preset |",
+            "|---|---|---|---|",
+        ])
+        cat_labels = {
+            "rules": "Rules",
+            "ai_tactics": "AI Tactics",
+            "kit": "Kit / Team",
+            "audio": "Audio Cue",
+            "campaign_stage": "Campaign Stage",
+        }
+        for item in all_deltas:
+            cname = cat_labels.get(item["category"], item["category"])
+            md_lines.append(f"| {cname} | {item['label']} | `{item['classic']}` | `{item['current']}` |")
+            text_lines.append(f"[{cname.upper()}] {item['description']}")
+    else:
+        md_lines.append("- Active rules, AI tactics, kit colors, audio cues, and campaign stages match Classic 1990 defaults.")
+        text_lines.append("- Matches faithful Classic 1990 baseline.")
+
+    markdown_text = "\n".join(md_lines)
+    plain_text = "\n".join(text_lines)
+    return {
+        "ok": True,
+        "has_deltas": has_deltas,
+        "total_deltas": len(all_deltas),
+        "delta_sections": delta_sections,
+        "rules_deltas": rules_deltas,
+        "ai_deltas": ai_deltas,
+        "kit_deltas": kit_deltas,
+        "audio_deltas": audio_deltas,
+        "stage_deltas": stage_deltas,
+        "markdown": markdown_text,
+        "text": plain_text,
+        "formatted_report": plain_text if format == "text" else markdown_text,
+        "summary": summary,
+    }
+
+
 def next_unapproved_arabic_row(
     rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
     *,
@@ -11634,6 +12009,18 @@ def validate_mod_cross_references(
     }
 
 
+def _normalize_arabic_review_cursor(cursor: dict[str, Any] | None) -> dict[str, str] | None:
+    if cursor is None:
+        return None
+    _require(isinstance(cursor, dict), "Draft snapshot arabic_review_cursor must be an object")
+    return {
+        "row_id": str(cursor.get("row_id") or "").strip(),
+        "category": str(cursor.get("category") or "").strip(),
+        "status_filter": str(cursor.get("status_filter") or "").strip(),
+        "search_query": str(cursor.get("search_query") or "").strip(),
+    }
+
+
 def save_studio_draft_snapshot(
     workspace_dir: str | Path,
     *,
@@ -11645,6 +12032,7 @@ def save_studio_draft_snapshot(
     shader_preset: str | dict | None = None,
     audio_routes: dict[str, Any] | None = None,
     review_rows: list[dict[str, str]] | None = None,
+    arabic_review_cursor: dict[str, Any] | None = None,
     source_app: str = "classic_creator_studio",
     notes: str = "",
 ) -> dict[str, Any]:
@@ -11683,6 +12071,7 @@ def save_studio_draft_snapshot(
             else None
         ),
         "review_rows": copy.deepcopy(review_rows) if review_rows is not None else None,
+        "arabic_review_cursor": _normalize_arabic_review_cursor(arabic_review_cursor),
         "notes": str(notes or ""),
     }
     raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
@@ -11699,6 +12088,7 @@ def save_studio_draft_snapshot(
         "snapshot_path": str(snap_path),
         "bytes": len(raw),
         "saved_utc": payload["saved_utc"],
+        "arabic_review_cursor": payload["arabic_review_cursor"],
         "summary": f"Saved opt-in draft session snapshot ({len(raw)} bytes) to {snap_path.name}.",
     }
 
@@ -11739,6 +12129,7 @@ def restore_studio_draft_snapshot(workspace_dir: str | Path) -> dict[str, Any]:
     review_rows = doc.get("review_rows")
     if review_rows is not None:
         _require(isinstance(review_rows, list), "Draft snapshot review_rows must be a list")
+    review_cursor = _normalize_arabic_review_cursor(doc.get("arabic_review_cursor"))
 
     return {
         "ok": True,
@@ -11753,6 +12144,7 @@ def restore_studio_draft_snapshot(workspace_dir: str | Path) -> dict[str, Any]:
         "shader_preset": doc.get("shader_preset"),
         "audio_routes": doc.get("audio_routes"),
         "review_rows": review_rows,
+        "arabic_review_cursor": review_cursor,
         "notes": str(doc.get("notes", "")),
         "summary": f"Restored opt-in draft snapshot ({doc.get('saved_utc', 'unknown')}) from {snap_path.name}.",
     }
@@ -15495,6 +15887,7 @@ def _qt_types():
             self.cross_ref_button = self.button("Cross-Ref Check", lambda: self.run_cross_reference_check(), preview_bar)
             self.pre_export_readiness_button = self.button("Pre-Export Readiness", lambda: self.run_pre_export_readiness(), preview_bar)
             self.footprint_button = self.button("Asset Footprint", lambda: self.inspect_mod_footprint(), preview_bar)
+            self.preset_delta_button = self.button("Classic vs Rebirth Delta", lambda: self.show_preset_delta_summary(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -16143,6 +16536,25 @@ def _qt_types():
             self.window.statusBar().showMessage(res["summary"])
             return res
 
+        def show_preset_delta_summary(self, mod_dir=None, *, format: str = "markdown"):
+            eff_mod = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            routes = self.audio_routes_config()
+            res = format_preset_delta_summary(
+                eff_mod if (eff_mod and Path(eff_mod).is_dir()) else self.prepared_project(),
+                rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
+                team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
+                stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+                campaign_bracket=self.campaign_bracket_stages or None,
+                audio_routes=routes or None,
+                format=format,
+            )
+            self.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
         def export_classic_mod(self):
             def action():
                 _require(bool(self.output_field.text()), "Choose a new output folder")
@@ -16747,6 +17159,63 @@ def _qt_types():
                     return True
             return False
 
+        def current_bookmark(self) -> dict[str, str]:
+            row_id = ""
+            trow = self.table.currentRow()
+            if 0 <= trow < len(self._filtered_indices):
+                row_id = str(self._rows[self._filtered_indices[trow]].get("id", "")).strip()
+            return {
+                "row_id": row_id,
+                "category": str(self.category_filter.currentData() or "").strip(),
+                "status_filter": str(self.status_filter.currentData() or "").strip(),
+                "search_query": self.search_edit.text().strip(),
+            }
+
+        def restore_bookmark(self,
+                             cursor: dict[str, Any] | None,
+                             *,
+                             advance_to_next_unapproved: bool = False) -> dict[str, Any]:
+            norm = _normalize_arabic_review_cursor(cursor) or {
+                "row_id": "",
+                "category": "",
+                "status_filter": "",
+                "search_query": "",
+            }
+            cidx = self.category_filter.findData(norm["category"]) if norm["category"] else 0
+            self.category_filter.setCurrentIndex(max(0, cidx))
+            sidx = self.status_filter.findData(norm["status_filter"]) if norm["status_filter"] else 0
+            self.status_filter.setCurrentIndex(max(0, sidx))
+            self.search_edit.setText(norm["search_query"])
+            self._populate_table()
+
+            selected_id = ""
+            resumed_next = None
+            target_id = norm["row_id"]
+            if advance_to_next_unapproved:
+                resumed_next = self.next_unapproved_arabic_row(after_id=target_id or None, select_in_table=True)
+                if resumed_next.get("found"):
+                    selected_id = str(resumed_next["entry"].get("id", "")).strip()
+            elif target_id:
+                if self.select_row(target_id):
+                    selected_id = target_id
+                else:
+                    resumed_next = self.next_unapproved_arabic_row(after_id=None, select_in_table=True)
+                    if resumed_next.get("found"):
+                        selected_id = str(resumed_next["entry"].get("id", "")).strip()
+            else:
+                resumed_next = self.next_unapproved_arabic_row(after_id=None, select_in_table=True)
+                if resumed_next.get("found"):
+                    selected_id = str(resumed_next["entry"].get("id", "")).strip()
+
+            if selected_id:
+                self._update_status(f"Resumed translator bookmark at {selected_id}")
+            return {
+                "ok": True,
+                "selected_row_id": selected_id,
+                "bookmark": self.current_bookmark(),
+                "next_unapproved": resumed_next,
+            }
+
         def set_row_approval(self, row_id: str, approved_arabic: str, notes: str | None = None) -> bool:
             for idx, row in enumerate(self._rows):
                 if row["id"] == row_id:
@@ -16959,6 +17428,9 @@ def _qt_types():
             )
             guide_row = QHBoxLayout()
             guide_row.addWidget(self.rtl_fit_summary_label, 1)
+            self.next_section_button = QPushButton("Next Section / Resume")
+            self.next_section_button.clicked.connect(lambda: self.jump_next_review_section())
+            guide_row.addWidget(self.next_section_button)
             self.next_unapproved_export_button = QPushButton("Next Unapproved & Export Patch")
             self.next_unapproved_export_button.clicked.connect(lambda: self.next_unapproved_and_export_patch())
             guide_row.addWidget(self.next_unapproved_export_button)
@@ -17040,6 +17512,46 @@ def _qt_types():
             return self.review_widget.next_unapproved_arabic_row(
                 after_id=after_id, dub_template_rows=dub_template_rows, select_in_table=select_in_table
             )
+
+        def current_bookmark(self) -> dict[str, str]:
+            return self.review_widget.current_bookmark()
+
+        def restore_bookmark(self, cursor: dict[str, Any] | None, *, advance_to_next_unapproved: bool = False) -> dict[str, Any]:
+            res = self.review_widget.restore_bookmark(cursor, advance_to_next_unapproved=advance_to_next_unapproved)
+            self._refresh_fit_summary()
+            return res
+
+        def jump_next_review_section(self) -> dict[str, Any]:
+            bm = self.current_bookmark()
+            cur_id = bm["row_id"]
+            cur_cat = bm["category"] or ""
+            rows = self.review_widget.rows()
+            next_id = ""
+            if rows:
+                start_idx = 0
+                if cur_id:
+                    for idx, r in enumerate(rows):
+                        if r["id"] == cur_id:
+                            cur_cat = cur_cat or r.get("category", "")
+                            start_idx = idx + 1
+                            break
+                ordered = rows[start_idx:] + rows[:start_idx]
+                for r in ordered:
+                    if r.get("category", "") != cur_cat and not r.get("human_approved_arabic_dub", "").strip():
+                        next_id = r["id"]
+                        break
+            if next_id:
+                self.review_widget.select_row(next_id)
+                self._refresh_fit_summary()
+                return {"ok": True, "selected_row_id": next_id, "bookmark": self.current_bookmark()}
+            res = self.review_widget.next_unapproved_arabic_row(after_id=cur_id or None, select_in_table=True)
+            self._refresh_fit_summary()
+            return {
+                "ok": True,
+                "selected_row_id": res["entry"]["id"] if res.get("found") else "",
+                "bookmark": self.current_bookmark(),
+                "next_unapproved": res,
+            }
 
         def next_unapproved_and_export_patch(self,
                                              output_dir=None,
@@ -21138,6 +21650,7 @@ def _qt_types():
                                             ("Validate Cross-Layer References", "", self.run_cross_reference_check),
                                             ("Pre-Export Readiness Report", "", self.run_pre_export_readiness),
                                             ("Inspect Mod Asset Footprint", "", self.inspect_mod_footprint),
+                                            ("Classic vs Rebirth Preset Delta", "", self.show_preset_delta_summary),
                                             ("Save Opt-In Draft Snapshot…", "", self.save_draft_snapshot),
                                             ("Restore Opt-In Draft Snapshot…", "", self.restore_draft_snapshot),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
@@ -21751,6 +22264,9 @@ def _qt_types():
         def inspect_mod_footprint(self, mod_dir=None):
             return self.exporter_tab.inspect_mod_footprint(mod_dir=mod_dir)
 
+        def show_preset_delta_summary(self, mod_dir=None, *, format: str = "markdown"):
+            return self.exporter_tab.show_preset_delta_summary(mod_dir=mod_dir, format=format)
+
         def save_draft_snapshot(self, workspace_dir=None, *, notes: str = ""):
             target = workspace_dir
             if target is None or isinstance(target, bool):
@@ -21768,6 +22284,7 @@ def _qt_types():
                 shader_preset=self.exporter_tab.shader_preset_combo.currentData() or None,
                 audio_routes=self.exporter_tab.audio_routes_config() or None,
                 review_rows=self.arabic_review_tab.review_widget.rows(),
+                arabic_review_cursor=self.arabic_review_tab.current_bookmark(),
                 source_app="classic_creator_studio",
                 notes=notes,
             )
@@ -21800,6 +22317,8 @@ def _qt_types():
                 rw._populate_table()
                 rw._update_status("Restored from draft snapshot")
                 self.arabic_review_tab._refresh_fit_summary()
+            if restored.get("arabic_review_cursor") is not None:
+                self.arabic_review_tab.restore_bookmark(restored["arabic_review_cursor"])
             self.exporter_tab.report.setPlainText(restored["summary"] + f"\nPath: {restored['snapshot_path']}")
             self.statusBar().showMessage(restored["summary"])
             return restored

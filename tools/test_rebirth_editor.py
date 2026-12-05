@@ -1908,6 +1908,52 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_preset_delta_summary_and_bookmark(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_delta_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Rebirth Delta", preset_id="classic_mod_kit")
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.preset_delta_button.text(), "Classic vs Rebirth Delta")
+
+            # Change AI tactics & rules, verify delta summary updates script_diagnostics
+            window.apply_stage_ai_tactics_profile({
+                "stage_id": 3,
+                "formation_stance": "pressing",
+                "pressure_intensity_pct": 140,
+                "keeper_aggression_bias": 15,
+                "signature_move_freq_pct": 150,
+            })
+            window.include_lineup_rules.setChecked(True)
+            window.rules_config_overrides = {"halftime_recovery_percent": 75, "enable_extra_time": False}
+            delta_res = window.show_preset_delta_summary()
+            self.assertTrue(delta_res["has_deltas"])
+            self.assertGreaterEqual(len(delta_res["ai_deltas"]), 4)
+            self.assertGreaterEqual(len(delta_res["rules_deltas"]), 2)
+            self.assertIn("Classic 1990 vs Active Preset Delta Summary", window.script_diagnostics.text())
+
+            # Bookmark translator row inside Arabic review dialog and round-trip via draft snapshot
+            rw = window.ensure_arabic_moves_review_widget(ws / "arabic_moves_and_ui_review.csv")
+            all_rows = rw.rows()
+            target_row = all_rows[2]
+            self.assertTrue(rw.select_row(target_row["id"]))
+            snap = window.save_draft_snapshot(ws, notes="Rebirth Block 85 bookmark")
+            self.assertEqual(snap["arabic_review_cursor"]["row_id"], target_row["id"])
+
+            rw.select_row(all_rows[0]["id"])
+            self.assertEqual(rw.current_bookmark()["row_id"], all_rows[0]["id"])
+            restored = window.restore_draft_snapshot(ws)
+            self.assertEqual(restored["arabic_review_cursor"]["row_id"], target_row["id"])
+            self.assertEqual(rw.current_bookmark()["row_id"], target_row["id"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

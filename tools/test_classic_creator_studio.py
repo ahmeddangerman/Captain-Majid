@@ -3527,6 +3527,124 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             rep = studio.build_pre_export_readiness_report(ws)
             self.assertEqual(rep["status"], "blocked")
 
+    def test_block85_preset_delta_summary_and_translator_cursor_bookmark(self):
+        # 1. Exact Classic 1990 baseline produces zero deltas
+        base_rules = dict(studio.CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS[0]["rules"])
+        base_team = studio.default_team_lineup()
+        base_delta = studio.format_preset_delta_summary(
+            rules_config=base_rules,
+            team_lineup=base_team,
+            stage_ai_profile={"formation_stance": "balanced", "pressure_intensity_pct": 100},
+        )
+        self.assertTrue(base_delta["ok"])
+        self.assertFalse(base_delta["has_deltas"])
+        self.assertEqual(base_delta["total_deltas"], 0)
+        self.assertIn("0 differences", base_delta["summary"])
+
+        # 2. Modified rules, AI tactics, kit palette, audio cue, and campaign stage delta
+        mod_rules = {
+            **base_rules,
+            "halftime_recovery_percent": 65,
+            "enable_extra_time": False,
+            "carrier_speed_scale_permille": 1150,
+        }
+        mod_team = copy.deepcopy(base_team)
+        mod_team["primary_rgb"] = {"r": 180, "g": 20, "b": 40}
+        mod_team["secondary_rgb"] = {"r": 250, "g": 245, "b": 220}
+        mod_ai = {
+            "stage_id": 4,
+            "formation_stance": "pressing",
+            "pressure_intensity_pct": 145,
+            "keeper_aggression_bias": 25,
+            "signature_move_freq_pct": 160,
+        }
+        mod_audio = {"kickoff_bgm": {"mode": "wav", "wav_path": "audio_pack/kickoff_custom.wav"}}
+        mod_stages = [
+            {
+                "stage_id": 4,
+                "enemy_scale_bps": 12500,
+                "halftime_recovery_percent": 80,
+                "xp_multiplier_bps": 13000,
+            }
+        ]
+        rich_md = studio.format_preset_delta_summary(
+            rules_config=mod_rules,
+            team_lineup=mod_team,
+            stage_ai_profile=mod_ai,
+            audio_routes=mod_audio,
+            stage_overrides=mod_stages,
+            format="markdown",
+        )
+        self.assertTrue(rich_md["has_deltas"])
+        self.assertGreaterEqual(len(rich_md["rules_deltas"]), 3)
+        self.assertGreaterEqual(len(rich_md["ai_deltas"]), 4)
+        self.assertGreaterEqual(len(rich_md["kit_deltas"]), 1)
+        self.assertEqual(len(rich_md["audio_deltas"]), 1)
+        self.assertGreaterEqual(len(rich_md["stage_deltas"]), 3)
+        self.assertIn("| Category | Setting | Classic 1990 Baseline | Active Preset |", rich_md["markdown"])
+        self.assertIn("#B41428 / #FAF5DC", rich_md["markdown"])
+        self.assertIn("kickoff_bgm", rich_md["markdown"])
+
+        rich_txt = studio.format_preset_delta_summary(
+            rules_config=mod_rules,
+            team_lineup=mod_team,
+            stage_ai_profile=mod_ai,
+            audio_routes=mod_audio,
+            stage_overrides=mod_stages,
+            format="text",
+        )
+        self.assertEqual(rich_txt["formatted_report"], rich_txt["text"])
+        self.assertIn("[AI TACTICS]", rich_txt["text"])
+
+        # Release summary embeds Classic vs Rebirth Preset Delta section
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        rel = studio.generate_mod_release_summary_markdown(
+            kit_dir,
+            rules_config=mod_rules,
+            team_lineup=mod_team,
+            stage_ai_profile=mod_ai,
+            audio_routes=mod_audio,
+            stage_overrides=mod_stages,
+            write=False,
+        )
+        self.assertIsNotNone(rel["preset_delta"])
+        self.assertIn("## 8. Classic 1990 vs Active Preset Delta", rel["markdown"])
+        self.assertIn("#B41428 / #FAF5DC", rel["markdown"])
+
+        # 3. Draft snapshot arabic_review_cursor round-trip + backward compatibility
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / "cursor_ws"
+            ws.mkdir()
+            snap_res = studio.save_studio_draft_snapshot(
+                ws,
+                arabic_review_cursor={
+                    "row_id": "ui_match_kickoff",
+                    "category": "ui",
+                    "status_filter": "needs_translation",
+                    "search_query": "kickoff",
+                },
+                notes="Translator mid-review bookmark",
+            )
+            self.assertTrue(snap_res["ok"])
+            self.assertEqual(snap_res["arabic_review_cursor"]["row_id"], "ui_match_kickoff")
+            restored = studio.restore_studio_draft_snapshot(ws)
+            self.assertEqual(
+                restored["arabic_review_cursor"],
+                {
+                    "row_id": "ui_match_kickoff",
+                    "category": "ui",
+                    "status_filter": "needs_translation",
+                    "search_query": "kickoff",
+                },
+            )
+            # Older snapshot without arabic_review_cursor remains cleanly restorable
+            snap_path = ws / studio.STUDIO_BACKUP_DIR_NAME / "draft_session.json"
+            legacy_doc = json.loads(snap_path.read_text(encoding="utf-8"))
+            legacy_doc.pop("arabic_review_cursor", None)
+            snap_path.write_text(json.dumps(legacy_doc, indent=2), encoding="utf-8")
+            restored_legacy = studio.restore_studio_draft_snapshot(ws)
+            self.assertIsNone(restored_legacy["arabic_review_cursor"])
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -5211,6 +5329,69 @@ class QtSmokeTests(unittest.TestCase):
             fp = window.inspect_mod_footprint(ws)
             self.assertTrue(fp["ok"])
             self.assertIn("Asset Footprint", window.exporter_tab.report.toPlainText())
+
+    def test_qt_block85_preset_delta_and_bookmark_resume(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        self.assertEqual(window.exporter_tab.preset_delta_button.text(), "Classic vs Rebirth Delta")
+
+        # Modify a rule + team color in LineupTab and inspect Preset Delta report
+        lineup = window.lineup_tab.build_lineup_dict()
+        lineup["primary_rgb"] = {"r": 170, "g": 24, "b": 42}
+        rules = window.lineup_tab.rules_config() or dict(studio.CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS[0]["rules"])
+        rules["halftime_recovery_percent"] = 70
+        stage_st = {
+            "stage_id": 2,
+            "opponent_team_id": 2,
+            "half_length_ticks": 1800,
+            "tie_policy": "extra_time_and_penalties",
+            "enemy_scale_bps": 11500,
+            "halftime_recovery_percent": 90,
+            "xp_multiplier_bps": 12000,
+            "cutscene_id": "",
+            "bgm_track_id": "",
+        }
+        window.lineup_tab.apply_extras(lineup, rules, [stage_st])
+
+        delta_res = window.show_preset_delta_summary()
+        self.assertTrue(delta_res["has_deltas"])
+        report_txt = window.exporter_tab.report.toPlainText()
+        self.assertIn("Classic 1990 vs Active Preset Delta Summary", report_txt)
+        self.assertIn("#AA182A", report_txt)
+
+        # Save draft snapshot with translator bookmark & filter state, then mutate and restore
+        rw = window.arabic_review_tab.review_widget
+        all_rows = rw.rows()
+        self.assertGreater(len(all_rows), 5)
+        target_row = all_rows[3]
+        cidx = rw.category_filter.findData(target_row["category"])
+        rw.category_filter.setCurrentIndex(max(0, cidx))
+        self.assertTrue(rw.select_row(target_row["id"]))
+        saved_bm = window.arabic_review_tab.current_bookmark()
+        self.assertEqual(saved_bm["row_id"], target_row["id"])
+        self.assertEqual(saved_bm["category"], target_row["category"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / "qt_bm_ws"
+            ws.mkdir()
+            snap = window.save_draft_snapshot(ws, notes="Qt Block 85 bookmark test")
+            self.assertEqual(snap["arabic_review_cursor"]["row_id"], target_row["id"])
+
+            # Mutate filter/selection away from bookmarked position
+            rw.category_filter.setCurrentIndex(0)
+            rw.select_row(all_rows[0]["id"])
+            self.assertEqual(window.arabic_review_tab.current_bookmark()["row_id"], all_rows[0]["id"])
+
+            restored = window.restore_draft_snapshot(ws)
+            self.assertEqual(restored["arabic_review_cursor"]["row_id"], target_row["id"])
+            resumed_bm = window.arabic_review_tab.current_bookmark()
+            self.assertEqual(resumed_bm["row_id"], target_row["id"])
+            self.assertEqual(resumed_bm["category"], target_row["category"])
+
+            # Next Section button advances to another category cleanly
+            sec_res = window.arabic_review_tab.jump_next_review_section()
+            self.assertTrue(sec_res["ok"])
+            self.assertTrue(bool(sec_res["selected_row_id"]))
 
 
 if __name__ == "__main__":

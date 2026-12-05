@@ -495,6 +495,8 @@ class Editor(QMainWindow):
         self.pre_export_readiness_button.clicked.connect(lambda: self.run_pre_export_readiness())
         self.footprint_button = QPushButton("Asset Footprint")
         self.footprint_button.clicked.connect(lambda: self.inspect_mod_footprint())
+        self.preset_delta_button = QPushButton("Classic vs Rebirth Delta")
+        self.preset_delta_button.clicked.connect(lambda: self.show_preset_delta_summary())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -512,6 +514,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.restore_draft_button)
         mod_actions.addWidget(self.pre_export_readiness_button)
         mod_actions.addWidget(self.footprint_button)
+        mod_actions.addWidget(self.preset_delta_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -521,6 +524,7 @@ class Editor(QMainWindow):
         form_layout.addLayout(mod_actions)
         self.arabic_review_dialog = None
         self.arabic_review_widget = None
+        self.arabic_review_cursor = None
         self.audio_pack_dialog = None
         self.audio_pack_widget = None
         self.story_flowchart_dialog = None
@@ -1324,6 +1328,8 @@ class Editor(QMainWindow):
             self.arabic_review_widget = widget
         elif csv_path is not None:
             self.arabic_review_widget.load_csv(csv_path)
+        if self.arabic_review_cursor is not None:
+            self.arabic_review_widget.restore_bookmark(self.arabic_review_cursor)
         return self.arabic_review_widget
 
     def open_arabic_moves_review(self, csv_path=None, *, show=True):
@@ -1970,6 +1976,26 @@ class Editor(QMainWindow):
         self.status.setText(res["summary"])
         return res
 
+    def show_preset_delta_summary(self, mod_dir=None, *, format="markdown"):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        routes, _cues = self.effective_audio_config()
+        ai_profile = self.build_stage_ai_tactics_profile(strict=False)["profile"]
+        res = studio.format_preset_delta_summary(
+            eff_mod if (eff_mod and Path(eff_mod).is_dir()) else self.build_classic_mod_project(),
+            rules_config=rules_config,
+            team_lineup=team_lineup,
+            stage_overrides=self.build_classic_stage_overrides(),
+            campaign_bracket=self.campaign_bracket_stages or None,
+            audio_routes=routes or None,
+            stage_ai_profile=ai_profile,
+            format=format,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
     def save_draft_snapshot(self, workspace_dir=None, *, notes: str = ""):
         target = workspace_dir
         if target is None or isinstance(target, bool):
@@ -1979,6 +2005,12 @@ class Editor(QMainWindow):
             target = chosen
         team_lineup, rules_config = self.build_classic_lineup_and_rules()
         routes, _cues = self.effective_audio_config()
+        eff_cursor = (
+            self.arabic_review_widget.current_bookmark()
+            if self.arabic_review_widget is not None
+            else self.arabic_review_cursor
+        )
+        eff_rows = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
         res = studio.save_studio_draft_snapshot(
             target,
             project=self.build_classic_mod_project(),
@@ -1988,6 +2020,8 @@ class Editor(QMainWindow):
             campaign_bracket=self.campaign_bracket_stages or None,
             shader_preset=self.shader_preset.currentData() or None,
             audio_routes=routes or None,
+            review_rows=eff_rows,
+            arabic_review_cursor=eff_cursor,
             source_app="rebirth_editor",
             notes=notes,
         )
@@ -2025,6 +2059,14 @@ class Editor(QMainWindow):
             self.campaign_bracket_stages = copy.deepcopy(restored["campaign_bracket"])
         if restored.get("audio_routes") is not None:
             self.audio_routes = copy.deepcopy(restored["audio_routes"])
+        self.arabic_review_cursor = copy.deepcopy(restored.get("arabic_review_cursor"))
+        if self.arabic_review_widget is not None:
+            if restored.get("review_rows"):
+                self.arabic_review_widget._rows = [dict(r) for r in restored["review_rows"]]
+                self.arabic_review_widget._refresh_categories()
+                self.arabic_review_widget._populate_table()
+            if self.arabic_review_cursor is not None:
+                self.arabic_review_widget.restore_bookmark(self.arabic_review_cursor)
         self.script_diagnostics.setText(restored["summary"])
         self.script_diagnostics.setStyleSheet("color: #16523c")
         self.status.setText(restored["summary"])
