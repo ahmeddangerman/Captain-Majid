@@ -119,6 +119,7 @@ struct Options {
     bool lineup_preview=false;
     bool action_menu_preview=false;
     bool pk_shootout_preview=false;
+    bool story_cutscene_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -220,6 +221,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-pk-shootout" && !result.pk_shootout_preview) {
             result.pk_shootout_preview=true;
+            continue;
+        }
+        if(option=="--preview-story-cutscene" && !result.story_cutscene_preview) {
+            result.story_cutscene_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -780,6 +785,9 @@ void load(Match& match,const Options& options) {
     }
     if(options.pk_shootout_preview) {
         match.extras.set_preview_pk_shootout(true);
+    }
+    if(options.story_cutscene_preview) {
+        match.extras.set_preview_story_cutscene(true);
     }
     if(options.focus_pause_preview) {
         match.extras.set_focus_loss_paused(true);
@@ -3188,6 +3196,116 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
 
                 cache.draw_label(renderer,pk_card.controls_hint,"Left/Right Aim",
                                  bx+10,by+bh-18,bw-20,14,10,SDL_Color{187,212,198,255},false,rtl,true,false);
+            }
+        }
+        {
+            if(!duel.active && !match.extras.preview_period_banner() && !match.extras.preview_set_piece() && !spb.active &&
+               !match.extras.preview_xp_card() && !match.extras.preview_match_stats() &&
+               !match.extras.preview_subs() && !match.extras.preview_tactics() &&
+               !match.extras.preview_lineup() && !match.extras.preview_action_menu() &&
+               !match.extras.preview_pk_shootout() && match.extras.preview_story_cutscene()) {
+                const auto sc=match.extras.build_story_cutscene_view(
+                    state,match.story,match.flow,match.language,match.mod_manager.name_overrides(match.language));
+                if(sc.active) {
+                    const int bx=pitch.x+8,by=pitch.y+6,bw=pitch.w-16,bh=pitch.h-12;
+
+                    // Top Atmospheric Vignette Stage Card
+                    const int top_h=156;
+                    fill(renderer,bx,by,bw,top_h,SDL_Color{14,30,52,255});
+                    fill(renderer,bx,by+100,bw,top_h-100,SDL_Color{20,58,44,255});
+                    fill(renderer,bx+6,by+100,bw-12,2,SDL_Color{96,158,132,255});
+                    outline(renderer,{bx,by,bw,top_h},gold);
+                    outline(renderer,{bx+2,by+2,bw-4,top_h-4},SDL_Color{78,128,148,255});
+
+                    constexpr int ch_w=170;
+                    const int hdr_x=rtl ? (bx+10+ch_w+6) : (bx+10);
+                    const int hdr_w=std::max(140,bw-20-ch_w-6);
+                    const int ch_x=rtl ? (bx+10) : (bx+bw-10-ch_w);
+                    cache.draw_label(renderer,sc.title,"Story Cutscene",hdr_x,by+5,hdr_w,18,12,gold,true,rtl,false,false);
+                    fill(renderer,ch_x,by+4,ch_w,18,SDL_Color{22,70,58,255});
+                    outline(renderer,{ch_x,by+4,ch_w,18},gold);
+                    cache.draw_label(renderer,sc.stage_chapter_pill,ascii_text(sc.stage_chapter_pill),
+                                     ch_x+3,by+6,ch_w-6,15,10,paper,true,rtl,true,false);
+                    fill(renderer,bx+10,by+25,bw-20,1,SDL_Color{62,102,122,255});
+
+                    // Crest Badges & Scene Caption
+                    constexpr int crest_w=108;
+                    const int lc_x=bx+12,rc_x=bx+bw-12-crest_w;
+                    const int cap_x=lc_x+crest_w+8,cap_w=std::max(120,rc_x-cap_x-8);
+                    fill(renderer,lc_x,by+30,crest_w,19,rtl ? SDL_Color{68,28,36,255} : SDL_Color{22,58,88,255});
+                    outline(renderer,{lc_x,by+30,crest_w,19},rtl ? SDL_Color{236,118,112,255} : SDL_Color{96,196,246,255});
+                    cache.draw_label(renderer,sc.display_left_crest,ascii_text(sc.display_left_crest),
+                                     lc_x+3,by+32,crest_w-6,15,10,paper,true,rtl,true,false);
+
+                    cache.draw_label(renderer,sc.scene_caption,"Pre-Match Scene",
+                                     cap_x,by+32,cap_w,16,10,SDL_Color{196,232,216,255},true,rtl,true,false);
+
+                    fill(renderer,rc_x,by+30,crest_w,19,rtl ? SDL_Color{22,58,88,255} : SDL_Color{68,28,36,255});
+                    outline(renderer,{rc_x,by+30,crest_w,19},rtl ? SDL_Color{96,196,246,255} : SDL_Color{236,118,112,255});
+                    cache.draw_label(renderer,sc.display_right_crest,ascii_text(sc.display_right_crest),
+                                     rc_x+3,by+32,crest_w-6,15,10,paper,true,rtl,true,false);
+
+                    // Inward-facing Spotlight Portraits (slots 4u & 5u)
+                    constexpr int p_sz=76;
+                    const int lp_x=bx+24,rp_x=bx+bw-24-p_sz,p_y=by+60;
+                    const auto* spr=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
+                    fill(renderer,lp_x-4,p_y-4,p_sz+8,p_sz+8,
+                         sc.speaker_on_display_left ? SDL_Color{34,76,62,255} : SDL_Color{18,40,56,255});
+                    outline(renderer,{lp_x-4,p_y-4,p_sz+8,p_sz+8},
+                            sc.speaker_on_display_left ? gold : SDL_Color{78,120,144,255});
+                    cache.draw_portrait_surface(
+                        renderer,4u,
+                        match.story.render_portrait_surface(sc.display_left_portrait,ClassicPixelFormat::bgra8888,2,spr),
+                        lp_x,p_y,p_sz);
+
+                    fill(renderer,rp_x-4,p_y-4,p_sz+8,p_sz+8,
+                         !sc.speaker_on_display_left ? SDL_Color{34,76,62,255} : SDL_Color{18,40,56,255});
+                    outline(renderer,{rp_x-4,p_y-4,p_sz+8,p_sz+8},
+                            !sc.speaker_on_display_left ? gold : SDL_Color{78,120,144,255});
+                    cache.draw_portrait_surface(
+                        renderer,5u,
+                        match.story.render_portrait_surface(sc.display_right_portrait,ClassicPixelFormat::bgra8888,2,spr),
+                        rp_x,p_y,p_sz);
+
+                    // Center Spotlight Speaker Callout
+                    const int mid_x=lp_x+p_sz+16,mid_w=std::max(120,rp_x-mid_x-16);
+                    fill(renderer,mid_x,p_y+14,mid_w,44,SDL_Color{16,38,54,255});
+                    outline(renderer,{mid_x,p_y+14,mid_w,44},gold);
+                    cache.draw_label(renderer,sc.speaker_name,"Speaker",mid_x+6,p_y+18,mid_w-12,18,12,gold,true,rtl,true,false);
+                    cache.draw_label(renderer,sc.club_tag,"Club",mid_x+6,p_y+38,mid_w-12,14,10,
+                                     SDL_Color{174,224,240,255},false,rtl,true,false);
+
+                    // Bottom Framed Dialogue Panel
+                    const int bot_y=by+top_h+6,bot_h=bh-top_h-6;
+                    fill(renderer,bx,bot_y,bw,bot_h,ink);
+                    outline(renderer,{bx,bot_y,bw,bot_h},paper);
+                    outline(renderer,{bx+3,bot_y+3,bw-6,bot_h-6},gold);
+
+                    constexpr int spk_w=172,pg_w=68;
+                    const int spk_x=rtl ? (bx+bw-12-spk_w) : (bx+12);
+                    const int pg_x=rtl ? (bx+12) : (bx+bw-12-pg_w);
+                    const int clb_x=rtl ? (pg_x+pg_w+8) : (spk_x+spk_w+8);
+                    const int clb_w=std::max(100,bw-24-spk_w-pg_w-16);
+
+                    fill(renderer,spk_x,bot_y+8,spk_w,22,SDL_Color{24,68,58,255});
+                    outline(renderer,{spk_x,bot_y+8,spk_w,22},gold);
+                    cache.draw_label(renderer,sc.speaker_name,"Speaker",spk_x+5,bot_y+11,spk_w-10,16,12,gold,true,rtl,true,false);
+                    cache.draw_label(renderer,sc.club_tag,"Club",clb_x,bot_y+11,clb_w,16,10,
+                                     SDL_Color{174,224,240,255},true,rtl,false,false);
+
+                    fill(renderer,pg_x,bot_y+9,pg_w,20,SDL_Color{20,46,66,255});
+                    outline(renderer,{pg_x,bot_y+9,pg_w,20},SDL_Color{96,158,186,255});
+                    cache.draw_label(renderer,sc.page_indicator,ascii_text(sc.page_indicator),
+                                     pg_x+3,bot_y+11,pg_w-6,15,10,paper,true,rtl,true,false);
+
+                    fill(renderer,bx+12,bot_y+34,bw-24,1,SDL_Color{62,102,122,255});
+                    cache.draw_label(renderer,sc.dialogue_body,"Story Dialogue",
+                                     bx+16,bot_y+40,bw-32,bot_h-74,14,paper,false,rtl,false,true);
+
+                    fill(renderer,bx+12,bot_y+bot_h-28,bw-24,1,SDL_Color{52,88,108,255});
+                    cache.draw_label(renderer,sc.continue_prompt,"Z/Enter Next",
+                                     bx+16,bot_y+bot_h-22,bw-32,16,11,gold,true,rtl,true,false);
+                }
             }
         }
     }

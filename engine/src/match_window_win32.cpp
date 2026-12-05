@@ -3447,6 +3447,107 @@ void render(HDC dc,const App& app) {
     label(dc,pk_card.controls_hint,bx+16,by+bh-21,bw-32,16,11,RGB(187,212,198),false,centered,true);
    }
   }
+  {
+   if(!duel_active && !app.extras.preview_period_banner() && !app.extras.preview_set_piece() && !spb.active &&
+      !app.extras.preview_xp_card() && !app.extras.preview_match_stats() && !app.extras.preview_subs() &&
+      !app.extras.preview_tactics() && !app.extras.preview_lineup() && !app.extras.preview_action_menu() &&
+      !app.extras.preview_pk_shootout() && app.extras.preview_story_cutscene()) {
+    const auto sc=app.extras.build_story_cutscene_view(
+     state,app.story,app.classic_flow,language,app.mod_manager.name_overrides(language));
+    if(sc.active) {
+     const bool rtl=sc.right_to_left;
+     const UINT reading=rtl ? DT_RTLREADING : 0;
+     const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+     const UINT opp_align=DT_TOP|reading|(rtl ? DT_LEFT : DT_RIGHT);
+     const UINT centered=DT_TOP|DT_CENTER|reading;
+     const UINT body_align=DT_TOP|DT_WORDBREAK|reading|(rtl ? DT_RIGHT : DT_LEFT);
+     const int bx=pitch_left+20,by=pitch_y+14,bw=pitch_w-40,bh=pitch_h-28;
+
+     // Top Atmospheric Vignette Stage Card
+     const int top_h=220;
+     fill(dc,bx,by,bw,top_h,RGB(14,30,52));
+     fill(dc,bx,by+142,bw,top_h-142,RGB(20,58,44));
+     fill(dc,bx+8,by+142,bw-16,2,RGB(96,158,132));
+     outline(dc,bx,by,bw,top_h,gold,2);
+     outline(dc,bx+3,by+3,bw-6,top_h-6,RGB(78,128,148),1);
+
+     constexpr int ch_w=214;
+     const int hdr_x=rtl ? (bx+14+ch_w+8) : (bx+14);
+     const int hdr_w=std::max(180,bw-28-ch_w-8);
+     const int ch_x=rtl ? (bx+14) : (bx+bw-14-ch_w);
+     label(dc,sc.title,hdr_x,by+9,hdr_w,22,15,gold,true,aligned,true);
+     fill(dc,ch_x,by+8,ch_w,22,RGB(22,70,58));
+     outline(dc,ch_x,by+8,ch_w,22,gold,1);
+     label(dc,sc.stage_chapter_pill,ch_x+4,by+11,ch_w-8,16,12,paper,true,centered,true);
+     fill(dc,bx+12,by+35,bw-24,1,RGB(62,102,122));
+
+     // Crest Badges & Scene Caption
+     constexpr int crest_w=138;
+     const int lc_x=bx+18,rc_x=bx+bw-18-crest_w;
+     const int cap_x=lc_x+crest_w+10,cap_w=std::max(160,rc_x-cap_x-10);
+     fill(dc,lc_x,by+42,crest_w,24,rtl ? RGB(68,28,36) : RGB(22,58,88));
+     outline(dc,lc_x,by+42,crest_w,24,rtl ? RGB(236,118,112) : RGB(96,196,246),1);
+     label(dc,sc.display_left_crest,lc_x+4,by+46,crest_w-8,16,12,paper,true,centered,true);
+
+     label(dc,sc.scene_caption,cap_x,by+46,cap_w,18,12,RGB(196,232,216),true,centered,true);
+
+     fill(dc,rc_x,by+42,crest_w,24,rtl ? RGB(22,58,88) : RGB(68,28,36));
+     outline(dc,rc_x,by+42,crest_w,24,rtl ? RGB(96,196,246) : RGB(236,118,112),1);
+     label(dc,sc.display_right_crest,rc_x+4,by+46,crest_w-8,16,12,paper,true,centered,true);
+
+     // Inward-facing Spotlight Portraits
+     constexpr int p_sz=116;
+     const int lp_x=bx+44,rp_x=bx+bw-44-p_sz,p_y=by+80;
+     fill(dc,lp_x-6,p_y-6,p_sz+12,p_sz+12,sc.speaker_on_display_left ? RGB(34,76,62) : RGB(18,40,56));
+     outline(dc,lp_x-6,p_y-6,p_sz+12,p_sz+12,sc.speaker_on_display_left ? gold : RGB(78,120,144),
+             sc.speaker_on_display_left ? 2 : 1);
+     render_classic_story_portrait_card(dc,app,sc.display_left_portrait,lp_x,p_y,p_sz);
+
+     fill(dc,rp_x-6,p_y-6,p_sz+12,p_sz+12,!sc.speaker_on_display_left ? RGB(34,76,62) : RGB(18,40,56));
+     outline(dc,rp_x-6,p_y-6,p_sz+12,p_sz+12,!sc.speaker_on_display_left ? gold : RGB(78,120,144),
+             !sc.speaker_on_display_left ? 2 : 1);
+     render_classic_story_portrait_card(dc,app,sc.display_right_portrait,rp_x,p_y,p_sz);
+
+     // Center Spotlight Speaker Callout
+     const int mid_x=lp_x+p_sz+24,mid_w=std::max(140,rp_x-mid_x-24);
+     fill(dc,mid_x,p_y+24,mid_w,56,RGB(16,38,54));
+     outline(dc,mid_x,p_y+24,mid_w,56,gold,1);
+     label(dc,sc.speaker_name,mid_x+8,p_y+30,mid_w-16,22,16,gold,true,centered,true);
+     label(dc,sc.club_tag,mid_x+8,p_y+55,mid_w-16,18,12,RGB(174,224,240),false,centered,true);
+
+     // Bottom Framed Dialogue Panel
+     const int bot_y=by+top_h+8,bot_h=bh-top_h-8;
+     fill(dc,bx,bot_y,bw,bot_h,ink);
+     outline(dc,bx,bot_y,bw,bot_h,paper,3);
+     outline(dc,bx+4,bot_y+4,bw-8,bot_h-8,gold,1);
+
+     constexpr int spk_w=220,pg_w=96;
+     const int spk_x=rtl ? (bx+bw-16-spk_w) : (bx+16);
+     const int pg_x=rtl ? (bx+16) : (bx+bw-16-pg_w);
+     const int clb_x=rtl ? (pg_x+pg_w+10) : (spk_x+spk_w+10);
+     const int clb_w=std::max(120,bw-32-spk_w-pg_w-20);
+
+     fill(dc,spk_x,bot_y+12,spk_w,28,RGB(24,68,58));
+     outline(dc,spk_x,bot_y+12,spk_w,28,gold,1);
+     label(dc,sc.speaker_name,spk_x+8,bot_y+16,spk_w-16,20,15,gold,true,centered,true);
+     label(dc,sc.club_tag,clb_x,bot_y+17,clb_w,20,13,RGB(174,224,240),true,aligned,true);
+
+     fill(dc,pg_x,bot_y+13,pg_w,26,RGB(20,46,66));
+     outline(dc,pg_x,bot_y+13,pg_w,26,RGB(96,158,186),1);
+     label(dc,sc.page_indicator,pg_x+4,bot_y+17,pg_w-8,18,13,paper,true,centered,true);
+
+     fill(dc,bx+14,bot_y+46,bw-28,1,RGB(62,102,122));
+     label(dc,sc.dialogue_body,bx+20,bot_y+56,bw-40,bot_h-104,20,paper,false,body_align,true);
+
+     fill(dc,bx+14,bot_y+bot_h-38,bw-28,1,RGB(52,88,108));
+     const int half_ft=(bw-44)/2;
+     const int prm_x=rtl ? (bx+20+half_ft+4) : (bx+20);
+     const int ctl_x=rtl ? (bx+20) : (bx+20+half_ft+4);
+     label(dc,sc.continue_prompt,prm_x,bot_y+bot_h-29,half_ft,18,13,gold,true,aligned,true);
+     label(dc,sc.controls_hint,ctl_x,bot_y+bot_h-29,half_ft,18,12,RGB(187,212,198),false,opp_align,true);
+    }
+   }
+  }
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.extras.campaign_loop().intro_active())render_classic_campaign_intro_overlay(dc,app,language,pitch_left);
@@ -5622,7 +5723,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_pk_shootout_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -5677,6 +5778,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-lineup" && !launch_lineup_preview)launch_lineup_preview=true;
    else if(option==L"--preview-action-menu" && !launch_action_menu_preview)launch_action_menu_preview=true;
    else if(option==L"--preview-pk-shootout" && !launch_pk_shootout_preview)launch_pk_shootout_preview=true;
+   else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -5837,6 +5939,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_lineup_preview)app->extras.set_preview_lineup(true);
   if(launch_action_menu_preview)app->extras.set_preview_action_menu(true);
   if(launch_pk_shootout_preview)app->extras.set_preview_pk_shootout(true);
+  if(launch_story_cutscene_preview)app->extras.set_preview_story_cutscene(true);
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;

@@ -1861,6 +1861,34 @@ struct ClassicPenaltyShootoutView {
     std::array<wchar_t, 5> display_right_marks{L'-', L'-', L'-', L'-', L'-'};
 };
 
+struct ClassicStoryCutsceneView {
+    bool active = false;
+    bool right_to_left = false;
+    bool speaker_on_display_left = true;
+    std::uint8_t stage_zero_based = 0u;
+    std::size_t page_index = 0u;
+    std::size_t page_count = 1u;
+    std::string scene_id{};
+    std::string background_key{};
+    std::wstring title{};
+    std::wstring stage_chapter_pill{};
+    std::wstring home_crest_badge{};
+    std::wstring rival_crest_badge{};
+    std::wstring display_left_crest{};
+    std::wstring display_right_crest{};
+    std::wstring scene_caption{};
+    std::wstring speaker_name{};
+    std::wstring club_tag{};
+    std::wstring dialogue_body{};
+    std::wstring page_indicator{};
+    std::wstring continue_prompt{};
+    std::wstring controls_hint{};
+    ClassicStoryPortraitSlotView player_portrait{};
+    ClassicStoryPortraitSlotView rival_portrait{};
+    ClassicStoryPortraitSlotView display_left_portrait{};
+    ClassicStoryPortraitSlotView display_right_portrait{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2867,6 +2895,9 @@ public:
 
     bool preview_pk_shootout() const noexcept { return preview_pk_shootout_; }
     void set_preview_pk_shootout(bool enabled) noexcept { preview_pk_shootout_ = enabled; }
+
+    bool preview_story_cutscene() const noexcept { return preview_story_cutscene_; }
+    void set_preview_story_cutscene(bool enabled) noexcept { preview_story_cutscene_ = enabled; }
 
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
@@ -3980,6 +4011,13 @@ public:
         const ClassicNameBankOverride* name_overrides = nullptr,
         const MatchContent* content = nullptr) const;
 
+    ClassicStoryCutsceneView build_story_cutscene_view(
+        const MatchRuntimeState& state,
+        const ClassicHostStoryController& story,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr) const;
+
     static std::wstring_view set_piece_kind_label(ClassicSetPieceKind kind, ClassicLanguage lang) noexcept {
         switch (kind) {
         case ClassicSetPieceKind::corner_kick:
@@ -4425,6 +4463,7 @@ private:
     bool lineup_scouting_open_ = false;
     bool preview_action_menu_ = false;
     bool preview_pk_shootout_ = false;
+    bool preview_story_cutscene_ = false;
     std::uint8_t wing_focus_ = 0u;
     bool offside_trap_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
@@ -6561,6 +6600,237 @@ inline ClassicPenaltyShootoutView ClassicHostOfflineExtras::build_penalty_shooto
         out.display_right_stats = out.keeper_stats_line;
         out.display_left_portrait = out.kicker_portrait;
         out.display_right_portrait = out.keeper_portrait;
+    }
+    return out;
+}
+
+inline ClassicStoryCutsceneView ClassicHostOfflineExtras::build_story_cutscene_view(
+    const MatchRuntimeState& state,
+    const ClassicHostStoryController& story,
+    const ClassicMatchFlowState& flow,
+    ClassicLanguage lang,
+    const ClassicNameBankOverride* name_overrides) const {
+    ClassicStoryCutsceneView out{};
+    if (!preview_story_cutscene_ && !story.active()) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+
+    const auto& session = state.session;
+    const auto& field = session.current.field;
+    const std::uint8_t stg0 = session.experience
+        ? std::min<std::uint8_t>(session.experience->opponent_stage, 33u)
+        : (flow.original.stage < 34u ? flow.original.stage : std::uint8_t{0u});
+    out.stage_zero_based = stg0;
+    const std::uint8_t rival_team_id =
+        (session.lifecycle && session.lifecycle->opponent2b && *session.lifecycle->opponent2b > 0u)
+            ? *session.lifecycle->opponent2b
+            : static_cast<std::uint8_t>(stg0 + 3u);
+    const std::uint8_t away_kit_team =
+        static_cast<std::uint8_t>(rival_team_id % classic_team_kit_count);
+
+    const auto rtl_wrap = [&](const std::wstring& s) -> std::wstring {
+        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    };
+    const auto pick_tri = [&](const ClassicTrilingualText& txt) -> std::string {
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            return !txt.ar.empty() ? txt.ar : txt.en;
+        case ClassicLanguage::japanese:
+            return !txt.ja.empty() ? txt.ja : txt.en;
+        case ClassicLanguage::english:
+        default:
+            return txt.en;
+        }
+    };
+
+    const auto& script = story.script();
+    const ClassicStoryScene* chosen_scene = nullptr;
+    if (flow.stage == ClassicMatchFlowStage::interval) {
+        for (const auto& sc : script.scenes) {
+            if (sc.scene_id == "halftime_talk" || sc.scene_id == "starter_halftime") {
+                chosen_scene = &sc;
+                break;
+            }
+        }
+    }
+    if (chosen_scene == nullptr && !script.entry_scene_id.empty()) {
+        for (const auto& sc : script.scenes) {
+            if (sc.scene_id == script.entry_scene_id) {
+                chosen_scene = &sc;
+                break;
+            }
+        }
+    }
+    if (chosen_scene == nullptr && !script.scenes.empty()) {
+        chosen_scene = &script.scenes.front();
+    }
+
+    const ClassicDialogueLine* chosen_line = nullptr;
+    if (chosen_scene != nullptr && !chosen_scene->lines.empty()) {
+        chosen_line = &chosen_scene->lines.front();
+        out.scene_id = chosen_scene->scene_id;
+        out.background_key = chosen_scene->background_key;
+        out.page_index = 0u;
+        out.page_count = std::max<std::size_t>(chosen_scene->lines.size(), 1u);
+    } else {
+        out.scene_id = "kickoff_intro";
+        out.background_key = "pitch_kickoff";
+        out.page_index = 0u;
+        out.page_count = 3u;
+    }
+
+    const bool is_halftime_scene =
+        (out.scene_id == "halftime_talk" || out.scene_id == "starter_halftime" ||
+         out.background_key == "locker_room" || flow.stage == ClassicMatchFlowStage::interval);
+    const bool speaker_right_slot = chosen_line && (chosen_line->active_slot == ClassicPortraitSlot::right);
+
+    std::uint8_t player_actor = 1u;
+    if (chosen_line && !chosen_line->left_portrait.portrait_id.empty()) {
+        const auto resolved = resolve_classic_story_portrait_actor_id(chosen_line->left_portrait.portrait_id);
+        if (resolved > 0u) {
+            player_actor = resolved;
+        }
+    } else if (field.roster[10].type != 0u) {
+        player_actor = field.roster[10].type;
+    }
+
+    std::uint8_t rival_actor = 10u;
+    if (chosen_line && !chosen_line->right_portrait.portrait_id.empty()) {
+        const auto resolved = resolve_classic_story_portrait_actor_id(chosen_line->right_portrait.portrait_id);
+        if (resolved > 0u) {
+            rival_actor = resolved;
+        }
+    } else if (field.roster[20].type != 0u) {
+        rival_actor = field.roster[20].type;
+    }
+
+    if (chosen_line) {
+        out.speaker_name = classic_story_utf8_to_wide(pick_tri(chosen_line->speaker));
+        out.dialogue_body = classic_story_utf8_to_wide(pick_tri(chosen_line->body));
+        if (name_overrides != nullptr && chosen_scene != nullptr &&
+            chosen_scene->provenance != ClassicStoryProvenance::custom_script) {
+            const std::uint8_t active_aid = speaker_right_slot ? rival_actor : player_actor;
+            if (const auto ov = name_overrides->find(active_aid); ov != name_overrides->end() && !ov->second.empty()) {
+                out.speaker_name = ov->second;
+            }
+        }
+    }
+    if (out.speaker_name.empty()) {
+        out.speaker_name = classic_player_type_name(player_actor, lang, name_overrides);
+    }
+    if (out.dialogue_body.empty()) {
+        out.dialogue_body = std::wstring(extras_pick(
+            lang,
+            L"Here we go! Stay sharp on the opening pass and push forward toward the goal!",
+            L"\u0647\u064A\u0627 \u0628\u0646\u0627! \u062A\u0645\u0631\u064A\u0631\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u0645\u0647\u0645\u0629\u060C \u0644\u0646\u062A\u0642\u062F\u0645 \u0646\u062D\u0648 \u0627\u0644\u0645\u0631\u0645\u0649!",
+            L"\u3055\u3042\u884C\u304F\u305E\uFF01\u6700\u521D\u306E\u30D1\u30B9\u304B\u3089\u4E00\u6C17\u306B\u653B\u3081\u4E0A\u304C\u308D\u3046\uFF01"));
+    }
+
+    const unsigned ch_num = unsigned(stg0) + 1u;
+    const std::wstring ch_pad = (ch_num < 10u ? L"0" : L"") + std::to_wstring(ch_num);
+    const std::wstring team_num = std::to_wstring(unsigned(rival_team_id));
+    const std::wstring page_raw = std::to_wstring(out.page_index + 1u) + L"/" + std::to_wstring(out.page_count);
+    out.page_indicator = rtl_wrap(page_raw);
+
+    switch (lang) {
+    case ClassicLanguage::arabic: {
+        const std::wstring beat = is_halftime_scene ? L"\u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u0627\u0644\u0634\u0648\u0637" : L"\u0636\u0631\u0628\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629";
+        out.title = L"\u0645\u0634\u0647\u062F \u0627\u0644\u0642\u0635\u0629 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A";
+        out.stage_chapter_pill = L"\u0627\u0644\u0641\u0635\u0644 " + rtl_wrap(ch_pad) + L"  \u00B7  " + beat;
+        out.home_crest_badge = L"\u0646\u0627\u0646\u0643\u0627\u062A\u0633\u0648";
+        out.rival_crest_badge = L"\u0627\u0644\u062E\u0635\u0645 " + rtl_wrap(team_num);
+        out.scene_caption = is_halftime_scene
+            ? L"\u063A\u0631\u0641\u0629 \u0627\u0644\u0645\u0644\u0627\u0628\u0633  \u00B7  \u062A\u0648\u062C\u064A\u0647 \u0627\u0644\u0641\u0631\u064A\u0642"
+            : L"\u0623\u0636\u0648\u0627\u0621 \u0627\u0644\u0645\u0644\u0639\u0628  \u00B7  \u062D\u0648\u0627\u0631 \u0642\u0628\u0644 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629";
+        out.club_tag = speaker_right_slot
+            ? L"\u0627\u0644\u0641\u0631\u064A\u0642 \u0627\u0644\u0645\u0646\u0627\u0641\u0633  \u00B7  \u0645\u0634\u0647\u062F \u0627\u0644\u0642\u0635\u0629"
+            : L"\u0646\u0627\u062F\u064A \u0646\u0627\u0646\u0643\u0627\u062A\u0633\u0648  \u00B7  \u0627\u0644\u0642\u0627\u0626\u062F " + rtl_wrap(L"10");
+        out.continue_prompt = rtl_wrap(L"Z/Enter") + L" \u0627\u0644\u062A\u0627\u0644\u064A  \u00B7  " + rtl_wrap(L"X") + L" \u062A\u062E\u0637\u064A";
+        out.controls_hint = L"\u0627\u0644\u0635\u0641\u062D\u0629 " + out.page_indicator;
+        break;
+    }
+    case ClassicLanguage::japanese: {
+        const std::wstring beat = is_halftime_scene ? L"\u30CF\u30FC\u30D5\u30BF\u30A4\u30E0" : L"\u30AD\u30C3\u30AF\u30AA\u30D5";
+        out.title = L"\u30AF\u30E9\u30B7\u30C3\u30AF\u30B9\u30C8\u30FC\u30EA\u30FC\u6F14\u51FA";
+        out.stage_chapter_pill = L"\u7B2C" + std::to_wstring(ch_num) + L"\u7AE0  \u00B7  " + beat;
+        out.home_crest_badge = L"\u5357\u845B";
+        out.rival_crest_badge = L"\u5BFE\u6226 #" + team_num;
+        out.scene_caption = is_halftime_scene
+            ? L"\u30ED\u30C3\u30AB\u30FC\u30EB\u30FC\u30E0  \u00B7  \u4F5C\u6226\u4F1A\u8B70"
+            : L"\u30B9\u30BF\u30B8\u30A2\u30E0  \u00B7  \u8A66\u5408\u524D\u30C9\u30E9\u30DE";
+        out.club_tag = speaker_right_slot
+            ? L"\u30E9\u30A4\u30D0\u30EB\u6821  \u00B7  \u30B9\u30C8\u30FC\u30EA\u30FC"
+            : L"\u5357\u845BSC  \u00B7  #10 \u4E3B\u5C06";
+        out.continue_prompt = L"Z/Enter: \u6B21\u3078  \u00B7  X: \u30B9\u30AD\u30C3\u30D7";
+        out.controls_hint = L"\u30DA\u30FC\u30B8 " + out.page_indicator;
+        break;
+    }
+    case ClassicLanguage::english:
+    default: {
+        const std::wstring beat = is_halftime_scene ? L"HALFTIME" : L"KICKOFF";
+        out.title = L"CLASSIC STORY CUTSCENE";
+        out.stage_chapter_pill = L"CHAPTER " + ch_pad + L"  \u00B7  " + beat;
+        out.home_crest_badge = L"NANKATSU";
+        out.rival_crest_badge = L"RIVAL #" + team_num;
+        out.scene_caption = is_halftime_scene
+            ? L"LOCKER ROOM  \u00B7  TACTICAL BRIEFING"
+            : L"PRE-MATCH TUNNEL  \u00B7  OPENING BEAT";
+        out.club_tag = speaker_right_slot
+            ? L"RIVAL CLUB  \u00B7  STORY CUTSCENE"
+            : L"NANKATSU SC  \u00B7  #10 CAPTAIN";
+        out.continue_prompt = L"Z/Enter: Next  \u00B7  X: Skip";
+        out.controls_hint = L"Page " + out.page_indicator;
+        break;
+    }
+    }
+
+    ClassicStoryPortraitSlotView p_port{};
+    p_port.visible = true;
+    p_port.active = !speaker_right_slot;
+    p_port.actor_id = player_actor;
+    p_port.portrait_id = (chosen_line && !chosen_line->left_portrait.portrait_id.empty())
+        ? chosen_line->left_portrait.portrait_id
+        : ("actor_" + std::to_string(static_cast<unsigned>(player_actor)));
+    p_port.expression = (chosen_line && !chosen_line->left_portrait.expression.empty())
+        ? chosen_line->left_portrait.expression
+        : std::string("determined");
+    p_port.team_id = 0u;
+    p_port.away_kit = false;
+    p_port.mirror_horizontal = rtl;
+
+    ClassicStoryPortraitSlotView r_port{};
+    r_port.visible = true;
+    r_port.active = speaker_right_slot;
+    r_port.actor_id = rival_actor;
+    r_port.portrait_id = (chosen_line && !chosen_line->right_portrait.portrait_id.empty())
+        ? chosen_line->right_portrait.portrait_id
+        : ("actor_" + std::to_string(static_cast<unsigned>(rival_actor)));
+    r_port.expression = (chosen_line && !chosen_line->right_portrait.expression.empty())
+        ? chosen_line->right_portrait.expression
+        : std::string("focused");
+    r_port.team_id = away_kit_team;
+    r_port.away_kit = (rival_actor != 2u); // Misaki (type 2) stays in home kit; away rivals use away kit
+    r_port.mirror_horizontal = !rtl;
+
+    out.player_portrait = p_port;
+    out.rival_portrait = r_port;
+
+    if (rtl) {
+        out.display_left_crest = out.rival_crest_badge;
+        out.display_right_crest = out.home_crest_badge;
+        out.display_left_portrait = out.rival_portrait;
+        out.display_right_portrait = out.player_portrait;
+        out.speaker_on_display_left = speaker_right_slot;
+    } else {
+        out.display_left_crest = out.home_crest_badge;
+        out.display_right_crest = out.rival_crest_badge;
+        out.display_left_portrait = out.player_portrait;
+        out.display_right_portrait = out.rival_portrait;
+        out.speaker_on_display_left = !speaker_right_slot;
     }
     return out;
 }

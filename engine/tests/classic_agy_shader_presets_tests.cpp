@@ -2763,6 +2763,61 @@ void test_block68_penalty_shootout_card() {
     CHECK(ja.direction_labels[0] == L"\u5DE6" && ja.direction_labels[1] == L"\u4E2D\u592E" && ja.direction_labels[2] == L"\u53F3");
 }
 
+void test_block70_story_cutscene_vignette_card() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicHostStoryController story;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchFlowState flow{};
+
+    // 1. Inactive by default without --preview-story-cutscene or active story runner.
+    const auto idle = extras.build_story_cutscene_view(
+        st, story, flow, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Preview Story Cutscene renders built-in Captain Tsubasa II intro in EN / AR(RTL) / JA.
+    extras.set_preview_story_cutscene(true);
+    CHECK(extras.preview_story_cutscene());
+    const auto en = extras.build_story_cutscene_view(
+        st, story, flow, captain::ClassicLanguage::english);
+    CHECK(en.active && !en.right_to_left && en.speaker_on_display_left);
+    CHECK(en.speaker_name == L"Tsubasa Ozora");
+    CHECK(en.stage_chapter_pill == L"CHAPTER 01  \u00B7  KICKOFF");
+    CHECK(en.page_indicator == L"1/2");
+    CHECK(!en.dialogue_body.empty());
+
+    // Arabic RTL mirrors speaker to the right and keeps Japanese transliterated name.
+    const auto ar = extras.build_story_cutscene_view(
+        st, story, flow, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left && !ar.speaker_on_display_left);
+    CHECK(ar.speaker_name == L"\u062A\u0633\u0648\u0628\u0627\u0633\u0627 \u0623\u0648\u0632\u0648\u0631\u0627");
+    CHECK(ar.display_left_portrait.actor_id == ar.rival_portrait.actor_id);
+    CHECK(ar.display_right_portrait.actor_id == ar.player_portrait.actor_id);
+
+    const auto ja = extras.build_story_cutscene_view(
+        st, story, flow, captain::ClassicLanguage::japanese);
+    CHECK(ja.active && !ja.right_to_left && ja.speaker_name == L"\u5927\u7A7A\u7FFC");
+    CHECK(ja.stage_chapter_pill == L"\u7B2C1\u7AE0  \u00B7  \u30AD\u30C3\u30AF\u30AA\u30D5");
+
+    // 3. Respects mod-pack story_pack.json when loaded into ClassicHostStoryController.
+    const std::filesystem::path mod_story =
+        std::filesystem::path("examples/classic_mod_kit/story_pack.json");
+    if (std::filesystem::exists(mod_story)) {
+        story.load_story_pack(mod_story);
+        const auto mod_en = extras.build_story_cutscene_view(
+            st, story, flow, captain::ClassicLanguage::english);
+        CHECK(mod_en.active && mod_en.scene_id == "starter_kickoff");
+        CHECK(mod_en.dialogue_body.find(L"Classic Mod Kit") != std::wstring::npos);
+
+        flow.stage = captain::ClassicMatchFlowStage::interval;
+        const auto ht_ja = extras.build_story_cutscene_view(
+            st, story, flow, captain::ClassicLanguage::japanese);
+        CHECK(ht_ja.active && ht_ja.scene_id == "starter_halftime");
+        CHECK(ht_ja.speaker_name == L"\u4E09\u6749\u6DF3");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2802,6 +2857,7 @@ int main() {
         test_block64_lineup_scouting_overlay();
         test_block66_action_menu_clash_card();
         test_block68_penalty_shootout_card();
+        test_block70_story_cutscene_vignette_card();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
