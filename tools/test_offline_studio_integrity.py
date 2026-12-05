@@ -572,6 +572,62 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertFalse(gk_audit["ok"])
             self.assertIn("LINEUP_INVALID", {f["code"] for f in gk_audit["findings"]})
 
+    def test_block51_trilingual_completeness_heatmap_and_gaps(self) -> None:
+        src_kit = REPO_ROOT / "examples" / "classic_mod_kit"
+        with tempfile.TemporaryDirectory(prefix="captain_b51_heatmap_") as tmp:
+            work = Path(tmp)
+            kit_copy = work / "heatmap_kit"
+            shutil.copytree(src_kit, kit_copy)
+
+            base_rep = studio.analyze_trilingual_completeness(mod_dir=kit_copy)
+            cats = {c["id"]: c for c in base_rep["categories"]}
+            self.assertEqual(cats["story_scenes"]["percents"], {"en": 100.0, "ar": 100.0, "ja": 100.0})
+            self.assertEqual(cats["triggers_events"]["percents"], {"en": 100.0, "ar": 100.0, "ja": 100.0})
+            self.assertEqual(cats["moves_ui_csv"]["total"], 60)
+            self.assertEqual(cats["moves_ui_csv"]["percents"], {"en": 100.0, "ar": 0.0, "ja": 100.0})
+            self.assertEqual(cats["actor_dub_csv"]["total"], 63)
+            self.assertEqual(cats["actor_dub_csv"]["percents"], {"en": 100.0, "ar": 0.0, "ja": 100.0})
+
+            # Approve 1 move + 1 actor and introduce an explicit missing-Arabic story gap
+            rev_csv = kit_copy / "arabic_moves_and_ui_review.csv"
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            rev_rows[0]["human_approved_arabic_dub"] = "التسديدة اللولبية"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv)
+
+            dub_csv = kit_copy / "arabic_dub_template.csv"
+            with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                dub_rows = list(csv.DictReader(fh))
+            dub_rows[0]["human_arabic_dub"] = "الكابتن ماجد"
+            with dub_csv.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(dub_rows[0].keys()), lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(dub_rows)
+
+            sp_path = kit_copy / "story_pack.json"
+            sp_doc = json.loads(sp_path.read_text(encoding="utf-8"))
+            sp_doc["scenes"][0]["lines"][0]["body"]["ar"] = ""
+            sp_path.write_text(json.dumps(sp_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            updated = studio.analyze_trilingual_completeness(mod_dir=kit_copy)
+            ucats = {c["id"]: c for c in updated["categories"]}
+            self.assertEqual(ucats["moves_ui_csv"]["counts"]["ar"], 1)
+            self.assertEqual(ucats["moves_ui_csv"]["percents"]["ar"], round(100.0 * 1 / 60, 1))
+            self.assertEqual(ucats["actor_dub_csv"]["counts"]["ar"], 1)
+            self.assertEqual(ucats["actor_dub_csv"]["percents"]["ar"], round(100.0 * 1 / 63, 1))
+            self.assertLess(ucats["story_scenes"]["percents"]["ar"], 100.0)
+
+            tot = updated["totals"]
+            for lang in ("en", "ar", "ja"):
+                self.assertEqual(tot["percents"][lang], round(100.0 * tot["counts"][lang] / tot["total"], 1))
+
+            scene_gaps = [
+                g for g in updated["gaps"]
+                if g["category_id"] == "story_scenes" and g["lang"] == "ar" and g["reason"] == "missing_text"
+            ]
+            self.assertTrue(scene_gaps, f"Expected missing_text scene gap in {updated['gaps']}")
+            self.assertEqual(scene_gaps[0]["tab_target"], "Scene Builder")
+            self.assertEqual(scene_gaps[0]["item_id"], sp_doc["scenes"][0]["scene_id"])
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

@@ -340,6 +340,35 @@ class ValidatorTests(unittest.TestCase):
         )
         self.rejected("csv_schema")
 
+    def test_native_pe_nul_padded_password_literals_pass_while_real_secrets_fail(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("classic_mod_validator", SCRIPT)
+        validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validator)
+
+        pe_path = self.root / "captain-classic-sdl.exe"
+        pe_bytes = (
+            b"MZ\x90\x00"
+            + b"\x00" * 60
+            + b"NES PASSWORD\x00\x00\x00Current Campaign Password:\x00\x00\x00\x00\x00\x00Supply CMJPWD01\x00"
+        )
+        pe_path.write_bytes(pe_bytes)
+        errors = []
+        entry, _ = validator.audit_file(pe_path, "captain-classic-sdl.exe", errors, native="windows")
+        self.assertEqual(errors, [], f"False-positive credential match on PE NUL-padded strings: {errors}")
+        self.assertIsNotNone(entry)
+
+        # Real secrets (password=..., AWS key, or GitHub token) still fail with [credential].
+        (self.root / "leak.txt").write_text("password=NotActuallyReal123\n", encoding="utf-8")
+        self.rejected("credential")
+        (self.root / "leak.txt").unlink()
+
+        pe_secret = self.root / "leaked_token.exe"
+        pe_secret.write_bytes(b"MZ\x90\x00\x00\x00ghp_" + b"B" * 36 + b"\x00")
+        sec_errors = []
+        validator.audit_file(pe_secret, "leaked_token.exe", sec_errors, native="windows")
+        self.assertIn("credential", {e["code"] for e in sec_errors})
+
 
 if __name__ == "__main__":
     unittest.main()
