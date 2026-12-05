@@ -1079,6 +1079,38 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_template_gallery_and_backup_restore(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            dest = root / "rebirth_rival_gallery_kit"
+            created = window.open_template_gallery(
+                preset_id="custom_rival_campaign_kit",
+                dest_dir=str(dest),
+                dry_run=True,
+            )
+            self.assertEqual(created["preset_id"], "custom_rival_campaign_kit")
+            self.assertEqual(window.last_exported_mod_dir, dest)
+            self.assertIsNotNone(window.arabic_review_widget)
+
+            review_csv = Path(created["review_csv"])
+            window.arabic_review_widget.set_row_approval("move_tiger_shot", "زئير النمر المعدل")
+            window.arabic_review_widget.save_csv(review_csv)
+            backups = studio.list_studio_backups(review_csv)
+            self.assertEqual(len(backups), 1)
+
+            window.restore_backup_for_file(review_csv, backups[0]["path"])
+            self.assertEqual(len(window.arabic_review_widget.approved_rows()), 0)
+            self.assertTrue(review_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

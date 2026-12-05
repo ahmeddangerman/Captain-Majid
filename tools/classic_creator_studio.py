@@ -27,6 +27,7 @@ import argparse
 import copy
 import csv
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -3992,7 +3993,9 @@ def _resolve_name_bank_rows(source: StudioProject | list[dict[str, Any]] | tuple
 
 
 def export_name_bank_csv(source: StudioProject | list[dict[str, Any]] | tuple[dict[str, Any], ...],
-                         output_path: str | Path | None = None) -> str:
+                         output_path: str | Path | None = None,
+                         *,
+                         create_backup: bool = True) -> str:
     """Export Classic actor dub names to UTF-8 CSV (columns: actor_id,en,ar,ja)."""
     rows = _resolve_name_bank_rows(source, strict=True)
     buf = io.StringIO()
@@ -4009,6 +4012,8 @@ def export_name_bank_csv(source: StudioProject | list[dict[str, Any]] | tuple[di
     if output_path is not None:
         out = Path(output_path)
         _reject_links(out)
+        if create_backup and out.is_file():
+            backup_studio_file(out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(csv_text, encoding="utf-8")
     return csv_text
@@ -4510,11 +4515,15 @@ def load_arabic_moves_and_ui_review_csv(source: str | Path) -> list[dict[str, st
 
 
 def save_arabic_moves_and_ui_review_csv(rows: list[dict[str, Any]] | tuple[dict[str, Any], ...],
-                                        destination: str | Path) -> Path:
+                                        destination: str | Path,
+                                        *,
+                                        create_backup: bool = True) -> Path:
     """Save `arabic_moves_and_ui_review.csv` as UTF-8-BOM with canonical columns and empty unapproved cells."""
     normalized = normalize_arabic_moves_review_rows(rows)
     dest = Path(destination)
     _reject_links(dest)
+    if create_backup and dest.is_file():
+        backup_studio_file(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=list(ARABIC_MOVES_UI_REVIEW_COLUMNS), lineterminator="\n")
@@ -4689,7 +4698,8 @@ def apply_approved_arabic_dub_to_roster_override(roster_override: dict[str, Any]
 def export_approved_arabic_dub_overrides(review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...],
                                          mod_pack_dir: str | Path,
                                          *,
-                                         dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = ()) -> dict[str, Any]:
+                                         dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+                                         create_backup: bool = True) -> dict[str, Any]:
     """Export non-empty approved Arabic overrides into `story_pack.json` and `roster_override.json` of a mod pack."""
     pack_dir = Path(mod_pack_dir)
     _reject_links(pack_dir)
@@ -4707,6 +4717,8 @@ def export_approved_arabic_dub_overrides(review_rows: list[dict[str, Any]] | tup
         story_doc = json.loads(story_path.read_text(encoding="utf-8"))
         updated_story, story_applied = apply_approved_arabic_dub_to_story_pack(story_doc, normalized)
         if story_applied > 0:
+            if create_backup:
+                backup_studio_file(story_path)
             story_path.write_text(json.dumps(updated_story, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     existing_roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
@@ -4716,6 +4728,8 @@ def export_approved_arabic_dub_overrides(review_rows: list[dict[str, Any]] | tup
         dub_template_rows=dub_template_rows,
     )
     if roster_applied > 0 and updated_roster is not None:
+        if create_backup and roster_path.is_file():
+            backup_studio_file(roster_path)
         roster_path.write_text(json.dumps(updated_roster, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if manifest_path.is_file():
             manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -4733,6 +4747,355 @@ def export_approved_arabic_dub_overrides(review_rows: list[dict[str, Any]] | tup
         "roster_applied": roster_applied,
         "story_path": str(story_path) if story_applied > 0 else None,
         "roster_path": str(roster_path) if roster_applied > 0 else None,
+    }
+
+
+STUDIO_BACKUP_DIR_NAME = ".studio_backups"
+DEFAULT_MAX_STUDIO_BACKUPS = 20
+_BACKUP_NAME_RE = re.compile(r"^(?P<stem>.+)\.(?P<stamp>\d{8}-\d{6})\.(?P<seq>\d{3})(?P<suffix>\.[^.]+)$")
+
+
+def _backup_directory_for(target: Path, backup_dir: str | Path | None = None) -> Path:
+    return Path(backup_dir) if backup_dir is not None else (target.parent / STUDIO_BACKUP_DIR_NAME)
+
+
+def backup_studio_file(target_path: str | Path,
+                       *,
+                       backup_dir: str | Path | None = None,
+                       max_backups: int = DEFAULT_MAX_STUDIO_BACKUPS) -> Path | None:
+    """Create a rolling UTF-8/BOM-preserving timestamped snapshot in `.studio_backups/` before overwriting."""
+    target = Path(target_path)
+    _reject_links(target)
+    if not target.is_file():
+        return None
+    _require(max_backups >= 1, "max_backups must be >= 1")
+    bdir = _backup_directory_for(target, backup_dir)
+    _reject_links(bdir)
+    bdir.mkdir(parents=True, exist_ok=True)
+
+    payload = target.read_bytes()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stem = target.stem
+    suffix = target.suffix
+    seq = 0
+    while True:
+        candidate = bdir / f"{stem}.{stamp}.{seq:03d}{suffix}"
+        if not candidate.exists():
+            break
+        seq += 1
+        _require(seq < 1000, f"Too many backups in same second for {target.name}")
+
+    _reject_links(candidate)
+    tmp = bdir / f".{candidate.name}.tmp.{os.getpid()}"
+    _reject_links(tmp)
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(candidate)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    # Trim oldest rolling backups matching stem + suffix beyond max_backups.
+    matching = _sorted_matching_backups(target, bdir)
+    for stale in matching[max_backups:]:
+        stale.unlink(missing_ok=True)
+    return candidate
+
+
+def _sorted_matching_backups(target: Path, bdir: Path) -> list[Path]:
+    if not bdir.is_dir():
+        return []
+    matches: list[tuple[str, str, Path]] = []
+    for entry in bdir.iterdir():
+        if not entry.is_file():
+            continue
+        m = _BACKUP_NAME_RE.fullmatch(entry.name)
+        if m is None:
+            continue
+        if m.group("stem") == target.stem and m.group("suffix") == target.suffix:
+            matches.append((m.group("stamp"), m.group("seq"), entry))
+    matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in matches]
+
+
+def list_studio_backups(target_path: str | Path,
+                        *,
+                        backup_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    """List timestamped rolling backups for `target_path`, newest first."""
+    target = Path(target_path)
+    _reject_links(target)
+    bdir = _backup_directory_for(target, backup_dir)
+    _reject_links(bdir)
+    out: list[dict[str, Any]] = []
+    for path in _sorted_matching_backups(target, bdir):
+        m = _BACKUP_NAME_RE.fullmatch(path.name)
+        assert m is not None
+        out.append({
+            "path": str(path),
+            "filename": path.name,
+            "stem": target.stem,
+            "suffix": target.suffix,
+            "timestamp": m.group("stamp"),
+            "seq": int(m.group("seq")),
+            "size": path.stat().st_size,
+        })
+    return out
+
+
+def restore_studio_backup(target_path: str | Path,
+                          backup_path: str | Path | None = None,
+                          *,
+                          backup_dir: str | Path | None = None,
+                          backup_before_restore: bool = True) -> dict[str, Any]:
+    """Restore `target_path` atomically from a `.studio_backups/` snapshot (newest if omitted)."""
+    target = Path(target_path)
+    _reject_links(target)
+    bdir = _backup_directory_for(target, backup_dir)
+    _reject_links(bdir)
+    if backup_path is None:
+        backups = _sorted_matching_backups(target, bdir)
+        _require(bool(backups), f"No backups found in {bdir} for {target.name}")
+        chosen = backups[0]
+    else:
+        chosen = Path(backup_path)
+        _reject_links(chosen)
+        _require(chosen.is_file(), f"Backup file does not exist: {chosen}")
+        _require(chosen.resolve().is_relative_to(bdir.resolve()), f"Backup path must reside in {bdir}")
+
+    payload = chosen.read_bytes()
+    safety_backup = backup_studio_file(target, backup_dir=bdir) if (backup_before_restore and target.is_file()) else None
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.restore.tmp.{os.getpid()}")
+    _reject_links(tmp)
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(target)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    return {
+        "restored_path": str(target),
+        "from_backup": str(chosen),
+        "safety_backup": str(safety_backup) if safety_backup is not None else None,
+        "bytes": len(payload),
+    }
+
+
+def save_arabic_dub_template_csv(rows: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                                 destination: str | Path,
+                                 *,
+                                 create_backup: bool = True) -> Path:
+    """Save `arabic_dub_template.csv` as UTF-8-BOM with rolling backup protection."""
+    dub_cols = ("type_id", "role_hint", "english", "japanese", "current_arabic_default", "human_arabic_dub", "notes")
+    _require(isinstance(rows, (list, tuple)) and len(rows) > 0, "Dub template CSV must contain at least one row")
+    dest = Path(destination)
+    _reject_links(dest)
+    if create_backup and dest.is_file():
+        backup_studio_file(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(dub_cols), lineterminator="\n")
+    writer.writeheader()
+    for raw in rows:
+        _require(isinstance(raw, dict), "Dub template row must be an object")
+        writer.writerow({col: str(raw.get(col, "")).strip() for col in dub_cols})
+    payload = buf.getvalue().encode("utf-8-sig")
+    tmp = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+    _reject_links(tmp)
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return dest
+
+
+CLASSIC_MOD_TEMPLATE_PRESETS: dict[str, dict[str, Any]] = {
+    "classic_arabic_dub_kit": {
+        "label": "Classic Arabic Dub Kit",
+        "starter_template": "arabic_story_episode",
+        "pack_id": "studio.template.arabic_dub",
+        "title": {
+            "en": "Classic Arabic Dub Kit",
+            "ar": "حزمة الدبلجة العربية الكلاسيكية",
+            "ja": "クラシックアラビア語吹替キット",
+        },
+        "description": {
+            "en": "Ready-to-review Arabic dub template CSVs, starter story dialogue, and crisp pixel preset.",
+            "ar": "قوالب مراجعة الدبلجة العربية مع حوار افتتاحي وإعداد بكسل واضح.",
+            "ja": "アラビア語吹替テンプレートCSVと導入シナリオを含むスターターキット。",
+        },
+        "shader_preset": "crisp_pixel",
+    },
+    "custom_rival_campaign_kit": {
+        "label": "Custom Rival Campaign Kit",
+        "starter_template": "custom_rival_matchup",
+        "pack_id": "studio.template.rival_campaign",
+        "title": {
+            "en": "Custom Rival Campaign Kit",
+            "ar": "حزمة بطولة المنافس المخصصة",
+            "ja": "カスタムライバル大会キット",
+        },
+        "description": {
+            "en": "34-stage campaign override starter with custom rival tactics, rules.json, triggers, and review CSVs.",
+            "ar": "قالب بطولات مخصص يتضمن خطط المنافسين والقواعد والأحداث وجداول المراجعة.",
+            "ja": "対戦相手設定・ルール・イベントトリガー・レビューCSVを含む大会キット。",
+        },
+        "shader_preset": "ntsc_warm",
+    },
+    "custom_cutscene_story_kit": {
+        "label": "Custom Cutscene Story Kit",
+        "starter_template": "arabic_story_episode",
+        "pack_id": "studio.template.cutscene_story",
+        "title": {
+            "en": "Custom Cutscene Story Kit",
+            "ar": "حزمة مشاهد القصة والضربات الخاصة",
+            "ja": "カスタム必殺技カットシーンキット",
+        },
+        "description": {
+            "en": "Animated special-move cutscene starter (`drive_shot` & `tiger_shot`), CRT scanlines, and RTL dialogue.",
+            "ar": "قالب جاهز لمشاهد الضربات الخاصة مع حوار عربي من اليمين إلى اليسار ومرشح التلفاز.",
+            "ja": "必殺技カットシーン（ドライブシュート＆タイガーショット）とCRT演出キット。",
+        },
+        "shader_preset": "crt_scanlines",
+        "special_move_scenes": ("drive_shot", "tiger_shot"),
+    },
+}
+
+
+def _copy_or_seed_review_csvs(dest: Path) -> tuple[Path, Path]:
+    """Populate UTF-8-BOM `arabic_dub_template.csv` and `arabic_moves_and_ui_review.csv` in `dest`."""
+    src_dub = default_arabic_dub_template_csv_path()
+    src_rev = default_arabic_moves_review_csv_path()
+    out_dub = dest / "arabic_dub_template.csv"
+    out_rev = dest / "arabic_moves_and_ui_review.csv"
+
+    if src_dub.is_file():
+        raw_dub = src_dub.read_bytes()
+        if not raw_dub.startswith(b"\xef\xbb\xbf"):
+            raw_dub = b"\xef\xbb\xbf" + raw_dub
+        out_dub.write_bytes(raw_dub)
+    else:
+        seeded_dub = [
+            {
+                "type_id": str(actor["actor_id"]),
+                "role_hint": "FW",
+                "english": actor["en"],
+                "japanese": actor["ja"],
+                "current_arabic_default": actor["ar"],
+                "human_arabic_dub": "",
+                "notes": "Seeded template row",
+            }
+            for actor in CLASSIC_DEFAULT_DUB_ACTORS
+        ]
+        save_arabic_dub_template_csv(seeded_dub, out_dub, create_backup=False)
+
+    if src_rev.is_file():
+        raw_rev = src_rev.read_bytes()
+        if not raw_rev.startswith(b"\xef\xbb\xbf"):
+            raw_rev = b"\xef\xbb\xbf" + raw_rev
+        out_rev.write_bytes(raw_rev)
+    else:
+        seeded_rev = [
+            {
+                "id": f"move_{mid}",
+                "category": "special_move",
+                "english": spec["release_text"]["en"].rstrip("!"),
+                "japanese": spec["release_text"]["ja"].rstrip("！"),
+                "current_arabic_draft": spec["release_text"]["ar"].rstrip("!"),
+                "human_approved_arabic_dub": "",
+                "notes": "Seeded template row",
+            }
+            for mid, spec in CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS.items()
+        ]
+        save_arabic_moves_and_ui_review_csv(seeded_rev, out_rev, create_backup=False)
+    return out_dub, out_rev
+
+
+def create_mod_kit_from_template(preset_id: str,
+                                 dest_dir: str | Path,
+                                 *,
+                                 asset_root: str | Path | None = None) -> dict[str, Any]:
+    """Create a validated Classic Mod Kit directory from a gallery preset (`CLASSIC_MOD_TEMPLATE_PRESETS`)."""
+    _require(preset_id in CLASSIC_MOD_TEMPLATE_PRESETS, f"Unknown template preset: {preset_id}")
+    spec = CLASSIC_MOD_TEMPLATE_PRESETS[preset_id]
+    dest = Path(dest_dir)
+    _reject_links(dest)
+    _require(not dest.exists(), f"Template destination already exists; choose a new folder: {dest}")
+    _require(dest.parent.is_dir(), f"Template parent folder does not exist: {dest.parent}")
+
+    bundle = get_starter_template_bundle(spec["starter_template"])
+    project = bundle["project"]
+    manifest_data = project.manifest.to_dict()
+    manifest_data["pack_id"] = spec["pack_id"]
+    manifest_data["title"] = copy.deepcopy(spec["title"])
+    manifest_data["description"] = copy.deepcopy(spec["description"])
+    project.manifest = ModManifest.from_dict(manifest_data)
+
+    staged = dict(getattr(project, "_staged_assets", None) or {})
+    renderer_mod = _import_tool_sibling("classic_scene_renderer")
+    chars_by_id = {int(c["id"]): c for c in project.characters.to_dict().get("characters", [])}
+
+    for move_id in spec.get("special_move_scenes", ()):
+        move_scene = build_special_move_preview_scene(move_id)
+        move_dict = move_scene.to_dict()
+        existing_ids = {s.to_dict()["id"] for s in project.scenes}
+        if move_dict["id"] not in existing_ids:
+            project.scenes.append(move_scene)
+        aid = CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS[move_id]["actor_id"]
+        profile = chars_by_id.get(aid) or {"id": aid, "names": CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS[move_id]["speaker"], "kit_palette": {}, "portraits": {}}
+        for layer in move_dict.get("layers", []):
+            rel = layer.get("asset_path", "")
+            if not rel or rel in staged:
+                continue
+            if layer.get("kind") == "portrait":
+                expr = "shouting" if "shouting" in rel else "determined"
+                staged[rel] = renderer_mod.render_character_thumbnail_png(
+                    profile, None, expression=expr, size=32, show_swatches=False, allow_pillow=False
+                )
+            else:
+                rgba = (12, 54, 92, 255) if layer.get("kind") == "background" else (235, 245, 255, 180)
+                staged[rel] = renderer_mod.ImageRGBA(16, 16, bytes(rgba) * (16 * 16)).to_png()
+    if staged:
+        object.__setattr__(project, "_staged_assets", staged)
+
+    bundle["shader_preset"] = spec.get("shader_preset") or bundle.get("shader_preset")
+    root = Path(asset_root) if asset_root is not None else dest.parent
+
+    exported = export_classic_mod_pack(
+        project,
+        dest,
+        root,
+        shader_preset=bundle.get("shader_preset"),
+        synth_audio_cues=bundle.get("synth_audio_cues"),
+        audio_routes=bundle.get("audio_routes"),
+        team_lineup=bundle.get("team_lineup"),
+        rules_config=bundle.get("rules_config"),
+        stage_overrides=bundle.get("stage_overrides"),
+    )
+    dub_csv, review_csv = _copy_or_seed_review_csvs(exported)
+
+    validator = _import_tool_sibling("classic_mod_validator")
+    validator_report = validator.validate_pack(exported)
+    _require(
+        validator_report["valid"],
+        "Generated template kit failed validation: "
+        + "; ".join(e["message"] for e in validator_report.get("errors", [])),
+    )
+    readiness = analyze_arabic_dub_readiness(dub_template_path=dub_csv, review_csv_path=review_csv)
+    imported_bundle = import_classic_mod_bundle(exported)
+    return {
+        "preset_id": preset_id,
+        "label": spec["label"],
+        "dest_dir": str(exported),
+        "dub_template_csv": str(dub_csv),
+        "review_csv": str(review_csv),
+        "validator_report": validator_report,
+        "readiness": readiness,
+        "bundle": imported_bundle,
     }
 
 
@@ -7001,6 +7364,7 @@ def _qt_types():
             self.diff_baseline_button = self.button("Compare vs Baseline Pack…", self.compare_vs_baseline, buttons)
             self.button("Export kit", self.export, buttons)
             self.button("Export Classic mod", self.export_classic_mod, buttons)
+            self.template_gallery_button = self.button("Template Gallery…", self.open_template_gallery, buttons)
             self.wizard_button = self.button("Validate -> Export -> Launch Wizard…", self.open_mod_wizard, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
             layout.addLayout(buttons)
@@ -7480,6 +7844,34 @@ def _qt_types():
             dialog.exec()
             return dialog.last_result
 
+        def open_template_gallery(self, preset_id=None, dest_dir=None, *, dry_run=False):
+            dialog = TemplateGalleryDialog(
+                default_parent=str(self.window.asset_root),
+                parent=self,
+                on_created=self._on_template_created,
+            )
+            if dry_run:
+                chosen_preset = preset_id or next(iter(CLASSIC_MOD_TEMPLATE_PRESETS))
+                chosen_dest = dest_dir or str(self.window.asset_root / f"{chosen_preset}-kit")
+                return dialog.create_and_open(chosen_preset, chosen_dest)
+            dialog.exec()
+            return dialog.last_created
+
+        def _on_template_created(self, created: dict[str, Any]):
+            self.window.load_mod_bundle(created["bundle"])
+            self.last_exported_pack = Path(created["dest_dir"])
+            if hasattr(self.window, "arabic_review_tab"):
+                self.window.arabic_review_tab.review_widget.load_csv(created["review_csv"])
+                self.window.arabic_review_tab.review_widget.refresh_readiness(
+                    dub_template_path=created["dub_template_csv"]
+                )
+            if hasattr(self.window, "character_tab"):
+                self.window.character_tab._refresh_dub_readiness()
+            self.report.setPlainText(
+                f"PASS · created template '{created['label']}' in {created['dest_dir']}\n"
+                + created["readiness"]["summary"]
+            )
+
     class ArabicMovesReviewWidget(QWidget):
         """Side-by-side EN / JA / Arabic Draft / Approved Arabic Dub CSV editor (UTF-8-BOM)."""
 
@@ -7504,7 +7896,10 @@ def _qt_types():
             self.save_as_button.clicked.connect(lambda: self.save_csv_as())
             self.export_overrides_button = QPushButton("Export Approved Overrides…")
             self.export_overrides_button.clicked.connect(lambda: self.export_overrides())
-            for btn in (self.load_button, self.save_button, self.save_as_button, self.export_overrides_button):
+            self.restore_backup_button = QPushButton("Restore Backup…")
+            self.restore_backup_button.clicked.connect(lambda: self.restore_backup())
+            for btn in (self.load_button, self.save_button, self.save_as_button,
+                        self.export_overrides_button, self.restore_backup_button):
                 file_row.addWidget(btn)
             outer.addLayout(file_row)
 
@@ -7639,6 +8034,31 @@ def _qt_types():
             if not chosen:
                 return None
             return self.save_csv(chosen)
+
+        def restore_backup(self, backup_path=None):
+            target = self.csv_path or (Path(self.csv_path_edit.text().strip()) if self.csv_path_edit.text().strip() else None)
+            if target is None:
+                return None
+            backups = list_studio_backups(target)
+            if not backups:
+                self._update_status(f"No .studio_backups snapshots found for {target.name}.")
+                return None
+            chosen = backup_path
+            if chosen is None:
+                if len(backups) == 1:
+                    chosen = backups[0]["path"]
+                else:
+                    labels = [f"{b['filename']} ({b['size']} bytes)" for b in backups]
+                    picked, ok = QInputDialog.getItem(
+                        self, "Restore CSV Backup", "Choose timestamped backup:", labels, 0, False
+                    )
+                    if not ok:
+                        return None
+                    chosen = backups[labels.index(picked)]["path"]
+            res = restore_studio_backup(target, chosen)
+            self.load_csv(target)
+            self._update_status(f"Restored {target.name} from {Path(res['from_backup']).name}.")
+            return res
 
         def set_category_filter(self, category: str):
             idx = self.category_filter.findData(category)
@@ -8007,6 +8427,79 @@ def _qt_types():
             lines.extend(res.get("errors", []))
             self.log_edit.setPlainText("\n".join(line for line in lines if line))
 
+    class TemplateGalleryDialog(QDialog):
+        """Interactive Mod-Kit Template Gallery dialog generating validated kits."""
+
+        def __init__(self, *, default_parent: str = "", parent=None, on_created=None):
+            super().__init__(parent)
+            self.setWindowTitle("Classic Mod-Kit Template Gallery")
+            self.resize(660, 380)
+            self._default_parent = default_parent or "."
+            self._on_created = on_created
+            self.last_created = None
+
+            layout = QVBoxLayout(self)
+            self.preset_list = QListWidget()
+            for pid, spec in CLASSIC_MOD_TEMPLATE_PRESETS.items():
+                self.preset_list.addItem(f"{spec['label']} — {spec['description']['en']}")
+                self.preset_list.item(self.preset_list.count() - 1).setData(Qt.UserRole, pid)
+            self.preset_list.currentRowChanged.connect(self._sync_default_dest)
+            layout.addWidget(self.preset_list, 1)
+
+            self.detail_label = QLabel()
+            self.detail_label.setWordWrap(True)
+            self.detail_label.setLayoutDirection(Qt.RightToLeft)
+            self.detail_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            layout.addWidget(self.detail_label)
+
+            dest_row = QHBoxLayout()
+            self.dest_edit = QLineEdit()
+            self.browse_button = QPushButton("Browse…")
+            self.browse_button.clicked.connect(self._choose_dest)
+            dest_row.addWidget(QLabel("Target folder:"))
+            dest_row.addWidget(self.dest_edit, 1)
+            dest_row.addWidget(self.browse_button)
+            layout.addLayout(dest_row)
+
+            btns = QHBoxLayout()
+            self.create_button = QPushButton("Create & Open Kit")
+            self.create_button.clicked.connect(lambda: self.create_and_open())
+            self.close_button = QPushButton("Close")
+            self.close_button.clicked.connect(self.reject)
+            btns.addStretch()
+            btns.addWidget(self.create_button)
+            btns.addWidget(self.close_button)
+            layout.addLayout(btns)
+            self.preset_list.setCurrentRow(0)
+
+        def _sync_default_dest(self, row: int):
+            item = self.preset_list.item(row)
+            if item is None:
+                return
+            pid = item.data(Qt.UserRole)
+            spec = CLASSIC_MOD_TEMPLATE_PRESETS[pid]
+            self.detail_label.setText(f"{spec['title']['ar']} · {spec['description']['ar']}")
+            self.dest_edit.setText(str(Path(self._default_parent) / f"{pid}-kit"))
+
+        def _choose_dest(self):
+            parent = QFileDialog.getExistingDirectory(self, "Choose parent folder for new template kit", self._default_parent)
+            if parent:
+                item = self.preset_list.currentItem()
+                pid = item.data(Qt.UserRole) if item else "classic_mod_kit"
+                self.dest_edit.setText(str(Path(parent) / f"{pid}-kit"))
+
+        def create_and_open(self, preset_id: str | None = None, dest_dir: str | Path | None = None) -> dict[str, Any]:
+            item = self.preset_list.currentItem()
+            pid = preset_id or (item.data(Qt.UserRole) if item else "classic_arabic_dub_kit")
+            target = str(dest_dir or self.dest_edit.text().strip())
+            created = create_mod_kit_from_template(pid, target)
+            self.last_created = created
+            if self._on_created is not None:
+                self._on_created(created)
+            if self.isVisible():
+                self.accept()
+            return created
+
     class LineupTacticsTab(Page):
         """Author Classic 11-slot starting lineup, bench, formation, tactics, captain/ace flags, and rules.json."""
         def __init__(self, window):
@@ -8364,9 +8857,11 @@ def _qt_types():
             menu = self.menuBar().addMenu("Project")
             for title, shortcut, action in (("New", "Ctrl+N", self.new_project),
                                             ("New From Template…", "", self.new_from_template),
+                                            ("Template Gallery…", "", self.open_template_gallery),
                                             ("Open…", "Ctrl+O", self.open_project),
                                             ("Import Classic Mod…", "", self.import_classic_mod),
                                             ("Classic Mod Wizard…", "", self.open_classic_mod_wizard),
+                                            ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
                 if shortcut:
@@ -8441,6 +8936,21 @@ def _qt_types():
             return self.exporter_tab.open_mod_wizard(
                 output_dir=output_dir, launch=launch, dry_run=dry_run, runner=runner
             )
+
+        def open_template_gallery(self, preset_id=None, dest_dir=None, *, dry_run=False):
+            return self.exporter_tab.open_template_gallery(
+                preset_id=preset_id, dest_dir=dest_dir, dry_run=dry_run
+            )
+
+        def restore_backup_for_file(self, target_path=None, backup_path=None):
+            if target_path is None or isinstance(target_path, bool):
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, "Choose file to restore from .studio_backups", str(self.asset_root), "Mod files (*.csv *.json)"
+                )
+                if not chosen:
+                    return None
+                target_path = chosen
+            return restore_studio_backup(target_path, backup_path)
 
         def confirm_delete(self, message):
             return QMessageBox.question(self, "Delete", message, QMessageBox.Yes | QMessageBox.No,
@@ -8589,6 +9099,7 @@ def _qt_types():
                  "ArabicMovesReviewWidget": ArabicMovesReviewWidget,
                  "ArabicDubReviewTab": ArabicDubReviewTab,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
+                 "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ensure_fonts": ensure_fonts}
     return _QT_TYPES
 

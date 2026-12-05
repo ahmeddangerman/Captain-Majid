@@ -344,6 +344,10 @@ class Editor(QMainWindow):
         self.mod_wizard_button.clicked.connect(lambda: self.open_classic_mod_wizard())
         self.arabic_review_button = QPushButton("Arabic Moves & UI CSV…")
         self.arabic_review_button.clicked.connect(lambda: self.open_arabic_moves_review())
+        self.template_gallery_button = QPushButton("Template Gallery…")
+        self.template_gallery_button.clicked.connect(lambda: self.open_template_gallery())
+        self.restore_backup_button = QPushButton("Restore Backup…")
+        self.restore_backup_button.clicked.connect(lambda: self.restore_backup_for_file())
         self.preview_classic_button = QPushButton("Preview in Classic")
         self.preview_classic_button.clicked.connect(self.preview_classic)
         mod_actions.addWidget(self.validate_script_button)
@@ -353,6 +357,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.diff_baseline_button)
         mod_actions.addWidget(self.import_mod_button)
         mod_actions.addWidget(self.arabic_review_button)
+        mod_actions.addWidget(self.template_gallery_button)
+        mod_actions.addWidget(self.restore_backup_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -1164,6 +1170,43 @@ class Editor(QMainWindow):
         if dialog.last_result:
             self.status.setText(dialog.last_result.get("summary", ""))
         return dialog.last_result
+
+    def open_template_gallery(self, preset_id=None, dest_dir=None, *, dry_run=False):
+        qt_types = studio._qt_types()
+
+        def on_created(created):
+            self.import_classic_mod(created["dest_dir"])
+            widget = self.ensure_arabic_moves_review_widget(created["review_csv"])
+            readiness = widget.refresh_readiness(dub_template_path=created["dub_template_csv"])
+            self.status.setText(
+                f"Created template '{created['label']}' in {Path(created['dest_dir']).name} · {readiness['summary']}"
+            )
+
+        dialog = qt_types["TemplateGalleryDialog"](
+            default_parent=str(ROOT),
+            parent=self,
+            on_created=on_created,
+        )
+        if dry_run:
+            chosen_preset = preset_id or next(iter(studio.CLASSIC_MOD_TEMPLATE_PRESETS))
+            chosen_dest = dest_dir or str(ROOT / f"{chosen_preset}-kit")
+            return dialog.create_and_open(chosen_preset, chosen_dest)
+        dialog.exec()
+        return dialog.last_created
+
+    def restore_backup_for_file(self, target_path=None, backup_path=None):
+        if target_path is None or isinstance(target_path, bool):
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, "Choose file to restore from .studio_backups", str(ROOT), "Mod files (*.csv *.json)"
+            )
+            if not chosen:
+                return None
+            target_path = chosen
+        res = studio.restore_studio_backup(target_path, backup_path)
+        if self.arabic_review_widget is not None and self.arabic_review_widget.csv_path == Path(target_path):
+            self.arabic_review_widget.load_csv(target_path)
+        self.status.setText(f"Restored {Path(target_path).name} from {Path(res['from_backup']).name}.")
+        return res
 
     def keep_changes(self):
         if not self.isWindowModified():

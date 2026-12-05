@@ -1650,6 +1650,94 @@ class Block35ReadinessAndRtlPreviewTests(unittest.TestCase):
             self.assertNotEqual(previews["ar"]["png"], previews["ja"]["png"])
 
 
+@unittest.skipIf(studio is None, "classic_creator_studio failed to import")
+class Block37TemplateGalleryAndBackupTests(unittest.TestCase):
+    def test_rolling_backups_on_csv_and_override_saves_and_restore_preserves_utf8_bom(self):
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # 1. Rolling backups + UTF-8-BOM preservation on arabic_moves_and_ui_review.csv.
+            rows_v1 = studio.load_arabic_moves_and_ui_review_csv(studio.default_arabic_moves_review_csv_path())
+            rev_csv = root / "arabic_moves_and_ui_review.csv"
+            studio.save_arabic_moves_and_ui_review_csv(rows_v1, rev_csv)
+            self.assertEqual(studio.list_studio_backups(rev_csv), [])
+
+            rows_v2 = copy.deepcopy(rows_v1)
+            rows_v2[0]["human_approved_arabic_dub"] = "النسخة الثانية"
+            studio.save_arabic_moves_and_ui_review_csv(rows_v2, rev_csv)
+            rows_v3 = copy.deepcopy(rows_v1)
+            rows_v3[0]["human_approved_arabic_dub"] = "النسخة الثالثة"
+            studio.save_arabic_moves_and_ui_review_csv(rows_v3, rev_csv)
+
+            backups = studio.list_studio_backups(rev_csv)
+            self.assertEqual(len(backups), 2)
+            # Restore oldest backup (v1 -> empty approval, UTF-8-BOM preserved).
+            oldest = backups[-1]["path"]
+            res = studio.restore_studio_backup(rev_csv, oldest)
+            self.assertTrue(Path(res["safety_backup"]).is_file())
+            self.assertTrue(rev_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+            restored_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            self.assertEqual(restored_rows[0]["human_approved_arabic_dub"], "")
+
+            # 2. Rolling retention max_backups=2 trims older snapshots on arabic_dub_template.csv.
+            dub_csv = root / "arabic_dub_template.csv"
+            dub_rows = [
+                {
+                    "type_id": "1",
+                    "role_hint": "FW",
+                    "english": "Tsubasa Oozora",
+                    "japanese": "大空翼",
+                    "current_arabic_default": "تسوباسا أوزورا",
+                    "human_arabic_dub": "",
+                    "notes": "",
+                }
+            ]
+            studio.save_arabic_dub_template_csv(dub_rows, dub_csv, create_backup=False)
+            for tag in ("ماجد ١", "ماجد ٢", "ماجد ٣", "ماجد ٤"):
+                studio.backup_studio_file(dub_csv, max_backups=2)
+                dub_rows[0]["human_arabic_dub"] = tag
+                studio.save_arabic_dub_template_csv(dub_rows, dub_csv, create_backup=False)
+            self.assertEqual(len(studio.list_studio_backups(dub_csv)), 2)
+
+            # 3. Override export creates backups of story_pack.json & roster_override.json and validator stays green.
+            pack_dir = root / "pack_with_backups"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+            rows_v2[0]["human_approved_arabic_dub"] = "التسديدة اللولبية المعدلة"
+            studio.export_approved_arabic_dub_overrides(rows_v2, pack_dir)
+            story_backups = studio.list_studio_backups(pack_dir / "story_pack.json")
+            self.assertEqual(len(story_backups), 1)
+            self.assertTrue(validator.validate_pack(pack_dir)["valid"])
+
+            # Restore story_pack.json cleanly from backup.
+            studio.restore_studio_backup(pack_dir / "story_pack.json")
+            restored_story = json.loads((pack_dir / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertNotIn("approved_arabic_overrides", restored_story)
+
+    def test_create_mod_kit_from_template_all_three_presets_validate_and_load(self):
+        import classic_mod_validator as validator
+
+        self.assertEqual(
+            set(studio.CLASSIC_MOD_TEMPLATE_PRESETS),
+            {"classic_arabic_dub_kit", "custom_rival_campaign_kit", "custom_cutscene_story_kit"},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for preset_id in studio.CLASSIC_MOD_TEMPLATE_PRESETS:
+                dest = root / preset_id
+                created = studio.create_mod_kit_from_template(preset_id, dest)
+                self.assertEqual(created["preset_id"], preset_id)
+                self.assertTrue(Path(created["dest_dir"]).is_dir())
+                self.assertTrue(Path(created["dub_template_csv"]).read_bytes().startswith(b"\xef\xbb\xbf"))
+                self.assertTrue(Path(created["review_csv"]).read_bytes().startswith(b"\xef\xbb\xbf"))
+                self.assertTrue(created["validator_report"]["valid"], created["validator_report"])
+                self.assertTrue(validator.validate_pack(dest)["valid"])
+                self.assertTrue(created["readiness"]["ok"])
+                if preset_id == "custom_cutscene_story_kit":
+                    scene_ids = {s.to_dict()["id"] for s in created["bundle"]["project"].scenes}
+                    self.assertIn("special_move_drive_shot", scene_ids)
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -2386,6 +2474,33 @@ class QtSmokeTests(unittest.TestCase):
         self.assertNotEqual(rendered_by_lang["ar"], rendered_by_lang["en"])
         self.assertNotEqual(rendered_by_lang["en"], rendered_by_lang["ja"])
         self.assertNotEqual(rendered_by_lang["ar"], rendered_by_lang["ja"])
+
+    def test_qt_block37_template_gallery_and_csv_backup_restore(self):
+        window = self.window
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "gallery_cutscene_kit"
+            created = window.open_template_gallery(
+                preset_id="custom_cutscene_story_kit",
+                dest_dir=str(dest),
+                dry_run=True,
+            )
+            self.assertEqual(created["preset_id"], "custom_cutscene_story_kit")
+            self.assertTrue(dest.is_dir())
+            scene_ids = [s.to_dict()["id"] for s in window.controller.project.scenes]
+            self.assertIn("special_move_drive_shot", scene_ids)
+
+            widget = window.arabic_review_tab.review_widget
+            self.assertEqual(widget.csv_path, Path(created["review_csv"]))
+            widget.set_row_approval("move_drive_shot", "الضربة المعدلة مؤقتا")
+            widget.save_csv()
+            backups = studio.list_studio_backups(widget.csv_path)
+            self.assertGreaterEqual(len(backups), 1)
+
+            res = widget.restore_backup(backups[0]["path"])
+            self.assertIsNotNone(res)
+            self.assertEqual(len(widget.approved_rows()), 0)
+            self.assertTrue(Path(widget.csv_path).read_bytes().startswith(b"\xef\xbb\xbf"))
 
 
 if __name__ == "__main__":
