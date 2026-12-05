@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from tools import classic_creator_studio as studio  # noqa: E402
 from tools import package_windows_release as packager  # noqa: E402
 from tools import verify_all_offline as offline  # noqa: E402
 
@@ -167,6 +170,120 @@ class CliAndPackagerParityTests(unittest.TestCase):
         self.assertIn("captain-match-window.exe", paths)
         self.assertIn("captain-classic-sdl.exe", paths)
         self.assertIn("examples/classic_mod_kit/manifest.json", paths)
+
+    def test_creator_studio_wizard_and_launch_command_parity(self) -> None:
+        hosts = self._hosts()
+        with tempfile.TemporaryDirectory(prefix="captain_wizard_cli_") as tmp:
+            troot = Path(tmp)
+            src_kit = troot / "src_kit"
+            shutil.copytree(self.mod_kit, src_kit)
+            bundle = studio.import_classic_mod_bundle(src_kit)
+            project = bundle["project"]
+
+            # Approve an Arabic story speaker override so rendered --story-preview differs cleanly vs default.
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(src_kit / "arabic_moves_and_ui_review.csv")
+            rev_rows.append(
+                {
+                    "id": "qa_wiz_story_speaker",
+                    "category": "story_dialogue",
+                    "english": "Tsubasa Ozora",
+                    "japanese": "大空翼",
+                    "current_arabic_draft": "تسوباسا أوزورا",
+                    "human_approved_arabic_dub": "الكابتن ماجد (معالج)",
+                    "notes": "QA wizard launch parity",
+                }
+            )
+
+            for hname, exe, lang_flag, env in hosts:
+                with self.subTest(host=hname):
+                    wiz_out = troot / f"wiz_mod_{hname}"
+                    wiz = studio.run_classic_mod_wizard(
+                        project,
+                        wiz_out,
+                        src_kit,
+                        shader_preset="crt_scanlines",
+                        review_csv_rows=rev_rows,
+                        repo_root=REPO_ROOT,
+                        host=hname,
+                        language="ar",
+                        story_preview=True,
+                        no_audio=True,
+                        launch=False,
+                    )
+                    self.assertTrue(wiz["ok"], f"Wizard failed for {hname}: {wiz}")
+                    self.assertTrue(wiz["validator_report"]["valid"])
+
+                    launch_info = studio.build_classic_launch_command(
+                        wiz_out,
+                        repo_root=REPO_ROOT,
+                        host=hname,
+                        language="ar",
+                        shader_preset="crt_scanlines",
+                        story_preview=True,
+                        no_audio=True,
+                    )
+                    cmd = launch_info["command"]
+                    self.assertIn(lang_flag, cmd)
+                    self.assertIn("--mod-pack", cmd)
+                    self.assertIn(str(wiz_out), cmd)
+                    self.assertIn("--shader", cmd)
+                    self.assertIn("crt_scanlines", cmd)
+                    self.assertIn("--story-preview", cmd)
+
+                    unmod_bmp = troot / f"unmod_{hname}.bmp"
+                    p_unmod = self._run_host(
+                        exe,
+                        ["--story-preview", lang_flag, "ar"],
+                        env=env,
+                        out_bmp=unmod_bmp,
+                    )
+                    self.assertEqual(p_unmod.returncode, 0, f"{hname} unmodded failed: {p_unmod.stderr}")
+                    offline.verify_bmp(unmod_bmp)
+
+                    # Extract generated flags and execute on synthetic save with --no-audio --render-check FIRST
+                    wiz_bmp = troot / f"wiz_{hname}.bmp"
+                    mod_idx = cmd.index("--mod-pack")
+                    extracted_flags = [lang_flag, "ar", *cmd[mod_idx : mod_idx + 2], "--shader", "crt_scanlines", "--story-preview"]
+                    p_wiz = self._run_host(exe, extracted_flags, env=env, out_bmp=wiz_bmp)
+                    self.assertEqual(p_wiz.returncode, 0, f"{hname} wizard flags failed: {p_wiz.stderr}")
+                    offline.verify_bmp(wiz_bmp)
+                    self.assertNotEqual(
+                        hashlib.sha256(wiz_bmp.read_bytes()).hexdigest(),
+                        hashlib.sha256(unmod_bmp.read_bytes()).hexdigest(),
+                        f"{hname} wizard mod render matched un-modded default",
+                    )
+
+                    # When private --first-match packs exist locally, execute build_classic_launch_command's exact CLI too.
+                    if launch_info["ready_to_launch"]:
+                        fm_bmp = troot / f"wiz_first_match_{hname}.bmp"
+                        # cmd starts with [exe, pack, --first-match, --distance, d, --velocity, v, ...]
+                        fm_cmd = [str(exe), *cmd[1:7], "--no-audio", "--render-check", str(fm_bmp), *cmd[7:]]
+                        if "--no-audio" in fm_cmd[9:]:
+                            # avoid duplicate --no-audio
+                            tail = [a for a in cmd[7:] if a != "--no-audio"]
+                            fm_cmd = [str(exe), *cmd[1:7], "--no-audio", "--render-check", str(fm_bmp), *tail]
+                        startupinfo = None
+                        if os.name == "nt":
+                            startupinfo = subprocess.STARTUPINFO()
+                            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                            startupinfo.wShowWindow = 0
+                        p_fm = subprocess.run(
+                            fm_cmd,
+                            cwd=str(REPO_ROOT),
+                            env=env,
+                            startupinfo=startupinfo,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=30,
+                        )
+                        self.assertEqual(
+                            p_fm.returncode,
+                            0,
+                            f"{hname} launch_command first-match failed: {p_fm.stdout}\n{p_fm.stderr}",
+                        )
+                        offline.verify_bmp(fm_bmp)
 
 
 def main(argv: list[str] | None = None) -> int:

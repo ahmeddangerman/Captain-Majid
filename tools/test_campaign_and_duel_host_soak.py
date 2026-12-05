@@ -394,6 +394,83 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                         f"{hname} {flag} EN and AR produced identical renders",
                     )
 
+    def test_campaign_stages_1_12_34_difficulties_and_save_dir_roundtrips(self) -> None:
+        stage_difficulty_cases = (
+            (1, "original"),
+            (12, "story"),
+            (34, "hard"),
+        )
+        for hname, exe, lang_flag, env in self._hosts():
+            stage_ar_digests: dict[int, str] = {}
+            for stage_num, diff in stage_difficulty_cases:
+                lang_digests: dict[str, str] = {}
+                for lang in ("en", "ar"):
+                    save_dir = self.work / f"camp_{hname}_s{stage_num}_{diff}_{lang}"
+                    save_dir.mkdir(parents=True, exist_ok=True)
+                    with self.subTest(host=hname, stage=stage_num, difficulty=diff, lang=lang):
+                        bmp1 = self.work / f"camp_{hname}_s{stage_num}_{diff}_{lang}_w.bmp"
+                        p1 = self._run_host_render(
+                            exe,
+                            [
+                                "--campaign-intro",
+                                "--frontend-stage",
+                                str(stage_num),
+                                "--difficulty",
+                                diff,
+                                "--save-dir",
+                                str(save_dir),
+                                lang_flag,
+                                lang,
+                                "--shader",
+                                SHARP_SHADER_PRESET,
+                            ],
+                            env=env,
+                            out_bmp=bmp1,
+                        )
+                        self.assertEqual(p1.returncode, 0, f"{hname} stage {stage_num} {diff} {lang} failed: {p1.stderr}")
+                        offline.verify_bmp(bmp1)
+
+                        cfg = save_dir / "campaign_progress.json"
+                        self.assertTrue(cfg.is_file(), f"Missing {cfg}")
+                        self.assertEqual(list(save_dir.glob("*.tmp")), [])
+                        doc1 = json.loads(cfg.read_text(encoding="utf-8"))
+                        self.assertEqual(doc1.get("current_stage"), stage_num - 1)
+                        self.assertEqual(doc1.get("difficulty"), diff)
+
+                        # Reload from isolated save_dir without --frontend-stage
+                        bmp2 = self.work / f"camp_{hname}_s{stage_num}_{diff}_{lang}_r.bmp"
+                        p2 = self._run_host_render(
+                            exe,
+                            [
+                                "--campaign-intro",
+                                "--difficulty",
+                                diff,
+                                "--save-dir",
+                                str(save_dir),
+                                lang_flag,
+                                lang,
+                                "--shader",
+                                SHARP_SHADER_PRESET,
+                            ],
+                            env=env,
+                            out_bmp=bmp2,
+                        )
+                        self.assertEqual(p2.returncode, 0, f"{hname} stage {stage_num} {diff} {lang} reload failed: {p2.stderr}")
+                        offline.verify_bmp(bmp2)
+                        self.assertEqual(_sha256(bmp1), _sha256(bmp2))
+                        self.assertEqual(list(save_dir.glob("*.tmp")), [])
+                        doc2 = json.loads(cfg.read_text(encoding="utf-8"))
+                        self.assertEqual(doc2.get("current_stage"), stage_num - 1)
+                        self.assertEqual(doc2.get("difficulty"), diff)
+                        lang_digests[lang] = _sha256(bmp1)
+
+                with self.subTest(host=hname, stage=stage_num, difficulty=diff, check="en_distinct_from_ar"):
+                    self.assertNotEqual(lang_digests["en"], lang_digests["ar"])
+                stage_ar_digests[stage_num] = lang_digests["ar"]
+
+            with self.subTest(host=hname, check="stages_1_12_34_distinct"):
+                self.assertEqual(len(set(stage_ar_digests.values())), 3)
+
 
 def main(argv: list[str] | None = None) -> int:
     global BUILD_DIR
