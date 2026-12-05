@@ -953,6 +953,153 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             with self.assertRaises(studio.ValidationError):
                 studio.build_classic_launch_command(cur_dir, preview_scene="nonexistent_scene", repo_root=REPO_ROOT)
 
+    def test_block59_workspace_search_and_rules_inspector(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="captain_b59_search_rules_") as tmp:
+            kit_dir = Path(tmp) / "search_kit"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+            bundle = studio.import_classic_mod_bundle(kit_dir)
+            project = bundle["project"]
+
+            # Search across EN, AR, JA, and numeric ID
+            res_en = studio.search_mod_workspace_entries("Drive Shot", project, mod_dir=kit_dir)
+            self.assertTrue(res_en["ok"])
+            self.assertGreaterEqual(res_en["count"], 1)
+            self.assertTrue(any("drive" in item["id"].lower() for item in res_en["results"]))
+
+            res_ar = studio.search_mod_workspace_entries("تسوباسا", project, mod_dir=kit_dir)
+            self.assertTrue(res_ar["ok"])
+            self.assertGreaterEqual(res_ar["count"], 1)
+            self.assertTrue(any(item["tab_target"] for item in res_ar["results"]))
+
+            res_ja = studio.search_mod_workspace_entries("大空翼", project, mod_dir=kit_dir)
+            self.assertTrue(res_ja["ok"])
+            self.assertGreaterEqual(res_ja["count"], 1)
+
+            res_num = studio.search_mod_workspace_entries("1", project, mod_dir=kit_dir)
+            self.assertTrue(res_num["ok"])
+            self.assertGreaterEqual(res_num["count"], 1)
+            self.assertEqual(res_num["results"][0]["numeric_id"], 1)
+
+            # Rules normalization: strict rejects out-of-range/negative, non-strict clamps safely
+            bad_rules = {
+                "preset": "custom",
+                "halftime_recovery_percent": -25,
+                "carrier_speed_scale_permille": 99999,
+            }
+            with self.assertRaises(studio.ValidationError):
+                studio.normalize_and_clamp_rules_config(bad_rules, strict=True)
+
+            clamped = studio.normalize_and_clamp_rules_config(bad_rules, strict=False)
+            self.assertTrue(clamped["ok"])
+            self.assertIn("halftime_recovery_percent", clamped["clamped_fields"])
+            self.assertIn("carrier_speed_scale_permille", clamped["clamped_fields"])
+            self.assertGreaterEqual(clamped["rules"]["halftime_recovery_percent"], 0)
+            self.assertLessEqual(clamped["rules"]["carrier_speed_scale_permille"], 5000)
+
+            insp_ok = studio.inspect_rules_and_campaign_presets(
+                {"preset": "hard", "halftime_recovery_percent": 110, "carrier_speed_scale_permille": 1050},
+                shader_preset="crt_scanlines",
+                project=project,
+            )
+            self.assertTrue(insp_ok["ok"])
+            self.assertTrue(insp_ok["valid"])
+            self.assertEqual(insp_ok["shader_preset"]["id"], "crt_scanlines")
+            self.assertEqual(insp_ok["rebirth_wrapper_preview"]["rules"]["preset"], "hard")
+
+            insp_bad = studio.inspect_rules_and_campaign_presets(
+                bad_rules,
+                shader_preset="missing_shader_preset",
+                project=project,
+            )
+            self.assertFalse(insp_bad["ok"])
+            self.assertFalse(insp_bad["valid"])
+            self.assertGreaterEqual(len(insp_bad["errors"]), 2)
+
+    def test_block61_story_playtest_simulator_and_theme_scaling(self) -> None:
+        # Stylesheet builder clamps font scale into 85..150% across dark & high_contrast
+        qss_low = studio.build_studio_stylesheet("dark", 40)
+        self.assertEqual(qss_low["font_scale_percent"], 85)
+        self.assertTrue(qss_low["clamped"])
+        self.assertIn("font-size:", qss_low["stylesheet"])
+
+        qss_hi = studio.build_studio_stylesheet("high_contrast", 250)
+        self.assertEqual(qss_hi["font_scale_percent"], 150)
+        self.assertTrue(qss_hi["clamped"])
+        self.assertEqual(qss_hi["theme_id"], "high_contrast")
+
+        with self.assertRaises(studio.ValidationError):
+            studio.build_studio_stylesheet("nonexistent_theme", 100)
+
+        story_doc = {
+            "entry_scene_id": "intro",
+            "scenes": [
+                {
+                    "scene_id": "intro",
+                    "trigger": {"hook": "kickoff_intro"},
+                    "lines": [
+                        {
+                            "speaker": {"en": "Tsubasa", "ar": "ماجد", "ja": "翼"},
+                            "body": {"en": "Let's attack!", "ar": "لنهجم الآن!", "ja": "いくぞ！"},
+                            "choices": [
+                                {
+                                    "choice_id": "pass_wing",
+                                    "label": {"en": "Wing Pass", "ar": "تمريرة الجناح", "ja": "サイドパス"},
+                                    "set_flag": "wing_route",
+                                    "next_scene_id": "branch_ok",
+                                },
+                                {
+                                    "choice_id": "broken_route",
+                                    "label": {"en": "Broken", "ar": "مكسور", "ja": "壊れ"},
+                                    "next_scene_id": "missing_target_scene",
+                                },
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "scene_id": "branch_ok",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Misaki", "ar": "ياسين", "ja": "岬"},
+                            # Deliberately omit Arabic text to trigger missing-language diagnostic
+                            "body": {"en": "Ready!", "ar": "", "ja": "準備OK！"},
+                        }
+                    ],
+                },
+            ],
+        }
+
+        sim = studio.StoryPlaytestSimulator(story_doc)
+        view_ar = sim.current_view("ar")
+        self.assertTrue(view_ar["rtl"])
+        self.assertEqual(view_ar["scene_id"], "intro")
+        self.assertEqual(view_ar["speaker"], "ماجد")
+        self.assertTrue(view_ar["flags"].get("trigger:kickoff_intro"))
+
+        view_en = sim.current_view("en")
+        self.assertFalse(view_en["rtl"])
+        self.assertEqual(view_en["speaker"], "Tsubasa")
+
+        view_ja = sim.current_view("ja")
+        self.assertEqual(view_ja["speaker"], "翼")
+
+        # Choose valid branch -> sets flag & detects missing Arabic text in branch_ok
+        next_view = sim.choose("pass_wing", language="ar")
+        self.assertEqual(next_view["scene_id"], "branch_ok")
+        self.assertTrue(next_view["flags"].get("wing_route"))
+        self.assertIn("ar", next_view["missing_langs"])
+        self.assertIn("[MISSING AR]", next_view["text"])
+
+        # Scripted simulation hitting broken branch target
+        broken_res = studio.simulate_story_progression(
+            story_doc,
+            actions=[{"choose": "broken_route"}],
+            language="en",
+        )
+        self.assertTrue(broken_res["finished"])
+        self.assertIn("missing_target_scene", broken_res["broken_targets_hit"])
+        self.assertTrue(any("BROKEN_BRANCH_TARGET" in w for w in broken_res["warnings"]))
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
