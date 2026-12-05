@@ -180,6 +180,9 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
             "classic-agy-password-tests",
             "classic-all34-stages-tests",
             "classic-original-roster-progression-tests",
+            "classic-agy-shader-presets-tests",
+            "classic-localization-tests",
+            "classic-agy-audio-mixer-tests",
         )
         for stem in required_stems:
             exe = BUILD_DIR / f"{stem}{suffix}"

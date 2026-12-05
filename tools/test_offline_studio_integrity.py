@@ -1381,6 +1381,111 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertEqual(after_rows[0]["human_approved_arabic_dub"], "الضربة الموجودة")
             self.assertEqual(after_rows[1]["human_approved_arabic_dub"], "التسديدة المزدوجة المعتمدة")
 
+    def test_block69_recovery_diagnostics_quick_fix_and_host_smoke(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="captain_b69_recovery_smoke_") as tmp:
+            work = Path(tmp)
+            kit_dir = work / "kit_ws"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+
+            # Preserve human Arabic translation while injecting 3 recoverable workspace issues
+            rev_csv = kit_dir / "arabic_moves_and_ui_review.csv"
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            human_ar = "تسديدة النمر المعتمد"
+            rev_rows[0]["human_approved_arabic_dub"] = human_ar
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv, create_backup=False)
+            raw_no_bom = rev_csv.read_bytes()[3:]  # strip UTF-8 BOM
+            rev_csv.write_bytes(raw_no_bom)
+            self.assertFalse(rev_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            rules_path = kit_dir / "rules.json"
+            rules_path.write_text(
+                json.dumps({"preset": "custom", "halftime_recovery_percent": -50, "carrier_speed_scale_permille": 9999}),
+                encoding="utf-8",
+            )
+
+            audio_manifest = kit_dir / "audio_pack" / "audio_manifest.json"
+            audio_manifest.parent.mkdir(parents=True, exist_ok=True)
+            audio_manifest.write_text(json.dumps({"track_overrides": {}}), encoding="utf-8")
+
+            pre_audit = studio.audit_and_repair_mod_workspace(kit_dir, asset_root=kit_dir, apply_fixes=False)
+            self.assertFalse(pre_audit["ok"])
+            self.assertIn("RULES_BOUNDS_ERROR", {e["code"] for e in pre_audit["errors"]})
+            fix_ids = {fx["fix_id"] for fx in pre_audit["available_fixes"]}
+            self.assertTrue(
+                {"rewrite_csv_utf8_bom", "normalize_rules_bounds", "repair_audio_manifest_defaults"} <= fix_ids,
+                f"Missing expected quick-fix IDs: {fix_ids}",
+            )
+
+            repaired = studio.audit_and_repair_mod_workspace(kit_dir, asset_root=kit_dir, apply_fixes=True)
+            self.assertTrue(repaired["ok"], f"Workspace still invalid after quick-fix: {repaired['errors']}")
+            fix_res = repaired["fix_result"]
+            self.assertIsNotNone(fix_res)
+            self.assertEqual(fix_res["applied_count"], 3)
+            self.assertEqual(len(fix_res["backups"]), 3)
+            for bkp in fix_res["backups"]:
+                self.assertTrue(Path(bkp).is_file())
+
+            # Human Arabic dub was preserved verbatim and BOM + bounds + audio manifest repaired
+            self.assertTrue(rev_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+            repaired_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            self.assertEqual(repaired_rows[0]["human_approved_arabic_dub"], human_ar)
+
+            fixed_rules = json.loads(rules_path.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(fixed_rules["halftime_recovery_percent"], 0)
+            self.assertLessEqual(fixed_rules["carrier_speed_scale_permille"], 5000)
+
+            fixed_audio = json.loads(audio_manifest.read_text(encoding="utf-8"))
+            self.assertEqual(fixed_audio["format_version"], 1)
+            self.assertTrue(fixed_audio["pack_name"])
+
+            post_audit = studio.audit_and_repair_mod_workspace(kit_dir, asset_root=kit_dir, apply_fixes=False)
+            self.assertTrue(post_audit["ok"])
+            self.assertEqual(post_audit["errors"], [])
+            self.assertEqual(post_audit["available_fixes"], [])
+
+            # Headless host smoke dry-run across SDL2 and Win32
+            for host_name, lang_flag in (("sdl", "--lang"), ("win32", "--language")):
+                smoke_dry = studio.run_exported_mod_host_smoke(
+                    kit_dir,
+                    kit_dir,
+                    host=host_name,
+                    preview_scene="campaign_intro",
+                    repo_root=REPO_ROOT,
+                    dry_run=True,
+                )
+                self.assertTrue(smoke_dry["ok"])
+                self.assertTrue(smoke_dry["skipped"])
+                self.assertTrue(smoke_dry["validator_valid"])
+                for lang in ("en", "ar", "ja"):
+                    cmd = smoke_dry["commands"][lang]
+                    self.assertIn("--no-audio", cmd)
+                    self.assertIn("--render-check", cmd)
+                    self.assertLess(cmd.index("--no-audio"), cmd.index("--render-check"))
+                    self.assertIn(lang_flag, cmd)
+                    self.assertEqual(cmd[cmd.index(lang_flag) + 1], lang)
+
+            # Also execute live SDL2 EN/AR/JA smoke render when host + analysis packs exist locally
+            sdl_dry = studio.run_exported_mod_host_smoke(
+                kit_dir,
+                kit_dir,
+                host="sdl",
+                preview_scene="campaign_intro",
+                repo_root=REPO_ROOT,
+                dry_run=True,
+            )
+            if "Dry-run host smoke" in (sdl_dry.get("skip_reason") or ""):
+                live_res = studio.run_exported_mod_host_smoke(
+                    kit_dir,
+                    kit_dir,
+                    host="sdl",
+                    preview_scene="campaign_intro",
+                    repo_root=REPO_ROOT,
+                    dry_run=False,
+                )
+                self.assertTrue(live_res["ok"])
+                self.assertFalse(live_res["skipped"])
+                self.assertEqual(live_res["distinct_count"], 3)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
