@@ -2221,6 +2221,483 @@ def build_classic_story_pack(project: StudioProject) -> dict[str, Any]:
     }
 
 
+def _collect_story_nodes_from_source(source: Any) -> tuple[str, list[dict[str, Any]], bool, bool]:
+    """Normalize StudioProject, story_pack dict/file, or generic nodes dict into unified graph nodes."""
+    is_scene_document_project = False
+    explicit_non_project = False
+    data: dict[str, Any] | None = None
+
+    if isinstance(source, (str, os.PathLike)):
+        path = Path(source)
+        _reject_links(path)
+        _require(path.is_file(), f"Story pack file not found: {path}")
+        raw_bytes = path.read_bytes()
+        _require(len(raw_bytes) <= 4 * 1024 * 1024, f"Story pack exceeds 4 MiB: {path}")
+        try:
+            data = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValidationError(f"Invalid story JSON {path}: {exc}") from exc
+        explicit_non_project = True
+    elif isinstance(source, StudioProject):
+        is_scene_document_project = True
+        raw_scenes = [scene.to_dict() for scene in source.scenes]
+        if not raw_scenes:
+            return "", [], True, False
+        entry_id = str(raw_scenes[0].get("id") or "preview_scene")
+        nodes: list[dict[str, Any]] = []
+        for idx, sd in enumerate(raw_scenes):
+            sid = str(sd.get("id") or f"scene_{idx}").strip()
+            markers = {
+                str(m.get("id", "")).strip()
+                for m in sd.get("markers", [])
+                if isinstance(m, dict) and str(m.get("id", "")).strip()
+            }
+            lines = list(sd.get("dialogue_cues", []))
+            nodes.append({
+                "id": sid,
+                "index": idx,
+                "markers": markers,
+                "lines": lines,
+                "raw": sd,
+            })
+        return entry_id, nodes, is_scene_document_project, explicit_non_project
+    elif isinstance(source, dict):
+        data = source
+        explicit_non_project = True
+    else:
+        raise ValidationError("analyze_story_branch_graph expects StudioProject, dict, or JSON path")
+
+    _require(isinstance(data, dict), "Story document must be a JSON object")
+    if "scenes" in data:
+        raw_list = data.get("scenes") or []
+        _require(isinstance(raw_list, list), "story_pack.scenes must be a list")
+        entry_id = str(
+            data.get("entry_scene_id")
+            or data.get("entry_node_id")
+            or (raw_list[0].get("scene_id") or raw_list[0].get("id") if raw_list and isinstance(raw_list[0], dict) else "")
+        ).strip()
+        nodes = []
+        for idx, item in enumerate(raw_list):
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("scene_id") or item.get("id") or f"scene_{idx}").strip()
+            lines = list(item.get("lines") or item.get("dialogue_cues") or [])
+            if not lines and isinstance(item.get("choices"), list):
+                lines = [{
+                    "speaker": item.get("speaker"),
+                    "body": item.get("body") or item.get("prompt") or item.get("text"),
+                    "choices": item.get("choices", []),
+                }]
+            nodes.append({
+                "id": sid,
+                "index": idx,
+                "markers": set(),
+                "lines": lines,
+                "raw": item,
+            })
+        return entry_id, nodes, False, explicit_non_project
+
+    if "nodes" in data:
+        raw_nodes = data.get("nodes") or []
+        _require(isinstance(raw_nodes, list), "story.nodes must be a list")
+        entry_id = str(
+            data.get("entry_node_id")
+            or data.get("entry_scene_id")
+            or data.get("root")
+            or (raw_nodes[0].get("id") or raw_nodes[0].get("node_id") if raw_nodes and isinstance(raw_nodes[0], dict) else "")
+        ).strip()
+        nodes = []
+        for idx, item in enumerate(raw_nodes):
+            if not isinstance(item, dict):
+                continue
+            nid = str(item.get("id") or item.get("node_id") or item.get("scene_id") or f"node_{idx}").strip()
+            raw_choices = list(item.get("choices") or [])
+            if not raw_choices and item.get("next_node"):
+                raw_choices = [{"choice_id": "next", "next_node": str(item.get("next_node"))}]
+            elif not raw_choices and item.get("next_scene_id"):
+                raw_choices = [{"choice_id": "next", "next_scene_id": str(item.get("next_scene_id"))}]
+            lines = list(item.get("lines") or [])
+            if not lines:
+                lines = [{
+                    "speaker": item.get("speaker"),
+                    "body": item.get("prompt") or item.get("body") or item.get("text"),
+                    "choices": raw_choices,
+                }]
+            nodes.append({
+                "id": nid,
+                "index": idx,
+                "markers": set(),
+                "lines": lines,
+                "raw": item,
+            })
+        return entry_id, nodes, False, explicit_non_project
+
+    raise ValidationError("Story document must define 'scenes' or 'nodes'")
+
+
+def analyze_story_branch_graph(source: StudioProject | dict[str, Any] | str | os.PathLike,
+                               *,
+                               strict_orphans: bool = False) -> dict[str, Any]:
+    """Analyze story_pack.json or StudioProject dialogue branches for orphans, broken targets, missing text, and cycle traps."""
+    entry_id, raw_nodes, is_project, explicit_non_project = _collect_story_nodes_from_source(source)
+    findings: list[dict[str, str]] = []
+
+    def emit(severity: str, code: str, scene_id: str, message: str):
+        findings.append({
+            "severity": severity,
+            "code": code,
+            "scene_id": scene_id,
+            "message": message,
+        })
+
+    if not raw_nodes:
+        if explicit_non_project:
+            emit("error", "STORY_EMPTY", "", "Story contains zero scenes/nodes")
+        errors = sum(1 for f in findings if f["severity"] == "error")
+        warnings = sum(1 for f in findings if f["severity"] == "warning")
+        return {
+            "ok": errors == 0,
+            "valid": errors == 0,
+            "entry_scene_id": "",
+            "node_count": 0,
+            "edge_count": 0,
+            "reachable_scenes": [],
+            "orphan_scenes": [],
+            "ending_scenes": [],
+            "broken_targets": [],
+            "cycle_traps": [],
+            "missing_trilingual": [],
+            "nodes": [],
+            "edges": [],
+            "errors": errors,
+            "warnings": warnings,
+            "findings": findings,
+            "ascii_flowchart": "(no scenes)",
+            "summary": "Story Graph: 0 scene(s) (empty)." if not explicit_non_project else "Story Graph ERROR: empty story.",
+        }
+
+    scene_ids_ordered: list[str] = []
+    nodes_by_id: dict[str, dict[str, Any]] = {}
+    for node in raw_nodes:
+        sid = node["id"]
+        if sid in nodes_by_id:
+            emit("error", "STORY_DUPLICATE_SCENE_ID", sid, f"Duplicate story scene/node ID: {sid!r}")
+            continue
+        scene_ids_ordered.append(sid)
+        nodes_by_id[sid] = node
+
+    valid_scene_set = set(scene_ids_ordered)
+    if entry_id not in valid_scene_set:
+        emit("error", "STORY_ENTRY_MISSING", entry_id,
+             f"Entry scene/node ID {entry_id!r} does not exist in story scenes")
+
+    edges: list[dict[str, Any]] = []
+    adj: dict[str, list[str]] = {sid: [] for sid in scene_ids_ordered}
+    rev_adj: dict[str, list[str]] = {sid: [] for sid in scene_ids_ordered}
+    broken_targets: list[dict[str, str]] = []
+    missing_trilingual: list[dict[str, Any]] = []
+    ending_candidates: set[str] = set()
+    node_has_broken: set[str] = set()
+    node_has_missing_text: set[str] = set()
+
+    def check_trilingual(mapping: Any, scene_id: str, field_label: str):
+        if not isinstance(mapping, dict):
+            return
+        missing = [lang for lang in LANGUAGES if not str(mapping.get(lang, "")).strip()]
+        if missing:
+            missing_trilingual.append({
+                "scene_id": scene_id,
+                "field": field_label,
+                "missing_langs": missing,
+            })
+            node_has_missing_text.add(scene_id)
+            emit("warning", "STORY_MISSING_TRILINGUAL_TEXT", scene_id,
+                 f"Scene '{scene_id}' {field_label} missing {', '.join(missing)} text")
+
+    for sid in scene_ids_ordered:
+        node = nodes_by_id[sid]
+        lines = node["lines"]
+        markers = node["markers"]
+        last_choice_line_idx = -1
+        for lidx, line in enumerate(lines):
+            if not isinstance(line, dict):
+                continue
+            if "speaker" in line and line["speaker"] is not None:
+                check_trilingual(line["speaker"], sid, f"line[{lidx}].speaker")
+            body_obj = line.get("body") if "body" in line else line.get("text")
+            if body_obj is not None:
+                check_trilingual(body_obj, sid, f"line[{lidx}].body")
+            if line.get("choices"):
+                last_choice_line_idx = lidx
+
+        can_finish_locally = False
+        has_any_scene_choice = False
+        for lidx, line in enumerate(lines):
+            if not isinstance(line, dict):
+                continue
+            for cidx, choice in enumerate(line.get("choices") or []):
+                if not isinstance(choice, dict):
+                    continue
+                cid = str(choice.get("choice_id") or choice.get("id") or f"choice_{lidx}_{cidx}").strip()
+                label_obj = choice.get("label")
+                if label_obj is not None:
+                    check_trilingual(label_obj, sid, f"line[{lidx}].choice[{cid}].label")
+                target_raw = (
+                    choice.get("next_scene_id")
+                    if "next_scene_id" in choice
+                    else (choice.get("next_node") if "next_node" in choice else choice.get("target_id"))
+                )
+                target = str(target_raw or "").strip()
+                if not target:
+                    if lidx == last_choice_line_idx:
+                        can_finish_locally = True
+                    edges.append({
+                        "from_scene": sid,
+                        "to_scene": "",
+                        "choice_id": cid,
+                        "label": copy.deepcopy(label_obj) if isinstance(label_obj, dict) else {},
+                        "valid": True,
+                        "edge_kind": "terminal",
+                    })
+                elif target in valid_scene_set:
+                    has_any_scene_choice = True
+                    if target not in adj[sid]:
+                        adj[sid].append(target)
+                    if sid not in rev_adj[target]:
+                        rev_adj[target].append(sid)
+                    edges.append({
+                        "from_scene": sid,
+                        "to_scene": target,
+                        "choice_id": cid,
+                        "label": copy.deepcopy(label_obj) if isinstance(label_obj, dict) else {},
+                        "valid": True,
+                        "edge_kind": "scene",
+                    })
+                elif is_project and target in markers:
+                    if lidx == last_choice_line_idx:
+                        can_finish_locally = True
+                    edges.append({
+                        "from_scene": sid,
+                        "to_scene": sid,
+                        "marker_id": target,
+                        "choice_id": cid,
+                        "label": copy.deepcopy(label_obj) if isinstance(label_obj, dict) else {},
+                        "valid": True,
+                        "edge_kind": "marker",
+                    })
+                else:
+                    node_has_broken.add(sid)
+                    broken_targets.append({
+                        "from_scene": sid,
+                        "choice_id": cid,
+                        "target_id": target,
+                    })
+                    edges.append({
+                        "from_scene": sid,
+                        "to_scene": target,
+                        "choice_id": cid,
+                        "label": copy.deepcopy(label_obj) if isinstance(label_obj, dict) else {},
+                        "valid": False,
+                        "edge_kind": "broken",
+                    })
+                    emit("error", "STORY_BROKEN_TARGET", sid,
+                         f"Scene '{sid}' choice '{cid}' targets missing scene/node '{target}'")
+
+        if not has_any_scene_choice or can_finish_locally or (last_choice_line_idx >= 0 and last_choice_line_idx < len(lines) - 1):
+            if sid not in node_has_broken or has_any_scene_choice is False and not node_has_broken:
+                ending_candidates.add(sid)
+
+    # BFS reachability from entry scene
+    depth_by_id: dict[str, int] = {}
+    reachable_scenes: list[str] = []
+    if entry_id in valid_scene_set:
+        queue = [entry_id]
+        depth_by_id[entry_id] = 0
+        while queue:
+            curr = queue.pop(0)
+            reachable_scenes.append(curr)
+            for nxt in adj[curr]:
+                if nxt not in depth_by_id:
+                    depth_by_id[nxt] = depth_by_id[curr] + 1
+                    queue.append(nxt)
+
+    reachable_set = set(reachable_scenes)
+    orphan_scenes = [sid for sid in scene_ids_ordered if sid not in reachable_set]
+    for orphan in orphan_scenes:
+        emit("error" if strict_orphans else "warning", "STORY_ORPHAN_SCENE", orphan,
+             f"Orphan scene '{orphan}' is unreachable from entry scene '{entry_id}'")
+
+    # Reverse BFS from valid endings to detect cycle-only infinite traps
+    can_reach_ending: set[str] = set(ending_candidates)
+    rev_queue = list(ending_candidates)
+    while rev_queue:
+        curr = rev_queue.pop(0)
+        for prev in rev_adj[curr]:
+            if prev not in can_reach_ending:
+                can_reach_ending.add(prev)
+                rev_queue.append(prev)
+
+    # Detect reachable nodes that cannot reach an ending and participate in / enter a cycle
+    def _can_reach_cycle(start_id: str) -> bool:
+        visited: set[str] = set()
+        stack = list(adj[start_id])
+        while stack:
+            curr = stack.pop()
+            if curr == start_id:
+                return True
+            if curr not in visited:
+                visited.add(curr)
+                stack.extend(adj[curr])
+        return False
+
+    cycle_traps: list[str] = []
+    for sid in reachable_scenes:
+        if sid not in can_reach_ending:
+            # Check if trapped inside or leading solely into a non-ending cycle
+            seen_forward: set[str] = {sid}
+            fwd_q = [sid]
+            enters_cycle = False
+            while fwd_q:
+                u = fwd_q.pop(0)
+                if _can_reach_cycle(u):
+                    enters_cycle = True
+                    break
+                for v in adj[u]:
+                    if v not in seen_forward:
+                        seen_forward.add(v)
+                        fwd_q.append(v)
+            if enters_cycle:
+                cycle_traps.append(sid)
+                emit("error", "STORY_CYCLE_TRAP", sid,
+                     f"Scene '{sid}' is trapped in an infinite cycle with no ending path")
+
+    trap_set = set(cycle_traps)
+    ending_scenes = [sid for sid in reachable_scenes if sid in ending_candidates]
+    ending_set = set(ending_scenes)
+
+    node_records: list[dict[str, Any]] = []
+    for idx, sid in enumerate(scene_ids_ordered):
+        node = nodes_by_id[sid]
+        lines = node["lines"]
+        first_speaker = ""
+        first_body = ""
+        for line in lines:
+            if isinstance(line, dict):
+                sp = line.get("speaker")
+                bd = line.get("body") if "body" in line else line.get("text")
+                if isinstance(sp, dict):
+                    first_speaker = str(sp.get("en") or sp.get("ar") or sp.get("ja") or "")
+                elif isinstance(sp, str):
+                    first_speaker = sp
+                if isinstance(bd, dict):
+                    first_body = str(bd.get("en") or bd.get("ar") or bd.get("ja") or "")
+                elif isinstance(bd, str):
+                    first_body = bd
+                if first_speaker or first_body:
+                    break
+        out_edges = [e for e in edges if e["from_scene"] == sid]
+        if sid in node_has_broken:
+            status = "broken"
+        elif sid in trap_set:
+            status = "trap"
+        elif sid not in reachable_set:
+            status = "orphan"
+        elif sid in node_has_missing_text:
+            status = "warning"
+        elif sid in ending_set and sid != entry_id:
+            status = "ending"
+        elif sid == entry_id:
+            status = "entry"
+        else:
+            status = "ok"
+
+        node_records.append({
+            "id": sid,
+            "index": idx,
+            "is_entry": sid == entry_id,
+            "reachable": sid in reachable_set,
+            "is_orphan": sid not in reachable_set,
+            "is_ending": sid in ending_set,
+            "in_cycle_trap": sid in trap_set,
+            "has_broken_edge": sid in node_has_broken,
+            "has_missing_text": sid in node_has_missing_text,
+            "status": status,
+            "depth": depth_by_id.get(sid),
+            "line_count": len(lines),
+            "choice_count": len(out_edges),
+            "speaker_preview": first_speaker,
+            "body_preview": first_body[:80],
+            "edges": out_edges,
+        })
+
+    # Build clean deterministic ASCII flowchart
+    ascii_lines: list[str] = []
+    if entry_id in valid_scene_set:
+        visited_ascii: set[str] = set()
+
+        def _render_ascii(sid: str, prefix: str = "", label_prefix: str = ""):
+            rec = next(n for n in node_records if n["id"] == sid)
+            tag = f"[{rec['status'].upper()}]"
+            already = sid in visited_ascii
+            suffix = " (cycle/visited)" if already else ""
+            ascii_lines.append(f"{prefix}{label_prefix}{sid} {tag}{suffix}")
+            if already:
+                return
+            visited_ascii.add(sid)
+            node_edges = rec["edges"]
+            for eidx, edge in enumerate(node_edges):
+                is_last = eidx == len(node_edges) - 1
+                branch = "`-- " if is_last else "|-- "
+                child_prefix = prefix + ("    " if is_last else "|   ")
+                cid = edge["choice_id"]
+                if edge["edge_kind"] == "terminal":
+                    ascii_lines.append(f"{prefix}{branch}[{cid}] -> (END)")
+                elif edge["edge_kind"] == "marker":
+                    ascii_lines.append(f"{prefix}{branch}[{cid}] -> #{edge['marker_id']} (marker)")
+                elif edge["edge_kind"] == "broken":
+                    ascii_lines.append(f"{prefix}{branch}[{cid}] -> !MISSING:{edge['to_scene']}!")
+                else:
+                    _render_ascii(edge["to_scene"], child_prefix, f"[{cid}] -> ")
+                if not is_last and edge["edge_kind"] == "scene":
+                    pass
+
+        _render_ascii(entry_id)
+    if orphan_scenes:
+        ascii_lines.append("")
+        ascii_lines.append("Orphan scenes (unreachable from entry):")
+        for orphan in orphan_scenes:
+            ascii_lines.append(f"  ! {orphan} [ORPHAN]")
+
+    errors = sum(1 for f in findings if f["severity"] == "error")
+    warnings = sum(1 for f in findings if f["severity"] == "warning")
+    summary = (
+        f"Story Graph: {len(scene_ids_ordered)} scene(s), {len(edges)} branch(es), "
+        f"{len(reachable_scenes)} reachable, {len(orphan_scenes)} orphan(s), "
+        f"{len(broken_targets)} broken, {len(cycle_traps)} cycle trap(s) "
+        f"({errors} error(s), {warnings} warning(s))."
+    )
+    return {
+        "ok": errors == 0,
+        "valid": errors == 0,
+        "entry_scene_id": entry_id,
+        "node_count": len(scene_ids_ordered),
+        "edge_count": len(edges),
+        "reachable_scenes": reachable_scenes,
+        "orphan_scenes": orphan_scenes,
+        "ending_scenes": ending_scenes,
+        "broken_targets": broken_targets,
+        "cycle_traps": cycle_traps,
+        "missing_trilingual": missing_trilingual,
+        "nodes": node_records,
+        "edges": edges,
+        "errors": errors,
+        "warnings": warnings,
+        "findings": findings,
+        "ascii_flowchart": "\n".join(ascii_lines) if ascii_lines else "(empty)",
+        "summary": summary,
+    }
+
+
 def lint_project_localization(project: StudioProject,
                               *,
                               arabic_names: str = "classic-dub",
@@ -3369,6 +3846,15 @@ def run_studio_self_audit(project: StudioProject,
     except (ValidationError, OSError, ValueError) as exc:
         emit("error", "localization_rtl", "Mod Pack Exporter", "LINT_FAILED", str(exc))
 
+    # 2b. Story Branch & Choice Graph
+    story_graph: dict[str, Any] | None = None
+    try:
+        story_graph = analyze_story_branch_graph(project)
+        for gf in story_graph["findings"]:
+            emit(gf["severity"], "story_graph", "Scene Builder", gf["code"], gf["message"])
+    except (ValidationError, OSError, ValueError) as exc:
+        emit("error", "story_graph", "Scene Builder", "STORY_GRAPH_FAILED", str(exc))
+
     # 3. Script VM Diagnostics + Original vs Hard Matrix
     extras = getattr(project, "_mod_extras", None) or {}
     if team_lineup is None:
@@ -3511,6 +3997,7 @@ def run_studio_self_audit(project: StudioProject,
         "findings": findings,
         "hook_matrix": hook_matrix,
         "asset_health": asset_health,
+        "story_graph": story_graph,
         "summary": summary,
         "formatted_report": "\n".join(lines),
     }
@@ -6989,6 +7476,7 @@ def _qt_types():
                 self.special_move_combo.addItem(move_id, move_id)
             toolbar.addWidget(self.special_move_combo)
             self.preview_move_button = self.button("Preview Move", self.load_special_move_preview, toolbar)
+            self.flowchart_button = self.button("Story Flowchart…", self.open_story_flowchart, toolbar)
             toolbar.addStretch()
             layout.addLayout(toolbar)
             splitter = QSplitter()
@@ -7111,6 +7599,63 @@ def _qt_types():
             playback.addWidget(self.loop_checkbox)
             layout.addLayout(playback)
 
+            self.story_flowchart_card = QGroupBox("Story Branch Flowchart")
+            self.story_flowchart_card.setMaximumHeight(92)
+            card_row = QHBoxLayout(self.story_flowchart_card)
+            card_meta = QVBoxLayout()
+            self.story_graph_status_label = QLabel("Story Graph: —")
+            self.story_graph_status_label.setWordWrap(True)
+            self.story_graph_ascii_label = QLabel("(no scenes)")
+            self.story_graph_ascii_label.setTextFormat(Qt.PlainText)
+            self.story_graph_ascii_label.setWordWrap(True)
+            card_meta.addWidget(self.story_graph_status_label)
+            card_meta.addWidget(self.story_graph_ascii_label)
+            card_row.addLayout(card_meta, 1)
+            self.story_inspect_button = self.button("Open Flowchart…", self.open_story_flowchart, card_row)
+            layout.addWidget(self.story_flowchart_card)
+            self._story_flowchart_dialog = None
+
+        def _refresh_story_flowchart_card(self):
+            report = analyze_story_branch_graph(self.controller.project)
+            self.story_graph_status_label.setText(report["summary"])
+            if report["errors"] > 0:
+                self.story_graph_status_label.setStyleSheet("color: #ff9e9e;")
+            elif report["warnings"] > 0:
+                self.story_graph_status_label.setStyleSheet("color: #ffd88a;")
+            else:
+                self.story_graph_status_label.setStyleSheet("color: #8fe8c8;")
+            compact_lines = [line for line in report["ascii_flowchart"].splitlines() if line.strip()][:2]
+            self.story_graph_ascii_label.setText(" | ".join(compact_lines) if compact_lines else "(empty)")
+            if getattr(self, "_story_flowchart_dialog", None) is not None and self._story_flowchart_dialog.isVisible():
+                self._story_flowchart_dialog.load_source(self.controller.project)
+
+        def select_scene_by_id(self, scene_id: str) -> bool:
+            idx = self.scenes.findText(str(scene_id))
+            if idx < 0:
+                return False
+            self.scenes.setCurrentIndex(idx)
+            return True
+
+        def _jump_from_flowchart(self, scene_id: str):
+            if hasattr(self.window, "tabs"):
+                self.window.tabs.setCurrentWidget(self)
+            self.select_scene_by_id(scene_id)
+
+        def open_story_flowchart(self, story_source=None, *, show: bool = True):
+            source = self.controller.project if story_source is None or isinstance(story_source, bool) else story_source
+            if self._story_flowchart_dialog is None:
+                self._story_flowchart_dialog = StoryFlowchartDialog(
+                    source,
+                    on_jump_to_scene=self._jump_from_flowchart,
+                    parent=self,
+                )
+            else:
+                self._story_flowchart_dialog.load_source(source)
+            if show:
+                self._story_flowchart_dialog.show()
+                self._story_flowchart_dialog.raise_()
+            return self._story_flowchart_dialog
+
         def selected_document(self):
             identity = self.scenes.currentText()
             return next((s for s in self.controller.project.scenes if s.to_dict()["id"] == identity), None)
@@ -7126,6 +7671,7 @@ def _qt_types():
             self.scenes.blockSignals(False)
             self.select_scene()
             self.scrubber.setValue(min(tick, self.scrubber.maximum()))
+            self._refresh_story_flowchart_card()
 
         def select_scene(self, *args):
             self.timer.stop()
@@ -10769,6 +11315,221 @@ def _qt_types():
         def refresh(self):
             self.editor_widget._update_status_summary()
 
+    class StoryFlowchartWidget(QWidget):
+        """Interactive Story Branch & Choice Graph inspector with color-coded flowchart & jump-to-edit."""
+
+        nodeSelected = Signal(str)
+
+        def __init__(self, story_source=None, *, on_jump_to_scene=None, parent=None):
+            super().__init__(parent)
+            self._on_jump_to_scene = on_jump_to_scene
+            self._source = story_source
+            self.analysis: dict[str, Any] | None = None
+            self._node_items: dict[str, QTreeWidgetItem] = {}
+            self._graph_rects: dict[str, Any] = {}
+            self.selected_node_id: str | None = None
+
+            layout = QVBoxLayout(self)
+            top = QHBoxLayout()
+            self.summary_label = QLabel("Story Flowchart")
+            self.summary_label.setWordWrap(True)
+            self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            top.addWidget(self.summary_label, 1)
+            self.open_json_button = QPushButton("Open story_pack.json…")
+            self.open_json_button.clicked.connect(lambda: self.choose_story_file())
+            self.refresh_button = QPushButton("Refresh Graph")
+            self.refresh_button.clicked.connect(lambda: self.reload())
+            top.addWidget(self.open_json_button)
+            top.addWidget(self.refresh_button)
+            layout.addLayout(top)
+
+            splitter = QSplitter()
+            self.node_tree = QTreeWidget()
+            self.node_tree.setHeaderLabels(["Scene / Node ID", "Status", "Branches", "Preview"])
+            self.node_tree.setColumnWidth(0, 175)
+            self.node_tree.setColumnWidth(1, 90)
+            self.node_tree.setColumnWidth(2, 180)
+            self.node_tree.itemClicked.connect(self._on_tree_item_clicked)
+            self.node_tree.itemActivated.connect(self._on_tree_item_clicked)
+            splitter.addWidget(self.node_tree)
+
+            right = QWidget()
+            right_layout = QVBoxLayout(right)
+            self.graph_scene = QGraphicsScene(self)
+            self.graph_view = QGraphicsView(self.graph_scene)
+            self.graph_view.setMinimumHeight(210)
+            right_layout.addWidget(self.graph_view, 1)
+
+            self.ascii_preview = QPlainTextEdit()
+            self.ascii_preview.setReadOnly(True)
+            self.ascii_preview.setMaximumHeight(170)
+            right_layout.addWidget(self.ascii_preview)
+            splitter.addWidget(right)
+            splitter.setSizes([470, 490])
+            layout.addWidget(splitter, 1)
+
+            self.detail_label = QLabel("Click a scene node to inspect branches or jump directly to Scene Builder.")
+            self.detail_label.setWordWrap(True)
+            self.detail_label.setStyleSheet("padding: 5px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.detail_label)
+
+            if story_source is not None:
+                self.load_source(story_source)
+
+        def choose_story_file(self):
+            chosen, _ = QFileDialog.getOpenFileName(self, "Open story_pack.json", "", "JSON (*.json)")
+            if chosen:
+                self.load_source(Path(chosen))
+            return chosen or None
+
+        def reload(self):
+            if self._source is not None:
+                self.load_source(self._source)
+
+        def _status_colors(self, status: str) -> tuple[str, str]:
+            if status in ("broken", "trap"):
+                return "#6b2329", "#ffd8dc"
+            if status in ("orphan", "warning"):
+                return "#664917", "#ffe8b3"
+            return "#1d4f3d", "#d4f7e8"
+
+        def load_source(self, story_source) -> dict[str, Any]:
+            self._source = story_source
+            report = analyze_story_branch_graph(story_source)
+            self.analysis = report
+            self._node_items.clear()
+            self._graph_rects.clear()
+            self.node_tree.clear()
+            self.graph_scene.clear()
+
+            if report["errors"] > 0:
+                self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #a94442; background: #36171a; color: #ffd8dc;")
+            elif report["warnings"] > 0:
+                self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #8a6d3b; background: #332712; color: #ffe8b3;")
+            else:
+                self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #2e7d5b; background: #102a20; color: #d4f7e8;")
+            self.summary_label.setText(report["summary"])
+
+            for node in report["nodes"]:
+                branch_parts = []
+                for edge in node["edges"]:
+                    if edge["edge_kind"] == "terminal":
+                        branch_parts.append(f"{edge['choice_id']}->END")
+                    elif edge["edge_kind"] == "marker":
+                        branch_parts.append(f"{edge['choice_id']}->#{edge['marker_id']}")
+                    elif edge["edge_kind"] == "broken":
+                        branch_parts.append(f"{edge['choice_id']}->!{edge['to_scene']}!")
+                    else:
+                        branch_parts.append(f"{edge['choice_id']}->{edge['to_scene']}")
+                branches_text = ", ".join(branch_parts) if branch_parts else "(terminal)"
+                preview_text = node["speaker_preview"] or node["body_preview"] or f"{node['line_count']} line(s)"
+                item = QTreeWidgetItem(
+                    self.node_tree,
+                    [node["id"], node["status"].upper(), branches_text, preview_text],
+                )
+                item.setData(0, Qt.UserRole, node["id"])
+                bg_hex, fg_hex = self._status_colors(node["status"])
+                for col in range(4):
+                    item.setBackground(col, QColor(bg_hex))
+                    item.setForeground(col, QColor(fg_hex))
+                self._node_items[node["id"]] = item
+
+            # Visual BFS-depth node card & edge layout on QGraphicsScene
+            depth_buckets: dict[int, list[dict[str, Any]]] = {}
+            orphan_idx = 0
+            max_depth = 0
+            for n in report["nodes"]:
+                d = n["depth"] if n["depth"] is not None else -1
+                if d >= 0:
+                    max_depth = max(max_depth, d)
+                depth_buckets.setdefault(d, []).append(n)
+            coords: dict[str, tuple[float, float]] = {}
+            for d, bucket in sorted(depth_buckets.items()):
+                col_x = float((max_depth + 1) * 210 if d < 0 else d * 210)
+                for r_idx, n in enumerate(bucket):
+                    row_y = float(r_idx * 82)
+                    coords[n["id"]] = (col_x, row_y)
+
+            box_w, box_h = 165.0, 54.0
+            for edge in report["edges"]:
+                if edge["edge_kind"] == "scene" and edge["from_scene"] in coords and edge["to_scene"] in coords:
+                    x1, y1 = coords[edge["from_scene"]]
+                    x2, y2 = coords[edge["to_scene"]]
+                    self.graph_scene.addLine(
+                        x1 + box_w, y1 + box_h / 2.0, x2, y2 + box_h / 2.0, QPen(QColor("#65d3b6"), 2)
+                    )
+                elif edge["edge_kind"] == "broken" and edge["from_scene"] in coords:
+                    x1, y1 = coords[edge["from_scene"]]
+                    self.graph_scene.addLine(
+                        x1 + box_w, y1 + box_h / 2.0, x1 + box_w + 35.0, y1 + box_h / 2.0, QPen(QColor("#ff6b6b"), 2)
+                    )
+
+            for n in report["nodes"]:
+                x, y = coords[n["id"]]
+                bg_hex, fg_hex = self._status_colors(n["status"])
+                rect = self.graph_scene.addRect(
+                    x, y, box_w, box_h,
+                    QPen(QColor(fg_hex), 1.5),
+                    QColor(bg_hex),
+                )
+                self._graph_rects[n["id"]] = rect
+                lbl = self.graph_scene.addText(f"{n['id']}\n[{n['status'].upper()}]")
+                lbl.setDefaultTextColor(QColor(fg_hex))
+                lbl.setPos(x + 6.0, y + 6.0)
+
+            findings_text = "\n".join(
+                f"[{f['severity'].upper()}] {f['code']}: {f['message']}" for f in report["findings"]
+            )
+            full_text = report["ascii_flowchart"] + (f"\n\nFindings:\n{findings_text}" if findings_text else "")
+            self.ascii_preview.setPlainText(full_text)
+            return report
+
+        def _on_tree_item_clicked(self, item, _column=0):
+            scene_id = item.data(0, Qt.UserRole)
+            if scene_id:
+                self.select_node(str(scene_id))
+
+        def select_node(self, scene_id: str) -> bool:
+            item = self._node_items.get(scene_id)
+            if item is None:
+                return False
+            self.node_tree.setCurrentItem(item)
+            self.selected_node_id = scene_id
+            node = next((n for n in (self.analysis or {}).get("nodes", []) if n["id"] == scene_id), None)
+            if node is not None:
+                self.detail_label.setText(
+                    f"Selected '{scene_id}' [{node['status'].upper()}] · {node['line_count']} line(s), "
+                    f"{node['choice_count']} branch(es) · {node['body_preview'] or '(no dialogue)'}"
+                )
+            self.nodeSelected.emit(scene_id)
+            if callable(self._on_jump_to_scene):
+                self._on_jump_to_scene(scene_id)
+            return True
+
+    class StoryFlowchartDialog(QDialog):
+        """Standalone dialog wrapping StoryFlowchartWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self, story_source=None, *, on_jump_to_scene=None, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Story Branch Validator & Interactive Flowchart")
+            self.resize(980, 620)
+            layout = QVBoxLayout(self)
+            self.flowchart_widget = StoryFlowchartWidget(
+                story_source,
+                on_jump_to_scene=on_jump_to_scene,
+                parent=self,
+            )
+            layout.addWidget(self.flowchart_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
+        def load_source(self, story_source):
+            return self.flowchart_widget.load_source(story_source)
+
+        def select_node(self, scene_id: str) -> bool:
+            return self.flowchart_widget.select_node(scene_id)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -10805,6 +11566,7 @@ def _qt_types():
                                             ("Export Shareable Package…", "", self.export_shareable_package),
                                             ("Import Shareable Package…", "", self.import_shareable_package),
                                             ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
+                                            ("Story Branch Flowchart…", "", self.open_story_flowchart),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -10910,6 +11672,9 @@ def _qt_types():
             return self.arabic_review_tab.open_batch_sync(
                 mod_pack_dir=mod_pack_dir, dub_template_path=dub_template_path, dry_run=dry_run, apply=apply
             )
+
+        def open_story_flowchart(self, story_source=None, *, show: bool = True):
+            return self.scene_tab.open_story_flowchart(story_source, show=show)
 
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
@@ -11069,6 +11834,8 @@ def _qt_types():
                  "ArabicDubReviewTab": ArabicDubReviewTab,
                  "AudioPackEditorWidget": AudioPackEditorWidget,
                  "AudioPackTab": AudioPackTab,
+                 "StoryFlowchartWidget": StoryFlowchartWidget,
+                 "StoryFlowchartDialog": StoryFlowchartDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,

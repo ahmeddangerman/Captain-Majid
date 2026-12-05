@@ -352,6 +352,8 @@ class Editor(QMainWindow):
         self.restore_backup_button.clicked.connect(lambda: self.restore_backup_for_file())
         self.audio_pack_button = QPushButton("Audio Pack…")
         self.audio_pack_button.clicked.connect(lambda: self.open_audio_pack_editor())
+        self.story_flowchart_button = QPushButton("Story Flowchart…")
+        self.story_flowchart_button.clicked.connect(lambda: self.open_story_flowchart())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -372,6 +374,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.template_gallery_button)
         mod_actions.addWidget(self.restore_backup_button)
         mod_actions.addWidget(self.audio_pack_button)
+        mod_actions.addWidget(self.story_flowchart_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -385,6 +388,7 @@ class Editor(QMainWindow):
         self.arabic_review_widget = None
         self.audio_pack_dialog = None
         self.audio_pack_widget = None
+        self.story_flowchart_dialog = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
         char_row = QHBoxLayout()
@@ -1189,6 +1193,20 @@ class Editor(QMainWindow):
         if show and self.audio_pack_dialog is not None:
             self.audio_pack_dialog.exec()
         return widget
+
+    def open_story_flowchart(self, story_source=None, *, show=True):
+        qt_types = studio._qt_types()
+        if story_source is None or isinstance(story_source, bool):
+            source = self.build_classic_mod_project()
+        else:
+            source = story_source
+        if self.story_flowchart_dialog is None:
+            self.story_flowchart_dialog = qt_types["StoryFlowchartDialog"](source, parent=self)
+        else:
+            self.story_flowchart_dialog.load_source(source)
+        if show:
+            self.story_flowchart_dialog.exec()
+        return self.story_flowchart_dialog
 
     def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
         qt_types = studio._qt_types()

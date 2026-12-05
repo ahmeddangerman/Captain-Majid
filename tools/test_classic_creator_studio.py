@@ -2121,6 +2121,119 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertFalse(bad_json["ok"])
             self.assertIn("ASSET_SPRITE_JSON_INVALID", {f["code"] for f in bad_json["findings"]})
 
+    def test_block47_story_branch_graph_analyzer_and_self_audit(self):
+        starter_story = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit" / "story_pack.json"
+        starter_rep = studio.analyze_story_branch_graph(starter_story)
+        self.assertTrue(starter_rep["ok"], starter_rep["findings"])
+        self.assertEqual(starter_rep["entry_scene_id"], "starter_kickoff")
+        self.assertEqual(starter_rep["reachable_scenes"], ["starter_kickoff", "starter_halftime"])
+        self.assertEqual(starter_rep["orphan_scenes"], [])
+        self.assertEqual(starter_rep["broken_targets"], [])
+        self.assertEqual(starter_rep["cycle_traps"], [])
+        self.assertIn("starter_kickoff", starter_rep["ascii_flowchart"])
+
+        # 1. Valid multi-choice branching + orphan warning
+        orphan_doc = {
+            "format_version": 1,
+            "entry_scene_id": "intro",
+            "scenes": [
+                {
+                    "scene_id": "intro",
+                    "lines": [{
+                        "speaker": text("Majid", "ماجد", "翼"),
+                        "body": text("Choose route", "اختر المسار", "ルート選択"),
+                        "choices": [
+                            {"choice_id": "go_win", "label": text("Win", "فوز", "勝利"), "next_scene_id": "win_end"},
+                            {"choice_id": "go_end", "label": text("End", "نهاية", "終了"), "next_scene_id": ""},
+                        ],
+                    }],
+                },
+                {
+                    "scene_id": "win_end",
+                    "lines": [{"speaker": text("Coach", "المدرب", "監督"), "body": text("Victory", "انتصار", "勝利")}],
+                },
+                {
+                    "scene_id": "secret_orphan",
+                    "lines": [{"speaker": text("Rival", "المنافس", "ライバル"), "body": text("Hidden", "مخفي", "隠し")}],
+                },
+            ],
+        }
+        orphan_rep = studio.analyze_story_branch_graph(orphan_doc)
+        self.assertTrue(orphan_rep["ok"])
+        self.assertEqual(orphan_rep["orphan_scenes"], ["secret_orphan"])
+        self.assertIn("STORY_ORPHAN_SCENE", {f["code"] for f in orphan_rep["findings"]})
+        self.assertFalse(studio.analyze_story_branch_graph(orphan_doc, strict_orphans=True)["ok"])
+
+        # 2. Broken branch target + missing trilingual text
+        broken_doc = {
+            "entry_node_id": "root",
+            "nodes": [
+                {
+                    "id": "root",
+                    "prompt": {"en": "Kickoff", "ar": "", "ja": "キックオフ"},
+                    "choices": [{"choice_id": "bad", "label": text("Bad", "خطأ", "エラー"), "next_node": "missing_node"}],
+                }
+            ],
+        }
+        broken_rep = studio.analyze_story_branch_graph(broken_doc)
+        self.assertFalse(broken_rep["ok"])
+        self.assertEqual(broken_rep["broken_targets"][0]["target_id"], "missing_node")
+        codes = {f["code"] for f in broken_rep["findings"]}
+        self.assertIn("STORY_BROKEN_TARGET", codes)
+        self.assertIn("STORY_MISSING_TRILINGUAL_TEXT", codes)
+
+        # 3. Infinite cycle-only trap (loop_a <-> loop_b with zero ending path)
+        trap_doc = {
+            "entry_scene_id": "loop_a",
+            "scenes": [
+                {
+                    "scene_id": "loop_a",
+                    "lines": [{
+                        "speaker": text(), "body": text(),
+                        "choices": [{"choice_id": "to_b", "label": text(), "next_scene_id": "loop_b"}],
+                    }],
+                },
+                {
+                    "scene_id": "loop_b",
+                    "lines": [{
+                        "speaker": text(), "body": text(),
+                        "choices": [{"choice_id": "back_a", "label": text(), "next_scene_id": "loop_a"}],
+                    }],
+                },
+            ],
+        }
+        trap_rep = studio.analyze_story_branch_graph(trap_doc)
+        self.assertFalse(trap_rep["ok"])
+        self.assertEqual(set(trap_rep["cycle_traps"]), {"loop_a", "loop_b"})
+        self.assertIn("STORY_CYCLE_TRAP", {f["code"] for f in trap_rep["findings"]})
+
+        # 4. Integrated cleanly into run_studio_self_audit (catches cycle traps & orphan scenes on StudioProject)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            loop_a = scene_data()
+            loop_a["id"] = "loop_a"
+            loop_a["markers"] = [{"id": "loop_b", "tick": 0}]
+            loop_a["dialogue_cues"][0]["choices"] = [{"id": "to_b", "label": text(), "target_id": "loop_b"}]
+            loop_b = scene_data()
+            loop_b["id"] = "loop_b"
+            loop_b["markers"] = [{"id": "loop_a", "tick": 0}]
+            loop_b["dialogue_cues"][0]["choices"] = [{"id": "to_a", "label": text(), "target_id": "loop_a"}]
+            orphan_s = scene_data()
+            orphan_s["id"] = "orphan_s"
+            orphan_s["dialogue_cues"][0]["choices"] = []
+            project = make_project(True)
+            project.scenes = [
+                studio.SceneDocument.from_dict(loop_a),
+                studio.SceneDocument.from_dict(loop_b),
+                studio.SceneDocument.from_dict(orphan_s),
+            ]
+            audit = studio.run_studio_self_audit(project, root)
+            self.assertFalse(audit["ok"])
+            codes = {f["code"] for f in audit["findings"]}
+            self.assertIn("STORY_CYCLE_TRAP", codes)
+            self.assertIn("STORY_ORPHAN_SCENE", codes)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3075,6 +3188,62 @@ class QtSmokeTests(unittest.TestCase):
             reloaded = studio.load_audio_manifest(mod_dest / "audio_pack")
             self.assertIn("text_typewriter_blip", reloaded["track_overrides"])
             self.assertIn("referee_whistle_short", reloaded["track_overrides"])
+
+    def test_qt_block47_story_flowchart_viewer_colors_and_click_to_jump(self):
+        window = self.window
+        intro = scene_data()
+        intro["id"] = "scene_intro"
+        intro["markers"] = [{"id": "start", "tick": 0}, {"id": "branch_win", "tick": 19}]
+        intro["dialogue_cues"][0]["choices"] = [
+            {"id": "to_win", "label": text("Win", "فوز", "勝利"), "target_id": "branch_win"},
+        ]
+        branch_win = scene_data()
+        branch_win["id"] = "branch_win"
+        branch_win["dialogue_cues"][0]["choices"] = []
+        orphan = scene_data()
+        orphan["id"] = "orphan_scene"
+        orphan["dialogue_cues"][0]["choices"] = []
+
+        project = make_project(True)
+        project.scenes = [
+            studio.SceneDocument.from_dict(intro),
+            studio.SceneDocument.from_dict(branch_win),
+            studio.SceneDocument.from_dict(orphan),
+        ]
+        window.replace_project(project)
+
+        self.assertIn("orphan", window.scene_tab.story_graph_status_label.text().lower())
+        dialog = window.open_story_flowchart(show=False)
+        fw = dialog.flowchart_widget
+        self.assertTrue(fw.analysis["ok"])
+        self.assertEqual(fw.node_tree.topLevelItemCount(), 3)
+        self.assertGreaterEqual(len(fw.graph_scene.items()), 6)
+        self.assertEqual(fw._node_items["scene_intro"].text(1), "ENTRY")
+        self.assertEqual(fw._node_items["branch_win"].text(1), "ENDING")
+        self.assertEqual(fw._node_items["orphan_scene"].text(1), "ORPHAN")
+        self.assertIn("orphan_scene", fw.ascii_preview.toPlainText())
+
+        # Clicking / selecting a node switches tab back to Scene Builder and selects that scene!
+        window.tabs.setCurrentWidget(window.exporter_tab)
+        self.assertTrue(fw.select_node("branch_win"))
+        self.assertEqual(window.tabs.currentWidget(), window.scene_tab)
+        self.assertEqual(window.scene_tab.scenes.currentText(), "branch_win")
+
+        # Loading a broken story_pack.json marks broken node crimson ("BROKEN")
+        broken_pack = {
+            "format_version": 1,
+            "entry_scene_id": "broken_root",
+            "scenes": [{
+                "scene_id": "broken_root",
+                "lines": [{
+                    "speaker": text(), "body": text(),
+                    "choices": [{"choice_id": "bad", "label": text(), "next_scene_id": "missing_target"}],
+                }],
+            }],
+        }
+        fw.load_source(broken_pack)
+        self.assertFalse(fw.analysis["ok"])
+        self.assertEqual(fw._node_items["broken_root"].text(1), "BROKEN")
 
 
 if __name__ == "__main__":

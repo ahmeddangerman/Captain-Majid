@@ -1243,6 +1243,61 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_story_flowchart_dialog_inspection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            story_doc = {
+                "format_version": 1,
+                "entry_scene_id": "kickoff_scene",
+                "scenes": [
+                    {
+                        "scene_id": "kickoff_scene",
+                        "lines": [{
+                            "speaker": {"en": "Tsubasa", "ar": "ماجد", "ja": "翼"},
+                            "body": {"en": "Kickoff!", "ar": "بداية!", "ja": "開始！"},
+                            "choices": [
+                                {
+                                    "choice_id": "pass",
+                                    "label": {"en": "Pass", "ar": "تمرير", "ja": "パス"},
+                                    "next_scene_id": "halftime_scene",
+                                },
+                                {
+                                    "choice_id": "broken_route",
+                                    "label": {"en": "Bad", "ar": "خطأ", "ja": "ミス"},
+                                    "next_scene_id": "nonexistent_scene",
+                                },
+                            ],
+                        }],
+                    },
+                    {
+                        "scene_id": "halftime_scene",
+                        "lines": [{
+                            "speaker": {"en": "Coach", "ar": "المدرب", "ja": "監督"},
+                            "body": {"en": "Hold line!", "ar": "تماسكوا!", "ja": "守れ！"},
+                        }],
+                    },
+                    {
+                        "scene_id": "orphan_epilogue",
+                        "lines": [{
+                            "speaker": {"en": "Narrator", "ar": "الراوي", "ja": "語り"},
+                            "body": {"en": "Unreachable", "ar": "غير متصل", "ja": "未接続"},
+                        }],
+                    },
+                ],
+            }
+            dlg = window.open_story_flowchart(story_doc, show=False)
+            fw = dlg.flowchart_widget
+            self.assertFalse(fw.analysis["ok"])
+            self.assertEqual(fw.analysis["orphan_scenes"], ["orphan_epilogue"])
+            self.assertEqual(fw.analysis["broken_targets"][0]["target_id"], "nonexistent_scene")
+            self.assertIn("kickoff_scene", fw.ascii_preview.toPlainText())
+            self.assertTrue(fw.select_node("halftime_scene"))
+            self.assertEqual(fw.selected_node_id, "halftime_scene")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
