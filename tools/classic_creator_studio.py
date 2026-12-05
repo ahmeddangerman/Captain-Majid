@@ -1836,6 +1836,18 @@ def _asset_bytes(root: Path, relative: str) -> bytes:
     return payload
 
 
+def _asset_bytes_or_staged(root: Path, relative: str, staged_assets: dict[str, bytes] | None = None) -> bytes:
+    validate_asset_path(relative, ascii_only=False, max_bytes=260)
+    if isinstance(staged_assets, dict) and relative in staged_assets:
+        payload = staged_assets[relative]
+        _require(isinstance(payload, (bytes, bytearray)), f"Staged asset must be bytes: {relative}")
+        raw = bytes(payload)
+        _require(len(raw) <= 64 * 1024 * 1024, f"Asset exceeds 64 MiB: {relative}")
+        _check_signature(raw, relative)
+        return raw
+    return _asset_bytes(root, relative)
+
+
 def project_asset_paths(project: StudioProject) -> list[str]:
     project.validate()
     paths = set(project.manifest.to_dict()["layers"].values())
@@ -1857,9 +1869,10 @@ def project_asset_paths(project: StudioProject) -> list[str]:
 def validate_project_files(project: StudioProject, asset_root: str | Path) -> SafetyReport:
     report = SafetyReport()
     total = 0
+    staged = getattr(project, "_staged_assets", None)
     for relative in project_asset_paths(project):
         try:
-            total += len(_asset_bytes(Path(asset_root), relative))
+            total += len(_asset_bytes_or_staged(Path(asset_root), relative, staged))
             _require(total <= 256 * 1024 * 1024, "Kit assets exceed 256 MiB")
         except (ValidationError, OSError) as error:
             report.violations.append(SafetyViolation(relative, str(error)))
@@ -1914,13 +1927,14 @@ def export_kit(project: StudioProject, destination: str | Path, asset_root: str 
     generated.update({f"scenes/{index:04d}.json": scene.to_json().encode("utf-8")
                       for index, scene in enumerate(project.scenes)})
     copied, total = {}, 0
+    staged_assets = getattr(project, "_staged_assets", None)
     for relative in project_asset_paths(project):
         folded = relative.casefold()
         for existing in (*generated, *copied):
             other = existing.casefold()
             _require(folded != other and not folded.startswith(other + "/") and not other.startswith(folded + "/"),
                      f"Export path collision: {relative} and {existing}")
-        payload = _asset_bytes(Path(asset_root), relative)
+        payload = _asset_bytes_or_staged(Path(asset_root), relative, staged_assets)
         total += len(payload)
         _require(total <= 256 * 1024 * 1024, "Kit assets exceed 256 MiB")
         copied[relative] = payload
@@ -1956,6 +1970,43 @@ DEFAULT_BUNDLE_AUDIO_CUES = (
     "referee_whistle_short",
     "ball_kick_shot",
     "crowd_goal_cheer",
+)
+
+CLASSIC_AUDIO_CUES: tuple[str, ...] = (
+    "title_theme", "pre_match_briefing", "home_possession_bgm",
+    "away_possession_bgm", "penalty_area_tension_bgm", "special_duel_bgm",
+    "halftime_tactics_bgm", "victory_result_bgm", "defeat_result_bgm",
+    "penalty_shootout_bgm", "menu_cursor", "menu_confirm", "menu_cancel",
+    "referee_whistle_short", "referee_whistle_long", "ball_kick_pass",
+    "ball_kick_shot", "special_shot_charge", "special_shot_roar",
+    "tackle_impact", "player_blow_away", "keeper_catch", "keeper_punch",
+    "goal_post_clang", "crowd_goal_cheer", "text_typewriter_blip",
+)
+
+CLASSIC_AUDIO_CUE_ALIASES: dict[str, str] = {
+    "kickoff": "pre_match_briefing",
+    "home_possession": "home_possession_bgm",
+    "away_possession": "away_possession_bgm",
+    "halftime": "halftime_tactics_bgm",
+    "victory": "victory_result_bgm",
+    "defeat": "defeat_result_bgm",
+    "penalty_shootout": "penalty_shootout_bgm",
+    "special_duel": "special_duel_bgm",
+}
+
+CORE_CLASSIC_AUDIO_ROUTING_CUES: tuple[str, ...] = (
+    "pre_match_briefing",
+    "home_possession_bgm",
+    "away_possession_bgm",
+    "halftime_tactics_bgm",
+    "victory_result_bgm",
+    "ball_kick_pass",
+    "ball_kick_shot",
+    "keeper_catch",
+    "keeper_punch",
+    "crowd_goal_cheer",
+    "referee_whistle_short",
+    "referee_whistle_long",
 )
 
 
@@ -2094,26 +2145,218 @@ def synthesize_classic_cue_wav(cue: str, *, duration: float | None = None, sampl
     return payload, metrics
 
 
-def build_classic_audio_pack_files(cues: tuple[str, ...] | list[str],
+def resolve_classic_audio_cue_id(cue_name: str) -> str:
+    """Resolve canonical ClassicAudioCue ID or friendly alias (e.g. 'kickoff' -> 'pre_match_briefing')."""
+    _require(isinstance(cue_name, str) and bool(cue_name.strip()), "Audio cue ID must be a non-empty string")
+    raw = cue_name.strip()
+    canonical = CLASSIC_AUDIO_CUE_ALIASES.get(raw, raw)
+    _require(canonical in CLASSIC_AUDIO_CUES, f"Unknown Classic audio cue: {cue_name}")
+    return canonical
+
+
+def import_png_and_quantize_portrait(src_png: str | os.PathLike | bytes,
+                                     *,
+                                     target_size: int | tuple[int, int] = 16,
+                                     palette: Any = None,
+                                     output_path: str | Path | None = None) -> bytes:
+    """Quantize and downsample any custom PNG portrait/sprite to 16x16/32x32 Classic RGBA PNG."""
+    builder = _import_tool_sibling("classic_asset_pack_builder")
+    try:
+        return builder.import_png_and_quantize_portrait(
+            src_png, target_size=target_size, palette=palette, output_path=output_path
+        )
+    except (builder.PackBuildError, OSError, ValueError) as exc:
+        raise ValidationError(str(exc)) from exc
+
+
+def stage_quantized_portrait_on_project(project: StudioProject,
+                                        actor_id: int,
+                                        src_png: str | os.PathLike | bytes,
+                                        *,
+                                        expression: str = "neutral",
+                                        target_size: int | tuple[int, int] = 16,
+                                        palette: Any = None) -> tuple[StudioProject, str, bytes]:
+    """Quantize a PNG portrait, assign assets/portraits/actor_<id>_<expr>.png on character, and stage PNG bytes."""
+    _require(not isinstance(actor_id, bool) and isinstance(actor_id, int) and 0 <= actor_id <= 0xFFFFFFFF,
+             "actor_id must be a uint32")
+    _require(expression in PORTRAIT_EXPRESSIONS, f"Unsupported portrait expression: {expression}")
+    png_bytes = import_png_and_quantize_portrait(src_png, target_size=target_size, palette=palette)
+    rel_path = f"assets/portraits/actor_{actor_id}_{expression}.png"
+
+    updated = copy.deepcopy(project)
+    chars = updated.characters.to_dict().get("characters", [])
+    target_idx = next((i for i, c in enumerate(chars) if int(c["id"]) == actor_id), None)
+    if target_idx is None:
+        profile = new_character(actor_id)
+        dub = next((row for row in CLASSIC_DEFAULT_DUB_ACTORS if row["actor_id"] == actor_id), None)
+        profile["names"] = (
+            {lang: dub[lang] for lang in LANGUAGES}
+            if dub is not None
+            else {"en": f"Player {actor_id}", "ar": f"لاعب {actor_id}", "ja": f"選手{actor_id}"}
+        )
+        chars.append(profile)
+        target_idx = len(chars) - 1
+    else:
+        profile = copy.deepcopy(chars[target_idx])
+    portraits = dict(profile.get("portraits", {}))
+    portraits[expression] = rel_path
+    profile["portraits"] = portraits
+    if isinstance(palette, str):
+        builder = _import_tool_sibling("classic_asset_pack_builder")
+        if palette in builder.CLASSIC_PORTRAIT_PALETTE_PRESETS:
+            profile = builder.merge_character_palette(profile, builder.CLASSIC_PORTRAIT_PALETTE_PRESETS[palette])
+    chars[target_idx] = profile
+    chars.sort(key=lambda c: int(c["id"]))
+    updated.characters = CharacterCatalog.from_dict({"version": 1, "characters": chars})
+    staged = dict(getattr(project, "_staged_assets", None) or {})
+    staged[rel_path] = png_bytes
+    object.__setattr__(updated, "_staged_assets", staged)
+    return updated, rel_path, png_bytes
+
+
+def normalize_audio_cue_routes(routes: Any) -> dict[str, dict[str, Any]]:
+    """Normalize synth_audio_cues list OR per-cue router dict into validated ClassicAudioCue overrides."""
+    if not routes:
+        return {}
+    audio_mod = _import_tool_sibling("classic_audio_previewer")
+    raw_items: list[tuple[str, Any]] = []
+    if isinstance(routes, (list, tuple)):
+        for item in routes:
+            if isinstance(item, str):
+                cue_id = resolve_classic_audio_cue_id(item)
+                raw_items.append((cue_id, {"mode": "synth", "preset": cue_id}))
+            elif isinstance(item, dict):
+                cue_name = item.get("cue") or item.get("cue_id") or ""
+                raw_items.append((resolve_classic_audio_cue_id(cue_name), item))
+            else:
+                raise ValidationError("Audio cue list entries must be strings or objects")
+    elif isinstance(routes, dict):
+        for k, v in routes.items():
+            raw_items.append((resolve_classic_audio_cue_id(str(k)), v))
+    else:
+        raise ValidationError("audio_routes must be a sequence or mapping")
+
+    normalized: dict[str, dict[str, Any]] = {}
+    for cue_id, spec in raw_items:
+        if isinstance(spec, str):
+            spec_obj = {"mode": "synth", "preset": resolve_classic_audio_cue_id(spec)}
+        elif isinstance(spec, dict):
+            spec_obj = dict(spec)
+        else:
+            raise ValidationError(f"Audio route spec for {cue_id} must be a string or object")
+
+        mode = str(spec_obj.get("mode", "synth")).strip().lower()
+        _require(mode in ("builtin", "synth", "wav"),
+                 f"Unsupported audio route mode {mode!r} for {cue_id} (expected builtin, synth, or wav)")
+        if mode == "builtin":
+            normalized.pop(cue_id, None)
+            continue
+
+        entry: dict[str, Any] = {"mode": mode}
+        if mode == "synth":
+            preset_raw = str(spec_obj.get("preset") or cue_id)
+            preset_id = resolve_classic_audio_cue_id(preset_raw)
+            _require(preset_id in audio_mod.CUE_IDS, f"Unknown Classic synth audio preset: {preset_raw}")
+            entry["preset"] = preset_id
+        else:
+            wav_bytes = spec_obj.get("wav_bytes")
+            wav_path = str(spec_obj.get("wav_path") or spec_obj.get("path") or "").strip()
+            _require(bool(wav_bytes) or bool(wav_path),
+                     f"WAV audio route for {cue_id} requires 'wav_path' or 'wav_bytes'")
+            if wav_path:
+                _require(wav_path.lower().endswith(".wav"), f"Custom audio route for {cue_id} must be a .wav file")
+                entry["wav_path"] = wav_path
+            if wav_bytes is not None:
+                _require(isinstance(wav_bytes, (bytes, bytearray)), f"wav_bytes for {cue_id} must be bytes")
+                entry["wav_bytes"] = bytes(wav_bytes)
+
+        if "gain_db" in spec_obj and spec_obj["gain_db"] is not None:
+            gain = float(spec_obj["gain_db"])
+            _require(-60.0 <= gain <= 12.0, f"gain_db for {cue_id} must be in [-60.0, 12.0]")
+            entry["gain_db"] = gain
+        if "loop_start_sample" in spec_obj and spec_obj["loop_start_sample"] is not None:
+            lstart = int(spec_obj["loop_start_sample"])
+            _require(lstart >= 0, f"loop_start_sample for {cue_id} must be >= 0")
+            entry["loop_start_sample"] = lstart
+        if "loop_end_sample" in spec_obj and spec_obj["loop_end_sample"] is not None:
+            lend = int(spec_obj["loop_end_sample"])
+            _require(lend > entry.get("loop_start_sample", 0),
+                     f"loop_end_sample for {cue_id} must exceed loop_start_sample")
+            entry["loop_end_sample"] = lend
+
+        normalized[cue_id] = entry
+    return normalized
+
+
+def _resolve_custom_wav_bytes(spec: dict[str, Any],
+                              *,
+                              asset_root: Path,
+                              staged_assets: dict[str, bytes] | None = None) -> bytes:
+    builder = _import_tool_sibling("classic_asset_pack_builder")
+    if "wav_bytes" in spec:
+        payload = spec["wav_bytes"]
+    else:
+        rel_or_abs = spec["wav_path"]
+        p = Path(rel_or_abs)
+        if not p.is_absolute() and isinstance(staged_assets, dict) and rel_or_abs in staged_assets:
+            payload = staged_assets[rel_or_abs]
+        elif not p.is_absolute() and isinstance(staged_assets, dict) and f"audio_pack/{rel_or_abs}" in staged_assets:
+            payload = staged_assets[f"audio_pack/{rel_or_abs}"]
+        else:
+            if p.is_absolute():
+                _reject_links(p)
+                _require(p.is_file(), f"Custom WAV file not found: {rel_or_abs}")
+                target = p
+            else:
+                validate_asset_path(rel_or_abs, ascii_only=False, max_bytes=260)
+                target = safe_asset_file(asset_root, rel_or_abs)
+            _require(target.stat().st_size <= 64 * 1024 * 1024, f"WAV exceeds 64 MiB: {rel_or_abs}")
+            payload = target.read_bytes()
+    _check_signature(payload, spec.get("wav_path", "custom.wav"))
+    try:
+        builder.inspect_wav(payload)
+    except builder.PackBuildError as exc:
+        raise ValidationError(f"Invalid WAV asset ({spec.get('wav_path', 'inline')}): {exc}") from exc
+    return payload
+
+
+def build_classic_audio_pack_files(cues: tuple[str, ...] | list[str] | dict[str, Any],
                                    *,
                                    pack_name: str = "Creator Studio Audio",
                                    sample_rate: int = 44100,
-                                   duration: float | None = None) -> dict[str, bytes]:
-    """Synthesize WAV files and an audio_manifest.json bundle for --mod-pack layers['audio']."""
-    _require(bool(cues), "At least one audio cue must be specified")
-    audio_mod = _import_tool_sibling("classic_audio_previewer")
-    deduped: list[str] = []
-    for cue in cues:
-        _require(isinstance(cue, str) and cue in audio_mod.CUE_IDS, f"Unknown Classic audio cue: {cue}")
-        if cue not in deduped:
-            deduped.append(cue)
+                                   duration: float | None = None,
+                                   asset_root: str | Path = ".",
+                                   staged_assets: dict[str, bytes] | None = None) -> dict[str, bytes]:
+    """Build WAV files + C++-valid audio_manifest.json from synth cue names or full audio_routes."""
+    routes = normalize_audio_cue_routes(cues)
+    _require(bool(routes), "At least one audio cue must be specified")
+    builder = _import_tool_sibling("classic_asset_pack_builder")
+    root_path = Path(asset_root).absolute()
     files: dict[str, bytes] = {}
-    overrides: dict[str, dict[str, str]] = {}
-    for cue in deduped:
-        wav_payload, _ = synthesize_classic_cue_wav(cue, duration=duration, sample_rate=sample_rate)
-        filename = f"{cue}.wav"
+    overrides: dict[str, dict[str, Any]] = {}
+
+    for cue_id in sorted(routes):
+        spec = routes[cue_id]
+        if spec["mode"] == "synth":
+            wav_payload, _ = synthesize_classic_cue_wav(
+                spec["preset"], duration=duration, sample_rate=sample_rate
+            )
+            try:
+                builder.inspect_wav(wav_payload)
+            except builder.PackBuildError as exc:
+                raise ValidationError(f"Synthesized WAV failed validation for {cue_id}: {exc}") from exc
+        else:
+            wav_payload = _resolve_custom_wav_bytes(
+                spec, asset_root=root_path, staged_assets=staged_assets
+            )
+        filename = f"{cue_id}.wav"
         files[f"audio_pack/{filename}"] = wav_payload
-        overrides[cue] = {"path": filename}
+        ov: dict[str, Any] = {"path": filename}
+        for opt_key in ("gain_db", "loop_start_sample", "loop_end_sample"):
+            if opt_key in spec:
+                ov[opt_key] = spec[opt_key]
+        overrides[cue_id] = ov
+
     manifest_obj = {
         "format_version": 1,
         "pack_name": pack_name or "Creator Studio Audio",
@@ -2444,7 +2687,8 @@ def run_studio_self_audit(project: StudioProject,
                           rules_config: dict[str, Any] | str | None = None,
                           stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
                           shader_preset: str | dict | None = None,
-                          synth_audio_cues: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
+                          synth_audio_cues: tuple[str, ...] | list[str] | None = None,
+                          audio_routes: dict[str, Any] | list[Any] | None = None) -> dict[str, Any]:
     """Audit schema/assets, Arabic RTL lint, Script VM Original-vs-Hard matrix, lineup/stages, and mod validator."""
     findings: list[dict[str, str]] = []
     hook_matrix: list[dict[str, Any]] = []
@@ -2489,6 +2733,8 @@ def run_studio_self_audit(project: StudioProject,
         stage_overrides = extras.get("stage_overrides")
     if shader_preset is None:
         shader_preset = extras.get("shader_preset")
+    if audio_routes is None:
+        audio_routes = extras.get("audio_routes")
     if synth_audio_cues is None:
         synth_audio_cues = extras.get("synth_audio_cues")
 
@@ -2585,6 +2831,7 @@ def run_studio_self_audit(project: StudioProject,
                     asset_root,
                     shader_preset=shader_preset,
                     synth_audio_cues=synth_audio_cues,
+                    audio_routes=audio_routes,
                     team_lineup=team_lineup,
                     rules_config=rules_config,
                     stage_overrides=stage_overrides,
@@ -2675,6 +2922,7 @@ def export_classic_mod_pack(project: StudioProject,
                             *,
                             shader_preset: str | dict | None = None,
                             synth_audio_cues: tuple[str, ...] | list[str] | None = None,
+                            audio_routes: dict[str, Any] | list[Any] | None = None,
                             synth_sample_rate: int = 44100,
                             team_lineup: dict[str, Any] | None = None,
                             rules_config: dict[str, Any] | str | None = None,
@@ -2683,8 +2931,11 @@ def export_classic_mod_pack(project: StudioProject,
     extras = getattr(project, "_mod_extras", None) or {}
     if shader_preset is None:
         shader_preset = extras.get("shader_preset")
+    if audio_routes is None:
+        audio_routes = extras.get("audio_routes")
     if synth_audio_cues is None:
         synth_audio_cues = extras.get("synth_audio_cues")
+    effective_audio = audio_routes if audio_routes else synth_audio_cues
     if team_lineup is None:
         team_lineup = extras.get("team_lineup")
     if rules_config is None:
@@ -2705,11 +2956,13 @@ def export_classic_mod_pack(project: StudioProject,
     shader_bytes = build_shader_preset_json(shader_preset) if shader_preset is not None else None
     audio_files = (
         build_classic_audio_pack_files(
-            synth_audio_cues,
+            effective_audio,
             pack_name=project.manifest.to_dict()["title"].get("en") or "Creator Studio Audio",
             sample_rate=synth_sample_rate,
+            asset_root=asset_root,
+            staged_assets=getattr(project, "_staged_assets", None),
         )
-        if synth_audio_cues else None
+        if effective_audio else None
     )
     roster_pack = build_classic_roster_override(project, team_lineup=team_lineup, stage_overrides=stage_overrides)
     effective_rules = rules_config
@@ -2861,8 +3114,17 @@ def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
                     "markers": list(markers_by_id.values()),
                 }))
 
-    # 2. Roster override -> CharacterCatalog + TeamLineup + StageOverrides
+    # 2. Roster override + optional characters.json metadata -> CharacterCatalog + TeamLineup + StageOverrides
     characters = CharacterCatalog.new()
+    staged_assets: dict[str, bytes] = {}
+    native_chars_by_id: dict[int, dict[str, Any]] = {}
+    if (root / "characters.json").is_file():
+        cpath = _safe_pack_member(root, "characters.json")
+        cdoc = strict_json_loads(cpath.read_bytes(), CharacterCatalog.max_bytes, 200000)
+        for ch in cdoc.get("characters", []):
+            if isinstance(ch, dict) and isinstance(ch.get("id"), int):
+                native_chars_by_id[int(ch["id"])] = ch
+
     team_lineup: dict[str, Any] | None = None
     stage_overrides: list[dict[str, Any]] | None = None
     roster_rel = orig_layers.get("roster") or ("roster_override.json" if (root / "roster_override.json").is_file() else "")
@@ -2871,20 +3133,26 @@ def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
         if roster_path.is_file():
             roster_doc = strict_json_loads(roster_path.read_bytes(), CharacterCatalog.max_bytes, 200000)
             chars_out = []
+            seen_ids: set[int] = set()
             flags_by_actor: dict[int, int] = {}
             for p in roster_doc.get("players", []):
                 aid = int(p["actor_id"])
+                seen_ids.add(aid)
                 flags_by_actor[aid] = int(p.get("player_type_flags", 0))
                 dn = p.get("display_name") or {"en": f"Player {aid}", "ar": f"لاعب {aid}", "ja": f"選手{aid}"}
+                native = native_chars_by_id.get(aid, {})
                 chars_out.append({
                     "id": aid,
                     "names": {lang: str(dn.get(lang, "")) for lang in LANGUAGES},
-                    "kit_palette": {},
-                    "field_clips": {},
-                    "portraits": {},
-                    "cinema_layers": {},
-                    "special_moves": {},
+                    "kit_palette": copy.deepcopy(native.get("kit_palette", {})),
+                    "field_clips": copy.deepcopy(native.get("field_clips", {})),
+                    "portraits": copy.deepcopy(native.get("portraits", {})),
+                    "cinema_layers": copy.deepcopy(native.get("cinema_layers", {})),
+                    "special_moves": copy.deepcopy(native.get("special_moves", {})),
                 })
+            for cid, native in sorted(native_chars_by_id.items()):
+                if cid not in seen_ids:
+                    chars_out.append(copy.deepcopy(native))
             if chars_out:
                 characters = CharacterCatalog.from_dict({"version": 1, "characters": chars_out})
             teams = roster_doc.get("teams", [])
@@ -2945,6 +3213,7 @@ def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
             shader_preset = renderer_mod.normalize_shader_preset(raw_shader)
 
     synth_audio_cues: tuple[str, ...] | None = None
+    audio_routes: dict[str, dict[str, Any]] | None = None
     audio_rel = orig_layers.get("audio") or (
         "audio_pack/audio_manifest.json" if (root / "audio_pack" / "audio_manifest.json").is_file() else ""
     )
@@ -2955,9 +3224,35 @@ def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
         if apath.is_file():
             audio_doc = strict_json_loads(apath.read_bytes(), 4 * 1024 * 1024, 50000, allow_floats=True)
             audio_mod = _import_tool_sibling("classic_audio_previewer")
+            builder_mod = _import_tool_sibling("classic_asset_pack_builder")
             cues_found = tuple(c for c in audio_doc.get("track_overrides", {}) if c in audio_mod.CUE_IDS)
             if cues_found:
                 synth_audio_cues = cues_found
+            routes_found: dict[str, dict[str, Any]] = {}
+            audio_base_rel = apath.parent.relative_to(root).as_posix()
+            for cue_key, ov in audio_doc.get("track_overrides", {}).items():
+                if cue_key not in CLASSIC_AUDIO_CUES or not isinstance(ov, dict):
+                    continue
+                ov_rel = str(ov.get("path", "")).strip()
+                if not ov_rel:
+                    continue
+                pack_rel = f"{audio_base_rel}/{ov_rel}" if audio_base_rel and audio_base_rel != "." else ov_rel
+                wav_member = _safe_pack_member(root, pack_rel)
+                _require(wav_member.is_file(), f"Missing audio override WAV: {pack_rel}")
+                wav_data = wav_member.read_bytes()
+                _check_signature(wav_data, pack_rel)
+                try:
+                    builder_mod.inspect_wav(wav_data)
+                except builder_mod.PackBuildError as exc:
+                    raise ValidationError(f"Invalid audio override WAV ({pack_rel}): {exc}") from exc
+                staged_assets[pack_rel] = wav_data
+                route_entry: dict[str, Any] = {"mode": "wav", "wav_path": pack_rel, "wav_bytes": wav_data}
+                for opt_key in ("gain_db", "loop_start_sample", "loop_end_sample"):
+                    if opt_key in ov:
+                        route_entry[opt_key] = ov[opt_key]
+                routes_found[cue_key] = route_entry
+            if routes_found:
+                audio_routes = routes_found
 
     triggers_doc: dict[str, Any] | None = None
     events_rel = orig_layers.get("events") or ("triggers.json" if (root / "triggers.json").is_file() else "")
@@ -2973,12 +3268,20 @@ def import_classic_mod_bundle(folder: str | Path) -> dict[str, Any]:
         scripts=scripts,
         asset_root=".",
     )
+    for asset_rel in project_asset_paths(project):
+        if asset_rel not in staged_assets:
+            member = _safe_pack_member(root, asset_rel)
+            if member.is_file():
+                staged_assets[asset_rel] = _asset_bytes(root, asset_rel)
+    if staged_assets:
+        object.__setattr__(project, "_staged_assets", staged_assets)
     extras = {
         "team_lineup": team_lineup,
         "rules_config": rules_config,
         "stage_overrides": stage_overrides,
         "shader_preset": shader_preset,
         "synth_audio_cues": synth_audio_cues,
+        "audio_routes": audio_routes,
         "triggers_doc": triggers_doc,
         "source_dir": str(root),
     }
@@ -3526,6 +3829,9 @@ def apply_name_bank_to_project(project: StudioProject,
     extras = getattr(project, "_mod_extras", None)
     if extras is not None:
         rebuilt._mod_extras = copy.deepcopy(extras)
+    staged = getattr(project, "_staged_assets", None)
+    if staged is not None:
+        rebuilt._staged_assets = dict(staged)
     return rebuilt
 
 
@@ -3695,7 +4001,12 @@ def _snapshot_for_diff(source: StudioProject | dict[str, Any] | str | Path) -> d
     shader = bundle.get("shader_preset")
     shader_norm = shader["id"] if isinstance(shader, dict) and "id" in shader else shader
     cues_raw = bundle.get("synth_audio_cues")
-    cues_norm = sorted(str(c) for c in cues_raw) if cues_raw else None
+    if cues_raw:
+        cues_norm = sorted(str(c) for c in cues_raw)
+    elif bundle.get("audio_routes"):
+        cues_norm = sorted(normalize_audio_cue_routes(bundle["audio_routes"]).keys())
+    else:
+        cues_norm = None
     stages_map = {
         int(st["stage_id"]): copy.deepcopy(st)
         for st in (bundle.get("stage_overrides") or ())
@@ -4730,6 +5041,11 @@ def _qt_types():
             palette_controls.addWidget(QLabel("Palette"))
             palette_controls.addWidget(self.palette_preset)
             self.button("Apply palette", self.apply_palette_preset, palette_controls)
+            self.portrait_quantize_size = QComboBox()
+            self.portrait_quantize_size.addItem("16x16", 16)
+            self.portrait_quantize_size.addItem("32x32", 32)
+            palette_controls.addWidget(self.portrait_quantize_size)
+            self.import_portrait_button = self.button("Import & Quantize PNG…", self.import_and_quantize_portrait, palette_controls)
             palette_col.addLayout(palette_controls)
             self.palette_summary = QLabel("Kit palette: default")
             self.palette_summary.setWordWrap(True)
@@ -5014,7 +5330,8 @@ def _qt_types():
                 import classic_scene_renderer as renderer
             expr = self.preview_expression.currentText() or "neutral"
             return renderer.render_character_thumbnail_png(
-                target, self.window.asset_root, expression=expr, size=64, show_swatches=True, allow_pillow=True
+                target, self.window.asset_root, expression=expr, size=64, show_swatches=True, allow_pillow=True,
+                staged_assets=getattr(self.controller.project, "_staged_assets", None),
             )
 
         def update_thumbnail_preview(self, profile=None):
@@ -5025,6 +5342,39 @@ def _qt_types():
                 return
             image = QImage.fromData(png, "PNG")
             self.thumbnail_label.setPixmap(QPixmap.fromImage(image))
+
+        def import_and_quantize_portrait(self, src_png=None, target_size=None):
+            profile = self.profile()
+            if not profile:
+                return None
+            if src_png is None or isinstance(src_png, bool):
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, "Choose PNG Portrait / Sprite to Quantize", "", "PNG Images (*.png)"
+                )
+                if not chosen:
+                    return None
+                source = Path(chosen)
+            else:
+                source = src_png
+            size_val = target_size if isinstance(target_size, int) and not isinstance(target_size, bool) else (
+                self.portrait_quantize_size.currentData() or 16
+            )
+            expr = self.preview_expression.currentText() or "neutral"
+            pal = profile.get("kit_palette") or self.palette_preset.currentText()
+            def do_quantize():
+                updated, rel_path, _ = stage_quantized_portrait_on_project(
+                    self.controller.project,
+                    int(profile["id"]),
+                    source,
+                    expression=expr,
+                    target_size=int(size_val),
+                    palette=pal,
+                )
+                self._drafts.pop(self.identity, None)
+                self.controller.replace_project(updated)
+                self.show_profile_fields(self.profile())
+                return rel_path
+            return self.run(do_quantize)
 
         def apply_palette_preset(self):
             profile = self.profile()
@@ -5397,6 +5747,33 @@ def _qt_types():
             self.bundle_audio_cues = QCheckBox("Bundle starter SFX cues in audio_pack/ on Classic mod export")
             self.bundle_audio_cues.setChecked(False)
             shader_col.addRow(self.bundle_audio_cues)
+
+            audio_router_box = QGroupBox("ClassicAudioCue BGM / SFX Pack Router")
+            router_layout = QVBoxLayout(audio_router_box)
+            self.audio_route_table = QTableWidget(len(CORE_CLASSIC_AUDIO_ROUTING_CUES), 3)
+            self.audio_route_table.setHorizontalHeaderLabels(["ClassicAudioCue", "Route Mode", "Synth Preset / Custom .wav"])
+            self.audio_route_table.setColumnWidth(0, 190)
+            self.audio_route_table.setColumnWidth(1, 105)
+            self.audio_route_table.setColumnWidth(2, 240)
+            self.audio_route_table.setMaximumHeight(135)
+            self._audio_route_wav_bytes = {}
+            for ridx, cue_id in enumerate(CORE_CLASSIC_AUDIO_ROUTING_CUES):
+                cue_item = QTableWidgetItem(cue_id)
+                cue_item.setFlags(cue_item.flags() & ~Qt.ItemIsEditable)
+                self.audio_route_table.setItem(ridx, 0, cue_item)
+                mode_combo = QComboBox()
+                mode_combo.addItem("builtin", "builtin")
+                mode_combo.addItem("synth", "synth")
+                mode_combo.addItem("wav", "wav")
+                self.audio_route_table.setCellWidget(ridx, 1, mode_combo)
+                target_item = QTableWidgetItem(cue_id)
+                self.audio_route_table.setItem(ridx, 2, target_item)
+            router_layout.addWidget(self.audio_route_table)
+            router_btns = QHBoxLayout()
+            self.assign_audio_wav_button = self.button("Assign .wav to Selected Cue…", self.assign_wav_to_selected_cue, router_btns)
+            self.clear_audio_routes_button = self.button("Reset Cue Routes", self.reset_audio_routes, router_btns)
+            router_layout.addLayout(router_btns)
+            shader_col.addRow(audio_router_box)
             tmpl_row = QHBoxLayout()
             self.template_combo = QComboBox()
             for tid, tspec in STARTER_PROJECT_TEMPLATES.items():
@@ -5447,12 +5824,102 @@ def _qt_types():
             self.pack_issues_tree.itemDoubleClicked.connect(self._jump_to_finding_tab)
             layout.addWidget(self.pack_issues_tree)
 
-        def apply_extras(self, shader_preset=None, synth_audio_cues=None):
+        def apply_extras(self, shader_preset=None, synth_audio_cues=None, audio_routes=None):
             shader_id = shader_preset["id"] if isinstance(shader_preset, dict) else (shader_preset or "")
             idx = self.shader_preset_combo.findData(shader_id)
             self.shader_preset_combo.setCurrentIndex(max(0, idx) if shader_id else 0)
             self.bundle_audio_cues.setChecked(bool(synth_audio_cues))
+            self.reset_audio_routes()
+            if audio_routes:
+                norm_routes = normalize_audio_cue_routes(audio_routes)
+                for cue_id, spec in norm_routes.items():
+                    self.set_audio_cue_route(
+                        cue_id,
+                        spec["mode"],
+                        spec.get("preset") if spec["mode"] == "synth" else spec.get("wav_path", ""),
+                        wav_bytes=spec.get("wav_bytes"),
+                    )
+            elif synth_audio_cues:
+                for cue_id in synth_audio_cues:
+                    resolved = resolve_classic_audio_cue_id(cue_id)
+                    self.set_audio_cue_route(resolved, "synth", resolved)
             self.update_shader_preview()
+
+        def reset_audio_routes(self):
+            self._audio_route_wav_bytes.clear()
+            for ridx, cue_id in enumerate(CORE_CLASSIC_AUDIO_ROUTING_CUES):
+                combo = self.audio_route_table.cellWidget(ridx, 1)
+                if combo is not None:
+                    combo.setCurrentIndex(0)
+                item = self.audio_route_table.item(ridx, 2)
+                if item is not None:
+                    item.setText(cue_id)
+
+        def set_audio_cue_route(self, cue_name, mode, target="", *, wav_bytes=None):
+            cue_id = resolve_classic_audio_cue_id(cue_name)
+            row = next((i for i, c in enumerate(CORE_CLASSIC_AUDIO_ROUTING_CUES) if c == cue_id), None)
+            if row is None:
+                row = self.audio_route_table.rowCount()
+                self.audio_route_table.insertRow(row)
+                cue_item = QTableWidgetItem(cue_id)
+                cue_item.setFlags(cue_item.flags() & ~Qt.ItemIsEditable)
+                self.audio_route_table.setItem(row, 0, cue_item)
+                mode_combo = QComboBox()
+                for m in ("builtin", "synth", "wav"):
+                    mode_combo.addItem(m, m)
+                self.audio_route_table.setCellWidget(row, 1, mode_combo)
+                self.audio_route_table.setItem(row, 2, QTableWidgetItem(cue_id))
+            combo = self.audio_route_table.cellWidget(row, 1)
+            midx = combo.findData(mode)
+            if midx >= 0:
+                combo.setCurrentIndex(midx)
+            self.audio_route_table.item(row, 2).setText(str(target or cue_id))
+            if wav_bytes is not None:
+                self._audio_route_wav_bytes[cue_id] = bytes(wav_bytes)
+            else:
+                self._audio_route_wav_bytes.pop(cue_id, None)
+
+        def assign_wav_to_selected_cue(self, wav_path=None):
+            row = max(0, self.audio_route_table.currentRow())
+            cue_item = self.audio_route_table.item(row, 0)
+            if cue_item is None:
+                return None
+            cue_id = cue_item.text()
+            if wav_path is None or isinstance(wav_path, bool):
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, f"Assign RIFF .wav for {cue_id}", "", "WAV Audio (*.wav)"
+                )
+                if not chosen:
+                    return None
+                path = str(chosen)
+            else:
+                path = str(wav_path)
+            self.set_audio_cue_route(cue_id, "wav", path)
+            return path
+
+        def audio_routes_config(self):
+            routes = {}
+            for row in range(self.audio_route_table.rowCount()):
+                cue_item = self.audio_route_table.item(row, 0)
+                combo = self.audio_route_table.cellWidget(row, 1)
+                target_item = self.audio_route_table.item(row, 2)
+                if cue_item is None or combo is None:
+                    continue
+                cue_id = cue_item.text().strip()
+                mode = combo.currentData() or "builtin"
+                if mode == "builtin":
+                    continue
+                target = target_item.text().strip() if target_item else ""
+                if mode == "synth":
+                    routes[cue_id] = {"mode": "synth", "preset": target or cue_id}
+                else:
+                    entry = {"mode": "wav", "wav_path": target}
+                    if cue_id in self._audio_route_wav_bytes:
+                        entry["wav_bytes"] = self._audio_route_wav_bytes[cue_id]
+                    routes[cue_id] = entry
+            if not routes and self.bundle_audio_cues.isChecked():
+                return {c: {"mode": "synth", "preset": c} for c in DEFAULT_BUNDLE_AUDIO_CUES}
+            return routes or None
 
         def load_starter_template(self, template_id=None):
             tid = template_id if isinstance(template_id, str) and template_id else self.template_combo.currentData()
@@ -5627,7 +6094,8 @@ def _qt_types():
                 root = self.window.pending_asset_root()
                 project = self.prepared_project()
                 selected_shader = self.shader_preset_combo.currentData() or None
-                cues = DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+                routes = self.audio_routes_config()
+                cues = tuple(routes.keys()) if routes else (DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None)
                 lineup_tab = getattr(self.window, "lineup_tab", None)
                 team_lineup = lineup_tab.lineup_config() if lineup_tab is not None else None
                 rules_config = lineup_tab.rules_config() if lineup_tab is not None else None
@@ -5640,6 +6108,7 @@ def _qt_types():
                     stage_overrides=stage_overrides,
                     shader_preset=selected_shader,
                     synth_audio_cues=cues,
+                    audio_routes=routes,
                 )
                 self.pack_issues_tree.clear()
                 if res["findings"]:
@@ -5698,7 +6167,8 @@ def _qt_types():
             def run_diff():
                 project = self.prepared_project()
                 selected_shader = self.shader_preset_combo.currentData() or None
-                cues = DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+                routes = self.audio_routes_config()
+                cues = tuple(routes.keys()) if routes else (DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None)
                 lineup_tab = getattr(self.window, "lineup_tab", None)
                 current_bundle = {
                     "project": project,
@@ -5707,6 +6177,7 @@ def _qt_types():
                     "stage_overrides": lineup_tab.stage_overrides() if lineup_tab is not None else None,
                     "shader_preset": selected_shader,
                     "synth_audio_cues": cues,
+                    "audio_routes": routes,
                 }
                 res = diff_studio_project_vs_pack(current_bundle, target)
                 self.pack_issues_tree.clear()
@@ -5730,7 +6201,8 @@ def _qt_types():
                 root = self.window.pending_asset_root()
                 project = self.prepared_project()
                 selected_shader = self.shader_preset_combo.currentData() or None
-                cues = DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+                routes = self.audio_routes_config()
+                cues = tuple(routes.keys()) if routes else (DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None)
                 lineup_tab = getattr(self.window, "lineup_tab", None)
                 team_lineup = lineup_tab.lineup_config() if lineup_tab is not None else None
                 rules_config = lineup_tab.rules_config() if lineup_tab is not None else None
@@ -5741,6 +6213,7 @@ def _qt_types():
                     root,
                     shader_preset=selected_shader,
                     synth_audio_cues=cues,
+                    audio_routes=routes,
                     team_lineup=team_lineup,
                     rules_config=rules_config,
                     stage_overrides=stage_overrides,
@@ -6171,6 +6644,8 @@ def _qt_types():
             project = bundle["project"] if isinstance(bundle, dict) else bundle
             extras = bundle if isinstance(bundle, dict) else (getattr(project, "_mod_extras", None) or {})
             baseline_project = StudioProject.from_dict(project.to_dict())
+            if getattr(project, "_staged_assets", None):
+                object.__setattr__(baseline_project, "_staged_assets", dict(project._staged_assets))
             self.baseline_bundle = {
                 "project": baseline_project,
                 "team_lineup": copy.deepcopy(extras.get("team_lineup")),
@@ -6178,6 +6653,7 @@ def _qt_types():
                 "stage_overrides": copy.deepcopy(extras.get("stage_overrides")),
                 "shader_preset": copy.deepcopy(extras.get("shader_preset")),
                 "synth_audio_cues": copy.deepcopy(extras.get("synth_audio_cues")),
+                "audio_routes": copy.deepcopy(extras.get("audio_routes")),
             }
             self.replace_project(project)
             self.lineup_tab.apply_extras(
@@ -6188,6 +6664,7 @@ def _qt_types():
             self.exporter_tab.apply_extras(
                 extras.get("shader_preset"),
                 extras.get("synth_audio_cues"),
+                extras.get("audio_routes"),
             )
 
         def new_from_template(self, template_id=None):

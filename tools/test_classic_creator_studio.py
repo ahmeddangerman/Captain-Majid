@@ -1204,6 +1204,102 @@ class CLITests(unittest.TestCase):
             ):
                 self.assertIn(expected_cat, changed_cats, diff_res["formatted_report"])
 
+    def test_block28_portrait_quantize_and_audio_cue_routing_roundtrip(self):
+        import classic_mod_validator as validator
+        import classic_scene_renderer as renderer
+        import classic_asset_pack_builder as builder
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+
+            # Create custom 64x64 portrait PNG + valid RIFF PCM16 WAV file.
+            px = bytearray(64 * 64 * 4)
+            for y in range(64):
+                for x in range(64):
+                    off = (y * 64 + x) * 4
+                    px[off:off + 4] = b"\x00\x00\x00\x00" if (x < 8 and y < 8) else bytes((34, 108, 212, 255))
+            raw_png_path = root / "drop_portrait.png"
+            raw_png_path.write_bytes(renderer.ImageRGBA(64, 64, bytes(px)).to_png())
+
+            wav_payload, _ = studio.synthesize_classic_cue_wav("ball_kick_shot", sample_rate=44100)
+            custom_wav_path = source / "assets" / "custom_shot.wav"
+            custom_wav_path.write_bytes(wav_payload)
+
+            project = make_project(True)
+            m = project.manifest.to_dict()
+            m["description"] = text("Block 28 audio & sprite mod", "حزمة صور وصوت", "スプライト音声モッド")
+            project.manifest = studio.ModManifest.from_dict(m)
+
+            project, rel_portrait, png16 = studio.stage_quantized_portrait_on_project(
+                project, 1, raw_png_path, expression="determined", target_size=16, palette="nankatsu_blue"
+            )
+            self.assertEqual(rel_portrait, "assets/portraits/actor_1_determined.png")
+            self.assertEqual((builder.inspect_png(png16).width, builder.inspect_png(png16).height), (16, 16))
+
+            routes = {
+                "kickoff": {"mode": "synth", "preset": "pre_match_briefing"},
+                "halftime": {"mode": "synth", "preset": "halftime_tactics_bgm"},
+                "victory": {"mode": "synth", "preset": "victory_result_bgm"},
+                "home_possession": {
+                    "mode": "wav",
+                    "wav_path": "assets/custom_shot.wav",
+                    "gain_db": -1.5,
+                    "loop_start_sample": 0,
+                    "loop_end_sample": 1000,
+                },
+                "ball_kick_pass": {"mode": "synth", "preset": "ball_kick_pass"},
+                "ball_kick_shot": {"mode": "wav", "wav_path": str(custom_wav_path)},
+                "keeper_catch": {"mode": "synth", "preset": "keeper_catch"},
+                "keeper_punch": {"mode": "synth", "preset": "keeper_punch"},
+                "crowd_goal_cheer": {"mode": "synth", "preset": "crowd_goal_cheer"},
+                "referee_whistle_short": {"mode": "synth", "preset": "referee_whistle_short"},
+                "referee_whistle_long": {"mode": "synth", "preset": "referee_whistle_long"},
+                "away_possession": {"mode": "builtin"},
+            }
+            dest = root / "block28_exported"
+            studio.export_classic_mod_pack(project, dest, source, audio_routes=routes)
+            self.assertTrue((dest / rel_portrait).is_file())
+            self.assertTrue((dest / "audio_pack" / "pre_match_briefing.wav").is_file())
+            self.assertTrue((dest / "audio_pack" / "home_possession_bgm.wav").is_file())
+            self.assertTrue((dest / "audio_pack" / "ball_kick_shot.wav").is_file())
+            self.assertFalse((dest / "audio_pack" / "away_possession_bgm.wav").exists())
+
+            amanifest = json.loads((dest / "audio_pack" / "audio_manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("pre_match_briefing", amanifest["track_overrides"])
+            self.assertEqual(amanifest["track_overrides"]["home_possession_bgm"]["gain_db"], -1.5)
+            # C++ strict schema: only path/gain_db/loop_* keys allowed.
+            for ov in amanifest["track_overrides"].values():
+                self.assertTrue(set(ov).issubset({"path", "gain_db", "loop_start_sample", "loop_end_sample"}))
+
+            report = validator.validate_pack(dest)
+            self.assertTrue(report["valid"], report["errors"])
+
+            # Fake disguised WAV rejected cleanly.
+            bad_wav = root / "disguised.wav"
+            bad_wav.write_bytes(b"PK\x03\x04not_a_wav")
+            with self.assertRaises(studio.ValidationError):
+                studio.export_classic_mod_pack(
+                    project,
+                    root / "bad_pack",
+                    source,
+                    audio_routes={"ball_kick_shot": {"mode": "wav", "wav_path": str(bad_wav)}},
+                )
+
+            reimported = studio.import_classic_mod_bundle(dest)
+            self.assertIn(rel_portrait, getattr(reimported["project"], "_staged_assets", {}))
+            self.assertIn("ball_kick_shot", reimported["audio_routes"])
+            self.assertEqual(reimported["audio_routes"]["home_possession_bgm"]["gain_db"], -1.5)
+
+            # Re-exporting the imported bundle to a new folder needs zero extra asset_root files!
+            dest2 = root / "block28_reexported"
+            studio.export_classic_mod_pack(reimported["project"], dest2, root)
+            self.assertTrue((dest2 / rel_portrait).is_file())
+            self.assertTrue((dest2 / "audio_pack" / "ball_kick_shot.wav").is_file())
+            self.assertTrue(validator.validate_pack(dest2)["valid"])
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -1704,6 +1800,53 @@ class QtSmokeTests(unittest.TestCase):
         )
         window.exporter_tab._jump_to_finding_tab(row, 0)
         self.assertEqual(window.tabs.currentWidget(), window.script_tab)
+
+    def test_qt_block28_portrait_quantizer_and_audio_cue_router(self):
+        import classic_asset_pack_builder as builder
+        import classic_mod_validator as validator
+        import classic_scene_renderer as renderer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+
+            px = bytes((28, 102, 210, 255)) * (32 * 32)
+            drop_png = root / "qt_drop.png"
+            drop_png.write_bytes(renderer.ImageRGBA(32, 32, px).to_png())
+            wav_payload, _ = studio.synthesize_classic_cue_wav("ball_kick_shot", sample_rate=44100)
+            drop_wav = root / "qt_shot.wav"
+            drop_wav.write_bytes(wav_payload)
+
+            window = self.window
+            window.tabs.setCurrentWidget(window.character_tab)
+            rel_path = window.character_tab.import_and_quantize_portrait(drop_png, target_size=32)
+            self.assertIsNotNone(rel_path)
+            staged = getattr(window.controller.project, "_staged_assets", {})
+            self.assertIn(rel_path, staged)
+            self.assertEqual((builder.inspect_png(staged[rel_path]).width, builder.inspect_png(staged[rel_path]).height), (32, 32))
+            self.assertFalse(window.character_tab.thumbnail_label.pixmap().isNull())
+
+            window.tabs.setCurrentWidget(window.exporter_tab)
+            window.exporter_tab.asset_root_field.setText(str(source))
+            window.exporter_tab.fields["description_en"].setPlainText("Qt Block 28 mod")
+            window.exporter_tab.fields["description_ar"].setPlainText("تعديل تجريبي")
+            window.exporter_tab.fields["description_ja"].setPlainText("テストモッド")
+            window.exporter_tab.set_audio_cue_route("kickoff", "synth", "pre_match_briefing")
+            window.exporter_tab.audio_route_table.setCurrentCell(6, 0)  # ball_kick_shot row
+            window.exporter_tab.assign_wav_to_selected_cue(drop_wav)
+
+            audit = window.exporter_tab.run_self_audit()
+            self.assertTrue(audit["ok"], audit["formatted_report"])
+
+            dest = root / "qt_block28_mod"
+            window.exporter_tab.output_field.setText(str(dest))
+            window.exporter_tab.export_classic_mod()
+            self.assertTrue((dest / rel_path).is_file())
+            self.assertTrue((dest / "audio_pack" / "pre_match_briefing.wav").is_file())
+            self.assertTrue((dest / "audio_pack" / "ball_kick_shot.wav").is_file())
+            self.assertTrue(validator.validate_pack(dest)["valid"])
 
 
 if __name__ == "__main__":

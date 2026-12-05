@@ -977,6 +977,45 @@ class CliTests(PackFixture):
                                    characters=chars)
         self.assertTrue((built / "character_assets.json").is_file())
 
+    def test_import_png_and_quantize_portrait_16x16_32x32_and_safety(self):
+        from tools import classic_scene_renderer as renderer
+
+        # 64x64 RGBA PNG with transparent corner and off-palette blue/red pixels.
+        w, h = 64, 64
+        buf = bytearray(w * h * 4)
+        for y in range(h):
+            for x in range(w):
+                off = (y * w + x) * 4
+                if x < 8 and y < 8:
+                    buf[off:off + 4] = b"\x00\x00\x00\x00"
+                elif x < 32:
+                    buf[off:off + 4] = bytes((24, 112, 220, 255))
+                else:
+                    buf[off:off + 4] = bytes((165, 40, 45, 255))
+        raw_png = renderer.ImageRGBA(w, h, bytes(buf)).to_png()
+        src_png = self.source / "custom_hero.png"
+        src_png.parent.mkdir(parents=True, exist_ok=True)
+        src_png.write_bytes(raw_png)
+
+        q16 = builder.import_png_and_quantize_portrait(src_png, target_size=16, palette="nankatsu_blue")
+        info16 = builder.inspect_png(q16)
+        self.assertEqual((info16.width, info16.height), (16, 16))
+        img16 = renderer.decode_png(q16)
+        self.assertEqual(img16.pixel(0, 0), (0, 0, 0, 0))
+        allowed = set(builder.CLASSIC_PORTRAIT_PALETTE_PRESETS["nankatsu_blue"].values()) | {0x10141EFF, 0xFFFFFFFF}
+        for py in range(16):
+            for px in range(16):
+                r, g, b, a = img16.pixel(px, py)
+                if a:
+                    packed = (r << 24) | (g << 16) | (b << 8) | a
+                    self.assertIn(packed, allowed)
+
+        q32 = builder.import_png_and_quantize_portrait(raw_png, target_size=32)
+        self.assertEqual((builder.inspect_png(q32).width, builder.inspect_png(q32).height), (32, 32))
+
+        with self.assertRaises(builder.PackBuildError):
+            builder.import_png_and_quantize_portrait(b"not a png", target_size=16)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

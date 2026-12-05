@@ -1035,6 +1035,34 @@ class OptionalPillowTests(AssetTests):
                 ),
             )
 
+    def test_quantize_rgba_image_and_staged_portrait_thumbnail(self):
+        # 8x8 image -> 4x4 quantized to exact 2-color custom palette + transparent pixel.
+        pixels = bytearray(8 * 8 * 4)
+        for y in range(8):
+            for x in range(8):
+                off = (y * 8 + x) * 4
+                if x < 2 and y < 2:
+                    pixels[off:off + 4] = b"\x00\x00\x00\x00"
+                elif x < 4:
+                    pixels[off:off + 4] = bytes((240, 20, 10, 255))
+                else:
+                    pixels[off:off + 4] = bytes((10, 20, 240, 255))
+        img = renderer.ImageRGBA(8, 8, bytes(pixels))
+        qimg, pal = renderer.quantize_rgba_image(img, palette=[0xFF0000FF, 0x0000FFFF], target_size=4)
+        self.assertEqual((qimg.width, qimg.height), (4, 4))
+        self.assertEqual(pal, [0xFF0000FF, 0x0000FFFF])
+        self.assertEqual(qimg.pixel(0, 0), (0, 0, 0, 0))
+        self.assertEqual(qimg.pixel(1, 0), (255, 0, 0, 255))
+        self.assertEqual(qimg.pixel(3, 3), (0, 0, 255, 255))
+
+        staged_png = qimg.to_png()
+        profile = {"id": 1, "names": {"en": "Tsubasa"}, "kit_palette": {}, "portraits": {"neutral": "assets/portraits/hero.png"}}
+        thumb_staged = renderer.render_character_thumbnail_png(
+            profile, None, expression="neutral", size=32, staged_assets={"assets/portraits/hero.png": staged_png}
+        )
+        thumb_default = renderer.render_character_thumbnail_png(profile, None, expression="neutral", size=32)
+        self.assertNotEqual(thumb_staged, thumb_default)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

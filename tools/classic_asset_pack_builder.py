@@ -85,6 +85,7 @@ AUDIO_CUES = (
     "tackle_impact", "player_blow_away", "keeper_catch", "keeper_punch",
     "goal_post_clang", "crowd_goal_cheer", "text_typewriter_blip",
 )
+CLASSIC_AUDIO_CUES = AUDIO_CUES
 LAYERS = frozenset("rules roster events dialogue sprites audio shader".split())
 JSON_FILES = (
     "sprite_pack.json", "audio_pack.json", "character_assets.json",
@@ -863,6 +864,55 @@ def generate_pixel_portrait_png(palette: Mapping[str, int] | None = None, *,
     return renderer.render_character_thumbnail_png(
         profile, expression=expression, size=size, show_swatches=False, allow_pillow=False
     )
+
+
+def import_png_and_quantize_portrait(src_png: str | os.PathLike | bytes,
+                                     *,
+                                     target_size: int | tuple[int, int] = 16,
+                                     palette: str | Mapping[str, int] | Sequence[int] | None = None,
+                                     output_path: str | os.PathLike | None = None) -> bytes:
+    """Load any custom PNG (file path or bytes), quantize to Classic palette, and downsample to target_size."""
+    try:
+        from tools import classic_scene_renderer as renderer
+    except ImportError:
+        import classic_scene_renderer as renderer
+
+    if isinstance(src_png, (bytes, bytearray)):
+        raw = bytes(src_png)
+        _require(len(raw) <= MAX_ASSET_BYTES, "PNG exceeds maximum allowed asset size")
+    else:
+        src = Path(src_png)
+        _no_links(src)
+        _require(src.is_file(), f"Portrait PNG not found: {src_png}")
+        raw = _read(src, MAX_ASSET_BYTES)
+
+    inspect_png(raw)
+    try:
+        img = renderer._decode_image(raw, allow_pillow=True)
+    except renderer.ValidationError as exc:
+        raise PackBuildError(str(exc)) from exc
+
+    resolved_palette = palette
+    if isinstance(palette, str):
+        _require(palette in CLASSIC_PORTRAIT_PALETTE_PRESETS, f"Unknown Classic palette preset: {palette}")
+        preset_colors = list(CLASSIC_PORTRAIT_PALETTE_PRESETS[palette].values())
+        for base_col in (0x10141EFF, 0xFFFFFFFF):
+            if base_col not in preset_colors:
+                preset_colors.append(base_col)
+        resolved_palette = preset_colors
+
+    try:
+        quantized, _ = renderer.quantize_rgba_image(img, palette=resolved_palette, target_size=target_size)
+    except renderer.ValidationError as exc:
+        raise PackBuildError(str(exc)) from exc
+
+    out_bytes = renderer.encode_png(quantized)
+    if output_path is not None:
+        out = Path(output_path)
+        _no_links(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(out_bytes)
+    return out_bytes
 
 
 def main(argv: list[str] | None = None) -> int:

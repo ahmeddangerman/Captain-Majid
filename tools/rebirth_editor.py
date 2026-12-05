@@ -260,6 +260,9 @@ class Editor(QMainWindow):
         self.last_exported_mod_dir = None
         self.baseline_mod_dir = None
         self.name_bank_entries = []
+        self.staged_portrait_assets = {}
+        self.staged_portraits_by_actor = {}
+        self.audio_routes = {}
         lineup_row = QHBoxLayout()
         self.include_lineup_rules = QCheckBox("Include lineup & rules.json")
         self.include_lineup_rules.setChecked(False)
@@ -430,6 +433,33 @@ class Editor(QMainWindow):
 
         char_row.addLayout(char_form, 1)
         form_layout.addLayout(char_row)
+
+        quantize_row = QHBoxLayout()
+        self.portrait_quantize_size = QComboBox()
+        self.portrait_quantize_size.addItem("16x16", 16)
+        self.portrait_quantize_size.addItem("32x32", 32)
+        self.import_portrait_button = QPushButton("Import & Quantize PNG…")
+        self.import_portrait_button.clicked.connect(lambda: self.import_and_quantize_portrait())
+        quantize_row.addWidget(QLabel("Portrait PNG"))
+        quantize_row.addWidget(self.portrait_quantize_size)
+        quantize_row.addWidget(self.import_portrait_button)
+
+        self.audio_cue_target = QComboBox()
+        for cue_id in studio.CORE_CLASSIC_AUDIO_ROUTING_CUES:
+            self.audio_cue_target.addItem(cue_id, cue_id)
+        self.audio_route_mode = QComboBox()
+        for mode_id in ("builtin", "synth", "wav"):
+            self.audio_route_mode.addItem(mode_id, mode_id)
+        self.audio_wav_path = QLineEdit()
+        self.audio_wav_path.setPlaceholderText("Optional custom .wav path (for wav mode)")
+        self.set_audio_route_button = QPushButton("Set Cue Route")
+        self.set_audio_route_button.clicked.connect(lambda: self.set_audio_cue_route())
+        quantize_row.addWidget(QLabel("Cue"))
+        quantize_row.addWidget(self.audio_cue_target)
+        quantize_row.addWidget(self.audio_route_mode)
+        quantize_row.addWidget(self.audio_wav_path, 1)
+        quantize_row.addWidget(self.set_audio_route_button)
+        form_layout.addLayout(quantize_row)
 
         form_layout.addStretch()
         self.section(layout, "Playtest")
@@ -631,7 +661,7 @@ class Editor(QMainWindow):
             "names": names,
             "kit_palette": palette,
             "field_clips": {},
-            "portraits": {},
+            "portraits": dict(self.staged_portraits_by_actor.get(cid, {})),
             "cinema_layers": {},
             "special_moves": special_moves,
         }
@@ -647,7 +677,59 @@ class Editor(QMainWindow):
             show_swatches=True,
             allow_pillow=False,
             shader_preset=shader,
+            staged_assets=self.staged_portrait_assets,
         )
+
+    def import_and_quantize_portrait(self, src_png=None, target_size=None):
+        if src_png is None or isinstance(src_png, bool):
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, "Choose PNG Portrait / Sprite to Quantize", "", "PNG Images (*.png)"
+            )
+            if not chosen:
+                return None
+            src = Path(chosen)
+        else:
+            src = src_png
+        size_val = target_size if isinstance(target_size, int) and not isinstance(target_size, bool) else (
+            self.portrait_quantize_size.currentData() or 16
+        )
+        cid = int(self.character_id.value())
+        expr = self.character_expression.currentData() or "neutral"
+        preset_name = self.character_palette_preset.currentData() or "nankatsu_blue"
+        png_bytes = studio.import_png_and_quantize_portrait(
+            src, target_size=int(size_val), palette=preset_name
+        )
+        rel_path = f"assets/portraits/actor_{cid}_{expr}.png"
+        self.staged_portrait_assets[rel_path] = png_bytes
+        self.staged_portraits_by_actor.setdefault(cid, {})[expr] = rel_path
+        self.character_override_enabled.setChecked(True)
+        self.update_character_preview()
+        self.status.setText(f"Quantized portrait {rel_path} ({size_val}x{size_val}, {preset_name}).")
+        return rel_path
+
+    def set_audio_cue_route(self, cue_name=None, mode=None, target=None):
+        cue_id = studio.resolve_classic_audio_cue_id(
+            cue_name if isinstance(cue_name, str) and cue_name else (self.audio_cue_target.currentData() or "pre_match_briefing")
+        )
+        mode_val = mode if isinstance(mode, str) and mode else (self.audio_route_mode.currentData() or "builtin")
+        target_val = target if isinstance(target, str) else self.audio_wav_path.text().strip()
+        if mode_val == "builtin":
+            self.audio_routes.pop(cue_id, None)
+        elif mode_val == "synth":
+            preset = studio.resolve_classic_audio_cue_id(target_val or cue_id)
+            self.audio_routes[cue_id] = {"mode": "synth", "preset": preset}
+        else:
+            validated = studio.normalize_audio_cue_routes({cue_id: {"mode": "wav", "wav_path": target_val}})
+            self.audio_routes[cue_id] = validated[cue_id]
+        self.status.setText(f"Audio route {cue_id} -> {mode_val}.")
+        return dict(self.audio_routes)
+
+    def effective_audio_config(self):
+        if self.audio_routes:
+            return dict(self.audio_routes), tuple(self.audio_routes.keys())
+        if self.bundle_audio_cues.isChecked():
+            return None, studio.DEFAULT_BUNDLE_AUDIO_CUES
+        return None, None
 
     def update_character_preview(self):
         png = self.render_character_preview_png()
@@ -787,6 +869,8 @@ class Editor(QMainWindow):
             chars_list.append(profile)
             chars_list.sort(key=lambda c: int(c["id"]))
             project.characters = studio.CharacterCatalog.from_dict({"version": 1, "characters": chars_list})
+        if self.staged_portrait_assets:
+            object.__setattr__(project, "_staged_assets", dict(self.staged_portrait_assets))
         return project
 
     def build_classic_lineup_and_rules(self):
@@ -850,6 +934,13 @@ class Editor(QMainWindow):
         self.last_exported_mod_dir = Path(folder)
         self.baseline_mod_dir = Path(folder)
         self.name_bank_entries = studio.extract_name_bank_from_project(project)
+        self.staged_portrait_assets = dict(getattr(project, "_staged_assets", None) or {})
+        self.staged_portraits_by_actor = {
+            int(ch["id"]): dict(ch.get("portraits", {}))
+            for ch in project.characters.to_dict().get("characters", [])
+            if ch.get("portraits")
+        }
+        self.audio_routes = dict(bundle.get("audio_routes") or {})
         self.validate_classic_script()
         self.update_character_preview()
         self.status.setText(f"Imported Classic Mod Pack from {Path(folder).name}.")
@@ -872,7 +963,7 @@ class Editor(QMainWindow):
     def run_studio_self_audit(self):
         project = self.build_classic_mod_project()
         shader = self.shader_preset.currentData() or None
-        cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+        routes, cues = self.effective_audio_config()
         team_lineup, rules_config = self.build_classic_lineup_and_rules()
         stage_overrides = self.build_classic_stage_overrides()
         res = studio.run_studio_self_audit(
@@ -883,6 +974,7 @@ class Editor(QMainWindow):
             stage_overrides=stage_overrides,
             shader_preset=shader,
             synth_audio_cues=cues,
+            audio_routes=routes,
         )
         self.script_diagnostics.setText(res["formatted_report"])
         self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
@@ -911,7 +1003,7 @@ class Editor(QMainWindow):
             target = chosen
         project = self.build_classic_mod_project()
         shader = self.shader_preset.currentData() or None
-        cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+        routes, cues = self.effective_audio_config()
         team_lineup, rules_config = self.build_classic_lineup_and_rules()
         stage_overrides = self.build_classic_stage_overrides()
         current_bundle = {
@@ -921,6 +1013,7 @@ class Editor(QMainWindow):
             "stage_overrides": stage_overrides,
             "shader_preset": shader,
             "synth_audio_cues": cues,
+            "audio_routes": routes,
         }
         res = studio.diff_studio_project_vs_pack(current_bundle, target)
         self.script_diagnostics.setText(res["formatted_report"])
@@ -954,7 +1047,7 @@ class Editor(QMainWindow):
     def export_classic_mod_to(self, destination):
         project = self.build_classic_mod_project()
         shader = self.shader_preset.currentData() or None
-        cues = studio.DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None
+        routes, cues = self.effective_audio_config()
         team_lineup, rules_config = self.build_classic_lineup_and_rules()
         stage_overrides = self.build_classic_stage_overrides()
         exported = studio.export_classic_mod_pack(
@@ -963,6 +1056,7 @@ class Editor(QMainWindow):
             ROOT,
             shader_preset=shader,
             synth_audio_cues=cues,
+            audio_routes=routes,
             team_lineup=team_lineup,
             rules_config=rules_config,
             stage_overrides=stage_overrides,

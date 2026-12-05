@@ -763,6 +763,134 @@ def decode_png(data):
     return ImageRGBA(width, height, bytes(output))
 
 
+CLASSIC_QUANTIZE_PALETTE: tuple[int, ...] = (
+    0x10141EFF,  # outline charcoal
+    0xFFFFFFFF,  # pure white
+    0xC8D4E6FF,  # cool highlight
+    0x6C7A89FF,  # slate midtone
+    0x1E6BD6FF,  # nankatsu blue
+    0x112244FF,  # deep navy
+    0x4EA8DEFF,  # sky trim
+    0x9E2A2BFF,  # crimson red
+    0xE63946FF,  # bright accent red
+    0x2D6A4FFF,  # pitch / furano green
+    0xD99A22FF,  # gold trim
+    0xFFF3B0FF,  # warm cream
+    0xF5C29BFF,  # light skin
+    0xC98A63FF,  # shaded skin
+    0x4A2E20FF,  # chestnut hair
+    0x241B18FF,  # dark hair
+)
+
+
+def _normalize_palette_color(value):
+    if isinstance(value, str):
+        token = value.strip()
+        if token.startswith("#"):
+            token = token[1:]
+        elif token.lower().startswith("0x"):
+            token = token[2:]
+        if len(token) == 6:
+            return (int(token, 16) << 8) | 0xFF
+        _require(len(token) == 8, f"palette hex color must be 6 or 8 hex digits: {value!r}")
+        return int(token, 16)
+    _require(not isinstance(value, bool) and isinstance(value, int) and 0 <= value <= 0xFFFFFFFF,
+             f"palette color must be uint32 RRGGBBAA: {value!r}")
+    return value
+
+
+def resolve_quantize_palette(palette=None):
+    """Resolve None, a mapping, or a sequence of RRGGBBAA ints/hex strings into non-transparent RGBA tuples."""
+    if palette is None:
+        raw_colors = CLASSIC_QUANTIZE_PALETTE
+    elif isinstance(palette, dict):
+        raw_colors = list(palette.values())
+    elif isinstance(palette, (list, tuple, set)):
+        raw_colors = list(palette)
+    else:
+        raise ValidationError("palette must be None, a mapping, or a list/tuple of RRGGBBAA colors")
+
+    resolved = []
+    seen = set()
+    for item in raw_colors:
+        packed = _normalize_palette_color(item)
+        r = (packed >> 24) & 0xFF
+        g = (packed >> 16) & 0xFF
+        b = (packed >> 8) & 0xFF
+        a = packed & 0xFF
+        if a == 0:
+            continue
+        rgba = (r, g, b, a)
+        if rgba not in seen:
+            seen.add(rgba)
+            resolved.append(rgba)
+    _require(bool(resolved), "quantize palette must contain at least one non-transparent color")
+    return tuple(resolved)
+
+
+def quantize_rgba_image(image, palette=None, *, target_size=None, alpha_threshold=128):
+    """Downsample (optional) and nearest-color quantize an ImageRGBA to a Classic/NES palette."""
+    _require(isinstance(image, ImageRGBA), "expected ImageRGBA")
+    _integer(alpha_threshold, 1, 255, "alpha_threshold")
+    colors = resolve_quantize_palette(palette)
+
+    if target_size is None:
+        tw, th = image.width, image.height
+    elif isinstance(target_size, int) and not isinstance(target_size, bool):
+        tw = th = target_size
+    elif isinstance(target_size, (tuple, list)) and len(target_size) == 2:
+        tw, th = target_size
+    else:
+        raise ValidationError("target_size must be None, int, or (width, height)")
+    _integer(tw, 1, 256, "target width")
+    _integer(th, 1, 256, "target height")
+
+    src = image.pixels
+    sw, sh = image.width, image.height
+    out = bytearray(tw * th * 4)
+
+    for ty in range(th):
+        y0 = (ty * sh) // th
+        y1 = max(y0 + 1, ((ty + 1) * sh) // th)
+        for tx in range(tw):
+            x0 = (tx * sw) // tw
+            x1 = max(x0 + 1, ((tx + 1) * sw) // tw)
+            sum_r = sum_g = sum_b = sum_a = count = opaque_count = 0
+            for sy in range(y0, y1):
+                row_off = sy * sw * 4
+                for sx in range(x0, x1):
+                    off = row_off + sx * 4
+                    a = src[off + 3]
+                    sum_a += a
+                    count += 1
+                    if a >= alpha_threshold:
+                        sum_r += src[off]
+                        sum_g += src[off + 1]
+                        sum_b += src[off + 2]
+                        opaque_count += 1
+            dst_off = (ty * tw + tx) * 4
+            if count == 0 or opaque_count == 0 or (sum_a // count) < alpha_threshold:
+                out[dst_off:dst_off + 4] = b"\x00\x00\x00\x00"
+                continue
+            ar = sum_r // opaque_count
+            ag = sum_g // opaque_count
+            ab = sum_b // opaque_count
+            best = colors[0]
+            best_dist = 1 << 30
+            for c in colors:
+                dr = ar - c[0]
+                dg = ag - c[1]
+                db = ab - c[2]
+                dist = dr * dr + dg * dg + db * db
+                if dist < best_dist:
+                    best_dist = dist
+                    best = c
+            out[dst_off:dst_off + 4] = bytes((best[0], best[1], best[2], 255))
+
+    packed_palette = [(c[0] << 24) | (c[1] << 16) | (c[2] << 8) | c[3] for c in colors]
+    return ImageRGBA(tw, th, bytes(out)), packed_palette
+
+
 def _decode_image(data, allow_pillow):
     if data.startswith(PNG_SIGNATURE):
         try:
@@ -1503,7 +1631,7 @@ def apply_shader_preview_rgba(image: ImageRGBA, preset: str | dict | None) -> Im
 
 def render_character_thumbnail_rgba(profile, asset_root=None, *, expression="neutral", size=64,
                                     show_swatches=True, palette_override=None, allow_pillow=True,
-                                    shader_preset=None):
+                                    shader_preset=None, staged_assets=None):
     """Render a deterministic pixel-art portrait/swatch thumbnail for a CharacterCatalog entry."""
     _require(isinstance(profile, dict), "character profile must be an object")
     _require(expression in EXPRESSIONS, f"unsupported portrait expression: {expression}")
@@ -1515,16 +1643,22 @@ def render_character_thumbnail_rgba(profile, asset_root=None, *, expression="neu
     swatch_h = max(4, size // 10) if show_swatches else 0
     art_rect = Rect(0, 0, size, size - swatch_h)
     loaded = None
+    portraits = profile.get("portraits", {})
+    rel = portraits.get(expression) or portraits.get("neutral")
 
-    if asset_root is not None:
-        root_path = Path(asset_root)
-        if root_path.is_dir():
-            root_resolved = root_path.resolve()
-            portraits = profile.get("portraits", {})
-            rel = portraits.get(expression) or portraits.get("neutral")
-            if isinstance(rel, str) and rel:
-                try:
-                    _asset_path(rel)
+    if isinstance(rel, str) and rel:
+        try:
+            _asset_path(rel)
+            if isinstance(staged_assets, dict) and rel in staged_assets:
+                data = staged_assets[rel]
+                _require(type(data) is bytes and len(data) <= MAX_IMAGE_BYTES, "portrait exceeds byte budget")
+                loaded = _decode_image(data, allow_pillow)
+                if palette_override:
+                    loaded = apply_palette_swap(loaded, _resolve_character_palette(profile), palette)
+            elif asset_root is not None:
+                root_path = Path(asset_root)
+                if root_path.is_dir():
+                    root_resolved = root_path.resolve()
                     candidate = (root_resolved / rel).resolve()
                     _require(candidate.is_relative_to(root_resolved), "portrait path escapes asset root")
                     if candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS:
@@ -1534,8 +1668,8 @@ def render_character_thumbnail_rgba(profile, asset_root=None, *, expression="neu
                         loaded = _decode_image(data, allow_pillow)
                         if palette_override:
                             loaded = apply_palette_swap(loaded, _resolve_character_palette(profile), palette)
-                except (ValidationError, OSError):
-                    loaded = None
+        except (ValidationError, OSError):
+            loaded = None
 
     sprite = loaded if loaded is not None else _synthesize_pixel_portrait(palette, expression)
     canvas.blit(sprite, art_rect)
@@ -1559,11 +1693,11 @@ def render_character_thumbnail_rgba(profile, asset_root=None, *, expression="neu
 
 def render_character_thumbnail_png(profile, asset_root=None, *, expression="neutral", size=64,
                                    show_swatches=True, palette_override=None, allow_pillow=True,
-                                   shader_preset=None):
+                                   shader_preset=None, staged_assets=None):
     return render_character_thumbnail_rgba(
         profile, asset_root, expression=expression, size=size,
         show_swatches=show_swatches, palette_override=palette_override, allow_pillow=allow_pillow,
-        shader_preset=shader_preset,
+        shader_preset=shader_preset, staged_assets=staged_assets,
     ).to_png()
 
 

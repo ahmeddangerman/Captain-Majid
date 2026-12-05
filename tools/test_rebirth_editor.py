@@ -943,6 +943,47 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_portrait_quantizer_and_audio_cue_router(self):
+        import classic_asset_pack_builder as builder
+        import classic_creator_studio as studio
+        import classic_mod_validator as validator
+        import classic_scene_renderer as renderer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            window.character_names["en"].setText("Misugi")
+            window.character_names["ar"].setText("مازن")
+            window.character_names["ja"].setText("三杉")
+            drop_png = root / "hero_raw.png"
+            drop_png.write_bytes(renderer.ImageRGBA(32, 32, bytes((35, 110, 215, 255)) * (32 * 32)).to_png())
+            wav_payload, _ = studio.synthesize_classic_cue_wav("keeper_catch", sample_rate=44100)
+            drop_wav = root / "custom_catch.wav"
+            drop_wav.write_bytes(wav_payload)
+
+            rel = window.import_and_quantize_portrait(drop_png, target_size=16)
+            self.assertEqual(rel, "assets/portraits/actor_32_neutral.png")
+            self.assertEqual(builder.inspect_png(window.staged_portrait_assets[rel]).width, 16)
+
+            window.set_audio_cue_route("kickoff", "synth", "pre_match_briefing")
+            window.set_audio_cue_route("keeper_catch", "wav", str(drop_wav))
+            self.assertTrue(window.run_studio_self_audit()["ok"])
+
+            exported = root / "rebirth_block28_mod"
+            window.export_classic_mod_to(exported)
+            self.assertTrue((exported / rel).is_file())
+            self.assertTrue((exported / "audio_pack" / "pre_match_briefing.wav").is_file())
+            self.assertTrue((exported / "audio_pack" / "keeper_catch.wav").is_file())
+            report = validator.validate_pack(exported)
+            self.assertTrue(report["valid"], report["errors"])
+
+            window.import_classic_mod(exported)
+            self.assertIn(rel, window.staged_portrait_assets)
+            self.assertIn("keeper_catch", window.audio_routes)
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
