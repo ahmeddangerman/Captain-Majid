@@ -3221,6 +3221,57 @@ void test_block78_event_toasts_and_post_match_hints() {
     CHECK(!extras.build_event_toast_view(st, flow, captain::ClassicLanguage::english).active);
 }
 
+void test_block80_carrier_matchup_card_and_unified_toasts() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.roster[10] = {10u, std::uint8_t{3u}, std::uint16_t{420u}};
+
+    // 1. Unflagged --render-check mode hides carrier strip when selected_defenders == 0 & no preview/special.
+    extras.set_render_check_active(true);
+    CHECK(!extras.build_carrier_status_card(st, captain::ClassicLanguage::english).active);
+
+    // 2. Live gameplay mode enables carrier special-move affordability & defender pressure telemetry.
+    extras.set_render_check_active(false);
+    st.session.current.field.selected_defenders = 0u;
+    const auto open_en = extras.build_carrier_status_card(st, captain::ClassicLanguage::english);
+    CHECK(open_en.active && open_en.special_affordable && open_en.defender_count == 0u);
+    CHECK(open_en.move_badge.find(L"READY") != std::wstring::npos);
+    CHECK(open_en.pressure_badge == L"Open Space");
+
+    st.session.current.field.selected_defenders = 1u;
+    const auto one_ar = extras.build_carrier_status_card(st, captain::ClassicLanguage::arabic);
+    CHECK(one_ar.active && one_ar.right_to_left && one_ar.defender_count == 1u);
+    CHECK(one_ar.pressure_badge.find(L"\u202A" L"1v1\u202C") != std::wstring::npos);
+
+    st.session.current.field.selected_defenders = 3u;
+    st.session.current.field.roster[10].stamina = 60u;
+    const auto cont_ja = extras.build_carrier_status_card(st, captain::ClassicLanguage::japanese);
+    CHECK(cont_ja.active && !cont_ja.special_affordable && cont_ja.defender_count == 3u);
+    CHECK(cont_ja.move_badge.find(L"\u4E0D\u8DB3") != std::wstring::npos);
+    CHECK(cont_ja.pressure_badge.find(L"3\u4EBA") != std::wstring::npos);
+
+    // 3. Unified host quick-setting & replay speed action toasts across EN / AR(RTL) / JA.
+    captain::ClassicMatchFlowState flow{};
+    extras.cycle_difficulty(1);
+    extras.notify_difficulty_cycled(captain::ClassicLanguage::english);
+    const auto diff_t = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::english);
+    CHECK(diff_t.active && diff_t.kind == captain::ClassicEventToastKind::difficulty_cycled);
+    CHECK(diff_t.label.find(L"Story") != std::wstring::npos);
+
+    extras.notify_replay_speed_changed(L"2x", captain::ClassicLanguage::arabic);
+    const auto spd_t = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::arabic);
+    CHECK(spd_t.active && spd_t.right_to_left && spd_t.kind == captain::ClassicEventToastKind::replay_speed);
+    CHECK(spd_t.label.find(L"\u202A" L"2x\u202C") != std::wstring::npos);
+
+    extras.trigger_action_toast(captain::ClassicEventToastKind::shader_switched, L"Custom Toast", 10u);
+    CHECK(extras.event_toast_active());
+    for (unsigned f = 0u; f < 10u; ++f) extras.tick_event_toast();
+    CHECK(!extras.event_toast_active());
+}
+
 } // namespace
 
 int main() {
@@ -3265,6 +3316,7 @@ int main() {
         test_block74_interactive_subs_and_post_match_flow();
         test_block76_halftime_briefing_and_audio_state_routing();
         test_block78_event_toasts_and_post_match_hints();
+        test_block80_carrier_matchup_card_and_unified_toasts();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

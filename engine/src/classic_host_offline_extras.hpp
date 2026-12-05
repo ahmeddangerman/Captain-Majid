@@ -1757,7 +1757,9 @@ enum class ClassicEventToastKind : std::uint8_t {
     shader_switched = 3u,
     audio_toggled = 4u,
     quick_saved = 5u,
-    sub_confirmed = 6u
+    sub_confirmed = 6u,
+    difficulty_cycled = 7u,
+    replay_speed = 8u
 };
 
 struct ClassicEventToastView {
@@ -1765,6 +1767,16 @@ struct ClassicEventToastView {
     bool right_to_left = false;
     ClassicEventToastKind kind = ClassicEventToastKind::none;
     std::wstring label{};
+};
+
+struct ClassicCarrierStatusCard {
+    bool active = false;
+    bool right_to_left = false;
+    bool special_affordable = false;
+    std::uint8_t defender_count = 0u;
+    std::uint16_t special_cost = 0u;
+    std::wstring move_badge{};
+    std::wstring pressure_badge{};
 };
 
 struct ClassicTacticsPitchMarker {
@@ -3426,6 +3438,14 @@ public:
     }
 
     bool event_toast_active() const noexcept { return toast_ttl_frames_ > 0u && !toast_custom_label_.empty(); }
+    bool render_check_active() const noexcept { return render_check_active_; }
+    void set_render_check_active(bool enabled) noexcept { render_check_active_ = enabled; }
+
+    void trigger_action_toast(ClassicEventToastKind kind, std::wstring label, std::uint16_t ttl_frames = 150u) {
+        toast_kind_ = kind;
+        toast_custom_label_ = std::move(label);
+        toast_ttl_frames_ = toast_custom_label_.empty() ? std::uint16_t{0u} : ttl_frames;
+    }
 
     void tick_event_toast() noexcept {
         if (toast_ttl_frames_ > 0u) {
@@ -3439,74 +3459,212 @@ public:
 
     void notify_shader_switched(ClassicLanguage lang) {
         const auto sname = shader_label(lang);
-        toast_kind_ = ClassicEventToastKind::shader_switched;
-        toast_ttl_frames_ = 150u;
+        std::wstring msg;
         switch (lang) {
         case ClassicLanguage::arabic:
-            toast_custom_label_ = L"\u0627\u0644\u0645\u0638\u0647\u0631: " + sname;
+            msg = L"\u0627\u0644\u0645\u0638\u0647\u0631: " + sname;
             break;
         case ClassicLanguage::japanese:
-            toast_custom_label_ = L"\u63CF\u753B: " + sname;
+            msg = L"\u63CF\u753B: " + sname;
             break;
         case ClassicLanguage::english:
         default:
-            toast_custom_label_ = L"Shader: " + sname;
+            msg = L"Shader: " + sname;
             break;
         }
+        trigger_action_toast(ClassicEventToastKind::shader_switched, std::move(msg));
     }
 
     void notify_audio_toggled(bool muted, ClassicLanguage lang) {
-        toast_kind_ = ClassicEventToastKind::audio_toggled;
-        toast_ttl_frames_ = 150u;
-        if (muted) {
-            toast_custom_label_ = std::wstring(extras_pick(
+        std::wstring msg(muted
+            ? extras_pick(
                 lang,
                 L"Audio: Muted (M)",
                 L"\u0627\u0644\u0635\u0648\u062A: \u0645\u0643\u062A\u0648\u0645 (M)",
-                L"\u30B5\u30A6\u30F3\u30C9: \u6D88\u97F3 (M)"));
-        } else {
-            toast_custom_label_ = std::wstring(extras_pick(
+                L"\u30B5\u30A6\u30F3\u30C9: \u6D88\u97F3 (M)")
+            : extras_pick(
                 lang,
                 L"Audio: On (M)",
                 L"\u0627\u0644\u0635\u0648\u062A: \u0645\u0641\u0639\u0651\u0644 (M)",
                 L"\u30B5\u30A6\u30F3\u30C9: ON (M)"));
-        }
+        trigger_action_toast(ClassicEventToastKind::audio_toggled, std::move(msg));
     }
 
     void notify_quick_saved(std::size_t slot_index, ClassicLanguage lang) {
-        toast_kind_ = ClassicEventToastKind::quick_saved;
-        toast_ttl_frames_ = 150u;
         const std::wstring s_num = std::to_wstring(slot_index + 1u);
+        std::wstring msg;
         switch (lang) {
         case ClassicLanguage::arabic:
-            toast_custom_label_ = L"\u062A\u0645 \u0627\u0644\u062D\u0641\u0638 \u0627\u0644\u0633\u0631\u064A\u0639 \u00B7 \u0627\u0644\u062E\u0627\u0646\u0629 \u202A" + s_num + L"\u202C";
+            msg = L"\u062A\u0645 \u0627\u0644\u062D\u0641\u0638 \u0627\u0644\u0633\u0631\u064A\u0639 \u00B7 \u0627\u0644\u062E\u0627\u0646\u0629 \u202A" + s_num + L"\u202C";
             break;
         case ClassicLanguage::japanese:
-            toast_custom_label_ = L"\u30AF\u30A4\u30C3\u30AF\u4FDD\u5B58: \u30B9\u30ED\u30C3\u30C8 " + s_num;
+            msg = L"\u30AF\u30A4\u30C3\u30AF\u4FDD\u5B58: \u30B9\u30ED\u30C3\u30C8 " + s_num;
             break;
         case ClassicLanguage::english:
         default:
-            toast_custom_label_ = L"Quick-Saved Slot " + s_num;
+            msg = L"Quick-Saved Slot " + s_num;
             break;
         }
+        trigger_action_toast(ClassicEventToastKind::quick_saved, std::move(msg));
     }
 
     void notify_sub_confirmed(std::uint8_t subs_remaining, std::uint8_t max_subs, ClassicLanguage lang) {
-        toast_kind_ = ClassicEventToastKind::sub_confirmed;
-        toast_ttl_frames_ = 150u;
         const std::wstring ratio = std::to_wstring(subs_remaining) + L"/" + std::to_wstring(max_subs);
+        std::wstring msg;
         switch (lang) {
         case ClassicLanguage::arabic:
-            toast_custom_label_ = L"\u062A\u0623\u0643\u064A\u062F \u0627\u0644\u062A\u0628\u062F\u064A\u0644 \u00B7 \u0627\u0644\u0645\u062A\u0628\u0642\u064A \u202A" + ratio + L"\u202C";
+            msg = L"\u062A\u0623\u0643\u064A\u062F \u0627\u0644\u062A\u0628\u062F\u064A\u0644 \u00B7 \u0627\u0644\u0645\u062A\u0628\u0642\u064A \u202A" + ratio + L"\u202C";
             break;
         case ClassicLanguage::japanese:
-            toast_custom_label_ = L"\u4EA4\u4EE3\u78BA\u5B9A \u00B7 \u6B8B\u308A " + ratio;
+            msg = L"\u4EA4\u4EE3\u78BA\u5B9A \u00B7 \u6B8B\u308A " + ratio;
             break;
         case ClassicLanguage::english:
         default:
-            toast_custom_label_ = L"Sub Confirmed \u00B7 Left " + ratio;
+            msg = L"Sub Confirmed \u00B7 Left " + ratio;
             break;
         }
+        trigger_action_toast(ClassicEventToastKind::sub_confirmed, std::move(msg));
+    }
+
+    void notify_difficulty_cycled(ClassicLanguage lang) {
+        std::wstring dname;
+        switch (difficulty_.id) {
+        case agy::DifficultyProfileId::story:
+            dname = std::wstring(extras_pick(lang, L"Story", L"\u0642\u0635\u0629", L"\u30B9\u30C8\u30FC\u30EA\u30FC"));
+            break;
+        case agy::DifficultyProfileId::hard:
+            dname = std::wstring(extras_pick(lang, L"Hard", L"\u0635\u0639\u0628", L"\u30CF\u30FC\u30C9"));
+            break;
+        case agy::DifficultyProfileId::original:
+        default:
+            dname = std::wstring(extras_pick(lang, L"Original", L"\u0623\u0635\u0644\u064A", L"\u539F\u4F5C"));
+            break;
+        }
+        std::wstring msg;
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            msg = L"\u0627\u0644\u0635\u0639\u0648\u0628\u0629: " + dname;
+            break;
+        case ClassicLanguage::japanese:
+            msg = L"\u96E3\u6613\u5EA6: " + dname;
+            break;
+        case ClassicLanguage::english:
+        default:
+            msg = L"Difficulty: " + dname;
+            break;
+        }
+        trigger_action_toast(ClassicEventToastKind::difficulty_cycled, std::move(msg));
+    }
+
+    void notify_replay_speed_changed(std::wstring_view spd_label, ClassicLanguage lang) {
+        const bool rtl = is_classic_rtl(lang);
+        const std::wstring spd = rtl ? (L"\u202A" + std::wstring(spd_label) + L"\u202C") : std::wstring(spd_label);
+        std::wstring msg;
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            msg = L"\u0633\u0631\u0639\u0629 \u0627\u0644\u0625\u0639\u0627\u062F\u0629: " + spd;
+            break;
+        case ClassicLanguage::japanese:
+            msg = L"\u518D\u751F\u901F\u5EA6: " + spd;
+            break;
+        case ClassicLanguage::english:
+        default:
+            msg = L"Replay Speed: " + spd;
+            break;
+        }
+        trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
+    }
+
+    ClassicCarrierStatusCard build_carrier_status_card(
+        const MatchRuntimeState& state,
+        ClassicLanguage lang) const {
+        ClassicCarrierStatusCard out{};
+        const auto& session = state.session;
+        const auto& field = session.current.field;
+        const bool has_special = session.special_move_context.has_value();
+        if (render_check_active_ && !preview_low_guts_ && field.selected_defenders == 0u && !has_special) {
+            return out;
+        }
+        const bool rtl = is_classic_rtl(lang);
+        const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+            return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        out.active = true;
+        out.right_to_left = rtl;
+
+        const auto pid = field.ball_owner < 22u ? field.ball_owner : (field.side < 22u ? field.side : std::uint8_t{0u});
+        const auto& p = field.roster[pid];
+        const std::uint16_t eff_stam = preview_low_guts_
+            ? std::min<std::uint16_t>(p.stamina, std::uint16_t{64u})
+            : p.stamina;
+
+        unsigned move_ord = static_cast<unsigned>(p.type % 3u) + 1u;
+        std::uint16_t cost = (pid == 0u)
+            ? std::uint16_t{180u}
+            : static_cast<std::uint16_t>(180u + static_cast<std::uint16_t>((p.type % 3u) * 30u));
+        if (has_special && session.special_move_context->menu) {
+            const auto& menu = *session.special_move_context->menu;
+            if (menu.chooser.cursor > 0u) {
+                move_ord = menu.chooser.cursor;
+            }
+            if (menu.inspection) {
+                cost = menu.inspection->raw_cost;
+            }
+        }
+        out.special_cost = cost;
+        out.special_affordable = !preview_low_guts_ && (eff_stam >= cost);
+
+        const std::wstring move_name = classic_special_move_label(move_ord, lang);
+        const std::wstring cost_txt = rtl_wrap(std::to_wstring(cost));
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.move_badge = move_name + L" \u00B7 \u0644\u064A\u0627\u0642\u0629 " + cost_txt + L" \u00B7 " +
+                (out.special_affordable ? L"\u062C\u0627\u0647\u0632" : L"\u0645\u0646\u062E\u0641\u0636");
+            break;
+        case ClassicLanguage::japanese:
+            out.move_badge = move_name + L" (" + cost_txt + L") \u00B7 " +
+                (out.special_affordable ? L"\u53EF" : L"\u4E0D\u8DB3");
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.move_badge = move_name + L" " + cost_txt + L" \u00B7 " +
+                (out.special_affordable ? L"READY" : L"LOW GUTS");
+            break;
+        }
+
+        out.defender_count = field.selected_defenders;
+        if (out.defender_count == 0u) {
+            out.pressure_badge = std::wstring(extras_pick(
+                lang, L"Open Space", L"\u0645\u0633\u0627\u062D\u0629 \u0645\u0641\u062A\u0648\u062D\u0629", L"\u30D5\u30EA\u30FC"));
+        } else if (out.defender_count == 1u) {
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.pressure_badge = L"\u0645\u0648\u0627\u062C\u0647\u0629 " + rtl_wrap(L"1v1");
+                break;
+            case ClassicLanguage::japanese:
+                out.pressure_badge = L"1\u5BFE1";
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.pressure_badge = L"1v1";
+                break;
+            }
+        } else {
+            const std::wstring def_txt = rtl_wrap(std::to_wstring(out.defender_count));
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.pressure_badge = L"\u0636\u063A\u0637 \u062F\u0641\u0627\u0639\u064A: " + def_txt;
+                break;
+            case ClassicLanguage::japanese:
+                out.pressure_badge = L"\u5BC6\u96C6: \u5B88\u5099 " + def_txt + L"\u4EBA";
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.pressure_badge = L"Contested: " + def_txt + L" Defs";
+                break;
+            }
+        }
+        return out;
     }
 
     ClassicEventToastView build_event_toast_view(
@@ -5277,6 +5435,7 @@ private:
     ClassicEventToastKind toast_kind_ = ClassicEventToastKind::none;
     std::uint16_t toast_ttl_frames_ = 0u;
     std::wstring toast_custom_label_{};
+    bool render_check_active_ = false;
 };
 
 inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extras,
