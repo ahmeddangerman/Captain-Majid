@@ -628,6 +628,63 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertEqual(scene_gaps[0]["tab_target"], "Scene Builder")
             self.assertEqual(scene_gaps[0]["item_id"], sp_doc["scenes"][0]["scene_id"])
 
+    def test_block53_move_balance_tuner_and_audit_report_export(self) -> None:
+        spec = studio.CLASSIC_REVIEW_MOVE_SPECS["move_drive_shot"]
+        healthy = studio.evaluate_special_move_balance(
+            "drive_shot",
+            int(spec["base_power"]),
+            int(spec["stamina_cost"]),
+        )
+        self.assertTrue(healthy["within_classic_envelope"])
+        self.assertEqual(healthy["warning_badge"], "BALANCED")
+        self.assertEqual(healthy["warnings"], [])
+
+        extreme = studio.evaluate_special_move_balance("drive_shot", 950, 10)
+        self.assertFalse(extreme["within_classic_envelope"])
+        self.assertEqual(extreme["warning_badge"], "OUTSIDE_CLASSIC_ENVELOPE")
+        self.assertGreaterEqual(len(extreme["warnings"]), 1)
+
+        with tempfile.TemporaryDirectory(prefix="captain_b53_balance_report_") as tmp:
+            work = Path(tmp)
+            kit_dir = work / "balance_kit"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+
+            tuned_rep = studio.save_special_move_balance_to_roster_override(
+                kit_dir,
+                [
+                    {
+                        "key": "drive_shot",
+                        "base_power": int(spec["base_power"]) + 10,
+                        "stamina_cost": int(spec["stamina_cost"]),
+                    }
+                ],
+                create_backup=True,
+            )
+            self.assertIsNotNone(tuned_rep["backup_path"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(kit_dir / "roster_override.json")), 1)
+            val_rep = validator.validate_pack(kit_dir)
+            self.assertTrue(val_rep["valid"], f"Validator failed after move balance save: {val_rep['errors']}")
+
+            md_bundle = studio.build_studio_audit_report_markdown(kit_dir)
+            md = md_bundle["markdown"]
+            self.assertTrue(md_bundle["sha256"])
+            self.assertIn(md_bundle["sha256"], md)
+            for heading in (
+                "## 1. Mod Pack Validator",
+                "## 2. Arabic Dub Readiness",
+                "## 3. Trilingual Completeness Heatmap",
+                "## 4. Mod Asset & Portrait Health",
+                "## 5. Story Branch & Flowchart Graph",
+            ):
+                self.assertIn(heading, md)
+
+            out_md = work / "AUDIT_REPORT.md"
+            studio.export_studio_audit_report(kit_dir, out_md, create_backup=True)
+            self.assertTrue(out_md.is_file())
+            written = out_md.read_text(encoding="utf-8")
+            self.assertIn(md_bundle["sha256"], written)
+            self.assertIn("## 5. Story Branch & Flowchart Graph", written)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
