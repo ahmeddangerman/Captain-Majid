@@ -720,6 +720,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         summary_rows.append(("19. Period/Halftime/PK & 34-Stage 6502", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
         print(f"ERROR in 19. Period/Halftime/PK & 34-Stage 6502: {exc}", file=sys.stderr)
 
+    # 20. Approved Arabic Dub Override Host Roundtrip
+    def gate_arabic_dub_override_roundtrip() -> str:
+        detail = _run_unittest_gate(repo_root, build_dir, "test_arabic_dub_override_host_roundtrip.py", timeout=120)
+        print(f"  [dub] {detail}")
+        return detail
+
+    record("20. Arabic Dub Override Host Roundtrip", gate_arabic_dub_override_roundtrip)
+
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
     print(f"{'Gate':<36} {'Status':<8} {'Time':>7}  Detail")
