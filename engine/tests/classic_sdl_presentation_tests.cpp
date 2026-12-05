@@ -682,6 +682,75 @@ void check_duel_action_card_and_campaign_loop(SDL_Renderer* renderer,SDL_Surface
             "SDL advance to Stage 2 did not persist campaign_progress.json or open Stage 2 intro");
     fs::remove_all(temp_dir,ec);
 }
+
+void check_duel_cutin_presenter_beats(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    auto match=std::make_unique<Match>();
+    load(*match,options);
+    require(!match->duel_cutin.active(),"Default headless load must not activate duel cut-in without events or preview flag");
+
+    match->state.session.current.field.ball_owner=10u;
+    match->state.session.current.field.roster[10]={10u,11u,780u};
+    match->state.session.current.field.roster[11]={1u,9u,660u};
+    match->state.session.action=ActionContext{};
+    match->state.session.action->action=0u;
+    match->state.session.action->power=260u;
+    match->state.session.action->move_flags=1u;
+
+    const auto prev_snap=match->state;
+    const std::vector<MatchEvent> events{
+        {{ControlPresentationKind::script,49u}},
+        {{ControlPresentationKind::script,50u}},
+        {{ControlPresentationKind::script,10u}},
+        {{ControlPresentationKind::script,12u}},
+        {{ControlPresentationKind::script,58u}},
+        {{ControlPresentationKind::script,48u}},
+    };
+    match->duel_cutin.observe_step(events,prev_snap,match->state,&match->audio_mixer);
+    require(match->duel_cutin.active() && match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::shot_windup,
+            "SDL duel cut-in presenter did not activate on script 49");
+
+    // Verify EN, AR(RTL mirrored), and JA rendering on the SDL surface.
+    match->language=ClassicLanguage::english;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,36,152,600,304,gold),"SDL duel cut-in card did not draw gold border in English");
+
+    match->language=ClassicLanguage::arabic;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,369,152,924,304,gold),"SDL duel cut-in card did not draw mirrored gold border in Arabic RTL");
+
+    // Advance through shot_approach (50), keeper_duel (10), stunned_keeper (12), keeper_outlet (58), goal (48).
+    require(match->duel_cutin.skip_beat(&match->audio_mixer) &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::shot_approach,"Expected script 50 shot approach");
+    match->language=ClassicLanguage::japanese;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,36,152,600,304,SDL_Color{112,226,246,255}),
+            "SDL shot_approach cut-in did not draw cyan border in Japanese");
+
+    require(match->duel_cutin.skip_beat(&match->audio_mixer) &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_duel,"Expected script 10 keeper duel");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,36,152,600,304,SDL_Color{110,235,168,255}),
+            "SDL keeper_duel cut-in did not draw emerald border");
+
+    require(match->duel_cutin.skip_beat(&match->audio_mixer) &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::stunned_keeper,"Expected script 12 stunned keeper");
+    require(match->duel_cutin.skip_beat(&match->audio_mixer) &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_outlet,"Expected script 58 keeper outlet");
+    require(match->duel_cutin.skip_beat(&match->audio_mixer) &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::goal_celebration,"Expected script 48 goal flash");
+    match->duel_cutin.cycle_speed_mode();
+    require(match->duel_cutin.speed_mode()==ClassicDialogueSpeedMode::fast_2x,"Tab speed did not cycle to 2x");
+    require(match->duel_cutin.skip_all() && !match->duel_cutin.active(),"skip_all did not clear duel cut-in");
+
+    // Verify deterministic preview mode via CLI option.
+    Options pv_opts=options;
+    pv_opts.cutin_preview=ClassicDuelCutInBeatKind::keeper_duel;
+    auto pv_match=std::make_unique<Match>();
+    load(*pv_match,pv_opts);
+    require(pv_match->duel_cutin.preview_active() &&
+            pv_match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_duel,
+            "Options::cutin_preview did not activate deterministic preview beat");
+}
 }
 
 int main(int argc,char** argv) {
@@ -755,6 +824,7 @@ int main(int argc,char** argv) {
         check_trilingual_rtl_postmatch_and_mod_banner(renderer.get(),surface.get(),options);
         check_keybind_rebind_and_frontend_stage_jump(renderer.get(),surface.get(),options);
         check_duel_action_card_and_campaign_loop(renderer.get(),surface.get(),options);
+        check_duel_cutin_presenter_beats(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

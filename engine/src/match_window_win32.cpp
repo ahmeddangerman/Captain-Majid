@@ -29,6 +29,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include "classic_host_audio.hpp"
+#include "classic_host_duel_cutin.hpp"
 #include "classic_host_mods.hpp"
 #include "classic_host_offline_extras.hpp"
 #include "classic_host_story.hpp"
@@ -396,6 +397,7 @@ struct App {
  Win32GdiCache backbuffer_cache{};
  ClassicNmiFrameAccumulator classic_timing{};
  mutable ClassicHostStoryController story{};
+ ClassicDuelCutInPresenter duel_cutin{};
  ClassicHostOfflineExtras extras{};
  ClassicHostModManager mod_manager{};
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -2201,6 +2203,131 @@ void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeSta
  outline(dc,mid_x,bar_y,mid_w,bar_h,gold,1);
  label(dc,duel.power_clash_label,mid_x,bar_y+14,mid_w,20,13,gold,true,centered,true);
 }
+void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
+ const auto view=app.duel_cutin.build_view(language,app.mod_manager.name_overrides(language));
+ if(!view.active)return;
+ const bool rtl=view.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT left_align=DT_TOP|reading|DT_LEFT;
+ const UINT right_align=DT_TOP|reading|DT_RIGHT;
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+
+ const int bx=pitch_left+22,by=pitch_y+12,bw=pitch_w-44,bh=170;
+ COLORREF border_col=gold;
+ COLORREF inner_col=RGB(76,120,140);
+ COLORREF badge_bg=RGB(28,62,82);
+ if(view.beat_kind==ClassicDuelCutInBeatKind::goal_celebration) {
+  border_col=(view.streak_phase%2u==0u) ? gold : RGB(255,244,188);
+  inner_col=RGB(196,58,48);
+  badge_bg=RGB(128,38,32);
+ } else if(view.beat_kind==ClassicDuelCutInBeatKind::stunned_keeper) {
+  border_col=(view.streak_phase%2u==0u) ? RGB(255,220,118) : RGB(242,96,92);
+  inner_col=RGB(168,54,54);
+  badge_bg=RGB(116,32,38);
+ } else if(view.beat_kind==ClassicDuelCutInBeatKind::ball_flight_streak ||
+           view.beat_kind==ClassicDuelCutInBeatKind::shot_approach) {
+  border_col=RGB(112,226,246);
+  inner_col=RGB(46,126,158);
+  badge_bg=RGB(18,68,94);
+ } else if(view.beat_kind==ClassicDuelCutInBeatKind::keeper_duel ||
+           view.beat_kind==ClassicDuelCutInBeatKind::keeper_outlet) {
+  border_col=RGB(110,235,168);
+  inner_col=RGB(42,126,96);
+  badge_bg=RGB(20,76,58);
+ } else if(view.is_special_move) {
+  border_col=gold;
+  inner_col=away;
+  badge_bg=RGB(118,38,34);
+ }
+
+ fill(dc,bx,by,bw,bh,ink);
+ // Animated Classic speed-streak lines behind the cut-in showcase
+ for(int i=0;i<6;++i) {
+  const int sy=by+24+i*22;
+  const int sw=160+(i%3)*70;
+  const int phase_px=static_cast<int>((view.streak_phase*38u+static_cast<unsigned>(i)*55u)%static_cast<unsigned>(std::max(120,bw-sw-20)));
+  const int sx=rtl ? (bx+bw-10-sw-phase_px) : (bx+10+phase_px);
+  fill(dc,sx,sy,sw,2,RGB(30,58,78));
+ }
+ outline(dc,bx,by,bw,bh,border_col,3);
+ outline(dc,bx+4,by+4,bw-8,bh-8,inner_col,1);
+
+ constexpr int beat_w=168,script_w=104,spd_w=54,gap=8;
+ const int header_y=by+8;
+ const int beat_x=rtl ? (bx+bw-12-beat_w) : (bx+12);
+ const int script_x=rtl ? (beat_x-gap-script_w) : (beat_x+beat_w+gap);
+ const int spd_x=rtl ? (bx+12) : (bx+bw-12-spd_w);
+ fill(dc,beat_x,header_y,beat_w,22,badge_bg);
+ outline(dc,beat_x,header_y,beat_w,22,border_col,1);
+ label(dc,view.beat_badge,beat_x+4,header_y+3,beat_w-8,16,12,gold,true,centered,true);
+
+ fill(dc,script_x,header_y,script_w,22,RGB(20,44,62));
+ outline(dc,script_x,header_y,script_w,22,RGB(96,158,186),1);
+ label(dc,view.script_tag,script_x+4,header_y+3,script_w-8,16,11,paper,true,centered,true);
+
+ if(view.is_special_move && !view.special_move_badge.empty()) {
+  const int sp_x=rtl ? (spd_x+spd_w+gap) : (script_x+script_w+gap);
+  const int sp_w=std::max(90,rtl ? (script_x-gap-sp_x) : (spd_x-gap-sp_x));
+  fill(dc,sp_x,header_y,sp_w,22,RGB(118,38,34));
+  outline(dc,sp_x,header_y,sp_w,22,gold,1);
+  label(dc,view.special_move_badge,sp_x+4,header_y+3,sp_w-8,16,12,gold,true,centered,true);
+ }
+
+ fill(dc,spd_x,header_y,spd_w,22,RGB(24,58,76));
+ outline(dc,spd_x,header_y,spd_w,22,gold,1);
+ label(dc,view.speed_badge,spd_x+4,header_y+3,spd_w-8,16,11,gold,true,centered,true);
+
+ constexpr int p_size=76;
+ const int lx=bx+14,rx=bx+bw-14-p_size,top_y=by+36;
+ render_classic_story_portrait_card(dc,app,view.display_left.portrait,lx,top_y,p_size);
+ render_classic_story_portrait_card(dc,app,view.display_right.portrait,rx,top_y,p_size);
+
+ const int mid_x=lx+p_size+12;
+ const int mid_w=std::max(180,rx-mid_x-12);
+ const int half_w=(mid_w-12)/2;
+
+ label(dc,view.headline,mid_x,top_y,mid_w,24,15,gold,true,centered,true);
+
+ const int row_y=top_y+26;
+ const COLORREF l_col=view.display_left.is_home ? RGB(132,212,252) : RGB(255,164,152);
+ const COLORREF r_col=view.display_right.is_home ? RGB(132,212,252) : RGB(255,164,152);
+ label(dc,view.display_left.name,mid_x,row_y,half_w,20,14,l_col,true,left_align,true);
+ label(dc,view.display_right.name,mid_x+half_w+12,row_y,half_w,20,14,r_col,true,right_align,true);
+
+ const std::wstring l_stats=view.display_left.lv_label+L"  \u00B7  "+view.display_left.guts_label;
+ const std::wstring r_stats=view.display_right.lv_label+L"  \u00B7  "+view.display_right.guts_label;
+ label(dc,l_stats,mid_x,row_y+20,half_w,18,12,paper,false,left_align,true);
+ label(dc,r_stats,mid_x+half_w+12,row_y+20,half_w,18,12,paper,false,right_align,true);
+
+ const int lane_y=top_y+68,lane_h=12;
+ fill(dc,mid_x,lane_y,mid_w,lane_h,RGB(20,40,56));
+ if(view.is_ball_flight_beat) {
+  const int travel=std::max(24,mid_w-24);
+  const int raw_pos=(travel*static_cast<int>(view.progress_pct))/100;
+  const int ball_x=rtl ? (mid_x+mid_w-12-raw_pos) : (mid_x+12+raw_pos);
+  const int trail_x=rtl ? ball_x : std::max(mid_x+2,ball_x-56);
+  const int trail_w=std::min(56,rtl ? (mid_x+mid_w-2-ball_x) : (ball_x-trail_x));
+  if(trail_w>0)fill(dc,trail_x,lane_y+3,trail_w,6,RGB(112,226,246));
+  outline(dc,mid_x,lane_y,mid_w,lane_h,border_col,1);
+  disc(dc,ball_x,lane_y+lane_h/2,6,ink);
+  disc(dc,ball_x,lane_y+lane_h/2,4,paper);
+ } else {
+  const int l_w=(mid_w*static_cast<int>(view.left_power_pct))/100;
+  fill(dc,mid_x,lane_y,l_w,lane_h,view.display_left.is_home ? home : away);
+  fill(dc,mid_x+l_w,lane_y,mid_w-l_w,lane_h,view.display_right.is_home ? home : away);
+  outline(dc,mid_x,lane_y,mid_w,lane_h,gold,1);
+ }
+ label(dc,view.power_line,mid_x,lane_y+14,mid_w,18,12,gold,true,centered,true);
+
+ const int prog_y=by+bh-32,prog_h=6;
+ fill(dc,bx+14,prog_y,bw-28,prog_h,RGB(18,36,50));
+ const int fill_w=((bw-28)*static_cast<int>(view.progress_pct))/100;
+ const int fill_x=rtl ? (bx+14+(bw-28)-fill_w) : (bx+14);
+ if(fill_w>0)fill(dc,fill_x,prog_y,fill_w,prog_h,border_col);
+ outline(dc,bx+14,prog_y,bw-28,prog_h,RGB(78,120,144),1);
+ label(dc,view.controls_hint,bx+14,by+bh-23,bw-28,17,11,RGB(187,212,198),false,aligned,true);
+}
 void render_classic_campaign_intro_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
  const auto intro=app.extras.campaign_loop().build_intro_view(language,app.extras.difficulty().id);
  if(!intro.active)return;
@@ -3201,8 +3328,13 @@ void render(HDC dc,const App& app) {
     !app.extras.keybind_help().active() && !app.extras.stats_drawer().active() &&
     !app.extras.settings_card().active() && !app.extras.campaign_loop().intro_active() &&
     !is_classic_result_overlay_active(app,state)) {
-  render_classic_duel_action_card(dc,app,state,language,pitch_left);
-  const bool duel_active=app.extras.duel_overlay().build_snapshot(
+  const bool cutin_active=app.duel_cutin.active();
+  if(cutin_active) {
+   render_classic_duel_cutin_card(dc,app,language,pitch_left);
+  } else {
+   render_classic_duel_action_card(dc,app,state,language,pitch_left);
+  }
+  const bool duel_active=cutin_active || app.extras.duel_overlay().build_snapshot(
    state,language,app.mod_manager.name_overrides(language)).active;
   const auto pbanner=app.extras.build_period_banner(state,app.classic_flow,language);
   const auto pk_card=app.extras.build_penalty_shootout_view(
@@ -4221,6 +4353,7 @@ void render(HDC dc,const App& app) {
     !app.extras.stats_drawer().active() && !app.extras.settings_card().active() &&
     !app.extras.campaign_loop().intro_active() &&
     !app.extras.build_period_banner(state,app.classic_flow,language).active &&
+    !app.duel_cutin.active() &&
     !app.extras.duel_overlay().build_snapshot(state,language).active) {
   const auto banner_msg=app.mod_manager.format_hook_banner(*app.mod_hook_banner,language);
   if(!banner_msg.empty()) {
@@ -4422,17 +4555,21 @@ void render_check(const App& app,const std::filesystem::path& destination) {
  if(!dc || !bitmap || !pixels){if(bitmap)DeleteObject(bitmap);if(dc)DeleteDC(dc);throw std::runtime_error("Cannot create render check image");}
  const auto previous=SelectObject(dc,bitmap);
  const auto fx=app.story.current_screen_fx();
- if(app.aspect || fx.shake_active()) {
+ const auto cfx=app.duel_cutin.current_screen_fx();
+ const int sx=fx.shake_active() ? fx.shake_offset_x : cfx.shake_offset_x;
+ const int sy=fx.shake_active() ? fx.shake_offset_y : cfx.shake_offset_y;
+ const auto flash_a=std::max(fx.flash_alpha,cfx.flash_alpha);
+ if(app.aspect || sx!=0 || sy!=0) {
   fill(dc,0,0,frame.width,frame.height,RGB(0,0,0));
-  const int ox=(app.aspect ? (frame.width-width)/2 : 0)+fx.shake_offset_x;
-  const int oy=(app.aspect ? (frame.height-height)/2 : 0)+fx.shake_offset_y;
+  const int ox=(app.aspect ? (frame.width-width)/2 : 0)+sx;
+  const int oy=(app.aspect ? (frame.height-height)/2 : 0)+sy;
   SetViewportOrgEx(dc,ox,oy,nullptr);
  }
  render(dc,app);
  SetViewportOrgEx(dc,0,0,nullptr);
  GdiFlush();
- if(!app.practice && !app.playback && fx.flash_active()) {
-  apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(pixels),frame.width,frame.height,fx.flash_alpha);
+ if(!app.practice && !app.playback && flash_a>0u) {
+  apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(pixels),frame.width,frame.height,flash_a);
  }
  if(!app.practice && !app.playback && !app.extras.is_shader_passthrough()) {
   app.extras.apply_shader_to_bgra32(static_cast<std::uint8_t*>(pixels),frame.width,frame.height);
@@ -4497,6 +4634,7 @@ void advance_classic(App& app) {
    previous->session.score ? previous->session.score->right_goals : 0u,
    app.state);
   app.extras.push_highlight_frame(app.state);
+  app.duel_cutin.observe_step(result->events,*previous,app.state,&app.audio_mixer);
   app.extras.sync_host_audio_state(app.state,app.classic_flow,app.story.active(),result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
   app.extras.mutable_campaign_loop().observe_match_state(
@@ -5737,6 +5875,28 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     app->practice_input.key(key_mask(wparam),true);
     if(app->practice->match.local_versus())app->practice_input.key(away_key_mask(wparam),true,true);
    } else {
+    if(!app->practice_setup && !app->playback && !app->classic_playback &&
+       !app->story.active() && !app->password_ui.active && !app->extras.frontend_active() &&
+       !app->extras.mod_browser().active() && !app->extras.save_browser().active() &&
+       !app->extras.keybind_help().active() && !app->extras.stats_drawer().active() &&
+       !app->extras.settings_card().active() && !app->extras.campaign_loop().intro_active() &&
+       app->duel_cutin.active() && !repeated) {
+     const auto& kb=app->extras.custom_keybinds();
+     if(wparam==kb.speed_tab_vk || wparam==VK_TAB) {
+      app->duel_cutin.cycle_speed_mode();
+      InvalidateRect(window,nullptr,FALSE);
+      return 0;
+     }
+     if(wparam==kb.confirm_vk || wparam=='Z' || wparam==VK_RETURN) {
+      (void)app->duel_cutin.skip_beat(&app->audio_mixer);
+      InvalidateRect(window,nullptr,FALSE);
+      if(!classic_duel_cutin_has_interactive_menu(app->state.session))return 0;
+     } else if(wparam==kb.cancel_vk || wparam=='X') {
+      (void)app->duel_cutin.skip_all();
+      InvalidateRect(window,nullptr,FALSE);
+      if(!classic_duel_cutin_has_interactive_menu(app->state.session))return 0;
+     }
+    }
     classic_key_update(*app,static_cast<std::uint16_t>(wparam),true);
    }
   }
@@ -6010,6 +6170,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       const bool had_fx=fx_before.flash_active() || fx_before.shake_active();
       const bool was_goal_fx=app->extras.goal_fx().active();
       const bool was_toast_fx=app->extras.event_toast_active();
+      bool cutin_ticked=false;
+      if(!app->paused && !app->classic_playback && !app->playback &&
+         app->duel_cutin.active() && paced.nmi_frames>0u) {
+       for(unsigned f=0;f<paced.nmi_frames;++f) {
+        if(app->duel_cutin.tick(&app->audio_mixer))cutin_ticked=true;
+       }
+      }
       if(was_goal_fx && paced.nmi_frames>0u) {
        for(unsigned f=0;f<paced.nmi_frames;++f)app->extras.goal_fx().tick();
       }
@@ -6048,7 +6215,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       }
       app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),app->last_pass,app->audio_mixer);
       app->wave_out.pump(app->audio_mixer);
-      if(!paced.logic_steps && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
+      if(!paced.logic_steps && !cutin_ticked && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
      }
     }
    } catch(const std::exception& error){app->paused=true;app->clear_buttons();app->problem=std::wstring(classic_pick(app->classic_language,L"Stopped: ",L"\u062A\u0648\u0642\u0641: ",L"\u505C\u6B62: "))+widen(error.what());}
@@ -6070,7 +6237,11 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     const auto scale=std::min(static_cast<double>(w)/frame.width,static_cast<double>(h)/frame.height);
     const int view_w=std::max(1,static_cast<int>(width*scale)),view_h=std::max(1,static_cast<int>(height*scale));
     const auto fx=app->story.current_screen_fx();
-    SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,(w-view_w)/2+fx.shake_offset_x,(h-view_h)/2+fx.shake_offset_y,nullptr);
+    const auto cfx=app->duel_cutin.current_screen_fx();
+    const int sx=fx.shake_active() ? fx.shake_offset_x : cfx.shake_offset_x;
+    const int sy=fx.shake_active() ? fx.shake_offset_y : cfx.shake_offset_y;
+    const auto flash_a=std::max(fx.flash_alpha,cfx.flash_alpha);
+    SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,(w-view_w)/2+sx,(h-view_h)/2+sy,nullptr);
     render(memory,*app);
     POINT banner_pixels[2]{};
     bool have_banner=false;
@@ -6082,8 +6253,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     }
     SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
     GdiFlush();
-    if(!app->practice && !app->playback && fx.flash_active() && app->backbuffer_cache.back_bits) {
-     apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(app->backbuffer_cache.back_bits),w,h,fx.flash_alpha);
+    if(!app->practice && !app->playback && flash_a>0u && app->backbuffer_cache.back_bits) {
+     apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(app->backbuffer_cache.back_bits),w,h,flash_a);
     }
     if(!app->practice && !app->playback && !app->extras.is_shader_passthrough() && app->backbuffer_cache.back_bits) {
      app->extras.apply_shader_to_bgra32(static_cast<std::uint8_t*>(app->backbuffer_cache.back_bits),w,h);
@@ -6352,6 +6523,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_save_browser=false,launch_replay_theater=false,launch_help_card=false,launch_stats_drawer=false;
   bool launch_mod_browser=false,launch_tactics_preview=false,launch_settings_card=false;
   bool launch_duel_preview=false,launch_campaign_intro=false;
+  std::optional<ClassicDuelCutInBeatKind> launch_cutin_preview{};
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
@@ -6388,6 +6560,11 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--tactics-preview" && !launch_tactics_preview)launch_tactics_preview=true;
    else if(option==L"--settings-card" && !launch_settings_card)launch_settings_card=true;
    else if(option==L"--duel-preview" && !launch_duel_preview)launch_duel_preview=true;
+   else if(option==L"--preview-duel-cutin" && !launch_cutin_preview)launch_cutin_preview=ClassicDuelCutInBeatKind::shot_windup;
+   else if(option==L"--preview-cutin-beat" && i<argc && !launch_cutin_preview) {
+    launch_cutin_preview=parse_classic_duel_cutin_beat_wide(std::wstring_view(argv[i++]));
+    if(!launch_cutin_preview)throw std::invalid_argument("Invalid --preview-cutin-beat value");
+   }
    else if(option==L"--campaign-intro" && !launch_campaign_intro)launch_campaign_intro=true;
    else if(option==L"--preview-focus-pause" && !launch_focus_pause_preview)launch_focus_pause_preview=true;
    else if(option==L"--preview-low-guts" && !launch_low_guts_preview)launch_low_guts_preview=true;
@@ -6553,6 +6730,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   else if(launch_settings_card)app->extras.mutable_settings_card().open();
   if(launch_tactics_preview)app->tactics_overlay=true;
   if(launch_duel_preview)app->extras.mutable_duel_overlay().set_preview_enabled(true);
+  if(launch_cutin_preview)app->duel_cutin.set_preview_beat(*launch_cutin_preview,app->state);
   if(launch_low_guts_preview)app->extras.set_preview_low_guts(true);
   if(launch_pass_target_preview)app->extras.set_preview_pass_target(true);
   if(launch_period_banner_preview)app->extras.set_preview_period_banner(true);

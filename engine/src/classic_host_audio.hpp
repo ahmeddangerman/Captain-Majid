@@ -87,6 +87,53 @@ public:
         mixer.play_sfx(ClassicAudioCue::referee_whistle_short, 0.0f, 0.7f);
     }
 
+    enum class DuelBeatCueKind : std::uint8_t {
+        none = 0,
+        shot_windup = 1,
+        ball_flight_streak = 2,
+        defender_clash = 3,
+        keeper_duel = 4,
+        stunned_keeper = 5,
+        shot_approach = 6,
+        keeper_outlet = 7,
+        goal_celebration = 8
+    };
+
+    static std::optional<ClassicAudioCue> select_duel_cutin_sfx(
+        DuelBeatCueKind kind,
+        bool is_special_move = false) noexcept {
+        switch (kind) {
+        case DuelBeatCueKind::shot_windup:
+            return is_special_move ? ClassicAudioCue::special_shot_charge : ClassicAudioCue::ball_kick_shot;
+        case DuelBeatCueKind::ball_flight_streak:
+            return ClassicAudioCue::ball_kick_shot;
+        case DuelBeatCueKind::defender_clash:
+            return ClassicAudioCue::tackle_impact;
+        case DuelBeatCueKind::keeper_duel:
+            return ClassicAudioCue::special_shot_charge;
+        case DuelBeatCueKind::stunned_keeper:
+            return ClassicAudioCue::player_blow_away;
+        case DuelBeatCueKind::shot_approach:
+            return ClassicAudioCue::special_shot_roar;
+        case DuelBeatCueKind::keeper_outlet:
+            return ClassicAudioCue::keeper_catch;
+        case DuelBeatCueKind::goal_celebration:
+            return ClassicAudioCue::crowd_goal_cheer;
+        case DuelBeatCueKind::none:
+        default:
+            return std::nullopt;
+        }
+    }
+
+    static void play_duel_cutin_cue(DuelBeatCueKind kind,
+                                    ClassicAudioMixer& mixer,
+                                    bool is_special_move = false,
+                                    float pan = 0.0f) {
+        if (const auto cue = select_duel_cutin_sfx(kind, is_special_move)) {
+            mixer.play_sfx(*cue, pan, 0.85f);
+        }
+    }
+
     static ClassicAudioCue select_bgm(const PhaseSessionState& session) noexcept {
         if (session.phase == FieldSessionPhase::match_result_pending) {
             const bool winning = !session.score || session.score->left_goals >= session.score->right_goals;

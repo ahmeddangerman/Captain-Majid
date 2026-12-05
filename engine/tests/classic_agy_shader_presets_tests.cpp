@@ -1,4 +1,5 @@
 #include "captain/classic_agy_shader_presets.hpp"
+#include "../src/classic_host_duel_cutin.hpp"
 #include "../src/classic_host_offline_extras.hpp"
 
 #include <cmath>
@@ -3979,6 +3980,154 @@ void test_block100_post_match_milestone_badges() {
     CHECK(pv_en.active && pv_en.milestone_badges.size() == 1u && pv_en.milestone_badges[0] == L"COMEBACK WIN");
 }
 
+void test_duel_cutin_presenter_and_sfx() {
+    ++g_groups;
+
+    // 1. Beat classification covers all script beats.
+    captain::PhaseSessionState dummy_sess{};
+    CHECK(captain::classify_classic_duel_cutin_beat(1u, dummy_sess) == captain::ClassicDuelCutInBeatKind::shot_windup);
+    CHECK(captain::classify_classic_duel_cutin_beat(49u, dummy_sess) == captain::ClassicDuelCutInBeatKind::shot_windup);
+    CHECK(captain::classify_classic_duel_cutin_beat(70u, dummy_sess) == captain::ClassicDuelCutInBeatKind::shot_windup);
+    CHECK(captain::classify_classic_duel_cutin_beat(44u, dummy_sess) == captain::ClassicDuelCutInBeatKind::ball_flight_streak);
+    CHECK(captain::classify_classic_duel_cutin_beat(28u, dummy_sess) == captain::ClassicDuelCutInBeatKind::ball_flight_streak);
+    CHECK(captain::classify_classic_duel_cutin_beat(0u, dummy_sess) == captain::ClassicDuelCutInBeatKind::defender_clash);
+    CHECK(captain::classify_classic_duel_cutin_beat(2u, dummy_sess) == captain::ClassicDuelCutInBeatKind::defender_clash);
+    CHECK(captain::classify_classic_duel_cutin_beat(10u, dummy_sess) == captain::ClassicDuelCutInBeatKind::keeper_duel);
+    CHECK(captain::classify_classic_duel_cutin_beat(12u, dummy_sess) == captain::ClassicDuelCutInBeatKind::stunned_keeper);
+    CHECK(captain::classify_classic_duel_cutin_beat(50u, dummy_sess) == captain::ClassicDuelCutInBeatKind::shot_approach);
+    CHECK(captain::classify_classic_duel_cutin_beat(58u, dummy_sess) == captain::ClassicDuelCutInBeatKind::keeper_outlet);
+    CHECK(captain::classify_classic_duel_cutin_beat(48u, dummy_sess) == captain::ClassicDuelCutInBeatKind::goal_celebration);
+
+    CHECK(captain::parse_classic_duel_cutin_beat("keeper_duel") == captain::ClassicDuelCutInBeatKind::keeper_duel);
+    CHECK(captain::parse_classic_duel_cutin_beat_wide(L"stunned_keeper") == captain::ClassicDuelCutInBeatKind::stunned_keeper);
+    CHECK(!captain::parse_classic_duel_cutin_beat("unknown_beat").has_value());
+
+    // 2. Audio cue mapping for all 8 beat kinds + subtle SFX firing on mixer.
+    using Cue = captain::ClassicAudioCue;
+    using BeatSfx = captain::ClassicAudioEventRouter::DuelBeatCueKind;
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::shot_windup, true) == Cue::special_shot_charge);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::shot_windup, false) == Cue::ball_kick_shot);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::ball_flight_streak) == Cue::ball_kick_shot);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::defender_clash) == Cue::tackle_impact);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::keeper_duel) == Cue::special_shot_charge);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::stunned_keeper) == Cue::player_blow_away);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::shot_approach) == Cue::special_shot_roar);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::keeper_outlet) == Cue::keeper_catch);
+    CHECK(captain::ClassicAudioEventRouter::select_duel_cutin_sfx(BeatSfx::goal_celebration) == Cue::crowd_goal_cheer);
+
+    captain::ClassicAudioConfig audio_cfg{};
+    audio_cfg.headless_silent = false;
+    captain::ClassicAudioMixer live_mixer(audio_cfg);
+    captain::ClassicAudioConfig silent_cfg{};
+    silent_cfg.headless_silent = true;
+    captain::ClassicAudioMixer silent_mixer(silent_cfg);
+
+    // 3. Observe script events without mutating simulation state; queue & advance across EN/AR(RTL)/JA.
+    auto prev_state = make_valid_state(10u, 0u, 0u, 0u, 120u);
+    auto next_state = make_valid_state(11u, 0u, 0u, 0u, 118u);
+    next_state.session.current.field.ball_owner = 10u;
+    next_state.session.current.field.roster[10] = {10u, 12u, 760u};
+    next_state.session.current.field.roster[11] = {1u, 10u, 640u};
+    next_state.session.action = captain::ActionContext{};
+    next_state.session.action->action = 0u;
+    next_state.session.action->power = 245u;
+    next_state.session.action->move_flags = 1u;
+
+    std::vector<captain::MatchEvent> events{
+        {{captain::ControlPresentationKind::script, 49u}},
+        {{captain::ControlPresentationKind::script, 50u}},
+        {{captain::ControlPresentationKind::script, 10u}},
+        {{captain::ControlPresentationKind::script, 12u}},
+        {{captain::ControlPresentationKind::script, 48u}},
+    };
+
+    captain::ClassicDuelCutInPresenter presenter;
+    CHECK(!presenter.active());
+    presenter.observe_step(events, prev_state, next_state, &live_mixer);
+    CHECK(presenter.active());
+    CHECK(presenter.active_beat_kind() == captain::ClassicDuelCutInBeatKind::shot_windup);
+    CHECK(presenter.active_script_id() == 49u);
+    CHECK(presenter.queued_count() == 4u);
+    CHECK(live_mixer.active_sfx_count() >= 1u);
+
+    // Zero simulation mutation check: next_state fields unchanged.
+    CHECK(next_state.last_sequence == 11u);
+    CHECK(next_state.session.current.field.ball_owner == 10u);
+    CHECK(next_state.session.current.field.roster[10].stamina == 760u);
+
+    // EN vs AR(RTL) mirroring & transliterated Arabic player name defaults.
+    const auto v_en = presenter.build_view(captain::ClassicLanguage::english);
+    const auto v_ar = presenter.build_view(captain::ClassicLanguage::arabic);
+    const auto v_ja = presenter.build_view(captain::ClassicLanguage::japanese);
+    CHECK(v_en.active && !v_en.right_to_left && v_en.attacker_on_display_left);
+    CHECK(!v_en.display_left.mirror_horizontal && v_en.display_right.mirror_horizontal);
+    CHECK(v_en.display_left.is_attacker && !v_en.display_right.is_attacker);
+    CHECK(v_en.is_special_move && !v_en.special_move_badge.empty());
+
+    CHECK(v_ar.active && v_ar.right_to_left && !v_ar.attacker_on_display_left);
+    CHECK(!v_ar.display_left.mirror_horizontal && v_ar.display_right.mirror_horizontal);
+    CHECK(!v_ar.display_left.is_attacker && v_ar.display_right.is_attacker);
+    CHECK(v_ar.display_right.name.find(L"\u0627\u0644\u0644\u0627\u0639\u0628") != std::wstring::npos);
+    const captain::ClassicNameBankOverride ar_names{
+        {std::uint8_t{10u}, L"\u062A\u0633\u0648\u0628\u0627\u0633\u0627"},
+        {std::uint8_t{1u}, L"\u0648\u0627\u0643\u0627\u0628\u0627\u064A\u0627\u0634\u064A"},
+    };
+    const auto v_ar_custom = presenter.build_view(captain::ClassicLanguage::arabic, &ar_names);
+    CHECK(v_ar_custom.display_right.name == L"\u062A\u0633\u0648\u0628\u0627\u0633\u0627");
+    CHECK(v_ar_custom.display_left.name == L"\u0648\u0627\u0643\u0627\u0628\u0627\u064A\u0627\u0634\u064A");
+
+    CHECK(v_ja.active && !v_ja.right_to_left && v_ja.attacker_on_display_left);
+    CHECK(!v_ja.beat_badge.empty() && !v_ja.headline.empty() && !v_ja.controls_hint.empty());
+
+    // Tab speed mode (1x -> 2x) doubles tick progress and skip_beat advances through queued script 50 -> 10 -> 12 -> 48.
+    CHECK(presenter.speed_mode() == captain::ClassicDialogueSpeedMode::normal_1x);
+    presenter.cycle_speed_mode();
+    CHECK(presenter.speed_mode() == captain::ClassicDialogueSpeedMode::fast_2x);
+    CHECK(presenter.build_view(captain::ClassicLanguage::english).speed_badge == L"2x");
+    CHECK(presenter.tick(&silent_mixer));
+    CHECK(presenter.build_view(captain::ClassicLanguage::english).elapsed_frames == 2u);
+
+    CHECK(presenter.skip_beat(&silent_mixer));
+    CHECK(presenter.active_beat_kind() == captain::ClassicDuelCutInBeatKind::shot_approach && presenter.active_script_id() == 50u);
+    CHECK(presenter.skip_beat(&silent_mixer));
+    CHECK(presenter.active_beat_kind() == captain::ClassicDuelCutInBeatKind::keeper_duel && presenter.active_script_id() == 10u);
+    CHECK(presenter.skip_beat(&silent_mixer));
+    CHECK(presenter.active_beat_kind() == captain::ClassicDuelCutInBeatKind::stunned_keeper && presenter.active_script_id() == 12u);
+    CHECK(presenter.current_screen_fx().flash_active());
+    CHECK(presenter.skip_beat(&silent_mixer));
+    CHECK(presenter.active_beat_kind() == captain::ClassicDuelCutInBeatKind::goal_celebration && presenter.active_script_id() == 48u);
+    CHECK(presenter.current_screen_fx().flash_active());
+
+    // Headless silent mixer produces zero PCM output even when cues trigger.
+    const auto pcm = silent_mixer.render_frames(128u);
+    bool all_zero = true;
+    for (const auto sample : pcm) {
+        if (sample != 0) {
+            all_zero = false;
+            break;
+        }
+    }
+    CHECK(all_zero);
+
+    // Tab to instant clears active non-preview beat immediately; preview locks deterministically at showcase frame.
+    presenter.cycle_speed_mode();
+    CHECK(presenter.speed_mode() == captain::ClassicDialogueSpeedMode::instant);
+    CHECK(!presenter.active());
+
+    presenter.set_preview_beat(captain::ClassicDuelCutInBeatKind::keeper_outlet, next_state);
+    CHECK(presenter.preview_active() && presenter.active_beat_kind() == captain::ClassicDuelCutInBeatKind::keeper_outlet);
+    CHECK(presenter.active_script_id() == 58u);
+    CHECK(presenter.build_view(captain::ClassicLanguage::english).elapsed_frames == captain::ClassicDuelCutInPresenter::kPreviewShowcaseFrame);
+    CHECK(!presenter.tick(&silent_mixer));
+    CHECK(presenter.skip_all() && !presenter.active());
+
+    // Interactive menu helper protects human input phases.
+    next_state.session.phase = captain::FieldSessionPhase::human_action_menu;
+    CHECK(captain::classic_duel_cutin_has_interactive_menu(next_state.session));
+    next_state.session.phase = captain::FieldSessionPhase::shot_flight_pending;
+    CHECK(!captain::classic_duel_cutin_has_interactive_menu(next_state.session));
+}
+
 } // namespace
 
 int main() {
@@ -4034,6 +4183,7 @@ int main() {
         test_block96_save_slot_badges_and_lineup_footer();
         test_block98_rival_intro_difficulty_effect_pill();
         test_block100_post_match_milestone_badges();
+        test_duel_cutin_presenter_and_sfx();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
