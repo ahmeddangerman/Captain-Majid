@@ -91,6 +91,7 @@ struct Options {
     bool save_browser=false;
     bool replay_theater=false;
     bool help_card=false;
+    bool stats_drawer=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -136,6 +137,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--help-card" && !result.help_card) {
             result.help_card=true;
+            continue;
+        }
+        if(option=="--stats-drawer" && !result.stats_drawer) {
+            result.stats_drawer=true;
             continue;
         }
         if(i==argc)throw std::invalid_argument("Missing value for "+option);
@@ -570,6 +575,8 @@ void load(Match& match,const Options& options) {
         (void)match.extras.open_replay_theater(match.state,match.language);
     } else if(options.help_card) {
         match.extras.mutable_keybind_help().open();
+    } else if(options.stats_drawer) {
+        match.extras.mutable_stats_drawer().open();
     }
     if(!options.watch && match.mod_manager.has_scripts()) {
         (void)fire_classic_mod_hook(match,agy::ScriptHook::on_kickoff,classic_period_number(match.state,match.flow));
@@ -1954,12 +1961,13 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,help.title_text(match.language),"KEYBIND & REBIND (F1)",
                          bx+14,by+10,bw-28,24,18,gold,true,rtl,true,false);
         const auto rows=help.build_rows(&match.input_map,&match.extras.custom_keybinds(),match.language);
-        const int row_h=25,key_w=134;
+        const int row_h=25,key_w=122,pad_w=94;
         for(std::size_t idx=0;idx<rows.size() && idx<9u;++idx) {
             const int ry=by+38+static_cast<int>(idx)*row_h;
             const int kx=rtl ? (bx+bw-14-key_w) : (bx+14);
-            const int ax=rtl ? (bx+14) : (bx+14+key_w+10);
-            const int aw=bw-28-key_w-10;
+            const int px=rtl ? (kx-4-pad_w) : (kx+key_w+4);
+            const int ax=rtl ? (bx+14) : (px+pad_w+8);
+            const int aw=bw-28-key_w-pad_w-12;
             const bool sel=rows[idx].selected;
             const bool wait_key=sel && help.listening();
             const SDL_Color kfill=wait_key ? SDL_Color{96,52,28,255} : (sel ? SDL_Color{44,88,112,255} : SDL_Color{28,62,82,255});
@@ -1967,6 +1975,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             fill(renderer,kx,ry+2,key_w,row_h-4,kfill);
             outline(renderer,{kx,ry+2,key_w,row_h-4},kfg);
             cache.draw_label(renderer,rows[idx].key_label,"Key",kx+4,ry+3,key_w-8,row_h-7,11,kfg,true,false,true,false);
+            fill(renderer,px,ry+2,pad_w,row_h-4,SDL_Color{22,72,62,255});
+            outline(renderer,{px,ry+2,pad_w,row_h-4},SDL_Color{130,214,178,255});
+            cache.draw_label(renderer,rows[idx].gamepad_label,"Pad",px+3,ry+3,pad_w-6,row_h-7,10,
+                             SDL_Color{185,240,214,255},true,rtl,true,false);
             const auto act_txt=sel ? classic_menu_item_text(rows[idx].action_label,true,match.language) : rows[idx].action_label;
             cache.draw_label(renderer,act_txt,"Action",ax,ry+3,aw,row_h-7,12,sel ? kfg : paper,sel,rtl,false,false);
         }
@@ -1977,6 +1989,60 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                          "Up/Dn Select | Enter Rebind | Del Reset | F1/Esc Close | F2 Lang",
                          bx+14,by+bh-22,bw-28,16,11,SDL_Color{187,212,198,255},false,rtl,true,false);
     }
+    if(match.extras.stats_drawer().active()) {
+        const auto snap=match.extras.stats_drawer().build_snapshot(state,match.stats,match.flow,match.language);
+        const int bx=pitch.x+16,by=pitch.y+10,bw=pitch.w-32,bh=pitch.h-20;
+        fill(renderer,bx,by,bw,bh,ink);
+        outline(renderer,{bx,by,bw,bh},gold);
+        outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
+        cache.draw_label(renderer,snap.title,"MATCH STATS & CAMPAIGN (F12)",
+                         bx+14,by+8,bw-28,22,16,gold,true,rtl,true,false);
+        cache.draw_label(renderer,snap.campaign_line,"Stage Campaign",
+                         bx+16,by+32,bw-32,18,12,paper,true,rtl,true,false);
+        cache.draw_label(renderer,snap.xp_line,"XP & Clock",
+                         bx+16,by+50,bw-32,16,11,SDL_Color{185,224,202,255},false,rtl,true,false);
+        const int col_w=104;
+        const int hx=rtl ? (bx+bw-18-col_w) : (bx+18);
+        const int ax=rtl ? (bx+18) : (bx+bw-18-col_w);
+        const int mid_x=bx+18+col_w+6;
+        const int mid_w=bw-36-col_w*2-12;
+        cache.draw_label(renderer,snap.home_header,"HOME",hx,by+72,col_w,18,12,SDL_Color{122,208,248,255},true,rtl,true,false);
+        cache.draw_label(renderer,snap.away_header,"AWAY",ax,by+72,col_w,18,12,SDL_Color{255,156,144,255},true,rtl,true,false);
+        cache.draw_label(renderer,snap.stamina_label,"Avg Stamina",mid_x,by+72,mid_w,18,11,gold,true,rtl,true,false);
+        const int sy=by+92,bar_h=8;
+        fill(renderer,hx,sy,col_w,bar_h,SDL_Color{24,44,58,255});
+        fill(renderer,hx,sy,(col_w*static_cast<int>(snap.home_stamina_pct))/100,bar_h,SDL_Color{84,196,154,255});
+        outline(renderer,{hx,sy,col_w,bar_h},gold);
+        fill(renderer,ax,sy,col_w,bar_h,SDL_Color{24,44,58,255});
+        fill(renderer,ax,sy,(col_w*static_cast<int>(snap.away_stamina_pct))/100,bar_h,SDL_Color{224,112,96,255});
+        outline(renderer,{ax,sy,col_w,bar_h},gold);
+        const std::string avg_s=std::to_string(snap.home_avg_stamina)+" vs "+std::to_string(snap.away_avg_stamina);
+        cache.draw_label(renderer,std::wstring(avg_s.begin(),avg_s.end()),avg_s,
+                         mid_x,sy-4,mid_w,16,10,paper,false,false,true,false);
+        const int row_h=24;
+        for(std::size_t idx=0;idx<snap.rows.size() && idx<6u;++idx) {
+            const int ry=by+110+static_cast<int>(idx)*row_h;
+            fill(renderer,bx+16,ry,bw-32,row_h-3,SDL_Color{22,48,64,255});
+            const int bar_y=ry+row_h-7;
+            const int bar_w=bw-40;
+            const int h_bw=(bar_w*static_cast<int>(snap.rows[idx].home_pct))/100;
+            if(rtl) {
+                fill(renderer,bx+20,bar_y,bar_w-h_bw,2,SDL_Color{218,108,94,255});
+                fill(renderer,bx+20+(bar_w-h_bw),bar_y,h_bw,2,SDL_Color{92,196,240,255});
+            } else {
+                fill(renderer,bx+20,bar_y,h_bw,2,SDL_Color{92,196,240,255});
+                fill(renderer,bx+20+h_bw,bar_y,bar_w-h_bw,2,SDL_Color{218,108,94,255});
+            }
+            cache.draw_label(renderer,snap.rows[idx].home_val,ascii_text(snap.rows[idx].home_val),
+                             hx,ry+1,col_w,16,12,SDL_Color{142,218,255,255},true,false,true,false);
+            cache.draw_label(renderer,snap.rows[idx].label,"Stat",
+                             mid_x,ry+1,mid_w,16,11,paper,false,rtl,true,false);
+            cache.draw_label(renderer,snap.rows[idx].away_val,ascii_text(snap.rows[idx].away_val),
+                             ax,ry+1,col_w,16,12,SDL_Color{255,168,156,255},true,false,true,false);
+        }
+        cache.draw_label(renderer,snap.controls_hint,"F12 / Esc Close | F2 Lang",
+                         bx+14,by+bh-22,bw-28,16,11,SDL_Color{187,212,198,255},false,rtl,true,false);
+    }
     if(match.extras.is_rewinding()) {
         const auto rbadge=pick_wide(match.language,L"INSTANT REPLAY",L"\u0625\u0639\u0627\u062F\u0629 \u0641\u0648\u0631\u064A\u0629",L"\u30EA\u30D7\u30EC\u30A4");
         fill(renderer,pitch.x+pitch.w-162,pitch.y+8,154,24,ink);
@@ -1985,7 +2051,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if((paused && !match.story.active() && !match.extras.frontend_active() &&
         !match.extras.save_browser().active() && !match.extras.replay_theater().active() &&
-        !match.extras.keybind_help().active()) || !message.empty()) {
+        !match.extras.keybind_help().active() && !match.extras.stats_drawer().active()) || !message.empty()) {
         fill(renderer,0,664,width,56,ink);
         const std::wstring wmsg=message.empty()
             ? (std::wstring(classic_banner_text(ClassicBannerKind::paused,match.language))+L" - "+
@@ -2201,6 +2267,7 @@ int play(const Options& options,Match& match) {
                 const auto sc=event.key.keysym.scancode;
                 if(sc==SDL_SCANCODE_F1) {
                     match.extras.mutable_save_browser().close();
+                    match.extras.mutable_stats_drawer().close();
                     if(auto live=match.extras.close_replay_theater()) {
                         match.state=*live;
                         sync_classic_match_flow(match.state,match.flow);
@@ -2212,7 +2279,22 @@ int play(const Options& options,Match& match) {
                     redraw=true;
                     continue;
                 }
+                if(sc==SDL_SCANCODE_F12) {
+                    match.extras.mutable_save_browser().close();
+                    match.extras.mutable_keybind_help().close();
+                    if(auto live=match.extras.close_replay_theater()) {
+                        match.state=*live;
+                        sync_classic_match_flow(match.state,match.flow);
+                    }
+                    match.extras.mutable_stats_drawer().toggle();
+                    clear_classic_sdl_keys(match,input);
+                    if(match.extras.stats_drawer().active())ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+                    else ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
+                    redraw=true;
+                    continue;
+                }
                 if(sc==SDL_SCANCODE_F11) {
+                    match.extras.mutable_stats_drawer().close();
                     if(auto live=match.extras.toggle_replay_theater(match.state,match.language)) {
                         match.state=*live;
                         sync_classic_match_flow(match.state,match.flow);
@@ -2220,6 +2302,16 @@ int play(const Options& options,Match& match) {
                     } else {
                         clear_classic_sdl_keys(match,input);
                         ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+                    }
+                    redraw=true;
+                    continue;
+                }
+                if(match.extras.stats_drawer().active()) {
+                    if(sc==SDL_SCANCODE_F2) {
+                        match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
+                    } else if(sc==SDL_SCANCODE_ESCAPE) {
+                        match.extras.mutable_stats_drawer().close();
+                        ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
                     }
                     redraw=true;
                     continue;
@@ -2295,6 +2387,7 @@ int play(const Options& options,Match& match) {
                 }
                 if(sc==SDL_SCANCODE_F10) {
                     match.extras.mutable_keybind_help().close();
+                    match.extras.mutable_stats_drawer().close();
                     if(auto live=match.extras.close_replay_theater()) {
                         match.state=*live;
                         sync_classic_match_flow(match.state,match.flow);
@@ -2544,7 +2637,9 @@ int play(const Options& options,Match& match) {
             }
             (void)input.take(match.state);
             redraw=true;
-        } else if(!replay && !input.paused && (match.extras.save_browser().active() || match.extras.keybind_help().active())) {
+        } else if(!replay && !input.paused &&
+                  (match.extras.save_browser().active() || match.extras.keybind_help().active() ||
+                   match.extras.stats_drawer().active())) {
             (void)input.take(match.state);
         } else if(!replay && !input.paused && (paced.logic_steps>0u || (had_fx && paced.nmi_frames>0u))) {
             if(had_fx && paced.nmi_frames>0u) {
@@ -2555,7 +2650,8 @@ int play(const Options& options,Match& match) {
             }
             for(unsigned step=0;step<paced.logic_steps && !stopped;++step) {
                 if(match.story.active() || match.extras.frontend_active() || match.extras.save_browser().active() ||
-                   match.extras.replay_theater().active() || match.extras.keybind_help().active()) {
+                   match.extras.replay_theater().active() || match.extras.keybind_help().active() ||
+                   match.extras.stats_drawer().active()) {
                     (void)input.take(match.state);
                     redraw=true;
                 } else if(tactics_active(match) || match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {

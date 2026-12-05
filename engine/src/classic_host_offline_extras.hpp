@@ -4,6 +4,7 @@
 #include "captain/classic_agy_frontend_shell.hpp"
 #include "captain/classic_agy_input_map.hpp"
 #include "captain/classic_agy_match_flow.hpp"
+#include "captain/classic_agy_match_stats.hpp"
 #include "captain/classic_agy_replay_theater.hpp"
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
@@ -422,6 +423,7 @@ public:
     struct Row {
         std::wstring key_label{};
         std::wstring action_label{};
+        std::wstring gamepad_label{};
         bool rebindable = false;
         bool selected = false;
     };
@@ -441,6 +443,44 @@ private:
     bool listening_ = false;
     std::size_t cursor_ = 0u;
     std::wstring status_message_{};
+};
+
+class ClassicStatsDrawerOverlay {
+public:
+    struct Row {
+        std::wstring label{};
+        std::wstring home_val{};
+        std::wstring away_val{};
+        std::uint8_t home_pct = 50u;
+    };
+
+    struct Snapshot {
+        std::wstring title{};
+        std::wstring campaign_line{};
+        std::wstring xp_line{};
+        std::wstring home_header{};
+        std::wstring away_header{};
+        std::wstring stamina_label{};
+        std::uint16_t home_avg_stamina = 0u;
+        std::uint16_t away_avg_stamina = 0u;
+        std::uint8_t home_stamina_pct = 0u;
+        std::uint8_t away_stamina_pct = 0u;
+        std::vector<Row> rows{};
+        std::wstring controls_hint{};
+    };
+
+    bool active() const noexcept { return active_; }
+    void open() noexcept { active_ = true; }
+    void close() noexcept { active_ = false; }
+    void toggle() noexcept { active_ = !active_; }
+
+    Snapshot build_snapshot(const MatchRuntimeState& state,
+                            const ClassicMatchStats& stats,
+                            const ClassicMatchFlowState& flow,
+                            ClassicLanguage lang) const;
+
+private:
+    bool active_ = false;
 };
 
 class ClassicSaveBrowserOverlay {
@@ -1197,6 +1237,9 @@ public:
     const ClassicKeybindHelpOverlay& keybind_help() const noexcept { return keybind_help_; }
     ClassicKeybindHelpOverlay& mutable_keybind_help() noexcept { return keybind_help_; }
 
+    const ClassicStatsDrawerOverlay& stats_drawer() const noexcept { return stats_drawer_; }
+    ClassicStatsDrawerOverlay& mutable_stats_drawer() noexcept { return stats_drawer_; }
+
     const ClassicHostCustomKeybinds& custom_keybinds() const noexcept { return custom_keybinds_; }
     ClassicHostCustomKeybinds& mutable_custom_keybinds() noexcept { return custom_keybinds_; }
 
@@ -1322,6 +1365,7 @@ private:
     ClassicSaveBrowserOverlay save_browser_{};
     ClassicReplayTheaterOverlay replay_theater_{};
     ClassicKeybindHelpOverlay keybind_help_{};
+    ClassicStatsDrawerOverlay stats_drawer_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     std::uint8_t selected_stage_ = 0u;
     bool frontend_active_ = false;
@@ -1808,23 +1852,50 @@ inline std::vector<ClassicKeybindHelpOverlay::Row> ClassicKeybindHelpOverlay::bu
 
     return {
         {slot_badge(0u, confirm_k + L" / Enter"), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Confirm / Pass / Shoot", L"\u062A\u0623\u0643\u064A\u062F / \u062A\u0645\u0631\u064A\u0631 / \u062A\u0633\u062F\u064A\u062F", L"\u6C7A\u5B9A / \u30D1\u30B9 / \u30B7\u30E5\u30FC\u30C8")), true, cursor_ == 0u},
+            lang, L"Confirm / Pass / Shoot", L"\u062A\u0623\u0643\u064A\u062F / \u062A\u0645\u0631\u064A\u0631 / \u062A\u0633\u062F\u064A\u062F", L"\u6C7A\u5B9A / \u30D1\u30B9 / \u30B7\u30E5\u30FC\u30C8")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Pad: A", L"\u064A\u062F: \u202AA\u202C", L"\u30D1\u30C3\u30C9: A")),
+            true, cursor_ == 0u},
         {slot_badge(1u, cancel_k + L" / Bksp"), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Action menu / Cancel / Back", L"\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0623\u0648\u0627\u0645\u0631 / \u0625\u0644\u063A\u0627\u0621 / \u0631\u062C\u0648\u0639", L"\u30B3\u30DE\u30F3\u30C9 / \u623B\u308B")), true, cursor_ == 1u},
+            lang, L"Action menu / Cancel / Back", L"\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0623\u0648\u0627\u0645\u0631 / \u0625\u0644\u063A\u0627\u0621 / \u0631\u062C\u0648\u0639", L"\u30B3\u30DE\u30F3\u30C9 / \u623B\u308B")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Pad: B", L"\u064A\u062F: \u202AB\u202C", L"\u30D1\u30C3\u30C9: B")),
+            true, cursor_ == 1u},
         {slot_badge(2u, pause_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Pause / Resume match", L"\u0625\u064A\u0642\u0627\u0641 \u0645\u0624\u0642\u062A / \u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u4E00\u6642\u505C\u6B62 / \u518D\u958B")), true, cursor_ == 2u},
+            lang, L"Pause / Resume match", L"\u0625\u064A\u0642\u0627\u0641 \u0645\u0624\u0642\u062A / \u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u4E00\u6642\u505C\u6B62 / \u518D\u958B")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Pad: Start", L"\u064A\u062F: \u202AStart\u202C", L"\u30D1\u30C3\u30C9: Start")),
+            true, cursor_ == 2u},
         {slot_badge(3u, speed_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Speed / Tactics Tab", L"\u0627\u0644\u0633\u0631\u0639\u0629 / \u062A\u0628\u0648\u064A\u0628 \u0627\u0644\u062E\u0637\u0637", L"\u901F\u5EA6 / \u4F5C\u6226\u30BF\u30D6")), true, cursor_ == 3u},
+            lang, L"Speed / Tactics Tab", L"\u0627\u0644\u0633\u0631\u0639\u0629 / \u062A\u0628\u0648\u064A\u0628 \u0627\u0644\u062E\u0637\u0637", L"\u901F\u5EA6 / \u4F5C\u6226\u30BF\u30D6")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Pad: Back", L"\u064A\u062F: \u202ABack\u202C", L"\u30D1\u30C3\u30C9: Back")),
+            true, cursor_ == 3u},
         {slot_badge(4u, tactics_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Open Tactics overlay", L"\u0641\u062A\u062D \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u062E\u0637\u0637", L"\u4F5C\u6226\u30E1\u30CB\u30E5\u30FC")), true, cursor_ == 4u},
+            lang, L"Open Tactics overlay", L"\u0641\u062A\u062D \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u062E\u0637\u0637", L"\u4F5C\u6226\u30E1\u30CB\u30E5\u30FC")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Pad: LB", L"\u064A\u062F: \u202ALB\u202C", L"\u30D1\u30C3\u30C9: LB")),
+            true, cursor_ == 4u},
         {slot_badge(5u, password_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"NES Password overlay", L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0623\u0635\u0644\u064A\u0629", L"\u30D1\u30B9\u30EF\u30FC\u30C9\u753B\u9762")), true, cursor_ == 5u},
+            lang, L"NES Password overlay", L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0623\u0635\u0644\u064A\u0629", L"\u30D1\u30B9\u30EF\u30FC\u30C9\u753B\u9762")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Pad: RB", L"\u064A\u062F: \u202ARB\u202C", L"\u30D1\u30C3\u30C9: RB")),
+            true, cursor_ == 5u},
         {L"F1 / F2 / M", std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Keybinds / EN-AR-JA / Mute", L"\u0627\u0644\u0623\u0632\u0631\u0627\u0631 / \u0627\u0644\u0644\u063A\u0629 / \u0643\u062A\u0645 \u0627\u0644\u0635\u0648\u062A", L"\u30D8\u30EB\u30D7 / \u8A00\u8A9E / \u30DF\u30E5\u30FC\u30C8")), false, false},
+            lang, L"Keybinds / EN-AR-JA / Mute", L"\u0627\u0644\u0623\u0632\u0631\u0627\u0631 / \u0627\u0644\u0644\u063A\u0629 / \u0643\u062A\u0645 \u0627\u0644\u0635\u0648\u062A", L"\u30D8\u30EB\u30D7 / \u8A00\u8A9E / \u30DF\u30E5\u30FC\u30C8")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"D-Pad: Move", L"\u0623\u0633\u0647\u0645 \u0627\u0644\u064A\u062F: \u062A\u062D\u0631\u0643", L"\u5341\u5B57\u30AD\u30FC: \u79FB\u52D5")),
+            false, false},
         {L"F5 / F9 / F10", std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Quick save / Quick load / 8-Slot browser", L"\u062D\u0641\u0638 \u0633\u0631\u064A\u0639 / \u062A\u062D\u0645\u064A\u0644 / 8 \u062E\u0627\u0646\u0627\u062A", L"\u4FDD\u5B58 / \u8AAD\u8FBC / 8\u30B9\u30ED\u30C3\u30C8")), false, false},
-        {L"F6 / F8 / F11", std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Shader / Instant replay / Replay theater", L"\u0627\u0644\u0645\u0638\u0647\u0631 / \u0625\u0639\u0627\u062F\u0629 \u0641\u0648\u0631\u064A\u0629 / \u0645\u0633\u0631\u062D \u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u30B7\u30A7\u30FC\u30C0\u30FC / \u30EA\u30D7\u30EC\u30A4 / \u30B7\u30A2\u30BF\u30FC")), false, false},
+            lang, L"Quick save / Quick load / 8-Slot browser", L"\u062D\u0641\u0638 \u0633\u0631\u064A\u0639 / \u062A\u062D\u0645\u064A\u0644 / 8 \u062E\u0627\u0646\u0627\u062A", L"\u4FDD\u5B58 / \u8AAD\u8FBC / 8\u30B9\u30ED\u30C3\u30C8")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"XInput Auto", L"\u064A\u062F \u202AXInput\u202C \u062A\u0644\u0642\u0627\u0626\u064A", L"XInput\u81EA\u52D5")),
+            false, false},
+        {L"F6 / F11 / F12", std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Shader / Replay theater / Match stats", L"\u0627\u0644\u0645\u0638\u0647\u0631 / \u0645\u0633\u0631\u062D \u0627\u0644\u0625\u0639\u0627\u062F\u0629 / \u0627\u0644\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A", L"\u30B7\u30A7\u30FC\u30C0\u30FC / \u30B7\u30A2\u30BF\u30FC / \u7D71\u8A08")),
+            std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Start+Back: Help", L"\u202AStart+Back\u202C: \u0645\u0633\u0627\u0639\u062F\u0629", L"Start+Back: \u30D8\u30EB\u30D7")),
+            false, false},
     };
 }
 
@@ -2161,6 +2232,113 @@ inline ClassicPostMatchCampaignSummary build_classic_post_match_campaign_summary
                                   next_ratio;
         }
     }
+    return out;
+}
+
+inline ClassicStatsDrawerOverlay::Snapshot ClassicStatsDrawerOverlay::build_snapshot(
+    const MatchRuntimeState& state,
+    const ClassicMatchStats& stats,
+    const ClassicMatchFlowState& flow,
+    ClassicLanguage lang) const {
+    Snapshot out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    const auto ratio_pct = [](unsigned h, unsigned a) -> std::uint8_t {
+        if (h == 0u && a == 0u) {
+            return 50u;
+        }
+        return static_cast<std::uint8_t>((h * 100u) / (h + a));
+    };
+
+    out.title = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"MATCH STATS & CAMPAIGN (F12)",
+        L"\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629 \u0648\u0627\u0644\u062D\u0645\u0644\u0629 (\u202AF12\u202C)",
+        L"\u8A66\u5408\u7D71\u8A08\u30FB\u30AD\u30E3\u30F3\u30DA\u30FC\u30F3 (F12)"));
+
+    const auto camp = build_classic_post_match_campaign_summary(state, flow, lang);
+    out.campaign_line = camp.stage_line + L"  \u00B7  " + camp.rival_line;
+    out.xp_line = camp.xp_line + L"  \u00B7  " +
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Clock ", L"\u0627\u0644\u0648\u0642\u062A ", L"\u6642\u9593 ")) +
+        rtl_wrap(std::to_wstring(state.session.current.clock.remaining));
+
+    out.home_header = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang, L"HOME", L"\u0627\u0644\u0645\u0646\u062A\u062E\u0628", L"\u5473\u65B9"));
+    out.away_header = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang, L"AWAY", L"\u0627\u0644\u062E\u0635\u0645", L"\u76F8\u624B"));
+    out.stamina_label = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang, L"Team Avg Stamina", L"\u0645\u062A\u0648\u0633\u0637 \u0627\u0644\u0644\u064A\u0627\u0642\u0629", L"\u5E73\u5747\u30AC\u30C3\u30C4"));
+
+    const auto& roster = state.session.current.field.roster;
+    std::uint32_t sum_h = 0u, sum_a = 0u;
+    for (std::size_t i = 0u; i < 11u; ++i) {
+        sum_h += roster[i].stamina;
+        sum_a += roster[11u + i].stamina;
+    }
+    out.home_avg_stamina = static_cast<std::uint16_t>(sum_h / 11u);
+    out.away_avg_stamina = static_cast<std::uint16_t>(sum_a / 11u);
+    const unsigned stam_ref = std::max<unsigned>({600u, out.home_avg_stamina, out.away_avg_stamina});
+    out.home_stamina_pct = static_cast<std::uint8_t>(std::min<unsigned>(100u, (out.home_avg_stamina * 100u) / stam_ref));
+    out.away_stamina_pct = static_cast<std::uint8_t>(std::min<unsigned>(100u, (out.away_avg_stamina * 100u) / stam_ref));
+
+    const auto& hs = stats.teams[0];
+    const auto& as = stats.teams[1];
+    const unsigned h_goals = std::max<unsigned>(hs.goals, state.session.score ? state.session.score->left_goals : 0u);
+    const unsigned a_goals = std::max<unsigned>(as.goals, state.session.score ? state.session.score->right_goals : 0u);
+    const unsigned h_pos = classic_possession_percent(stats, 0u);
+    const unsigned a_pos = classic_possession_percent(stats, 11u);
+
+    out.rows.push_back({
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Goals", L"\u0627\u0644\u0623\u0647\u062F\u0627\u0641", L"\u5F97\u70B9")),
+        rtl_wrap(std::to_wstring(h_goals)),
+        rtl_wrap(std::to_wstring(a_goals)),
+        ratio_pct(h_goals, a_goals),
+    });
+    out.rows.push_back({
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Shots / On Target", L"\u0627\u0644\u062A\u0633\u062F\u064A\u062F\u0627\u062A / \u0639\u0644\u0649 \u0627\u0644\u0645\u0631\u0645\u0649", L"\u30B7\u30E5\u30FC\u30C8 / \u67A0\u5185")),
+        rtl_wrap(std::to_wstring(hs.shots) + L"/" + std::to_wstring(hs.shots_on_target)),
+        rtl_wrap(std::to_wstring(as.shots) + L"/" + std::to_wstring(as.shots_on_target)),
+        ratio_pct(hs.shots, as.shots),
+    });
+    out.rows.push_back({
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Passes (Ok/Att)", L"\u0627\u0644\u062A\u0645\u0631\u064A\u0631\u0627\u062A (\u0646\u0627\u062C\u062D/\u0643\u0644\u064A)", L"\u30D1\u30B9 (\u6210\u529F/\u5168)")),
+        rtl_wrap(std::to_wstring(hs.passes_completed) + L"/" + std::to_wstring(hs.passes_attempted)),
+        rtl_wrap(std::to_wstring(as.passes_completed) + L"/" + std::to_wstring(as.passes_attempted)),
+        ratio_pct(hs.passes_completed, as.passes_completed),
+    });
+    out.rows.push_back({
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Tackles / Interceptions", L"\u0627\u0644\u0627\u0641\u062A\u0643\u0627\u0643 / \u0627\u0644\u0627\u0639\u062A\u0631\u0627\u0636", L"\u30AB\u30C3\u30C8 / \u596A\u53D6")),
+        rtl_wrap(std::to_wstring(hs.interceptions)),
+        rtl_wrap(std::to_wstring(as.interceptions)),
+        ratio_pct(hs.interceptions, as.interceptions),
+    });
+    out.rows.push_back({
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Special Moves", L"\u0627\u0644\u062D\u0631\u0643\u0627\u062A \u0627\u0644\u062E\u0627\u0635\u0629", L"\u5FC5\u6BBA\u6280")),
+        rtl_wrap(std::to_wstring(hs.special_moves)),
+        rtl_wrap(std::to_wstring(as.special_moves)),
+        ratio_pct(hs.special_moves, as.special_moves),
+    });
+    out.rows.push_back({
+        std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Possession", L"\u0627\u0644\u0627\u0633\u062A\u062D\u0648\u0627\u0630", L"\u652F\u914D\u7387")),
+        rtl_wrap(std::to_wstring(h_pos) + L"%"),
+        rtl_wrap(std::to_wstring(a_pos) + L"%"),
+        static_cast<std::uint8_t>(std::min<unsigned>(100u, h_pos)),
+    });
+
+    out.controls_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"F12 / Esc Close  \u00B7  F2 Language",
+        L"F12 / Esc \u0625\u063A\u0644\u0627\u0642  \u00B7  F2 \u0644\u063A\u0629",
+        L"F12 / Esc \u9589\u3058\u308B  \u00B7  F2 \u8A00\u8A9E"));
     return out;
 }
 

@@ -574,6 +574,22 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     sync_telemetry_on_load(*match);
     require(match->state.session.experience && match->state.session.experience->opponent_stage==16u,
             "Frontend launch did not initialize stage 17 session");
+    match->extras.close_frontend_shell();
+
+    // 3. F12 Match Stats & Campaign Progress Drawer renders cleanly in Arabic RTL & English.
+    match->stats.teams[0].goals=2u;
+    match->stats.teams[0].shots=4u;
+    match->stats.teams[0].shots_on_target=3u;
+    match->stats.teams[0].passes_attempted=9u;
+    match->stats.teams[0].passes_completed=7u;
+    match->stats.teams[0].special_moves=2u;
+    match->stats.teams[0].possession_ticks=65u;
+    match->stats.teams[1].possession_ticks=35u;
+    match->language=ClassicLanguage::arabic;
+    match->extras.mutable_stats_drawer().open();
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,160,930,570,gold),"F12 stats drawer did not draw in SDL");
+    match->extras.mutable_stats_drawer().close();
 }
 }
 

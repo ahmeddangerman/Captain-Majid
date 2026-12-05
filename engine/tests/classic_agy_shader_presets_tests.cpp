@@ -1141,6 +1141,75 @@ void test_keybind_rebinding_and_frontend_stage_selector() {
     CHECK(jumped.session.experience->campaign == 2u);
 }
 
+void test_stats_drawer_and_keybind_gamepad_labels() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    auto input_map = captain::default_classic_keyboard_map();
+    extras.custom_keybinds().apply_to_input_map(input_map);
+
+    // 1. All 9 rows expose trilingual gamepad/XInput hint labels across EN / AR / JA.
+    for (const auto lang : {captain::ClassicLanguage::english, captain::ClassicLanguage::arabic, captain::ClassicLanguage::japanese}) {
+        const auto rows = extras.keybind_help().build_rows(&input_map, &extras.custom_keybinds(), lang);
+        CHECK(rows.size() == 9u);
+        for (const auto& r : rows) {
+            CHECK(!r.gamepad_label.empty());
+        }
+    }
+    const auto en_rows = extras.keybind_help().build_rows(&input_map, &extras.custom_keybinds(), captain::ClassicLanguage::english);
+    CHECK(en_rows[0].gamepad_label.find(L"A") != std::wstring::npos);
+    CHECK(en_rows[6].gamepad_label.find(L"D-Pad") != std::wstring::npos);
+
+    // 2. ClassicStatsDrawerOverlay toggles cleanly and summarizes stats, stamina, and campaign stage.
+    auto& drawer = extras.mutable_stats_drawer();
+    CHECK(!drawer.active());
+    drawer.toggle();
+    CHECK(drawer.active());
+    drawer.close();
+    CHECK(!drawer.active());
+    drawer.open();
+    CHECK(drawer.active());
+
+    auto st = make_valid_state(77u, 16u, 2u, 1u, 140u);
+    for (std::size_t i = 0u; i < 11u; ++i) {
+        st.session.current.field.roster[i].stamina = 440u;
+        st.session.current.field.roster[11u + i].stamina = 220u;
+    }
+    captain::ClassicMatchStats stats{};
+    stats.teams[0].goals = 2u;
+    stats.teams[0].shots = 5u;
+    stats.teams[0].shots_on_target = 4u;
+    stats.teams[0].passes_attempted = 12u;
+    stats.teams[0].passes_completed = 10u;
+    stats.teams[0].interceptions = 3u;
+    stats.teams[0].special_moves = 2u;
+    stats.teams[0].possession_ticks = 60u;
+    stats.teams[1].goals = 1u;
+    stats.teams[1].shots = 2u;
+    stats.teams[1].shots_on_target = 1u;
+    stats.teams[1].passes_attempted = 8u;
+    stats.teams[1].passes_completed = 5u;
+    stats.teams[1].interceptions = 4u;
+    stats.teams[1].special_moves = 1u;
+    stats.teams[1].possession_ticks = 40u;
+
+    captain::ClassicMatchFlowState flow{};
+    flow.original.stage = 16u;
+
+    const auto snap_en = drawer.build_snapshot(st, stats, flow, captain::ClassicLanguage::english);
+    const auto snap_ar = drawer.build_snapshot(st, stats, flow, captain::ClassicLanguage::arabic);
+    const auto snap_ja = drawer.build_snapshot(st, stats, flow, captain::ClassicLanguage::japanese);
+    CHECK(snap_en.home_avg_stamina == 440u && snap_en.away_avg_stamina == 220u);
+    CHECK(snap_en.home_stamina_pct > snap_en.away_stamina_pct);
+    CHECK(snap_en.rows.size() == 6u && snap_ar.rows.size() == 6u && snap_ja.rows.size() == 6u);
+    CHECK(snap_en.rows[0].home_val == L"2" && snap_en.rows[0].away_val == L"1");
+    CHECK(snap_en.rows[1].home_val == L"5/4");
+    CHECK(snap_en.rows[5].home_val == L"60%" && snap_en.rows[5].away_val == L"40%");
+    CHECK(snap_en.campaign_line.find(L"17/34") != std::wstring::npos);
+    CHECK(snap_ar.title.find(L"F12") != std::wstring::npos);
+    CHECK(!snap_ja.controls_hint.empty());
+}
+
 } // namespace
 
 int main() {
@@ -1158,6 +1227,7 @@ int main() {
         test_post_match_campaign_summary_and_localized_slot_errors();
         test_replay_theater_and_keybind_help_overlays();
         test_keybind_rebinding_and_frontend_stage_selector();
+        test_stats_drawer_and_keybind_gamepad_labels();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
