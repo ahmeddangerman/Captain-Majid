@@ -2600,6 +2600,84 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
         self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "europe_tour")["matched_count"], 7)
         self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "world_youth")["matched_count"], 8)
 
+    def test_block95_portable_mod_zip_export_and_verify(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        before_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+
+        with self.assertRaises(studio.ValidationError):
+            studio.export_mod_pack_zip(kit_dir, kit_dir / "forbidden.zip")
+
+        with tempfile.TemporaryDirectory(prefix="captain_block95_zip_") as tmp:
+            root = Path(tmp)
+            z1 = root / "starter_mod_1.zip"
+            z2 = root / "starter_mod_2.zip"
+            res1 = studio.export_mod_pack_zip(kit_dir, z1)
+            res2 = studio.export_mod_pack_zip(kit_dir, z2)
+            self.assertTrue(res1["ok"])
+            self.assertTrue(z1.is_file())
+            self.assertGreater(res1["entry_count"], 0)
+            self.assertTrue(bool(res1["sha256"]))
+            self.assertEqual(res1["sha256"], res2["sha256"])
+
+            with zipfile.ZipFile(z1, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("EXPORT_AUDIT_REPORT.json", names)
+                self.assertIn("EXPORT_AUDIT_REPORT.md", names)
+                self.assertIn("MOD_RELEASE_SUMMARY.md", names)
+                self.assertIn("SHA256SUMS.txt", names)
+
+            ver = studio.verify_mod_pack_zip(z1)
+            self.assertTrue(ver["valid"], ver.get("formatted_report"))
+            self.assertTrue(ver["ok"])
+            self.assertEqual(ver["sha256"], res1["sha256"])
+            self.assertEqual(ver["entry_count"], res1["entry_count"])
+            self.assertTrue(ver["has_export_audit"])
+            self.assertTrue(ver["has_release_summary"])
+            self.assertGreater(ver["verified_sha256sums"], 0)
+
+            # Tampered member digest vs SHA256SUMS.txt
+            tampered_zip = root / "tampered.zip"
+            with zipfile.ZipFile(z1, "r") as src_zf, zipfile.ZipFile(tampered_zip, "w") as dst_zf:
+                for info in src_zf.infolist():
+                    data = src_zf.read(info.filename)
+                    if info.filename == "README.md":
+                        data = data + b"\nTAMPERED\n"
+                    dst_zf.writestr(info.filename, data)
+            ver_tampered = studio.verify_mod_pack_zip(tampered_zip)
+            self.assertFalse(ver_tampered["valid"])
+            self.assertTrue(len(ver_tampered["errors"]) >= 1)
+
+            # Zip-Slip path traversal
+            slip_zip = root / "zip_slip.zip"
+            with zipfile.ZipFile(z1, "r") as src_zf, zipfile.ZipFile(slip_zip, "w") as dst_zf:
+                for info in src_zf.infolist():
+                    dst_zf.writestr(info.filename, src_zf.read(info.filename))
+                dst_zf.writestr("../evil.txt", b"escape")
+            ver_slip = studio.verify_mod_pack_zip(slip_zip)
+            self.assertFalse(ver_slip["valid"])
+            self.assertTrue(len(ver_slip["errors"]) >= 1)
+
+            # Forbidden .nes extension inside archive
+            nes_zip = root / "forbidden_nes.zip"
+            with zipfile.ZipFile(z1, "r") as src_zf, zipfile.ZipFile(nes_zip, "w") as dst_zf:
+                for info in src_zf.infolist():
+                    dst_zf.writestr(info.filename, src_zf.read(info.filename))
+                dst_zf.writestr("payload.nes", b"NES\x1a")
+            ver_nes = studio.verify_mod_pack_zip(nes_zip)
+            self.assertFalse(ver_nes["valid"])
+            self.assertTrue(len(ver_nes["errors"]) >= 1)
+
+        after_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+        self.assertEqual(before_snapshot, after_snapshot, "Block 95 QA test mutated examples/classic_mod_kit")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
