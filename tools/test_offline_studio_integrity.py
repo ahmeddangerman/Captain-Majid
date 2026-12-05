@@ -685,6 +685,166 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertIn(md_bundle["sha256"], written)
             self.assertIn("## 5. Story Branch & Flowchart Graph", written)
 
+    def test_block55_preflight_checklist_and_starter_workspace_cloner(self) -> None:
+        examples_manifest = REPO_ROOT / "examples" / "classic_mod_kit" / "manifest.json"
+        examples_before = examples_manifest.read_bytes()
+
+        with tempfile.TemporaryDirectory(prefix="captain_b55_preflight_") as tmp:
+            work = Path(tmp)
+
+            # 1. Clone preset workspace ("classic_arabic_dub_kit") with custom project name.
+            dub_ws = work / "cloned_dub_ws"
+            res_dub = studio.clone_starter_kit_workspace(
+                dub_ws,
+                project_name="My Arabic Dub 2026",
+                preset_id="classic_arabic_dub_kit",
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(res_dub["ok"])
+            self.assertEqual(res_dub["project_name"], "My Arabic Dub 2026")
+            self.assertEqual(res_dub["pack_id"], "studio.workspace.my_arabic_dub_2026")
+            self.assertTrue(res_dub["validator_report"]["valid"])
+            self.assertTrue(Path(res_dub["dub_template_csv"]).is_file())
+            self.assertTrue(Path(res_dub["review_csv"]).is_file())
+
+            # 2. Clone examples/classic_mod_kit starter kit cleanly without mutating examples/.
+            starter_ws = work / "cloned_starter_ws"
+            res_starter = studio.clone_starter_kit_workspace(
+                starter_ws,
+                preset_id="classic_mod_kit",
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(res_starter["ok"])
+            self.assertTrue(res_starter["validator_report"]["valid"])
+            self.assertTrue((starter_ws / "manifest.json").is_file())
+            self.assertTrue((starter_ws / "arabic_dub_template.csv").is_file())
+            self.assertTrue((starter_ws / "arabic_moves_and_ui_review.csv").is_file())
+            self.assertEqual(examples_manifest.read_bytes(), examples_before)
+
+            # 3. Path safety & overwrite rejections on clone_starter_kit_workspace.
+            with self.assertRaises(studio.ValidationError):
+                studio.clone_starter_kit_workspace(dub_ws, repo_root=REPO_ROOT)
+            with self.assertRaises(studio.ValidationError):
+                studio.clone_starter_kit_workspace(work / "missing_parent" / "ws", repo_root=REPO_ROOT)
+            with self.assertRaises(studio.ValidationError):
+                studio.clone_starter_kit_workspace("   ", repo_root=REPO_ROOT)
+
+            # 4. Evaluate 8-check preflight checklist on healthy cloned workspace.
+            expected_ids = [
+                "manifest_schema",
+                "arabic_csv_integrity",
+                "dub_readiness",
+                "trilingual_completeness",
+                "asset_health",
+                "audio_pack",
+                "lineup_gk",
+                "story_graph",
+            ]
+            pf_clean = res_dub["preflight"]
+            self.assertEqual([c["id"] for c in pf_clean["checks"]], expected_ids)
+            self.assertEqual([c["index"] for c in pf_clean["checks"]], list(range(1, 9)))
+            self.assertTrue(pf_clean["ok"])
+            self.assertTrue(pf_clean["ready"])
+            self.assertEqual(pf_clean["fail_count"], 0)
+            self.assertIn(pf_clean["overall_status"], ("PASS", "WARN"))
+            by_id = {c["id"]: c for c in pf_clean["checks"]}
+            self.assertEqual(by_id["manifest_schema"]["status"], "PASS")
+            self.assertEqual(by_id["arabic_csv_integrity"]["status"], "PASS")
+            self.assertEqual(by_id["dub_readiness"]["status"], "WARN")
+            self.assertEqual(by_id["audio_pack"]["status"], "PASS")
+            self.assertEqual(by_id["lineup_gk"]["status"], "PASS")
+            self.assertEqual(by_id["story_graph"]["status"], "PASS")
+
+            # 5. Approve one actor dub row and supply a valid 11-player lineup -> dub_readiness leaves WARN if clean.
+            dub_csv_path = dub_ws / "arabic_dub_template.csv"
+            with dub_csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+                dub_rows = list(csv.DictReader(fh))
+            dub_rows[0]["human_arabic_dub"] = "الكابتن ماجد"
+            studio.save_arabic_dub_template_csv(dub_rows, dub_csv_path)
+            valid_lineup = {
+                "team_id": 1,
+                "team_name": {"en": "Nankatsu", "ar": "المجد", "ja": "南葛"},
+                "formation_id": 1,
+                "ai_strategy_id": 0,
+                "starting_actor_ids": list(range(1, 12)),
+                "captain_actor_id": 10,
+            }
+            pf_approved = studio.evaluate_mod_preflight_checklist(
+                res_dub["bundle"]["project"],
+                mod_dir=dub_ws,
+                asset_root=dub_ws,
+                team_lineup=valid_lineup,
+            )
+            self.assertTrue(pf_approved["ok"], f"Expected preflight ok=True: {pf_approved['checks']}")
+            self.assertEqual(pf_approved["fail_count"], 0)
+            self.assertGreaterEqual(pf_approved["dub_readiness"]["totals"]["approved_custom"], 1)
+            by_id_app = {c["id"]: c for c in pf_approved["checks"]}
+            self.assertEqual(by_id_app["lineup_gk"]["status"], "PASS")
+            self.assertIn(by_id_app["dub_readiness"]["status"], ("PASS", "WARN"))
+
+            # 6. Deterministic FAIL states: duplicate GK/starter lineup.
+            bad_lineup = copy.deepcopy(valid_lineup)
+            bad_lineup["starting_actor_ids"] = [1, 1] + list(range(3, 12))
+            pf_bad_lu = studio.evaluate_mod_preflight_checklist(
+                res_dub["bundle"]["project"],
+                mod_dir=dub_ws,
+                asset_root=dub_ws,
+                team_lineup=bad_lineup,
+            )
+            self.assertFalse(pf_bad_lu["ok"])
+            self.assertFalse(pf_bad_lu["ready"])
+            self.assertEqual(pf_bad_lu["overall_status"], "FAIL")
+            self.assertGreaterEqual(pf_bad_lu["fail_count"], 1)
+            self.assertEqual({c["id"]: c for c in pf_bad_lu["checks"]}["lineup_gk"]["status"], "FAIL")
+
+            # 7. Deterministic FAIL states on copied isolated workspace: bad WAV, bad story link, bad CSV.
+            broken_ws = work / "broken_ws"
+            shutil.copytree(dub_ws, broken_ws)
+            wav_buf = io.BytesIO()
+            with wave.open(wav_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(22050)
+                wf.writeframes(b"\x00\x00" * 64)
+            audio_dir = broken_ws / "audio_pack"
+            studio.assign_audio_event_wav(
+                audio_dir,
+                "referee_whistle_short",
+                wav_buf.getvalue(),
+                target_rel_path="sfx/broken.wav",
+                create_backup=False,
+            )
+            (audio_dir / "sfx" / "broken.wav").write_bytes(b"NOT_A_VALID_WAV")
+
+            story_file = broken_ws / "story_pack.json"
+            if story_file.is_file():
+                sdoc = json.loads(story_file.read_text(encoding="utf-8"))
+                if sdoc.get("scenes"):
+                    sdoc["scenes"][0].setdefault("lines", []).append({
+                        "speaker": {"en": "Hero", "ar": "البطل", "ja": "翼"},
+                        "body": {"en": "Broken link", "ar": "رابط مكسور", "ja": "テスト"},
+                        "choices": [{
+                            "choice_id": "bad_choice",
+                            "label": {"en": "Break", "ar": "كسر", "ja": "進む"},
+                            "next_scene_id": "nonexistent_scene_target",
+                        }],
+                    })
+                story_file.write_text(json.dumps(sdoc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            (broken_ws / "arabic_dub_template.csv").write_text("bad_col1,bad_col2\n1,2\n", encoding="utf-8")
+
+            pf_broken = studio.evaluate_mod_preflight_checklist(mod_dir=broken_ws, asset_root=broken_ws)
+            self.assertFalse(pf_broken["ok"])
+            self.assertFalse(pf_broken["ready"])
+            self.assertEqual(pf_broken["overall_status"], "FAIL")
+            self.assertGreaterEqual(pf_broken["fail_count"], 3)
+            broken_map = {c["id"]: c for c in pf_broken["checks"]}
+            self.assertEqual(broken_map["arabic_csv_integrity"]["status"], "FAIL")
+            self.assertEqual(broken_map["dub_readiness"]["status"], "FAIL")
+            self.assertEqual(broken_map["audio_pack"]["status"], "FAIL")
+            if story_file.is_file():
+                self.assertEqual(broken_map["story_graph"]["status"], "FAIL")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

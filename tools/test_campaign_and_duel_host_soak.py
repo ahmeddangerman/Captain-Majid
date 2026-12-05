@@ -341,29 +341,38 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
             "--preview-password",
             "--preview-set-piece",
             "--preview-special-banner",
+            "--preview-xp-card",
         )
         for hname, exe, lang_flag, env in self._hosts():
             baseline: dict[str, str] = {}
+
+            def _ensure_baseline(lang: str) -> str:
+                if lang not in baseline:
+                    with self.subTest(host=hname, mode="baseline", lang=lang):
+                        bmp_base = self.work / f"pv_{hname}_base_{lang}.bmp"
+                        p_base = self._run_host_render(
+                            exe,
+                            [lang_flag, lang, "--shader", SHARP_SHADER_PRESET],
+                            env=env,
+                            out_bmp=bmp_base,
+                        )
+                        self.assertEqual(p_base.returncode, 0, f"{hname} baseline {lang} failed: {p_base.stderr}")
+                        w, h, nbytes = offline.verify_bmp(bmp_base)
+                        self.assertGreater(w, 0)
+                        self.assertGreater(h, 0)
+                        self.assertGreater(nbytes, 10_000)
+                        baseline[lang] = _sha256(bmp_base)
+                return baseline[lang]
+
             for lang in ("en", "ar"):
-                with self.subTest(host=hname, mode="baseline", lang=lang):
-                    bmp_base = self.work / f"pv_{hname}_base_{lang}.bmp"
-                    p_base = self._run_host_render(
-                        exe,
-                        [lang_flag, lang, "--shader", SHARP_SHADER_PRESET],
-                        env=env,
-                        out_bmp=bmp_base,
-                    )
-                    self.assertEqual(p_base.returncode, 0, f"{hname} baseline {lang} failed: {p_base.stderr}")
-                    w, h, nbytes = offline.verify_bmp(bmp_base)
-                    self.assertGreater(w, 0)
-                    self.assertGreater(h, 0)
-                    self.assertGreater(nbytes, 10_000)
-                    baseline[lang] = _sha256(bmp_base)
+                _ensure_baseline(lang)
 
             for flag in preview_flags:
                 tag = flag.lstrip("-").replace("-", "_")
+                langs = ("en", "ar", "ja") if flag == "--preview-xp-card" else ("en", "ar")
                 digests: dict[str, str] = {}
-                for lang in ("en", "ar"):
+                for lang in langs:
+                    base_digest = _ensure_baseline(lang)
                     with self.subTest(host=hname, flag=flag, lang=lang):
                         bmp1 = self.work / f"pv_{hname}_{tag}_{lang}_1.bmp"
                         bmp2 = self.work / f"pv_{hname}_{tag}_{lang}_2.bmp"
@@ -385,7 +394,7 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                         self.assertEqual(sha1, sha2, f"{hname} {flag} {lang} non-deterministic across repeat runs")
                         self.assertNotEqual(
                             sha1,
-                            baseline[lang],
+                            base_digest,
                             f"{hname} {flag} {lang} render matched un-flagged baseline",
                         )
                         digests[lang] = sha1
@@ -396,6 +405,13 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                         digests["ar"],
                         f"{hname} {flag} EN and AR produced identical renders",
                     )
+                if "ja" in digests:
+                    with self.subTest(host=hname, flag=flag, check="en_ar_ja_all_distinct"):
+                        self.assertEqual(
+                            len(set(digests.values())),
+                            3,
+                            f"{hname} {flag} EN/AR/JA did not produce 3 distinct renders: {digests}",
+                        )
 
     def test_campaign_stages_1_12_34_difficulties_and_save_dir_roundtrips(self) -> None:
         stage_difficulty_cases = (
