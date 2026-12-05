@@ -1,8 +1,11 @@
+#include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_fixture_content.hpp"
+#include "captain/classic_level_progression.hpp"
 #include "captain/classic_match_completion.hpp"
 #include "captain/classic_original_password.hpp"
 #include "captain/classic_original_penalty_session.hpp"
+#include "captain/classic_penalty_session.hpp"
 #include "captain/classic_result.hpp"
 #include "captain/classic_special_moves.hpp"
 #include "captain/defender_selection.hpp"
@@ -13,6 +16,8 @@
 #include "captain/match_client.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/match_save.hpp"
+#include "captain/period_runtime.hpp"
+#include "captain/period_session.hpp"
 #include "captain/phase_session_io.hpp"
 #include "captain/shot_outcome.hpp"
 #include "captain/shot_power.hpp"
@@ -1322,6 +1327,359 @@ void test_general_keeper_outcome_and_recovery_invariants() {
     }, "Zero punch interval accepted on keeper punch");
 }
 
+void test_period_tactics_substitutions_and_invalid_clock_atomicity(const EnduranceFixture& fx) {
+    // 1. General period transitions: 1st Half -> Halftime -> 2nd Half -> ET1 -> ET2 -> PK Shootout -> Result.
+    {
+        const ClassicPeriodConfig cfg_et{180u, 90u, ClassicTiebreakerRule::extra_time_and_penalties};
+        const ClassicPeriodConfig cfg_pk{180u, 90u, ClassicTiebreakerRule::penalties_immediately};
+        const ClassicPeriodConfig cfg_draw{180u, 90u, ClassicTiebreakerRule::allow_draw};
+
+        const auto p1 = resolve_classic_period_end(ClassicMatchPeriod::first_half, MatchScoreContext{2u, 0u, 0u}, cfg_et);
+        require(p1.action == ClassicPeriodActionKind::start_next_period &&
+                    p1.next_period == ClassicMatchPeriod::second_half &&
+                    p1.next_clock_remaining == 180u &&
+                    p1.stamina_recovery_index == 1u,
+                "1st half period end did not advance to 2nd half with halftime stamina recovery");
+
+        const auto p2_tie_et = resolve_classic_period_end(ClassicMatchPeriod::second_half, MatchScoreContext{1u, 1u, 0u}, cfg_et);
+        const auto p2_tie_pk = resolve_classic_period_end(ClassicMatchPeriod::second_half, MatchScoreContext{1u, 1u, 0u}, cfg_pk);
+        const auto p2_tie_draw = resolve_classic_period_end(ClassicMatchPeriod::second_half, MatchScoreContext{1u, 1u, 0u}, cfg_draw);
+        const auto p2_win = resolve_classic_period_end(ClassicMatchPeriod::second_half, MatchScoreContext{3u, 1u, 0u}, cfg_et);
+        require(p2_tie_et.action == ClassicPeriodActionKind::start_next_period &&
+                    p2_tie_et.next_period == ClassicMatchPeriod::extra_first_half &&
+                    p2_tie_et.next_clock_remaining == 90u &&
+                    p2_tie_et.stamina_recovery_index == 2u,
+                "Tied 2nd half (ET policy) did not enter ET1 with pre-ET stamina recovery");
+        require(p2_tie_pk.action == ClassicPeriodActionKind::start_penalty_shootout &&
+                    !p2_tie_pk.penalty_first_kicker_side.has_value(),
+                "Tied 2nd half (PK-immediate policy) did not start shootout");
+        expect_invalid([&] {
+            (void)resolve_classic_period_end(
+                ClassicMatchPeriod::first_half, MatchScoreContext{0u, 0u, 0u},
+                ClassicPeriodConfig{0u, 90u, ClassicTiebreakerRule::extra_time_and_penalties});
+        }, "Zero regulation clock config accepted");
+        require(p2_tie_draw.action == ClassicPeriodActionKind::finish_match &&
+                    p2_tie_draw.outcome == ClassicMatchOutcome::draw,
+                "Tied 2nd half (allow-draw policy) did not resolve as draw");
+        require(p2_win.action == ClassicPeriodActionKind::finish_match &&
+                    p2_win.outcome == ClassicMatchOutcome::home_win &&
+                    p2_win.result_route == ClassicResultRoute::home_win_scene,
+                "Decisive 2nd half did not resolve as home_win");
+
+        const auto et1 = resolve_classic_period_end(ClassicMatchPeriod::extra_first_half, MatchScoreContext{1u, 1u, 0u}, cfg_et);
+        const auto et2_tie = resolve_classic_period_end(ClassicMatchPeriod::extra_second_half, MatchScoreContext{1u, 1u, 0u}, cfg_et);
+        const auto et2_away = resolve_classic_period_end(ClassicMatchPeriod::extra_second_half, MatchScoreContext{1u, 2u, 0u}, cfg_et);
+        require(et1.action == ClassicPeriodActionKind::start_next_period &&
+                    et1.next_period == ClassicMatchPeriod::extra_second_half &&
+                    et1.next_clock_remaining == 90u &&
+                    et1.stamina_recovery_index == 0u,
+                "ET1 did not advance to ET2");
+        require(et2_tie.action == ClassicPeriodActionKind::start_penalty_shootout &&
+                    et2_away.action == ClassicPeriodActionKind::finish_match &&
+                    et2_away.outcome == ClassicMatchOutcome::away_win &&
+                    et2_away.result_route == ClassicResultRoute::loss_scene,
+                "ET2 tie/away-win resolution invariant failed");
+
+        // Sudden-death PK shootout: 5 tied pairs stay in_progress, round 6 decisive kick finishes match.
+        auto pk_session = start_classic_penalty_session(ClassicPenaltyOrder{}, select_classic_penalty_first_kicker_side(0x00u));
+        for (unsigned round = 0; round < 5u; ++round) {
+            require(current_classic_penalty_kicker(pk_session) >= 1u && current_classic_penalty_keeper(pk_session) == 11u,
+                    "Home PK kicker/keeper slot invariant failed");
+            pk_session = apply_classic_penalty_kick_outcome(
+                pk_session, ClassicPenaltyDirection::left, ClassicPenaltyDirection::right, true);
+            require(current_classic_penalty_kicker(pk_session) >= 12u && current_classic_penalty_keeper(pk_session) == 0u,
+                    "Away PK kicker/keeper slot invariant failed");
+            pk_session = apply_classic_penalty_kick_outcome(
+                pk_session, ClassicPenaltyDirection::center, ClassicPenaltyDirection::right, true);
+            require(!pk_session.tally.complete, "Tied 5-round PK decided prematurely");
+        }
+        pk_session = apply_classic_penalty_kick_outcome(
+            pk_session, ClassicPenaltyDirection::right, ClassicPenaltyDirection::left, true);
+        require(!pk_session.tally.complete, "Sudden-death PK decided before away equalizing attempt");
+        pk_session = apply_classic_penalty_kick_outcome(
+            pk_session, ClassicPenaltyDirection::left, ClassicPenaltyDirection::left, false);
+        require(pk_session.tally.complete && pk_session.tally.winner == ClassicMatchOutcome::home_win,
+                "Sudden-death PK did not resolve home winner");
+
+        auto pk_pending_rt = make_period_end_runtime(16u, 1u, 1u);
+        auto pk_pending = step_period_boundary(*pk_pending_rt, ClassicMatchPeriod::extra_second_half, 16u, fx.match_content);
+        require(pk_pending->session.phase == FieldSessionPhase::penalty_shootout_pending,
+                "Stage 16 tied ET2 did not reach penalty_shootout_pending");
+        const auto pk_done = finish_classic_penalty_session(
+            pk_pending->session, ClassicMatchPeriod::extra_second_half, pk_session);
+        require(pk_done.state.phase == FieldSessionPhase::match_result_pending &&
+                    pk_done.summary.outcome == ClassicMatchOutcome::home_win &&
+                    pk_done.result_route == ClassicResultRoute::home_win_scene,
+                "finish_classic_penalty_session did not advance tied ET2 into match_result_pending");
+    }
+
+    // 2. Illegal period clocks & missing world_step reject atomically without mutating state.
+    {
+        auto bad_clock = make_period_end_runtime(0u, 1u, 0u);
+        bad_clock->session.current.clock.remaining = 1u;
+        const auto session_before = serialize_session(bad_clock->session);
+        const auto match_before = serialize_runtime(*bad_clock);
+        ClassicPeriodSessionInput trans{};
+        trans.finished_period = ClassicMatchPeriod::first_half;
+        trans.original = ClassicOriginalPeriodContext{0u, 3u, 0u, std::uint8_t{0}};
+        expect_invalid([&] {
+            (void)transition_classic_period_session(
+                bad_clock->session,
+                ClassicPeriodEvent::tick,
+                trans,
+                fx.match_content.data->field_players,
+                fx.match_content.data->goalkeepers,
+                &*fx.match_content.data->world_step);
+        }, "Nonzero remaining clock accepted on period_end");
+        require(serialize_session(bad_clock->session) == session_before,
+                "Rejected nonzero period_end clock mutated session");
+
+        auto content = std::make_unique<MatchContent>(fx.match_content);
+        content->period_transition = trans;
+        const auto rt_rejected = step_match_heap(
+            *bad_clock, {MatchInputKind::tick, bad_clock->last_sequence + 1u, 0u, 0u}, *content);
+        require(rt_rejected->unsupported && serialize_runtime(rt_rejected->state) == match_before,
+                "Match runtime accepted or mutated nonzero clock on period_end");
+
+        auto zero_clock = make_period_end_runtime(0u, 1u, 0u);
+        auto disp_res = std::make_unique<PeriodSessionResult>(transition_classic_period_session(
+            zero_clock->session,
+            ClassicPeriodEvent::tick,
+            trans,
+            fx.match_content.data->field_players,
+            fx.match_content.data->goalkeepers,
+            &*fx.match_content.data->world_step));
+        *disp_res = transition_classic_period_session(
+            disp_res->state,
+            ClassicPeriodEvent::presentation_complete,
+            trans,
+            fx.match_content.data->field_players,
+            fx.match_content.data->goalkeepers,
+            &*fx.match_content.data->world_step);
+        const auto zero_before = serialize_session(disp_res->state);
+        expect_invalid([&] {
+            (void)transition_classic_period_session(
+                disp_res->state,
+                ClassicPeriodEvent::presentation_complete,
+                trans,
+                fx.match_content.data->field_players,
+                fx.match_content.data->goalkeepers,
+                nullptr);
+        }, "Missing world_step accepted by transition_classic_period_session");
+        require(serialize_session(disp_res->state) == zero_before,
+                "Rejected nullptr world_step transition mutated session");
+    }
+
+    // 3. Tactics, outfield swaps, and substitution legality + atomic out-of-range / re-entry rejection.
+    {
+        auto field_ptr = std::make_unique<FieldPhaseState>();
+        auto& field = *field_ptr;
+        const std::array<std::uint8_t, 11> starters{33u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 1u};
+        for (std::uint8_t i = 0; i < 11u; ++i) {
+            field.roster[i] = FieldPlayerState{starters[i], static_cast<std::uint8_t>(5u + i), 320u};
+        }
+        for (std::uint8_t i = 11u; i < 22u; ++i) {
+            field.roster[i] = FieldPlayerState{static_cast<std::uint8_t>(24u + (i - 11u)), 5u, 320u};
+        }
+        field.motion[field_motion_index(2u)].x = 123u << 8u;
+        field.motion[field_motion_index(2u)].y = 99u << 8u;
+        field.motion[field_motion_index(9u)].x = 180u << 8u;
+        field.motion[field_motion_index(9u)].y = 124u << 8u;
+
+        // Valid tactics & swap preserve coordinates by default; invalid inputs reject atomically.
+        const auto styled = apply_classic_team_tactics(field, 0u, FieldTeamShape{2u, 1u});
+        require(styled.teams[0].formation == 2u && styled.teams[0].defense_tactic == 1u,
+                "apply_classic_team_tactics failed to apply valid shape");
+        expect_invalid([&] { (void)apply_classic_team_tactics(field, 5u, FieldTeamShape{0u, 0u}); },
+                       "Invalid tactics side accepted");
+        expect_invalid([&] { (void)apply_classic_team_tactics(field, 0u, FieldTeamShape{4u, 0u}); },
+                       "Out-of-range formation accepted");
+        expect_invalid([&] { (void)apply_classic_team_tactics(field, 0u, FieldTeamShape{0u, 3u}); },
+                       "Out-of-range defense tactic accepted");
+
+        const auto swapped = swap_classic_active_outfield_slots(field, 2u, 9u, false);
+        require(swapped.roster[2].type == starters[9] && swapped.roster[9].type == starters[2] &&
+                    swapped.motion[field_motion_index(2u)].x == (123u << 8u) &&
+                    swapped.motion[field_motion_index(9u)].x == (180u << 8u),
+                "Outfield slot swap did not preserve coordinates");
+        expect_invalid([&] { (void)swap_classic_active_outfield_slots(field, 0u, 9u); },
+                       "GK slot 0 accepted in outfield swap");
+        expect_invalid([&] { (void)swap_classic_active_outfield_slots(field, 2u, 11u); },
+                       "Out-of-range slot 11 accepted in outfield swap");
+        expect_invalid([&] { (void)swap_classic_active_outfield_slots(field, 2u, 2u); },
+                       "Self-swap accepted in outfield swap");
+
+        auto bench_ptr = std::make_unique<ClassicBenchState>();
+        auto& bench = *bench_ptr;
+        bench.campaign = 2u;
+        const std::array<std::uint8_t, 10> bench_types{15u, 16u, 17u, 18u, 19u, 20u, 21u, 32u, 34u, 29u};
+        for (std::size_t b = 0; b < 10u; ++b) {
+            bench.slots[b] = ClassicBenchEntry{bench_types[b], static_cast<std::uint8_t>(4u + b), 300u};
+        }
+        const auto init_zero = initialize_classic_bench_stamina(
+            bench, 1u, fx.match_content.data->field_players, fx.match_content.data->goalkeepers,
+            *fx.match_content.data->world_step);
+        require(init_zero.slots[kClassicMisugiBenchIndex].stamina == 0u && init_zero.slots[0].stamina > 0u,
+                "Misugi misugi44d!=0 did not zero bench slot 7 stamina");
+
+        // Reject illegal substitutions atomically without mutating active_field / active_bench.
+        auto expect_sub_rejected = [&](const FieldPhaseState& f_in, const ClassicBenchState& b_in,
+                                       std::uint8_t active_slot, std::size_t bench_idx, const char* msg) {
+            const auto before_t0 = f_in.roster[1].type;
+            const auto before_used = b_in.substitutions_used;
+            expect_invalid([&] { (void)substitute_classic_bench_player(f_in, b_in, active_slot, bench_idx); }, msg);
+            require(f_in.roster[1].type == before_t0 && b_in.substitutions_used == before_used,
+                    "Rejected substitution mutated input state");
+        };
+
+        expect_sub_rejected(field, bench, 11u, 0u, "Out-of-range starter slot 11 accepted");
+        expect_sub_rejected(field, bench, 1u, 10u, "Out-of-range bench index 10 accepted");
+        expect_sub_rejected(field, bench, 1u, 8u, "GK bench slot accepted into outfield starter");
+        expect_sub_rejected(field, bench, 0u, 0u, "Outfield bench slot accepted into GK starter 0");
+        {
+            auto no_subs_bench = bench;
+            no_subs_bench.campaign = 1u;
+            expect_sub_rejected(field, no_subs_bench, 1u, 0u, "Campaign != 2 substitution accepted");
+        }
+        {
+            auto empty_slot_bench = bench;
+            empty_slot_bench.slots[3].type = 0u;
+            expect_sub_rejected(field, empty_slot_bench, 1u, 3u, "Empty bench slot accepted");
+        }
+
+        // Execute 3 legal substitutions (including Misugi on slot 7), verify re-entry & 4th-sub blocks.
+        auto sub1 = substitute_classic_bench_player(field, bench, 2u, 0u);
+        require(sub1.bench.substitutions_used == 1u && sub1.field.roster[2].type == 15u &&
+                    sub1.bench.slots[0].type == starters[2] &&
+                    !is_classic_bench_slot_eligible(sub1.bench, 2u, 0u),
+                "First substitution failed or allowed re-entry of subbed-out starter");
+        expect_sub_rejected(sub1.field, sub1.bench, 4u, 0u, "Re-entry of previously subbed-out player accepted");
+
+        auto sub2 = substitute_classic_bench_player(sub1.field, sub1.bench, 0u, 8u);
+        auto sub3 = substitute_classic_bench_player(sub2.field, sub2.bench, 5u, kClassicMisugiBenchIndex);
+        require(sub3.bench.substitutions_used == 3u && sub3.field.roster[5].type == 32u,
+                "Second/third substitutions (GK + Misugi) failed");
+        expect_sub_rejected(sub3.field, sub3.bench, 6u, 1u, "Fourth substitution beyond max=3 accepted");
+
+        sub3.field.roster[5].stamina = 40u;
+        require(apply_classic_post_match_misugi_fatigue(sub3.field.roster, sub3.bench, 0u) == 1u,
+                "Low-stamina active Misugi did not set post-match fatigue flag");
+    }
+}
+
+void test_all34_xp_levelup_boundaries_and_campaign_unlock_continuity(const EnduranceFixture& fx) {
+    // 1. ClassicLevelProgressionContent exact boundary checks (thresh - 1, thresh, thresh + 1, lowering/promotion).
+    ClassicLevelProgressionContent prog{};
+    for (unsigned i = 0; i < 64u; ++i) {
+        prog.thresholds[i] = static_cast<std::uint16_t>(i * 100u);
+    }
+    validate_classic_level_progression_content(prog);
+    {
+        auto bad_prog = prog;
+        bad_prog.thresholds[12] = 1099u; // < thresholds[11] = 1100
+        expect_invalid([&] { validate_classic_level_progression_content(bad_prog); },
+                       "Decreasing ClassicLevelProgressionContent thresholds accepted");
+    }
+    for (std::uint8_t lv = 1u; lv < 64u; ++lv) {
+        const std::uint16_t t = prog.thresholds[lv];
+        require(classic_level_for_experience(static_cast<std::uint16_t>(t - 1u), prog) == static_cast<std::uint8_t>(lv - 1u) &&
+                    classic_level_for_experience(t, prog) == lv &&
+                    classic_level_for_experience(static_cast<std::uint16_t>(t + 1u), prog) == lv,
+                "classic_level_for_experience boundary mismatch");
+        const auto up = assign_classic_level(static_cast<std::uint8_t>(lv - 1u), t, prog);
+        const auto same = assign_classic_level(lv, t, prog);
+        const auto down = assign_classic_level(static_cast<std::uint8_t>(lv + 1u), t, prog);
+        require(up.changed && up.level == lv &&
+                    !same.changed && same.level == lv &&
+                    down.changed && down.level == lv,
+                "assign_classic_level equality/promotion/lowering invariant failed");
+    }
+
+    // 2. All-34-stage campaign unlock continuity: loss/draw-replay retry preserves stage, win/advance unlocks next.
+    auto campaign_ptr = std::make_unique<ClassicCampaignState>();
+    auto& campaign = *campaign_ptr;
+    campaign.player_levels.fill(1u);
+    campaign.player_levels[0] = 0u;
+    auto field_ptr = std::make_unique<FieldPhaseState>();
+    auto& field = *field_ptr;
+    const std::array<std::uint8_t, 11> home_types{33u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 1u};
+
+    for (std::uint8_t stage = 0u; stage < 34u; ++stage) {
+        require(campaign.current_stage == stage && !campaign.completed,
+                "Campaign unlock continuity drifted before stage execution");
+        const auto act = default_classic_campaign_for_stage(stage);
+        for (std::size_t i = 0; i < 11u; ++i) {
+            field.roster[i] = FieldPlayerState{home_types[i], campaign.player_levels[home_types[i]], 300u};
+        }
+        ExperienceState xp{};
+        xp.campaign = act;
+        xp.opponent_stage = stage;
+        xp.totals.fill(static_cast<std::uint16_t>(120u + stage * 40u));
+
+        // Loss / replay-after-draw must retain stage and increment retries.
+        const auto retry_route = (stage & 1u) ? ClassicResultRoute::loss_scene : ClassicResultRoute::replay_after_draw;
+        const auto retry_res = apply_classic_campaign_match_outcome(
+            campaign, field.roster, xp, retry_route, *fx.match_content.data->experience, fx.level_curve);
+        require(!retry_res.stage_advanced && !retry_res.campaign_finished &&
+                    retry_res.state.current_stage == stage &&
+                    retry_res.state.retries == static_cast<std::uint16_t>(campaign.retries + 1u) &&
+                    !retry_res.state.completed,
+                "Loss/replay outcome incorrectly advanced stage or failed to increment retries");
+        campaign = retry_res.state;
+
+        // Password roundtrip at act boundaries & stage endpoints preserves stage, act, and flags448 == (retries & 1).
+        if (stage == 0u || stage == 5u || stage == 6u || stage == 11u || stage == 12u || stage == 16u || stage == 33u) {
+            const auto pwd_in = make_classic_original_password_input(
+                campaign, *fx.progression, 0u, static_cast<std::uint8_t>(stage >= 16u ? 1u : 0u),
+                std::array<std::uint8_t, 2>{0x22u, 0x84u});
+            const auto symbols = encode_classic_original_password(pwd_in, fx.password);
+            const auto decoded = decode_classic_original_password(
+                std::vector<std::uint8_t>(symbols.begin(), symbols.end()), fx.password);
+            require(decoded && decoded->stage26 == stage &&
+                        decoded->flags448 == static_cast<std::uint8_t>(campaign.retries & 1u),
+                    "CMJPWD01 encode/decode lost stage or flags448 retry parity");
+
+            ClassicOriginalCampaignContinueState restored{};
+            require(apply_classic_original_password(
+                        restored, symbols, fx.password, *fx.progression,
+                        *fx.match_content.data->experience, *fx.catalog) &&
+                        restored.campaign.current_stage == stage &&
+                        restored.campaign_act == fx.progression->campaign_by_stage[stage],
+                    "CMJPWD01 apply_classic_original_password failed stage/act continuity");
+
+            auto bad_syms = symbols;
+            bad_syms[0] = static_cast<std::uint8_t>((bad_syms[0] + 1u) % 64u);
+            const auto before_camp = serialize_classic_campaign(restored.campaign);
+            bool rejected = false;
+            try {
+                rejected = !apply_classic_original_password(
+                    restored, bad_syms, fx.password, *fx.progression,
+                    *fx.match_content.data->experience, *fx.catalog);
+            } catch (const std::invalid_argument&) {
+                rejected = true;
+            }
+            require(rejected && serialize_classic_campaign(restored.campaign) == before_camp,
+                    "Corrupted CMJPWD01 symbol mutated restored campaign state");
+        }
+
+        // Win / advance-after-draw unlocks stage + 1 (or completes campaign on stage 33).
+        const auto win_route = (stage % 5u == 0u) ? ClassicResultRoute::advance_after_draw : ClassicResultRoute::home_win_scene;
+        const auto win_res = apply_classic_campaign_match_outcome(
+            campaign, field.roster, xp, win_route, *fx.match_content.data->experience, fx.level_curve);
+        if (stage < 33u) {
+            require(win_res.stage_advanced && !win_res.campaign_finished &&
+                        win_res.state.current_stage == static_cast<std::uint8_t>(stage + 1u) &&
+                        !win_res.state.completed,
+                    "Win/advance outcome failed to unlock next stage");
+        } else {
+            require(!win_res.stage_advanced && win_res.campaign_finished &&
+                        win_res.state.current_stage == 33u && win_res.state.completed,
+                    "Stage 33 win did not complete campaign");
+        }
+        campaign = win_res.state;
+    }
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -1334,6 +1692,8 @@ void run_all_checks() {
     test_fuzz_campaign_and_original_password_atomicity();
     test_multistage_special_move_guts_and_power_invariants(*fx);
     test_general_keeper_outcome_and_recovery_invariants();
+    test_period_tactics_substitutions_and_invalid_clock_atomicity(*fx);
+    test_all34_xp_levelup_boundaries_and_campaign_unlock_continuity(*fx);
 }
 
 } // namespace
