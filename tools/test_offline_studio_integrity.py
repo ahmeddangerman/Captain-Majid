@@ -1203,6 +1203,96 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertIn("OPAQUE_NO_ALPHA_WARN", codes)
             self.assertIn("ORPHAN_ASSET", codes)
 
+    def test_block65_campaign_bracket_designer_and_export_profiles(self) -> None:
+        # 1. Valid 5-stage default campaign bracket
+        ok_rep = studio.validate_campaign_schedule_graph(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+        self.assertTrue(ok_rep["ok"])
+        self.assertTrue(ok_rep["valid"])
+        self.assertEqual(ok_rep["reachable_ids"], [0, 1, 2, 3, 4])
+        self.assertEqual(ok_rep["unreachable_ids"], [])
+        self.assertEqual(len(ok_rep["stage_overrides"]), 5)
+        self.assertEqual(ok_rep["errors"], [])
+
+        # 2. Reject DUPLICATE_STAGE_ID
+        dup_stages = [
+            dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[0]),
+            dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[0], unlock_after_stage_id=None),
+        ]
+        dup_rep = studio.validate_campaign_schedule_graph(dup_stages)
+        self.assertFalse(dup_rep["valid"])
+        self.assertIn("DUPLICATE_STAGE_ID", {e["code"] for e in dup_rep["errors"]})
+
+        # 3. Reject BROKEN_UNLOCK_TARGET
+        broken_stages = [
+            dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[0]),
+            dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[1], unlock_after_stage_id=31),
+        ]
+        broken_rep = studio.validate_campaign_schedule_graph(broken_stages)
+        self.assertFalse(broken_rep["valid"])
+        self.assertIn("BROKEN_UNLOCK_TARGET", {e["code"] for e in broken_rep["errors"]})
+        self.assertIn(1, broken_rep["unreachable_ids"])
+
+        # 4. Reject CYCLE_DETECTED
+        cycle_stages = [
+            dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[0]),
+            dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[1], unlock_after_stage_id=2),
+            dict(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[2], unlock_after_stage_id=1),
+        ]
+        cycle_rep = studio.validate_campaign_schedule_graph(cycle_stages)
+        self.assertFalse(cycle_rep["valid"])
+        self.assertIn("CYCLE_DETECTED", {e["code"] for e in cycle_rep["errors"]})
+
+        # 5. Export campaign_bracket inside mod pack -> story_pack.json + roster_override.json + validator PASS
+        with tempfile.TemporaryDirectory(prefix="captain_b65_bracket_profiles_") as tmp:
+            work = Path(tmp)
+            kit_dir = work / "kit_ws"
+            out_pack = work / "exported_bracket_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+            project = studio.import_classic_mod_bundle(kit_dir)["project"]
+
+            studio.export_classic_mod_pack(
+                project,
+                out_pack,
+                kit_dir,
+                stage_overrides=(),
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+            )
+            val_rep = validator.validate_pack(out_pack)
+            self.assertTrue(val_rep["valid"], f"Validator rejected campaign bracket pack: {val_rep}")
+            self.assertEqual(val_rep["errors"], [])
+
+            story_doc = json.loads((out_pack / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(story_doc.get("campaign_bracket", [])), 5)
+            roster_doc = json.loads((out_pack / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(roster_doc.get("stage_overrides", [])), 5)
+
+        # 6. Mod Export Profile Presets resolution
+        self.assertEqual(
+            set(studio.STUDIO_EXPORT_PROFILES.keys()),
+            {"arabic_dub_review", "rebirth_full_pack", "balance_patch"},
+        )
+        dub_prof = studio.resolve_studio_export_profile("arabic_dub_review")
+        self.assertFalse(dub_prof["include_lineup"])
+        self.assertFalse(dub_prof["include_rules"])
+        self.assertFalse(dub_prof["bundle_audio_cues"])
+        self.assertIn("dub_readiness", dub_prof["priority_checks"])
+
+        rebirth_prof = studio.resolve_studio_export_profile("rebirth_full_pack")
+        self.assertTrue(rebirth_prof["include_lineup"])
+        self.assertTrue(rebirth_prof["include_rules"])
+        self.assertTrue(rebirth_prof["bundle_audio_cues"])
+        self.assertEqual(rebirth_prof["shader_preset"], "crt_scanlines")
+        self.assertTrue(rebirth_prof["include_campaign_bracket"])
+
+        bal_prof = studio.resolve_studio_export_profile("balance_patch")
+        self.assertTrue(bal_prof["include_lineup"])
+        self.assertTrue(bal_prof["include_rules"])
+        self.assertFalse(bal_prof["bundle_audio_cues"])
+        self.assertTrue(bal_prof["include_campaign_bracket"])
+
+        with self.assertRaises(studio.ValidationError):
+            studio.resolve_studio_export_profile("unknown_profile_xyz")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

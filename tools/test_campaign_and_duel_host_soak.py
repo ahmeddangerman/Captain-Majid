@@ -347,6 +347,7 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
             "--preview-tactics",
             "--preview-lineup",
             "--preview-action-menu",
+            "--preview-pk-shootout",
         )
         for hname, exe, lang_flag, env in self._hosts():
             baseline: dict[str, str] = {}
@@ -376,7 +377,7 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                 tag = flag.lstrip("-").replace("-", "_")
                 langs = (
                     ("en", "ar", "ja")
-                    if flag in ("--preview-xp-card", "--preview-match-stats", "--preview-subs", "--preview-tactics", "--preview-lineup", "--preview-action-menu")
+                    if flag in ("--preview-xp-card", "--preview-match-stats", "--preview-subs", "--preview-tactics", "--preview-lineup", "--preview-action-menu", "--preview-pk-shootout")
                     else ("en", "ar")
                 )
                 digests: dict[str, str] = {}

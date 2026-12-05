@@ -174,6 +174,7 @@ class PortableReleaseE2ETests(unittest.TestCase):
             ("tactics", "--preview-tactics"),
             ("lineup", "--preview-lineup"),
             ("action_menu", "--preview-action-menu"),
+            ("pk_shootout", "--preview-pk-shootout"),
         )
         for hname, exe, lang_flag, env in hosts:
             ar_mode_hashes: dict[str, str] = {}
