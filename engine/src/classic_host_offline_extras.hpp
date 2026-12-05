@@ -3,6 +3,7 @@
 #include "captain/classic_agy_difficulty_profiles.hpp"
 #include "captain/classic_agy_frontend_shell.hpp"
 #include "captain/classic_agy_input_map.hpp"
+#include "captain/classic_agy_match_clock_view.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_match_stats.hpp"
 #include "captain/classic_agy_mod_manifest.hpp"
@@ -872,6 +873,15 @@ public:
         }
     }
 
+    bool seek_frame(std::uint32_t frame) noexcept {
+        if (!active_ || clip_frames_.empty()) {
+            return false;
+        }
+        controller_.pause();
+        const std::uint32_t max_idx = static_cast<std::uint32_t>(clip_frames_.size() - 1u);
+        return controller_.seek_frame(std::min(frame, max_idx)) == agy::ReplayTheaterError::ok;
+    }
+
     void jump_bookmark_or_page(int dir) noexcept {
         if (!active_ || clip_frames_.empty()) {
             return;
@@ -947,8 +957,30 @@ public:
 
     static std::wstring clip_tag_label(HighlightClipSlotMeta::Tag tag, ClassicLanguage lang);
 
+    struct TimelineTick {
+        std::uint32_t frame_index = 0u;
+        agy::ReplayBookmarkKind kind = agy::ReplayBookmarkKind::kickoff;
+        double ratio = 0.0;
+    };
+
+    struct TimelineView {
+        bool active = false;
+        bool playing = false;
+        bool right_to_left = false;
+        std::uint32_t current_frame = 0u;
+        std::uint32_t total_frames = 0u;
+        std::uint8_t progress_pct = 0u;
+        std::wstring play_pause_badge;
+        std::wstring speed_badge;
+        std::wstring range_start_label;
+        std::wstring range_end_label;
+        std::wstring frame_counter_label;
+        std::vector<TimelineTick> bookmark_ticks;
+    };
+
     std::wstring title_text(ClassicLanguage lang) const;
     std::wstring speed_label(ClassicLanguage lang) const;
+    TimelineView build_timeline_view(ClassicLanguage lang) const;
     std::wstring status_line_text(ClassicLanguage lang) const;
     std::wstring clip_meta_line_text(ClassicLanguage lang, bool auto_replay_on_goal = false) const;
     std::wstring scrubber_line_text(ClassicLanguage lang, std::size_t bar_slots = 28u) const;
@@ -1779,6 +1811,164 @@ struct ClassicCarrierStatusCard {
     std::wstring pressure_badge{};
 };
 
+struct ClassicGoalLogEvent {
+    bool home_scored = true;
+    std::uint8_t scorer_slot = 10u;
+    std::uint8_t scorer_type = 0u;
+    std::string minute_ascii;
+    std::uint8_t period_index = 0u;
+};
+
+struct ClassicGoalLogPill {
+    bool home_scored = true;
+    std::wstring label;
+};
+
+struct ClassicMatchGoalLogView {
+    bool active = false;
+    bool right_to_left = false;
+    std::wstring section_label;
+    std::vector<ClassicGoalLogPill> pills;
+};
+
+class ClassicMatchGoalLog {
+public:
+    static constexpr std::size_t kMaxDisplayPills = 4u;
+
+    void clear() noexcept {
+        events_.clear();
+        in_goal_celebration_ = false;
+        last_recorded_total_goals_ = 0u;
+        last_sequence_ = 0u;
+    }
+
+    const std::vector<ClassicGoalLogEvent>& events() const noexcept { return events_; }
+
+    void observe_transition(FieldSessionPhase prev_phase,
+                            std::uint8_t prev_home_goals,
+                            std::uint8_t prev_away_goals,
+                            const MatchRuntimeState& next_state) {
+        const auto& session = next_state.session;
+        const std::uint8_t next_hg = session.score ? session.score->left_goals : prev_home_goals;
+        const std::uint8_t next_ag = session.score ? session.score->right_goals : prev_away_goals;
+        const unsigned next_total = static_cast<unsigned>(next_hg) + static_cast<unsigned>(next_ag);
+        if (next_total == 0u &&
+            ((!events_.empty() && (prev_home_goals > 0u || prev_away_goals > 0u)) ||
+             next_state.last_sequence < last_sequence_)) {
+            clear();
+        }
+        last_sequence_ = next_state.last_sequence;
+
+        const bool is_goal_phase = (session.phase == FieldSessionPhase::goal_celebration_pending);
+        const bool entered_goal_phase =
+            is_goal_phase && (prev_phase != FieldSessionPhase::goal_celebration_pending);
+        const bool score_rose_outside_celebration =
+            !in_goal_celebration_ &&
+            (next_hg > prev_home_goals || next_ag > prev_away_goals) &&
+            next_total > last_recorded_total_goals_;
+
+        if (entered_goal_phase || score_rose_outside_celebration) {
+            const auto& field = session.current.field;
+            bool home_scored = true;
+            if (next_hg > prev_home_goals) {
+                home_scored = true;
+            } else if (next_ag > prev_away_goals) {
+                home_scored = false;
+            } else if (field.ball_owner < 22u) {
+                home_scored = (field.ball_owner < 11u);
+            } else {
+                home_scored = (field.side == 0u);
+            }
+
+            std::uint8_t slot = 10u;
+            if (field.ball_owner < 22u) {
+                slot = field.ball_owner;
+            } else {
+                slot = home_scored ? std::uint8_t{10u} : std::uint8_t{20u};
+            }
+            const std::uint8_t ptype = field.roster[slot].type;
+            const std::uint8_t p_raw = (session.lifecycle && session.lifecycle->period27 && *session.lifecycle->period27 <= 3u)
+                ? *session.lifecycle->period27
+                : std::uint8_t{0u};
+            const auto period = static_cast<ClassicMatchPeriod>(p_raw);
+            const std::uint16_t min_half = (p_raw >= 2u) ? std::uint16_t{90u} : std::uint16_t{180u};
+            const std::uint16_t half_clock = std::max<std::uint16_t>(min_half, session.current.clock.remaining);
+            const auto minute = classic_match_minute(period, half_clock, session.current.clock.remaining);
+
+            ClassicGoalLogEvent ev{};
+            ev.home_scored = home_scored;
+            ev.scorer_slot = slot;
+            ev.scorer_type = ptype;
+            ev.minute_ascii = format_classic_match_minute(minute);
+            ev.period_index = p_raw;
+            events_.push_back(std::move(ev));
+            last_recorded_total_goals_ = next_total;
+        }
+        in_goal_celebration_ = is_goal_phase;
+    }
+
+    ClassicMatchGoalLogView build_view(ClassicLanguage lang,
+                                      const ClassicNameBankOverride* custom_names = nullptr,
+                                      bool allow_preview = false) const {
+        ClassicMatchGoalLogView out{};
+        const bool rtl = is_classic_rtl(lang);
+        out.right_to_left = rtl;
+        std::vector<ClassicGoalLogEvent> source;
+        if (!events_.empty()) {
+            const std::size_t start = events_.size() > kMaxDisplayPills
+                ? (events_.size() - kMaxDisplayPills)
+                : 0u;
+            source.assign(events_.begin() + static_cast<std::ptrdiff_t>(start), events_.end());
+        } else if (allow_preview) {
+            source = {
+                ClassicGoalLogEvent{true, 10u, 10u, "12'", 0u},
+                ClassicGoalLogEvent{false, 20u, 22u, "29'", 0u},
+                ClassicGoalLogEvent{true, 9u, 9u, "41'", 0u},
+            };
+        }
+        if (source.empty()) {
+            return out;
+        }
+        out.active = true;
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.section_label = L"\u0627\u0644\u0623\u0647\u062F\u0627\u0641";
+            break;
+        case ClassicLanguage::japanese:
+            out.section_label = L"\u5F97\u70B9";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.section_label = L"GOALS";
+            break;
+        }
+        const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+            return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        for (const auto& ev : source) {
+            const std::wstring pname = ev.scorer_type != 0u
+                ? classic_player_type_name(ev.scorer_type, lang, custom_names)
+                : classic_player_slot_text(ev.scorer_slot, lang);
+            const std::wstring min_w(ev.minute_ascii.begin(), ev.minute_ascii.end());
+            ClassicGoalLogPill pill{};
+            pill.home_scored = ev.home_scored;
+            if (rtl) {
+                pill.label = pname + L" \u00B7 " + rtl_wrap(min_w);
+            } else {
+                pill.label = min_w + L" " + pname;
+            }
+            out.pills.push_back(std::move(pill));
+        }
+        return out;
+    }
+
+private:
+    std::vector<ClassicGoalLogEvent> events_{};
+    bool in_goal_celebration_ = false;
+    unsigned last_recorded_total_goals_ = 0u;
+    std::uint64_t last_sequence_ = 0u;
+};
+
 struct ClassicTacticsPitchMarker {
     std::uint8_t slot = 0u;
     bool is_gk = false;
@@ -2457,6 +2647,7 @@ public:
             }
         }
         highlight_frames_.clear();
+        goal_log_.clear();
         rewinding_ = false;
         live_restore_.reset();
         switch (lang) {
@@ -5354,6 +5545,22 @@ public:
 
     const agy::FrontEndShell& frontend_shell() const noexcept { return shell_; }
 
+    const ClassicMatchGoalLog& goal_log() const noexcept { return goal_log_; }
+    ClassicMatchGoalLog& mutable_goal_log() noexcept { return goal_log_; }
+    void clear_goal_log() noexcept { goal_log_.clear(); }
+    void observe_goal_log_transition(FieldSessionPhase prev_phase,
+                                     std::uint8_t prev_home_goals,
+                                     std::uint8_t prev_away_goals,
+                                     const MatchRuntimeState& next_state) {
+        goal_log_.observe_transition(prev_phase, prev_home_goals, prev_away_goals, next_state);
+    }
+    ClassicMatchGoalLogView build_goal_log_view(
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* custom_names = nullptr,
+        bool allow_preview = false) const {
+        return goal_log_.build_view(lang, custom_names, allow_preview);
+    }
+
 private:
     void apply_shader_preset(ClassicShaderPresetId id) {
         shader_ = builtin_classic_shader_preset(id);
@@ -5436,6 +5643,7 @@ private:
     std::uint16_t toast_ttl_frames_ = 0u;
     std::wstring toast_custom_label_{};
     bool render_check_active_ = false;
+    ClassicMatchGoalLog goal_log_{};
 };
 
 inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extras,
@@ -5822,11 +6030,56 @@ inline std::wstring ClassicReplayTheaterOverlay::speed_label(ClassicLanguage lan
     switch (controller_.speed()) {
     case agy::ReplayPlaybackSpeed::quarter_0_25x: return L"0.25x";
     case agy::ReplayPlaybackSpeed::half_0_5x: return L"0.5x";
-    case agy::ReplayPlaybackSpeed::double_2x: return L"2x";
-    case agy::ReplayPlaybackSpeed::quadruple_4x: return L"4x";
+    case agy::ReplayPlaybackSpeed::double_2x: return L"2.0x";
+    case agy::ReplayPlaybackSpeed::quadruple_4x: return L"4.0x";
     case agy::ReplayPlaybackSpeed::normal_1x:
-    default: return L"1x";
+    default: return L"1.0x";
     }
+}
+
+inline ClassicReplayTheaterOverlay::TimelineView ClassicReplayTheaterOverlay::build_timeline_view(
+    ClassicLanguage lang) const {
+    TimelineView out{};
+    if (!active_) {
+        return out;
+    }
+    const bool rtl = is_classic_rtl(lang);
+    const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    out.active = true;
+    out.playing = controller_.is_playing();
+    out.right_to_left = rtl;
+    const std::uint32_t total = static_cast<std::uint32_t>(clip_frames_.size());
+    const std::uint32_t max_idx = total > 0u ? (total - 1u) : 0u;
+    const std::uint32_t cur = std::min(controller_.current_frame(), max_idx);
+    out.current_frame = cur;
+    out.total_frames = total;
+    out.progress_pct = (total <= 1u)
+        ? std::uint8_t{100u}
+        : static_cast<std::uint8_t>((static_cast<std::uint64_t>(cur) * 100u) / static_cast<std::uint64_t>(max_idx));
+    out.play_pause_badge = out.playing
+        ? std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"PLAYING", L"\u0642\u064A\u062F \u0627\u0644\u062A\u0634\u063A\u064A\u0644", L"\u518D\u751F\u4E2D"))
+        : std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"PAUSED", L"\u0645\u062A\u0648\u0642\u0641", L"\u4E00\u6642\u505C\u6B62"));
+    out.speed_badge = rtl_wrap(speed_label(lang));
+    out.range_start_label = rtl_wrap(L"0");
+    out.range_end_label = rtl_wrap(std::to_wstring(max_idx));
+    out.frame_counter_label = rtl_wrap(
+        std::to_wstring(cur) + L"/" + std::to_wstring(max_idx) +
+        L" \u00B7 " + std::to_wstring(out.progress_pct) + L"%");
+
+    for (const auto& bm : controller_.sorted_bookmarks()) {
+        TimelineTick tick{};
+        tick.frame_index = std::min(bm.frame_index, max_idx);
+        tick.kind = bm.kind;
+        tick.ratio = (max_idx == 0u)
+            ? 0.0
+            : (static_cast<double>(tick.frame_index) / static_cast<double>(max_idx));
+        out.bookmark_ticks.push_back(tick);
+    }
+    return out;
 }
 
 inline std::wstring ClassicReplayTheaterOverlay::status_line_text(ClassicLanguage lang) const {
@@ -5961,9 +6214,9 @@ inline std::wstring ClassicReplayTheaterOverlay::clip_meta_line_text(ClassicLang
 inline std::wstring ClassicReplayTheaterOverlay::controls_hint_text(ClassicLanguage lang) const {
     return std::wstring(ClassicHostOfflineExtras::extras_pick(
         lang,
-        L"Space/Z Play \u00B7 \u2190/\u2192 Scrub \u00B7 Tab Speed \u00B7 PgUp/Dn Clip \u00B7 G Auto-Goal \u00B7 E Export \u00B7 Esc/F11 Close",
-        L"Space/Z \u062A\u0634\u063A\u064A\u0644 \u00B7 \u2190/\u2192 \u062A\u062D\u0631\u064A\u0643 \u00B7 Tab \u0633\u0631\u0639\u0629 \u00B7 PgUp/Dn \u0645\u0642\u0637\u0639 \u00B7 G \u062A\u0644\u0642\u0627\u0626\u064A \u00B7 E \u062A\u0635\u062F\u064A\u0631 \u00B7 Esc/F11 \u0625\u063A\u0644\u0627\u0642",
-        L"Space/Z \u518D\u751F \u00B7 \u2190/\u2192 \u9001\u308A \u00B7 Tab \u901F\u5EA6 \u00B7 PgUp/Dn \u30AF\u30EA\u30C3\u30D7 \u00B7 G \u81EA\u52D5 \u00B7 E \u66F8\u51FA \u00B7 Esc/F11 \u9589\u3058\u308B"));
+        L"Space Play/Pause \u00B7 \u2190/\u2192 Step \u00B7 LB/RB Clip \u00B7 Tab Speed \u00B7 G Auto \u00B7 E Export \u00B7 Esc Close",
+        L"Space \u062A\u0634\u063A\u064A\u0644/\u0625\u064A\u0642\u0627\u0641 \u00B7 \u2190/\u2192 \u062E\u0637\u0648\u0629 \u00B7 LB/RB \u0645\u0642\u0637\u0639 \u00B7 Tab \u0633\u0631\u0639\u0629 \u00B7 G \u062A\u0644\u0642\u0627\u0626\u064A \u00B7 E \u062A\u0635\u062F\u064A\u0631 \u00B7 Esc \u0625\u063A\u0644\u0627\u0642",
+        L"Space \u518D\u751F/\u505C\u6B62 \u00B7 \u2190/\u2192 \u30B3\u30DE \u00B7 LB/RB \u533A\u9593 \u00B7 Tab \u901F\u5EA6 \u00B7 G \u81EA\u52D5 \u00B7 E \u66F8\u51FA \u00B7 Esc \u9589\u3058\u308B"));
 }
 
 inline void ClassicKeybindHelpOverlay::begin_listening(ClassicLanguage lang) {

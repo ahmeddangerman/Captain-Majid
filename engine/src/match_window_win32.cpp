@@ -1525,6 +1525,35 @@ void render_classic_match_stats_table(HDC dc,const ClassicMatchStatsSummaryView&
   y+=row_step;
  }
 }
+void render_classic_goal_log_strip(HDC dc,const ClassicMatchGoalLogView& glog,int x,int y,int w,int h) {
+ if(!glog.active || glog.pills.empty() || w<=120 || h<=16)return;
+ const bool rtl=glog.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ fill(dc,x,y,w,h,RGB(16,38,52));
+ outline(dc,x,y,w,h,RGB(78,128,148),1);
+ constexpr int pad=5,gap=5,hdr_w=68;
+ const int hdr_x=rtl ? (x+w-pad-hdr_w) : (x+pad);
+ fill(dc,hdr_x,y+3,hdr_w,h-6,RGB(28,58,76));
+ outline(dc,hdr_x,y+3,hdr_w,h-6,RGB(240,194,76),1);
+ label(dc,glog.section_label,hdr_x+2,y+5,hdr_w-4,h-10,11,RGB(240,194,76),true,centered,true);
+
+ const int area_w=w-pad*2-hdr_w-gap;
+ const std::size_t count=std::min<std::size_t>(glog.pills.size(),ClassicMatchGoalLog::kMaxDisplayPills);
+ const int pill_w=std::max(60,(area_w-gap*static_cast<int>(count-1u))/static_cast<int>(count));
+ for(std::size_t i=0u;i<count;++i) {
+  const auto& p=glog.pills[i];
+  const int px=rtl
+   ? (hdr_x-gap-pill_w-static_cast<int>(i)*(pill_w+gap))
+   : (hdr_x+hdr_w+gap+static_cast<int>(i)*(pill_w+gap));
+  const COLORREF bg=p.home_scored ? RGB(18,62,84) : RGB(74,28,36);
+  const COLORREF bd=p.home_scored ? RGB(96,198,242) : RGB(236,112,108);
+  const COLORREF fg=p.home_scored ? RGB(220,246,255) : RGB(255,224,220);
+  fill(dc,px,y+3,pill_w,h-6,bg);
+  outline(dc,px,y+3,pill_w,h-6,bd,1);
+  label(dc,p.label,px+4,y+5,pill_w-8,h-10,11,fg,true,centered,true);
+ }
+}
 void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language);
 void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
  if(app.extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup) {
@@ -1533,7 +1562,16 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  }
  const bool rtl=is_classic_rtl(language);
  const int shift=rtl ? rtl_pitch_shift : 0;
- const int box_x=pitch_x+shift+35,box_y=pitch_y+14,box_w=pitch_w-70,box_h=pitch_h-28;
+ const auto& flow=app.classic_flow;
+ const auto& stats=app.classic_stats;
+ const auto camp=build_classic_post_match_campaign_summary(state,flow,language,app.mod_manager.name_overrides(language));
+ const auto xp=app.extras.build_xp_progression_card(state,flow,app.content,language,app.mod_manager.name_overrides(language));
+ const auto ms=app.extras.build_match_stats_summary(state,stats,flow,language);
+ const auto glog=app.extras.build_goal_log_view(language,app.mod_manager.name_overrides(language),ms.is_preview);
+ const int box_x=pitch_x+shift+35;
+ const int box_y=glog.active ? (pitch_y+6) : (pitch_y+14);
+ const int box_w=pitch_w-70;
+ const int box_h=glog.active ? (pitch_h-12) : (pitch_h-28);
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT centered=DT_TOP|DT_CENTER|reading;
@@ -1541,15 +1579,13 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  fill(dc,box_x,box_y,box_w,box_h,ink);
  outline(dc,box_x,box_y,box_w,box_h,gold,3);
 
- const auto& flow=app.classic_flow;
- const auto& stats=app.classic_stats;
  const auto home_goals=state.session.score ? state.session.score->left_goals : flow.home_goals;
  const auto away_goals=state.session.score ? state.session.score->right_goals : flow.away_goals;
  const bool ending=state.session.lifecycle && state.session.lifecycle->stage==ClassicMatchLifecycleStage::ending;
  const auto header=ending
   ? classic_pick(language,L"CAMPAIGN COMPLETE",L"اكتملت البطولة",L"大会クリア！")
   : classic_pick(language,L"FULL-TIME RESULT SUMMARY",L"ملخص نتيجة المباراة",L"試合結果サマリー");
- label(dc,header,box_x+20,box_y+10,box_w-40,32,22,gold,true,centered);
+ label(dc,header,box_x+20,box_y+(glog.active ? 8 : 10),box_w-40,glog.active ? 26 : 32,glog.active ? 20 : 22,gold,true,centered);
 
  std::wstring outcome_line=classic_score_text(home_goals,away_goals,language);
  if(flow.summary) {
@@ -1563,16 +1599,17 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   else
    outcome_line+=std::wstring(classic_pick(language,L"  -  Draw",L"  -  تعادل",L"  -  引き分け"));
  }
- label(dc,outcome_line,box_x+20,box_y+44,box_w-40,28,18,paper,true,centered);
+ label(dc,outcome_line,box_x+20,box_y+(glog.active ? 35 : 44),box_w-40,glog.active ? 24 : 28,glog.active ? 16 : 18,paper,true,centered);
 
- const auto camp=build_classic_post_match_campaign_summary(state,flow,language,app.mod_manager.name_overrides(language));
- const auto xp=app.extras.build_xp_progression_card(state,flow,app.content,language,app.mod_manager.name_overrides(language));
- const auto ms=app.extras.build_match_stats_summary(state,stats,flow,language);
- render_classic_match_stats_table(dc,ms,box_x+32,box_y+76,box_w-64,26,false);
+ if(glog.active) {
+  render_classic_goal_log_strip(dc,glog,box_x+24,box_y+62,box_w-48,26);
+ }
+ render_classic_match_stats_table(dc,ms,box_x+32,box_y+(glog.active ? 92 : 76),box_w-64,glog.active ? 24 : 26,false);
 
- const int camp_y=box_y+236;
- fill(dc,box_x+24,camp_y,box_w-48,105,RGB(20,44,58));
- outline(dc,box_x+24,camp_y,box_w-48,105,gold,1);
+ const int camp_y=box_y+(glog.active ? 242 : 236);
+ const int camp_h=glog.active ? 100 : 105;
+ fill(dc,box_x+24,camp_y,box_w-48,camp_h,RGB(20,44,58));
+ outline(dc,box_x+24,camp_y,box_w-48,camp_h,gold,1);
  constexpr int lv_badge_w=220;
  const int hdr_x=rtl ? (box_x+36+lv_badge_w+10) : (box_x+36);
  const int hdr_w=std::max(140,box_w-72-lv_badge_w-10);
@@ -1605,7 +1642,7 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  label(dc,xp.next_level_hint,right_col_x,camp_y+84,half_w,18,12,RGB(180,226,204),false,aligned,true);
 
  const auto stepper=app.extras.build_campaign_cup_stepper(camp.stage_zero_based,camp.campaign_complete,language);
- const int step_y=box_y+345,step_h=34,step_bx=box_x+24,step_bw=box_w-48;
+ const int step_y=box_y+(glog.active ? 346 : 345),step_h=34,step_bx=box_x+24,step_bw=box_w-48;
  constexpr int step_gap=8;
  const int node_w=(step_bw-step_gap*4)/5;
  fill(dc,step_bx,step_y+step_h/2-1,step_bw,2,RGB(72,96,112));
@@ -1634,14 +1671,14 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  if(const auto pwd_str=build_current_original_password_string(app,state)) {
   const std::wstring line=std::wstring(classic_pick(language,L"Password: ",L"كلمة المرور: ",L"パスワード: "))+
    classic_ltr(widen(*pwd_str),rtl);
-  label(dc,line,box_x+32,box_y+384,box_w-64,22,15,gold,true,centered,true);
+  label(dc,line,box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,15,gold,true,centered,true);
  } else if(const auto post=app.extras.campaign_loop().build_post_match_view(state,flow,language); !post.continue_password_line.empty()) {
-  label(dc,post.continue_password_line,box_x+32,box_y+384,box_w-64,22,15,gold,true,centered,true);
+  label(dc,post.continue_password_line,box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,15,gold,true,centered,true);
  } else {
   label(dc,classic_pick(language,
    L"P: Enter or verify original NES password",
    L"P: إدخال أو فحص كلمة المرور الأصلية",
-   L"P: パスワード入力・確認"),box_x+32,box_y+384,box_w-64,22,14,RGB(187,212,198),false,centered,true);
+   L"P: パスワード入力・確認"),box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,14,RGB(187,212,198),false,centered,true);
  }
  const auto post_view=app.extras.campaign_loop().build_post_match_view(state,flow,language);
  const auto footer=!post_view.advance_hint_line.empty()
@@ -1649,7 +1686,7 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   : (ending
    ? classic_pick(language,L"P: Original Password  |  Esc: Exit",L"P: كلمة المرور  |  Esc: خروج",L"P: パスワード  |  Esc: 終了")
    : classic_pick(language,L"Z: Continue  |  P: Original Password",L"Z: متابعة  |  P: كلمة المرور",L"Z: 次へ  |  P: パスワード"));
- label(dc,footer,box_x+32,box_y+412,box_w-64,24,15,paper,false,centered);
+ label(dc,footer,box_x+32,box_y+(glog.active ? 414 : 412),box_w-64,24,15,paper,false,centered);
 }
 void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage language) {
  const auto& state=app.classic_playback ? app.classic_playback->state()
@@ -2544,7 +2581,9 @@ void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRunti
 void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
  const int shift=rtl ? rtl_pitch_shift : 0;
- const int box_x=pitch_x+shift+36,box_y=pitch_y+12,box_w=pitch_w-72,box_h=344;
+ const bool preview_ht=app.extras.preview_period_banner() && app.extras.preview_match_stats();
+ const auto glog=app.extras.build_goal_log_view(language,app.mod_manager.name_overrides(language),preview_ht);
+ const int box_x=pitch_x+shift+36,box_y=pitch_y+12,box_w=pitch_w-72,box_h=glog.active ? 378 : 344;
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT centered=DT_TOP|DT_CENTER|reading;
@@ -2554,7 +2593,6 @@ void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeSt
  outline(dc,box_x,box_y,box_w,box_h,gold,2);
  outline(dc,box_x+3,box_y+3,box_w-6,box_h-6,RGB(78,128,148),1);
 
- const bool preview_ht=app.extras.preview_period_banner() && app.extras.preview_match_stats();
  const auto ht=app.extras.build_halftime_briefing_view(
   state,app.classic_flow,language,app.mod_manager.name_overrides(language),preview_ht);
  const std::uint8_t stage=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
@@ -2581,6 +2619,10 @@ void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeSt
   outline(dc,box_x+14,body_y,box_w-28,162,RGB(78,118,136),1);
   render_classic_match_stats_table(dc,ms,box_x+24,body_y+5,box_w-48,26,false);
   body_y+=168;
+ }
+ if(glog.active) {
+  render_classic_goal_log_strip(dc,glog,box_x+14,body_y,box_w-28,26);
+  body_y+=32;
  }
 
  const COLORREF alert_bg=ht.has_fatigue_alert ? RGB(74,26,30) : RGB(18,62,48);
@@ -3739,25 +3781,84 @@ void render(HDC dc,const App& app) {
  if(app.extras.save_browser().active())render_classic_save_browser_overlay(dc,app,language,pitch_left);
  if(app.extras.replay_theater().active()) {
   const auto& rt=app.extras.replay_theater();
-  const int bx=pitch_left+22,bw=pitch_w-44,bh=190,by=pitch_y+pitch_h-bh-10;
+  const auto tl=rt.build_timeline_view(language);
+  const int bx=pitch_left+22,bw=pitch_w-44,bh=204,by=pitch_y+pitch_h-bh-10;
   fill(dc,bx,by,bw,bh,ink);
   outline(dc,bx,by,bw,bh,gold,3);
   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
-  const int title_x=rtl ? (bx+160) : (bx+18);
-  const int badge_x=rtl ? (bx+18) : (bx+bw-138);
-  label(dc,rt.title_text(language),title_x,by+12,bw-184,26,18,gold,true,aligned);
-  fill(dc,badge_x,by+12,120,24,RGB(28,62,82));
-  outline(dc,badge_x,by+12,120,24,gold,1);
-  label(dc,rt.speed_label(language),badge_x+4,by+15,112,18,14,gold,true,centered);
-  label(dc,rt.status_line_text(language),bx+18,by+42,bw-36,22,15,paper,true,aligned);
-  label(dc,rt.clip_meta_line_text(language,app.extras.audio_settings().auto_replay_on_goal),
-        bx+18,by+66,bw-36,22,14,RGB(154,224,238),true,aligned);
-  label(dc,rt.scrubber_line_text(language,34u),bx+18,by+92,bw-36,22,15,RGB(168,232,184),true,centered);
-  label(dc,rt.frame_detail_text(language),bx+18,by+118,bw-36,22,14,RGB(187,212,198),false,aligned);
-  if(!rt.status_message().empty()) {
-   label(dc,rt.status_message(),bx+18,by+140,bw-36,20,13,gold,true,aligned);
+  constexpr int pp_w=126,spd_w=82,gap_h=8;
+  const int title_x=rtl ? (bx+18+pp_w+gap_h+spd_w+gap_h) : (bx+18);
+  const int title_w=std::max(120,bw-36-pp_w-spd_w-gap_h*2);
+  const int pp_x=rtl ? (bx+18+spd_w+gap_h) : (bx+bw-18-pp_w-gap_h-spd_w);
+  const int spd_x=rtl ? (bx+18) : (bx+bw-18-spd_w);
+  label(dc,rt.title_text(language),title_x,by+10,title_w,24,18,gold,true,aligned,true);
+  const COLORREF pp_bg=tl.playing ? RGB(20,76,54) : RGB(68,52,24);
+  const COLORREF pp_bd=tl.playing ? RGB(96,214,152) : gold;
+  const COLORREF pp_fg=tl.playing ? RGB(196,255,214) : gold;
+  fill(dc,pp_x,by+10,pp_w,24,pp_bg);
+  outline(dc,pp_x,by+10,pp_w,24,pp_bd,1);
+  if(tl.playing) {
+   const int ix=rtl ? (pp_x+pp_w-16) : (pp_x+9),iy=by+16;
+   POINT tri[3]={{ix,iy},{ix,iy+11},{ix+(rtl?-8:8),iy+5}};
+   const auto br=CreateSolidBrush(pp_fg);
+   const auto pn=CreatePen(PS_SOLID,1,pp_fg);
+   const auto ob=SelectObject(dc,br);
+   const auto op=SelectObject(dc,pn);
+   Polygon(dc,tri,3);
+   SelectObject(dc,ob);
+   SelectObject(dc,op);
+   DeleteObject(br);
+   DeleteObject(pn);
+  } else {
+   const int ix=rtl ? (pp_x+pp_w-18) : (pp_x+9),iy=by+16;
+   fill(dc,ix,iy,3,11,pp_fg);
+   fill(dc,ix+5,iy,3,11,pp_fg);
   }
-  label(dc,rt.controls_hint_text(language),bx+18,by+bh-24,bw-36,18,12,paper,false,centered);
+  const int pp_tx=rtl ? (pp_x+4) : (pp_x+20);
+  label(dc,tl.play_pause_badge,pp_tx,by+14,pp_w-24,16,12,pp_fg,true,centered,true);
+  fill(dc,spd_x,by+10,spd_w,24,RGB(28,62,82));
+  outline(dc,spd_x,by+10,spd_w,24,gold,1);
+  label(dc,tl.speed_badge,spd_x+4,by+14,spd_w-8,16,13,gold,true,centered,true);
+
+  label(dc,rt.status_line_text(language),bx+18,by+38,bw-36,20,14,paper,true,aligned,true);
+  label(dc,rt.clip_meta_line_text(language,app.extras.audio_settings().auto_replay_on_goal),
+        bx+18,by+60,bw-36,20,13,RGB(154,224,238),true,aligned,true);
+
+  {
+   constexpr int end_w=54;
+   const int row_y=by+84;
+   const int left_end_x=bx+18;
+   const int bar_x=left_end_x+end_w+8;
+   const int right_end_x=bx+bw-18-end_w;
+   const int bar_w=std::max(80,right_end_x-8-bar_x);
+   const int bar_y=row_y+3,bar_h=16;
+   label(dc,rtl ? tl.range_end_label : tl.range_start_label,left_end_x,row_y+3,end_w,18,12,RGB(187,212,198),true,centered,true);
+   label(dc,rtl ? tl.range_start_label : tl.range_end_label,right_end_x,row_y+3,end_w,18,12,RGB(187,212,198),true,centered,true);
+   fill(dc,bar_x,bar_y,bar_w,bar_h,RGB(14,30,42));
+   const int fw=(bar_w*static_cast<int>(tl.progress_pct))/100;
+   if(fw>0) {
+    const int fx=rtl ? (bar_x+bar_w-fw) : bar_x;
+    fill(dc,fx,bar_y,fw,bar_h,tl.playing ? RGB(72,214,148) : RGB(84,192,232));
+    const int tip_w=std::min(4,fw);
+    const int tip_x=rtl ? fx : (fx+fw-tip_w);
+    fill(dc,tip_x,bar_y,tip_w,bar_h,gold);
+   }
+   for(const auto& tk:tl.bookmark_ticks) {
+    const int off=static_cast<int>(tk.ratio*static_cast<double>(std::max(1,bar_w-4)));
+    const int tx=rtl ? (bar_x+bar_w-2-off) : (bar_x+1+off);
+    const COLORREF tc=(tk.kind==agy::ReplayBookmarkKind::goal) ? gold
+     : ((tk.kind==agy::ReplayBookmarkKind::halftime || tk.kind==agy::ReplayBookmarkKind::full_time) ? RGB(120,214,240) : RGB(180,206,218));
+    fill(dc,tx,bar_y+1,2,bar_h-2,tc);
+   }
+   outline(dc,bar_x,bar_y,bar_w,bar_h,tl.playing ? RGB(96,214,152) : gold,1);
+  }
+
+  label(dc,rt.scrubber_line_text(language,34u),bx+18,by+110,bw-36,20,14,RGB(168,232,184),true,centered,true);
+  label(dc,rt.frame_detail_text(language),bx+18,by+132,bw-36,20,13,RGB(187,212,198),false,aligned,true);
+  if(!rt.status_message().empty()) {
+   label(dc,rt.status_message(),bx+18,by+154,bw-36,18,12,gold,true,aligned,true);
+  }
+  label(dc,rt.controls_hint_text(language),bx+18,by+bh-24,bw-36,18,12,paper,false,centered,true);
  }
  if(app.extras.keybind_help().active()) {
   const auto& help=app.extras.keybind_help();
@@ -4156,6 +4257,11 @@ void advance_classic(App& app) {
    previous->session.score ? previous->session.score->right_goals : 0u,
    app.state.session.score ? app.state.session.score->left_goals : 0u,
    app.state.session.score ? app.state.session.score->right_goals : 0u);
+  app.extras.observe_goal_log_transition(
+   previous->session.phase,
+   previous->session.score ? previous->session.score->left_goals : 0u,
+   previous->session.score ? previous->session.score->right_goals : 0u,
+   app.state);
   app.extras.push_highlight_frame(app.state);
   app.extras.sync_host_audio_state(app.state,app.classic_flow,app.story.active(),result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
@@ -4432,7 +4538,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   auto& theater=app.extras.mutable_replay_theater();
   if(sel_btn)cycle_classic_language(window,app);
   if(no||st){if(auto live=app.extras.close_replay_theater()){app.state=*live;refresh_classic_flow(app,app.state);}ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
-  else if(ok){theater.toggle_play();ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);}
+  else if(ok){theater.toggle_play();if(theater.is_playing())ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);else ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
   else if(lf){theater.step_frame(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
   else if(rt){theater.step_frame(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
   else if(up||tp){theater.jump_bookmark_or_page(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
@@ -4902,7 +5008,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
    } else if((wparam==VK_SPACE || wparam=='Z' || wparam==VK_RETURN) && !repeated) {
     rt.toggle_play();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    if(rt.is_playing())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
    } else if(wparam==VK_LEFT || wparam==VK_OEM_4 || wparam==VK_OEM_COMMA) {
     rt.step_frame(-1);
     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
@@ -5121,6 +5228,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(wparam==VK_F9 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
      app->extras.has_save_directory()) {
    app->checkpoint_message=app->extras.quick_load_slot(0u,app->state,app->identity,app->classic_language);
+   app->extras.clear_goal_log();
    refresh_classic_flow(*app,app->state);
    sync_bench_slots_from_state(*app,true);
    InvalidateRect(window,nullptr,FALSE);
@@ -5480,7 +5588,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
    } else if((wparam==VK_SPACE || wparam=='Z' || wparam==VK_RETURN) && !repeated) {
     rt.toggle_play();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    if(rt.is_playing())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
    } else if(wparam==VK_LEFT || wparam==VK_OEM_4 || wparam==VK_OEM_COMMA) {
     rt.step_frame(-1);
     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
@@ -5612,6 +5721,20 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     if(count){app->playback->advance(count);InvalidateRect(window,nullptr,FALSE);}
    }
    return 0;
+  }
+  if(app->paused && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
+     app->extras.replay_theater().active() && app->extras.replay_theater().is_playing() && !app->manual_classic_ticks) {
+   const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+   if(paced.nmi_frames>0u) {
+    const auto prev_frame=app->extras.replay_theater().current_frame();
+    const bool prev_playing=app->extras.replay_theater().is_playing();
+    for(unsigned f=0;f<paced.nmi_frames;++f)
+     app->extras.mutable_replay_theater().advance_tick();
+    if(app->extras.replay_theater().current_frame()!=prev_frame ||
+       app->extras.replay_theater().is_playing()!=prev_playing) {
+     InvalidateRect(window,nullptr,FALSE);
+    }
+   }
   }
   if(!app->paused){
    try {

@@ -3272,6 +3272,112 @@ void test_block80_carrier_matchup_card_and_unified_toasts() {
     CHECK(!extras.event_toast_active());
 }
 
+void test_block82_goal_log_and_replay_timeline() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    // 1. Never invents goal events when no goal_celebration_pending transition was observed.
+    const auto empty_view = extras.build_goal_log_view(captain::ClassicLanguage::english);
+    CHECK(!empty_view.active && empty_view.pills.empty());
+
+    // 2. Real goal_celebration_pending transitions capture side, localized scorer, and minute 1'..45+'.
+    auto g1 = make_valid_state(10u, 0u, 1u, 0u, 132u); // period 0 (1st half), remaining=132 -> 13'
+    g1.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    g1.session.current.field.ball_owner = 10u;
+    g1.session.current.field.roster[10] = {10u, 5u, 600u};
+    extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 0u, 0u, g1);
+
+    // Repeating same celebration phase must not double-record the same goal.
+    extras.observe_goal_log_transition(captain::FieldSessionPhase::goal_celebration_pending, 1u, 0u, g1);
+    CHECK(extras.goal_log().events().size() == 1u);
+
+    auto g2 = make_valid_state(20u, 0u, 1u, 1u, 0u); // period 0 remaining=0 -> 45+'
+    g2.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    g2.session.current.field.side = 11u;
+    g2.session.current.field.ball_owner = 20u;
+    g2.session.current.field.roster[20] = {22u, 6u, 540u};
+    extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 1u, 0u, g2);
+
+    auto g3 = make_valid_state(30u, 1u, 2u, 1u, 60u); // 2nd half remaining=60 -> 76'
+    g3.session.lifecycle = captain::ClassicMatchLifecycleContext{};
+    g3.session.lifecycle->period27 = std::uint8_t{1u};
+    g3.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    g3.session.current.field.ball_owner = 9u;
+    g3.session.current.field.roster[9] = {9u, 6u, 500u};
+    extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 1u, 1u, g3);
+
+    // Add 2 more goals (total 5) and verify pill cap = 4 most recent.
+    auto g4 = make_valid_state(40u, 1u, 3u, 1u, 30u);
+    g4.session.lifecycle = captain::ClassicMatchLifecycleContext{};
+    g4.session.lifecycle->period27 = std::uint8_t{1u};
+    g4.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    g4.session.current.field.ball_owner = 8u;
+    g4.session.current.field.roster[8] = {0u, 4u, 450u}; // slot fallback
+    extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 2u, 1u, g4);
+
+    auto g5 = make_valid_state(50u, 1u, 3u, 2u, 5u);
+    g5.session.lifecycle = captain::ClassicMatchLifecycleContext{};
+    g5.session.lifecycle->period27 = std::uint8_t{1u};
+    g5.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    g5.session.current.field.ball_owner = 19u;
+    g5.session.current.field.roster[19] = {0u, 4u, 420u};
+    extras.observe_goal_log_transition(captain::FieldSessionPhase::keeper_decided, 3u, 1u, g5);
+
+    const auto en_view = extras.build_goal_log_view(captain::ClassicLanguage::english);
+    CHECK(en_view.active && !en_view.right_to_left);
+    CHECK(en_view.pills.size() == 4u);
+    CHECK(en_view.pills[0].label.find(L"45+'") != std::wstring::npos && !en_view.pills[0].home_scored);
+    CHECK(en_view.pills[2].label.find(L"Player 8") != std::wstring::npos && en_view.pills[2].home_scored);
+
+    const auto ar_view = extras.build_goal_log_view(captain::ClassicLanguage::arabic);
+    CHECK(ar_view.active && ar_view.right_to_left && ar_view.pills.size() == 4u);
+    CHECK(ar_view.pills[0].label.find(L"\u202A" L"45+'\u202C") != std::wstring::npos);
+
+    const auto ja_view = extras.build_goal_log_view(captain::ClassicLanguage::japanese);
+    CHECK(ja_view.active && ja_view.pills.size() == 4u);
+    CHECK(ja_view.section_label == L"\u5F97\u70B9");
+
+    // Resetting score back to 0-0 on new match clears recorded goals cleanly.
+    const auto reset_st = make_valid_state(1u, 0u, 0u, 0u, 180u);
+    extras.observe_goal_log_transition(captain::FieldSessionPhase::match_result_pending, 3u, 2u, reset_st);
+    CHECK(!extras.build_goal_log_view(captain::ClassicLanguage::english).active);
+
+    // 3. Replay Theater timeline progress, RTL mirroring, 0.5x/1.0x/2.0x speed badge, and scrub bounds.
+    extras.push_highlight_frame(make_valid_state(10u, 0u, 0u, 0u, 180u));
+    extras.push_highlight_frame(make_valid_state(20u, 0u, 1u, 0u, 150u));
+    extras.push_highlight_frame(make_valid_state(30u, 0u, 1u, 0u, 120u));
+    CHECK(extras.open_replay_theater(reset_st, captain::ClassicLanguage::arabic));
+    auto& rt = extras.mutable_replay_theater();
+    CHECK(rt.total_frames() == 3u);
+
+    auto tl0 = rt.build_timeline_view(captain::ClassicLanguage::arabic);
+    CHECK(tl0.active && tl0.right_to_left && !tl0.playing);
+    CHECK(tl0.progress_pct == 0u && tl0.speed_badge == L"\u202A" L"1.0x\u202C");
+    CHECK(tl0.range_start_label == L"\u202A" L"0\u202C" && tl0.range_end_label == L"\u202A" L"2\u202C");
+    CHECK(tl0.bookmark_ticks.size() >= 2u);
+
+    rt.step_frame(-5);
+    CHECK(rt.current_frame() == 0u);
+    CHECK(rt.seek_frame(999u));
+    CHECK(rt.current_frame() == 2u);
+    CHECK(rt.seek_frame(1u));
+    CHECK(rt.current_frame() == 1u);
+    auto tl1 = rt.build_timeline_view(captain::ClassicLanguage::english);
+    CHECK(tl1.progress_pct == 50u && !tl1.right_to_left);
+
+    rt.cycle_speed(); // 2.0x
+    CHECK(rt.speed_label(captain::ClassicLanguage::english) == L"2.0x");
+    rt.cycle_speed(); // 4.0x
+    rt.cycle_speed(); // 0.25x
+    rt.cycle_speed(); // 0.5x
+    CHECK(rt.speed_label(captain::ClassicLanguage::japanese) == L"0.5x");
+    rt.toggle_play();
+    auto tl_play = rt.build_timeline_view(captain::ClassicLanguage::japanese);
+    CHECK(tl_play.playing && tl_play.play_pause_badge == L"\u518D\u751F\u4E2D");
+    CHECK(rt.controls_hint_text(captain::ClassicLanguage::english).find(L"LB/RB") != std::wstring::npos);
+    (void)extras.close_replay_theater();
+}
+
 } // namespace
 
 int main() {
@@ -3317,6 +3423,7 @@ int main() {
         test_block76_halftime_briefing_and_audio_state_routing();
         test_block78_event_toasts_and_post_match_hints();
         test_block80_carrier_matchup_card_and_unified_toasts();
+        test_block82_goal_log_and_replay_timeline();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
