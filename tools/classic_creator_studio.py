@@ -8634,14 +8634,51 @@ CLASSIC_STUDIO_SHORTCUTS: tuple[dict[str, str], ...] = (
     {"shortcut": "Ctrl+O", "scope": "Project", "action": "Open existing Studio project JSON"},
     {"shortcut": "Ctrl+S", "scope": "Project", "action": "Save active project (including form drafts)"},
     {"shortcut": "Ctrl+Shift+S", "scope": "Project", "action": "Save project As…"},
+    {"shortcut": "Ctrl+E", "scope": "Exporter", "action": "Export validated Classic Mod Pack"},
     {"shortcut": "Ctrl+F", "scope": "Workspace", "action": "Global Mod Content Search & Quick-Jump"},
+    {"shortcut": "Tab / Shift+Tab", "scope": "Navigation", "action": "Move keyboard focus across fields, filters, and buttons"},
     {"shortcut": "Ctrl+1 .. Ctrl+7", "scope": "Navigation", "action": "Switch directly between Studio tabs 1..7"},
+    {"shortcut": "Enter / Up / Down", "scope": "Arabic Review", "action": "Navigate review rows and edit Approved Arabic Dub cell"},
+    {"shortcut": "Ctrl+Shift+N", "scope": "Arabic Review", "action": "Jump to Next Untranslated / Next Section review row"},
+    {"shortcut": "Space / F / M / L / F12", "scope": "Live Preview", "action": "Play/Pause ticks, Fullscreen, Mute, Language, Shader cycle"},
     {"shortcut": "Ctrl+=", "scope": "View", "action": "Increase UI text scale (+10%)"},
     {"shortcut": "Ctrl+-", "scope": "View", "action": "Decrease UI text scale (-10%)"},
     {"shortcut": "Ctrl+0", "scope": "View", "action": "Reset UI text scale (100%)"},
     {"shortcut": "Ctrl+Shift+T", "scope": "View", "action": "Toggle Classic Dark / High-Contrast theme"},
     {"shortcut": "F1", "scope": "Help", "action": "Open Keyboard Shortcuts & Accessibility Reference"},
 )
+
+
+def studio_shortcut_reference_text(
+    app: str = "classic_creator_studio",
+    *,
+    format: str = "markdown",
+) -> dict[str, Any]:
+    """Build deterministic Keyboard Shortcuts & Arabic Translator quick-reference text."""
+    _require(format in ("markdown", "text"), f"Unsupported shortcut format {format!r}; expected 'markdown' or 'text'")
+    app_label = "Rebirth Editor" if str(app or "").strip().lower() == "rebirth_editor" else "Classic Creator Studio"
+    md_lines = [
+        f"# {app_label} — Keyboard Shortcuts & Translator Quick-Guide",
+        "",
+        "| Shortcut | Scope | Action |",
+        "|---|---|---|",
+    ]
+    txt_lines = [f"{app_label} — Keyboard Shortcuts & Translator Quick-Guide"]
+    for item in CLASSIC_STUDIO_SHORTCUTS:
+        md_lines.append(f"| `{item['shortcut']}` | {item['scope']} | {item['action']} |")
+        txt_lines.append(f"[{item['scope']}] {item['shortcut']}: {item['action']}")
+    markdown_text = "\n".join(md_lines)
+    plain_text = "\n".join(txt_lines)
+    return {
+        "ok": True,
+        "app": app_label,
+        "count": len(CLASSIC_STUDIO_SHORTCUTS),
+        "shortcuts": [dict(x) for x in CLASSIC_STUDIO_SHORTCUTS],
+        "markdown": markdown_text,
+        "text": plain_text,
+        "formatted_text": plain_text if format == "text" else markdown_text,
+        "summary": f"{app_label} Keyboard Shortcuts ({len(CLASSIC_STUDIO_SHORTCUTS)} shortcuts listed).",
+    }
 
 
 STUDIO_THEME_PRESETS: dict[str, dict[str, str]] = {
@@ -13086,6 +13123,200 @@ def build_pre_export_readiness_report(
     }
 
 
+def build_export_audit_bundle(
+    mod_dir_or_project: StudioProject | str | Path | None = None,
+    *,
+    project: StudioProject | None = None,
+    team_lineup: dict[str, Any] | None = None,
+    rules_config: dict[str, Any] | None = None,
+    stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    audio_routes: dict[str, Any] | None = None,
+    stage_ai_profile: dict[str, Any] | None = None,
+    review_rows: list[dict[str, str]] | None = None,
+    dub_template_rows: list[dict[str, str]] | None = None,
+    output_dir: str | Path | None = None,
+    write: bool = False,
+) -> dict[str, Any]:
+    """Build deterministic Export Verification Audit Bundle (`EXPORT_AUDIT_REPORT.json` + `.md`)."""
+    mod_root: Path | None = None
+    eff_project = project
+    if isinstance(mod_dir_or_project, StudioProject):
+        if eff_project is None:
+            eff_project = mod_dir_or_project
+    elif mod_dir_or_project is not None:
+        mod_root = Path(mod_dir_or_project)
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod directory does not exist: {mod_dir_or_project}")
+
+    readiness = build_pre_export_readiness_report(
+        mod_root if mod_root is not None else eff_project,
+        project=eff_project,
+        team_lineup=team_lineup,
+        rules_config=rules_config,
+        stage_overrides=stage_overrides,
+        campaign_bracket=campaign_bracket,
+        audio_routes=audio_routes,
+        review_rows=review_rows,
+        dub_template_rows=dub_template_rows,
+    )
+    preset_delta = format_preset_delta_summary(
+        mod_root if mod_root is not None else eff_project,
+        rules_config=rules_config,
+        team_lineup=team_lineup,
+        stage_overrides=stage_overrides,
+        campaign_bracket=campaign_bracket,
+        audio_routes=audio_routes,
+        stage_ai_profile=stage_ai_profile,
+        format="markdown",
+    )
+
+    validator_report = None
+    mod_sha256 = ""
+    pack_id = "classic-mod-workspace"
+    version = "0.1.0"
+    files_manifest: list[dict[str, Any]] = []
+    if mod_root is not None and (mod_root / "manifest.json").is_file():
+        try:
+            validator_report = inspect_classic_mod_pack(mod_root)
+            mod_sha256 = str(validator_report.get("sha256", "") or "")
+            files_manifest = list(validator_report.get("files") or ())
+        except (ValidationError, OSError, ValueError):
+            validator_report = None
+        try:
+            mdoc = json.loads((mod_root / "manifest.json").read_text(encoding="utf-8"))
+            if isinstance(mdoc, dict):
+                pack_id = str(mdoc.get("pack_id") or pack_id)
+                version = str(mdoc.get("version") or version)
+        except (OSError, ValueError):
+            pass
+
+    if eff_project is not None:
+        mmeta = eff_project.manifest.to_dict()
+        pack_id = str(mmeta.get("pack_id") or pack_id)
+        version = str(mmeta.get("version") or version)
+        if not mod_sha256:
+            canonical = json.dumps(eff_project.to_dict(), sort_keys=True, ensure_ascii=False).encode("utf-8")
+            mod_sha256 = hashlib.sha256(canonical).hexdigest()
+
+    bundle_doc = {
+        "schema_version": 1,
+        "kind": "captain_export_audit_bundle",
+        "pack_id": pack_id,
+        "version": version,
+        "mod_sha256": mod_sha256,
+        "validator_valid": validator_report.get("valid") if validator_report is not None else None,
+        "readiness_status": readiness["status"],
+        "ready": readiness["ready"],
+        "checks": readiness["checks"],
+        "cross_references": {
+            "ok": readiness["cross_references"]["ok"],
+            "errors_count": readiness["cross_references"]["errors_count"],
+            "warnings_count": readiness["cross_references"]["warnings_count"],
+            "summary": readiness["cross_references"]["summary"],
+            "findings": readiness["cross_references"]["findings"],
+        },
+        "arabic_glossary": {
+            "ok": readiness["arabic_glossary"]["ok"],
+            "warning_count": readiness["arabic_glossary"]["warning_count"],
+            "placeholder_count": readiness["arabic_glossary"]["placeholder_count"],
+            "summary": readiness["arabic_glossary"]["summary"],
+            "findings": readiness["arabic_glossary"]["findings"],
+        },
+        "asset_footprint": {
+            "ok": readiness["asset_footprint"]["ok"],
+            "file_count": readiness["asset_footprint"]["file_count"],
+            "wav_file_count": readiness["asset_footprint"]["wav_file_count"],
+            "total_bytes": readiness["asset_footprint"]["total_bytes"],
+            "summary": readiness["asset_footprint"]["summary"],
+            "findings": readiness["asset_footprint"]["findings"],
+        },
+        "preset_delta": {
+            "has_deltas": preset_delta["has_deltas"],
+            "total_deltas": preset_delta["total_deltas"],
+            "summary": preset_delta["summary"],
+            "delta_sections": preset_delta["delta_sections"],
+        },
+        "action_items": list(readiness["action_items"]),
+        "files": files_manifest,
+    }
+
+    md_lines = [
+        f"# Export Verification Audit Report — `{pack_id}` (`v{version}`)",
+        "",
+        f"- **Readiness**: `{readiness['status'].upper()}` (`ready={readiness['ready']}`)",
+        f"- **Mod SHA-256**: `{mod_sha256 or 'N/A'}`",
+        f"- **Validator**: `{'VALID' if (validator_report and validator_report.get('valid')) else ('INVALID' if validator_report else 'DRAFT_PROJECT')}`",
+        "",
+        "## 1. Pre-Export Readiness",
+        "",
+        "```text",
+        readiness["formatted_report"],
+        "```",
+        "",
+        "## 2. Cross-Layer References",
+        "",
+        f"- {readiness['cross_references']['summary']}",
+        "",
+        "## 3. Arabic Glossary Consistency",
+        "",
+        f"- {readiness['arabic_glossary']['summary']}",
+        "",
+        "## 4. Mod Asset Footprint",
+        "",
+        f"- {readiness['asset_footprint']['summary']}",
+        "",
+        "## 5. Classic 1990 vs Active Preset Delta",
+        "",
+        preset_delta["markdown"],
+    ]
+    markdown_text = "\n".join(md_lines) + "\n"
+
+    json_path: Path | None = None
+    markdown_path: Path | None = None
+    if write:
+        target_dir = Path(output_dir) if output_dir is not None else mod_root
+        _require(target_dir is not None, "output_dir or mod_dir is required when write=True")
+        _reject_links(target_dir)
+        examples_root = (Path(__file__).resolve().parent.parent / "examples").resolve(strict=False)
+        _require(
+            not target_dir.resolve(strict=False).is_relative_to(examples_root),
+            f"Refusing to write export audit bundle inside examples/: {target_dir}",
+        )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        json_path = target_dir / "EXPORT_AUDIT_REPORT.json"
+        markdown_path = target_dir / "EXPORT_AUDIT_REPORT.md"
+        _reject_links(json_path)
+        _reject_links(markdown_path)
+        json_path.write_text(json.dumps(bundle_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        markdown_path.write_text(markdown_text, encoding="utf-8")
+
+    summary = (
+        f"Export Audit Bundle [{pack_id}] · status={readiness['status'].upper()} · "
+        f"sha256={(mod_sha256[:12] if mod_sha256 else 'draft')} · "
+        f"deltas={preset_delta['total_deltas']} · glossary_warnings={readiness['arabic_glossary']['warning_count']}"
+    )
+    return {
+        "ok": True,
+        "ready": readiness["ready"],
+        "readiness_status": readiness["status"],
+        "pack_id": pack_id,
+        "version": version,
+        "mod_sha256": mod_sha256,
+        "validator_report": validator_report,
+        "bundle": bundle_doc,
+        "readiness": readiness,
+        "cross_references": readiness["cross_references"],
+        "arabic_glossary": readiness["arabic_glossary"],
+        "asset_footprint": readiness["asset_footprint"],
+        "preset_delta": preset_delta,
+        "json_path": str(json_path) if json_path is not None else None,
+        "markdown_path": str(markdown_path) if markdown_path is not None else None,
+        "markdown": markdown_text,
+        "summary": summary,
+    }
+
+
 def preview_story_dialogue_fit(
     story_source: StudioProject | SceneDocument | dict[str, Any] | str | Path | None = None,
     *,
@@ -16372,6 +16603,7 @@ def _qt_types():
             self.pre_export_readiness_button = self.button("Pre-Export Readiness", lambda: self.run_pre_export_readiness(), preview_bar)
             self.footprint_button = self.button("Asset Footprint", lambda: self.inspect_mod_footprint(), preview_bar)
             self.preset_delta_button = self.button("Classic vs Rebirth Delta", lambda: self.show_preset_delta_summary(), preview_bar)
+            self.export_audit_bundle_button = self.button("Export Audit Bundle…", lambda: self.export_audit_bundle(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -17036,6 +17268,44 @@ def _qt_types():
                 format=format,
             )
             self.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def export_audit_bundle(self,
+                                mod_dir=None,
+                                output_dir=None,
+                                *,
+                                write: bool = True,
+                                dry_run: bool = False):
+            eff_mod = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            eff_out = output_dir
+            if write and eff_out is None and not dry_run:
+                candidate = str(eff_mod or self.output_field.text() or "").strip()
+                if candidate and Path(candidate).is_dir():
+                    eff_out = candidate
+                else:
+                    chosen = QFileDialog.getExistingDirectory(self, "Choose output folder for EXPORT_AUDIT_REPORT")
+                    if not chosen:
+                        return None
+                    eff_out = chosen
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            review_tab = getattr(self.window, "arabic_review_tab", None)
+            routes = self.audio_routes_config()
+            res = build_export_audit_bundle(
+                eff_mod if (eff_mod and Path(eff_mod).is_dir()) else None,
+                project=self.prepared_project(),
+                team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
+                rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
+                stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+                campaign_bracket=self.campaign_bracket_stages or None,
+                audio_routes=routes or None,
+                review_rows=review_tab.review_widget.rows() if review_tab is not None else None,
+                output_dir=eff_out,
+                write=bool(write and eff_out is not None and not dry_run),
+            )
+            self.report.setPlainText(res["markdown"])
             self.window.statusBar().showMessage(res["summary"])
             return res
 
@@ -21450,6 +21720,7 @@ def _qt_types():
             super().__init__(parent)
             self.setWindowTitle("Classic Creator Studio — Keyboard Shortcuts & Accessibility")
             self.resize(700, 440)
+            self.shortcut_reference = studio_shortcut_reference_text("classic_creator_studio", format="markdown")
             layout = QVBoxLayout(self)
             info = QLabel("Keyboard shortcuts & quick accessibility controls for long EN / AR (RTL) / JA sessions:")
             info.setWordWrap(True)
@@ -22164,6 +22435,7 @@ def _qt_types():
                                             ("New Mod from Starter Kit…", "", self.new_mod_from_starter_kit),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
+                                            ("Export Verification Audit Bundle…", "", self.export_audit_bundle),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -22205,6 +22477,10 @@ def _qt_types():
                     vact.setShortcut(vshort)
                 vact.triggered.connect(lambda checked=False, cb=vcb: cb())
                 view_menu.addAction(vact)
+            self.help_menu = self.menuBar().addMenu("Help")
+            self.help_shortcuts_action = QAction("Keyboard Shortcuts", self)
+            self.help_shortcuts_action.triggered.connect(lambda checked=False: self.open_shortcuts_help())
+            self.help_menu.addAction(self.help_shortcuts_action)
             self._tab_shortcuts = []
             for tab_idx in range(self.tabs.count()):
                 sc = QShortcut(QKeySequence(f"Ctrl+{tab_idx + 1}"), self)
@@ -22424,6 +22700,11 @@ def _qt_types():
 
         def export_audit_report(self, mod_dir=None, out_path=None):
             return self.exporter_tab.export_audit_report(mod_dir=mod_dir, out_path=out_path)
+
+        def export_audit_bundle(self, mod_dir=None, output_dir=None, *, write: bool = True, dry_run: bool = False):
+            return self.exporter_tab.export_audit_bundle(
+                mod_dir=mod_dir, output_dir=output_dir, write=write, dry_run=dry_run
+            )
 
         def _jump_from_preflight(self, chk: dict[str, Any]):
             tab_target = chk.get("tab_target", "")

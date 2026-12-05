@@ -135,6 +135,8 @@ class Editor(QMainWindow):
         recordings = self.menuBar().addMenu("Recordings")
         self.export_action = recordings.addAction("Export last playtest…", self.export_recording)
         self.review_file_action = recordings.addAction("Review recording from file…", self.review_file)
+        self.help_menu = self.menuBar().addMenu("Help")
+        self.help_shortcuts_action = self.help_menu.addAction("Keyboard Shortcuts", self.open_shortcuts_help)
 
         panel = QWidget()
         self.setCentralWidget(panel)
@@ -501,6 +503,8 @@ class Editor(QMainWindow):
         self.glossary_check_button.clicked.connect(lambda: self.run_glossary_consistency_check())
         self.new_starter_mod_button = QPushButton("New Mod from Starter")
         self.new_starter_mod_button.clicked.connect(lambda: self.new_mod_from_starter_kit())
+        self.export_audit_bundle_button = QPushButton("Export Audit Bundle…")
+        self.export_audit_bundle_button.clicked.connect(lambda: self.export_audit_bundle())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -521,6 +525,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.preset_delta_button)
         mod_actions.addWidget(self.glossary_check_button)
         mod_actions.addWidget(self.new_starter_mod_button)
+        mod_actions.addWidget(self.export_audit_bundle_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -2080,6 +2085,36 @@ class Editor(QMainWindow):
         )
         self.script_diagnostics.setText(res["summary"])
         self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def export_audit_bundle(self, mod_dir=None, output_dir=None, *, write: bool = True):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        eff_out = output_dir or eff_mod
+        if write and eff_out is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose output folder for EXPORT_AUDIT_REPORT", str(ROOT))
+            if not chosen:
+                return None
+            eff_out = chosen
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        routes, _cues = self.effective_audio_config()
+        ai_profile = self.build_stage_ai_tactics_profile(strict=False)["profile"]
+        rev_rows = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        res = studio.build_export_audit_bundle(
+            eff_mod if (eff_mod and Path(eff_mod).is_dir()) else None,
+            project=self.build_classic_mod_project(),
+            team_lineup=team_lineup,
+            rules_config=rules_config,
+            stage_overrides=self.build_classic_stage_overrides(),
+            campaign_bracket=self.campaign_bracket_stages or None,
+            audio_routes=routes or None,
+            stage_ai_profile=ai_profile,
+            review_rows=rev_rows,
+            output_dir=eff_out,
+            write=bool(write and eff_out is not None),
+        )
+        self.script_diagnostics.setText(res["markdown"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["ready"] else "color: #9e2a2b")
         self.status.setText(res["summary"])
         return res
 

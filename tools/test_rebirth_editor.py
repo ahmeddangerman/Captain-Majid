@@ -1986,6 +1986,39 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_export_audit_bundle_and_help_shortcuts(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_audit_ws"
+            out_dir = root / "rebirth_audit_out"
+            studio.clone_starter_mod_template(
+                Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit",
+                ws,
+                pack_id="rebirth.audit.bundle",
+                name="Rebirth Audit Bundle",
+            )
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.help_menu.title(), "Help")
+            self.assertEqual(window.help_shortcuts_action.text(), "Keyboard Shortcuts")
+            self.assertEqual(window.export_audit_bundle_button.text(), "Export Audit Bundle…")
+
+            hdlg = window.open_shortcuts_help(show=False)
+            self.assertGreaterEqual(hdlg.shortcut_reference["count"], 15)
+
+            res = window.export_audit_bundle(ws, output_dir=out_dir, write=True)
+            self.assertTrue(res["ok"])
+            self.assertTrue(Path(res["json_path"]).is_file())
+            self.assertTrue(Path(res["markdown_path"]).is_file())
+            self.assertIn("Export Verification Audit Report", window.script_diagnostics.text())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3778,6 +3778,66 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertEqual(len(readiness["checks"]), 5)
             self.assertGreater(readiness["arabic_glossary"]["warning_count"], 0)
 
+    def test_block89_export_audit_bundle_and_shortcut_reference(self):
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        # 1. Read-only audit bundle on starter mod-kit (no disk writes)
+        ro = studio.build_export_audit_bundle(kit_dir, write=False)
+        self.assertTrue(ro["ok"])
+        self.assertTrue(ro["ready"])
+        self.assertIsNone(ro["json_path"])
+        self.assertIsNone(ro["markdown_path"])
+        self.assertTrue(len(ro["mod_sha256"]) == 64)
+        self.assertEqual(ro["bundle"]["kind"], "captain_export_audit_bundle")
+        self.assertIn("## 1. Pre-Export Readiness", ro["markdown"])
+        self.assertIn("## 5. Classic 1990 vs Active Preset Delta", ro["markdown"])
+
+        # Refuses writing audit files into examples/
+        with self.assertRaises(studio.ValidationError):
+            studio.build_export_audit_bundle(kit_dir, output_dir=kit_dir, write=True)
+
+        # 2. Cloned workspace audit bundle export writes JSON + Markdown deterministically
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "audit_bundle_ws"
+            out_dir = root / "audit_out"
+            studio.clone_starter_mod_template(
+                kit_dir,
+                ws,
+                pack_id="studio.audit.test",
+                name="Audit Bundle Test",
+                version="1.0.5",
+            )
+            exported = studio.build_export_audit_bundle(
+                ws,
+                rules_config={"preset": "custom", "halftime_recovery_percent": 75},
+                output_dir=out_dir,
+                write=True,
+            )
+            self.assertTrue(exported["ok"])
+            self.assertTrue(exported["preset_delta"]["has_deltas"])
+            json_file = Path(exported["json_path"])
+            md_file = Path(exported["markdown_path"])
+            self.assertTrue(json_file.is_file())
+            self.assertTrue(md_file.is_file())
+            self.assertEqual(json_file.name, "EXPORT_AUDIT_REPORT.json")
+            self.assertEqual(md_file.name, "EXPORT_AUDIT_REPORT.md")
+            parsed = json.loads(json_file.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["schema_version"], 1)
+            self.assertEqual(parsed["pack_id"], "studio.audit.test")
+            self.assertEqual(parsed["mod_sha256"], exported["mod_sha256"])
+            self.assertIn("Halftime Stamina Recovery (%)", md_file.read_text(encoding="utf-8"))
+            self.assertIn("halftime_recovery_percent", json_file.read_text(encoding="utf-8"))
+
+        # 3. Accessible keyboard shortcut & Arabic translator reference text
+        md_ref = studio.studio_shortcut_reference_text("classic_creator_studio", format="markdown")
+        txt_ref = studio.studio_shortcut_reference_text("rebirth_editor", format="text")
+        self.assertTrue(md_ref["ok"])
+        self.assertGreaterEqual(md_ref["count"], 15)
+        for token in ("Ctrl+S", "Ctrl+E", "Ctrl+F", "Tab", "Arabic Review", "Live Preview", "F1"):
+            self.assertIn(token, md_ref["markdown"])
+            self.assertIn(token, txt_ref["text"])
+        self.assertIn("Rebirth Editor", txt_ref["text"])
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -5548,6 +5608,33 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue(clean_gl["ok"])
             self.assertEqual(clean_gl["warning_count"], 0)
             self.assertIn("CLEAN", window.arabic_review_tab.dual_csv_summary_label.text())
+
+    def test_qt_block89_export_audit_bundle_and_help_shortcuts(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        self.assertEqual(window.help_menu.title(), "Help")
+        self.assertEqual(window.help_shortcuts_action.text(), "Keyboard Shortcuts")
+        self.assertEqual(window.exporter_tab.export_audit_bundle_button.text(), "Export Audit Bundle…")
+
+        hdlg = window.open_shortcuts_help(show=False)
+        self.assertGreaterEqual(hdlg.shortcut_reference["count"], 15)
+        self.assertGreaterEqual(hdlg.shortcuts_table.rowCount(), 15)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "qt_audit_ws"
+            out_dir = root / "qt_audit_out"
+            studio.clone_starter_mod_template(
+                Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit",
+                ws,
+                pack_id="qt.audit.bundle",
+                name="Qt Audit Bundle",
+            )
+            res = window.export_audit_bundle(ws, output_dir=out_dir, write=True)
+            self.assertTrue(res["ok"])
+            self.assertTrue(Path(res["json_path"]).is_file())
+            self.assertTrue(Path(res["markdown_path"]).is_file())
+            self.assertIn("Export Verification Audit Report", window.exporter_tab.report.toPlainText())
 
 
 if __name__ == "__main__":
