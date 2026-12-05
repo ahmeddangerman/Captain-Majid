@@ -1494,6 +1494,55 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_story_simulator_shortcuts_and_theme(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            story_doc = {
+                "entry_scene_id": "start",
+                "scenes": [
+                    {
+                        "scene_id": "start",
+                        "lines": [
+                            {
+                                "speaker": {"en": "Majid", "ar": "ماجد", "ja": "翼"},
+                                "body": {"en": "Kickoff!", "ar": "ضربة البداية!", "ja": "キックオフ！"},
+                                "choices": [
+                                    {
+                                        "choice_id": "shot",
+                                        "label": {"en": "Drive Shot", "ar": "الضربة اللولبية", "ja": "ドライブ"},
+                                        "next_scene_id": "goal",
+                                        "set_flag": "used_drive_shot",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "scene_id": "goal",
+                        "lines": [
+                            {
+                                "speaker": {"en": "Announcer", "ar": "المعلق", "ja": "実況"},
+                                "body": {"en": "GOAL!", "ar": "هدف!", "ja": "ゴール！"},
+                                "choices": [],
+                            }
+                        ],
+                    },
+                ],
+            }
+            sdlg = window.open_story_simulator(story_doc, start_scene_id="start", language="ar", show=False)
+            view_goal = sdlg.simulator_widget.choose_branch("shot")
+            self.assertEqual(view_goal["scene_id"], "goal")
+            self.assertTrue(view_goal["flags"]["used_drive_shot"])
+
+            hdlg = window.open_shortcuts_help(show=False)
+            self.assertGreaterEqual(hdlg.shortcuts_table.rowCount(), 10)
+            self.assertEqual(window.toggle_studio_theme()["theme_id"], "high_contrast")
+            self.assertEqual(window.set_ui_font_scale(115)["font_scale_percent"], 115)
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2675,6 +2675,86 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             )
             self.assertTrue(studio.inspect_classic_mod_pack(out_dir)["valid"])
 
+    def test_block61_story_playtest_simulator_and_theme_helpers(self):
+        story_doc = {
+            "entry_scene_id": "intro",
+            "scenes": [
+                {
+                    "scene_id": "intro",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Majid", "ar": "ماجد", "ja": "翼"},
+                            "body": {"en": "Ready for kickoff?", "ar": "هل أنت جاهز للبداية؟", "ja": ""},
+                            "choices": [
+                                {
+                                    "choice_id": "attack",
+                                    "label": {"en": "Attack!", "ar": "هجوم!", "ja": "攻撃！"},
+                                    "next_scene_id": "attack_scene",
+                                    "set_flag": "tactic_aggressive",
+                                },
+                                {
+                                    "choice_id": "broken_opt",
+                                    "label": {"en": "Bad link", "ar": "رابط معطوب", "ja": "無効"},
+                                    "next_scene_id": "missing_scene_99",
+                                },
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "scene_id": "attack_scene",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Coach", "ar": "المدرب", "ja": "監督"},
+                            "body": {"en": "Push forward!", "ar": "تقدموا للأمام!", "ja": "前へ進め！"},
+                            "choices": [],
+                        }
+                    ],
+                },
+            ],
+        }
+        triggers_doc = {
+            "triggers": [{"id": "trg_attack_intro", "scene_id": "attack_scene", "hook": "on_kickoff"}]
+        }
+
+        res_ok = studio.simulate_story_progression(
+            story_doc,
+            triggers_source=triggers_doc,
+            actions=[{"choose": "attack"}, "advance"],
+            language="ar",
+        )
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["visited_scenes"], ["intro", "attack_scene"])
+        self.assertTrue(res_ok["flags"]["tactic_aggressive"])
+        self.assertTrue(res_ok["flags"]["trigger:trg_attack_intro"])
+        self.assertTrue(res_ok["finished"])
+        self.assertTrue(any("missing JA" in w for w in res_ok["warnings"]))
+
+        res_broken = studio.simulate_story_progression(
+            story_doc,
+            actions=[{"choose": "broken_opt"}],
+            language="en",
+        )
+        self.assertEqual(res_broken["broken_targets_hit"], ["missing_scene_99"])
+        self.assertTrue(any("BROKEN_BRANCH_TARGET" in w for w in res_broken["warnings"]))
+        self.assertFalse(res_broken["current_view"]["rtl"])
+
+        # Live starter mod kit plays through cleanly
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        sim_kit = studio.StoryPlaytestSimulator(kit_dir)
+        self.assertGreaterEqual(len(sim_kit.scene_order), 1)
+        self.assertTrue(sim_kit.current_view("ar")["rtl"])
+
+        # Theme & text-scale stylesheet clamping
+        dark_spec = studio.build_studio_stylesheet("dark", 100)
+        hc_spec = studio.build_studio_stylesheet("high_contrast", 250)
+        lo_spec = studio.build_studio_stylesheet("dark", 40)
+        self.assertEqual(dark_spec["theme_id"], "dark")
+        self.assertEqual(hc_spec["font_scale_percent"], 150)
+        self.assertTrue(hc_spec["clamped"])
+        self.assertEqual(lo_spec["font_scale_percent"], 85)
+        self.assertGreaterEqual(len(studio.CLASSIC_STUDIO_SHORTCUTS), 10)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3922,6 +4002,63 @@ class QtSmokeTests(unittest.TestCase):
         self.assertTrue(window.lineup_tab.include_rules.isChecked())
         self.assertEqual(window.lineup_tab.build_rules_dict()["halftime_recovery_percent"], 0)
         self.assertEqual(window.lineup_tab.build_rules_dict()["carrier_speed_scale_permille"], 5000)
+
+    def test_qt_block61_story_simulator_shortcuts_and_theme_switcher(self):
+        from PySide6.QtCore import Qt
+        window = self.window
+        story_doc = {
+            "entry_scene_id": "s1",
+            "scenes": [
+                {
+                    "scene_id": "s1",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Majid", "ar": "ماجد", "ja": "翼"},
+                            "body": {"en": "Pass left?", "ar": "نمرر يساراً؟", "ja": "左へ出す？"},
+                            "choices": [
+                                {
+                                    "choice_id": "go_s2",
+                                    "label": {"en": "Pass!", "ar": "مرر!", "ja": "パス！"},
+                                    "next_scene_id": "s2",
+                                    "set_flag": "passed_left",
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "scene_id": "s2",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Yassin", "ar": "ياسين", "ja": "岬"},
+                            "body": {"en": "Nice pass!", "ar": "تمريرة رائعة!", "ja": ""},
+                            "choices": [],
+                        }
+                    ],
+                },
+            ],
+        }
+        sdlg = window.open_story_simulator(story_doc, start_scene_id="s1", language="ar", show=False)
+        sw = sdlg.simulator_widget
+        self.assertEqual(sw.dialogue_view.layoutDirection(), Qt.RightToLeft)
+        view_s2 = sw.choose_branch("go_s2")
+        self.assertEqual(view_s2["scene_id"], "s2")
+        self.assertTrue(view_s2["flags"]["passed_left"])
+        self.assertTrue(any("missing JA" in w for w in view_s2["warnings"]))
+
+        # Switch language to EN -> LTR
+        sw.lang_combo.setCurrentIndex(sw.lang_combo.findData("en"))
+        self.assertEqual(sw.dialogue_view.layoutDirection(), Qt.LeftToRight)
+
+        # Shortcuts dialog & theme / text-scale switcher
+        hdlg = window.open_shortcuts_help(show=False)
+        self.assertGreaterEqual(hdlg.shortcuts_table.rowCount(), 10)
+        spec_hc = window.toggle_studio_theme()
+        self.assertEqual(spec_hc["theme_id"], "high_contrast")
+        spec_scale = window.set_ui_font_scale(130)
+        self.assertEqual(spec_scale["font_scale_percent"], 130)
+        window.set_studio_theme("dark")
+        window.set_ui_font_scale(100)
 
 
 if __name__ == "__main__":

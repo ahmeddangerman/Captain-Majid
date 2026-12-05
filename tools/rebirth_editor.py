@@ -373,6 +373,10 @@ class Editor(QMainWindow):
         self.workspace_search_button.clicked.connect(lambda: self.open_workspace_search())
         self.rules_inspector_button = QPushButton("Rules & Presets…")
         self.rules_inspector_button.clicked.connect(lambda: self.open_rules_campaign_inspector())
+        self.story_simulator_button = QPushButton("Playtest Story…")
+        self.story_simulator_button.clicked.connect(lambda: self.open_story_simulator())
+        self.shortcuts_help_button = QPushButton("Shortcuts (F1)")
+        self.shortcuts_help_button.clicked.connect(lambda: self.open_shortcuts_help())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -403,6 +407,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.snapshot_diff_button)
         mod_actions.addWidget(self.workspace_search_button)
         mod_actions.addWidget(self.rules_inspector_button)
+        mod_actions.addWidget(self.story_simulator_button)
+        mod_actions.addWidget(self.shortcuts_help_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         self.preview_host_combo = QComboBox()
@@ -439,6 +445,10 @@ class Editor(QMainWindow):
         self.snapshot_diff_dialog = None
         self.workspace_search_dialog = None
         self.rules_inspector_dialog = None
+        self.story_simulator_dialog = None
+        self.shortcuts_help_dialog = None
+        self.ui_theme = "dark"
+        self.ui_font_scale = 100
         self.team_lineup_override = None
         self.rules_config_overrides = None
 
@@ -1551,6 +1561,59 @@ class Editor(QMainWindow):
         if show:
             self.rules_inspector_dialog.exec()
         return self.rules_inspector_dialog
+
+    def apply_ui_preferences(self, *, theme_id=None, font_scale_percent=None):
+        if theme_id is not None:
+            self.ui_theme = str(theme_id)
+        if font_scale_percent is not None:
+            self.ui_font_scale = max(85, min(150, int(font_scale_percent)))
+        spec = studio.build_studio_stylesheet(self.ui_theme, self.ui_font_scale)
+        self.ui_theme = spec["theme_id"]
+        self.ui_font_scale = spec["font_scale_percent"]
+        self.setStyleSheet(spec["stylesheet"])
+        self.status.setText(f"Rebirth UI: {spec['label']} · {spec['font_scale_percent']}% scale")
+        return spec
+
+    def toggle_studio_theme(self):
+        return self.apply_ui_preferences(
+            theme_id="high_contrast" if self.ui_theme != "high_contrast" else "dark"
+        )
+
+    def set_ui_font_scale(self, percent):
+        return self.apply_ui_preferences(font_scale_percent=percent)
+
+    def open_story_simulator(self, story_source=None, *, triggers_source=None, start_scene_id=None, language="ar", show=True):
+        qt_types = studio._qt_types()
+        src = story_source if story_source is not None else self.build_classic_mod_project()
+        if self.story_simulator_dialog is None:
+            self.story_simulator_dialog = qt_types["StoryFlowSimulatorDialog"](
+                src,
+                triggers_source=triggers_source,
+                start_scene_id=start_scene_id,
+                language=language,
+                parent=self,
+            )
+        else:
+            self.story_simulator_dialog.simulator_widget.load_story(
+                src,
+                triggers_source=triggers_source,
+                start_scene_id=start_scene_id,
+            )
+        if show:
+            self.story_simulator_dialog.exec()
+        return self.story_simulator_dialog
+
+    def open_shortcuts_help(self, *, show=True):
+        qt_types = studio._qt_types()
+        if self.shortcuts_help_dialog is None:
+            self.shortcuts_help_dialog = qt_types["CreatorShortcutsHelpDialog"](
+                on_toggle_theme=self.toggle_studio_theme,
+                on_set_scale=self.set_ui_font_scale,
+                parent=self,
+            )
+        if show:
+            self.shortcuts_help_dialog.exec()
+        return self.shortcuts_help_dialog
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")

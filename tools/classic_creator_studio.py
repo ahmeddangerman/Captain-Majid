@@ -8469,6 +8469,435 @@ def search_mod_workspace_entries(query: str,
     }
 
 
+CLASSIC_STUDIO_SHORTCUTS: tuple[dict[str, str], ...] = (
+    {"shortcut": "Ctrl+N", "scope": "Project", "action": "New Studio project"},
+    {"shortcut": "Ctrl+O", "scope": "Project", "action": "Open existing Studio project JSON"},
+    {"shortcut": "Ctrl+S", "scope": "Project", "action": "Save active project (including form drafts)"},
+    {"shortcut": "Ctrl+Shift+S", "scope": "Project", "action": "Save project As…"},
+    {"shortcut": "Ctrl+F", "scope": "Workspace", "action": "Global Mod Content Search & Quick-Jump"},
+    {"shortcut": "Ctrl+1 .. Ctrl+7", "scope": "Navigation", "action": "Switch directly between Studio tabs 1..7"},
+    {"shortcut": "Ctrl+=", "scope": "View", "action": "Increase UI text scale (+10%)"},
+    {"shortcut": "Ctrl+-", "scope": "View", "action": "Decrease UI text scale (-10%)"},
+    {"shortcut": "Ctrl+0", "scope": "View", "action": "Reset UI text scale (100%)"},
+    {"shortcut": "Ctrl+Shift+T", "scope": "View", "action": "Toggle Classic Dark / High-Contrast theme"},
+    {"shortcut": "F1", "scope": "Help", "action": "Open Keyboard Shortcuts & Accessibility Reference"},
+)
+
+
+STUDIO_THEME_PRESETS: dict[str, dict[str, str]] = {
+    "dark": {
+        "label": "Classic Dark",
+        "window_bg": "#172735",
+        "fg": "#e5edf3",
+        "input_bg": "#0e1c29",
+        "input_border": "#385366",
+        "select_bg": "#286c70",
+        "btn_bg": "#294758",
+        "btn_border": "#486777",
+        "btn_hover": "#376371",
+        "btn_disabled": "#75858d",
+        "tab_bg": "#203747",
+        "tab_selected": "#305762",
+        "accent": "#65d3b6",
+        "header_bg": "#294352",
+    },
+    "high_contrast": {
+        "label": "High Contrast",
+        "window_bg": "#060b10",
+        "fg": "#ffffff",
+        "input_bg": "#000000",
+        "input_border": "#88c9f2",
+        "select_bg": "#1a5276",
+        "btn_bg": "#13293d",
+        "btn_border": "#ffd166",
+        "btn_hover": "#1f4260",
+        "btn_disabled": "#7d8b99",
+        "tab_bg": "#0d1b2a",
+        "tab_selected": "#1b3a4b",
+        "accent": "#ffd166",
+        "header_bg": "#112233",
+    },
+}
+
+
+def build_studio_stylesheet(theme_id: str = "dark", font_scale_percent: int = 100) -> dict[str, Any]:
+    """Build deterministic Classic Dark or High-Contrast Qt stylesheet with bounded text scale (85..150%)."""
+    key = str(theme_id or "dark").strip().lower()
+    _require(key in STUDIO_THEME_PRESETS, f"Unknown studio theme {theme_id!r}; expected one of {', '.join(STUDIO_THEME_PRESETS)}")
+    scale_raw = int(font_scale_percent)
+    scale = max(85, min(150, scale_raw))
+    font_pt = max(8, min(18, round(10 * scale / 100.0)))
+    pal = STUDIO_THEME_PRESETS[key]
+    qss = f"""
+        QMainWindow, QDialog, QWidget {{ background: {pal['window_bg']}; color: {pal['fg']}; font-size: {font_pt}pt; }}
+        QLineEdit, QPlainTextEdit, QListWidget, QTreeWidget, QTableWidget {{
+            background: {pal['input_bg']}; color: {pal['fg']}; border: 1px solid {pal['input_border']};
+            border-radius: 4px; padding: 5px; selection-background-color: {pal['select_bg']};
+        }}
+        QPushButton {{ background: {pal['btn_bg']}; color: {pal['fg']}; border: 1px solid {pal['btn_border']}; border-radius: 4px; padding: 6px 10px; }}
+        QPushButton:hover {{ background: {pal['btn_hover']}; }}
+        QPushButton:disabled {{ color: {pal['btn_disabled']}; }}
+        QTabBar::tab {{ padding: 11px 16px; background: {pal['tab_bg']}; color: {pal['fg']}; }}
+        QTabBar::tab:selected {{ background: {pal['tab_selected']}; border-bottom: 3px solid {pal['accent']}; }}
+        QHeaderView::section {{ background: {pal['header_bg']}; color: {pal['fg']}; padding: 5px; border: none; }}
+        QComboBox {{ background: {pal['tab_bg']}; color: {pal['fg']}; padding: 5px; border: 1px solid {pal['input_border']}; }}
+        QToolTip {{ color: {pal['window_bg']}; background: {pal['fg']}; }}
+    """
+    return {
+        "theme_id": key,
+        "label": pal["label"],
+        "font_scale_percent": scale,
+        "clamped": scale != scale_raw,
+        "font_pt": font_pt,
+        "stylesheet": qss,
+    }
+
+
+def _resolve_story_and_triggers_sources(source: Any, triggers_source: Any = None) -> tuple[Any, list[dict[str, Any]]]:
+    """Load story source + optional triggers list from StudioProject, dict, JSON path, or mod directory."""
+    triggers: list[dict[str, Any]] = []
+    eff_source = source
+    if isinstance(source, (str, Path)) and Path(source).is_dir():
+        mod_dir = Path(source)
+        story_p = mod_dir / "story_pack.json"
+        _require(story_p.is_file(), f"Story pack not found in mod directory: {story_p}")
+        eff_source = story_p
+        trig_p = mod_dir / "triggers.json"
+        if triggers_source is None and trig_p.is_file():
+            triggers_source = trig_p
+    if triggers_source is not None:
+        if isinstance(triggers_source, (str, Path)):
+            p = Path(triggers_source)
+            if p.is_file():
+                tdoc = json.loads(p.read_text(encoding="utf-8"))
+                triggers = [dict(t) for t in (tdoc.get("triggers", []) if isinstance(tdoc, dict) else tdoc) if isinstance(t, dict)]
+        elif isinstance(triggers_source, dict):
+            triggers = [dict(t) for t in triggers_source.get("triggers", []) if isinstance(t, dict)]
+        elif isinstance(triggers_source, (list, tuple)):
+            triggers = [dict(t) for t in triggers_source if isinstance(t, dict)]
+    return eff_source, triggers
+
+
+class StoryPlaytestSimulator:
+    """Interactive step-by-step story cutscene & branching dialogue playtester."""
+
+    def __init__(self,
+                 source: StudioProject | dict[str, Any] | str | os.PathLike,
+                 *,
+                 start_scene_id: str | None = None,
+                 triggers_source: Any = None,
+                 initial_flags: dict[str, Any] | None = None):
+        eff_source, self.triggers = _resolve_story_and_triggers_sources(source, triggers_source)
+        entry_id, raw_nodes, _, _ = _collect_story_nodes_from_source(eff_source)
+        self.graph_analysis = analyze_story_branch_graph(eff_source)
+        self.nodes_by_id: dict[str, dict[str, Any]] = {n["id"]: n for n in raw_nodes}
+        self.scene_order: list[str] = [n["id"] for n in raw_nodes]
+        self.entry_scene_id: str = entry_id or (self.scene_order[0] if self.scene_order else "")
+        self.start_scene_id: str = str(start_scene_id or self.entry_scene_id).strip()
+        if self.start_scene_id and self.start_scene_id not in self.nodes_by_id and self.scene_order:
+            raise ValidationError(f"Unknown start_scene_id {self.start_scene_id!r}")
+        self.initial_flags: dict[str, Any] = copy.deepcopy(initial_flags or {})
+        self.reset(self.start_scene_id)
+
+    def reset(self, start_scene_id: str | None = None):
+        sid = str(start_scene_id if start_scene_id is not None else (self.start_scene_id or self.entry_scene_id)).strip()
+        self.current_scene_id: str = sid
+        self.line_index: int = 0
+        self.flags: dict[str, Any] = copy.deepcopy(self.initial_flags)
+        self.history: list[dict[str, Any]] = []
+        self.warnings: list[str] = []
+        self.broken_targets_hit: list[str] = []
+        self.trigger_log: list[str] = []
+        self.finished: bool = not bool(self.current_scene_id and self.current_scene_id in self.nodes_by_id)
+        if not self.finished:
+            self._enter_scene(self.current_scene_id, line_idx=0)
+
+    def _enter_scene(self, scene_id: str, *, line_idx: int = 0):
+        self.current_scene_id = scene_id
+        self.line_index = max(0, line_idx)
+        node = self.nodes_by_id[scene_id]
+        raw_scene = node.get("raw") or {}
+        trig = raw_scene.get("trigger")
+        if isinstance(trig, dict):
+            hook = str(trig.get("hook") or "")
+            if hook:
+                self.flags[f"visited:{scene_id}"] = True
+                self.flags[f"trigger:{hook}"] = True
+                self.trigger_log.append(f"{scene_id}: {hook}")
+        elif isinstance(trig, str) and trig.strip():
+            self.flags[f"trigger:{trig.strip()}"] = True
+            self.trigger_log.append(f"{scene_id}: {trig.strip()}")
+        for tr in self.triggers:
+            target = str(tr.get("scene_id") or tr.get("target") or "").strip()
+            if target == scene_id:
+                tid = str(tr.get("id") or tr.get("hook") or "trigger")
+                self.flags[f"trigger:{tid}"] = True
+                self.trigger_log.append(f"trigger[{tid}] -> {scene_id}")
+        self._collect_current_line_warnings()
+
+    def _current_line_obj(self) -> dict[str, Any] | None:
+        if self.finished or self.current_scene_id not in self.nodes_by_id:
+            return None
+        lines = self.nodes_by_id[self.current_scene_id].get("lines") or []
+        if 0 <= self.line_index < len(lines):
+            ln = lines[self.line_index]
+            return ln if isinstance(ln, dict) else None
+        return None
+
+    def _collect_current_line_warnings(self):
+        line = self._current_line_obj()
+        if line is None:
+            return
+        body = line.get("body") if "body" in line else line.get("text")
+        if isinstance(body, dict):
+            missing = [lang for lang in LANGUAGES if not str(body.get(lang, "")).strip()]
+            if missing:
+                msg = f"{self.current_scene_id}[{self.line_index}]: missing {', '.join(missing).upper()} dialogue text"
+                if msg not in self.warnings:
+                    self.warnings.append(msg)
+        for cidx, ch in enumerate(line.get("choices") or []):
+            if not isinstance(ch, dict):
+                continue
+            target = str(
+                ch.get("next_scene_id")
+                if "next_scene_id" in ch
+                else (ch.get("next_node") if "next_node" in ch else ch.get("target_id", ""))
+            or "").strip()
+            markers = self.nodes_by_id[self.current_scene_id].get("markers") or set()
+            if target and target != "end" and target not in self.nodes_by_id and target not in markers:
+                msg = f"{self.current_scene_id}[{self.line_index}]: broken choice target '{target}'"
+                if msg not in self.warnings:
+                    self.warnings.append(msg)
+
+    def current_view(self, language: str = "ar") -> dict[str, Any]:
+        lang = language if language in LANGUAGES else "en"
+        if self.finished or self.current_scene_id not in self.nodes_by_id:
+            return {
+                "scene_id": self.current_scene_id,
+                "line_index": self.line_index,
+                "total_lines": 0,
+                "language": lang,
+                "rtl": lang == "ar",
+                "speaker": "",
+                "text": "[End of Scene / Playtest Complete]",
+                "missing_langs": [],
+                "choices": [],
+                "finished": True,
+                "flags": copy.deepcopy(self.flags),
+                "warnings": list(self.warnings),
+                "broken_targets_hit": list(self.broken_targets_hit),
+                "trigger_log": list(self.trigger_log),
+                "history": list(self.history),
+            }
+
+        node = self.nodes_by_id[self.current_scene_id]
+        lines = node.get("lines") or []
+        markers = node.get("markers") or set()
+        line = self._current_line_obj() or {}
+        speaker_obj = line.get("speaker")
+        if isinstance(speaker_obj, dict):
+            speaker = str(speaker_obj.get(lang) or speaker_obj.get("en") or "").strip()
+        else:
+            speaker = str(speaker_obj or "").strip()
+
+        body_obj = line.get("body") if "body" in line else line.get("text")
+        missing_langs: list[str] = []
+        if isinstance(body_obj, dict):
+            missing_langs = [code for code in LANGUAGES if not str(body_obj.get(code, "")).strip()]
+            body_text = str(body_obj.get(lang) or "").strip()
+            if not body_text:
+                fallback = str(body_obj.get("en") or body_obj.get("ar") or body_obj.get("ja") or "").strip()
+                body_text = f"[MISSING {lang.upper()}] {fallback}".strip()
+        else:
+            body_text = str(body_obj or "").strip()
+
+        choices_out: list[dict[str, Any]] = []
+        for idx, ch in enumerate(line.get("choices") or []):
+            if not isinstance(ch, dict):
+                continue
+            cid = str(ch.get("choice_id") or ch.get("id") or f"choice_{idx}").strip()
+            lbl_obj = ch.get("label")
+            if isinstance(lbl_obj, dict):
+                lbl_missing = [code for code in LANGUAGES if not str(lbl_obj.get(code, "")).strip()]
+                lbl = str(lbl_obj.get(lang) or lbl_obj.get("en") or cid).strip()
+                if not str(lbl_obj.get(lang, "")).strip():
+                    lbl = f"[MISSING {lang.upper()}] {lbl}"
+            else:
+                lbl_missing = []
+                lbl = str(lbl_obj or cid).strip()
+            target = str(
+                ch.get("next_scene_id")
+                if "next_scene_id" in ch
+                else (ch.get("next_node") if "next_node" in ch else ch.get("target_id", ""))
+            or "").strip()
+            valid_target = (not target) or (target == "end") or (target in self.nodes_by_id) or (target in markers)
+            choices_out.append({
+                "index": idx,
+                "choice_id": cid,
+                "label": lbl,
+                "target": target,
+                "valid_target": valid_target,
+                "missing_langs": lbl_missing,
+            })
+
+        return {
+            "scene_id": self.current_scene_id,
+            "line_index": self.line_index,
+            "total_lines": len(lines),
+            "language": lang,
+            "rtl": lang == "ar",
+            "speaker": speaker,
+            "text": body_text,
+            "missing_langs": missing_langs,
+            "choices": choices_out,
+            "finished": False,
+            "flags": copy.deepcopy(self.flags),
+            "warnings": list(self.warnings),
+            "broken_targets_hit": list(self.broken_targets_hit),
+            "trigger_log": list(self.trigger_log),
+            "history": list(self.history),
+        }
+
+    def advance(self, language: str = "ar") -> dict[str, Any]:
+        if self.finished:
+            return self.current_view(language)
+        node = self.nodes_by_id[self.current_scene_id]
+        lines = node.get("lines") or []
+        self.history.append({
+            "action": "advance",
+            "scene_id": self.current_scene_id,
+            "line_index": self.line_index,
+        })
+        if self.line_index + 1 < len(lines):
+            self.line_index += 1
+            self._collect_current_line_warnings()
+        else:
+            raw = node.get("raw") or {}
+            next_sid = str(raw.get("next_scene_id") or raw.get("next_node") or "").strip()
+            if next_sid and next_sid in self.nodes_by_id:
+                self._enter_scene(next_sid, line_idx=0)
+            else:
+                self.finished = True
+        return self.current_view(language)
+
+    def choose(self, choice_ref: str | int, language: str = "ar") -> dict[str, Any]:
+        if self.finished:
+            return self.current_view(language)
+        line = self._current_line_obj() or {}
+        raw_choices = [c for c in (line.get("choices") or []) if isinstance(c, dict)]
+        chosen: dict[str, Any] | None = None
+        if isinstance(choice_ref, int) and not isinstance(choice_ref, bool):
+            if 0 <= choice_ref < len(raw_choices):
+                chosen = raw_choices[choice_ref]
+        else:
+            cref = str(choice_ref).strip()
+            for idx, ch in enumerate(raw_choices):
+                cid = str(ch.get("choice_id") or ch.get("id") or f"choice_{idx}").strip()
+                if cid == cref:
+                    chosen = ch
+                    break
+        _require(chosen is not None, f"Choice {choice_ref!r} not found at {self.current_scene_id}[{self.line_index}]")
+
+        cid = str(chosen.get("choice_id") or chosen.get("id") or "choice").strip()
+        # Apply tracked choice flags / effects cleanly
+        if chosen.get("set_flag"):
+            self.flags[str(chosen["set_flag"])] = True
+        if chosen.get("flag"):
+            self.flags[str(chosen["flag"])] = True
+        if isinstance(chosen.get("flags"), dict):
+            for fk, fv in chosen["flags"].items():
+                self.flags[str(fk)] = fv
+        self.flags[f"choice:{self.current_scene_id}:{cid}"] = True
+
+        target = str(
+            chosen.get("next_scene_id")
+            if "next_scene_id" in chosen
+            else (chosen.get("next_node") if "next_node" in chosen else chosen.get("target_id", ""))
+        or "").strip()
+        self.history.append({
+            "action": "choose",
+            "scene_id": self.current_scene_id,
+            "line_index": self.line_index,
+            "choice_id": cid,
+            "target": target,
+        })
+
+        node = self.nodes_by_id[self.current_scene_id]
+        markers = node.get("markers") or set()
+        if not target or target == "end":
+            self.finished = True
+        elif target in self.nodes_by_id:
+            self._enter_scene(target, line_idx=0)
+        elif target in markers:
+            raw_markers = (node.get("raw") or {}).get("markers") or []
+            mtick = next((int(m.get("tick", 0)) for m in raw_markers if isinstance(m, dict) and m.get("id") == target), 0)
+            lines = node.get("lines") or []
+            target_idx = next(
+                (i for i, ln in enumerate(lines) if isinstance(ln, dict) and int(ln.get("start_tick", 0)) >= mtick),
+                self.line_index,
+            )
+            self.line_index = target_idx
+            self._collect_current_line_warnings()
+        else:
+            self.broken_targets_hit.append(target)
+            msg = f"BROKEN_BRANCH_TARGET: '{cid}' points to missing scene/marker '{target}'"
+            if msg not in self.warnings:
+                self.warnings.append(msg)
+            self.finished = True
+        return self.current_view(language)
+
+
+def simulate_story_progression(source: StudioProject | dict[str, Any] | str | os.PathLike,
+                               *,
+                               start_scene_id: str | None = None,
+                               actions: list[Any] | tuple[Any, ...] = (),
+                               triggers_source: Any = None,
+                               initial_flags: dict[str, Any] | None = None,
+                               language: str = "ar") -> dict[str, Any]:
+    """Run a scripted playtest sequence over story_pack.json or StudioProject scenes and collect branch/warning telemetry."""
+    sim = StoryPlaytestSimulator(
+        source,
+        start_scene_id=start_scene_id,
+        triggers_source=triggers_source,
+        initial_flags=initial_flags,
+    )
+    visited = [sim.current_scene_id] if not sim.finished and sim.current_scene_id else []
+    for step in actions:
+        if isinstance(step, str):
+            if step == "advance":
+                view = sim.advance(language=language)
+            else:
+                view = sim.choose(step, language=language)
+        elif isinstance(step, dict):
+            if "choose" in step:
+                view = sim.choose(step["choose"], language=language)
+            elif "jump" in step:
+                sid = str(step["jump"]).strip()
+                _require(sid in sim.nodes_by_id, f"Unknown jump scene '{sid}'")
+                sim._enter_scene(sid, line_idx=0)
+                view = sim.current_view(language=language)
+            else:
+                view = sim.advance(language=language)
+        else:
+            view = sim.advance(language=language)
+        if view.get("scene_id") and (not visited or visited[-1] != view["scene_id"]):
+            visited.append(view["scene_id"])
+
+    final_view = sim.current_view(language=language)
+    return {
+        "ok": True,
+        "visited_scenes": visited,
+        "flags": final_view["flags"],
+        "warnings": final_view["warnings"],
+        "broken_targets_hit": final_view["broken_targets_hit"],
+        "trigger_log": final_view["trigger_log"],
+        "history": final_view["history"],
+        "finished": final_view["finished"],
+        "current_view": final_view,
+        "graph_valid": bool(sim.graph_analysis.get("valid", True)),
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -9442,7 +9871,10 @@ def _qt_types():
         return _QT_TYPES
     try:
         from PySide6.QtCore import Qt, QTimer, QRectF, Signal
-        from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QImage, QImageReader, QPainter, QPen, QPixmap, QTransform
+        from PySide6.QtGui import (
+            QAction, QColor, QFont, QFontDatabase, QImage, QImageReader,
+            QKeySequence, QPainter, QPen, QPixmap, QShortcut, QTransform,
+        )
         from PySide6.QtWidgets import (
             QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
             QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
@@ -9736,6 +10168,7 @@ def _qt_types():
             toolbar.addWidget(self.special_move_combo)
             self.preview_move_button = self.button("Preview Move", self.load_special_move_preview, toolbar)
             self.flowchart_button = self.button("Story Flowchart…", self.open_story_flowchart, toolbar)
+            self.story_simulator_button = self.button("Playtest Story…", lambda: self.window.open_story_simulator(), toolbar)
             toolbar.addStretch()
             layout.addLayout(toolbar)
             splitter = QSplitter()
@@ -15544,6 +15977,236 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class StoryFlowSimulatorWidget(QWidget):
+        """Interactive step-by-step cutscene & branching dialogue playtest widget."""
+
+        def __init__(self,
+                     story_source=None,
+                     *,
+                     triggers_source=None,
+                     start_scene_id: str | None = None,
+                     language: str = "ar",
+                     parent=None):
+            super().__init__(parent)
+            self._story_source = story_source
+            self._triggers_source = triggers_source
+            self.simulator: StoryPlaytestSimulator | None = None
+            self.last_view: dict[str, Any] | None = None
+            self._choice_buttons: list[QPushButton] = []
+
+            layout = QVBoxLayout(self)
+            controls = QHBoxLayout()
+            self.scene_combo = QComboBox()
+            self.lang_combo = QComboBox()
+            for code, lbl in (("ar", "AR (RTL)"), ("en", "EN"), ("ja", "JA")):
+                self.lang_combo.addItem(lbl, code)
+            lidx = self.lang_combo.findData(language if language in LANGUAGES else "ar")
+            self.lang_combo.setCurrentIndex(max(0, lidx))
+            self.lang_combo.currentIndexChanged.connect(lambda *_: self._render_current())
+
+            self.restart_button = QPushButton("Restart Scene")
+            self.restart_button.clicked.connect(lambda: self.restart_playtest())
+            self.advance_button = QPushButton("Next Line →")
+            self.advance_button.clicked.connect(lambda: self.step_advance())
+            controls.addWidget(QLabel("Start Scene:"))
+            controls.addWidget(self.scene_combo, 1)
+            controls.addWidget(QLabel("Lang:"))
+            controls.addWidget(self.lang_combo)
+            controls.addWidget(self.restart_button)
+            controls.addWidget(self.advance_button)
+            layout.addLayout(controls)
+
+            self.speaker_label = QLabel("Speaker")
+            self.speaker_label.setStyleSheet("font-weight: bold; padding: 4px; background: #203747;")
+            layout.addWidget(self.speaker_label)
+
+            self.dialogue_view = QPlainTextEdit()
+            self.dialogue_view.setReadOnly(True)
+            self.dialogue_view.setMaximumHeight(140)
+            layout.addWidget(self.dialogue_view)
+
+            self.choices_group = QGroupBox("Branching Choices")
+            self.choices_layout = QHBoxLayout(self.choices_group)
+            layout.addWidget(self.choices_group)
+
+            self.warnings_label = QLabel("No missing text or broken branch targets detected.")
+            self.warnings_label.setWordWrap(True)
+            self.warnings_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.warnings_label)
+
+            self.flags_text = QPlainTextEdit()
+            self.flags_text.setReadOnly(True)
+            self.flags_text.setFont(QFont("Consolas", 9))
+            layout.addWidget(self.flags_text, 1)
+
+            if story_source is not None:
+                self.load_story(story_source, triggers_source=triggers_source, start_scene_id=start_scene_id)
+
+        def load_story(self, story_source, *, triggers_source=None, start_scene_id: str | None = None):
+            self._story_source = story_source
+            if triggers_source is not None:
+                self._triggers_source = triggers_source
+            self.simulator = StoryPlaytestSimulator(
+                story_source,
+                start_scene_id=start_scene_id,
+                triggers_source=self._triggers_source,
+            )
+            self.scene_combo.blockSignals(True)
+            self.scene_combo.clear()
+            for sid in self.simulator.scene_order:
+                self.scene_combo.addItem(sid, sid)
+            sidx = self.scene_combo.findData(self.simulator.start_scene_id)
+            self.scene_combo.setCurrentIndex(max(0, sidx))
+            self.scene_combo.blockSignals(False)
+            self._render_current()
+
+        def restart_playtest(self, scene_id: str | None = None):
+            if self.simulator is None:
+                return None
+            sid = scene_id if scene_id is not None else (self.scene_combo.currentData() or None)
+            self.simulator.reset(sid)
+            return self._render_current()
+
+        def step_advance(self) -> dict[str, Any] | None:
+            if self.simulator is None:
+                return None
+            lang = self.lang_combo.currentData() or "ar"
+            self.simulator.advance(language=lang)
+            return self._render_current()
+
+        def choose_branch(self, choice_ref: str | int) -> dict[str, Any] | None:
+            if self.simulator is None:
+                return None
+            lang = self.lang_combo.currentData() or "ar"
+            self.simulator.choose(choice_ref, language=lang)
+            return self._render_current()
+
+        def _render_current(self) -> dict[str, Any] | None:
+            if self.simulator is None:
+                return None
+            lang = self.lang_combo.currentData() or "ar"
+            view = self.simulator.current_view(language=lang)
+            self.last_view = view
+
+            direction = Qt.RightToLeft if view["rtl"] else Qt.LeftToRight
+            self.speaker_label.setLayoutDirection(direction)
+            self.dialogue_view.setLayoutDirection(direction)
+            prog = f"({view['line_index'] + 1}/{max(1, view['total_lines'])})" if not view["finished"] else "(DONE)"
+            self.speaker_label.setText(
+                f"{view['scene_id']} {prog} — {view['speaker'] or 'Narrator'}"
+            )
+            self.dialogue_view.setPlainText(view["text"])
+
+            for btn in self._choice_buttons:
+                btn.deleteLater()
+            self._choice_buttons.clear()
+            while self.choices_layout.count():
+                item = self.choices_layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+
+            if view["choices"]:
+                for ch in view["choices"]:
+                    tag = f"{ch['label']} -> {ch['target'] or 'END'}"
+                    if not ch["valid_target"]:
+                        tag += " [BROKEN!]"
+                    btn = QPushButton(tag)
+                    btn.setLayoutDirection(direction)
+                    btn.clicked.connect(lambda checked=False, cid=ch["choice_id"]: self.choose_branch(cid))
+                    self.choices_layout.addWidget(btn)
+                    self._choice_buttons.append(btn)
+            else:
+                self.choices_layout.addWidget(QLabel("No branching choices on this line (use Next Line →)."))
+            self.choices_layout.addStretch()
+
+            if view["warnings"] or view["broken_targets_hit"]:
+                self.warnings_label.setText("WARNINGS: " + " | ".join(view["warnings"]))
+                self.warnings_label.setStyleSheet("padding: 6px; border: 1px solid #d18f4b; background: #4a2a12; color: #ffe4c4;")
+            else:
+                self.warnings_label.setText("PASS · All visited dialogue/choices cleanly localized and linked.")
+                self.warnings_label.setStyleSheet("padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
+
+            self.advance_button.setEnabled(not view["finished"])
+            self.flags_text.setPlainText(
+                json.dumps(
+                    {
+                        "flags": view["flags"],
+                        "trigger_log": view["trigger_log"],
+                        "history": view["history"],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return view
+
+    class StoryFlowSimulatorDialog(QDialog):
+        """Dialog wrapping StoryFlowSimulatorWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     story_source=None,
+                     *,
+                     triggers_source=None,
+                     start_scene_id: str | None = None,
+                     language: str = "ar",
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Interactive Story Cutscene & Branching Dialogue Playtester")
+            self.resize(860, 600)
+            layout = QVBoxLayout(self)
+            self.simulator_widget = StoryFlowSimulatorWidget(
+                story_source,
+                triggers_source=triggers_source,
+                start_scene_id=start_scene_id,
+                language=language,
+                parent=self,
+            )
+            layout.addWidget(self.simulator_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
+    class CreatorShortcutsHelpDialog(QDialog):
+        """Accessible Keyboard Shortcuts & Theme/Text-Scale reference dialog (F1)."""
+
+        def __init__(self, *, on_toggle_theme=None, on_set_scale=None, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Classic Creator Studio — Keyboard Shortcuts & Accessibility")
+            self.resize(700, 440)
+            layout = QVBoxLayout(self)
+            info = QLabel("Keyboard shortcuts & quick accessibility controls for long EN / AR (RTL) / JA sessions:")
+            info.setWordWrap(True)
+            layout.addWidget(info)
+
+            self.shortcuts_table = QTableWidget(len(CLASSIC_STUDIO_SHORTCUTS), 3)
+            self.shortcuts_table.setHorizontalHeaderLabels(["Shortcut", "Scope", "Action"])
+            self.shortcuts_table.setColumnWidth(0, 145)
+            self.shortcuts_table.setColumnWidth(1, 110)
+            self.shortcuts_table.setColumnWidth(2, 400)
+            self.shortcuts_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            for idx, entry in enumerate(CLASSIC_STUDIO_SHORTCUTS):
+                self.shortcuts_table.setItem(idx, 0, QTableWidgetItem(entry["shortcut"]))
+                self.shortcuts_table.setItem(idx, 1, QTableWidgetItem(entry["scope"]))
+                self.shortcuts_table.setItem(idx, 2, QTableWidgetItem(entry["action"]))
+            layout.addWidget(self.shortcuts_table, 1)
+
+            row = QHBoxLayout()
+            if callable(on_toggle_theme):
+                theme_btn = QPushButton("Toggle Dark / High-Contrast Theme")
+                theme_btn.clicked.connect(lambda: on_toggle_theme())
+                row.addWidget(theme_btn)
+            if callable(on_set_scale):
+                for pct in (100, 115, 130):
+                    sbtn = QPushButton(f"Scale {pct}%")
+                    sbtn.clicked.connect(lambda checked=False, p=pct: on_set_scale(p))
+                    row.addWidget(sbtn)
+            row.addStretch()
+            layout.addLayout(row)
+
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -15584,6 +16247,7 @@ def _qt_types():
                                             ("Import Shareable Package…", "", self.import_shareable_package),
                                             ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
                                             ("Story Branch Flowchart…", "", self.open_story_flowchart),
+                                            ("Story Cutscene Playtest Simulator…", "", self.open_story_simulator),
                                             ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
                                             ("Special-Move Balance Tuner…", "", self.open_move_balance_tuner),
                                             ("Trilingual Heatmap…", "", self.open_trilingual_heatmap),
@@ -15612,19 +16276,32 @@ def _qt_types():
             self.workspace_search_toolbar.addWidget(self.workspace_search_button)
             self.workspace_search_toolbar.addWidget(self.rules_inspector_toolbar_button)
             self.addToolBar(self.workspace_search_toolbar)
+            self.ui_theme = "dark"
+            self.ui_font_scale = 100
+            view_menu = self.menuBar().addMenu("View")
+            for vtitle, vshort, vcb in (
+                ("Keyboard Shortcuts & Help…", "F1", self.open_shortcuts_help),
+                ("Theme: Classic Dark", "", lambda: self.set_studio_theme("dark")),
+                ("Theme: High Contrast", "", lambda: self.set_studio_theme("high_contrast")),
+                ("Toggle Dark / High Contrast", "Ctrl+Shift+T", self.toggle_studio_theme),
+                ("Text Scale: 100% (Reset)", "Ctrl+0", lambda: self.set_ui_font_scale(100)),
+                ("Text Scale: 115%", "", lambda: self.set_ui_font_scale(115)),
+                ("Text Scale: 130%", "", lambda: self.set_ui_font_scale(130)),
+                ("Increase Text Scale", "Ctrl+=", lambda: self.adjust_ui_font_scale(10)),
+                ("Decrease Text Scale", "Ctrl+-", lambda: self.adjust_ui_font_scale(-10)),
+            ):
+                vact = QAction(vtitle, self)
+                if vshort:
+                    vact.setShortcut(vshort)
+                vact.triggered.connect(lambda checked=False, cb=vcb: cb())
+                view_menu.addAction(vact)
+            self._tab_shortcuts = []
+            for tab_idx in range(self.tabs.count()):
+                sc = QShortcut(QKeySequence(f"Ctrl+{tab_idx + 1}"), self)
+                sc.activated.connect(lambda idx=tab_idx: self.tabs.setCurrentIndex(idx))
+                self._tab_shortcuts.append(sc)
             self.statusBar().showMessage("Classic Creator Studio · save includes pending form edits · authoring preview")
-            self.setStyleSheet("""
-                QMainWindow, QWidget { background: #172735; color: #e5edf3; }
-                QLineEdit, QPlainTextEdit, QListWidget, QTreeWidget { background: #0e1c29; border: 1px solid #385366;
-                    border-radius: 4px; padding: 5px; selection-background-color: #286c70; }
-                QPushButton { background: #294758; border: 1px solid #486777; border-radius: 4px; padding: 6px 10px; }
-                QPushButton:hover { background: #376371; } QPushButton:disabled { color: #75858d; }
-                QTabBar::tab { padding: 11px 16px; background: #203747; }
-                QTabBar::tab:selected { background: #305762; border-bottom: 3px solid #65d3b6; }
-                QHeaderView::section { background: #294352; padding: 5px; border: none; }
-                QComboBox { background: #203747; padding: 5px; }
-                QToolTip { color: #172735; background: #e4edf2; }
-            """)
+            self.apply_ui_preferences()
             self.refresh()
 
         def update_title(self):
@@ -16031,6 +16708,67 @@ def _qt_types():
                 self._rules_inspector_dialog.raise_()
             return self._rules_inspector_dialog
 
+        def apply_ui_preferences(self, *, theme_id: str | None = None, font_scale_percent: int | None = None) -> dict[str, Any]:
+            if theme_id is not None:
+                self.ui_theme = str(theme_id)
+            if font_scale_percent is not None:
+                self.ui_font_scale = max(85, min(150, int(font_scale_percent)))
+            spec = build_studio_stylesheet(self.ui_theme, self.ui_font_scale)
+            self.ui_theme = spec["theme_id"]
+            self.ui_font_scale = spec["font_scale_percent"]
+            self.setStyleSheet(spec["stylesheet"])
+            return spec
+
+        def set_studio_theme(self, theme_id: str) -> dict[str, Any]:
+            spec = self.apply_ui_preferences(theme_id=theme_id)
+            self.statusBar().showMessage(f"Theme: {spec['label']} · Text Scale: {spec['font_scale_percent']}%")
+            return spec
+
+        def toggle_studio_theme(self) -> dict[str, Any]:
+            next_theme = "high_contrast" if self.ui_theme != "high_contrast" else "dark"
+            return self.set_studio_theme(next_theme)
+
+        def set_ui_font_scale(self, percent: int) -> dict[str, Any]:
+            spec = self.apply_ui_preferences(font_scale_percent=percent)
+            self.statusBar().showMessage(f"Theme: {spec['label']} · Text Scale: {spec['font_scale_percent']}%")
+            return spec
+
+        def adjust_ui_font_scale(self, delta: int) -> dict[str, Any]:
+            return self.set_ui_font_scale(self.ui_font_scale + int(delta))
+
+        def open_story_simulator(self, story_source=None, *, triggers_source=None, start_scene_id=None, language="ar", show: bool = True):
+            src = story_source if story_source is not None else self.controller.project
+            if getattr(self, "_story_simulator_dialog", None) is None:
+                self._story_simulator_dialog = StoryFlowSimulatorDialog(
+                    src,
+                    triggers_source=triggers_source,
+                    start_scene_id=start_scene_id,
+                    language=language,
+                    parent=self,
+                )
+            else:
+                self._story_simulator_dialog.simulator_widget.load_story(
+                    src,
+                    triggers_source=triggers_source,
+                    start_scene_id=start_scene_id,
+                )
+            if show:
+                self._story_simulator_dialog.show()
+                self._story_simulator_dialog.raise_()
+            return self._story_simulator_dialog
+
+        def open_shortcuts_help(self, *, show: bool = True):
+            if getattr(self, "_shortcuts_help_dialog", None) is None:
+                self._shortcuts_help_dialog = CreatorShortcutsHelpDialog(
+                    on_toggle_theme=self.toggle_studio_theme,
+                    on_set_scale=self.set_ui_font_scale,
+                    parent=self,
+                )
+            if show:
+                self._shortcuts_help_dialog.show()
+                self._shortcuts_help_dialog.raise_()
+            return self._shortcuts_help_dialog
+
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
                 chosen, _ = QFileDialog.getOpenFileName(
@@ -16205,6 +16943,9 @@ def _qt_types():
                  "GlobalWorkspaceSearchDialog": GlobalWorkspaceSearchDialog,
                  "RulesCampaignInspectorWidget": RulesCampaignInspectorWidget,
                  "RulesCampaignInspectorDialog": RulesCampaignInspectorDialog,
+                 "StoryFlowSimulatorWidget": StoryFlowSimulatorWidget,
+                 "StoryFlowSimulatorDialog": StoryFlowSimulatorDialog,
+                 "CreatorShortcutsHelpDialog": CreatorShortcutsHelpDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
