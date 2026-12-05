@@ -1738,6 +1738,104 @@ class Block37TemplateGalleryAndBackupTests(unittest.TestCase):
                     self.assertIn("special_move_drive_shot", scene_ids)
 
 
+@unittest.skipIf(studio is None, "classic_creator_studio failed to import")
+class Block39DiffAndShareableExportTests(unittest.TestCase):
+    def test_summarize_mod_changes_vs_baseline_files_stats_dubs_and_readiness(self):
+        starter = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mod_dir = root / "edited_mod"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", mod_dir)
+
+            # Edit character stat in roster_override.json and add a backup + approved Arabic dubs.
+            roster_path = mod_dir / "roster_override.json"
+            roster_doc = json.loads(roster_path.read_text(encoding="utf-8"))
+            roster_doc["players"].append({
+                "actor_id": 32,
+                "display_name": {"en": "Jun Misugi", "ar": "جون ميسوغي", "ja": "三杉淳"},
+                "base_guts": 155,
+            })
+            roster_path.write_text(json.dumps(roster_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            dub_rows = [
+                {
+                    "type_id": "1",
+                    "role_hint": "FW",
+                    "english": "Tsubasa Oozora",
+                    "japanese": "大空翼",
+                    "current_arabic_default": "تسوباسا أوزورا",
+                    "human_arabic_dub": "ماجد المعتمد",
+                    "notes": "Approved",
+                }
+            ]
+            studio.save_arabic_dub_template_csv(dub_rows, mod_dir / "arabic_dub_template.csv")
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(mod_dir / "arabic_moves_and_ui_review.csv")
+            rev_rows[0]["human_approved_arabic_dub"] = "الضربة اللولبية المعتمدة"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, mod_dir / "arabic_moves_and_ui_review.csv")
+            studio.export_approved_arabic_dub_overrides(rev_rows, mod_dir, dub_template_rows=dub_rows)
+
+            summary = studio.summarize_mod_changes_vs_baseline(mod_dir, starter)
+            self.assertTrue(summary["has_changes"])
+            self.assertTrue(any(".studio_backups/" in p for p in summary["excluded_files"]))
+            self.assertFalse(any(".studio_backups/" in p for p in summary["added_files"] + summary["modified_files"]))
+            self.assertIn("roster_override.json", summary["modified_files"])
+            self.assertIn("story_pack.json", summary["modified_files"])
+            self.assertEqual(summary["newly_approved_actors"], {1: "ماجد المعتمد"})
+            self.assertIn("move_drive_shot", summary["newly_approved_moves_and_ui"])
+            self.assertEqual(summary["readiness"]["totals"]["approved_custom"], 2)
+            actor32 = next(d for d in summary["stat_deltas"] if d["actor_id"] == 32)
+            self.assertEqual(actor32["kind"], "modified")
+            self.assertEqual(actor32["changes"]["base_guts"], {"baseline": 120, "current": 155})
+
+    def test_export_shareable_mod_package_folder_and_zip_exclude_backups_and_validate(self):
+        import zipfile
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src_dir = root / "source_kit"
+            studio.create_mod_kit_from_template("custom_cutscene_story_kit", src_dir)
+            # Dirty the source kit with backups and temp junk.
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(src_dir / "arabic_moves_and_ui_review.csv")
+            rev_rows[0]["human_approved_arabic_dub"] = "ضربة التصدير النظيف"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, src_dir / "arabic_moves_and_ui_review.csv")
+            studio.export_approved_arabic_dub_overrides(rev_rows, src_dir)
+            (src_dir / "scratch.tmp").write_text("junk", encoding="utf-8")
+            self.assertTrue((src_dir / ".studio_backups").is_dir())
+
+            # 1. Folder shareable export.
+            folder_out = root / "clean_share_folder"
+            folder_res = studio.export_shareable_mod_package(
+                src_dir, folder_out, format="folder", readme_notes="Clean folder package"
+            )
+            self.assertEqual(folder_res["format"], "folder")
+            self.assertTrue(folder_res["validator_report"]["valid"])
+            self.assertTrue(validator.validate_pack(folder_out)["valid"])
+            self.assertFalse((folder_out / ".studio_backups").exists())
+            self.assertFalse((folder_out / "scratch.tmp").exists())
+            self.assertTrue((folder_out / "README.md").is_file())
+            self.assertTrue((folder_out / "SHA256SUMS.txt").is_file())
+            self.assertTrue((folder_out / "arabic_moves_and_ui_review.csv").read_bytes().startswith(b"\xef\xbb\xbf"))
+            sums_text = (folder_out / "SHA256SUMS.txt").read_text(encoding="utf-8")
+            self.assertIn("manifest.json", sums_text)
+            self.assertNotIn(".studio_backups", sums_text)
+
+            # 2. Zip shareable export -> extract and validate.
+            zip_out = root / "clean_share_pack.zip"
+            zip_res = studio.export_shareable_mod_package(src_dir, zip_out, format="zip")
+            self.assertEqual(zip_res["format"], "zip")
+            self.assertTrue(zip_out.is_file())
+            self.assertTrue(zip_res["validator_report"]["valid"])
+            extract_dir = root / "extracted_zip"
+            with zipfile.ZipFile(zip_out, "r") as zf:
+                names = zf.namelist()
+                self.assertFalse(any(".studio_backups" in n or "scratch.tmp" in n for n in names))
+                self.assertIn("SHA256SUMS.txt", names)
+                self.assertIn("README.md", names)
+                zf.extractall(extract_dir)
+            self.assertTrue(validator.validate_pack(extract_dir)["valid"])
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -2501,6 +2599,42 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIsNotNone(res)
             self.assertEqual(len(widget.approved_rows()), 0)
             self.assertTrue(Path(widget.csv_path).read_bytes().startswith(b"\xef\xbb\xbf"))
+
+    def test_qt_block39_mod_diff_summary_and_shareable_package_export(self):
+        import zipfile
+        import classic_mod_validator as validator
+
+        window = self.window
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "qt_diff_kit"
+            created = window.open_template_gallery(
+                preset_id="classic_arabic_dub_kit",
+                dest_dir=str(dest),
+                dry_run=True,
+            )
+            widget = window.arabic_review_tab.review_widget
+            widget.set_row_approval("move_drive_shot", "التسديدة اللولبية للمشاركة")
+            widget.save_csv()
+            window.arabic_review_tab.export_approved_overrides(dest)
+
+            summary = window.open_mod_diff_summary(dest, dry_run=True)
+            self.assertTrue(summary["has_changes"])
+            self.assertIn("move_drive_shot", summary["newly_approved_moves_and_ui"])
+            self.assertIn("Mod Diff vs classic_mod_kit", window.exporter_tab.report.toPlainText())
+
+            zip_out = root / "qt_share.zip"
+            zip_res = window.export_shareable_package(dest, zip_out, format="zip", dry_run=True)
+            self.assertTrue(zip_res["validator_report"]["valid"])
+            self.assertTrue(zip_out.is_file())
+            with zipfile.ZipFile(zip_out, "r") as zf:
+                self.assertFalse(any(".studio_backups" in n for n in zf.namelist()))
+                self.assertIn("SHA256SUMS.txt", zf.namelist())
+
+            folder_out = root / "qt_share_folder"
+            folder_res = window.export_shareable_package(dest, folder_out, format="folder", dry_run=True)
+            self.assertTrue(folder_res["validator_report"]["valid"])
+            self.assertTrue(validator.validate_pack(folder_out)["valid"])
 
 
 if __name__ == "__main__":

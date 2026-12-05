@@ -348,6 +348,10 @@ class Editor(QMainWindow):
         self.template_gallery_button.clicked.connect(lambda: self.open_template_gallery())
         self.restore_backup_button = QPushButton("Restore Backup…")
         self.restore_backup_button.clicked.connect(lambda: self.restore_backup_for_file())
+        self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
+        self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
+        self.share_export_button = QPushButton("Shareable Export…")
+        self.share_export_button.clicked.connect(lambda: self.export_shareable_package())
         self.preview_classic_button = QPushButton("Preview in Classic")
         self.preview_classic_button.clicked.connect(self.preview_classic)
         mod_actions.addWidget(self.validate_script_button)
@@ -355,6 +359,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.self_audit_button)
         mod_actions.addWidget(self.inspect_pack_button)
         mod_actions.addWidget(self.diff_baseline_button)
+        mod_actions.addWidget(self.mod_diff_summary_button)
         mod_actions.addWidget(self.import_mod_button)
         mod_actions.addWidget(self.arabic_review_button)
         mod_actions.addWidget(self.template_gallery_button)
@@ -363,6 +368,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
+        mod_actions.addWidget(self.share_export_button)
         mod_actions.addWidget(self.mod_wizard_button)
         mod_actions.addWidget(self.preview_classic_button)
         form_layout.addLayout(mod_actions)
@@ -1206,6 +1212,48 @@ class Editor(QMainWindow):
         if self.arabic_review_widget is not None and self.arabic_review_widget.csv_path == Path(target_path):
             self.arabic_review_widget.load_csv(target_path)
         self.status.setText(f"Restored {Path(target_path).name} from {Path(res['from_backup']).name}.")
+        return res
+
+    def open_mod_diff_summary(self, mod_dir=None, baseline_dir=None, *, dry_run=False):
+        qt_types = studio._qt_types()
+        target = mod_dir or self.last_exported_mod_dir
+        if target is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to summarize")
+            if not chosen:
+                return None
+            target = chosen
+        summary = studio.summarize_mod_changes_vs_baseline(target, baseline_dir)
+        self.script_diagnostics.setText(summary["formatted_report"])
+        self.status.setText(summary["summary"])
+        dialog = qt_types["ModChangeSummaryDialog"](summary, parent=self)
+        if dry_run:
+            return summary
+        dialog.exec()
+        return summary
+
+    def export_shareable_package(self, source_dir=None, out_path=None, *, format: str = "zip", dry_run=False):
+        src = source_dir or self.last_exported_mod_dir
+        if src is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to share")
+            if not chosen:
+                return None
+            src = chosen
+        dest = out_path
+        if dest is None or isinstance(dest, bool):
+            default_name = f"{Path(src).name}-shareable.zip" if format == "zip" else f"{Path(src).name}-shareable"
+            if format == "zip":
+                chosen, _ = QFileDialog.getSaveFileName(
+                    self, "Export Shareable Mod Package (.zip)", str(ROOT / default_name), "ZIP Archive (*.zip)"
+                )
+            else:
+                chosen = QFileDialog.getExistingDirectory(self, "Choose parent folder for clean shareable folder")
+                if chosen:
+                    chosen = str(Path(chosen) / default_name)
+            if not chosen:
+                return None
+            dest = chosen
+        res = studio.export_shareable_mod_package(src, dest, format=format)
+        self.status.setText(res["summary"])
         return res
 
     def keep_changes(self):

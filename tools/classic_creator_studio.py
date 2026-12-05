@@ -28,6 +28,7 @@ import copy
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import io
 import json
 import os
@@ -40,6 +41,7 @@ import sys
 import tempfile
 from typing import Any, Callable
 import unicodedata
+import zipfile
 
 
 LANGUAGES = ("en", "ar", "ja")
@@ -5099,6 +5101,337 @@ def create_mod_kit_from_template(preset_id: str,
     }
 
 
+_SHARE_EXCLUDED_DIR_NAMES = frozenset({".studio_backups", "__pycache__", ".git", ".venv"})
+_SHARE_EXCLUDED_FILE_NAMES = frozenset({"thumbs.db", ".ds_store", "desktop.ini"})
+
+
+def _is_shareable_excluded(rel_parts: tuple[str, ...]) -> bool:
+    for part in rel_parts[:-1]:
+        if part in _SHARE_EXCLUDED_DIR_NAMES:
+            return True
+    name = rel_parts[-1]
+    lower = name.lower()
+    if lower in _SHARE_EXCLUDED_FILE_NAMES:
+        return True
+    if name.startswith(".") or ".tmp." in lower or lower.endswith((".tmp", ".bak", ".orig", ".pyc")):
+        return True
+    return False
+
+
+def _collect_pack_hashes(root_dir: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Hash clean mod-pack files (excluding `.studio_backups/` and temporary junk)."""
+    _reject_links(root_dir)
+    _require(root_dir.is_dir(), f"Mod directory does not exist: {root_dir}")
+    hashes: dict[str, dict[str, Any]] = {}
+    excluded: list[str] = []
+    for path in sorted(root_dir.rglob("*"), key=lambda p: p.as_posix()):
+        _reject_links(path)
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root_dir).parts
+        rel = path.relative_to(root_dir).as_posix()
+        if _is_shareable_excluded(rel_parts):
+            excluded.append(rel)
+            continue
+        data = path.read_bytes()
+        hashes[rel] = {
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+    return hashes, sorted(excluded)
+
+
+def _read_roster_maps(pack_dir: Path) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
+    roster_path = pack_dir / "roster_override.json"
+    if not roster_path.is_file():
+        return {}, {}
+    doc = json.loads(roster_path.read_text(encoding="utf-8"))
+    players = {
+        int(p["actor_id"]): p
+        for p in doc.get("players", [])
+        if isinstance(p, dict) and "actor_id" in p
+    }
+    moves = {
+        int(m["move_id"]): m
+        for m in doc.get("special_moves", [])
+        if isinstance(m, dict) and "move_id" in m
+    }
+    return players, moves
+
+
+def _read_dub_overrides_map(pack_dir: Path) -> tuple[dict[int, str], dict[str, str]]:
+    actor_dubs: dict[int, str] = {}
+    dub_csv = pack_dir / "arabic_dub_template.csv"
+    if dub_csv.is_file():
+        text = dub_csv.read_bytes().decode("utf-8-sig", errors="replace")
+        for row in csv.DictReader(io.StringIO(text)):
+            cleaned = {k.strip(): (v or "").strip() for k, v in row.items() if k is not None}
+            tid_raw = cleaned.get("type_id", "")
+            ar_dub = cleaned.get("human_arabic_dub", "")
+            if tid_raw.isdigit() and ar_dub:
+                actor_dubs[int(tid_raw)] = ar_dub
+    move_dubs: dict[str, str] = {}
+    rev_csv = pack_dir / "arabic_moves_and_ui_review.csv"
+    if rev_csv.is_file():
+        try:
+            for row in load_arabic_moves_and_ui_review_csv(rev_csv):
+                if row["human_approved_arabic_dub"]:
+                    move_dubs[row["id"]] = row["human_approved_arabic_dub"]
+        except ValidationError:
+            pass
+    story_path = pack_dir / "story_pack.json"
+    if story_path.is_file():
+        try:
+            story_doc = json.loads(story_path.read_text(encoding="utf-8"))
+            for key, entry in (story_doc.get("approved_arabic_overrides") or {}).items():
+                if isinstance(entry, dict) and entry.get("ar"):
+                    move_dubs.setdefault(str(key), str(entry["ar"]))
+        except (OSError, ValueError):
+            pass
+    return actor_dubs, move_dubs
+
+
+def summarize_mod_changes_vs_baseline(mod_dir: str | Path,
+                                      baseline_dir: str | Path | None = None,
+                                      *,
+                                      custom_project: StudioProject | dict[str, Any] | None = None) -> dict[str, Any]:
+    """Summarize file diffs, character stat deltas, approved Arabic overrides, and readiness vs baseline."""
+    mod_root = Path(mod_dir)
+    _reject_links(mod_root)
+    _require(mod_root.is_dir(), f"Mod pack directory does not exist: {mod_root}")
+    base_root = (
+        Path(baseline_dir)
+        if baseline_dir is not None
+        else (Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit")
+    )
+    _reject_links(base_root)
+    _require(base_root.is_dir(), f"Baseline pack directory does not exist: {base_root}")
+
+    mod_hashes, excluded = _collect_pack_hashes(mod_root)
+    base_hashes, _ = _collect_pack_hashes(base_root)
+
+    added_files = sorted(k for k in mod_hashes if k not in base_hashes)
+    removed_files = sorted(k for k in base_hashes if k not in mod_hashes)
+    modified_files = sorted(
+        k for k in mod_hashes
+        if k in base_hashes and mod_hashes[k]["sha256"] != base_hashes[k]["sha256"]
+    )
+    unchanged_count = sum(
+        1 for k in mod_hashes
+        if k in base_hashes and mod_hashes[k]["sha256"] == base_hashes[k]["sha256"]
+    )
+
+    mod_players, mod_moves = _read_roster_maps(mod_root)
+    base_players, base_moves = _read_roster_maps(base_root)
+    stat_deltas: list[dict[str, Any]] = []
+    for aid in sorted(set(mod_players) | set(base_players)):
+        cur_p = mod_players.get(aid)
+        old_p = base_players.get(aid)
+        if cur_p is not None and old_p is None:
+            stat_deltas.append({"actor_id": aid, "kind": "added", "changes": {"display_name": cur_p.get("display_name")}})
+        elif cur_p is None and old_p is not None:
+            stat_deltas.append({"actor_id": aid, "kind": "removed", "changes": {"display_name": old_p.get("display_name")}})
+        elif cur_p != old_p:
+            changes: dict[str, Any] = {}
+            for field_name in sorted(set(cur_p) | set(old_p)):
+                if field_name == "actor_id":
+                    continue
+                if cur_p.get(field_name) != old_p.get(field_name):
+                    changes[field_name] = {"baseline": old_p.get(field_name), "current": cur_p.get(field_name)}
+            if changes:
+                stat_deltas.append({"actor_id": aid, "kind": "modified", "changes": changes})
+
+    move_deltas: list[dict[str, Any]] = []
+    for mid in sorted(set(mod_moves) | set(base_moves)):
+        cur_m = mod_moves.get(mid)
+        old_m = base_moves.get(mid)
+        if cur_m != old_m:
+            move_deltas.append({
+                "move_id": mid,
+                "kind": "added" if old_m is None else ("removed" if cur_m is None else "modified"),
+                "baseline": old_m,
+                "current": cur_m,
+            })
+
+    cur_actor_dubs, cur_move_dubs = _read_dub_overrides_map(mod_root)
+    base_actor_dubs, base_move_dubs = _read_dub_overrides_map(base_root)
+    newly_approved_actors = {
+        aid: val for aid, val in sorted(cur_actor_dubs.items())
+        if base_actor_dubs.get(aid) != val
+    }
+    newly_approved_moves = {
+        rid: val for rid, val in sorted(cur_move_dubs.items())
+        if base_move_dubs.get(rid) != val
+    }
+
+    dub_csv = mod_root / "arabic_dub_template.csv"
+    rev_csv = mod_root / "arabic_moves_and_ui_review.csv"
+    readiness = analyze_arabic_dub_readiness(
+        dub_template_path=dub_csv if dub_csv.is_file() else None,
+        review_csv_path=rev_csv if rev_csv.is_file() else None,
+    )
+
+    pack_diff = None
+    if custom_project is not None:
+        pack_diff = diff_studio_project_vs_pack(custom_project, base_root)
+    elif (mod_root / "manifest.json").is_file() and (base_root / "manifest.json").is_file():
+        try:
+            pack_diff = diff_studio_project_vs_pack(mod_root, base_root)
+        except ValidationError:
+            pack_diff = None
+
+    has_changes = bool(
+        added_files or removed_files or modified_files
+        or stat_deltas or move_deltas
+        or newly_approved_actors or newly_approved_moves
+    )
+    summary = (
+        f"Mod Diff vs {base_root.name}: "
+        f"+{len(added_files)} added, ~{len(modified_files)} modified, -{len(removed_files)} removed file(s) · "
+        f"{len(stat_deltas)} character delta(s) · "
+        f"{len(newly_approved_actors)} actor + {len(newly_approved_moves)} move/UI Arabic override(s) · "
+        f"approved_custom={readiness['totals']['approved_custom']}"
+    )
+    lines = [summary, readiness["summary"]]
+    for path in added_files[:15]:
+        lines.append(f"[FILE ADDED] {path}")
+    for path in modified_files[:15]:
+        lines.append(f"[FILE MODIFIED] {path}")
+    for path in removed_files[:15]:
+        lines.append(f"[FILE REMOVED] {path}")
+    for d in stat_deltas[:15]:
+        lines.append(f"[CHAR {d['kind'].upper()}] actor_id={d['actor_id']} -> {', '.join(sorted(d['changes']))}")
+    for aid, val in list(newly_approved_actors.items())[:10]:
+        lines.append(f"[AR ACTOR] #{aid}: {val}")
+    for rid, val in list(newly_approved_moves.items())[:10]:
+        lines.append(f"[AR MOVE/UI] {rid}: {val}")
+
+    return {
+        "has_changes": has_changes,
+        "mod_dir": str(mod_root),
+        "baseline_dir": str(base_root),
+        "added_files": added_files,
+        "modified_files": modified_files,
+        "removed_files": removed_files,
+        "unchanged_count": unchanged_count,
+        "excluded_files": excluded,
+        "stat_deltas": stat_deltas,
+        "move_deltas": move_deltas,
+        "newly_approved_actors": newly_approved_actors,
+        "newly_approved_moves_and_ui": newly_approved_moves,
+        "readiness": readiness,
+        "pack_diff": pack_diff,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def export_shareable_mod_package(source_dir: str | Path,
+                                 out_path: str | Path,
+                                 *,
+                                 format: str = "zip",
+                                 readme_notes: str | None = None) -> dict[str, Any]:
+    """Validate and export a clean standalone `.zip` or folder package with README + SHA256SUMS.txt (excluding backups)."""
+    _require(format in ("zip", "folder"), f"Unsupported shareable format '{format}'; expected 'zip' or 'folder'")
+    src = Path(source_dir)
+    _reject_links(src)
+    _require(src.is_dir(), f"Source mod pack directory does not exist: {src}")
+    dest = Path(out_path)
+    _reject_links(dest)
+    _require(not dest.exists(), f"Shareable package output already exists; choose a new path: {dest}")
+    _require(dest.parent.is_dir(), f"Output parent folder does not exist: {dest.parent}")
+
+    validator = _import_tool_sibling("classic_mod_validator")
+    clean_hashes, excluded = _collect_pack_hashes(src)
+    _require(bool(clean_hashes), f"Source mod directory has no shareable files: {src}")
+
+    with tempfile.TemporaryDirectory(prefix=".cmj-share-", dir=dest.parent) as tmp:
+        stage = Path(tmp) / "package"
+        stage.mkdir()
+        for rel in sorted(clean_hashes):
+            src_file = src.joinpath(*rel.split("/"))
+            dst_file = stage.joinpath(*rel.split("/"))
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = src_file.read_bytes()
+            if rel in ("arabic_dub_template.csv", "arabic_moves_and_ui_review.csv") and not payload.startswith(b"\xef\xbb\xbf"):
+                payload = b"\xef\xbb\xbf" + payload
+            dst_file.write_bytes(payload)
+
+        readme_path = stage / "README.md"
+        if not readme_path.is_file():
+            manifest_info = {}
+            if (stage / "manifest.json").is_file():
+                manifest_info = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+            title_en = (manifest_info.get("title") or {}).get("en") or manifest_info.get("pack_id") or src.name
+            pack_id = manifest_info.get("pack_id") or src.name
+            version = manifest_info.get("version") or "1.0.0"
+            author = manifest_info.get("author") or "Creator Studio"
+            notes_line = f"\nNotes: {readme_notes.strip()}\n" if readme_notes and readme_notes.strip() else ""
+            readme_path.write_text(
+                f"# {title_en}\n\n"
+                f"- Pack ID: `{pack_id}`\n"
+                f"- Version: `{version}`\n"
+                f"- Author: {author}\n"
+                f"{notes_line}\n"
+                "## Usage\n\n"
+                "Launch Classic with `--mod-pack <folder>` (for example `captain-classic-sdl.exe --mod-pack .`).\n",
+                encoding="utf-8",
+            )
+
+        pre_report = validator.validate_pack(stage)
+        _require(
+            pre_report["valid"],
+            "Shareable package validation failed: "
+            + "; ".join(f"{e['path']}: {e['message']}" for e in pre_report.get("errors", [])),
+        )
+
+        # Write deterministic SHA256SUMS.txt covering every staged file except SHA256SUMS.txt itself.
+        sum_lines = []
+        for entry in sorted(pre_report["files"], key=lambda item: item["path"]):
+            if entry["path"] == "SHA256SUMS.txt":
+                continue
+            sum_lines.append(f"{entry['sha256']}  {entry['path']}\n")
+        (stage / "SHA256SUMS.txt").write_text("".join(sum_lines), encoding="utf-8")
+
+        final_report = validator.validate_pack(stage)
+        _require(
+            final_report["valid"],
+            "Final shareable package validation failed: "
+            + "; ".join(f"{e['path']}: {e['message']}" for e in final_report.get("errors", [])),
+        )
+
+        if format == "folder":
+            _reject_links(dest)
+            _require(not dest.exists(), f"Output folder appeared during export: {dest}")
+            stage.rename(dest)
+        else:
+            tmp_zip = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+            _reject_links(tmp_zip)
+            try:
+                with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for entry in sorted(final_report["files"], key=lambda item: item["path"]):
+                        rel = entry["path"]
+                        fpath = stage.joinpath(*rel.split("/"))
+                        zinfo = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                        zinfo.compress_type = zipfile.ZIP_DEFLATED
+                        zf.writestr(zinfo, fpath.read_bytes())
+                tmp_zip.replace(dest)
+            finally:
+                if tmp_zip.exists():
+                    tmp_zip.unlink(missing_ok=True)
+
+    return {
+        "format": format,
+        "output_path": str(dest),
+        "source_dir": str(src),
+        "file_count": len(final_report["files"]),
+        "excluded_files": excluded,
+        "sha256sums_path": "SHA256SUMS.txt",
+        "validator_report": final_report,
+        "summary": f"PASS · exported shareable {format} mod package ({len(final_report['files'])} files, validated).",
+    }
+
+
 def resolve_classic_host_executable(repo_root: str | Path | None = None,
                                     host: str = "sdl") -> Path | None:
     """Locate the Classic native host binary (`captain-classic-sdl` or `captain-match-window`)."""
@@ -7364,6 +7697,8 @@ def _qt_types():
             self.diff_baseline_button = self.button("Compare vs Baseline Pack…", self.compare_vs_baseline, buttons)
             self.button("Export kit", self.export, buttons)
             self.button("Export Classic mod", self.export_classic_mod, buttons)
+            self.mod_diff_button = self.button("Mod Diff Summary…", self.open_mod_diff_summary, buttons)
+            self.share_export_button = self.button("Export Shareable Package…", self.export_shareable_package, buttons)
             self.template_gallery_button = self.button("Template Gallery…", self.open_template_gallery, buttons)
             self.wizard_button = self.button("Validate -> Export -> Launch Wizard…", self.open_mod_wizard, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
@@ -7871,6 +8206,45 @@ def _qt_types():
                 f"PASS · created template '{created['label']}' in {created['dest_dir']}\n"
                 + created["readiness"]["summary"]
             )
+
+        def open_mod_diff_summary(self, mod_dir=None, baseline_dir=None, *, dry_run=False):
+            target = str(mod_dir or self.last_exported_pack or self.output_field.text() or "").strip()
+            if not target or not Path(target).is_dir():
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to summarize")
+                if not chosen:
+                    return None
+                target = chosen
+            project = self.prepared_project()
+            summary = summarize_mod_changes_vs_baseline(target, baseline_dir, custom_project=project)
+            self.report.setPlainText(summary["formatted_report"])
+            dialog = ModChangeSummaryDialog(summary, parent=self)
+            if dry_run:
+                return summary
+            dialog.exec()
+            return summary
+
+        def export_shareable_package(self, source_dir=None, out_path=None, *, format: str = "zip", dry_run=False):
+            src = str(source_dir or self.last_exported_pack or self.output_field.text() or "").strip()
+            if not src or not Path(src).is_dir():
+                chosen = QFileDialog.getExistingDirectory(self, "Choose validated Classic Mod Pack folder to package")
+                if not chosen:
+                    return None
+                src = chosen
+            dest = out_path
+            if dest is None or isinstance(dest, bool):
+                default_name = f"{Path(src).name}-shareable.zip" if format == "zip" else f"{Path(src).name}-shareable"
+                if format == "zip":
+                    chosen, _ = QFileDialog.getSaveFileName(self, "Export Shareable Mod Package (.zip)", default_name, "ZIP Archive (*.zip)")
+                else:
+                    chosen = QFileDialog.getExistingDirectory(self, "Choose parent folder for clean shareable folder")
+                    if chosen:
+                        chosen = str(Path(chosen) / default_name)
+                if not chosen:
+                    return None
+                dest = chosen
+            res = export_shareable_mod_package(src, dest, format=format)
+            self.report.setPlainText(f"{res['summary']}\nOutput: {res['output_path']}")
+            return res
 
     class ArabicMovesReviewWidget(QWidget):
         """Side-by-side EN / JA / Arabic Draft / Approved Arabic Dub CSV editor (UTF-8-BOM)."""
@@ -8500,6 +8874,36 @@ def _qt_types():
                 self.accept()
             return created
 
+    class ModChangeSummaryDialog(QDialog):
+        """Structured live Mod Diff & Change Summary dialog comparing a mod pack vs baseline."""
+
+        def __init__(self, summary_report: dict[str, Any], parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Live Mod Diff & Change Summary")
+            self.resize(700, 440)
+            self.summary_report = summary_report
+            layout = QVBoxLayout(self)
+
+            self.headline_label = QLabel(summary_report["summary"])
+            self.headline_label.setWordWrap(True)
+            layout.addWidget(self.headline_label)
+
+            self.readiness_label = QLabel(summary_report["readiness"]["summary"])
+            self.readiness_label.setWordWrap(True)
+            layout.addWidget(self.readiness_label)
+
+            self.details_edit = QPlainTextEdit()
+            self.details_edit.setReadOnly(True)
+            self.details_edit.setPlainText(summary_report["formatted_report"])
+            layout.addWidget(self.details_edit, 1)
+
+            btns = QHBoxLayout()
+            close_btn = QPushButton("Close")
+            close_btn.clicked.connect(self.accept)
+            btns.addStretch()
+            btns.addWidget(close_btn)
+            layout.addLayout(btns)
+
     class LineupTacticsTab(Page):
         """Author Classic 11-slot starting lineup, bench, formation, tactics, captain/ace flags, and rules.json."""
         def __init__(self, window):
@@ -8861,6 +9265,8 @@ def _qt_types():
                                             ("Open…", "Ctrl+O", self.open_project),
                                             ("Import Classic Mod…", "", self.import_classic_mod),
                                             ("Classic Mod Wizard…", "", self.open_classic_mod_wizard),
+                                            ("Mod Diff / Change Summary…", "", self.open_mod_diff_summary),
+                                            ("Export Shareable Package…", "", self.export_shareable_package),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -8940,6 +9346,16 @@ def _qt_types():
         def open_template_gallery(self, preset_id=None, dest_dir=None, *, dry_run=False):
             return self.exporter_tab.open_template_gallery(
                 preset_id=preset_id, dest_dir=dest_dir, dry_run=dry_run
+            )
+
+        def open_mod_diff_summary(self, mod_dir=None, baseline_dir=None, *, dry_run=False):
+            return self.exporter_tab.open_mod_diff_summary(
+                mod_dir=mod_dir, baseline_dir=baseline_dir, dry_run=dry_run
+            )
+
+        def export_shareable_package(self, source_dir=None, out_path=None, *, format: str = "zip", dry_run=False):
+            return self.exporter_tab.export_shareable_package(
+                source_dir=source_dir, out_path=out_path, format=format, dry_run=dry_run
             )
 
         def restore_backup_for_file(self, target_path=None, backup_path=None):
@@ -9100,6 +9516,7 @@ def _qt_types():
                  "ArabicDubReviewTab": ArabicDubReviewTab,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
+                 "ModChangeSummaryDialog": ModChangeSummaryDialog,
                  "ensure_fonts": ensure_fonts}
     return _QT_TYPES
 

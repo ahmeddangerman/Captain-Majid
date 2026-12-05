@@ -1111,6 +1111,36 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_mod_diff_summary_and_shareable_export(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            dest = root / "rebirth_share_src"
+            window.open_template_gallery(
+                preset_id="custom_rival_campaign_kit",
+                dest_dir=str(dest),
+                dry_run=True,
+            )
+            window.arabic_review_widget.set_row_approval("move_tiger_shot", "تسديدة النمر للمشاركة")
+            window.arabic_review_widget.save_csv(dest / "arabic_moves_and_ui_review.csv")
+            window.arabic_review_widget.export_overrides(dest)
+
+            summary = window.open_mod_diff_summary(dest, dry_run=True)
+            self.assertTrue(summary["has_changes"])
+            self.assertIn("move_tiger_shot", summary["newly_approved_moves_and_ui"])
+
+            zip_out = root / "rebirth_share.zip"
+            res = window.export_shareable_package(dest, zip_out, format="zip", dry_run=True)
+            self.assertTrue(res["validator_report"]["valid"])
+            with zipfile.ZipFile(zip_out, "r") as zf:
+                self.assertIn("SHA256SUMS.txt", zf.namelist())
+                self.assertFalse(any(".studio_backups" in n for n in zf.namelist()))
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
