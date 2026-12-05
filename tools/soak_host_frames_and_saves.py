@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import struct
@@ -148,6 +149,8 @@ def run_host_matrix(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Dict[st
         shader_distinct = {}
         difficulty_renders = 0
         ui_mode_renders = 0
+        stage_distinct = {}
+        keybind_roundtrip = {}
         total_renders = 0
 
         for hname, exe, lang_flag, env, geom in hosts:
@@ -241,6 +244,73 @@ def run_host_matrix(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Dict[st
                 ui_mode_renders += 1
                 total_renders += 1
 
+            # 4b. Frontend 34-stage selector matrix (stages 1, 17, 34 x2 determinism + 3/3 distinct)
+            stage_hashes: Dict[int, str] = {}
+            for stg in (1, 17, 34):
+                bs1 = work / f"{hname}_stage_{stg}_1.bmp"
+                bs2 = work / f"{hname}_stage_{stg}_2.bmp"
+                stage_cmd = [
+                    exe, pack, "--resume", save,
+                    "--mod-pack", mod_kit,
+                    "--frontend",
+                    "--frontend-stage", str(stg),
+                    "--no-audio",
+                ]
+                _run_checked([*stage_cmd, "--render-check", bs1], cwd=repo_root, env=env)
+                _run_checked([*stage_cmd, "--render-check", bs2], cwd=repo_root, env=env)
+                ds1 = _verify_bmp(bs1, geom)
+                ds2 = _verify_bmp(bs2, geom)
+                if ds1 != ds2:
+                    raise AssertionError(f"{hname} --frontend-stage {stg} was not byte-deterministic")
+                stage_hashes[stg] = ds1
+                total_renders += 2
+            if len(set(stage_hashes.values())) != 3:
+                raise AssertionError(f"{hname} frontend stages (1, 17, 34) not pairwise distinct: {stage_hashes}")
+            stage_distinct[hname] = 3
+
+            # 4c. Custom --save-dir keybinds.json roundtrip load + --help-card determinism
+            kb_dir = work / f"kb_{hname}"
+            kb_dir.mkdir(exist_ok=True)
+            b_kb_def = work / f"{hname}_kb_default.bmp"
+            b_kb_c1 = work / f"{hname}_kb_custom_1.bmp"
+            b_kb_c2 = work / f"{hname}_kb_custom_2.bmp"
+            _run_checked(
+                [exe, pack, "--resume", save, "--help-card", "--no-audio", "--render-check", b_kb_def],
+                cwd=repo_root,
+                env=env,
+            )
+            (kb_dir / "keybinds.json").write_text(
+                json.dumps(
+                    {
+                        "confirm": 75,     # K
+                        "cancel": 76,      # L
+                        "pause": 32,       # Space
+                        "speed_tab": 9,    # Tab
+                        "tactics": 89,     # Y
+                        "password": 79,    # O
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            kb_cmd = [
+                exe, pack, "--resume", save,
+                "--save-dir", kb_dir,
+                "--help-card",
+                "--no-audio",
+            ]
+            _run_checked([*kb_cmd, "--render-check", b_kb_c1], cwd=repo_root, env=env)
+            _run_checked([*kb_cmd, "--render-check", b_kb_c2], cwd=repo_root, env=env)
+            dk_def = _verify_bmp(b_kb_def, geom)
+            dk_c1 = _verify_bmp(b_kb_c1, geom)
+            dk_c2 = _verify_bmp(b_kb_c2, geom)
+            if dk_c1 != dk_c2:
+                raise AssertionError(f"{hname} custom keybinds.json --help-card render not byte-deterministic")
+            if dk_c1 == dk_def:
+                raise AssertionError(f"{hname} custom keybinds.json did not visibly update --help-card render")
+            keybind_roundtrip[hname] = True
+            total_renders += 3
+
         # 5. Zero-ROM recording/replay C++ suite
         _run_checked([recording_tests], cwd=work)
 
@@ -291,6 +361,8 @@ def run_host_matrix(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Dict[st
         "shader_filtered_distinct": shader_distinct,
         "difficulty_renders": difficulty_renders,
         "ui_mode_renders": ui_mode_renders,
+        "stage_distinct": stage_distinct,
+        "keybind_roundtrip": keybind_roundtrip,
         "historical_replays_checked": hist_checked,
     }
 
@@ -318,7 +390,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"PASS: host_frames_and_saves in {elapsed:.2f}s "
         f"(renders={info['total_renders']}, langs=3/3x2 distinct, "
         f"shaders=4/4 filtered!=crisp on SDL+Win32, difficulties={info['difficulty_renders']}, "
-        f"ui_modes={info['ui_mode_renders']}, recording-tests OK, {hist_desc})"
+        f"ui_modes={info['ui_mode_renders']}, stages(1,17,34)=3/3x2, keybinds.json=OK, "
+        f"recording-tests OK, {hist_desc})"
     )
     return 0
 
