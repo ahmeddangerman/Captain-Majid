@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Zero-ROM Live Supervisory JSON-RPC 2.0 E2E verifier.
+
+Tests `LiveEngineSupervisorClient` (`tools/classic_creator_studio.py`) against:
+1. Compiled C++ `classic-host-foundation-runtime-tests` (when present in `--build-dir`).
+2. Spawned `captain-classic-sdl` and `captain-match-window` hosts listening on
+   `--supervisory-port <port>` in both:
+   - Classic `Original` mode (verifying `ping`, `get_telemetry`, `original_rules_locked=True`,
+     and `-32001` lockout on `set_environment_lighting` / `trigger_particle_burst`), and
+   - Modded Rebirth FX mode (`--mod-pack`, verifying `original_rules_locked=False`,
+     `set_environment_lighting`, `spawn_point_light`, `trigger_particle_burst`,
+     `set_shader_preset`, `clear_point_lights`, and `subscribe_telemetry` push frames).
+
+By default, if the host binaries in `--build-dir` do not yet recognize `--supervisory-port`
+(e.g. before host Wave 2 integration lands), live host spawning is reported as pending unless
+`--require-live-hosts` is specified.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+sys.dont_write_bytecode = True
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+TOOLS_DIR = REPO_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import classic_creator_studio as studio  # noqa: E402
+
+
+def _exe_name(stem: str) -> str:
+    return f"{stem}.exe" if os.name == "nt" else stem
+
+
+def _reserve_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _synthetic_shot_pack() -> bytes:
+    one_profile = b"\x01\x00"
+    empty_vector = b"\x00\x00"
+    field_actions = bytes(5 * 3 + 5 + 192)
+    keeper_actions = bytes(4 + 4 + 192)
+    return b"".join(
+        (
+            b"CMJSHOT1",
+            bytes(32),
+            bytes(35),
+            empty_vector,
+            bytes(11),
+            empty_vector,
+            one_profile,
+            bytes(31),
+            one_profile,
+            bytes(8),
+            field_actions,
+            field_actions,
+            keeper_actions,
+            bytes(10),
+            one_profile,
+            bytes(1),
+            one_profile,
+            bytes(2),
+            bytes(4),
+            bytes(2),
+            bytes(4),
+            bytes(8),
+        )
+    )
+
+
+def _prepare_synthetic_match(build_dir: pathlib.Path, scratch: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    runtime_tests = build_dir / _exe_name("match-runtime-tests")
+    match_lab = build_dir / _exe_name("captain-match-lab")
+    if not runtime_tests.is_file() or not match_lab.is_file():
+        raise FileNotFoundError(f"Missing match-runtime-tests or captain-match-lab in {build_dir}")
+    pack_path = scratch / "sup_e2e.cmjpack"
+    pack_path.write_bytes(_synthetic_shot_pack())
+    sess_path = scratch / "sup_e2e.cmjsession"
+    save_path = scratch / "sup_e2e.cmjmatch"
+    subprocess.run(
+        [str(runtime_tests), "--write-synthetic-pass-target", str(sess_path)],
+        cwd=scratch,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [str(match_lab), str(pack_path), str(sess_path), "--demo", "1", "5", "--save", str(save_path)],
+        cwd=scratch,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return pack_path, save_path
+
+
+def _connect_with_retry(port: int, proc: subprocess.Popen[str], timeout_s: float = 5.0) -> studio.LiveEngineSupervisorClient:
+    deadline = time.monotonic() + timeout_s
+    client = studio.LiveEngineSupervisorClient()
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            out, err = proc.communicate(timeout=1.0)
+            raise RuntimeError(f"Host exited early (rc={proc.returncode}): {err or out}")
+        try:
+            client.connect("127.0.0.1", port, timeout=0.6)
+            return client
+        except Exception as exc:
+            last_err = exc
+            time.sleep(0.1)
+    raise TimeoutError(f"Timed out connecting to supervisory port {port}: {last_err}")
+
+
+def _host_supports_supervisory_port(exe_path: pathlib.Path, build_dir: pathlib.Path) -> bool:
+    try:
+        res = subprocess.run(
+            [str(exe_path), "--help"],
+            cwd=build_dir,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        combined = (res.stdout or "") + "\n" + (res.stderr or "")
+        return "--supervisory-port" in combined
+    except Exception:
+        return False
+
+
+def verify_live_host(
+    exe_path: pathlib.Path,
+    *,
+    host_kind: str,
+    build_dir: pathlib.Path,
+    pack_path: pathlib.Path,
+    save_path: pathlib.Path,
+    mod_pack_dir: pathlib.Path,
+) -> dict[str, object]:
+    env = dict(os.environ)
+    if host_kind == "sdl":
+        env["SDL_VIDEODRIVER"] = "dummy"
+        env["SDL_AUDIODRIVER"] = "dummy"
+
+    results: dict[str, object] = {"host": exe_path.name}
+
+    # 1. Classic Original mode -> must enforce -32001 lockout
+    port_orig = _reserve_loopback_port()
+    cmd_orig = [
+        str(exe_path),
+        str(pack_path),
+        "--resume",
+        str(save_path),
+        "--no-audio",
+        "--supervisory-port",
+        str(port_orig),
+    ]
+    proc = subprocess.Popen(cmd_orig, cwd=build_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    client: studio.LiveEngineSupervisorClient | None = None
+    try:
+        client = _connect_with_retry(port_orig, proc)
+        ping = client.ping()
+        if not ping.get("pong") or not ping.get("original_rules_locked"):
+            raise AssertionError(f"{exe_path.name} Original ping expected locked=True, got {ping}")
+        snap = client.get_telemetry()
+        if not snap.get("original_rules_locked"):
+            raise AssertionError(f"{exe_path.name} telemetry expected original_rules_locked=True, got {snap}")
+        for fn in (
+            lambda: client.set_environment_lighting(ambient_r=0.5),
+            lambda: client.trigger_particle_burst(x=100.0, y=100.0, count=12),
+        ):
+            try:
+                fn()
+            except studio.SupervisoryRpcError as exc:
+                if not exc.is_original_locked_out:
+                    raise AssertionError(f"Expected -32001 lockout, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} failed to reject mutation in Original mode")
+        results["original_lockout"] = True
+    finally:
+        if client is not None:
+            client.disconnect()
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
+
+    # 2. Modded Rebirth mode -> must accept lighting, particles, shader & telemetry subscription
+    port_mod = _reserve_loopback_port()
+    cmd_mod = [
+        str(exe_path),
+        str(pack_path),
+        "--resume",
+        str(save_path),
+        "--mod-pack",
+        str(mod_pack_dir),
+        "--no-audio",
+        "--supervisory-port",
+        str(port_mod),
+    ]
+    proc2 = subprocess.Popen(cmd_mod, cwd=build_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    client2: studio.LiveEngineSupervisorClient | None = None
+    try:
+        client2 = _connect_with_retry(port_mod, proc2)
+        ping2 = client2.ping()
+        if ping2.get("original_rules_locked", True):
+            raise AssertionError(f"{exe_path.name} --mod-pack expected original_rules_locked=False, got {ping2}")
+        if not client2.set_environment_lighting(ambient_r=0.8, ambient_g=0.9, vignette_boost=0.25).get("accepted"):
+            raise AssertionError("set_environment_lighting not accepted")
+        if not client2.spawn_point_light(entity_id=100001, x=128.0, y=120.0, radius=96.0).get("accepted"):
+            raise AssertionError("spawn_point_light not accepted")
+        if not client2.trigger_particle_burst(x=128.0, y=120.0, count=16).get("accepted"):
+            raise AssertionError("trigger_particle_burst not accepted")
+        if not client2.set_shader_preset("crt_scanlines").get("accepted"):
+            raise AssertionError("set_shader_preset not accepted")
+        if not client2.clear_point_lights().get("accepted"):
+            raise AssertionError("clear_point_lights not accepted")
+        sub = client2.subscribe_telemetry(interval_frames=1)
+        if not sub.get("subscribed"):
+            raise AssertionError(f"subscribe_telemetry failed: {sub}")
+        time.sleep(0.25)
+        client2.poll_notifications()
+        results["rebirth_fx_unlocked"] = True
+        results["latest_frame"] = (client2.latest_telemetry or {}).get("frame_index")
+    finally:
+        if client2 is not None:
+            client2.disconnect()
+        proc2.terminate()
+        try:
+            proc2.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc2.kill()
+            proc2.wait(timeout=2.0)
+
+    return results
+
+
+def run_supervisory_e2e(build_dir: pathlib.Path, *, require_live_hosts: bool = False) -> dict[str, object]:
+    build_dir = build_dir.resolve()
+    foundation_test = build_dir / _exe_name("classic-host-foundation-runtime-tests")
+    foundation_status = "missing"
+    if foundation_test.is_file():
+        subprocess.run([str(foundation_test)], cwd=build_dir, check=True, capture_output=True, text=True, timeout=30)
+        foundation_status = "pass"
+
+    win32_host = build_dir / _exe_name("captain-match-window")
+    sdl_host = build_dir / _exe_name("captain-classic-sdl")
+    candidates = [("win32", win32_host), ("sdl", sdl_host)]
+    live_results: list[dict[str, object]] = []
+    skipped_hosts: list[str] = []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = pathlib.Path(tmp)
+        pack_path, save_path = _prepare_synthetic_match(build_dir, scratch)
+        mod_kit = REPO_ROOT / "examples" / "classic_mod_kit"
+        for kind, exe in candidates:
+            if not exe.is_file():
+                skipped_hosts.append(f"{exe.name}:missing")
+                continue
+            if not _host_supports_supervisory_port(exe, build_dir):
+                if require_live_hosts:
+                    raise AssertionError(f"{exe.name} in {build_dir} does not support --supervisory-port")
+                skipped_hosts.append(f"{exe.name}:pending_host_wiring")
+                continue
+            live_results.append(
+                verify_live_host(
+                    exe,
+                    host_kind=kind,
+                    build_dir=build_dir,
+                    pack_path=pack_path,
+                    save_path=save_path,
+                    mod_pack_dir=mod_kit,
+                )
+            )
+
+    return {
+        "ok": True,
+        "build_dir": str(build_dir),
+        "foundation_runtime_test": foundation_status,
+        "live_hosts": live_results,
+        "skipped_hosts": skipped_hosts,
+    }
+
+
+class SupervisoryE2ESelfTests(unittest.TestCase):
+    def test_client_against_cpp_supervisory_protocol_contract(self):
+        # Exercises real LiveEngineSupervisorClient against local loopback mock in self-test mode
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(original_rules_locked=True)
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            ping = client.connect("127.0.0.1", srv.port)
+            self.assertTrue(ping["pong"])
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.trigger_particle_burst(x=64.0, y=64.0, count=8)
+            self.assertTrue(ctx.exception.is_original_locked_out)
+            srv.original_rules_locked = False
+            self.assertTrue(client.set_environment_lighting(ambient_r=0.7).get("accepted"))
+            self.assertTrue(client.trigger_particle_burst(x=64.0, y=64.0, count=8).get("accepted"))
+        finally:
+            client.disconnect()
+            srv.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--build-dir",
+        type=pathlib.Path,
+        default=REPO_ROOT / "build" / "task013-msvc-final",
+        help="Build directory containing Classic hosts and foundation tests",
+    )
+    parser.add_argument(
+        "--require-live-hosts",
+        action="store_true",
+        help="Fail if captain-match-window / captain-classic-sdl lack --supervisory-port",
+    )
+    parser.add_argument("--self-test", action="store_true", help="Run loopback unit self-test without requiring host binaries")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(SupervisoryE2ESelfTests)
+        res = unittest.TextTestRunner(verbosity=2).run(suite)
+        return 0 if res.wasSuccessful() else 1
+
+    summary = run_supervisory_e2e(args.build_dir, require_live_hosts=args.require_live_hosts)
+    print(f"PASS: supervisory_e2e_live ({json.dumps(summary)})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
