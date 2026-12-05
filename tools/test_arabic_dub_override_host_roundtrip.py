@@ -169,9 +169,12 @@ class ArabicDubOverrideHostRoundtripTests(unittest.TestCase):
 
         actor_hit = False
         for drow in dub_rows:
-            if str(drow.get("type_id", "")).strip() == "1":
+            tid = str(drow.get("type_id", "")).strip()
+            if tid == "1":
                 drow["human_arabic_dub"] = approved_actor_ar
                 actor_hit = True
+            elif tid.isdigit() and 2 <= int(tid) <= 20:
+                drow["human_arabic_dub"] = f"اللاعب رقم {tid}"
         self.assertTrue(actor_hit, "Expected type_id=1 row in arabic_dub_template.csv")
 
         studio.save_arabic_moves_and_ui_review_csv(review_rows, review_csv)
@@ -190,44 +193,109 @@ class ArabicDubOverrideHostRoundtripTests(unittest.TestCase):
         self.assertTrue(val_report.get("valid"), f"Validator rejected overridden kit: {val_report}")
         self.assertEqual(val_report.get("errors"), [])
 
+        preview_checks = (
+            ("story", "--story-preview"),
+            ("xp_card", "--preview-xp-card"),
+            ("match_stats", "--preview-match-stats"),
+        )
         for hname, exe, lang_flag, env in self._hosts():
-            with self.subTest(host=hname):
-                unmodded_bmp = self.work / f"{hname}_unmodded_story_ar.bmp"
-                baseline_bmp = self.work / f"{hname}_baseline_story_ar.bmp"
-                overridden_bmp = self.work / f"{hname}_overridden_story_ar.bmp"
+            plain_over_bmp = self.work / f"{hname}_overridden_plain_ar.bmp"
+            p_plain = self._run_host_render(
+                exe,
+                ["--mod-pack", str(overridden_kit), lang_flag, "ar"],
+                env=env,
+                out_bmp=plain_over_bmp,
+            )
+            self.assertEqual(p_plain.returncode, 0, f"{hname} overridden mod plain failed: {p_plain.stderr}")
+            offline.verify_bmp(plain_over_bmp)
+            overridden_mode_hashes: dict[str, str] = {"plain": _sha256(plain_over_bmp)}
 
-                p_unmod = self._run_host_render(
-                    exe,
-                    ["--story-preview", lang_flag, "ar"],
-                    env=env,
-                    out_bmp=unmodded_bmp,
+            for mode_tag, preview_flag in preview_checks:
+                with self.subTest(host=hname, mode=mode_tag):
+                    unmodded_bmp = self.work / f"{hname}_unmodded_{mode_tag}_ar.bmp"
+                    baseline_bmp = self.work / f"{hname}_baseline_{mode_tag}_ar.bmp"
+                    overridden_bmp1 = self.work / f"{hname}_overridden_{mode_tag}_ar_1.bmp"
+                    overridden_bmp2 = self.work / f"{hname}_overridden_{mode_tag}_ar_2.bmp"
+                    overridden_en_bmp = self.work / f"{hname}_overridden_{mode_tag}_en.bmp"
+                    overridden_ja_bmp = self.work / f"{hname}_overridden_{mode_tag}_ja.bmp"
+
+                    p_unmod = self._run_host_render(
+                        exe,
+                        [preview_flag, lang_flag, "ar"],
+                        env=env,
+                        out_bmp=unmodded_bmp,
+                    )
+                    self.assertEqual(p_unmod.returncode, 0, f"{hname} unmodded {preview_flag} failed: {p_unmod.stderr}")
+                    offline.verify_bmp(unmodded_bmp)
+
+                    p_base = self._run_host_render(
+                        exe,
+                        ["--mod-pack", str(baseline_kit), preview_flag, lang_flag, "ar"],
+                        env=env,
+                        out_bmp=baseline_bmp,
+                    )
+                    self.assertEqual(p_base.returncode, 0, f"{hname} baseline mod {preview_flag} failed: {p_base.stderr}")
+                    offline.verify_bmp(baseline_bmp)
+
+                    p_over1 = self._run_host_render(
+                        exe,
+                        ["--mod-pack", str(overridden_kit), preview_flag, lang_flag, "ar"],
+                        env=env,
+                        out_bmp=overridden_bmp1,
+                    )
+                    self.assertEqual(p_over1.returncode, 0, f"{hname} overridden mod {preview_flag} run1 failed: {p_over1.stderr}")
+                    offline.verify_bmp(overridden_bmp1)
+
+                    p_over2 = self._run_host_render(
+                        exe,
+                        ["--mod-pack", str(overridden_kit), preview_flag, lang_flag, "ar"],
+                        env=env,
+                        out_bmp=overridden_bmp2,
+                    )
+                    self.assertEqual(p_over2.returncode, 0, f"{hname} overridden mod {preview_flag} run2 failed: {p_over2.stderr}")
+                    offline.verify_bmp(overridden_bmp2)
+
+                    p_en = self._run_host_render(
+                        exe,
+                        ["--mod-pack", str(overridden_kit), preview_flag, lang_flag, "en"],
+                        env=env,
+                        out_bmp=overridden_en_bmp,
+                    )
+                    self.assertEqual(p_en.returncode, 0, f"{hname} overridden mod {preview_flag} en failed: {p_en.stderr}")
+                    offline.verify_bmp(overridden_en_bmp)
+
+                    p_ja = self._run_host_render(
+                        exe,
+                        ["--mod-pack", str(overridden_kit), preview_flag, lang_flag, "ja"],
+                        env=env,
+                        out_bmp=overridden_ja_bmp,
+                    )
+                    self.assertEqual(p_ja.returncode, 0, f"{hname} overridden mod {preview_flag} ja failed: {p_ja.stderr}")
+                    offline.verify_bmp(overridden_ja_bmp)
+
+                    h_unmod = _sha256(unmodded_bmp)
+                    h_base = _sha256(baseline_bmp)
+                    h_over1 = _sha256(overridden_bmp1)
+                    h_over2 = _sha256(overridden_bmp2)
+                    h_en = _sha256(overridden_en_bmp)
+                    h_ja = _sha256(overridden_ja_bmp)
+                    self.assertEqual(h_over1, h_over2, f"{hname} {preview_flag} overridden mod was non-deterministic")
+                    self.assertNotEqual(h_over1, h_unmod, f"{hname} {preview_flag} overridden render matched un-modded default")
+                    self.assertEqual(
+                        len({h_en, h_over1, h_ja}),
+                        3,
+                        f"{hname} {preview_flag} overridden mod EN/AR/JA collided",
+                    )
+                    if mode_tag == "story":
+                        self.assertNotEqual(h_over1, h_base, f"{hname} {preview_flag} overridden render matched baseline starter mod")
+                    overridden_mode_hashes[mode_tag] = h_over1
+
+            with self.subTest(host=hname, check="overridden_preview_modes_distinct"):
+                self.assertEqual(
+                    len(set(overridden_mode_hashes.values())),
+                    1 + len(preview_checks),
+                    f"{hname} overridden preview flags collided: {overridden_mode_hashes}",
                 )
-                self.assertEqual(p_unmod.returncode, 0, f"{hname} unmodded failed: {p_unmod.stderr}")
-                offline.verify_bmp(unmodded_bmp)
-
-                p_base = self._run_host_render(
-                    exe,
-                    ["--mod-pack", str(baseline_kit), "--story-preview", lang_flag, "ar"],
-                    env=env,
-                    out_bmp=baseline_bmp,
-                )
-                self.assertEqual(p_base.returncode, 0, f"{hname} baseline mod failed: {p_base.stderr}")
-                offline.verify_bmp(baseline_bmp)
-
-                p_over = self._run_host_render(
-                    exe,
-                    ["--mod-pack", str(overridden_kit), "--story-preview", lang_flag, "ar"],
-                    env=env,
-                    out_bmp=overridden_bmp,
-                )
-                self.assertEqual(p_over.returncode, 0, f"{hname} overridden mod failed: {p_over.stderr}")
-                offline.verify_bmp(overridden_bmp)
-
-                h_unmod = _sha256(unmodded_bmp)
-                h_base = _sha256(baseline_bmp)
-                h_over = _sha256(overridden_bmp)
-                self.assertNotEqual(h_over, h_unmod, f"{hname} overridden render matched un-modded default")
-                self.assertNotEqual(h_over, h_base, f"{hname} overridden render matched baseline starter mod")
 
 
 def main(argv: list[str] | None = None) -> int:

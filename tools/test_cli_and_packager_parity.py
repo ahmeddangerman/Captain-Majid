@@ -133,6 +133,8 @@ class CliAndPackagerParityTests(unittest.TestCase):
             ("mod_browser", ["--mod-browser"]),
             ("settings_card", ["--settings-card"]),
             ("tactics_preview", ["--tactics-preview"]),
+            ("preview_xp_card", ["--preview-xp-card"]),
+            ("preview_match_stats", ["--preview-match-stats"]),
             ("shader_crt", ["--shader", "crt_scanlines"]),
             ("shader_lcd", ["--shader", "lcd_handheld"]),
             ("difficulty_hard", ["--difficulty", "hard"]),
