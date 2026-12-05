@@ -370,6 +370,7 @@ def _run_unittest_gate(
     script_name: str,
     *,
     timeout: int = 180,
+    extra_args: Sequence[object] = (),
 ) -> str:
     proc = run_step(
         [
@@ -377,6 +378,7 @@ def _run_unittest_gate(
             repo_root / "tools" / script_name,
             "--build-dir",
             build_dir,
+            *extra_args,
         ],
         cwd=repo_root,
         timeout=timeout,
@@ -727,6 +729,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return detail
 
     record("20. Arabic Dub Override Host Roundtrip", gate_arabic_dub_override_roundtrip)
+
+    # 21. Portable Windows Release E2E
+    def gate_portable_release_e2e() -> str:
+        detail = _run_unittest_gate(repo_root, build_dir, "test_portable_release_e2e.py", timeout=120)
+        print(f"  [portable] {detail}")
+        return detail
+
+    record("21. Portable Release E2E", gate_portable_release_e2e)
+
+    # 22. Studio & Dub Review Integrity
+    def gate_studio_integrity() -> str:
+        extra = ("--skip-qt",) if args.quick else ()
+        detail = _run_unittest_gate(
+            repo_root,
+            build_dir,
+            "test_offline_studio_integrity.py",
+            timeout=360,
+            extra_args=extra,
+        )
+        print(f"  [studio] {detail}")
+        return detail
+
+    record("22. Studio & Dub Review Integrity", gate_studio_integrity)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
