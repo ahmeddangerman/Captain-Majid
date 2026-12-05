@@ -1,3 +1,6 @@
+#include "captain/classic_agy_difficulty_profiles.hpp"
+#include "captain/classic_agy_replay_theater.hpp"
+#include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_fixture_content.hpp"
@@ -1680,6 +1683,270 @@ void test_all34_xp_levelup_boundaries_and_campaign_unlock_continuity(const Endur
     }
 }
 
+void test_mixed_state_binary_snapshots_and_slots_corruption_atomicity(const EnduranceFixture& fx) {
+    // 1. Mixed-state CMJMATCH / CMJSESSION roundtrip + truncated/magic/version/trailing/CRC atomicity.
+    auto first_half_end = make_period_end_runtime(0u, 1u, 0u);
+    auto halftime_kickoff = step_period_boundary(*first_half_end, ClassicMatchPeriod::first_half, 0u, fx.match_content);
+    auto et2_end = make_period_end_runtime(16u, 1u, 1u);
+    auto pk_pending = step_period_boundary(*et2_end, ClassicMatchPeriod::extra_second_half, 16u, fx.match_content);
+    auto result_pending = make_completion_runtime(33u, 1u, 3u, 1u, {100u, 200u, 300u}, 12u);
+
+    require(first_half_end->session.phase == FieldSessionPhase::period_end &&
+                halftime_kickoff->session.phase == FieldSessionPhase::goal_kickoff_pending &&
+                pk_pending->session.phase == FieldSessionPhase::penalty_shootout_pending &&
+                result_pending->session.phase == FieldSessionPhase::match_result_pending,
+            "Mixed-state fixture setup phase mismatch");
+
+    auto target_rt = std::make_unique<MatchRuntimeState>(*first_half_end);
+    const auto target_rt_bytes = serialize_runtime(*target_rt, 31u);
+    auto target_sess = std::make_unique<PhaseSessionState>(first_half_end->session);
+    const auto target_sess_bytes = serialize_session(*target_sess);
+
+    const std::array<const MatchRuntimeState*, 4> mixed_states{
+        first_half_end.get(), halftime_kickoff.get(), pk_pending.get(), result_pending.get()};
+    for (const auto* sample : mixed_states) {
+        (void)roundtrip_runtime(*sample, 31u);
+        const auto raw_match = serialize_runtime(*sample, 31u);
+        const auto raw_session = serialize_session(sample->session);
+
+        for (std::size_t trunc : {std::size_t{0}, std::size_t{4}, std::size_t{8}, std::size_t{16}}) {
+            assert_match_save_rejected_atomically(
+                raw_match.substr(0u, trunc), MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "Truncated CMJMATCH header accepted on mixed state");
+            assert_session_rejected_atomically(
+                raw_session.substr(0u, trunc), target_sess_bytes, *target_sess,
+                "Truncated CMJSESSION header accepted on mixed state");
+        }
+        {
+            auto bad_magic = raw_match;
+            bad_magic[0] = 'X';
+            bad_magic[3] = 'Z';
+            assert_match_save_rejected_atomically(
+                bad_magic, MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "Bad CMJMATCH magic accepted");
+            auto bad_sess_magic = raw_session;
+            bad_sess_magic[2] = 'Q';
+            assert_session_rejected_atomically(
+                bad_sess_magic, target_sess_bytes, *target_sess,
+                "Bad CMJSESSION magic accepted");
+        }
+        for (std::uint8_t bad_ver : {std::uint8_t{0}, std::uint8_t{99}, std::uint8_t{255}}) {
+            auto bad_ver_m = raw_match;
+            bad_ver_m[8] = static_cast<char>(bad_ver);
+            assert_match_save_rejected_atomically(
+                bad_ver_m, MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+                "Bad CMJMATCH version accepted");
+        }
+        assert_match_save_rejected_atomically(
+            raw_match + "TRAIL", MatchContentIdentity{{31u}}, target_rt_bytes, *target_rt,
+            "Trailing CMJMATCH garbage accepted");
+        assert_session_rejected_atomically(
+            raw_session + "TRAIL", target_sess_bytes, *target_sess,
+            "Trailing CMJSESSION garbage accepted");
+    }
+
+    // 2. CMJSLOTS binary + JSON roundtrip and systematic corruption atomicity.
+    using namespace captain::agy;
+    auto slots_ptr = std::make_unique<CampaignSaveSlots>();
+    const std::array<DifficultyProfileId, 3> diff_ids{
+        DifficultyProfileId::original, DifficultyProfileId::story, DifficultyProfileId::hard};
+    const std::array<std::uint8_t, 3> slot_stages{0u, 16u, 33u};
+    for (std::size_t idx = 0; idx < 3u; ++idx) {
+        const auto profile = builtin_difficulty_profile(diff_ids[idx]);
+        CampaignSaveRecord rec{};
+        rec.campaign.current_stage = slot_stages[idx];
+        rec.campaign.completed = (slot_stages[idx] == 33u);
+        rec.campaign.total_matches_played = static_cast<std::uint16_t>(slot_stages[idx] + 1u);
+        rec.campaign.player_levels.fill(static_cast<std::uint8_t>(2u + idx));
+        rec.campaign.player_levels[0] = 0u;
+        rec.campaign.campaign_xp[0][0] = static_cast<std::uint16_t>(150u * (idx + 1u));
+        rec.difficulty = profile.id;
+        rec.difficulty_fingerprint = compute_ruleset_fingerprint(profile);
+        rec.saved_timestamp_utc = 1700000000ULL + idx * 1000ULL;
+        rec.label = "Slot-" + std::to_string(idx + 1u);
+        require(slots_ptr->write_slot(idx, rec) == SaveSlotsError::ok, "write_slot failed on valid record");
+
+        SaveSlotSummary summary_en{};
+        SaveSlotSummary summary_ar{};
+        SaveSlotSummary summary_ja{};
+        require(slots_ptr->summarize_slot(idx, SaveSlotsLocale::en, summary_en) == SaveSlotsError::ok &&
+                    slots_ptr->summarize_slot(idx, SaveSlotsLocale::ar, summary_ar) == SaveSlotsError::ok &&
+                    slots_ptr->summarize_slot(idx, SaveSlotsLocale::ja, summary_ja) == SaveSlotsError::ok &&
+                    summary_en.occupied && summary_ar.is_rtl && !summary_en.is_rtl && !summary_ja.is_rtl &&
+                    summary_en.text != summary_ar.text && summary_en.text != summary_ja.text,
+                "CMJSLOTS trilingual slot summary failed");
+    }
+
+    const auto raw_slots = slots_ptr->serialize_binary();
+    const auto json_slots = slots_ptr->serialize_json();
+    auto parsed_bin = std::make_unique<CampaignSaveSlots>();
+    auto parsed_json = std::make_unique<CampaignSaveSlots>();
+    require(CampaignSaveSlots::parse_binary(raw_slots, *parsed_bin) == SaveSlotsError::ok &&
+                parsed_bin->serialize_binary() == raw_slots,
+            "CMJSLOTS binary roundtrip drifted");
+    require(CampaignSaveSlots::parse_json(json_slots, *parsed_json) == SaveSlotsError::ok &&
+                parsed_json->serialize_binary() == raw_slots,
+            "CMJSLOTS JSON roundtrip drifted");
+
+    // Wrong fingerprint rejects read_slot atomically without mutating output record.
+    CampaignSaveRecord read_guard{};
+    read_guard.label = "untouched";
+    read_guard.campaign.current_stage = 7u;
+    require(parsed_bin->read_slot(1u, read_guard, 0xDEADBEEFCAFEBABEULL) == SaveSlotsError::fingerprint_mismatch &&
+                read_guard.label == "untouched" && read_guard.campaign.current_stage == 7u,
+            "CMJSLOTS read_slot mutated output on fingerprint mismatch");
+
+    // Truncated headers, bad magic, bad version, trailing garbage, and byte flips preserve prior store bytes.
+    const auto guard_bytes = parsed_bin->serialize_binary();
+    for (std::size_t trunc : {std::size_t{0}, std::size_t{4}, std::size_t{8}, std::size_t{11}}) {
+        std::vector<std::uint8_t> sub(raw_slots.begin(), raw_slots.begin() + static_cast<std::ptrdiff_t>(trunc));
+        require(CampaignSaveSlots::parse_binary(sub, *parsed_bin) != SaveSlotsError::ok &&
+                    parsed_bin->serialize_binary() == guard_bytes,
+                "Truncated CMJSLOTS accepted or mutated store");
+    }
+    {
+        auto bad_magic = raw_slots;
+        bad_magic[0] = 'X';
+        require(CampaignSaveSlots::parse_binary(bad_magic, *parsed_bin) == SaveSlotsError::invalid_binary &&
+                    parsed_bin->serialize_binary() == guard_bytes,
+                "Bad magic CMJSLOTS accepted");
+        auto bad_ver = raw_slots;
+        bad_ver[8] = 99u;
+        require(CampaignSaveSlots::parse_binary(bad_ver, *parsed_bin) != SaveSlotsError::ok &&
+                    parsed_bin->serialize_binary() == guard_bytes,
+                "Bad version CMJSLOTS accepted");
+        auto trailing = raw_slots;
+        trailing.push_back(0xAAu);
+        require(CampaignSaveSlots::parse_binary(trailing, *parsed_bin) != SaveSlotsError::ok &&
+                    parsed_bin->serialize_binary() == guard_bytes,
+                "Trailing-byte CMJSLOTS accepted");
+    }
+    for (std::size_t pos = 0; pos < raw_slots.size(); pos += 5u) {
+        auto flipped = raw_slots;
+        flipped[pos] ^= static_cast<std::uint8_t>(1u << (pos % 8u));
+        require(CampaignSaveSlots::parse_binary(flipped, *parsed_bin) != SaveSlotsError::ok &&
+                    parsed_bin->serialize_binary() == guard_bytes,
+                "Single-bit flipped CMJSLOTS accepted or mutated store");
+    }
+    require(CampaignSaveSlots::parse_json("{broken", *parsed_json) != SaveSlotsError::ok &&
+                parsed_json->serialize_binary() == guard_bytes,
+            "Malformed CMJSLOTS JSON accepted or mutated store");
+}
+
+void test_consecutive_multimatch_campaign_replay_and_difficulty_endurance(const EnduranceFixture& fx) {
+    using namespace captain::agy;
+    const std::array<std::uint8_t, 4> stages{0u, 6u, 16u, 33u};
+    const std::array<DifficultyProfileId, 3> diffs{
+        DifficultyProfileId::original, DifficultyProfileId::story, DifficultyProfileId::hard};
+
+    auto library = std::make_unique<ReplayLibrary>();
+    auto controller = std::make_unique<ReplayPlaybackController>();
+    const std::string sha_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    std::vector<std::string> run_signatures;
+    for (std::size_t d = 0; d < diffs.size(); ++d) {
+        const auto profile = builtin_difficulty_profile(diffs[d]);
+        require(validate_difficulty_profile(profile) == DifficultyError::none, "Invalid built-in difficulty profile");
+        const auto fp = compute_ruleset_fingerprint(profile);
+        require(fp != 0u, "Built-in difficulty fingerprint must be nonzero");
+
+        const auto ht_rec = apply_halftime_recovery(200u, 400u, 50u, profile);
+        const auto xp_scaled = apply_xp_gain(100u, profile);
+        if (profile.id == DifficultyProfileId::original) {
+            require(ht_rec == 250u && xp_scaled == 100u && is_rom_faithful_default(profile),
+                    "Original difficulty profile deviated from ROM identity scaling");
+        } else if (profile.id == DifficultyProfileId::story) {
+            require(ht_rec > 250u && xp_scaled > 100u && !is_rom_faithful_default(profile),
+                    "Story difficulty profile did not apply boosted recovery/XP");
+        } else {
+            require(ht_rec < 250u && !is_rom_faithful_default(profile),
+                    "Hard difficulty profile did not apply reduced halftime recovery");
+        }
+
+        auto campaign = std::make_unique<ClassicCampaignState>();
+        campaign->player_levels.fill(1u);
+        campaign->player_levels[0] = 0u;
+        for (const auto stage : stages) {
+            campaign->current_stage = stage;
+            std::vector<std::string> stage_trace;
+            const auto stage_bytes = run_stage_cycle(fx, stage, *campaign, stage_trace);
+            run_signatures.push_back(std::to_string(static_cast<unsigned>(d)) + ":" + std::to_string(stage) + ":" +
+                                     std::to_string(stage_bytes.size()));
+
+            ReplayEntry entry{};
+            entry.recording_id = "rec-d" + std::to_string(d) + "-s" + std::to_string(stage);
+            entry.title = "Stage " + std::to_string(stage + 1u);
+            entry.recorded_timestamp_utc = 1700000000ULL + d * 10000ULL + stage;
+            entry.home_team_id = 1u;
+            entry.away_team_id = static_cast<std::uint16_t>(stage + 3u);
+            entry.home_score = 3u;
+            entry.away_score = 1u;
+            entry.total_input_frames = 300u;
+            entry.aspect_ratio = (d & 1u) ? ReplayAspectRatio::ratio_16_9 : ReplayAspectRatio::ratio_4_3;
+            entry.rules_revision = ReplayRulesRevision::revision_2_current();
+            entry.provenance = ReplayProvenance::original_backed;
+            entry.final_state_sha256 = sha_hex;
+            entry.bookmarks = {
+                {0u, ReplayBookmarkKind::kickoff, "KO"},
+                {120u, ReplayBookmarkKind::halftime, "HT"},
+                {240u, ReplayBookmarkKind::goal, "G1"},
+                {299u, ReplayBookmarkKind::full_time, "FT"}};
+            require(library->add_entry(entry) == ReplayTheaterError::ok && !requires_older_recording_notice(entry),
+                    "Failed to add valid ReplayEntry to ReplayLibrary");
+        }
+    }
+
+    // Verify ReplayLibrary JSON serialization/error atomicity + controller scrub/rewind determinism.
+    const auto lib_json = library->serialize_json();
+    auto reloaded_lib = std::make_unique<ReplayLibrary>();
+    require(ReplayLibrary::parse_json(lib_json, *reloaded_lib) == ReplayTheaterError::ok &&
+                reloaded_lib->size() == library->size(),
+            "ReplayLibrary JSON roundtrip failed");
+    require(ReplayLibrary::parse_json("{not valid json", *reloaded_lib) != ReplayTheaterError::ok &&
+                reloaded_lib->size() == library->size(),
+            "Corrupt ReplayLibrary JSON mutated prior library");
+
+    const auto* first_entry = reloaded_lib->find_by_id("rec-d0-s0");
+    if (first_entry == nullptr) {
+        throw std::runtime_error("Missing rec-d0-s0 after ReplayLibrary reload");
+    }
+
+    auto run_replay_trace = [&](const ReplayEntry& e) {
+        std::vector<std::uint32_t> frames;
+        require(controller->load(e) == ReplayTheaterError::ok && controller->current_frame() == 0u,
+                "ReplayPlaybackController failed to load entry");
+        require(controller->play() == ReplayTheaterError::ok && controller->is_playing(),
+                "ReplayPlaybackController failed to play");
+        controller->set_speed(ReplayPlaybackSpeed::normal_1x);
+        for (int i = 0; i < 150; ++i) {
+            require(controller->advance_tick() == ReplayTheaterError::ok, "advance_tick failed");
+            frames.push_back(controller->current_frame());
+        }
+        require(controller->seek_next_bookmark() && controller->current_frame() == 240u,
+                "seek_next_bookmark did not land on goal bookmark 240");
+        require(controller->seek_previous_bookmark() && controller->current_frame() == 120u,
+                "seek_previous_bookmark did not rewind to halftime bookmark 120");
+        require(controller->step_backward(120u) == ReplayTheaterError::ok && controller->current_frame() == 0u,
+                "step_backward failed to rewind cleanly to frame 0");
+        require(controller->set_loop_range(120u, 240u) == ReplayTheaterError::ok &&
+                    controller->set_loop_enabled(true) == ReplayTheaterError::ok &&
+                    controller->seek_frame(240u) == ReplayTheaterError::ok &&
+                    controller->advance_tick() == ReplayTheaterError::ok &&
+                    controller->current_frame() == 120u,
+                "ReplayPlaybackController A-B loop wraparound failed");
+        controller->clear_loop_range();
+        controller->unload();
+        require(!controller->has_loaded_replay(), "ReplayPlaybackController did not unload cleanly");
+        return frames;
+    };
+
+    const auto trace_a = run_replay_trace(*first_entry);
+    const auto trace_b = run_replay_trace(*first_entry);
+    require(trace_a == trace_b && !trace_a.empty(),
+            "ReplayPlaybackController trace non-deterministic across consecutive runs");
+    require(run_signatures.size() == 12u, "Unexpected consecutive multi-match count");
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -1694,6 +1961,8 @@ void run_all_checks() {
     test_general_keeper_outcome_and_recovery_invariants();
     test_period_tactics_substitutions_and_invalid_clock_atomicity(*fx);
     test_all34_xp_levelup_boundaries_and_campaign_unlock_continuity(*fx);
+    test_mixed_state_binary_snapshots_and_slots_corruption_atomicity(*fx);
+    test_consecutive_multimatch_campaign_replay_and_difficulty_endurance(*fx);
 }
 
 } // namespace
