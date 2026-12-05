@@ -1964,6 +1964,112 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertNotIn(4, players_by_id)
             self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "ضربة المزامنة الموحدة")
 
+    def test_block45_audio_pack_manifest_wav_assignment_validation_and_backup(self):
+        import classic_mod_validator as validator
+
+        starter_audio = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit" / "audio_pack"
+        loaded_starter = studio.load_audio_manifest(starter_audio)
+        self.assertEqual(loaded_starter["format_version"], 1)
+        self.assertIn("text_typewriter_blip", loaded_starter["track_overrides"])
+        self.assertIn("referee_whistle_short", loaded_starter["track_overrides"])
+        starter_val = studio.validate_audio_pack_files(starter_audio.parent)
+        self.assertTrue(starter_val["valid"], starter_val["errors"])
+        self.assertEqual(starter_val["track_count"], 2)
+        self.assertGreater(starter_val["tracks"]["text_typewriter_blip"]["duration_seconds"], 0.0)
+        self.assertGreaterEqual(starter_val["tracks"]["text_typewriter_blip"]["sample_rate"], 8000)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "audio_mod_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+            audio_dir = pack_dir / "audio_pack"
+
+            blip_wav, _ = studio.synthesize_classic_cue_wav("text_typewriter_blip")
+            whistle_wav, _ = studio.synthesize_classic_cue_wav("referee_whistle_short")
+            src_blip = root / "custom_blip.wav"
+            src_whistle = root / "custom_whistle.wav"
+            src_blip.write_bytes(blip_wav)
+            src_whistle.write_bytes(whistle_wav)
+
+            fresh_audio_dir = root / "fresh_audio_pack"
+            fresh_first = studio.assign_audio_event_wav(
+                fresh_audio_dir,
+                "text_typewriter_blip",
+                src_blip,
+                pack_name="Fresh Studio Audio",
+            )
+            self.assertTrue(fresh_first["ok"])
+            self.assertIsNone(fresh_first["backup_path"])
+            fresh_second = studio.assign_audio_event_wav(
+                fresh_audio_dir,
+                "referee_whistle_short",
+                src_whistle,
+            )
+            self.assertTrue(fresh_second["ok"])
+            self.assertIsNotNone(fresh_second["backup_path"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(fresh_audio_dir / "audio_manifest.json")), 1)
+
+            # Overwriting the starter template's existing audio_manifest.json also creates a backup
+            first = studio.assign_audio_event_wav(
+                pack_dir,
+                "text_typewriter_blip",
+                src_blip,
+                pack_name="Studio Test Audio",
+            )
+            self.assertTrue(first["ok"])
+            self.assertIsNotNone(first["backup_path"])
+            self.assertTrue((audio_dir / "text_typewriter_blip.wav").is_file())
+
+            # Second write adds another backup + nested sfx/whistle_hi.wav
+            second = studio.assign_audio_event_wav(
+                audio_dir,
+                "referee_whistle_short",
+                src_whistle,
+                target_rel_path="sfx/whistle_hi.wav",
+            )
+            self.assertTrue(second["ok"])
+            self.assertIsNotNone(second["backup_path"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(audio_dir / "audio_manifest.json")), 2)
+            self.assertTrue((audio_dir / "sfx" / "whistle_hi.wav").is_file())
+
+            val_ok = studio.validate_audio_pack_files(audio_dir)
+            self.assertTrue(val_ok["valid"], val_ok["errors"])
+            self.assertEqual(val_ok["track_count"], 2)
+            self.assertTrue(validator.validate_pack(pack_dir)["valid"])
+
+            # Corrupt / non-RIFF WAV rejection
+            bad_wav = root / "corrupt.wav"
+            bad_wav.write_bytes(b"NOT_RIFF_DATA" * 8)
+            with self.assertRaises(studio.ValidationError):
+                studio.inspect_wav_metadata(bad_wav)
+            with self.assertRaises(studio.ValidationError):
+                studio.assign_audio_event_wav(audio_dir, "ball_kick_shot", bad_wav)
+
+            # Path traversal rejection in manifest
+            with self.assertRaises(studio.ValidationError):
+                studio.save_audio_manifest(
+                    audio_dir,
+                    {
+                        "format_version": 1,
+                        "pack_name": "Bad Traversal",
+                        "track_overrides": {"text_typewriter_blip": {"path": "../escape.wav"}},
+                    },
+                )
+
+            # Missing WAV referenced by on-disk manifest reports valid=False cleanly
+            missing_dir = root / "missing_audio_pack"
+            studio.save_audio_manifest(
+                missing_dir,
+                {
+                    "format_version": 1,
+                    "pack_name": "Missing WAV Test",
+                    "track_overrides": {"text_typewriter_blip": {"path": "missing_blip.wav"}},
+                },
+            )
+            val_missing = studio.validate_audio_pack_files(missing_dir)
+            self.assertFalse(val_missing["valid"])
+            self.assertEqual(len(val_missing["errors"]), 1)
+
             # 3. Corrupted CSV blocks sync cleanly before writing.
             (pack_dir / "arabic_moves_and_ui_review.csv").write_text("bad_col\n1\n", encoding="utf-8")
             blocked = studio.preview_and_apply_arabic_dub_batch_sync(pack_dir, apply=True)
@@ -2340,9 +2446,10 @@ class QtSmokeTests(unittest.TestCase):
 
     def test_qt_block21_scene_scrubber_lineup_tab_and_pack_inspector(self):
         window = self.window
-        self.assertEqual(window.tabs.count(), 6)
+        self.assertEqual(window.tabs.count(), 7)
         self.assertEqual(window.tabs.tabText(4), "Team Lineup & Tactics")
         self.assertEqual(window.tabs.tabText(5), "Arabic Dub Review")
+        self.assertEqual(window.tabs.tabText(6), "Audio Pack")
 
         window.tabs.setCurrentWidget(window.scene_tab)
         window.scene_tab.shader_preset_combo.setCurrentIndex(
@@ -2899,6 +3006,75 @@ class QtSmokeTests(unittest.TestCase):
             roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
             self.assertEqual(roster_doc["players"][0]["display_name"]["ar"], "ماجد المزامنة")
             self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "الضربة اللولبية المتزامنة")
+
+    def test_qt_block45_audio_pack_tab_import_preview_export_and_mod_sync(self):
+        import classic_mod_validator as validator
+
+        window = self.window
+        window.tabs.setCurrentWidget(window.audio_pack_tab)
+        editor = window.audio_pack_tab.editor_widget
+        self.assertEqual(editor.slots_table.rowCount(), len(studio.CLASSIC_AUDIO_PACK_SLOTS))
+
+        # Non-blocking preview / inspect hook
+        preview_info = editor.preview_selected_slot("text_typewriter_blip")
+        self.assertEqual(preview_info["cue_id"], "text_typewriter_blip")
+        self.assertGreater(preview_info["metadata"]["duration_seconds"], 0.0)
+        self.assertIn("text_typewriter_blip", editor.preview_label.text())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wav_payload, _ = studio.synthesize_classic_cue_wav("text_typewriter_blip")
+            wav_src = root / "ui_blip.wav"
+            wav_src.write_bytes(wav_payload)
+
+            bad_src = root / "bad.wav"
+            bad_src.write_bytes(b"INVALID_WAV")
+            with self.assertRaises(studio.ValidationError):
+                editor.import_wav_to_slot(bad_src, cue_id="text_typewriter_blip")
+
+            imported = editor.import_wav_to_slot(wav_src, cue_id="text_typewriter_blip")
+            self.assertIsNotNone(imported)
+            self.assertEqual(imported["cue_id"], "text_typewriter_blip")
+            self.assertEqual(imported["wav_path"], "text_typewriter_blip.wav")
+            # Synced automatically to ModExporterTab audio routes!
+            exporter_routes = window.exporter_tab.audio_routes_config()
+            self.assertIsNotNone(exporter_routes)
+            self.assertIn("text_typewriter_blip", exporter_routes)
+            self.assertEqual(exporter_routes["text_typewriter_blip"]["mode"], "wav")
+            self.assertIn("wav_bytes", exporter_routes["text_typewriter_blip"])
+
+            # Export audio_pack/ twice -> validates cleanly + creates .studio_backups/ on overwrite
+            out_audio = root / "exported_audio_pack"
+            first_exp = editor.export_audio_pack(out_audio)
+            self.assertTrue(first_exp["ok"])
+            self.assertTrue(first_exp["validation"]["valid"])
+            self.assertIsNone(first_exp["backup_path"])
+
+            whistle_payload, _ = studio.synthesize_classic_cue_wav("referee_whistle_short")
+            whistle_src = root / "whistle_in.wav"
+            whistle_src.write_bytes(whistle_payload)
+            editor.import_wav_to_slot(whistle_src, cue_id="referee_whistle_short")
+            second_exp = editor.export_audio_pack(out_audio)
+            self.assertTrue(second_exp["ok"])
+            self.assertEqual(second_exp["track_count"], 2)
+            self.assertIsNotNone(second_exp["backup_path"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(out_audio / "audio_manifest.json")), 1)
+
+            # Full Mod Pack export picks up synced audio routes and passes classic_mod_validator!
+            write_assets(root)
+            for lang, desc in (("en", "Audio pack mod test"), ("ar", "اختبار حزمة الصوت"), ("ja", "音声パックテスト")):
+                window.exporter_tab.fields[f"description_{lang}"].setPlainText(desc)
+            mod_dest = root / "studio_mod_with_audio"
+            window.exporter_tab.asset_root_field.setText(str(root))
+            window.exporter_tab.output_field.setText(str(mod_dest))
+            window.exporter_tab.export_classic_mod()
+            self.assertEqual(window.exporter_tab.last_exported_pack, mod_dest)
+            self.assertTrue((mod_dest / "audio_pack" / "audio_manifest.json").is_file())
+            vrep = validator.validate_pack(mod_dest)
+            self.assertTrue(vrep["valid"], vrep["errors"])
+            reloaded = studio.load_audio_manifest(mod_dest / "audio_pack")
+            self.assertIn("text_typewriter_blip", reloaded["track_overrides"])
+            self.assertIn("referee_whistle_short", reloaded["track_overrides"])
 
 
 if __name__ == "__main__":

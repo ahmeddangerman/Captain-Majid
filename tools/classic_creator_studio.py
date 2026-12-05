@@ -41,6 +41,7 @@ import sys
 import tempfile
 from typing import Any, Callable
 import unicodedata
+import wave
 import zipfile
 
 
@@ -2513,6 +2514,343 @@ def build_classic_audio_pack_files(cues: tuple[str, ...] | list[str] | dict[str,
     }
     files["audio_pack/audio_manifest.json"] = json.dumps(manifest_obj, ensure_ascii=False, indent=2).encode("utf-8")
     return files
+
+
+CLASSIC_AUDIO_PACK_SLOTS: tuple[dict[str, str], ...] = (
+    {"cue_id": "text_typewriter_blip", "kind": "sfx", "label": "Dialogue Typewriter Blip"},
+    {"cue_id": "referee_whistle_short", "kind": "sfx", "label": "Referee Whistle (Short)"},
+    {"cue_id": "referee_whistle_long", "kind": "sfx", "label": "Referee Whistle (Long)"},
+    {"cue_id": "ball_kick_pass", "kind": "sfx", "label": "Ball Kick / Pass"},
+    {"cue_id": "ball_kick_shot", "kind": "sfx", "label": "Ball Kick / Shot"},
+    {"cue_id": "special_shot_charge", "kind": "sfx", "label": "Special Shot Charge"},
+    {"cue_id": "special_shot_roar", "kind": "sfx", "label": "Special Shot Roar"},
+    {"cue_id": "tackle_impact", "kind": "sfx", "label": "Tackle Impact"},
+    {"cue_id": "player_blow_away", "kind": "sfx", "label": "Player Blow Away"},
+    {"cue_id": "keeper_catch", "kind": "sfx", "label": "Keeper Catch"},
+    {"cue_id": "keeper_punch", "kind": "sfx", "label": "Keeper Punch"},
+    {"cue_id": "goal_post_clang", "kind": "sfx", "label": "Goal Post Clang"},
+    {"cue_id": "crowd_goal_cheer", "kind": "sfx", "label": "Crowd Goal Cheer"},
+    {"cue_id": "menu_cursor", "kind": "sfx", "label": "Menu Cursor"},
+    {"cue_id": "menu_confirm", "kind": "sfx", "label": "Menu Confirm"},
+    {"cue_id": "menu_cancel", "kind": "sfx", "label": "Menu Cancel"},
+    {"cue_id": "title_theme", "kind": "bgm", "label": "Title Theme BGM"},
+    {"cue_id": "pre_match_briefing", "kind": "bgm", "label": "Pre-Match Briefing BGM"},
+    {"cue_id": "home_possession_bgm", "kind": "bgm", "label": "Home Possession BGM"},
+    {"cue_id": "away_possession_bgm", "kind": "bgm", "label": "Away Possession BGM"},
+    {"cue_id": "penalty_area_tension_bgm", "kind": "bgm", "label": "Penalty Area Tension BGM"},
+    {"cue_id": "special_duel_bgm", "kind": "bgm", "label": "Special Duel BGM"},
+    {"cue_id": "halftime_tactics_bgm", "kind": "bgm", "label": "Halftime Tactics BGM"},
+    {"cue_id": "victory_result_bgm", "kind": "bgm", "label": "Victory Result BGM"},
+    {"cue_id": "defeat_result_bgm", "kind": "bgm", "label": "Defeat Result BGM"},
+    {"cue_id": "penalty_shootout_bgm", "kind": "bgm", "label": "Penalty Shootout BGM"},
+)
+
+
+def inspect_wav_metadata(wav_source: str | os.PathLike | bytes | bytearray | memoryview) -> dict[str, Any]:
+    """Verify RIFF/WAVE uncompressed PCM header via stdlib `wave` and return deterministic WAV metadata."""
+    if isinstance(wav_source, (bytes, bytearray, memoryview)):
+        payload = bytes(wav_source)
+        label = "inline.wav"
+    else:
+        path = Path(wav_source)
+        _reject_links(path)
+        _require(path.is_file(), f"WAV file does not exist: {path}")
+        info = path.stat()
+        _require(stat.S_ISREG(info.st_mode) and info.st_size <= 128 * 1024 * 1024,
+                 f"WAV file must be a regular file <=128 MiB: {path}")
+        payload = path.read_bytes()
+        label = path.name
+
+    _require(len(payload) >= 44 and payload[:4] == b"RIFF" and payload[8:12] == b"WAVE",
+             f"Invalid WAV header in {label}: expected RIFF/WAVE signature")
+    _check_signature(payload, label)
+    try:
+        with wave.open(io.BytesIO(payload), "rb") as wf:
+            channels = int(wf.getnchannels())
+            sample_width = int(wf.getsampwidth())
+            sample_rate = int(wf.getframerate())
+            frame_count = int(wf.getnframes())
+            comptype = str(wf.getcomptype())
+    except (wave.Error, EOFError, OSError) as exc:
+        raise ValidationError(f"Corrupt or non-PCM WAV data in {label}: {exc}") from exc
+
+    _require(comptype == "NONE", f"WAV in {label} must use uncompressed PCM (found {comptype!r})")
+    _require(channels in (1, 2), f"WAV in {label} must be mono or stereo (found {channels} channels)")
+    _require(sample_width in (1, 2), f"WAV in {label} must be PCM8 or PCM16 (found {sample_width * 8}-bit)")
+    _require(8000 <= sample_rate <= 192000, f"WAV sample rate in {label} must be 8000..192000 Hz (found {sample_rate})")
+    _require(frame_count > 0, f"WAV in {label} contains zero audio frames")
+
+    builder = _import_tool_sibling("classic_asset_pack_builder")
+    try:
+        builder.inspect_wav(payload)
+    except builder.PackBuildError as exc:
+        raise ValidationError(f"WAV chunk validation failed for {label}: {exc}") from exc
+
+    return {
+        "channels": channels,
+        "sample_width": sample_width,
+        "bits_per_sample": sample_width * 8,
+        "sample_rate": sample_rate,
+        "frame_count": frame_count,
+        "duration_seconds": round(frame_count / sample_rate, 6),
+        "comptype": comptype,
+        "byte_size": len(payload),
+        "valid": True,
+    }
+
+
+def _resolve_audio_manifest_target(path: str | os.PathLike, *, for_write: bool = False) -> tuple[Path, Path]:
+    target = Path(path)
+    _reject_links(target)
+    if target.suffix.lower() == ".json" or target.is_file():
+        return target.parent, target
+    if (target / "audio_manifest.json").is_file() or target.name == "audio_pack":
+        return target, target / "audio_manifest.json"
+    if (target / "audio_pack" / "audio_manifest.json").is_file():
+        return target / "audio_pack", target / "audio_pack" / "audio_manifest.json"
+    if for_write and ((target / "pack.json").is_file() or (target / "audio_pack").is_dir()):
+        return target / "audio_pack", target / "audio_pack" / "audio_manifest.json"
+    return target, target / "audio_manifest.json"
+
+
+def _normalize_audio_manifest_dict(data: Any) -> dict[str, Any]:
+    _require(isinstance(data, dict), "audio_manifest.json must be a JSON object")
+    allowed_top = {"format_version", "pack_name", "track_overrides"}
+    extra_top = set(data.keys()) - allowed_top
+    _require(not extra_top, f"audio_manifest.json has unsupported field(s): {', '.join(sorted(extra_top))}")
+    fmt_ver = data.get("format_version", 1)
+    _require(type(fmt_ver) is int and fmt_ver == 1, "audio_manifest.json format_version must be integer 1")
+    pack_name_raw = data.get("pack_name", "Classic Studio Audio")
+    _require(isinstance(pack_name_raw, str) and bool(pack_name_raw.strip()),
+             "audio_manifest.json pack_name must be a non-empty string")
+    pack_name = pack_name_raw.strip()
+
+    raw_overrides = data.get("track_overrides", {})
+    _require(isinstance(raw_overrides, dict), "audio_manifest.json track_overrides must be a JSON object")
+    overrides: dict[str, dict[str, Any]] = {}
+    allowed_entry = {"path", "gain_db", "loop_start_sample", "loop_end_sample"}
+
+    for raw_cue, entry in raw_overrides.items():
+        _require(isinstance(raw_cue, str) and raw_cue in CLASSIC_AUDIO_CUES,
+                 f"Unknown ClassicAudioCue in track_overrides: {raw_cue!r}")
+        _require(isinstance(entry, dict), f"track_overrides.{raw_cue} must be an object")
+        extra_entry = set(entry.keys()) - allowed_entry
+        _require(not extra_entry,
+                 f"track_overrides.{raw_cue} has unsupported field(s): {', '.join(sorted(extra_entry))}")
+        rel_path = entry.get("path")
+        _require(isinstance(rel_path, str) and bool(rel_path.strip()),
+                 f"track_overrides.{raw_cue}.path must be a non-empty relative .wav path")
+        validate_asset_path(rel_path, ascii_only=False, max_bytes=260)
+        _require(rel_path.lower().endswith(".wav"),
+                 f"track_overrides.{raw_cue}.path must point to a .wav file: {rel_path!r}")
+
+        norm_entry: dict[str, Any] = {"path": rel_path}
+        if "gain_db" in entry and entry["gain_db"] is not None:
+            gain_raw = entry["gain_db"]
+            _require(not isinstance(gain_raw, bool) and isinstance(gain_raw, (int, float)),
+                     f"track_overrides.{raw_cue}.gain_db must be numeric")
+            gain = float(gain_raw)
+            _require(-60.0 <= gain <= 24.0, f"track_overrides.{raw_cue}.gain_db must be in [-60.0, 24.0]")
+            norm_entry["gain_db"] = gain
+        if "loop_start_sample" in entry and entry["loop_start_sample"] is not None:
+            lstart = entry["loop_start_sample"]
+            _require(type(lstart) is int and lstart >= 0,
+                     f"track_overrides.{raw_cue}.loop_start_sample must be a non-negative integer")
+            norm_entry["loop_start_sample"] = lstart
+        if "loop_end_sample" in entry and entry["loop_end_sample"] is not None:
+            lend = entry["loop_end_sample"]
+            _require(type(lend) is int and lend > norm_entry.get("loop_start_sample", 0),
+                     f"track_overrides.{raw_cue}.loop_end_sample must exceed loop_start_sample")
+            norm_entry["loop_end_sample"] = lend
+        overrides[raw_cue] = norm_entry
+
+    return {
+        "format_version": 1,
+        "pack_name": pack_name,
+        "track_overrides": overrides,
+    }
+
+
+def load_audio_manifest(path: str | os.PathLike) -> dict[str, Any]:
+    """Read and validate `audio_manifest.json` (accepts manifest file, `audio_pack/` dir, or mod root dir)."""
+    _, manifest_path = _resolve_audio_manifest_target(path, for_write=False)
+    _reject_links(manifest_path)
+    _require(manifest_path.is_file(), f"Audio manifest not found: {manifest_path}")
+    info = manifest_path.stat()
+    _require(stat.S_ISREG(info.st_mode) and info.st_size <= 4 * 1024 * 1024,
+             f"Audio manifest exceeds 4 MiB or is not a regular file: {manifest_path}")
+    try:
+        raw_text = manifest_path.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        raise ValidationError(f"Failed to parse audio manifest {manifest_path}: {exc}") from exc
+    return _normalize_audio_manifest_dict(data)
+
+
+def save_audio_manifest(path: str | os.PathLike,
+                        manifest: dict[str, Any],
+                        *,
+                        create_backup: bool = True) -> dict[str, Any]:
+    """Validate and atomically write `audio_manifest.json`, backing up any existing manifest to `.studio_backups/`."""
+    normalized = _normalize_audio_manifest_dict(manifest)
+    audio_dir, manifest_path = _resolve_audio_manifest_target(path, for_write=True)
+    _reject_links(audio_dir)
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    _reject_links(manifest_path)
+
+    backup_path = backup_studio_file(manifest_path) if (create_backup and manifest_path.is_file()) else None
+    payload = (json.dumps(normalized, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tmp = manifest_path.parent / f".{manifest_path.name}.tmp.{os.getpid()}"
+    _reject_links(tmp)
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(manifest_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    return {
+        "manifest_path": str(manifest_path),
+        "audio_dir": str(audio_dir),
+        "backup_path": str(backup_path) if backup_path is not None else None,
+        "manifest": normalized,
+    }
+
+
+def assign_audio_event_wav(pack_or_audio_dir: str | os.PathLike,
+                           cue_id: str,
+                           source_wav: str | os.PathLike | bytes | bytearray | memoryview,
+                           *,
+                           target_rel_path: str | None = None,
+                           gain_db: float | None = None,
+                           loop_start_sample: int | None = None,
+                           loop_end_sample: int | None = None,
+                           pack_name: str | None = None,
+                           create_backup: bool = True) -> dict[str, Any]:
+    """Validate a WAV asset via stdlib `wave`, copy it safely into `audio_pack/`, and update `audio_manifest.json`."""
+    canonical_cue = resolve_classic_audio_cue_id(cue_id)
+    if isinstance(source_wav, (bytes, bytearray, memoryview)):
+        wav_bytes = bytes(source_wav)
+    else:
+        src_path = Path(source_wav)
+        _reject_links(src_path)
+        _require(src_path.is_file(), f"Source WAV file not found: {src_path}")
+        wav_bytes = src_path.read_bytes()
+    wav_info = inspect_wav_metadata(wav_bytes)
+
+    rel_path = (target_rel_path if target_rel_path is not None else f"{canonical_cue}.wav").strip()
+    validate_asset_path(rel_path, ascii_only=False, max_bytes=260)
+    _require(rel_path.lower().endswith(".wav"), f"Assigned audio file must have a .wav extension: {rel_path!r}")
+
+    audio_dir, manifest_path = _resolve_audio_manifest_target(pack_or_audio_dir, for_write=True)
+    audio_dir_abs = audio_dir.absolute()
+    _reject_links(audio_dir_abs)
+    audio_dir_abs.mkdir(parents=True, exist_ok=True)
+
+    dest_wav = audio_dir_abs.joinpath(*rel_path.split("/"))
+    dest_wav.parent.mkdir(parents=True, exist_ok=True)
+    _reject_links(dest_wav)
+    _require(dest_wav.resolve().is_relative_to(audio_dir_abs.resolve()),
+             f"Destination WAV path escapes audio directory: {rel_path}")
+
+    if manifest_path.is_file():
+        manifest = load_audio_manifest(manifest_path)
+    else:
+        manifest = {
+            "format_version": 1,
+            "pack_name": (pack_name.strip() if isinstance(pack_name, str) and pack_name.strip() else "Classic Studio Audio"),
+            "track_overrides": {},
+        }
+    if isinstance(pack_name, str) and pack_name.strip():
+        manifest["pack_name"] = pack_name.strip()
+
+    entry: dict[str, Any] = {"path": rel_path}
+    if gain_db is not None:
+        entry["gain_db"] = float(gain_db)
+    if loop_start_sample is not None:
+        entry["loop_start_sample"] = int(loop_start_sample)
+    if loop_end_sample is not None:
+        _require(int(loop_end_sample) <= int(wav_info["frame_count"]),
+                 f"loop_end_sample ({loop_end_sample}) exceeds WAV frame_count ({wav_info['frame_count']})")
+        entry["loop_end_sample"] = int(loop_end_sample)
+
+    candidate_manifest = copy.deepcopy(manifest)
+    candidate_manifest["track_overrides"][canonical_cue] = entry
+    _normalize_audio_manifest_dict(candidate_manifest)
+
+    tmp_wav = dest_wav.parent / f".{dest_wav.name}.tmp.{os.getpid()}"
+    _reject_links(tmp_wav)
+    try:
+        tmp_wav.write_bytes(wav_bytes)
+        tmp_wav.replace(dest_wav)
+    finally:
+        if tmp_wav.exists():
+            tmp_wav.unlink(missing_ok=True)
+
+    save_res = save_audio_manifest(manifest_path, candidate_manifest, create_backup=create_backup)
+    return {
+        "ok": True,
+        "cue_id": canonical_cue,
+        "path": rel_path,
+        "wav_file": str(dest_wav),
+        "manifest_path": save_res["manifest_path"],
+        "backup_path": save_res["backup_path"],
+        "wav_info": wav_info,
+        "manifest": save_res["manifest"],
+    }
+
+
+def validate_audio_pack_files(pack_or_audio_dir: str | os.PathLike) -> dict[str, Any]:
+    """Validate `audio_manifest.json` and every referenced WAV file (no traversal, valid RIFF/WAVE PCM)."""
+    audio_dir, manifest_path = _resolve_audio_manifest_target(pack_or_audio_dir, for_write=False)
+    errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+    tracks: dict[str, dict[str, Any]] = {}
+    pack_name = ""
+
+    try:
+        manifest = load_audio_manifest(manifest_path)
+        pack_name = manifest["pack_name"]
+    except ValidationError as exc:
+        return {
+            "valid": False,
+            "audio_dir": str(audio_dir),
+            "manifest_path": str(manifest_path),
+            "pack_name": "",
+            "track_count": 0,
+            "tracks": {},
+            "errors": [{"path": str(manifest_path), "message": str(exc)}],
+            "warnings": [],
+        }
+
+    for cue_id, spec in sorted(manifest["track_overrides"].items()):
+        rel_path = spec["path"]
+        try:
+            wav_file = safe_asset_file(audio_dir, rel_path)
+            meta = inspect_wav_metadata(wav_file)
+            if "loop_end_sample" in spec:
+                _require(int(spec["loop_end_sample"]) <= int(meta["frame_count"]),
+                         f"loop_end_sample ({spec['loop_end_sample']}) exceeds WAV frames ({meta['frame_count']})")
+            tracks[cue_id] = {
+                "cue_id": cue_id,
+                "path": rel_path,
+                "wav_file": str(wav_file),
+                **meta,
+                **{k: spec[k] for k in ("gain_db", "loop_start_sample", "loop_end_sample") if k in spec},
+            }
+        except ValidationError as exc:
+            errors.append({"path": f"{cue_id}:{rel_path}", "message": str(exc)})
+
+    return {
+        "valid": len(errors) == 0,
+        "audio_dir": str(audio_dir),
+        "manifest_path": str(manifest_path),
+        "pack_name": pack_name,
+        "track_count": len(tracks),
+        "tracks": tracks,
+        "errors": errors,
+        "warnings": warnings,
+    }
 
 
 def build_shader_preset_json(preset: str | dict) -> bytes:
@@ -6360,7 +6698,7 @@ def _qt_types():
         from PySide6.QtCore import Qt, QTimer, QRectF, Signal
         from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QImage, QImageReader, QPainter, QPen, QPixmap, QTransform
         from PySide6.QtWidgets import (
-            QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+            QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
             QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow,
             QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
@@ -9871,6 +10209,566 @@ def _qt_types():
                 self.stage_overrides_by_id[int(st["stage_id"])] = copy.deepcopy(st)
             self._refresh_stage_table()
 
+    class AudioPackEditorWidget(QWidget):
+        """Reusable Sound Assignment & Audio Pack Editor widget for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     *,
+                     audio_dir: str | Path | None = None,
+                     on_routes_changed=None,
+                     preview_hook=None,
+                     parent=None):
+            super().__init__(parent)
+            self._on_routes_changed = on_routes_changed
+            self._preview_hook = preview_hook
+            self._routes: dict[str, dict[str, Any]] = {}
+            self._visible_cues: list[str] = []
+            self.last_preview: dict[str, Any] | None = None
+            self.last_export_report: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+            top_form = QFormLayout()
+            self.pack_name_edit = QLineEdit("Classic Studio Audio")
+            top_form.addRow("Audio pack name", self.pack_name_edit)
+
+            dir_row = QHBoxLayout()
+            self.audio_dir_edit = QLineEdit(str(audio_dir or ""))
+            self.browse_dir_button = QPushButton("Browse…")
+            self.browse_dir_button.clicked.connect(self.choose_audio_dir)
+            self.load_manifest_button = QPushButton("Load Manifest")
+            self.load_manifest_button.clicked.connect(lambda: self.load_manifest_dir())
+            self.validate_pack_button = QPushButton("Validate Audio Pack")
+            self.validate_pack_button.clicked.connect(lambda: self.validate_current_dir())
+            dir_row.addWidget(self.audio_dir_edit, 1)
+            dir_row.addWidget(self.browse_dir_button)
+            dir_row.addWidget(self.load_manifest_button)
+            dir_row.addWidget(self.validate_pack_button)
+            top_form.addRow("Audio pack folder", dir_row)
+            layout.addLayout(top_form)
+
+            filter_row = QHBoxLayout()
+            self.filter_kind_combo = QComboBox()
+            self.filter_kind_combo.addItem("All Cues", "")
+            self.filter_kind_combo.addItem("SFX Only", "sfx")
+            self.filter_kind_combo.addItem("BGM Only", "bgm")
+            self.filter_kind_combo.addItem("Assigned WAVs", "wav")
+            self.filter_kind_combo.currentIndexChanged.connect(lambda *_: self._populate_table())
+            self.search_edit = QLineEdit()
+            self.search_edit.setPlaceholderText("Filter cues (e.g. typewriter, whistle, kick, bgm)…")
+            self.search_edit.textChanged.connect(lambda *_: self._populate_table())
+            filter_row.addWidget(QLabel("Filter"))
+            filter_row.addWidget(self.filter_kind_combo)
+            filter_row.addWidget(self.search_edit, 1)
+            layout.addLayout(filter_row)
+
+            self.slots_table = QTableWidget(0, 7)
+            self.slots_table.setHorizontalHeaderLabels(
+                ["Cue ID", "Type", "Description", "WAV Path / Target", "Duration", "Sample Rate / Ch", "Mode"]
+            )
+            self.slots_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+            self.slots_table.setSelectionMode(QAbstractItemView.SingleSelection)
+            self.slots_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            self.slots_table.setColumnWidth(0, 195)
+            self.slots_table.setColumnWidth(1, 55)
+            self.slots_table.setColumnWidth(2, 200)
+            self.slots_table.setColumnWidth(3, 210)
+            self.slots_table.setColumnWidth(4, 90)
+            self.slots_table.setColumnWidth(5, 165)
+            self.slots_table.setColumnWidth(6, 75)
+            self.slots_table.itemSelectionChanged.connect(self._on_selection_changed)
+            layout.addWidget(self.slots_table, 1)
+
+            btn_row = QHBoxLayout()
+            self.import_wav_button = QPushButton("Import WAV to Slot…")
+            self.import_wav_button.clicked.connect(lambda: self.import_wav_to_slot())
+            self.preview_button = QPushButton("Preview / Inspect Cue")
+            self.preview_button.clicked.connect(lambda: self.preview_selected_slot())
+            self.assign_synth_button = QPushButton("Use Synth Preview")
+            self.assign_synth_button.clicked.connect(lambda: self.assign_synth_to_slot())
+            self.clear_slot_button = QPushButton("Reset to Built-in")
+            self.clear_slot_button.clicked.connect(lambda: self.clear_slot())
+            self.export_audio_pack_button = QPushButton("Export audio_pack/…")
+            self.export_audio_pack_button.clicked.connect(lambda: self.export_audio_pack())
+            for btn in (
+                self.import_wav_button,
+                self.preview_button,
+                self.assign_synth_button,
+                self.clear_slot_button,
+                self.export_audio_pack_button,
+            ):
+                btn_row.addWidget(btn)
+            layout.addLayout(btn_row)
+
+            self.preview_label = QLabel("Select a ClassicAudioCue slot to inspect WAV duration/rate or preview synth audio.")
+            self.preview_label.setWordWrap(True)
+            self.preview_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.preview_label)
+
+            self.status_label = QLabel("Ready · 0 custom audio slot(s) configured.")
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            self._populate_table()
+            if audio_dir and Path(audio_dir).exists():
+                try:
+                    self.load_manifest_dir(audio_dir)
+                except ValidationError:
+                    pass
+
+        def _emit_routes_changed(self):
+            if callable(self._on_routes_changed):
+                self._on_routes_changed(self.exportable_routes())
+
+        def exportable_routes(self) -> dict[str, dict[str, Any]]:
+            out: dict[str, dict[str, Any]] = {}
+            for cue_id, spec in sorted(self._routes.items()):
+                mode = spec.get("mode", "builtin")
+                if mode == "wav":
+                    entry: dict[str, Any] = {
+                        "mode": "wav",
+                        "wav_path": spec.get("wav_path") or f"{cue_id}.wav",
+                    }
+                    if "wav_bytes" in spec:
+                        entry["wav_bytes"] = bytes(spec["wav_bytes"])
+                    for opt in ("gain_db", "loop_start_sample", "loop_end_sample"):
+                        if opt in spec:
+                            entry[opt] = spec[opt]
+                    out[cue_id] = entry
+                elif mode == "synth":
+                    out[cue_id] = {"mode": "synth", "preset": spec.get("preset") or cue_id}
+            return out
+
+        def _selected_cue_id(self) -> str:
+            row = self.slots_table.currentRow()
+            if 0 <= row < len(self._visible_cues):
+                return self._visible_cues[row]
+            if self._visible_cues:
+                return self._visible_cues[0]
+            return CLASSIC_AUDIO_PACK_SLOTS[0]["cue_id"]
+
+        def select_cue(self, cue_id: str) -> int:
+            canonical = resolve_classic_audio_cue_id(cue_id)
+            if canonical not in self._visible_cues:
+                self.filter_kind_combo.setCurrentIndex(0)
+                self.search_edit.setText("")
+                self._populate_table()
+            idx = self._visible_cues.index(canonical)
+            self.slots_table.selectRow(idx)
+            self.slots_table.setCurrentCell(idx, 0)
+            return idx
+
+        def choose_audio_dir(self):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose Audio Pack or Classic Mod Pack folder")
+            if chosen:
+                self.audio_dir_edit.setText(chosen)
+                manifest_target = Path(chosen)
+                if (manifest_target / "audio_manifest.json").is_file() or (manifest_target / "audio_pack" / "audio_manifest.json").is_file():
+                    self.load_manifest_dir(chosen)
+            return chosen or None
+
+        def _populate_table(self):
+            kind_filter = self.filter_kind_combo.currentData() or ""
+            query = self.search_edit.text().strip().casefold()
+            prev_cue = self._visible_cues[self.slots_table.currentRow()] if 0 <= self.slots_table.currentRow() < len(self._visible_cues) else None
+            self._visible_cues = []
+            self.slots_table.setRowCount(0)
+
+            for slot in CLASSIC_AUDIO_PACK_SLOTS:
+                cue_id = slot["cue_id"]
+                kind = slot["kind"]
+                label = slot["label"]
+                spec = self._routes.get(cue_id, {})
+                mode = spec.get("mode", "builtin")
+                if kind_filter == "wav" and mode != "wav":
+                    continue
+                if kind_filter in ("sfx", "bgm") and kind != kind_filter:
+                    continue
+                if query and query not in cue_id.casefold() and query not in label.casefold():
+                    continue
+
+                ridx = self.slots_table.rowCount()
+                self.slots_table.insertRow(ridx)
+                self._visible_cues.append(cue_id)
+
+                target_text = ""
+                dur_text = "—"
+                rate_text = "built-in APU/mixer"
+                if mode == "wav":
+                    target_text = str(spec.get("wav_path", f"{cue_id}.wav"))
+                    meta = spec.get("metadata") or {}
+                    if meta:
+                        dur_text = f"{meta['duration_seconds']:.3f} s"
+                        rate_text = f"{meta['sample_rate']} Hz · {meta['channels']}ch PCM{meta['bits_per_sample']}"
+                elif mode == "synth":
+                    target_text = str(spec.get("preset", cue_id))
+                    rate_text = "deterministic synth"
+
+                values = (cue_id, kind.upper(), label, target_text, dur_text, rate_text, mode)
+                for cidx, text in enumerate(values):
+                    item = QTableWidgetItem(text)
+                    if cidx == 0:
+                        item.setData(Qt.UserRole, cue_id)
+                    self.slots_table.setItem(ridx, cidx, item)
+
+            if prev_cue and prev_cue in self._visible_cues:
+                self.slots_table.selectRow(self._visible_cues.index(prev_cue))
+            elif self._visible_cues:
+                self.slots_table.selectRow(0)
+            self._update_status_summary()
+
+        def _update_status_summary(self, custom_message: str | None = None):
+            if custom_message is not None:
+                self.status_label.setText(custom_message)
+                return
+            wav_count = sum(1 for s in self._routes.values() if s.get("mode") == "wav")
+            synth_count = sum(1 for s in self._routes.values() if s.get("mode") == "synth")
+            self.status_label.setText(
+                f"Ready · {wav_count} WAV slot(s), {synth_count} synth slot(s) configured "
+                f"({len(CLASSIC_AUDIO_PACK_SLOTS)} total cues)."
+            )
+
+        def _on_selection_changed(self):
+            row = self.slots_table.currentRow()
+            if not (0 <= row < len(self._visible_cues)):
+                return
+            cue_id = self._visible_cues[row]
+            spec = self._routes.get(cue_id)
+            if spec and spec.get("mode") == "wav":
+                meta = spec.get("metadata")
+                if meta:
+                    self.preview_label.setText(
+                        f"Selected [WAV] {cue_id} -> {spec.get('wav_path')} · "
+                        f"{meta['duration_seconds']:.3f} s · {meta['sample_rate']} Hz · "
+                        f"{meta['channels']}ch PCM{meta['bits_per_sample']}"
+                    )
+                else:
+                    self.preview_label.setText(f"Selected [WAV] {cue_id} -> {spec.get('wav_path')}")
+            elif spec and spec.get("mode") == "synth":
+                self.preview_label.setText(f"Selected [SYNTH] {cue_id} -> preset {spec.get('preset', cue_id)}")
+            else:
+                self.preview_label.setText(f"Selected [BUILTIN] {cue_id} (click Preview / Inspect Cue or Import WAV to Slot…)")
+
+        def apply_routes(self, audio_routes: dict[str, Any] | None = None, *, synth_audio_cues=None):
+            self._routes.clear()
+            if audio_routes:
+                norm = normalize_audio_cue_routes(audio_routes)
+                for cue_id, spec in norm.items():
+                    entry = dict(spec)
+                    if spec["mode"] == "wav" and "wav_bytes" in spec:
+                        entry["metadata"] = inspect_wav_metadata(spec["wav_bytes"])
+                    elif spec["mode"] == "wav" and spec.get("wav_path"):
+                        p = Path(spec["wav_path"])
+                        if not p.is_absolute() and self.audio_dir_edit.text().strip():
+                            cand = Path(self.audio_dir_edit.text().strip()) / p
+                            if cand.is_file():
+                                p = cand
+                        if p.is_file():
+                            payload = p.read_bytes()
+                            entry["wav_bytes"] = payload
+                            entry["metadata"] = inspect_wav_metadata(payload)
+                    self._routes[cue_id] = entry
+            elif synth_audio_cues:
+                for cue_name in synth_audio_cues:
+                    cue_id = resolve_classic_audio_cue_id(cue_name)
+                    self._routes[cue_id] = {"mode": "synth", "preset": cue_id}
+            self._populate_table()
+
+        def load_manifest_dir(self, path: str | Path | None = None) -> dict[str, Any] | None:
+            target = str(path if path is not None and not isinstance(path, bool) else self.audio_dir_edit.text()).strip()
+            if not target:
+                chosen = QFileDialog.getExistingDirectory(self, "Choose folder containing audio_manifest.json")
+                if not chosen:
+                    return None
+                target = chosen
+            report = validate_audio_pack_files(target)
+            if not report["valid"]:
+                detail = "; ".join(f"{e['path']}: {e['message']}" for e in report["errors"])
+                self._update_status_summary(f"ERROR · Audio pack validation failed: {detail}")
+                raise ValidationError(f"Audio pack validation failed: {detail}")
+
+            self.audio_dir_edit.setText(report["audio_dir"])
+            self.pack_name_edit.setText(report["pack_name"])
+            self._routes.clear()
+            for cue_id, track in report["tracks"].items():
+                wav_bytes = Path(track["wav_file"]).read_bytes()
+                self._routes[cue_id] = {
+                    "mode": "wav",
+                    "wav_path": track["path"],
+                    "wav_bytes": wav_bytes,
+                    "metadata": {
+                        "channels": track["channels"],
+                        "sample_width": track["sample_width"],
+                        "bits_per_sample": track["bits_per_sample"],
+                        "sample_rate": track["sample_rate"],
+                        "frame_count": track["frame_count"],
+                        "duration_seconds": track["duration_seconds"],
+                        "comptype": track["comptype"],
+                        "byte_size": track["byte_size"],
+                        "valid": True,
+                    },
+                }
+                for opt in ("gain_db", "loop_start_sample", "loop_end_sample"):
+                    if opt in track:
+                        self._routes[cue_id][opt] = track[opt]
+            self._populate_table()
+            self._emit_routes_changed()
+            self._update_status_summary(
+                f"PASS · Loaded '{report['pack_name']}' ({report['track_count']} verified WAV track(s))."
+            )
+            return report
+
+        def validate_current_dir(self, path: str | Path | None = None) -> dict[str, Any]:
+            target = str(path if path is not None and not isinstance(path, bool) else self.audio_dir_edit.text()).strip()
+            _require(bool(target), "Specify an audio_pack folder to validate")
+            report = validate_audio_pack_files(target)
+            if report["valid"]:
+                self._update_status_summary(
+                    f"PASS · Verified audio_manifest.json + {report['track_count']} PCM WAV track(s) in {report['audio_dir']}."
+                )
+            else:
+                detail = "; ".join(f"{e['path']}: {e['message']}" for e in report["errors"])
+                self._update_status_summary(f"INVALID · {detail}")
+            return report
+
+        def import_wav_to_slot(self,
+                               wav_path: str | Path | None = None,
+                               cue_id: str | None = None,
+                               *,
+                               target_rel_path: str | None = None,
+                               persist_to_dir: bool = False) -> dict[str, Any] | None:
+            cue = resolve_classic_audio_cue_id(cue_id or self._selected_cue_id())
+            self.select_cue(cue)
+            interactive = wav_path is None or isinstance(wav_path, bool)
+            if interactive:
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, f"Import PCM .wav for {cue}", "", "WAV Audio (*.wav)"
+                )
+                if not chosen:
+                    return None
+                src = chosen
+            else:
+                src = str(wav_path)
+
+            try:
+                src_path = Path(src)
+                _reject_links(src_path)
+                _require(src_path.is_file(), f"WAV file does not exist: {src_path}")
+                payload = src_path.read_bytes()
+                meta = inspect_wav_metadata(payload)
+                rel_path = (target_rel_path if target_rel_path is not None else f"{cue}.wav").strip()
+                validate_asset_path(rel_path, ascii_only=False, max_bytes=260)
+                _require(rel_path.lower().endswith(".wav"), f"Target path must end with .wav: {rel_path}")
+            except ValidationError as exc:
+                self._update_status_summary(f"ERROR · {exc}")
+                if interactive:
+                    QMessageBox.warning(self, "Invalid WAV asset", str(exc))
+                    return None
+                raise
+
+            if persist_to_dir and self.audio_dir_edit.text().strip():
+                res = assign_audio_event_wav(
+                    self.audio_dir_edit.text().strip(),
+                    cue,
+                    payload,
+                    target_rel_path=rel_path,
+                    pack_name=self.pack_name_edit.text().strip() or None,
+                    create_backup=True,
+                )
+                rel_path = res["path"]
+
+            self._routes[cue] = {
+                "mode": "wav",
+                "wav_path": rel_path,
+                "wav_bytes": payload,
+                "metadata": meta,
+            }
+            self._populate_table()
+            self.select_cue(cue)
+            self._on_selection_changed()
+            self._emit_routes_changed()
+            self._update_status_summary(
+                f"Imported WAV for {cue} ({rel_path} · {meta['duration_seconds']:.3f} s @ {meta['sample_rate']} Hz)."
+            )
+            return {
+                "cue_id": cue,
+                "wav_path": rel_path,
+                "metadata": meta,
+            }
+
+        def assign_synth_to_slot(self, cue_id: str | None = None):
+            cue = resolve_classic_audio_cue_id(cue_id or self._selected_cue_id())
+            self._routes[cue] = {"mode": "synth", "preset": cue}
+            self._populate_table()
+            self.select_cue(cue)
+            self._on_selection_changed()
+            self._emit_routes_changed()
+            return cue
+
+        def clear_slot(self, cue_id: str | None = None):
+            cue = resolve_classic_audio_cue_id(cue_id or self._selected_cue_id())
+            self._routes.pop(cue, None)
+            self._populate_table()
+            self.select_cue(cue)
+            self._on_selection_changed()
+            self._emit_routes_changed()
+            return cue
+
+        def preview_selected_slot(self, cue_id: str | None = None) -> dict[str, Any]:
+            cue = resolve_classic_audio_cue_id(cue_id or self._selected_cue_id())
+            spec = self._routes.get(cue, {})
+            if spec.get("mode") == "wav" and "wav_bytes" in spec:
+                payload = bytes(spec["wav_bytes"])
+                meta = inspect_wav_metadata(payload)
+                source_kind = "wav"
+                metrics = None
+            else:
+                payload, metrics = synthesize_classic_cue_wav(cue)
+                meta = inspect_wav_metadata(payload)
+                source_kind = "synth" if spec.get("mode") == "synth" else "builtin_synth_preview"
+
+            info = {
+                "cue_id": cue,
+                "source": source_kind,
+                "metadata": meta,
+                "metrics": metrics,
+                "wav_bytes": len(payload),
+            }
+            if callable(self._preview_hook):
+                self._preview_hook(cue, payload, info)
+            self.last_preview = info
+            self.preview_label.setText(
+                f"PREVIEW [{source_kind.upper()}] {cue} · {meta['duration_seconds']:.3f} s · "
+                f"{meta['sample_rate']} Hz · {meta['channels']}ch PCM{meta['bits_per_sample']} · {len(payload)} B"
+            )
+            return info
+
+        def export_audio_pack(self, dest_dir: str | Path | None = None, *, create_backup: bool = True) -> dict[str, Any] | None:
+            target = (
+                str(dest_dir).strip()
+                if dest_dir is not None and not isinstance(dest_dir, bool)
+                else self.audio_dir_edit.text().strip()
+            )
+            if not target:
+                chosen = QFileDialog.getExistingDirectory(self, "Choose output folder for audio_pack/")
+                if not chosen:
+                    return None
+                target = chosen
+
+            audio_dir, manifest_path = _resolve_audio_manifest_target(target, for_write=True)
+            audio_dir_abs = audio_dir.absolute()
+            _reject_links(audio_dir_abs)
+            audio_dir_abs.mkdir(parents=True, exist_ok=True)
+
+            pack_name = self.pack_name_edit.text().strip() or "Classic Studio Audio"
+            overrides: dict[str, dict[str, Any]] = {}
+            written_wavs: list[str] = []
+
+            for cue_id, spec in sorted(self._routes.items()):
+                mode = spec.get("mode", "builtin")
+                if mode == "builtin":
+                    continue
+                if mode == "synth":
+                    payload, _ = synthesize_classic_cue_wav(spec.get("preset", cue_id))
+                    rel_path = f"{cue_id}.wav"
+                else:
+                    payload = spec.get("wav_bytes")
+                    if payload is None and spec.get("wav_path"):
+                        src_candidate = Path(spec["wav_path"])
+                        if not src_candidate.is_absolute():
+                            src_candidate = audio_dir_abs / src_candidate
+                        payload = src_candidate.read_bytes()
+                    _require(payload is not None, f"Missing WAV payload for cue {cue_id}")
+                    rel_path = str(spec.get("wav_path") or f"{cue_id}.wav").strip()
+                inspect_wav_metadata(payload)
+                validate_asset_path(rel_path, ascii_only=False, max_bytes=260)
+                _require(rel_path.lower().endswith(".wav"), f"Audio file must be .wav: {rel_path}")
+                dest_wav = audio_dir_abs.joinpath(*rel_path.split("/"))
+                dest_wav.parent.mkdir(parents=True, exist_ok=True)
+                _reject_links(dest_wav)
+                _require(dest_wav.resolve().is_relative_to(audio_dir_abs.resolve()),
+                         f"Destination WAV path escapes audio directory: {rel_path}")
+                tmp_wav = dest_wav.parent / f".{dest_wav.name}.tmp.{os.getpid()}"
+                _reject_links(tmp_wav)
+                try:
+                    tmp_wav.write_bytes(bytes(payload))
+                    tmp_wav.replace(dest_wav)
+                finally:
+                    if tmp_wav.exists():
+                        tmp_wav.unlink(missing_ok=True)
+                written_wavs.append(rel_path)
+                ov: dict[str, Any] = {"path": rel_path}
+                for opt in ("gain_db", "loop_start_sample", "loop_end_sample"):
+                    if opt in spec:
+                        ov[opt] = spec[opt]
+                overrides[cue_id] = ov
+
+            manifest_obj = {
+                "format_version": 1,
+                "pack_name": pack_name,
+                "track_overrides": overrides,
+            }
+            save_res = save_audio_manifest(manifest_path, manifest_obj, create_backup=create_backup)
+            validation = validate_audio_pack_files(audio_dir_abs)
+            _require(
+                validation["valid"],
+                "Exported audio pack failed validation: "
+                + "; ".join(f"{e['path']}: {e['message']}" for e in validation["errors"]),
+            )
+            self.audio_dir_edit.setText(str(audio_dir_abs))
+            report = {
+                "ok": True,
+                "audio_dir": str(audio_dir_abs),
+                "manifest_path": save_res["manifest_path"],
+                "backup_path": save_res["backup_path"],
+                "written_wavs": written_wavs,
+                "track_count": validation["track_count"],
+                "validation": validation,
+            }
+            self.last_export_report = report
+            self._emit_routes_changed()
+            self._update_status_summary(
+                f"PASS · Exported audio_manifest.json + {validation['track_count']} WAV track(s) to {audio_dir_abs}."
+            )
+            return report
+
+    class AudioPackTab(Page):
+        """Dedicated Classic Creator Studio tab for Audio Pack editing & SFX/BGM WAV routing."""
+
+        def __init__(self, window):
+            super().__init__(window)
+            layout = QVBoxLayout(self)
+            default_audio = window.asset_root / "audio_pack" if (window.asset_root / "audio_pack").is_dir() else None
+            self.editor_widget = AudioPackEditorWidget(
+                audio_dir=None,
+                on_routes_changed=self._sync_to_exporter,
+                parent=self,
+            )
+            if default_audio is not None:
+                self.editor_widget.audio_dir_edit.setText(str(default_audio))
+            layout.addWidget(self.editor_widget)
+
+        def _sync_to_exporter(self, routes: dict[str, dict[str, Any]]):
+            exporter = getattr(self.window, "exporter_tab", None)
+            if exporter is None:
+                return
+            exporter.reset_audio_routes()
+            for cue_id, spec in sorted(routes.items()):
+                if spec.get("mode") == "wav":
+                    exporter.set_audio_cue_route(
+                        cue_id,
+                        "wav",
+                        spec.get("wav_path", f"{cue_id}.wav"),
+                        wav_bytes=spec.get("wav_bytes"),
+                    )
+                elif spec.get("mode") == "synth":
+                    exporter.set_audio_cue_route(cue_id, "synth", spec.get("preset", cue_id))
+
+        def apply_routes(self, audio_routes=None, *, synth_audio_cues=None):
+            self.editor_widget.apply_routes(audio_routes, synth_audio_cues=synth_audio_cues)
+
+        def refresh(self):
+            self.editor_widget._update_status_summary()
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -9888,10 +10786,12 @@ def _qt_types():
             self.exporter_tab = ModExporterTab(self)
             self.lineup_tab = LineupTacticsTab(self)
             self.arabic_review_tab = ArabicDubReviewTab(self)
+            self.audio_pack_tab = AudioPackTab(self)
             for page, title in ((self.scene_tab, "Scene Builder"), (self.character_tab, "Character Asset Manager"),
                                 (self.script_tab, "Script & Logic Editor"), (self.exporter_tab, "Mod Pack Exporter"),
                                 (self.lineup_tab, "Team Lineup & Tactics"),
-                                (self.arabic_review_tab, "Arabic Dub Review")):
+                                (self.arabic_review_tab, "Arabic Dub Review"),
+                                (self.audio_pack_tab, "Audio Pack")):
                 self.tabs.addTab(page, title)
             self.setCentralWidget(self.tabs)
             menu = self.menuBar().addMenu("Project")
@@ -9933,7 +10833,8 @@ def _qt_types():
 
         def refresh(self):
             for page in (self.scene_tab, self.character_tab, self.script_tab,
-                         self.exporter_tab, self.lineup_tab, self.arabic_review_tab):
+                         self.exporter_tab, self.lineup_tab, self.arabic_review_tab,
+                         self.audio_pack_tab):
                 page.refresh()
             self.update_title()
 
@@ -9962,6 +10863,10 @@ def _qt_types():
                 extras.get("shader_preset"),
                 extras.get("synth_audio_cues"),
                 extras.get("audio_routes"),
+            )
+            self.audio_pack_tab.apply_routes(
+                extras.get("audio_routes"),
+                synth_audio_cues=extras.get("synth_audio_cues"),
             )
 
         def new_from_template(self, template_id=None):
@@ -10162,6 +11067,8 @@ def _qt_types():
                  "PlayerNameBankTable": PlayerNameBankTable,
                  "ArabicMovesReviewWidget": ArabicMovesReviewWidget,
                  "ArabicDubReviewTab": ArabicDubReviewTab,
+                 "AudioPackEditorWidget": AudioPackEditorWidget,
+                 "AudioPackTab": AudioPackTab,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,

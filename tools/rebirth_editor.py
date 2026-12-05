@@ -350,6 +350,8 @@ class Editor(QMainWindow):
         self.template_gallery_button.clicked.connect(lambda: self.open_template_gallery())
         self.restore_backup_button = QPushButton("Restore Backup…")
         self.restore_backup_button.clicked.connect(lambda: self.restore_backup_for_file())
+        self.audio_pack_button = QPushButton("Audio Pack…")
+        self.audio_pack_button.clicked.connect(lambda: self.open_audio_pack_editor())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -369,6 +371,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.batch_sync_button)
         mod_actions.addWidget(self.template_gallery_button)
         mod_actions.addWidget(self.restore_backup_button)
+        mod_actions.addWidget(self.audio_pack_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -380,6 +383,8 @@ class Editor(QMainWindow):
         form_layout.addLayout(mod_actions)
         self.arabic_review_dialog = None
         self.arabic_review_widget = None
+        self.audio_pack_dialog = None
+        self.audio_pack_widget = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
         char_row = QHBoxLayout()
@@ -733,7 +738,7 @@ class Editor(QMainWindow):
         self.status.setText(f"Quantized portrait {rel_path} ({size_val}x{size_val}, {preset_name}).")
         return rel_path
 
-    def set_audio_cue_route(self, cue_name=None, mode=None, target=None):
+    def set_audio_cue_route(self, cue_name=None, mode=None, target=None, *, wav_bytes=None):
         cue_id = studio.resolve_classic_audio_cue_id(
             cue_name if isinstance(cue_name, str) and cue_name else (self.audio_cue_target.currentData() or "pre_match_briefing")
         )
@@ -745,7 +750,10 @@ class Editor(QMainWindow):
             preset = studio.resolve_classic_audio_cue_id(target_val or cue_id)
             self.audio_routes[cue_id] = {"mode": "synth", "preset": preset}
         else:
-            validated = studio.normalize_audio_cue_routes({cue_id: {"mode": "wav", "wav_path": target_val}})
+            raw_spec = {"mode": "wav", "wav_path": target_val}
+            if wav_bytes is not None:
+                raw_spec["wav_bytes"] = bytes(wav_bytes)
+            validated = studio.normalize_audio_cue_routes({cue_id: raw_spec})
             self.audio_routes[cue_id] = validated[cue_id]
         self.status.setText(f"Audio route {cue_id} -> {mode_val}.")
         return dict(self.audio_routes)
@@ -1139,6 +1147,47 @@ class Editor(QMainWindow):
         widget = self.ensure_arabic_moves_review_widget(csv_path)
         if show and self.arabic_review_dialog is not None:
             self.arabic_review_dialog.exec()
+        return widget
+
+    def _sync_audio_routes_from_editor(self, routes: dict):
+        self.audio_routes.clear()
+        for cue_id, spec in sorted((routes or {}).items()):
+            mode = spec.get("mode", "builtin")
+            if mode == "wav":
+                self.set_audio_cue_route(
+                    cue_id,
+                    "wav",
+                    spec.get("wav_path", f"{cue_id}.wav"),
+                    wav_bytes=spec.get("wav_bytes"),
+                )
+            elif mode == "synth":
+                self.set_audio_cue_route(cue_id, "synth", spec.get("preset", cue_id))
+
+    def ensure_audio_pack_editor(self, audio_dir=None):
+        qt_types = studio._qt_types()
+        if self.audio_pack_widget is None:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Classic Audio Pack & Sound Assignment Editor")
+            dialog.resize(1020, 580)
+            layout = QVBoxLayout(dialog)
+            widget = qt_types["AudioPackEditorWidget"](
+                audio_dir=audio_dir,
+                on_routes_changed=self._sync_audio_routes_from_editor,
+                parent=dialog,
+            )
+            if self.audio_routes:
+                widget.apply_routes(self.audio_routes)
+            layout.addWidget(widget)
+            self.audio_pack_dialog = dialog
+            self.audio_pack_widget = widget
+        elif audio_dir is not None:
+            self.audio_pack_widget.load_manifest_dir(audio_dir)
+        return self.audio_pack_widget
+
+    def open_audio_pack_editor(self, audio_dir=None, *, show=True):
+        widget = self.ensure_audio_pack_editor(audio_dir)
+        if show and self.audio_pack_dialog is not None:
+            self.audio_pack_dialog.exec()
         return widget
 
     def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):

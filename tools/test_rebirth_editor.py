@@ -1198,6 +1198,51 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_audio_pack_widget_import_preview_and_mod_export(self):
+        try:
+            import classic_creator_studio as studio
+            import classic_mod_validator as validator
+        except ImportError:
+            from tools import classic_creator_studio as studio
+            from tools import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            widget = window.open_audio_pack_editor(show=False)
+            self.assertIsNotNone(widget)
+            self.assertEqual(widget.slots_table.rowCount(), len(studio.CLASSIC_AUDIO_PACK_SLOTS))
+
+            preview = widget.preview_selected_slot("referee_whistle_short")
+            self.assertEqual(preview["cue_id"], "referee_whistle_short")
+            self.assertGreater(preview["metadata"]["sample_rate"], 0)
+
+            wav_bytes, _ = studio.synthesize_classic_cue_wav("referee_whistle_short")
+            wav_path = root / "rebirth_whistle.wav"
+            wav_path.write_bytes(wav_bytes)
+            widget.import_wav_to_slot(wav_path, cue_id="referee_whistle_short")
+
+            self.assertIn("referee_whistle_short", window.audio_routes)
+            self.assertEqual(window.audio_routes["referee_whistle_short"]["mode"], "wav")
+            self.assertIn("wav_bytes", window.audio_routes["referee_whistle_short"])
+
+            audio_out = root / "rebirth_audio_pack"
+            exp1 = widget.export_audio_pack(audio_out)
+            self.assertTrue(exp1["ok"])
+            exp2 = widget.export_audio_pack(audio_out)
+            self.assertTrue(exp2["ok"])
+            self.assertIsNotNone(exp2["backup_path"])
+
+            mod_out = root / "rebirth_exported_mod"
+            window.export_classic_mod_to(mod_out)
+            report = validator.validate_pack(mod_out)
+            self.assertTrue(report["valid"], report["errors"])
+            loaded = studio.load_audio_manifest(mod_out / "audio_pack")
+            self.assertIn("referee_whistle_short", loaded["track_overrides"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
