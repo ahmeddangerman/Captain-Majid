@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
@@ -201,6 +202,79 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             0,
             f"Offscreen PySide6 Studio suite failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
         )
+
+    def test_template_gallery_rolling_backups_diff_and_shareable_export(self) -> None:
+        self.assertGreaterEqual(len(studio.CLASSIC_MOD_TEMPLATE_PRESETS), 3)
+        with tempfile.TemporaryDirectory(prefix="captain_b37_b39_integrity_") as tmp:
+            work = Path(tmp)
+            created_dirs: dict[str, Path] = {}
+            for preset_id in studio.CLASSIC_MOD_TEMPLATE_PRESETS:
+                with self.subTest(preset=preset_id):
+                    dest = work / f"tpl_{preset_id}"
+                    studio.create_mod_kit_from_template(preset_id, dest)
+                    rep = validator.validate_pack(dest)
+                    self.assertTrue(rep.get("valid"), f"Template {preset_id} failed validation: {rep}")
+                    self.assertEqual(rep.get("errors"), [])
+                    created_dirs[preset_id] = dest
+
+            # Rolling .studio_backups/ & UTF-8-BOM restore on a template pack
+            target_dir = created_dirs.get("classic_arabic_dub_kit", next(iter(created_dirs.values())))
+            tpl_review = target_dir / "arabic_moves_and_ui_review.csv"
+            orig_bytes = tpl_review.read_bytes()
+            rows = studio.load_arabic_moves_and_ui_review_csv(tpl_review)
+            rows[0]["human_approved_arabic_dub"] = "عبارة اختبارية أولى"
+            studio.save_arabic_moves_and_ui_review_csv(rows, tpl_review)
+            rows[0]["human_approved_arabic_dub"] = "عبارة اختبارية ثانية"
+            studio.save_arabic_moves_and_ui_review_csv(rows, tpl_review)
+
+            backups = studio.list_studio_backups(tpl_review)
+            self.assertGreaterEqual(len(backups), 2)
+            oldest_backup = backups[-1]["path"]
+            studio.restore_studio_backup(tpl_review, oldest_backup)
+            self.assertEqual(tpl_review.read_bytes(), orig_bytes)
+            self.assertTrue(tpl_review.read_bytes().startswith(b"\xef\xbb\xbf"))
+            self.assertTrue(validator.validate_pack(target_dir).get("valid"))
+
+            # Baseline diff + folder/.zip shareable export excluding .studio_backups/
+            src_kit = REPO_ROOT / "examples" / "classic_mod_kit"
+            mod_work = work / "mod_work"
+            shutil.copytree(src_kit, mod_work)
+            rev_csv = mod_work / "arabic_moves_and_ui_review.csv"
+            dub_csv = mod_work / "arabic_dub_template.csv"
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            for r in rev_rows:
+                if r["id"] == "move_drive_shot":
+                    r["human_approved_arabic_dub"] = "التسديدة اللولبية المعتمدة"
+                    break
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv)
+            with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                dub_rows = list(csv.DictReader(fh))
+            studio.export_approved_arabic_dub_overrides(rev_rows, mod_work, dub_template_rows=dub_rows)
+
+            self.assertTrue((mod_work / ".studio_backups").is_dir())
+            diff = studio.summarize_mod_changes_vs_baseline(mod_work, src_kit)
+            self.assertTrue(diff["has_changes"])
+            self.assertGreaterEqual(len(diff["modified_files"]), 1)
+            self.assertFalse(any(".studio_backups" in p for p in diff["added_files"] + diff["modified_files"]))
+
+            share_folder = work / "share_folder"
+            studio.export_shareable_mod_package(mod_work, share_folder, format="folder")
+            self.assertTrue((share_folder / "SHA256SUMS.txt").is_file())
+            self.assertFalse((share_folder / ".studio_backups").exists())
+            folder_rep = validator.validate_pack(share_folder)
+            self.assertTrue(folder_rep.get("valid"), f"Shareable folder invalid: {folder_rep}")
+            self.assertEqual(folder_rep.get("errors"), [])
+
+            share_zip = work / "share_mod.zip"
+            studio.export_shareable_mod_package(mod_work, share_zip, format="zip")
+            self.assertTrue(share_zip.is_file())
+            with zipfile.ZipFile(share_zip, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("manifest.json", names)
+                self.assertIn("SHA256SUMS.txt", names)
+                self.assertFalse(any(".studio_backups" in n for n in names))
+                self.assertTrue(zf.read("arabic_dub_template.csv").startswith(b"\xef\xbb\xbf"))
+                self.assertTrue(zf.read("arabic_moves_and_ui_review.csv").startswith(b"\xef\xbb\xbf"))
 
 
 def main(argv: list[str] | None = None) -> int:
