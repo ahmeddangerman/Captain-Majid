@@ -2391,6 +2391,215 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
         }
         self.assertEqual(before_snapshot, after_snapshot, "Block 85 QA test mutated examples/classic_mod_kit")
 
+    def test_block87_arabic_glossary_and_starter_cloner(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        before_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+
+        clean = studio.audit_arabic_glossary_consistency(kit_dir)
+        self.assertTrue(clean["ok"])
+        self.assertEqual(clean["warning_count"], 0, clean.get("formatted_report"))
+        self.assertEqual(clean["placeholder_count"], 0)
+        self.assertEqual(clean["inconsistent_term_count"], 0)
+        self.assertEqual(clean["checked_actor_rows"], 63)
+        self.assertEqual(clean["checked_review_rows"], 60)
+
+        dub_rows = [
+            {"type_id": "1", "english": "Tsubasa", "japanese": "つばさ", "current_arabic_default": "ماجد", "human_arabic_dub": "ماجد"},
+        ]
+        rev_rows = [
+            {
+                "id": "move_drive_shot",
+                "category": "Special Moves",
+                "english": "Drive Shot",
+                "japanese": "ドライブシュート",
+                "current_arabic_draft": "تسديدة لولبية",
+                "human_approved_arabic_dub": "TODO تسديدة لولبية",
+            }
+        ]
+        bad_story = {
+            "scenes": [
+                {
+                    "scene_id": "sc1",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Tsubasa", "ja": "つばさ", "ar": "تيسوباسا"},
+                            "body": {"en": "Shoot!", "ja": "シュート！", "ar": "سدد الكرة"},
+                        }
+                    ],
+                }
+            ]
+        }
+        flagged = studio.audit_arabic_glossary_consistency(
+            dub_template_rows=dub_rows,
+            review_rows=rev_rows,
+            story_pack=bad_story,
+        )
+        self.assertTrue(flagged["ok"])
+        self.assertGreaterEqual(flagged["placeholder_count"], 1)
+        self.assertGreaterEqual(flagged["inconsistent_term_count"], 1)
+        codes = {f["code"] for f in flagged["findings"]}
+        self.assertIn("LEFTOVER_PLACEHOLDER", codes)
+        self.assertIn("STORY_SPEAKER_GLOSSARY_MISMATCH", codes)
+
+        with tempfile.TemporaryDirectory(prefix="captain_block87_clone_") as tmp:
+            dest = Path(tmp) / "qa_cloned_mod"
+            cloned = studio.clone_starter_mod_template(
+                kit_dir,
+                dest,
+                pack_id="qa.cloned.starter",
+                name="QA Cloned Mod",
+                author="QA Team",
+                version="1.2.3",
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(cloned["ok"])
+            self.assertEqual(cloned["pack_id"], "qa.cloned.starter")
+            self.assertEqual(cloned["name"], "QA Cloned Mod")
+            self.assertEqual(cloned["author"], "QA Team")
+            self.assertEqual(cloned["version"], "1.2.3")
+            self.assertTrue(cloned["validator_report"]["valid"])
+            self.assertGreaterEqual(cloned["file_count"], 10)
+
+        with self.assertRaises(studio.ValidationError):
+            studio.clone_starter_mod_template(kit_dir, kit_dir / "forbidden_sub", repo_root=REPO_ROOT)
+
+        after_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+        self.assertEqual(before_snapshot, after_snapshot, "Block 87 QA test mutated examples/classic_mod_kit")
+
+    def test_block89_export_audit_bundle_and_shortcut_guide(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        with tempfile.TemporaryDirectory(prefix="captain_block89_audit_") as tmp:
+            out1 = Path(tmp) / "out1"
+            out2 = Path(tmp) / "out2"
+            res1 = studio.build_export_audit_bundle(kit_dir, output_dir=out1, write=True)
+            res2 = studio.build_export_audit_bundle(kit_dir, output_dir=out2, write=True)
+            self.assertTrue(res1["ok"])
+            self.assertTrue(res1["ready"])
+            self.assertTrue(bool(res1["mod_sha256"]))
+            self.assertEqual(res1["bundle"]["kind"], "captain_export_audit_bundle")
+            self.assertTrue((out1 / "EXPORT_AUDIT_REPORT.json").is_file())
+            self.assertTrue((out1 / "EXPORT_AUDIT_REPORT.md").is_file())
+            self.assertEqual(
+                (out1 / "EXPORT_AUDIT_REPORT.json").read_bytes(),
+                (out2 / "EXPORT_AUDIT_REPORT.json").read_bytes(),
+            )
+            self.assertEqual(
+                (out1 / "EXPORT_AUDIT_REPORT.md").read_bytes(),
+                (out2 / "EXPORT_AUDIT_REPORT.md").read_bytes(),
+            )
+
+        with self.assertRaises(studio.ValidationError):
+            studio.build_export_audit_bundle(kit_dir, output_dir=kit_dir, write=True)
+
+        sc_studio = studio.studio_shortcut_reference_text("classic_creator_studio", format="markdown")
+        self.assertTrue(sc_studio["ok"])
+        self.assertGreaterEqual(sc_studio["count"], 5)
+        self.assertIn("Ctrl+S", sc_studio["markdown"])
+        sc_rebirth = studio.studio_shortcut_reference_text("rebirth_editor", format="text")
+        self.assertTrue(sc_rebirth["ok"])
+        self.assertEqual(sc_rebirth["formatted_text"], sc_rebirth["text"])
+        self.assertIn("Rebirth Editor", sc_rebirth["text"])
+
+    def test_block91_arabic_revert_and_audio_pcm_details(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        rev_rows = [
+            {
+                "id": "move_drive_shot",
+                "current_arabic_draft": "درايف شوت",
+                "human_approved_arabic_dub": "تسديدة معدلة",
+                "notes": "draft note",
+            },
+            {
+                "id": "move_tiger_shot",
+                "current_arabic_draft": "تايغر شوت",
+                "human_approved_arabic_dub": "تسديدة النمر",
+                "notes": "keep me",
+            },
+        ]
+        reverted = studio.reset_arabic_review_row_to_default(rev_rows, "move_drive_shot", clear_notes=True)
+        self.assertTrue(reverted["ok"])
+        self.assertTrue(reverted["found"])
+        self.assertEqual(reverted["status"], "human_pending")
+        self.assertEqual(reverted["previous_approved"], "تسديدة معدلة")
+        self.assertEqual(reverted["preserved_default"], "درايف شوت")
+        self.assertEqual(reverted["rows"][0]["human_approved_arabic_dub"], "")
+        self.assertEqual(reverted["rows"][0]["notes"], "")
+        self.assertEqual(reverted["rows"][1]["human_approved_arabic_dub"], "تسديدة النمر")
+
+        dub_rows = [
+            {"type_id": "1", "current_arabic_default": "كابتن ماجد", "human_arabic_dub": "ماجد كامل"}
+        ]
+        reverted_dub = studio.reset_arabic_review_row_to_default(dub_rows, "1")
+        self.assertTrue(reverted_dub["found"])
+        self.assertEqual(reverted_dub["preserved_default"], "كابتن ماجد")
+        self.assertEqual(reverted_dub["rows"][0]["human_arabic_dub"], "")
+
+        pcm = studio.summarize_audio_pack_details(kit_dir)
+        self.assertTrue(pcm["ok"], pcm.get("formatted_report"))
+        self.assertGreaterEqual(pcm["valid_wav_count"], 2)
+        self.assertEqual(pcm["invalid_wav_count"], 0)
+        self.assertGreater(pcm["total_wav_bytes"], 0)
+        self.assertGreater(pcm["total_duration_ms"], 0.0)
+        for slot in pcm["slots"]:
+            self.assertIn(slot["channels"], (1, 2))
+            self.assertGreater(slot["sample_rate"], 0)
+            self.assertIn(slot["bits_per_sample"], (8, 16))
+
+        bad_pcm = studio.summarize_audio_pack_details(
+            audio_routes={"home_possession_bgm": {"mode": "wav", "wav_path": "bad.wav", "wav_bytes": b"BADWAV"}}
+        )
+        self.assertFalse(bad_pcm["ok"])
+        self.assertGreaterEqual(bad_pcm["invalid_wav_count"], 1)
+
+    def test_block93_backup_pruner_and_tier_filter(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        with self.assertRaises(studio.ValidationError):
+            studio.prune_studio_backups(kit_dir, keep_count=2)
+
+        with tempfile.TemporaryDirectory(prefix="captain_block93_prune_") as tmp:
+            ws = Path(tmp) / "ws"
+            ws.mkdir()
+            target_json = ws / "rules.json"
+            for idx in range(5):
+                target_json.write_text('{"idx": ' + str(idx) + "}\n", encoding="utf-8")
+                studio.backup_studio_file(target_json, max_backups=10)
+            before_files = studio.list_studio_backups(target_json)
+            self.assertEqual(len(before_files), 5)
+
+            dry = studio.prune_studio_backups(target_json, keep_count=2, dry_run=True)
+            self.assertTrue(dry["ok"])
+            self.assertTrue(dry["dry_run"])
+            self.assertEqual(dry["kept_count"], 2)
+            self.assertEqual(dry["removed_count"], 3)
+            self.assertGreater(dry["freed_bytes"], 0)
+            self.assertEqual(len(studio.list_studio_backups(target_json)), 5)
+
+            applied = studio.prune_studio_backups(target_json, keep_count=2, dry_run=False)
+            self.assertTrue(applied["ok"])
+            self.assertFalse(applied["dry_run"])
+            self.assertEqual(applied["kept_count"], 2)
+            self.assertEqual(applied["removed_count"], 3)
+            self.assertGreater(applied["freed_bytes"], 0)
+            remaining = studio.list_studio_backups(target_json)
+            self.assertEqual(len(remaining), 2)
+            self.assertEqual([r["filename"] for r in remaining], [r["filename"] for r in before_files[:2]])
+
+        stages = [{"stage_id": s} for s in range(34)]
+        self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "all")["matched_count"], 34)
+        self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "rio_cup")["matched_count"], 6)
+        self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "high_school")["matched_count"], 7)
+        self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "nationals")["matched_count"], 6)
+        self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "europe_tour")["matched_count"], 7)
+        self.assertEqual(studio.filter_campaign_stages_by_tier(stages, "world_youth")["matched_count"], 8)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
