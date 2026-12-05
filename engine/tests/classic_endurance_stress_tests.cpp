@@ -4,11 +4,19 @@
 #include "captain/classic_original_password.hpp"
 #include "captain/classic_original_penalty_session.hpp"
 #include "captain/classic_result.hpp"
+#include "captain/classic_special_moves.hpp"
 #include "captain/defender_selection.hpp"
+#include "captain/defense_affordability.hpp"
+#include "captain/energy.hpp"
+#include "captain/goalkeeper.hpp"
+#include "captain/keeper_state.hpp"
 #include "captain/match_client.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/match_save.hpp"
 #include "captain/phase_session_io.hpp"
+#include "captain/shot_outcome.hpp"
+#include "captain/shot_power.hpp"
+#include "captain/shot_sequence.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1097,6 +1105,223 @@ void test_fuzz_campaign_and_original_password_atomicity() {
     }
 }
 
+void test_multistage_special_move_guts_and_power_invariants(const EnduranceFixture& fx) {
+    auto field_ptr = std::make_unique<FieldPhaseState>();
+    auto& field = *field_ptr;
+    for (unsigned stage = 0; stage < 34u; ++stage) {
+        const auto record = fx.catalog->team_records[stage];
+        require(record.has_value() && record->size() >= 12u, "Missing team record in endurance fixture");
+        const std::uint8_t opp_type = (*record)[10];
+        const std::uint8_t home_type = fx.catalog->home_seeds[(stage % 10u) + (stage >= 16u ? 24u : (stage >= 6u ? 12u : 0u))];
+        const std::uint16_t stage_cost = static_cast<std::uint16_t>(40u + stage * 8u);
+
+        *field_ptr = FieldPhaseState{};
+        field.roster[9] = FieldPlayerState{home_type, static_cast<std::uint8_t>(1u + (stage % 16u)), 400u};
+        field.roster[19] = FieldPlayerState{opp_type, static_cast<std::uint8_t>(1u + (stage % 16u)), 400u};
+        field.roster[10] = FieldPlayerState{32u, 10u, 200u};
+
+        std::vector<FieldDefenseMove> shot_moves(12u);
+        shot_moves[0] = FieldDefenseMove{10u, 0u, 20u, 0u};
+        const std::uint8_t sig_subtype = static_cast<std::uint8_t>(3u + (stage % 8u));
+        shot_moves[sig_subtype] = FieldDefenseMove{
+            static_cast<std::uint8_t>(20u + stage),
+            0u,
+            static_cast<std::uint8_t>(stage_cost & 0xffu),
+            static_cast<std::uint8_t>((stage_cost >> 8u) & 3u)};
+
+        SpecialMoveCatalog catalog{};
+        catalog.rules.push_back(SpecialMoveRule{home_type, 0u, sig_subtype, SpecialMoveBallContext::any, std::nullopt, false});
+        catalog.rules.push_back(SpecialMoveRule{opp_type, 0u, sig_subtype, SpecialMoveBallContext::any, std::nullopt, false});
+        catalog.rules.push_back(SpecialMoveRule{32u, 0u, sig_subtype, SpecialMoveBallContext::any, std::nullopt, false});
+        catalog.rules.push_back(SpecialMoveRule{32u, 1u, sig_subtype, SpecialMoveBallContext::any, std::nullopt, false});
+
+        // 1. Affordable special shot vs insufficient-guts rejection in chooser.
+        field.roster[9].stamina = static_cast<std::uint16_t>(stage_cost + 50u);
+        const auto chooser_ok = open_special_move_chooser(field, 9u, 0u, 0u, false, shot_moves, catalog);
+        require(chooser_ok.entries.size() >= 2u && chooser_ok.entries[1].subtype == sig_subtype &&
+                    chooser_ok.entries[1].raw_cost == stage_cost && chooser_ok.entries[1].affordable,
+                "Affordable special shot missing or marked unaffordable");
+        const auto down_step = poll_special_move_chooser(chooser_ok, 4u);
+        require(down_step.outcome == SpecialChooserOutcome::polling && down_step.state.cursor == 1u,
+                "Chooser cursor failed to advance to special move");
+        const auto confirm_step = poll_special_move_chooser(down_step.state, 128u);
+        require(confirm_step.outcome == SpecialChooserOutcome::confirmed && confirm_step.selected.has_value() &&
+                    confirm_step.selected->subtype == sig_subtype,
+                "Affordable special move confirmation failed");
+
+        field.roster[9].stamina = static_cast<std::uint16_t>(stage_cost - 1u);
+        const auto chooser_low = open_special_move_chooser(field, 9u, 0u, 0u, false, shot_moves, catalog);
+        require(chooser_low.entries.size() >= 2u && !chooser_low.entries[1].affordable,
+                "Low-guts special shot incorrectly marked affordable");
+        const auto low_down = poll_special_move_chooser(chooser_low, 4u);
+        const auto low_confirm = poll_special_move_chooser(low_down.state, 128u);
+        require(low_confirm.outcome == SpecialChooserOutcome::insufficient_stamina && low_confirm.selected.has_value() &&
+                    !low_confirm.selected->affordable && low_confirm.selected->subtype == sig_subtype,
+                "Low-guts special shot was not rejected on confirm");
+
+        // 2. Ordinary defense/non-shot fallback remains selectable at zero stamina; Misugi surcharge/exemption holds.
+        require(is_move_stamina_affordable(0u, 80u, 0u, true) && can_select_defense_move(0u, 80u, 0u) &&
+                    !can_select_defense_move(0u, 80u, 1u),
+                "Ordinary defense zero-guts fallback invariant broken");
+        const std::uint16_t misugi_home_shot = effective_move_stamina_cost(stage_cost, 32u, 0u, 0u, sig_subtype, false);
+        const std::uint16_t misugi_home_pass = effective_move_stamina_cost(stage_cost, 32u, 0u, 1u, sig_subtype, false);
+        require(misugi_home_shot == stage_cost &&
+                    misugi_home_pass == static_cast<std::uint16_t>(stage_cost + (stage_cost >> 1u)),
+                "Misugi +50% cost / home-shot exemption mismatch");
+
+        // 3. Energy deduction & action power monotonicity across stage power ranges.
+        const auto en_ok = calculate_energy(EnergyInput{static_cast<std::uint16_t>(stage_cost + 25u), stage_cost, 9u, 0u, 0u, sig_subtype, false, false});
+        const auto en_low = calculate_energy(EnergyInput{static_cast<std::uint16_t>(stage_cost - 1u), stage_cost, 9u, 0u, 0u, sig_subtype, false, false});
+        const auto en_def = calculate_energy(EnergyInput{300u, stage_cost, 9u, 0u, 2u, sig_subtype, true, true});
+        require(!en_ok.weakened && en_ok.stamina == 25u && en_ok.carry &&
+                    en_low.weakened && en_low.stamina == 0u && !en_low.carry &&
+                    !en_def.weakened && en_def.stamina == 300u && en_def.carry,
+                "calculate_energy deduction or side-0 defense skip invariant failed");
+
+        std::uint16_t prev_power = 0u;
+        for (std::uint16_t base = 20u; base <= 200u; base = static_cast<std::uint16_t>(base + 30u)) {
+            const auto strong = calculate_action_power(ActionPowerInput{base, 0x80u, 0x40u, false, sig_subtype, false});
+            const auto weak = calculate_action_power(ActionPowerInput{base, 0x80u, 0x40u, true, sig_subtype, false});
+            require(strong.power >= prev_power && strong.power >= weak.power,
+                    "Action power monotonicity or weakened-power invariant failed");
+            prev_power = strong.power;
+        }
+
+        // 4. Atomic rejection of invalid chooser inputs without mutating field state.
+        const auto field_before = field;
+        expect_invalid([&] {
+            (void)open_special_move_chooser(field, 9u, 0u, 3u, false, shot_moves, catalog);
+        }, "Invalid ball_variant >= 3 accepted");
+        expect_invalid([&] {
+            (void)open_special_move_chooser(field, 22u, 0u, 0u, false, shot_moves, catalog);
+        }, "Out-of-range actor_slot >= 22 accepted");
+        expect_invalid([&] {
+            (void)open_special_move_chooser(field, 9u, 7u, 0u, false, shot_moves, catalog);
+        }, "Invalid action > 6 accepted");
+        require(field.roster[9].stamina == field_before.roster[9].stamina &&
+                    field.roster[19].type == field_before.roster[19].type,
+                "Invalid open_special_move_chooser mutated input field");
+    }
+}
+
+void test_general_keeper_outcome_and_recovery_invariants() {
+    const std::array<std::uint8_t, 4> thresholds{200u, 150u, 90u, 0u};
+    const std::array<std::uint8_t, 8> punch_intervals{2u, 3u, 4u, 5u, 6u, 3u, 4u, 2u};
+
+    // 1. Goalkeeper ratio/score monotonicity across incoming power & direct challenge quarter adjustment.
+    for (std::uint8_t timer : {std::uint8_t{0}, std::uint8_t{32}, std::uint8_t{80}}) {
+        for (std::uint8_t penalty : {std::uint8_t{0}, std::uint8_t{20}, std::uint8_t{60}}) {
+            std::uint8_t prev_ratio = 0u;
+            std::uint8_t prev_score = 0u;
+            for (std::uint16_t power = 20u; power <= 240u; power = static_cast<std::uint16_t>(power + 44u)) {
+                const DefenderRollInput roll{120u, 100u, 100u, 64u, 32u, false, 0u};
+                const GoalkeeperInput gk_in{power, roll, 250u, timer, 8u, penalty, thresholds};
+                const auto normal = calculate_goalkeeper(gk_in);
+                const auto direct = calculate_direct_keeper_challenge(gk_in);
+                require(normal.ratio >= prev_ratio && normal.score >= prev_score && normal.result_code <= 3u,
+                        "calculate_goalkeeper power monotonicity failed");
+                require(direct.state_adjustment == static_cast<std::uint8_t>(normal.state_adjustment >> 2u) &&
+                            direct.result_code <= 3u,
+                        "calculate_direct_keeper_challenge quarter-adjustment invariant failed");
+                prev_ratio = normal.ratio;
+                prev_score = normal.score;
+            }
+        }
+    }
+
+    // 2. Shot outcome matrix: Goal vs Special Turnover vs Rebound vs Catch vs Punch across sides & subtypes.
+    for (std::uint8_t side : {std::uint8_t{0}, std::uint8_t{11}}) {
+        for (std::uint8_t subtype : {std::uint8_t{0}, std::uint8_t{2}, std::uint8_t{3}, std::uint8_t{19}}) {
+            const auto out0 = resolve_shot_outcome(ShotOutcomeInput{
+                0u, side, 3u, 0u, subtype, 0u, 45u, 90u, 2u, 10u, 4u, 2u, 0u, 1u, 1u, 9u, 180u, 124u, 1u, 1u, 0u, punch_intervals});
+            require(out0.event == ShotEvent::goal && out0.possession_side == (side ^ 11u) && out0.kickoff == 4u &&
+                        out0.keeper_timer == 0u && out0.keeper_penalty == 0u && out0.keeper_stun == 0u &&
+                        (side == 0u ? (out0.left_goals == 2u && out0.right_goals == 1u) : (out0.left_goals == 1u && out0.right_goals == 2u)),
+                    "Shot outcome goal transition invariant failed");
+
+            const auto out1 = resolve_shot_outcome(ShotOutcomeInput{
+                1u, side, 3u, 0u, subtype, 0u, 45u, 90u, 2u, 10u, 4u, 2u, 0u, 1u, 1u, 9u, 180u, 124u, 1u, 1u, 0u, punch_intervals});
+            const auto expected_evt1 = (subtype & 63u) < 3u ? ShotEvent::goal : ShotEvent::special_turnover;
+            require(out1.event == expected_evt1 && out1.possession_side == (side ^ 11u),
+                    "Shot outcome result_code=1 goal/turnover split invariant failed");
+
+            const auto out2 = resolve_shot_outcome(ShotOutcomeInput{
+                2u, side, 3u, 0u, subtype, 0u, 45u, 90u, 2u, 10u, 4u, 2u, 0u, 1u, 1u, 9u, 180u, 124u, 1u, 1u, 0u, punch_intervals});
+            require(out2.event == ShotEvent::rebound && out2.defenders == 0u && out2.possession_side == side,
+                    "Shot outcome rebound invariant failed");
+
+            const auto out3_catch = resolve_shot_outcome(ShotOutcomeInput{
+                3u, side, 3u, 0u, subtype, 0u, 45u, 90u, 2u, 10u, 4u, 2u, 0u, 1u, 1u, 9u, 180u, 124u, 1u, 1u, 0u, punch_intervals});
+            require(out3_catch.event == ShotEvent::keeper_catch &&
+                        out3_catch.possession_side == (side ^ 11u) && out3_catch.ball_owner == (side ^ 11u),
+                    "Shot outcome keeper catch invariant failed");
+
+            const auto out3_punch = resolve_shot_outcome(ShotOutcomeInput{
+                3u, side, 3u, 0u, subtype, 1u, 45u, 90u, 2u, 10u, 4u, 2u, 0u, 1u, 1u, 9u, 180u, 124u, 1u, 1u, 0u, punch_intervals});
+            require(out3_punch.event == ShotEvent::keeper_punch && out3_punch.ball_active == 1u && out3_punch.defenders == 0u,
+                    "Shot outcome keeper punch invariant failed");
+        }
+    }
+
+    // 3. Keeper recovery decay & action-0 continuation routing across valid & boundary inputs.
+    KeeperRecoverySnapshot rec{};
+    rec.keepers[0] = KeeperRecoveryState{30u, 12u, 24u, 2u};
+    rec.keepers[1] = KeeperRecoveryState{15u, 6u, 12u, 0u};
+    rec.shared_timer = 10u;
+    const auto rec1 = advance_keeper_recovery(rec, 6u);
+    const auto rec2 = advance_keeper_recovery(rec1, 6u);
+    require(rec1.keepers[0].timer == rec.keepers[0].timer && rec1.keepers[0].penalty_duration <= rec.keepers[0].penalty_duration &&
+                rec2.keepers[0].penalty_duration <= rec1.keepers[0].penalty_duration,
+            "advance_keeper_recovery monotonic decay failed");
+
+    Action0ShotContinuationInput cont{};
+    cont.action_code = 0u;
+    cont.field_result_code = 0u;
+    cont.post_loop_active_defenders = 0u;
+    cont.field_proximity_carry = false;
+    cont.opposing_keeper_status = 0u;
+    cont.power_after_contacts = 120u;
+    cont.subtype_after_contacts = 4u;
+    cont.keeper = GoalkeeperInput{120u, DefenderRollInput{100u, 100u, 100u, 64u, 32u, false, 0u}, 250u, 0u, 0u, 0u, thresholds};
+    cont.outcome = ShotOutcomeInput{0u, 0u, 3u, 0u, 4u, 0u, 45u, 90u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 9u, 180u, 124u, 0u, 1u, 0u, punch_intervals};
+    const auto cont_res = resolve_action0_shot_continuation(cont);
+    require(cont_res.route == ShotContinuationRoute::keeper_attempt && cont_res.keeper.has_value() && cont_res.outcome.has_value(),
+            "Unopposed action-0 shot did not route to keeper_attempt");
+    cont.field_proximity_carry = true;
+    require(select_action0_shot_route(cont) == ShotContinuationRoute::loose_ball,
+            "Proximity-carry action-0 shot did not route to loose_ball");
+    cont.field_proximity_carry = false;
+    cont.opposing_keeper_status = 1u;
+    require(select_action0_shot_route(cont) == ShotContinuationRoute::other_continuation,
+            "Stunned keeper action-0 shot did not route to other_continuation");
+    cont.opposing_keeper_status = 0u;
+    cont.post_loop_active_defenders = 1u;
+    require(select_action0_shot_route(cont) == ShotContinuationRoute::other_continuation,
+            "Active-defenders action-0 shot did not route to other_continuation");
+    cont.action_code = 1u;
+    require(select_action0_shot_route(cont) == ShotContinuationRoute::unsupported_action,
+            "Non-action-0 input did not route to unsupported_action");
+    cont.action_code = 0u;
+    cont.field_result_code = 2u;
+    expect_invalid([&] { (void)select_action0_shot_route(cont); },
+                   "Blocked field_result_code > 1 accepted in action-0 continuation");
+
+    // 4. Atomic error preservation on invalid shot outcome inputs.
+    expect_invalid([&] {
+        (void)resolve_shot_outcome(ShotOutcomeInput{
+            4u, 0u, 3u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 9u, 180u, 124u, 0u, 1u, 0u, punch_intervals});
+    }, "Invalid comparison_result > 3 accepted");
+    expect_invalid([&] {
+        (void)resolve_shot_outcome(ShotOutcomeInput{
+            3u, 5u, 3u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 9u, 180u, 124u, 0u, 1u, 0u, punch_intervals});
+    }, "Invalid possession_side != 0/11 accepted");
+    std::array<std::uint8_t, 8> zero_intervals{};
+    expect_invalid([&] {
+        (void)resolve_shot_outcome(ShotOutcomeInput{
+            3u, 0u, 3u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 9u, 180u, 124u, 0u, 1u, 0u, zero_intervals});
+    }, "Zero punch interval accepted on keeper punch");
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -1107,6 +1332,8 @@ void run_all_checks() {
             "Multi-run 34-stage endurance replay drifted across identical runs");
     test_fuzz_match_save_and_phase_session_invariants();
     test_fuzz_campaign_and_original_password_atomicity();
+    test_multistage_special_move_guts_and_power_invariants(*fx);
+    test_general_keeper_outcome_and_recovery_invariants();
 }
 
 } // namespace
