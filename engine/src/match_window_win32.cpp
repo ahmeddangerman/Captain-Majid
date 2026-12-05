@@ -2674,6 +2674,72 @@ void render(HDC dc,const App& app) {
     !app.extras.settings_card().active() && !app.extras.campaign_loop().intro_active() &&
     !is_classic_result_overlay_active(app,state)) {
   render_classic_duel_action_card(dc,app,state,language,pitch_left);
+  const bool duel_active=app.extras.duel_overlay().build_snapshot(
+   state,language,app.mod_manager.name_overrides(language)).active;
+  const auto pbanner=app.extras.build_period_banner(state,app.classic_flow,language);
+  const auto sp=app.extras.build_set_piece_hud(state,app.classic_flow,language);
+  if(!duel_active && !pbanner.active && sp.active) {
+   const bool rtl=sp.right_to_left;
+   const UINT reading=rtl ? DT_RTLREADING : 0;
+   const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+   const UINT centered=DT_TOP|DT_CENTER|reading;
+   const int bx=pitch_left+110,by=pitch_y+10,bw=pitch_w-220,bh=sp.show_pk_strip ? 78 : 38;
+   const COLORREF bd_col=sp.show_pk_strip ? gold : RGB(96,214,152);
+   fill(dc,bx,by,bw,bh,ink);
+   outline(dc,bx,by,bw,bh,bd_col,2);
+   outline(dc,bx+3,by+3,bw-6,bh-6,RGB(64,104,124),1);
+
+   constexpr int badge_w=138,own_w=76;
+   const int badge_x=rtl ? (bx+bw-10-badge_w) : (bx+10);
+   const int own_x=rtl ? (bx+10) : (bx+bw-10-own_w);
+   const int det_x=rtl ? (own_x+own_w+8) : (badge_x+badge_w+8);
+   const int det_w=std::max(100,bw-20-badge_w-own_w-16);
+   fill(dc,badge_x,by+7,badge_w,24,sp.show_pk_strip ? RGB(108,36,42) : RGB(22,68,52));
+   outline(dc,badge_x,by+7,badge_w,24,bd_col,1);
+   label(dc,sp.set_piece_badge,badge_x+4,by+10,badge_w-8,18,12,gold,true,centered,true);
+   label(dc,sp.detail_line,det_x,by+10,det_w,18,13,paper,false,aligned,true);
+   fill(dc,own_x,by+7,own_w,24,RGB(24,52,70));
+   outline(dc,own_x,by+7,own_w,24,RGB(112,174,186),1);
+   label(dc,sp.owner_badge,own_x+4,by+10,own_w-8,18,12,RGB(187,232,226),true,centered,true);
+
+   if(sp.show_pk_strip) {
+    const int pk_y=by+38;
+    const int score_w=92;
+    const int score_x=bx+(bw-score_w)/2;
+    fill(dc,score_x,pk_y+2,score_w,24,RGB(28,58,76));
+    outline(dc,score_x,pk_y+2,score_w,24,gold,1);
+    label(dc,sp.pk_score_line,score_x+4,pk_y+5,score_w-8,18,13,gold,true,centered,true);
+
+    constexpr int pip_s=20,pip_gap=4,tag_w=54;
+    const int l_tag_x=bx+12;
+    const int l_pips_x=l_tag_x+tag_w+6;
+    label(dc,sp.left_team_tag,l_tag_x,pk_y+5,tag_w,18,12,rtl ? RGB(255,168,156) : RGB(142,218,255),true,centered,true);
+    for(std::size_t i=0u;i<5u;++i) {
+     const int px_p=l_pips_x+static_cast<int>(i)*(pip_s+pip_gap);
+     const auto pk=sp.display_left_pips[i];
+     const COLORREF pbg=pk==ClassicPkPipKind::scored ? RGB(22,82,56) : (pk==ClassicPkPipKind::missed ? RGB(96,28,34) : RGB(22,42,56));
+     const COLORREF pbd=pk==ClassicPkPipKind::scored ? RGB(96,224,152) : (pk==ClassicPkPipKind::missed ? RGB(240,108,104) : RGB(84,124,144));
+     const COLORREF pfg=pk==ClassicPkPipKind::scored ? RGB(190,255,212) : (pk==ClassicPkPipKind::missed ? RGB(255,196,196) : RGB(165,192,204));
+     fill(dc,px_p,pk_y+4,pip_s,pip_s,pbg);
+     outline(dc,px_p,pk_y+4,pip_s,pip_s,pbd,1);
+     label(dc,std::wstring(1u,sp.display_left_marks[i]),px_p+1,pk_y+6,pip_s-2,pip_s-4,12,pfg,true,DT_CENTER|DT_TOP,true);
+    }
+
+    const int r_tag_x=bx+bw-12-tag_w;
+    const int r_pips_x=r_tag_x-6-(5*pip_s+4*pip_gap);
+    label(dc,sp.right_team_tag,r_tag_x,pk_y+5,tag_w,18,12,rtl ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
+    for(std::size_t i=0u;i<5u;++i) {
+     const int px_p=r_pips_x+static_cast<int>(i)*(pip_s+pip_gap);
+     const auto pk=sp.display_right_pips[i];
+     const COLORREF pbg=pk==ClassicPkPipKind::scored ? RGB(22,82,56) : (pk==ClassicPkPipKind::missed ? RGB(96,28,34) : RGB(22,42,56));
+     const COLORREF pbd=pk==ClassicPkPipKind::scored ? RGB(96,224,152) : (pk==ClassicPkPipKind::missed ? RGB(240,108,104) : RGB(84,124,144));
+     const COLORREF pfg=pk==ClassicPkPipKind::scored ? RGB(190,255,212) : (pk==ClassicPkPipKind::missed ? RGB(255,196,196) : RGB(165,192,204));
+     fill(dc,px_p,pk_y+4,pip_s,pip_s,pbg);
+     outline(dc,px_p,pk_y+4,pip_s,pip_s,pbd,1);
+     label(dc,std::wstring(1u,sp.display_right_marks[i]),px_p+1,pk_y+6,pip_s-2,pip_s-4,12,pfg,true,DT_CENTER|DT_TOP,true);
+    }
+   }
+  }
  }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
  if(app.extras.campaign_loop().intro_active())render_classic_campaign_intro_overlay(dc,app,language,pitch_left);
@@ -2774,7 +2840,7 @@ void render(HDC dc,const App& app) {
   fill(dc,ax,sy,col_w,bar_h,RGB(24,44,58));
   fill(dc,ax,sy,(col_w*static_cast<int>(snap.away_stamina_pct))/100,bar_h,RGB(224,112,96));
   outline(dc,ax,sy,col_w,bar_h,gold,1);
-  label(dc,std::to_wstring(snap.home_avg_stamina)+L" vs "+std::to_wstring(snap.away_avg_stamina),
+  label(dc,std::to_wstring(snap.home_avg_stamina)+std::wstring(classic_pick(language,L" vs ",L" \u0645\u0642\u0627\u0628\u0644 ",L" \u5BFE "))+std::to_wstring(snap.away_avg_stamina),
    mid_x,sy-4,mid_w,18,12,paper,false,centered);
   const int row_h=22;
   for(std::size_t idx=0;idx<snap.rows.size() && idx<6u;++idx) {
@@ -4849,6 +4915,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
+  bool launch_set_piece_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4894,6 +4961,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-mod-browser" && !launch_mod_browser_preview)launch_mod_browser_preview=true;
    else if(option==L"--preview-frontend" && !launch_frontend_preview)launch_frontend_preview=true;
    else if(option==L"--preview-password" && !launch_password_preview)launch_password_preview=true;
+   else if(option==L"--preview-set-piece" && !launch_set_piece_preview)launch_set_piece_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -5045,6 +5113,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    app->extras.mutable_stats_drawer().open();
   }
   if(launch_keybinds_preview)app->extras.mutable_keybind_help().open();
+  if(launch_set_piece_preview)app->extras.set_preview_set_piece(true);
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;

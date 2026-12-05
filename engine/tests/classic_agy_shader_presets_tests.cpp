@@ -2199,6 +2199,73 @@ void test_block50_password_overlay_polish() {
     CHECK(txt.size() == 20u && txt[0] == L'/'); // 0 -> 63 ('/')
 }
 
+void test_block52_set_piece_and_pk_shootout_hud() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchFlowState flow{};
+
+    // 1. Inactive by default in open play without preview flag.
+    const auto idle = extras.build_set_piece_hud(st, flow, captain::ClassicLanguage::english);
+    CHECK(!idle.active && idle.kind == captain::ClassicSetPieceKind::none && !idle.show_pk_strip);
+
+    // 2. Boundary restart kinds resolve cleanly without adding new FieldSessionPhase enums.
+    captain::BoundaryRestartContext br{};
+    br.caller = captain::BoundaryRestartCaller::corner;
+    st.session.boundary_restart = br;
+    const auto corner_en = extras.build_set_piece_hud(st, flow, captain::ClassicLanguage::english);
+    CHECK(corner_en.active && corner_en.kind == captain::ClassicSetPieceKind::corner_kick && !corner_en.show_pk_strip);
+    CHECK(corner_en.set_piece_badge == L"CORNER KICK");
+
+    st.session.boundary_restart->caller = captain::BoundaryRestartCaller::field_foul;
+    const auto fk_ja = extras.build_set_piece_hud(st, flow, captain::ClassicLanguage::japanese);
+    CHECK(fk_ja.active && fk_ja.kind == captain::ClassicSetPieceKind::free_kick);
+    CHECK(fk_ja.set_piece_badge == L"\u30D5\u30EA\u30FC\u30AD\u30C3\u30AF");
+
+    st.session.boundary_restart->caller = captain::BoundaryRestartCaller::goal_kick;
+    const auto gk_en = extras.build_set_piece_hud(st, flow, captain::ClassicLanguage::english);
+    CHECK(gk_en.active && gk_en.kind == captain::ClassicSetPieceKind::goal_kick && gk_en.set_piece_badge == L"GOAL KICK");
+
+    st.session.boundary_restart->caller = captain::BoundaryRestartCaller::throw_in;
+    const auto ti_ar = extras.build_set_piece_hud(st, flow, captain::ClassicLanguage::arabic);
+    CHECK(ti_ar.active && ti_ar.right_to_left && ti_ar.kind == captain::ClassicSetPieceKind::throw_in);
+
+    // 3. Penalty Shootout live history + RTL pip mirroring.
+    st.session.boundary_restart.reset();
+    st.session.phase = captain::FieldSessionPhase::penalty_shootout_pending;
+    flow.stage = captain::ClassicMatchFlowStage::penalties;
+    captain::ClassicPenaltySessionState pk{};
+    pk.tally.home_scored = 2u;
+    pk.tally.away_scored = 1u;
+    pk.history.push_back({0u, 9u, 11u, captain::ClassicPenaltyDirection::left, captain::ClassicPenaltyDirection::right, true});
+    pk.history.push_back({11u, 20u, 0u, captain::ClassicPenaltyDirection::center, captain::ClassicPenaltyDirection::center, false});
+    pk.history.push_back({0u, 10u, 11u, captain::ClassicPenaltyDirection::right, captain::ClassicPenaltyDirection::left, true});
+    pk.history.push_back({11u, 21u, 0u, captain::ClassicPenaltyDirection::left, captain::ClassicPenaltyDirection::right, true});
+    flow.penalties = pk;
+
+    const auto pk_en = extras.build_set_piece_hud(st, flow, captain::ClassicLanguage::english);
+    CHECK(pk_en.active && pk_en.show_pk_strip && pk_en.kind == captain::ClassicSetPieceKind::penalty_kick);
+    CHECK(pk_en.display_left_marks == (std::array<wchar_t, 5>{L'O', L'O', L'-', L'-', L'-'}));
+    CHECK(pk_en.display_right_marks == (std::array<wchar_t, 5>{L'X', L'O', L'-', L'-', L'-'}));
+    CHECK(pk_en.pk_score_line == L"PK 2 : 1");
+
+    const auto pk_ar = extras.build_set_piece_hud(st, flow, captain::ClassicLanguage::arabic);
+    CHECK(pk_ar.right_to_left && pk_ar.show_pk_strip);
+    CHECK(pk_ar.display_left_marks == (std::array<wchar_t, 5>{L'-', L'-', L'-', L'O', L'X'}));
+    CHECK(pk_ar.display_right_marks == (std::array<wchar_t, 5>{L'-', L'-', L'-', L'O', L'O'}));
+
+    // 4. --preview-set-piece toggles clean preview state with asymmetric pips.
+    captain::MatchRuntimeState blank_st{};
+    captain::ClassicMatchFlowState blank_flow{};
+    extras.set_preview_set_piece(true);
+    CHECK(extras.preview_set_piece());
+    const auto prev_en = extras.build_set_piece_hud(blank_st, blank_flow, captain::ClassicLanguage::english);
+    const auto prev_ar = extras.build_set_piece_hud(blank_st, blank_flow, captain::ClassicLanguage::arabic);
+    CHECK(prev_en.active && prev_en.show_pk_strip && prev_en.display_left_marks == (std::array<wchar_t, 5>{L'O', L'X', L'O', L'-', L'-'}));
+    CHECK(prev_ar.active && prev_ar.right_to_left && prev_ar.display_right_marks == (std::array<wchar_t, 5>{L'-', L'-', L'O', L'X', L'O'}));
+}
+
 } // namespace
 
 int main() {
@@ -2229,6 +2296,7 @@ int main() {
         test_block46_rich_mod_browser_cards();
         test_block48_frontend_dashboard_polish();
         test_block50_password_overlay_polish();
+        test_block52_set_piece_and_pk_shootout_hud();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
