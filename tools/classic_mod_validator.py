@@ -76,7 +76,7 @@ SECRET_PATTERN = re.compile(
     rb"\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}|"
     rb"\bAIza[A-Za-z0-9_-]{30,}|"
     rb"(?i:(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
-    rb"aws_secret_access_key|password|passwd)[\"']?\s*[:=]\s*[\"']?[^\s\"',;<>]{8,})"
+    rb"aws_secret_access_key|password|passwd)[\"']?\s*[:=]\s*[\"']?[^\s\x00-\x1f\"',;<>]{8,})"
 )
 LAYERS = frozenset({"rules", "roster", "events", "dialogue", "sprites", "audio", "shader"})
 ASSET_MAPS = frozenset({"sprite_sheets", "audio_tracks", "scene_files"})
