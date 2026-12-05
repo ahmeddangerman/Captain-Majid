@@ -364,6 +364,29 @@ def run_shot_and_goal_differential_if_available(repo_root: pathlib.Path, build_d
     return _run_optional_6502_script(repo_root, build_dir, "check_shot_and_goal_original.py")
 
 
+def _run_unittest_gate(
+    repo_root: pathlib.Path,
+    build_dir: pathlib.Path,
+    script_name: str,
+    *,
+    timeout: int = 180,
+) -> str:
+    proc = run_step(
+        [
+            sys.executable,
+            repo_root / "tools" / script_name,
+            "--build-dir",
+            build_dir,
+        ],
+        cwd=repo_root,
+        timeout=timeout,
+    )
+    combined_lines = [ln.strip() for ln in f"{proc.stdout}\n{proc.stderr}".splitlines() if ln.strip()]
+    ran_line = next((ln for ln in reversed(combined_lines) if ln.startswith("Ran ")), "")
+    status_line = next((ln for ln in reversed(combined_lines) if ln == "OK" or ln.startswith("OK ")), "OK")
+    return f"{ran_line} ({status_line})" if ran_line else status_line
+
+
 def run_boundary_corners_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_boundary_and_corners_original.py")
 
@@ -657,6 +680,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         overall_ok = False
         summary_rows.append(("15. Boundary Restarts & Corners 6502", "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
         print(f"ERROR in 15. Boundary Restarts & Corners 6502: {exc}", file=sys.stderr)
+
+    # 16. CLI & Packager Parity (SDL + Win32)
+    def gate_cli_packager_parity() -> str:
+        detail = _run_unittest_gate(repo_root, build_dir, "test_cli_and_packager_parity.py", timeout=180)
+        print(f"  [cli] {detail}")
+        return detail
+
+    record("16. CLI & Packager Parity", gate_cli_packager_parity)
+
+    # 17. Campaign Intro, Duel Preview & Save Soak
+    def gate_campaign_duel_soak() -> str:
+        detail = _run_unittest_gate(repo_root, build_dir, "test_campaign_and_duel_host_soak.py", timeout=180)
+        print(f"  [campaign] {detail}")
+        return detail
+
+    record("17. Campaign & Duel Host Soak", gate_campaign_duel_soak)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
