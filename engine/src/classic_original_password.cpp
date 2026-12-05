@@ -9,7 +9,8 @@ constexpr std::array<std::uint8_t,8> magic{'C','M','J','P','W','D','0','1'};
 
 std::uint8_t compress(std::uint16_t experience,const ClassicOriginalPasswordContent& content) {
     std::size_t level=63;
-    while(experience<content.level_thresholds[level])--level;
+    while(level>0 && experience<content.level_thresholds[level])--level;
+    if(level>=content.level_thresholds.size())level=content.level_thresholds.size()-1u;
     const auto base=content.level_thresholds[level];
     const auto next=level==63?content.encoder_adjacent_cap_word:content.level_thresholds[level+1];
     const auto interval=static_cast<std::uint16_t>(unsigned(next)-unsigned(base));

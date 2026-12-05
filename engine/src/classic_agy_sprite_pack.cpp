@@ -96,12 +96,14 @@ std::uint32_t read_be32(const std::uint8_t* p) noexcept {
 std::uint32_t crc32_ieee(const std::uint8_t* data, std::size_t length) noexcept {
     static const std::array<std::uint32_t, 256> table = []() {
         std::array<std::uint32_t, 256> t{};
-        for (std::uint32_t i = 0; i < 256; ++i) {
-            std::uint32_t c = i;
+        for (std::size_t i = 0; i < t.size(); ++i) {
+            std::uint32_t c = static_cast<std::uint32_t>(i);
             for (int k = 0; k < 8; ++k) {
                 c = (c & 1u) ? (0xEDB88320u ^ (c >> 1u)) : (c >> 1u);
             }
-            t[i] = c;
+            if (i < t.size()) {
+                t[i] = c;
+            }
         }
         return t;
     }();

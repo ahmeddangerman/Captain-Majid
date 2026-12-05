@@ -159,7 +159,7 @@ ClassicPeriodResolution resolve_original_classic_period_end(
     }
     if (result.action == ClassicPeriodActionKind::start_penalty_shootout && original.penalty_start_random) {
         // Bank26:$95F5..$9602 samples the random byte after shootout setup.
-        result.penalty_first_kicker_side = *original.penalty_start_random & 128u ? 11u : 0u;
+        result.penalty_first_kicker_side = *original.penalty_start_random & 128u ? std::uint8_t{11} : std::uint8_t{0};
     }
     return result;
 }

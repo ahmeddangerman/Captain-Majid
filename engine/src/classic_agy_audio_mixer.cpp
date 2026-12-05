@@ -749,7 +749,11 @@ struct TriangleChannel {
             step_phase -= 1.0;
             step_index = (step_index + 1u) & 31u;
         }
-        return static_cast<float>(kTriangleWaveform[step_index]) * declick_gain;
+        const std::size_t safe_step = step_index & 31u;
+        if (safe_step >= 32u) {
+            return 0.0f;
+        }
+        return static_cast<float>(kTriangleWaveform[safe_step]) * declick_gain;
     }
 };
 

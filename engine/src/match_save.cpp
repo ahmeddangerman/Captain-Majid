@@ -480,7 +480,7 @@ void validate_runtime(const MatchRuntimeState& s) {
     throw std::invalid_argument("Invalid canonical one-two runner-only metadata");
    return;
   }
-  const bool flight=static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::ai_flight_ready);
+  const bool defense_flight=static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::ai_flight_ready);
   const bool unopposed=!count && (s.session.phase==FieldSessionPhase::field || pending_pass) && static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::ai_chosen);
   const bool player19_action3=unopposed && (static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::ai_chosen) && static_cast<unsigned>(m.stage)<=static_cast<unsigned>(MatchDefenseStage::ai_flight_arrived)) && s.session.action && s.session.action->action==3 && (s.session.current.clock.remaining==77 || s.session.current.clock.remaining==76) && m.ai_pass_target && ((s.session.current.field.ball_owner==19 && s.session.current.field.ball_x==77 && s.session.current.field.ball_y==134 && m.ai_pass_target->recipient==14 && (m.ai_pass_target->cell==78 || m.ai_pass_target->cell==54)) || (s.session.current.field.ball_owner==14 && s.session.current.field.ball_x==84 && s.session.current.field.ball_y==132 && s.session.current.clock.remaining==76 && m.ai_pass_target->recipient==19 && m.ai_pass_target->cell==6));
   const bool player17_action3=unopposed && s.session.action && s.session.action->action==3 && (s.session.current.clock.remaining==171 || s.session.current.clock.remaining==170) && m.ai_pass_target && ((s.session.current.field.ball_owner==17 && s.session.current.field.ball_x==94 && s.session.current.field.ball_y==104 && m.ai_pass_target->recipient==18 && (m.ai_pass_target->cell==88 || m.ai_pass_target->cell==76)) || (s.session.current.clock.remaining==170 && s.session.current.field.ball_owner==18 && s.session.current.field.ball_x==100 && s.session.current.field.ball_y==116 && m.ai_pass_target->recipient==17 && m.ai_pass_target->cell==27));
@@ -516,9 +516,9 @@ void validate_runtime(const MatchRuntimeState& s) {
    throw std::invalid_argument("Invalid one-two runner and return target");
   const bool observed_clock115_action3=unopposed && static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::ai_chosen) && static_cast<unsigned>(m.stage)<=static_cast<unsigned>(MatchDefenseStage::ai_flight_arrived) && s.session.action && s.session.action->action==3 && field.ball_owner==12 && field.ball_x==77 && field.ball_y==132 && (clock==115 || clock==114) && m.ai_pass_target && m.ai_pass_target->recipient==13 && (m.ai_pass_target->cell==30 || m.ai_pass_target->cell==18);
   const bool observed_action3=observed_clock115_action3 || m.one_two_runner.has_value() || player19_action3 || player17_action3 || interceptor_action3 || retry_player12_action3 || late_player12_action3 || player20_live_action3 || player20_goal_action3 || player19_live_action3 || player21_live_action3;
-  if((s.mode!=MatchTimingMode::provisional_demo && !original_pass) || (!unopposed && (flight ? (s.session.phase!=FieldSessionPhase::field && !pending_pass) : s.session.phase!=FieldSessionPhase::field_contact_pending)) ||
+  if((s.mode!=MatchTimingMode::provisional_demo && !original_pass) || (!unopposed && (defense_flight ? (s.session.phase!=FieldSessionPhase::field && !pending_pass) : s.session.phase!=FieldSessionPhase::field_contact_pending)) ||
      s.session.current.field.side!=11 || s.pass_stage!=MatchPassStage::none || !s.session.scheduling || (!count && !unopposed) || count>4 ||
-     (!pending_pass && (unopposed || flight ? s.session.current.field.selected_defenders!=0 : s.session.current.field.selected_defenders!=count)) ||
+     (!pending_pass && (unopposed || defense_flight ? s.session.current.field.selected_defenders!=0 : s.session.current.field.selected_defenders!=count)) ||
      static_cast<unsigned>(m.stage)>static_cast<unsigned>(MatchDefenseStage::ai_flight_arrived) || m.poll.cursor>count ||
      (static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::complete) && m.poll.cursor!=count) ||
      (m.stage==MatchDefenseStage::ai_chosen && (!s.session.action || !s.session.recovery || s.session.recovery->attack_subtype!=0)) ||
@@ -528,7 +528,7 @@ void validate_runtime(const MatchRuntimeState& s) {
      (m.ai_pass_target && (m.ai_pass_target->recipient<12 || m.ai_pass_target->recipient>21 || m.ai_pass_target->cell>=240)) ||
      (static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::ai_pass_handoff) && (!s.session.action || (s.session.action->action!=1 && !observed_action3))) ||
      (bool(m.ai_pass_distance)!=(static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::ai_pass_target_ready))) ||
-     (bool(m.ai_trajectory)!=flight) || (bool(m.ai_ball_cell)!=flight) ||
+     (bool(m.ai_trajectory)!=defense_flight) || (bool(m.ai_ball_cell)!=defense_flight) ||
      (m.ai_trajectory && (m.ai_trajectory->flags!=1 || *m.ai_ball_cell>=240 || !s.session.saved_ball_flight_flag)) ||
      (m.stage==MatchDefenseStage::ai_flight_arrived && *m.ai_ball_cell!=m.ai_pass_target->cell) ||
      (bool(m.attack_cost)!=(static_cast<unsigned>(m.stage)>=static_cast<unsigned>(MatchDefenseStage::attack_prepared))) ||
@@ -629,11 +629,13 @@ MatchRuntimeState load_match_save(std::istream& input,const MatchContentIdentity
  for(auto& byte:s.random_memory.bytes)byte=static_cast<std::uint8_t>(r.get(1));
  for(auto& known:s.random_memory.known)known=r.flag();
  s.mode=static_cast<MatchTimingMode>(r.get(1));s.demo_rng=static_cast<std::uint32_t>(r.get(4));s.pass_stage=static_cast<MatchPassStage>(r.get(1));
- if(r.flag()){MatchPassTarget t{};t.recipient=r.get(1);t.destination=r.get(1);t.counter=r.get(1);t.distance=r.get(1);s.pass_target=t;}
- if(r.flag()){MatchBallFraction f{};f.x=r.get(1);f.y=r.get(1);s.ball_fraction=f;}
- if(r.flag()){BallTrajectoryContext t{};t.x=r.get(2);t.y=r.get(2);t.vx=r.get(2);t.vy=r.get(2);t.direction=r.get(1);t.flags=r.get(1);s.pass_trajectory=t;}
- if(r.flag())s.pass_cell=static_cast<std::uint8_t>(r.get(1));
- if(version>=2 && r.flag()){MatchDefenseMenu m{};m.stage=static_cast<MatchDefenseStage>(r.get(1));m.poll.cursor=r.get(1);m.poll.flash_counter=r.get(1);for(auto& n:m.poll.defense.actions)n=r.get(1);for(auto& n:m.poll.defense.subtypes)n=r.get(1);m.poll.defense.blink=r.get(1);m.poll.defense.pressed=r.get(1);if(version>=4 && r.flag())m.attack_cost=static_cast<std::uint16_t>(r.get(2));if(version>=6 && r.flag()){MatchAiPassTarget t{};t.recipient=r.get(1);t.cell=r.get(1);m.ai_pass_target=t;}if(version>=8 && r.flag())m.ai_pass_distance=static_cast<std::uint8_t>(r.get(1));if(version>=9){m.defender_count=r.get(1);if(r.flag()){BallTrajectoryContext t{};t.x=r.get(2);t.y=r.get(2);t.vx=r.get(2);t.vy=r.get(2);t.direction=r.get(1);t.flags=r.get(1);m.ai_trajectory=t;}if(r.flag())m.ai_ball_cell=static_cast<std::uint8_t>(r.get(1));}else m.defender_count=s.session.current.field.selected_defenders;s.defense_menu=m;}
+ const auto u8=[&]{return static_cast<std::uint8_t>(r.get(1));};
+ const auto u16=[&]{return static_cast<std::uint16_t>(r.get(2));};
+ if(r.flag()){MatchPassTarget t{};t.recipient=u8();t.destination=u8();t.counter=u8();t.distance=u8();s.pass_target=t;}
+ if(r.flag()){MatchBallFraction f{};f.x=u8();f.y=u8();s.ball_fraction=f;}
+ if(r.flag()){BallTrajectoryContext t{};t.x=u16();t.y=u16();t.vx=u16();t.vy=u16();t.direction=u8();t.flags=u8();s.pass_trajectory=t;}
+ if(r.flag())s.pass_cell=u8();
+ if(version>=2 && r.flag()){MatchDefenseMenu m{};m.stage=static_cast<MatchDefenseStage>(r.get(1));m.poll.cursor=u8();m.poll.flash_counter=u8();for(auto& n:m.poll.defense.actions)n=u8();for(auto& n:m.poll.defense.subtypes)n=u8();m.poll.defense.blink=u8();m.poll.defense.pressed=u8();if(version>=4 && r.flag())m.attack_cost=u16();if(version>=6 && r.flag()){MatchAiPassTarget t{};t.recipient=u8();t.cell=u8();m.ai_pass_target=t;}if(version>=8 && r.flag())m.ai_pass_distance=u8();if(version>=9){m.defender_count=u8();if(r.flag()){BallTrajectoryContext t{};t.x=u16();t.y=u16();t.vx=u16();t.vy=u16();t.direction=u8();t.flags=u8();m.ai_trajectory=t;}if(r.flag())m.ai_ball_cell=u8();}else m.defender_count=s.session.current.field.selected_defenders;s.defense_menu=m;}
  if(version<3 && s.defense_menu && s.defense_menu->stage==MatchDefenseStage::ai_chosen)throw std::invalid_argument("Unsupported saved defense stage");
  if(version<4 && s.defense_menu && s.defense_menu->stage==MatchDefenseStage::attack_prepared)throw std::invalid_argument("Unsupported saved attack stage");
  if(version<5 && s.defense_menu && static_cast<unsigned>(s.defense_menu->stage)>static_cast<unsigned>(MatchDefenseStage::attack_prepared))throw std::invalid_argument("Unsupported saved clock stage");

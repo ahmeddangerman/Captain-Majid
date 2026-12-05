@@ -407,12 +407,14 @@ std::uint16_t compute_scaled_stat(
 
 constexpr std::array<std::uint32_t, 256> make_crc32_table() noexcept {
     std::array<std::uint32_t, 256> table{};
-    for (std::uint32_t i = 0; i < 256u; ++i) {
-        std::uint32_t c = i;
+    for (std::size_t i = 0; i < table.size(); ++i) {
+        std::uint32_t c = static_cast<std::uint32_t>(i);
         for (int bit = 0; bit < 8; ++bit) {
             c = ((c & 1u) != 0u) ? (0xEDB88320u ^ (c >> 1u)) : (c >> 1u);
         }
-        table[i] = c;
+        if (i < table.size()) {
+            table[i] = c;
+        }
     }
     return table;
 }

@@ -292,8 +292,8 @@ ActionMenuResult poll_classic_direct_keeper_menu(const PhaseSessionState& input,
     ActionMenuResult out{input};auto& s=out.state;auto& menu=*s.action;
     const auto buttons=pressed&15u;
     if(buttons) {
-        unsigned direction=0;while(!(buttons&(1u<<direction)))++direction;
-        const auto action=directions[direction];
+        unsigned direction=0;while(direction<3u && !(buttons&(1u<<direction)))++direction;
+        const auto action=direction<directions.size()?directions[direction]:std::uint8_t{255};
         if(action!=255) {
             if(action>=icons.size())throw std::invalid_argument("Direct keeper menu action is outside D548 icons");
             // D2D4's raw-type gate ignores this direction, not the whole

@@ -17,7 +17,7 @@ ClassicPenaltyKickerOrder complete_classic_penalty_kicker_order(const std::array
             throw std::invalid_argument("Penalty selections need five unique home outfield IDs");
         seen[id]=true;result.ids[count++]=id;
     }
-    for(std::uint8_t id=1;id<=10;++id)if(!seen[id])result.ids[count++]=id;
+    for(std::uint8_t id=1;id<=10;++id)if(!seen[id] && count<result.ids.size())result.ids[count++]=id;
     return result;
 }
 std::uint8_t classic_penalty_pair_index(std::uint8_t counter616) noexcept {
