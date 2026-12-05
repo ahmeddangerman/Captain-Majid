@@ -2818,6 +2818,85 @@ void test_block70_story_cutscene_vignette_card() {
     }
 }
 
+void test_block72_ergonomics_multipage_tactics_audio() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicHostStoryController story;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchFlowState flow{};
+    captain::ClassicMatchStats stats{};
+
+    // 1. Multi-page Story Cutscene stepping: page 1/2 (Tsubasa) -> page 2/2 (Misaki) -> close.
+    extras.set_preview_story_cutscene(true);
+    CHECK(extras.story_cutscene_page_count(story, flow) == 2u);
+    const auto p1 = extras.build_story_cutscene_view(
+        st, story, flow, captain::ClassicLanguage::english);
+    CHECK(p1.active && p1.page_index == 0u && p1.page_indicator == L"1/2");
+    CHECK(p1.speaker_name == L"Tsubasa Ozora");
+    CHECK(p1.speaker_on_display_left);
+
+    CHECK(extras.advance_story_cutscene_page(story, flow));
+    const auto p2 = extras.build_story_cutscene_view(
+        st, story, flow, captain::ClassicLanguage::english);
+    CHECK(p2.active && p2.page_index == 1u && p2.page_indicator == L"2/2");
+    CHECK(p2.speaker_name == L"Taro Misaki");
+    CHECK(!p2.speaker_on_display_left);
+
+    const auto p2_ar = extras.build_story_cutscene_view(
+        st, story, flow, captain::ClassicLanguage::arabic);
+    CHECK(p2_ar.active && p2_ar.right_to_left && p2_ar.page_index == 1u);
+    CHECK(p2_ar.speaker_name == L"\u062A\u0627\u0631\u0648 \u0645\u064A\u0633\u0627\u0643\u064A");
+
+    CHECK(!extras.advance_story_cutscene_page(story, flow));
+    CHECK(!extras.preview_story_cutscene() && extras.story_cutscene_page() == 0u);
+
+    // 2. Unified Tactics Tab cycling across LTR (EN/JA) vs Arabic RTL mirroring + Match Stats tab.
+    CHECK(extras.tactics_workspace_tab() == captain::ClassicTacticsWorkspaceTab::formation);
+    // Tab cycle always advances 0 -> 1 -> 2 -> 0 regardless of RTL.
+    CHECK(extras.step_tactics_workspace_tab(1, captain::ClassicLanguage::arabic, true) ==
+          captain::ClassicTacticsWorkspaceTab::substitution);
+    CHECK(extras.step_tactics_workspace_tab(1, captain::ClassicLanguage::arabic, true) ==
+          captain::ClassicTacticsWorkspaceTab::match_stats);
+    CHECK(extras.step_tactics_workspace_tab(1, captain::ClassicLanguage::arabic, true) ==
+          captain::ClassicTacticsWorkspaceTab::formation);
+
+    // LTR RB/E (+1) moves Formation -> Substitution -> Match Stats; LB/Q (-1) goes back.
+    CHECK(extras.step_tactics_workspace_tab(1, captain::ClassicLanguage::english, false) ==
+          captain::ClassicTacticsWorkspaceTab::substitution);
+    CHECK(extras.step_tactics_workspace_tab(-1, captain::ClassicLanguage::english, false) ==
+          captain::ClassicTacticsWorkspaceTab::formation);
+
+    // Arabic RTL mirrors shoulder/Q/E direction: LB/Q (-1) steps visually leftward Formation -> Substitution.
+    CHECK(extras.step_tactics_workspace_tab(-1, captain::ClassicLanguage::arabic, false) ==
+          captain::ClassicTacticsWorkspaceTab::substitution);
+    CHECK(extras.step_tactics_workspace_tab(-1, captain::ClassicLanguage::arabic, false) ==
+          captain::ClassicTacticsWorkspaceTab::match_stats);
+
+    const auto ms_tab = extras.build_match_stats_summary(
+        st, stats, flow, captain::ClassicLanguage::english, true);
+    CHECK(ms_tab.active && !ms_tab.is_halftime);
+
+    // 3. Unified menu & whistle audio feedback mapping (zero-alloc & silent under --no-audio).
+    CHECK(captain::ClassicHostOfflineExtras::audio_cue_for_host_feedback(
+              captain::ClassicHostFeedbackCue::tab_flip) ==
+          captain::ClassicAudioCue::menu_cursor);
+    CHECK(captain::ClassicHostOfflineExtras::audio_cue_for_host_feedback(
+              captain::ClassicHostFeedbackCue::whistle_kickoff) ==
+          captain::ClassicAudioCue::referee_whistle_short);
+    CHECK(captain::ClassicHostOfflineExtras::audio_cue_for_host_feedback(
+              captain::ClassicHostFeedbackCue::whistle_halftime) ==
+          captain::ClassicAudioCue::referee_whistle_long);
+
+    captain::ClassicAudioMixer mixer;
+    mixer.set_headless_silent(true);
+    captain::ClassicHostOfflineExtras::emit_host_feedback_audio(
+        mixer, captain::ClassicHostFeedbackCue::whistle_kickoff);
+    captain::ClassicHostOfflineExtras::emit_host_feedback_audio(
+        mixer, captain::ClassicHostFeedbackCue::tab_flip);
+    CHECK(mixer.is_headless_silent());
+}
+
 } // namespace
 
 int main() {
@@ -2858,6 +2937,7 @@ int main() {
         test_block66_action_menu_clash_card();
         test_block68_penalty_shootout_card();
         test_block70_story_cutscene_vignette_card();
+        test_block72_ergonomics_multipage_tactics_audio();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -1889,6 +1889,21 @@ struct ClassicStoryCutsceneView {
     ClassicStoryPortraitSlotView display_right_portrait{};
 };
 
+enum class ClassicTacticsWorkspaceTab : std::uint8_t {
+    formation = 0,
+    substitution = 1,
+    match_stats = 2
+};
+
+enum class ClassicHostFeedbackCue : std::uint8_t {
+    menu_cursor = 0,
+    menu_confirm = 1,
+    menu_cancel = 2,
+    tab_flip = 3,
+    whistle_kickoff = 4,
+    whistle_halftime = 5
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2897,7 +2912,103 @@ public:
     void set_preview_pk_shootout(bool enabled) noexcept { preview_pk_shootout_ = enabled; }
 
     bool preview_story_cutscene() const noexcept { return preview_story_cutscene_; }
-    void set_preview_story_cutscene(bool enabled) noexcept { preview_story_cutscene_ = enabled; }
+    void set_preview_story_cutscene(bool enabled) noexcept {
+        preview_story_cutscene_ = enabled;
+        if (!enabled) {
+            story_cutscene_page_ = 0u;
+        }
+    }
+
+    std::size_t story_cutscene_page() const noexcept { return story_cutscene_page_; }
+    void set_story_cutscene_page(std::size_t page) noexcept { story_cutscene_page_ = page; }
+
+    std::size_t story_cutscene_page_count(
+        const ClassicHostStoryController& story,
+        const ClassicMatchFlowState& flow) const noexcept {
+        const auto& script = story.script();
+        const ClassicStoryScene* chosen_scene = nullptr;
+        if (flow.stage == ClassicMatchFlowStage::interval) {
+            for (const auto& sc : script.scenes) {
+                if (sc.scene_id == "halftime_talk" || sc.scene_id == "starter_halftime") {
+                    chosen_scene = &sc;
+                    break;
+                }
+            }
+        }
+        if (chosen_scene == nullptr && !script.entry_scene_id.empty()) {
+            for (const auto& sc : script.scenes) {
+                if (sc.scene_id == script.entry_scene_id) {
+                    chosen_scene = &sc;
+                    break;
+                }
+            }
+        }
+        if (chosen_scene == nullptr && !script.scenes.empty()) {
+            chosen_scene = &script.scenes.front();
+        }
+        return chosen_scene != nullptr ? std::max<std::size_t>(chosen_scene->lines.size(), 1u) : std::size_t{1u};
+    }
+
+    bool advance_story_cutscene_page(
+        const ClassicHostStoryController& story,
+        const ClassicMatchFlowState& flow) noexcept {
+        const std::size_t total = story_cutscene_page_count(story, flow);
+        if (story_cutscene_page_ + 1u < total) {
+            ++story_cutscene_page_;
+            return true;
+        }
+        story_cutscene_page_ = 0u;
+        preview_story_cutscene_ = false;
+        return false;
+    }
+
+    void close_story_cutscene() noexcept {
+        story_cutscene_page_ = 0u;
+        preview_story_cutscene_ = false;
+    }
+
+    ClassicTacticsWorkspaceTab tactics_workspace_tab() const noexcept {
+        return tactics_workspace_tab_;
+    }
+
+    void set_tactics_workspace_tab(ClassicTacticsWorkspaceTab tab) noexcept {
+        tactics_workspace_tab_ = tab;
+    }
+
+    ClassicTacticsWorkspaceTab step_tactics_workspace_tab(
+        int physical_delta,
+        ClassicLanguage lang,
+        bool is_cycle_key = false) noexcept {
+        int eff = physical_delta;
+        if (!is_cycle_key && is_classic_rtl(lang)) {
+            eff = -physical_delta;
+        }
+        const int cur = static_cast<int>(tactics_workspace_tab_);
+        const int next = ((cur + (eff >= 0 ? 1 : -1)) % 3 + 3) % 3;
+        tactics_workspace_tab_ = static_cast<ClassicTacticsWorkspaceTab>(next);
+        return tactics_workspace_tab_;
+    }
+
+    static constexpr ClassicAudioCue audio_cue_for_host_feedback(ClassicHostFeedbackCue feedback) noexcept {
+        switch (feedback) {
+        case ClassicHostFeedbackCue::menu_confirm:
+            return ClassicAudioCue::menu_confirm;
+        case ClassicHostFeedbackCue::menu_cancel:
+            return ClassicAudioCue::menu_cancel;
+        case ClassicHostFeedbackCue::whistle_kickoff:
+            return ClassicAudioCue::referee_whistle_short;
+        case ClassicHostFeedbackCue::whistle_halftime:
+            return ClassicAudioCue::referee_whistle_long;
+        case ClassicHostFeedbackCue::menu_cursor:
+        case ClassicHostFeedbackCue::tab_flip:
+        default:
+            return ClassicAudioCue::menu_cursor;
+        }
+    }
+
+    static void emit_host_feedback_audio(ClassicAudioMixer& mixer, ClassicHostFeedbackCue feedback) {
+        mixer.play_sfx(audio_cue_for_host_feedback(feedback), false);
+    }
 
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
@@ -3320,7 +3431,8 @@ public:
         const MatchRuntimeState& state,
         const ClassicMatchStats& stats,
         const ClassicMatchFlowState& flow,
-        ClassicLanguage lang) const {
+        ClassicLanguage lang,
+        bool force_active = false) const {
         ClassicMatchStatsSummaryView out{};
         const bool rtl = is_classic_rtl(lang);
         out.right_to_left = rtl;
@@ -3332,7 +3444,7 @@ public:
         const bool fulltime_active =
             flow.stage == ClassicMatchFlowStage::finished ||
             session.phase == FieldSessionPhase::match_result_pending;
-        if (!halftime_active && !fulltime_active && !preview_match_stats_) {
+        if (!halftime_active && !fulltime_active && !preview_match_stats_ && !force_active) {
             return out;
         }
         out.active = true;
@@ -4464,6 +4576,8 @@ private:
     bool preview_action_menu_ = false;
     bool preview_pk_shootout_ = false;
     bool preview_story_cutscene_ = false;
+    std::size_t story_cutscene_page_ = 0u;
+    ClassicTacticsWorkspaceTab tactics_workspace_tab_ = ClassicTacticsWorkspaceTab::formation;
     std::uint8_t wing_focus_ = 0u;
     bool offside_trap_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
@@ -6671,10 +6785,11 @@ inline ClassicStoryCutsceneView ClassicHostOfflineExtras::build_story_cutscene_v
 
     const ClassicDialogueLine* chosen_line = nullptr;
     if (chosen_scene != nullptr && !chosen_scene->lines.empty()) {
-        chosen_line = &chosen_scene->lines.front();
+        const std::size_t page_idx = std::min(story_cutscene_page_, chosen_scene->lines.size() - 1u);
+        chosen_line = &chosen_scene->lines[page_idx];
         out.scene_id = chosen_scene->scene_id;
         out.background_key = chosen_scene->background_key;
-        out.page_index = 0u;
+        out.page_index = page_idx;
         out.page_count = std::max<std::size_t>(chosen_scene->lines.size(), 1u);
     } else {
         out.scene_id = "kickoff_intro";
