@@ -3445,7 +3445,7 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             )
             self.assertEqual(ready_rep["status"], "ready")
             self.assertTrue(ready_rep["ready"])
-            self.assertEqual(len(ready_rep["checks"]), 4)
+            self.assertEqual(len(ready_rep["checks"]), 5)
 
             # Extreme speed triggers non-blocking warnings
             warn_rep = studio.build_pre_export_readiness_report(
@@ -3473,6 +3473,59 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertEqual(blocked_rep["status"], "blocked")
             self.assertFalse(blocked_rep["ready"])
             self.assertTrue(any("missing_readiness_scene" in a for a in blocked_rep["action_items"]))
+
+    def test_block83_story_dialogue_fit_and_mod_asset_footprint(self):
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        kit_fit = studio.preview_story_dialogue_fit(kit_dir / "story_pack.json")
+        self.assertTrue(kit_fit["ok"])
+        self.assertTrue(kit_fit["fits_cleanly"], kit_fit)
+        self.assertGreaterEqual(kit_fit["checked_lines"], 2)
+
+        long_fit = studio.preview_story_dialogue_fit(
+            speaker={"ar": "كابتن ماجد بطل البطولة الذهبية الطويل", "en": "Super Long Captain Name", "ja": "長すぎるキャプテン翼の選手名"},
+            text={
+                "ar": "في هذه المباراة النهائية الحاسمة يجب أن نتعاون جميعا ونمرر الكرة بسرعة نحو الجناح الأيمن ثم نسدد الضربة اللولبية الخارقة نحو المرمى قبل صافرة الحكم الأخير",
+                "en": "In this decisive championship final we must work together, pass swiftly down the right wing, weave past every defender, and launch a decisive Drive Shot before the referee blows the final whistle!",
+                "ja": "この決勝戦では全員で協力して右サイドを素早く突破し、すべてのディフェンダーをかわしてから試合終了のホイッスルが鳴る前に必ずドライブシュートを決めなければならないのだ！",
+            },
+            choices=[
+                {
+                    "choice_id": "long_c",
+                    "label": {
+                        "ar": "انطلق بسرعة نحو المرمى وسدد الضربة اللولبية",
+                        "en": "Sprint down the wing and fire Drive Shot now",
+                        "ja": "サイドを突破してドライブシュートを撃つ",
+                    },
+                }
+            ],
+        )
+        self.assertFalse(long_fit["fits_cleanly"])
+        self.assertGreaterEqual(len(long_fit["overflow_lines"]), 3)
+        self.assertGreaterEqual(len(long_fit["long_choices"]), 3)
+        self.assertGreaterEqual(len(long_fit["speaker_warnings"]), 3)
+        self.assertTrue(bool(long_fit["recommended_split_hint"]))
+
+        # Read-only footprint check on clean examples/classic_mod_kit
+        kit_fp = studio.inspect_exported_mod_footprint(kit_dir)
+        self.assertTrue(kit_fp["ok"], kit_fp["formatted_report"])
+        self.assertEqual(kit_fp["file_count"], 13)
+        self.assertGreaterEqual(kit_fp["json_file_count"], 5)
+        self.assertEqual(kit_fp["wav_file_count"], 2)
+        self.assertEqual(kit_fp["error_count"], 0)
+
+        # Corrupt WAV & invalid shader preset detection in isolated temp workspace
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / "bad_fp_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Footprint WS", preset_id="classic_mod_kit")
+            (ws / "audio_pack" / "blip.wav").write_bytes(b"NOT_A_VALID_RIFF_WAVE")
+            (ws / "shader_preset.json").write_text('{"id": "unknown_shader_xyz"}', encoding="utf-8")
+            bad_fp = studio.inspect_exported_mod_footprint(ws)
+            self.assertFalse(bad_fp["ok"])
+            codes = {f["code"] for f in bad_fp["findings"]}
+            self.assertIn("INVALID_AUDIO_WAV_HEADER", codes)
+            self.assertIn("INVALID_SHADER_PRESET", codes)
+            rep = studio.build_pre_export_readiness_report(ws)
+            self.assertEqual(rep["status"], "blocked")
 
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
@@ -5105,6 +5158,59 @@ class QtSmokeTests(unittest.TestCase):
             blk = window.run_pre_export_readiness(ws)
             self.assertEqual(blk["status"], "blocked")
             self.assertFalse(blk["ready"])
+
+    def test_qt_block83_story_fit_simulator_and_footprint_button(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        self.assertEqual(window.exporter_tab.footprint_button.text(), "Asset Footprint")
+
+        fit_scene = window.scene_tab.preview_dialogue_fit()
+        self.assertTrue(fit_scene["ok"])
+        self.assertIn("Story Line-Fit", window.scene_tab.story_fit_label.text())
+
+        overflow_story = {
+            "entry_scene_id": "s_fit",
+            "scenes": [
+                {
+                    "scene_id": "s_fit",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Tsubasa", "ar": "ماجد", "ja": "翼"},
+                            "body": {
+                                "en": "Word " * 35,
+                                "ar": "كلمة " * 35,
+                                "ja": "長文テスト文字列 " * 15,
+                            },
+                            "choices": [
+                                {
+                                    "choice_id": "c1",
+                                    "label": {
+                                        "en": "Very long English branching choice label",
+                                        "ar": "خيار عربي طويل جدا يتجاوز حد الزر",
+                                        "ja": "とても長い選択肢ボタンのテキスト",
+                                    },
+                                    "next_scene_id": "",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        sim_dlg = window.open_story_simulator(overflow_story, language="ar", show=False)
+        sw = sim_dlg.simulator_widget
+        sim_fit = sw.current_dialogue_fit_report()
+        self.assertFalse(sim_fit["fits_cleanly"])
+        self.assertGreaterEqual(len(sim_fit["overflow_lines"]), 1)
+        self.assertGreaterEqual(len(sim_fit["long_choices"]), 1)
+        self.assertIn("REVIEW", sw.dialogue_fit_label.text())
+
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / "qt_fp_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Qt Footprint", preset_id="classic_mod_kit")
+            fp = window.inspect_mod_footprint(ws)
+            self.assertTrue(fp["ok"])
+            self.assertIn("Asset Footprint", window.exporter_tab.report.toPlainText())
 
 
 if __name__ == "__main__":

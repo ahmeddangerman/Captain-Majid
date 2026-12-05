@@ -493,6 +493,8 @@ class Editor(QMainWindow):
         self.restore_draft_button.clicked.connect(lambda: self.restore_draft_snapshot())
         self.pre_export_readiness_button = QPushButton("Pre-Export Readiness")
         self.pre_export_readiness_button.clicked.connect(lambda: self.run_pre_export_readiness())
+        self.footprint_button = QPushButton("Asset Footprint")
+        self.footprint_button.clicked.connect(lambda: self.inspect_mod_footprint())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -509,6 +511,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.save_draft_button)
         mod_actions.addWidget(self.restore_draft_button)
         mod_actions.addWidget(self.pre_export_readiness_button)
+        mod_actions.addWidget(self.footprint_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -1951,6 +1954,19 @@ class Editor(QMainWindow):
         self.script_diagnostics.setStyleSheet(
             "color: #9e2a2b" if res["status"] == "blocked" else "color: #16523c"
         )
+        self.status.setText(res["summary"])
+        return res
+
+    def inspect_mod_footprint(self, mod_dir=None):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        routes, _cues = self.effective_audio_config()
+        res = studio.inspect_exported_mod_footprint(
+            eff_mod if (eff_mod and Path(eff_mod).is_dir()) else self.build_classic_mod_project(),
+            shader_preset=(self.shader_preset.currentData() or None) if not (eff_mod and Path(eff_mod).is_dir()) else None,
+            audio_routes=routes or None,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
         self.status.setText(res["summary"])
         return res
 

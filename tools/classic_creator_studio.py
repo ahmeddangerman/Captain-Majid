@@ -11120,7 +11120,7 @@ def compute_mod_balance_delta_table(
         if eff_project is None and (mod_root / "manifest.json").is_file():
             try:
                 eff_project = import_classic_mod_bundle(mod_root)["project"]
-            except (ValidationError, OSError):
+            except (ValidationError, OSError, ValueError):
                 eff_project = None
 
     normalized_rules = normalize_and_clamp_rules_config(eff_rules, strict=False)["rules"]
@@ -12149,6 +12149,28 @@ def build_pre_export_readiness_report(
         "action": "Tune Rival AI stance/pressure in Campaign Bracket Designer." if ai_status != "pass" else "Stage AI profiles complete.",
     })
 
+    # 5. Bundle size, WAV audio header & shader footprint
+    footprint = inspect_exported_mod_footprint(
+        mod_root if mod_root is not None else eff_project,
+        audio_routes=audio_routes,
+    )
+    if footprint["error_count"] > 0:
+        f_status = "error"
+    elif footprint["warning_count"] > 0:
+        f_status = "warnings"
+    else:
+        f_status = "pass"
+    for ff in footprint["findings"]:
+        if ff["severity"] in ("error", "warning"):
+            action_items.append(f"[Footprint] {ff['message']}")
+    checks.append({
+        "id": "asset_footprint",
+        "label": "Bundle & Audio/Shader Footprint",
+        "status": f_status,
+        "detail": footprint["summary"],
+        "action": "Verify WAV headers and asset size budget." if f_status != "pass" else "Footprint & audio/shader headers clean.",
+    })
+
     if any(c["status"] == "error" for c in checks):
         overall = "blocked"
     elif any(c["status"] == "warnings" for c in checks):
@@ -12182,6 +12204,346 @@ def build_pre_export_readiness_report(
             "configured_stages": configured_ai,
             "clamped_stages": clamped_ai_count,
         },
+        "asset_footprint": footprint,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def preview_story_dialogue_fit(
+    story_source: StudioProject | SceneDocument | dict[str, Any] | str | Path | None = None,
+    *,
+    speaker: str | dict[str, str] | None = None,
+    text: str | dict[str, str] | None = None,
+    choices: list[Any] | tuple[Any, ...] | None = None,
+    languages: tuple[str, ...] | list[str] = LANGUAGES,
+) -> dict[str, Any]:
+    """Simulate Classic 960x720 / 1200x760 split-box dialogue, speaker, and choice button fit across AR/EN/JA."""
+    # Classic host box budgets (JA CJK glyphs are wider than AR/EN glyphs).
+    line_col_budget = {"ar": 36, "en": 36, "ja": 20}
+    speaker_col_budget = {"ar": MAX_CLASSIC_HUD_NAME_COLUMNS, "en": MAX_CLASSIC_HUD_NAME_COLUMNS, "ja": 10}
+    choice_col_budget = {"ar": 22, "en": 22, "ja": 12}
+    max_lines_per_page = 3
+
+    items_to_check: list[dict[str, Any]] = []
+    if speaker is not None or text is not None or choices is not None:
+        sp_map = speaker if isinstance(speaker, dict) else {l: str(speaker or "") for l in languages}
+        tx_map = text if isinstance(text, dict) else {l: str(text or "") for l in languages}
+        ch_list = []
+        for idx, ch in enumerate(choices or ()):
+            if isinstance(ch, dict):
+                lbl = ch.get("label") or ch.get("text") or {}
+                ch_list.append({"choice_id": str(ch.get("choice_id") or ch.get("id") or f"choice_{idx}"), "label": lbl})
+            else:
+                ch_list.append({"choice_id": f"choice_{idx}", "label": {l: str(ch) for l in languages}})
+        items_to_check.append({
+            "scene_id": "live_preview",
+            "line_index": 0,
+            "speaker": sp_map,
+            "body": tx_map,
+            "choices": ch_list,
+        })
+    elif story_source is not None:
+        if isinstance(story_source, SceneDocument):
+            sc_dict = story_source.to_dict()
+            sid = str(sc_dict.get("id", "scene"))
+            for lidx, cue in enumerate(sc_dict.get("dialogue_cues") or ()):
+                items_to_check.append({
+                    "scene_id": sid,
+                    "line_index": lidx,
+                    "speaker": cue.get("speaker") or {},
+                    "body": cue.get("text") or {},
+                    "choices": cue.get("choices") or (),
+                })
+        else:
+            _entry, raw_nodes, _is_proj, _explicit = _collect_story_nodes_from_source(story_source)
+            for node in raw_nodes:
+                sid = str(node.get("id", "scene"))
+                for lidx, raw_ln in enumerate(node.get("lines") or ()):
+                    if not isinstance(raw_ln, dict):
+                        continue
+                    items_to_check.append({
+                        "scene_id": sid,
+                        "line_index": lidx,
+                        "speaker": raw_ln.get("speaker") or {},
+                        "body": raw_ln.get("body") or raw_ln.get("text") or {},
+                        "choices": raw_ln.get("choices") or (),
+                    })
+
+    overflow_lines: list[dict[str, Any]] = []
+    long_choices: list[dict[str, Any]] = []
+    speaker_warnings: list[dict[str, Any]] = []
+    per_language: dict[str, dict[str, int]] = {
+        lang: {"checked_lines": 0, "overflow_lines": 0, "checked_choices": 0, "long_choices": 0, "speaker_warnings": 0}
+        for lang in languages
+    }
+
+    def _split_hint(raw_text: str, max_cols: int) -> str:
+        words = raw_text.split()
+        if not words:
+            return ""
+        page1: list[str] = []
+        used = 0
+        limit = max_cols * max_lines_per_page
+        for w in words:
+            wcols = _visible_display_columns(w)
+            if used + wcols + (1 if page1 else 0) <= limit:
+                page1.append(w)
+                used += wcols + (1 if len(page1) > 1 else 0)
+            else:
+                break
+        if page1 and len(page1) < len(words):
+            split_word = words[len(page1)]
+            return f"Split into 2 pages before '{split_word}' (<= {max_cols} cols x {max_lines_per_page} lines/page)."
+        return f"Shorten or add explicit line break (<= {max_cols} cols x {max_lines_per_page} lines)."
+
+    checked_lines = 0
+    checked_choices = 0
+    for item in items_to_check:
+        sid = item["scene_id"]
+        lidx = int(item["line_index"])
+        for lang in languages:
+            max_cols = line_col_budget.get(lang, 36)
+            max_spk = speaker_col_budget.get(lang, MAX_CLASSIC_HUD_NAME_COLUMNS)
+            max_ch = choice_col_budget.get(lang, 22)
+
+            sp_raw = str((item["speaker"] or {}).get(lang, "") if isinstance(item["speaker"], dict) else "").strip()
+            if sp_raw:
+                sp_cols = _visible_display_columns(sp_raw)
+                if sp_cols > max_spk:
+                    per_language[lang]["speaker_warnings"] += 1
+                    speaker_warnings.append({
+                        "scene_id": sid,
+                        "line_index": lidx,
+                        "lang": lang,
+                        "speaker": sp_raw,
+                        "cols": sp_cols,
+                        "max_speaker_cols": max_spk,
+                    })
+
+            tx_raw = str((item["body"] or {}).get(lang, "") if isinstance(item["body"], dict) else "").strip()
+            if tx_raw:
+                checked_lines += 1
+                per_language[lang]["checked_lines"] += 1
+                explicit_lines = tx_raw.splitlines() or [tx_raw]
+                wrapped_lines = 0
+                for ln in explicit_lines:
+                    ln_cols = max(1, _visible_display_columns(ln))
+                    wrapped_lines += max(1, (ln_cols + max_cols - 1) // max_cols)
+                total_cols = _visible_display_columns(tx_raw)
+                if wrapped_lines > max_lines_per_page or total_cols > max_cols * max_lines_per_page:
+                    hint = _split_hint(tx_raw, max_cols)
+                    per_language[lang]["overflow_lines"] += 1
+                    overflow_lines.append({
+                        "scene_id": sid,
+                        "line_index": lidx,
+                        "lang": lang,
+                        "rtl": lang == "ar",
+                        "text": tx_raw,
+                        "cols": total_cols,
+                        "lines_needed": wrapped_lines,
+                        "max_cols": max_cols,
+                        "max_lines": max_lines_per_page,
+                        "recommended_split_hint": hint,
+                    })
+
+            for cidx, ch in enumerate(item.get("choices") or ()):
+                if not isinstance(ch, dict):
+                    continue
+                lbl_map = ch.get("label") or ch.get("text") or {}
+                lbl_raw = str(lbl_map.get(lang, "") if isinstance(lbl_map, dict) else lbl_map).strip()
+                if lbl_raw:
+                    checked_choices += 1
+                    per_language[lang]["checked_choices"] += 1
+                    ch_cols = _visible_display_columns(lbl_raw)
+                    if ch_cols > max_ch:
+                        per_language[lang]["long_choices"] += 1
+                        long_choices.append({
+                            "scene_id": sid,
+                            "line_index": lidx,
+                            "choice_id": str(ch.get("choice_id") or ch.get("id") or f"choice_{cidx}"),
+                            "lang": lang,
+                            "rtl": lang == "ar",
+                            "label": lbl_raw,
+                            "cols": ch_cols,
+                            "max_choice_cols": max_ch,
+                        })
+
+    fits_cleanly = not overflow_lines and not long_choices and not speaker_warnings
+    top_hint = (
+        overflow_lines[0]["recommended_split_hint"]
+        if overflow_lines
+        else (
+            f"Shorten choice '{long_choices[0]['label']}' ({long_choices[0]['cols']}/{long_choices[0]['max_choice_cols']} cols)."
+            if long_choices
+            else "All story lines, speakers & choices fit Classic 960x720 / 1200x760 boxes cleanly."
+        )
+    )
+    summary = (
+        f"Story Line-Fit [{'PASS' if fits_cleanly else 'REVIEW'}]: "
+        f"{checked_lines} line(s), {checked_choices} choice(s) checked · "
+        f"{len(overflow_lines)} overflow line(s), {len(long_choices)} long choice(s), {len(speaker_warnings)} speaker warning(s)."
+    )
+    return {
+        "ok": True,
+        "non_blocking": True,
+        "fits_cleanly": fits_cleanly,
+        "checked_lines": checked_lines,
+        "checked_choices": checked_choices,
+        "overflow_lines": overflow_lines,
+        "long_choices": long_choices,
+        "speaker_warnings": speaker_warnings,
+        "recommended_split_hint": top_hint,
+        "per_language": per_language,
+        "summary": summary,
+    }
+
+
+def inspect_exported_mod_footprint(
+    mod_dir_or_project: StudioProject | str | Path | None = None,
+    *,
+    max_total_mb: float = 32.0,
+    max_wav_mb: float = 8.0,
+    shader_preset: str | dict | None = None,
+    audio_routes: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read-only inspector for bundle KB/MB footprint, JSON count, audio WAV headers, and shader preset sanity."""
+    findings: list[dict[str, str]] = []
+
+    def _emit(severity: str, code: str, path: str, message: str):
+        findings.append({"severity": severity, "code": code, "path": path, "message": message})
+
+    mod_root: Path | None = None
+    eff_project: StudioProject | None = None
+    if isinstance(mod_dir_or_project, StudioProject):
+        eff_project = mod_dir_or_project
+    elif mod_dir_or_project is not None:
+        mod_root = Path(mod_dir_or_project)
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod directory does not exist: {mod_dir_or_project}")
+
+    file_count = 0
+    json_count = 0
+    wav_count = 0
+    image_count = 0
+    total_bytes = 0
+    oversized_wavs: list[dict[str, Any]] = []
+    invalid_wavs: list[dict[str, str]] = []
+
+    if mod_root is not None:
+        hashes, _excluded = _collect_pack_hashes(mod_root)
+        file_count = len(hashes)
+        for rel, meta in sorted(hashes.items()):
+            fsize = int(meta["size"])
+            total_bytes += fsize
+            low = rel.lower()
+            if low.endswith(".json"):
+                json_count += 1
+            elif low.endswith(".wav"):
+                wav_count += 1
+                wpath = mod_root.joinpath(*rel.split("/"))
+                try:
+                    inspect_wav_metadata(wpath)
+                except ValidationError as exc:
+                    invalid_wavs.append({"path": rel, "message": str(exc)})
+                    _emit("error", "INVALID_AUDIO_WAV_HEADER", rel, f"Invalid WAV '{rel}': {exc}")
+                if fsize > int(max_wav_mb * 1024 * 1024):
+                    oversized_wavs.append({"path": rel, "bytes": fsize})
+                    _emit("warning", "OVERSIZED_WAV_FILE", rel, f"WAV '{rel}' ({fsize / (1024 * 1024):.2f} MB) exceeds {max_wav_mb:.1f} MB limit")
+            elif low.endswith((".png", ".bmp", ".jpg", ".jpeg", ".gif")):
+                image_count += 1
+
+        if (mod_root / "audio_pack" / "audio_manifest.json").is_file() or (mod_root / "audio_manifest.json").is_file():
+            ares = validate_audio_pack_files(mod_root)
+            for aerr in ares.get("errors", ()):
+                ep = str(aerr.get("path", "audio_manifest.json"))
+                msg = str(aerr.get("message", "Audio manifest error"))
+                if not any(f["path"] == ep and f["code"] == "INVALID_AUDIO_WAV_HEADER" for f in findings):
+                    _emit("error", "AUDIO_MANIFEST_INVALID", ep, msg)
+    elif eff_project is not None:
+        staged = getattr(eff_project, "_staged_assets", None) or {}
+        file_count = 4 + len(staged)
+        json_count = 4
+        for sp_rel, sp_bytes in staged.items():
+            bsize = len(sp_bytes)
+            total_bytes += bsize
+            if sp_rel.lower().endswith(".wav"):
+                wav_count += 1
+                try:
+                    inspect_wav_metadata(sp_bytes)
+                except ValidationError as exc:
+                    invalid_wavs.append({"path": sp_rel, "message": str(exc)})
+                    _emit("error", "INVALID_AUDIO_WAV_HEADER", sp_rel, f"Invalid staged WAV '{sp_rel}': {exc}")
+
+    if isinstance(audio_routes, dict):
+        for cid, spec in sorted(audio_routes.items()):
+            if isinstance(spec, dict) and spec.get("wav_bytes") is not None:
+                wb = bytes(spec["wav_bytes"])
+                try:
+                    inspect_wav_metadata(wb)
+                except ValidationError as exc:
+                    invalid_wavs.append({"path": str(cid), "message": str(exc)})
+                    _emit("error", "INVALID_AUDIO_WAV_HEADER", str(cid), f"Invalid routed WAV '{cid}': {exc}")
+                if len(wb) > int(max_wav_mb * 1024 * 1024):
+                    oversized_wavs.append({"path": str(cid), "bytes": len(wb)})
+                    _emit("warning", "OVERSIZED_WAV_FILE", str(cid), f"Routed WAV '{cid}' exceeds {max_wav_mb:.1f} MB limit")
+
+    # Shader preset parameter sanity
+    eff_shader = shader_preset
+    shader_norm = None
+    if eff_shader is None and mod_root is not None and (mod_root / "shader_preset.json").is_file():
+        try:
+            eff_shader = json.loads((mod_root / "shader_preset.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            _emit("error", "INVALID_SHADER_PRESET", "shader_preset.json", f"Invalid shader_preset.json: {exc}")
+            eff_shader = None
+    if eff_shader is not None:
+        renderer_mod = _import_tool_sibling("classic_scene_renderer")
+        try:
+            shader_norm = renderer_mod.normalize_shader_preset(eff_shader)
+            scan = float(shader_norm.get("scanline_strength", 0.0) or 0.0)
+            mask = float(shader_norm.get("mask_strength", 0.0) or 0.0)
+            if scan > 0.85 or mask > 0.85:
+                _emit(
+                    "warning",
+                    "EXTREME_SHADER_PARAMS",
+                    "shader_preset.json",
+                    f"Shader scanline/mask strength ({scan:.2f}/{mask:.2f}) > 0.85 may obscure Arabic diacritics.",
+                )
+        except Exception as exc:
+            _emit("error", "INVALID_SHADER_PRESET", "shader_preset.json", f"Shader preset invalid: {exc}")
+
+    total_kb = round(total_bytes / 1024.0, 2)
+    total_mb = round(total_bytes / (1024.0 * 1024.0), 4)
+    if total_mb > max_total_mb:
+        _emit("warning", "BUNDLE_FOOTPRINT_OVERSIZED", ".", f"Bundle size {total_mb:.2f} MB exceeds {max_total_mb:.1f} MB recommendation.")
+
+    error_count = sum(1 for f in findings if f["severity"] == "error")
+    warning_count = sum(1 for f in findings if f["severity"] == "warning")
+    summary = (
+        f"Asset Footprint [{'PASS' if error_count == 0 else 'ISSUES'}]: "
+        f"{file_count} file(s) ({json_count} JSON, {wav_count} WAV, {image_count} image(s)), "
+        f"{total_kb:.1f} KB ({total_mb:.3f} MB) · {error_count} error(s), {warning_count} warning(s)."
+    )
+    lines = [summary]
+    for ff in findings:
+        lines.append(f"[{ff['severity'].upper()}:{ff['code']}] {ff['path']}: {ff['message']}")
+    return {
+        "ok": error_count == 0,
+        "valid": error_count == 0,
+        "file_count": file_count,
+        "json_file_count": json_count,
+        "wav_file_count": wav_count,
+        "image_file_count": image_count,
+        "total_bytes": total_bytes,
+        "total_kb": total_kb,
+        "total_mb": total_mb,
+        "oversized_wavs": oversized_wavs,
+        "invalid_wavs": invalid_wavs,
+        "shader_preset": shader_norm,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "findings": findings,
         "summary": summary,
         "formatted_report": "\n".join(lines),
     }
@@ -13540,6 +13902,11 @@ def _qt_types():
             self.rtl_live_banner.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.rtl_live_banner.setStyleSheet("border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; color: #f6eedc;")
             right_layout.addWidget(self.rtl_live_banner)
+            self.story_fit_label = QLabel("Story Line-Fit: ready")
+            self.story_fit_label.setTextFormat(Qt.PlainText)
+            self.story_fit_label.setWordWrap(True)
+            self.story_fit_label.setStyleSheet("border: 1px solid #385366; background: #0e1c29; padding: 3px 8px; color: #9ee0cf;")
+            right_layout.addWidget(self.story_fit_label)
 
             self.dialogue_labels = {}
             for lang in LANGUAGES:
@@ -13654,6 +14021,14 @@ def _qt_types():
             self.scrubber.setValue(min(tick, self.scrubber.maximum()))
             self._refresh_story_flowchart_card()
 
+        def preview_dialogue_fit(self) -> dict[str, Any]:
+            doc = self.selected_document()
+            rep = preview_story_dialogue_fit(doc if doc is not None else self.controller.project)
+            self.story_fit_label.setText(rep["summary"] + " · " + rep["recommended_split_hint"])
+            tint = "#9ee0cf" if rep["fits_cleanly"] else "#ffbe6f"
+            self.story_fit_label.setStyleSheet(f"border: 1px solid #385366; background: #0e1c29; padding: 3px 8px; color: {tint};")
+            return rep
+
         def select_scene(self, *args):
             self.timer.stop()
             self.play_button.setText("Play")
@@ -13674,6 +14049,7 @@ def _qt_types():
                 self.fx_indicator_label.setText("FX: Steady")
                 self.fx_indicator_label.setStyleSheet("padding: 2px 6px; border: 1px solid #385366; background: #10202e;")
                 self.rtl_live_banner.clear()
+                self.story_fit_label.setText("Story Line-Fit: —")
                 self.tick_spinbox.blockSignals(True)
                 self.tick_spinbox.setRange(0, 0)
                 self.tick_spinbox.setValue(0)
@@ -13754,6 +14130,7 @@ def _qt_types():
             self.tick_spinbox.setValue(snapshot["tick"])
             self.tick_spinbox.blockSignals(False)
             self.update_rendered_thumbnail(snapshot["tick"])
+            self.preview_dialogue_fit()
 
         def _on_tick_spinbox(self, value):
             if self.scrubber.value() != value:
@@ -15117,6 +15494,7 @@ def _qt_types():
             self.balance_comparator_button = self.button("Balance Pacing Diff", lambda: self.compare_balance_pacing(), preview_bar)
             self.cross_ref_button = self.button("Cross-Ref Check", lambda: self.run_cross_reference_check(), preview_bar)
             self.pre_export_readiness_button = self.button("Pre-Export Readiness", lambda: self.run_pre_export_readiness(), preview_bar)
+            self.footprint_button = self.button("Asset Footprint", lambda: self.inspect_mod_footprint(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -15745,6 +16123,21 @@ def _qt_types():
                 campaign_bracket=self.campaign_bracket_stages or None,
                 audio_routes=routes or None,
                 review_rows=review_tab.review_widget.rows() if review_tab is not None else None,
+            )
+            self.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def inspect_mod_footprint(self, mod_dir=None):
+            eff_mod = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            routes = self.audio_routes_config()
+            shader = self.shader_preset_combo.currentData() or None
+            res = inspect_exported_mod_footprint(
+                eff_mod if (eff_mod and Path(eff_mod).is_dir()) else self.prepared_project(),
+                shader_preset=shader if not (eff_mod and Path(eff_mod).is_dir()) else None,
+                audio_routes=routes or None,
             )
             self.report.setPlainText(res["formatted_report"])
             self.window.statusBar().showMessage(res["summary"])
@@ -19874,6 +20267,11 @@ def _qt_types():
             self.choices_layout = QHBoxLayout(self.choices_group)
             layout.addWidget(self.choices_group)
 
+            self.dialogue_fit_label = QLabel("Story Line-Fit: checking…")
+            self.dialogue_fit_label.setWordWrap(True)
+            self.dialogue_fit_label.setStyleSheet("padding: 4px 6px; border: 1px solid #385366; background: #0e1c29; color: #9ee0cf;")
+            layout.addWidget(self.dialogue_fit_label)
+
             self.warnings_label = QLabel("No missing text or broken branch targets detected.")
             self.warnings_label.setWordWrap(True)
             self.warnings_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
@@ -19925,6 +20323,17 @@ def _qt_types():
             lang = self.lang_combo.currentData() or "ar"
             self.simulator.choose(choice_ref, language=lang)
             return self._render_current()
+
+        def current_dialogue_fit_report(self) -> dict[str, Any]:
+            if self.last_view is None:
+                return preview_story_dialogue_fit(speaker="", text="", choices=())
+            lang = self.lang_combo.currentData() or "ar"
+            return preview_story_dialogue_fit(
+                speaker={lang: self.last_view.get("speaker", "")},
+                text={lang: self.last_view.get("text", "")},
+                choices=[{"choice_id": c["choice_id"], "label": {lang: c["label"]}} for c in self.last_view.get("choices", ())],
+                languages=(lang,),
+            )
 
         def _render_current(self) -> dict[str, Any] | None:
             if self.simulator is None:
@@ -19983,6 +20392,10 @@ def _qt_types():
                     indent=2,
                 )
             )
+            fit = self.current_dialogue_fit_report()
+            tint = "#9ee0cf" if fit["fits_cleanly"] else "#ffbe6f"
+            self.dialogue_fit_label.setText(fit["summary"] + " · " + fit["recommended_split_hint"])
+            self.dialogue_fit_label.setStyleSheet(f"padding: 4px 6px; border: 1px solid #385366; background: #0e1c29; color: {tint};")
             return view
 
     class StoryFlowSimulatorDialog(QDialog):
@@ -20724,6 +21137,7 @@ def _qt_types():
                                             ("Compare Classic vs Custom Balance Pacing", "", self.compare_mod_balance_pacing),
                                             ("Validate Cross-Layer References", "", self.run_cross_reference_check),
                                             ("Pre-Export Readiness Report", "", self.run_pre_export_readiness),
+                                            ("Inspect Mod Asset Footprint", "", self.inspect_mod_footprint),
                                             ("Save Opt-In Draft Snapshot…", "", self.save_draft_snapshot),
                                             ("Restore Opt-In Draft Snapshot…", "", self.restore_draft_snapshot),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
@@ -21333,6 +21747,9 @@ def _qt_types():
 
         def run_pre_export_readiness(self, mod_dir=None):
             return self.exporter_tab.run_pre_export_readiness(mod_dir=mod_dir)
+
+        def inspect_mod_footprint(self, mod_dir=None):
+            return self.exporter_tab.inspect_mod_footprint(mod_dir=mod_dir)
 
         def save_draft_snapshot(self, workspace_dir=None, *, notes: str = ""):
             target = workspace_dir

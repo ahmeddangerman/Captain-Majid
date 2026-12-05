@@ -1884,6 +1884,30 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_asset_footprint_inspector(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_fp_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Rebirth Footprint", preset_id="classic_mod_kit")
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.footprint_button.text(), "Asset Footprint")
+            ok_fp = window.inspect_mod_footprint(ws)
+            self.assertTrue(ok_fp["ok"])
+            self.assertEqual(ok_fp["wav_file_count"], 2)
+
+            (ws / "audio_pack" / "whistle.wav").write_bytes(b"CORRUPT_AUDIO")
+            bad_fp = window.inspect_mod_footprint(ws)
+            self.assertFalse(bad_fp["ok"])
+            self.assertIn("INVALID_AUDIO_WAV_HEADER", window.script_diagnostics.text())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
