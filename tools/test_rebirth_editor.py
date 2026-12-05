@@ -2052,6 +2052,40 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_backup_pruner_and_cup_tier_filter(self):
+        import json
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_b93_ws"
+            ws.mkdir()
+            target = ws / "rules.json"
+            for i in range(4):
+                target.write_text(json.dumps({"rev": i}), encoding="utf-8")
+                studio.backup_studio_file(target)
+
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.manage_backups_button.text(), "Manage Backups")
+            pruned = window.manage_backups(ws, keep_count=2)
+            self.assertTrue(pruned["ok"])
+            self.assertEqual(pruned["kept_count"], 2)
+            self.assertEqual(pruned["removed_count"], 2)
+            self.assertIn("Backup Pruner", window.script_diagnostics.text())
+
+            wy = window.filter_campaign_stages_by_tier(
+                "World Youth",
+                stages=[{"stage_id": 0}, {"stage_id": 14}, {"stage_id": 28}],
+            )
+            self.assertEqual(wy["matched_count"], 1)
+            self.assertEqual(window.stage_index.value(), 28)
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

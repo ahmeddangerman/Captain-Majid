@@ -3907,6 +3907,61 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertFalse(bad_pcm["ok"])
             self.assertEqual(bad_pcm["invalid_wav_count"], 1)
 
+    def test_block93_backup_pruner_and_campaign_cup_tier_filter(self):
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        with self.assertRaises(studio.ValidationError):
+            studio.prune_studio_backups(kit_dir, keep_count=2)
+
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / "backup_ws"
+            ws.mkdir()
+            target_json = ws / "story_pack.json"
+            for i in range(5):
+                target_json.write_text(json.dumps({"rev": i, "pad": "x" * 20}), encoding="utf-8")
+                studio.backup_studio_file(target_json)
+
+            with self.assertRaises(studio.ValidationError):
+                studio.prune_studio_backups(ws, keep_count=0)
+
+            listed = studio.list_studio_backups(ws)
+            self.assertEqual(len(listed), 5)
+
+            dry = studio.prune_studio_backups(ws, keep_count=2, dry_run=True)
+            self.assertTrue(dry["ok"])
+            self.assertEqual(dry["kept_count"], 2)
+            self.assertEqual(dry["removed_count"], 3)
+            self.assertGreater(dry["freed_bytes"], 0)
+            self.assertEqual(len(studio.list_studio_backups(ws)), 5)
+
+            applied = studio.prune_studio_backups(ws, keep_count=2, dry_run=False)
+            self.assertEqual(applied["kept_count"], 2)
+            self.assertEqual(applied["removed_count"], 3)
+            self.assertGreater(applied["freed_bytes"], 0)
+            self.assertEqual(len(studio.list_studio_backups(ws)), 2)
+
+        # Campaign Cup-Tier filter across all 5 canonical tiers
+        sample_stages = [
+            {"stage_id": 0, "opponent_team_id": 2},
+            {"stage_id": 6, "opponent_team_id": 8},
+            {"stage_id": 13, "opponent_team_id": 15},
+            {"stage_id": 19, "opponent_team_id": 22},
+            {"stage_id": 26, "opponent_team_id": 31},
+        ]
+        all_res = studio.filter_campaign_stages_by_tier(sample_stages, "All")
+        self.assertEqual(all_res["matched_count"], 5)
+        for tier_name, expected_sid in (
+            ("Rio Cup", 0),
+            ("High School", 6),
+            ("Nationals", 13),
+            ("Europe Tour", 19),
+            ("World Youth", 26),
+        ):
+            tres = studio.filter_campaign_stages_by_tier(sample_stages, tier_name)
+            self.assertEqual(tres["matched_count"], 1)
+            self.assertEqual(tres["stages"][0]["stage_id"], expected_sid)
+        with self.assertRaises(studio.ValidationError):
+            studio.filter_campaign_stages_by_tier(sample_stages, "unknown_cup")
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -5726,6 +5781,36 @@ class QtSmokeTests(unittest.TestCase):
         self.assertEqual(pcm["valid_wav_count"], 2)
         self.assertIn("Hz", window.audio_pack_tab.editor_widget.preview_label.text())
         self.assertIn("ms", window.audio_pack_tab.editor_widget.preview_label.text())
+
+    def test_qt_block93_backup_pruner_and_campaign_cup_tier_filter(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        tiered_stages = [
+            {**studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[0], "stage_id": 0, "unlock_after_stage_id": None},
+            {**studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[1], "stage_id": 7, "unlock_after_stage_id": 0},
+            {**studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES[2], "stage_id": 27, "unlock_after_stage_id": 7},
+        ]
+        dlg = window.open_campaign_bracket_designer(tiered_stages, show=False)
+        bw = dlg.bracket_widget
+        self.assertEqual(bw.stage_tree.topLevelItemCount(), 3)
+        f_wy = bw.filter_by_tier("World Youth")
+        self.assertEqual(f_wy["matched_count"], 1)
+        self.assertEqual(bw.stage_tree.topLevelItemCount(), 1)
+        bw.filter_by_tier("All")
+        self.assertEqual(bw.stage_tree.topLevelItemCount(), 3)
+
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / "qt_prune_ws"
+            ws.mkdir()
+            target = ws / "rules.json"
+            for i in range(4):
+                target.write_text(json.dumps({"rev": i}), encoding="utf-8")
+                studio.backup_studio_file(target)
+            res = window.manage_backups(ws, keep_count=2)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["kept_count"], 2)
+            self.assertEqual(res["removed_count"], 2)
+            self.assertIn("Backup Pruner", window.exporter_tab.report.toPlainText())
 
 
 if __name__ == "__main__":

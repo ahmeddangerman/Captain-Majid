@@ -6962,9 +6962,55 @@ def _sorted_matching_backups(target: Path, bdir: Path) -> list[Path]:
 def list_studio_backups(target_path: str | Path,
                         *,
                         backup_dir: str | Path | None = None) -> list[dict[str, Any]]:
-    """List timestamped rolling backups for `target_path`, newest first."""
+    """List timestamped rolling backups for `target_path` (file or workspace directory), newest first."""
     target = Path(target_path)
     _reject_links(target)
+    if target.is_dir():
+        bdir = Path(backup_dir) if backup_dir is not None else (target / STUDIO_BACKUP_DIR_NAME)
+        _reject_links(bdir)
+        if not bdir.is_dir():
+            return []
+        entries: list[tuple[str, str, dict[str, Any]]] = []
+        for entry in bdir.iterdir():
+            if entry.is_symlink():
+                raise ValidationError(f"Refusing symlink inside backup directory: {entry}")
+            if entry.is_file():
+                m = _BACKUP_NAME_RE.fullmatch(entry.name)
+                if m is None:
+                    continue
+                entries.append((
+                    m.group("stamp"),
+                    m.group("seq"),
+                    {
+                        "path": str(entry),
+                        "filename": entry.name,
+                        "stem": m.group("stem"),
+                        "suffix": m.group("suffix"),
+                        "timestamp": m.group("stamp"),
+                        "seq": int(m.group("seq")),
+                        "size": entry.stat().st_size,
+                        "kind": "file",
+                    },
+                ))
+            elif entry.is_dir() and re.fullmatch(r"\d{8}T\d{6}Z", entry.name):
+                dir_bytes = sum(p.stat().st_size for p in entry.rglob("*") if p.is_file() and not p.is_symlink())
+                entries.append((
+                    entry.name,
+                    "00",
+                    {
+                        "path": str(entry),
+                        "filename": entry.name,
+                        "stem": entry.name,
+                        "suffix": "",
+                        "timestamp": entry.name,
+                        "seq": 0,
+                        "size": dir_bytes,
+                        "kind": "snapshot_dir",
+                    },
+                ))
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in entries]
+
     bdir = _backup_directory_for(target, backup_dir)
     _reject_links(bdir)
     out: list[dict[str, Any]] = []
@@ -6981,6 +7027,95 @@ def list_studio_backups(target_path: str | Path,
             "size": path.stat().st_size,
         })
     return out
+
+
+def prune_studio_backups(target_path: str | Path,
+                         *,
+                         keep_count: int = 3,
+                         backup_dir: str | Path | None = None,
+                         dry_run: bool = False) -> dict[str, Any]:
+    """Safely prune older `.studio_backups/` snapshots while retaining latest `keep_count >= 1` entries."""
+    _require(
+        isinstance(keep_count, int) and not isinstance(keep_count, bool) and keep_count >= 1,
+        f"keep_count must be an integer >= 1 (got {keep_count!r})",
+    )
+    target = Path(target_path)
+    _reject_links(target)
+    examples_root = (Path(__file__).resolve().parent.parent / "examples").resolve(strict=False)
+    _require(
+        not target.resolve(strict=False).is_relative_to(examples_root),
+        f"Refusing to prune backups inside examples/: {target}",
+    )
+
+    if target.is_dir():
+        bdir = Path(backup_dir) if backup_dir is not None else (target / STUDIO_BACKUP_DIR_NAME)
+    else:
+        bdir = _backup_directory_for(target, backup_dir)
+    _reject_links(bdir)
+    if not bdir.is_dir():
+        return {
+            "ok": True,
+            "backup_dir": str(bdir),
+            "keep_count": keep_count,
+            "dry_run": bool(dry_run),
+            "kept_count": 0,
+            "removed_count": 0,
+            "freed_bytes": 0,
+            "kept": [],
+            "removed": [],
+            "summary": f"Backup Pruner: no {STUDIO_BACKUP_DIR_NAME} directory found at {bdir}.",
+        }
+    _require(
+        not bdir.resolve(strict=False).is_relative_to(examples_root),
+        f"Refusing to prune backup directory inside examples/: {bdir}",
+    )
+
+    items = list_studio_backups(target, backup_dir=bdir)
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for entry in items:
+        gkey = (str(entry.get("kind", "file")), str(entry.get("stem", "")), str(entry.get("suffix", "")))
+        groups.setdefault(gkey, []).append(entry)
+
+    bdir_resolved = bdir.resolve()
+    kept: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    freed_bytes = 0
+
+    for _gkey, group_items in sorted(groups.items()):
+        group_items.sort(key=lambda item: (str(item.get("timestamp", "")), int(item.get("seq", 0))), reverse=True)
+        for idx, entry in enumerate(group_items):
+            p = Path(entry["path"])
+            _reject_links(p)
+            _require(p.resolve().is_relative_to(bdir_resolved), f"Backup path escapes {bdir}: {p}")
+            if idx < keep_count:
+                kept.append(entry)
+                continue
+            freed_bytes += int(entry.get("size", 0))
+            removed.append(entry)
+            if not dry_run:
+                if p.is_dir():
+                    shutil.rmtree(p)
+                elif p.is_file():
+                    p.unlink()
+
+    summary = (
+        f"Backup Pruner [{'DRY-RUN' if dry_run else 'APPLIED'}]: "
+        f"kept {len(kept)} latest snapshot(s) (keep_count={keep_count}), "
+        f"{'would remove' if dry_run else 'removed'} {len(removed)} older snapshot(s), "
+        f"freed {freed_bytes} byte(s)."
+    )
+    return {
+        "ok": True,
+        "backup_dir": str(bdir),
+        "keep_count": keep_count,
+        "dry_run": bool(dry_run),
+        "kept_count": len(kept),
+        "removed_count": len(removed),
+        "freed_bytes": freed_bytes,
+        "kept": kept,
+        "removed": removed,
+        "summary": summary,
+    }
 
 
 def restore_studio_backup(target_path: str | Path,
@@ -9733,6 +9868,72 @@ CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES: tuple[dict[str, Any], ...] = (
         "cutscene_id": "",
     },
 )
+
+
+CLASSIC_CAMPAIGN_CUP_TIERS: tuple[dict[str, Any], ...] = (
+    {"id": "all", "label": "All", "min_stage": 0, "max_stage": 33},
+    {"id": "rio_cup", "label": "Rio Cup", "min_stage": 0, "max_stage": 5},
+    {"id": "high_school", "label": "High School", "min_stage": 6, "max_stage": 12},
+    {"id": "nationals", "label": "Nationals", "min_stage": 13, "max_stage": 18},
+    {"id": "europe_tour", "label": "Europe Tour", "min_stage": 19, "max_stage": 25},
+    {"id": "world_youth", "label": "World Youth", "min_stage": 26, "max_stage": 33},
+)
+
+
+def classic_campaign_cup_tier_for_stage(stage_id: int) -> dict[str, Any]:
+    """Return canonical Cup Tier spec for 0-based stage index (0..33), matching classic_campaign_cup_index."""
+    sid = max(0, min(33, int(stage_id)))
+    for tier in CLASSIC_CAMPAIGN_CUP_TIERS:
+        if tier["id"] == "all":
+            continue
+        if int(tier["min_stage"]) <= sid <= int(tier["max_stage"]):
+            return dict(tier)
+    return dict(CLASSIC_CAMPAIGN_CUP_TIERS[-1])
+
+
+def filter_campaign_stages_by_tier(
+    stages: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    tier: str = "all",
+) -> dict[str, Any]:
+    """Filter campaign stage dicts by Cup Tier (`All`, `Rio Cup`, `High School`, `Nationals`, `Europe Tour`, `World Youth`)."""
+    raw_tier = str(tier or "all").strip().lower().replace("-", "_").replace(" ", "_")
+    matched_tier = None
+    for spec in CLASSIC_CAMPAIGN_CUP_TIERS:
+        lbl_norm = spec["label"].lower().replace("-", "_").replace(" ", "_")
+        if raw_tier in (spec["id"], lbl_norm):
+            matched_tier = spec
+            break
+    _require(
+        matched_tier is not None,
+        f"Unknown campaign cup tier {tier!r}; expected one of: {', '.join(t['label'] for t in CLASSIC_CAMPAIGN_CUP_TIERS)}",
+    )
+
+    out_stages: list[dict[str, Any]] = []
+    for st in (stages or ()):
+        if not isinstance(st, dict):
+            continue
+        sid = int(st.get("stage_id", st.get("stage_index", 0)) or 0)
+        tier_info = classic_campaign_cup_tier_for_stage(sid)
+        if matched_tier["id"] != "all" and tier_info["id"] != matched_tier["id"]:
+            continue
+        copy_st = copy.deepcopy(st)
+        copy_st["cup_tier_id"] = tier_info["id"]
+        copy_st["cup_tier_label"] = tier_info["label"]
+        out_stages.append(copy_st)
+
+    summary = (
+        f"Campaign Cup Tier [{matched_tier['label']}]: "
+        f"{len(out_stages)}/{len(list(stages or ()))} stage(s) matched."
+    )
+    return {
+        "ok": True,
+        "tier_id": matched_tier["id"],
+        "tier_label": matched_tier["label"],
+        "total_stages": len(list(stages or ())),
+        "matched_count": len(out_stages),
+        "stages": out_stages,
+        "summary": summary,
+    }
 
 
 def validate_campaign_schedule_graph(stages: list[dict[str, Any]] | tuple[dict[str, Any], ...],
@@ -22255,9 +22456,15 @@ def _qt_types():
             self.validate_button.clicked.connect(lambda: self.validate_bracket())
             self.apply_button = QPushButton("Apply Bracket to Workspace")
             self.apply_button.clicked.connect(lambda: self.apply_bracket())
+            self.tier_filter_combo = QComboBox()
+            for tspec in CLASSIC_CAMPAIGN_CUP_TIERS:
+                self.tier_filter_combo.addItem(tspec["label"], tspec["id"])
+            self.tier_filter_combo.currentIndexChanged.connect(lambda *_: self.validate_bracket())
             top.addWidget(self.load_default_button)
             top.addWidget(self.validate_button)
             top.addWidget(self.apply_button)
+            top.addWidget(QLabel("Cup Tier:"))
+            top.addWidget(self.tier_filter_combo)
             top.addStretch()
             layout.addLayout(top)
 
@@ -22396,8 +22603,10 @@ def _qt_types():
             report = validate_campaign_schedule_graph(self.stages_list())
             self.last_validation = report
             reachable_set = set(report["reachable_ids"])
+            active_tier = str(self.tier_filter_combo.currentData() or "all")
+            filtered = filter_campaign_stages_by_tier(report["stages"], active_tier)
             self.stage_tree.clear()
-            for st in report["stages"]:
+            for st in filtered["stages"]:
                 rn = st["rival_name"]
                 rival_disp = f"{rn['en']} / {rn['ar']} / {rn['ja']}"
                 pre_disp = "root" if st["unlock_after_stage_id"] is None else f"#{st['unlock_after_stage_id']}"
@@ -22418,12 +22627,20 @@ def _qt_types():
                     "YES" if st["stage_id"] in reachable_set else "NO",
                 ])
                 row.setData(0, Qt.UserRole, st["stage_id"])
-            self.status_label.setText(report["formatted_report"])
+            self.status_label.setText(f"{report['formatted_report']}\n{filtered['summary']}")
             if report["valid"]:
                 self.status_label.setStyleSheet("padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
             else:
                 self.status_label.setStyleSheet("padding: 6px; border: 1px solid #d9534f; background: #4a1919; color: #ffd8dc;")
             return report
+
+        def filter_by_tier(self, tier: str = "all") -> dict[str, Any]:
+            tinfo = filter_campaign_stages_by_tier(self.stages_list(), tier)
+            idx = self.tier_filter_combo.findData(tinfo["tier_id"])
+            if idx >= 0:
+                self.tier_filter_combo.setCurrentIndex(idx)
+            self.validate_bracket()
+            return tinfo
 
         def apply_bracket(self) -> dict[str, Any] | None:
             report = self.validate_bracket()
@@ -22673,6 +22890,7 @@ def _qt_types():
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Export Verification Audit Bundle…", "", self.export_audit_bundle),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
+                                            ("Manage Backups / Prune Old…", "", self.manage_backups),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
                 if shortcut:
@@ -23431,6 +23649,22 @@ def _qt_types():
                     return None
                 target_path = chosen
             return restore_studio_backup(target_path, backup_path)
+
+        def manage_backups(self, target_path=None, *, keep_count: int = 3, dry_run: bool = False):
+            target = target_path
+            if target is None or isinstance(target, bool):
+                candidate = self.exporter_tab.last_exported_pack
+                if candidate is not None and Path(candidate).is_dir():
+                    target = candidate
+                else:
+                    chosen = QFileDialog.getExistingDirectory(self, "Choose workspace folder with .studio_backups/")
+                    if not chosen:
+                        return None
+                    target = chosen
+            res = prune_studio_backups(target, keep_count=keep_count, dry_run=dry_run)
+            self.exporter_tab.report.setPlainText(res["summary"] + f"\nBackup Dir: {res['backup_dir']}")
+            self.statusBar().showMessage(res["summary"])
+            return res
 
         def confirm_delete(self, message):
             return QMessageBox.question(self, "Delete", message, QMessageBox.Yes | QMessageBox.No,

@@ -352,6 +352,10 @@ class Editor(QMainWindow):
         self.stage_ai_move_freq_pct.setRange(0, 300)
         self.stage_ai_move_freq_pct.setValue(100)
         self.stage_ai_move_freq_pct.valueChanged.connect(self.edited)
+        self.stage_tier_filter = QComboBox()
+        for tspec in studio.CLASSIC_CAMPAIGN_CUP_TIERS:
+            self.stage_tier_filter.addItem(tspec["label"], tspec["id"])
+        self.stage_tier_filter.activated.connect(lambda *_: self.filter_campaign_stages_by_tier())
         ai_row.addWidget(QLabel("Rival AI Stance"))
         ai_row.addWidget(self.stage_ai_stance)
         ai_row.addWidget(QLabel("Pressure %"))
@@ -360,6 +364,8 @@ class Editor(QMainWindow):
         ai_row.addWidget(self.stage_ai_gk_bias)
         ai_row.addWidget(QLabel("Move Freq %"))
         ai_row.addWidget(self.stage_ai_move_freq_pct)
+        ai_row.addWidget(QLabel("Cup Tier"))
+        ai_row.addWidget(self.stage_tier_filter)
         ai_row.addStretch()
         form_layout.addLayout(ai_row)
 
@@ -507,6 +513,8 @@ class Editor(QMainWindow):
         self.export_audit_bundle_button.clicked.connect(lambda: self.export_audit_bundle())
         self.audio_pcm_button = QPushButton("Audio PCM Card")
         self.audio_pcm_button.clicked.connect(lambda: self.inspect_audio_pack_pcm())
+        self.manage_backups_button = QPushButton("Manage Backups")
+        self.manage_backups_button.clicked.connect(lambda: self.manage_backups())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -529,6 +537,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.new_starter_mod_button)
         mod_actions.addWidget(self.export_audit_bundle_button)
         mod_actions.addWidget(self.audio_pcm_button)
+        mod_actions.addWidget(self.manage_backups_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -2138,6 +2147,33 @@ class Editor(QMainWindow):
         )
         self.script_diagnostics.setText(res["formatted_report"])
         self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
+    def manage_backups(self, target_path=None, *, keep_count=3, dry_run=False):
+        target = target_path or self.last_exported_mod_dir
+        if target is None or isinstance(target, bool):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose workspace folder with .studio_backups/", str(ROOT))
+            if not chosen:
+                return None
+            target = chosen
+        res = studio.prune_studio_backups(target, keep_count=keep_count, dry_run=dry_run)
+        self.script_diagnostics.setText(res["summary"] + f"\nBackup Dir: {res['backup_dir']}")
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def filter_campaign_stages_by_tier(self, tier=None, *, stages=None):
+        eff_tier = tier if isinstance(tier, str) and tier else (self.stage_tier_filter.currentData() or "all")
+        tidx = self.stage_tier_filter.findData(eff_tier)
+        if tidx >= 0:
+            self.stage_tier_filter.setCurrentIndex(tidx)
+        src_stages = stages if stages is not None else (self.campaign_bracket_stages or studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+        res = studio.filter_campaign_stages_by_tier(src_stages, eff_tier)
+        if res["stages"]:
+            self.stage_index.setValue(int(res["stages"][0].get("stage_id", 0)))
+        self.script_diagnostics.setText(res["summary"])
+        self.script_diagnostics.setStyleSheet("color: #16523c")
         self.status.setText(res["summary"])
         return res
 
