@@ -1446,6 +1446,205 @@ void test_settings_card_audio_persistence_and_replay_clip_meta() {
     std::filesystem::remove_all(base, ec);
 }
 
+void test_duel_action_overlay_and_34stage_campaign_loop() {
+    ++g_groups;
+
+    // 1. ClassicDuelActionOverlay across live phases, --duel-preview, goal celebration, and Arabic RTL mirroring.
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicHostStoryController story;
+    captain::MatchRuntimeState state{};
+    state.session.phase = captain::FieldSessionPhase::control_ready;
+    state.session.current.field.side = 0u;
+    state.session.current.field.ball_owner = 10u;
+    state.session.current.field.roster[10] = {10u, 14u, 720u};
+    state.session.current.field.roster[11] = {1u, 12u, 640u};
+    state.session.current.field.roster[12] = {18u, 11u, 510u};
+
+    CHECK(!extras.duel_overlay().build_snapshot(state, captain::ClassicLanguage::english).active);
+    extras.mutable_duel_overlay().set_preview_enabled(true);
+    const auto prev_en = extras.duel_overlay().build_snapshot(state, captain::ClassicLanguage::english);
+    const auto prev_ar = extras.duel_overlay().build_snapshot(state, captain::ClassicLanguage::arabic);
+    const auto prev_ja = extras.duel_overlay().build_snapshot(state, captain::ClassicLanguage::japanese);
+    CHECK(prev_en.active && prev_ar.active && prev_ja.active);
+    CHECK(prev_en.is_special_move && !prev_en.special_move_badge.empty());
+    CHECK(!prev_en.right_to_left && prev_ar.right_to_left && !prev_ja.right_to_left);
+    CHECK(prev_en.display_left.is_attacker && !prev_en.display_left.mirror_horizontal);
+    CHECK(!prev_en.display_right.is_attacker && prev_en.display_right.mirror_horizontal);
+    // In Arabic RTL, active attacker stands on the leading right edge and mirrors inward (mirror_horizontal == true).
+    CHECK(prev_ar.display_right.is_attacker && prev_ar.display_right.mirror_horizontal);
+    CHECK(!prev_ar.display_left.is_attacker && !prev_ar.display_left.mirror_horizontal);
+    CHECK(prev_ar.display_right.lv_label.find(L"14") != std::wstring::npos);
+
+    const auto surf_l = story.render_portrait_surface(prev_ar.display_left.portrait, captain::ClassicPixelFormat::bgra8888, 2, nullptr);
+    const auto surf_r = story.render_portrait_surface(prev_ar.display_right.portrait, captain::ClassicPixelFormat::bgra8888, 2, nullptr);
+    CHECK(!surf_l.empty() && !surf_r.empty() && surf_l.width == 48 && surf_r.width == 48);
+
+    // Live field encounter + special move + goal celebration header.
+    extras.mutable_duel_overlay().set_preview_enabled(false);
+    state.session.phase = captain::FieldSessionPhase::field_contact_compared;
+    state.session.recovery = captain::RecoveryContext{};
+    state.session.recovery->opposing_player = 12u;
+    state.session.recovery->attack_subtype = 64u;
+    state.session.action = captain::ActionContext{};
+    state.session.action->action = 0u;
+    state.session.action->power = 240u;
+    state.session.area_contact = captain::AreaContactContext{};
+    state.session.area_contact->defender_power = 160u;
+    const auto clash = extras.duel_overlay().build_snapshot(state, captain::ClassicLanguage::english);
+    CHECK(clash.active && clash.is_special_move && !clash.is_keeper_duel);
+    CHECK(clash.display_left.slot_id == 10u && clash.display_right.slot_id == 12u);
+    CHECK(clash.left_power_pct == 60u);
+
+    state.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    const auto goal_ja = extras.duel_overlay().build_snapshot(state, captain::ClassicLanguage::japanese);
+    CHECK(goal_ja.active && goal_ja.goal_celebration && !goal_ja.goal_header.empty());
+
+    // 2. ClassicCampaignLoopController JSON persistence, CMJPWD01 generation, and 34-stage loop.
+    const auto base = std::filesystem::temp_directory_path() / "cmj_block30_campaign_loop_test";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+
+    captain::ClassicOriginalPasswordContent pwd{};
+    for (unsigned i = 0; i < 64u; ++i) {
+        pwd.level_thresholds[i] = static_cast<std::uint16_t>(100u * i);
+        pwd.permutation[i] = static_cast<std::uint8_t>((7u * i + 3u) % 64u);
+    }
+    pwd.encoder_adjacent_cap_word = 6400u;
+    pwd.checksum_bias = 0x555u;
+    pwd.mode_threshold = 1u;
+    pwd.restored_mode = 5u;
+    pwd.confirmation_marker = 64u;
+    for (unsigned i = 0; i < 18u; ++i) {
+        pwd.packed_offsets[i] = static_cast<std::uint8_t>((6u * i) / 8u);
+        pwd.caret_positions[i] = static_cast<std::uint8_t>(10u * i);
+        pwd.output_positions[i] = static_cast<std::uint8_t>(200u - 2u * i);
+    }
+    pwd.movement_raw.fill(1u);
+    pwd.movement_raw[0] = 0u;
+
+    captain::ShotContent shot{};
+    auto prog = std::make_shared<captain::ClassicProgressionContent>();
+    for (unsigned i = 0; i < 64u; ++i) prog->levels.thresholds[i] = static_cast<std::uint16_t>(100u * i);
+    for (std::size_t row = 0; row < 3u; ++row)
+        for (std::size_t s = 0; s < 10u; ++s)
+            prog->xp_remaps.source_slots[row][s] = static_cast<std::uint8_t>(s);
+    for (std::uint8_t st = 0; st < 34u; ++st)
+        prog->campaign_by_stage[st] = st >= 16u ? std::uint8_t{2} : (st >= 6u && st < 12u ? std::uint8_t{1} : std::uint8_t{0});
+    shot.classic_progression = prog;
+    captain::ExperienceContent xp_content{};
+    xp_content.campaign_offsets = {0u, 35u, 35u};
+    xp_content.player_mappings.fill(0xFFu);
+    for (std::uint8_t type = 1u; type <= 34u; ++type) {
+        xp_content.player_mappings[type] = static_cast<std::uint8_t>((type - 1u) % 10u);
+        xp_content.player_mappings[35u + type] = static_cast<std::uint8_t>((34u - type) % 10u);
+    }
+    shot.experience = xp_content;
+    auto fixtures = std::make_shared<captain::ClassicFixtureCatalog>();
+    for (std::size_t i = 0; i < 11u; ++i) {
+        fixtures->home_seeds[i] = static_cast<std::uint8_t>(i + 1u);
+        fixtures->home_seeds[12u + i] = static_cast<std::uint8_t>(i + 12u);
+        fixtures->home_seeds[24u + i] = static_cast<std::uint8_t>(i + 23u);
+    }
+    fixtures->home_seeds[11] = 0u;
+    fixtures->home_seeds[23] = 2u;
+    fixtures->home_seeds[45] = 1u;
+    for (std::size_t i = 0; i < 10u; ++i) fixtures->home_seeds[35u + i] = static_cast<std::uint8_t>(15u + i);
+    for (std::size_t st = 0; st < 34u; ++st) fixtures->team_records[st] = std::vector<std::uint8_t>{0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 15u};
+    shot.classic_fixtures = fixtures;
+    shot.world_step = captain::WorldStepContent{};
+    shot.field_players.team_types.assign(64u, 10u);
+    shot.goalkeepers.team_types.assign(32u, 1u);
+    captain::MatchContent content{};
+    content.data = shot;
+
+    captain::ClassicCampaignLoopController::ProgressRecord bad_rec{};
+    CHECK(!captain::ClassicCampaignLoopController::ProgressRecord::parse_json("{\"version\":1,\"current_stage\":99}", bad_rec));
+    CHECK(!captain::ClassicCampaignLoopController::ProgressRecord::parse_json("{\"version\":1,\"current_stage\":0,\"highest_unlocked_stage\":0,\"completed\":false,\"total_matches_played\":0,\"total_wins\":0,\"retries\":0,\"home_formation\":0,\"difficulty\":\"original\",\"player_levels\":[5]}", bad_rec));
+
+    {
+        captain::ClassicHostOfflineExtras camp_extras;
+        camp_extras.configure_save_directory(base);
+        CHECK(camp_extras.difficulty().id == captain::agy::DifficultyProfileId::original);
+
+        camp_extras.mutable_campaign_loop().open_pre_match_intro(0u, camp_extras.difficulty().id, camp_extras.save_directory());
+        CHECK(camp_extras.campaign_loop().intro_active());
+        const auto intro_ar = camp_extras.campaign_loop().build_intro_view(captain::ClassicLanguage::arabic, camp_extras.difficulty().id);
+        const auto intro_ja = camp_extras.campaign_loop().build_intro_view(captain::ClassicLanguage::japanese, camp_extras.difficulty().id);
+        CHECK(intro_ar.active && intro_ar.right_to_left && intro_ar.rival_team_id == 3u);
+        CHECK(!intro_ja.stage_cup_line.empty() && !intro_ja.rival_line.empty());
+
+        camp_extras.mutable_campaign_loop().dismiss_intro_start_match();
+        CHECK(!camp_extras.campaign_loop().intro_active());
+
+        // Simulate Stage 1 home win reaching match_result_pending -> CMJPWD01 + atomic save.
+        captain::MatchRuntimeState fin{};
+        fin.demo_rng = 0x12345678u;
+        fin.session.phase = captain::FieldSessionPhase::match_result_pending;
+        fin.session.score = captain::MatchScoreContext{2u, 0u, 1u};
+        fin.session.experience = captain::ExperienceState{};
+        fin.session.experience->opponent_stage = 0u;
+        fin.session.experience->campaign = 0u;
+        fin.session.experience->totals[0] = 350u;
+        fin.session.current.field.roster[10] = {10u, 3u, 500u};
+        fin.session.campaign = captain::ClassicCampaignSessionContext{};
+        fin.session.campaign->last_result = captain::ClassicCompletedMatchRecord{};
+        fin.session.campaign->last_result->finished_stage26 = 0u;
+        fin.session.campaign->last_result->goals = {2u, 0u};
+        fin.session.campaign->last_result->route = captain::ClassicResultRoute::home_win_scene;
+        fin.session.campaign->last_result->resumed_stage26 = std::uint8_t{1u};
+
+        captain::ClassicMatchFlowState flow{};
+        flow.stage = captain::ClassicMatchFlowStage::finished;
+        flow.original.stage = 0u;
+        flow.home_goals = 2u;
+        flow.away_goals = 0u;
+        flow.result_route = captain::ClassicResultRoute::home_win_scene;
+
+        camp_extras.mutable_campaign_loop().observe_match_state(
+            fin, flow, content, pwd, camp_extras.difficulty().id, camp_extras.save_directory());
+        CHECK(camp_extras.campaign_loop().post_match_active());
+        CHECK(camp_extras.campaign_loop().progress().campaign.current_stage == 1u);
+        CHECK(camp_extras.campaign_loop().progress().total_wins == 1u);
+        CHECK(!camp_extras.campaign_loop().cached_continue_password().empty());
+        CHECK(std::filesystem::exists(base / "campaign_progress.json"));
+
+        const auto post_ar = camp_extras.campaign_loop().build_post_match_view(fin, flow, captain::ClassicLanguage::arabic);
+        CHECK(post_ar.can_advance && !post_ar.continue_password_line.empty());
+        CHECK(post_ar.advance_hint_line.find(L"2") != std::wstring::npos);
+
+        // One-key advance to Stage 2 (index 1) opens Stage 2 Pre-Match Intro!
+        CHECK(camp_extras.mutable_campaign_loop().advance_from_post_match(
+            fin, content, pwd, camp_extras.difficulty().id, camp_extras.save_directory(), flow.result_route));
+        CHECK(camp_extras.campaign_loop().intro_active());
+        CHECK(fin.session.experience && fin.session.experience->opponent_stage == 1u);
+
+        // Stage 34 (index 33) clear marks campaign_complete and stops advancing.
+        fin.session.phase = captain::FieldSessionPhase::match_result_pending;
+        fin.session.experience->opponent_stage = 33u;
+        fin.session.campaign->last_result->finished_stage26 = 33u;
+        fin.session.campaign->last_result->stage = captain::ClassicCompletedMatchStage::ending;
+        fin.session.campaign->last_result->resumed_stage26.reset();
+        camp_extras.mutable_campaign_loop().observe_match_state(
+            fin, flow, content, pwd, camp_extras.difficulty().id, camp_extras.save_directory());
+        CHECK(camp_extras.campaign_loop().progress().campaign.completed);
+        CHECK(!camp_extras.mutable_campaign_loop().advance_from_post_match(
+            fin, content, pwd, camp_extras.difficulty().id, camp_extras.save_directory(), flow.result_route));
+    }
+
+    // Reloading from --save-dir restores persisted campaign_progress.json atomically.
+    {
+        captain::ClassicHostOfflineExtras reloaded;
+        reloaded.configure_save_directory(base);
+        CHECK(reloaded.campaign_loop().progress().campaign.completed);
+        CHECK(reloaded.campaign_loop().progress().campaign.current_stage == 33u);
+        CHECK(reloaded.campaign_loop().progress().total_wins == 2u);
+        CHECK(reloaded.selected_campaign_stage() == 33u);
+    }
+
+    std::filesystem::remove_all(base, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1466,6 +1665,7 @@ int main() {
         test_stats_drawer_and_keybind_gamepad_labels();
         test_mod_browser_and_tactics_formation_diagram();
         test_settings_card_audio_persistence_and_replay_clip_meta();
+        test_duel_action_overlay_and_34stage_campaign_loop();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

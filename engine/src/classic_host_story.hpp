@@ -46,6 +46,8 @@ struct ClassicStoryPortraitSlotView {
     std::uint8_t actor_id = 0;
     std::string portrait_id{};
     std::string expression{};
+    std::uint8_t team_id = 0;
+    bool away_kit = false;
 };
 
 struct ClassicStoryScreenFx {
@@ -158,9 +160,9 @@ inline ClassicRgbaSurface decode_classic_story_portrait_surface(
     unflipped.clear(backdrop);
 
     if (!chosen_key.empty()) {
-        renderer.draw_sprite(unflipped, chosen_key, 0, 0, false, false, s, 0u, false, false, nullptr);
+        renderer.draw_sprite(unflipped, chosen_key, 0, 0, false, false, s, slot.team_id, slot.away_kit, false, nullptr);
     } else {
-        renderer.draw_portrait(unflipped, slot.actor_id, 0, 0, s, 0u, false, false);
+        renderer.draw_portrait(unflipped, slot.actor_id, 0, 0, s, slot.team_id, slot.away_kit, false);
     }
 
     auto surface = ClassicRgbaSurface::create(dim, dim, format);

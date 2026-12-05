@@ -11,7 +11,9 @@
 #include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_localization.hpp"
+#include "captain/classic_original_password.hpp"
 #include "captain/classic_roster_setup.hpp"
+#include "captain/match_client.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/match_save.hpp"
 #include "classic_host_audio.hpp"
@@ -189,6 +191,162 @@ struct ClassicHostAudioSettings {
 };
 
 class ClassicHostOfflineExtras;
+
+inline std::string format_classic_original_password_symbols(const ClassicOriginalPasswordSymbols& symbols) {
+    static constexpr std::string_view kAlphabet =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/";
+    std::string out;
+    out.reserve(20u);
+    for (std::size_t i = 0u; i < symbols.size(); ++i) {
+        if (i != 0u && (i % 6u) == 0u) {
+            out.push_back(' ');
+        }
+        const std::uint8_t idx = symbols[i];
+        out.push_back(idx < 64u ? kAlphabet[idx] : '?');
+    }
+    return out;
+}
+
+class ClassicDuelActionOverlay {
+public:
+    struct DuelActorView {
+        bool visible = false;
+        bool is_attacker = false;
+        bool is_home = true;
+        bool mirror_horizontal = false;
+        std::uint8_t slot_id = 0u;
+        std::uint8_t player_type = 0u;
+        std::uint8_t level = 0u;
+        std::uint16_t stamina = 0u;
+        std::uint16_t max_stamina_ref = 999u;
+        std::uint16_t power = 0u;
+        std::wstring name{};
+        std::wstring lv_label{};
+        std::wstring guts_label{};
+        ClassicStoryPortraitSlotView portrait{};
+    };
+
+    struct Snapshot {
+        bool active = false;
+        bool right_to_left = false;
+        bool is_keeper_duel = false;
+        bool is_special_move = false;
+        bool goal_celebration = false;
+        std::wstring action_badge{};
+        std::wstring special_move_badge{};
+        std::wstring goal_header{};
+        std::wstring power_clash_label{};
+        std::uint8_t left_power_pct = 50u;
+        DuelActorView display_left{};
+        DuelActorView display_right{};
+    };
+
+    bool preview_enabled() const noexcept { return preview_enabled_; }
+    void set_preview_enabled(bool enabled) noexcept { preview_enabled_ = enabled; }
+    void toggle_preview() noexcept { preview_enabled_ = !preview_enabled_; }
+
+    static bool is_keeper_duel_phase(FieldSessionPhase phase) noexcept;
+    static bool is_duel_or_action_phase(const PhaseSessionState& session) noexcept;
+
+    Snapshot build_snapshot(const MatchRuntimeState& state,
+                            ClassicLanguage lang,
+                            const ClassicNameBankOverride* custom_names = nullptr) const;
+
+private:
+    bool preview_enabled_ = false;
+};
+
+class ClassicCampaignLoopController {
+public:
+    enum class Phase : std::uint8_t {
+        none = 0,
+        pre_match_intro = 1,
+        in_match = 2,
+        post_match_summary = 3
+    };
+
+    struct ProgressRecord {
+        std::uint32_t version = 1u;
+        ClassicCampaignState campaign{};
+        std::uint8_t highest_unlocked_stage = 0u;
+        std::uint16_t total_wins = 0u;
+        std::uint8_t home_formation = 0u;
+        agy::DifficultyProfileId difficulty_id = agy::DifficultyProfileId::original;
+        std::string last_password{};
+
+        std::string serialize_json() const;
+        static bool parse_json(std::string_view json, ProgressRecord& out);
+    };
+
+    struct IntroView {
+        bool active = false;
+        bool right_to_left = false;
+        std::uint8_t stage_zero_based = 0u;
+        std::uint8_t rival_team_id = 3u;
+        std::wstring header{};
+        std::wstring stage_cup_line{};
+        std::wstring rival_line{};
+        std::wstring difficulty_line{};
+        std::wstring record_line{};
+        std::wstring password_line{};
+        std::wstring controls_hint{};
+        ClassicStoryPortraitSlotView hero_portrait{};
+        ClassicStoryPortraitSlotView rival_portrait{};
+    };
+
+    struct PostMatchView {
+        std::string continue_password_ascii{};
+        std::wstring continue_password_line{};
+        std::wstring advance_hint_line{};
+        bool can_advance = false;
+    };
+
+    Phase phase() const noexcept { return phase_; }
+    bool intro_active() const noexcept { return phase_ == Phase::pre_match_intro; }
+    bool post_match_active() const noexcept { return phase_ == Phase::post_match_summary; }
+    const ProgressRecord& progress() const noexcept { return progress_; }
+    ProgressRecord& mutable_progress() noexcept { return progress_; }
+
+    void open_pre_match_intro(std::uint8_t stage0,
+                              agy::DifficultyProfileId diff_id,
+                              const std::optional<std::filesystem::path>& save_dir);
+    void dismiss_intro_start_match() noexcept;
+    void close_intro() noexcept;
+
+    bool save_to_dir(const std::filesystem::path& dir) const;
+    bool load_from_dir(const std::filesystem::path& dir);
+
+    void observe_match_state(const MatchRuntimeState& state,
+                             const ClassicMatchFlowState& flow,
+                             const MatchContent& content,
+                             const std::optional<ClassicOriginalPasswordContent>& password_content,
+                             agy::DifficultyProfileId diff_id,
+                             const std::optional<std::filesystem::path>& save_dir);
+
+    bool advance_from_post_match(MatchRuntimeState& in_out_state,
+                                 const MatchContent& content,
+                                 const std::optional<ClassicOriginalPasswordContent>& password_content,
+                                 agy::DifficultyProfileId diff_id,
+                                 const std::optional<std::filesystem::path>& save_dir,
+                                 std::optional<ClassicResultRoute> fallback_route = std::nullopt);
+
+    IntroView build_intro_view(ClassicLanguage lang, agy::DifficultyProfileId diff_id) const;
+    PostMatchView build_post_match_view(const MatchRuntimeState& state,
+                                        const ClassicMatchFlowState& flow,
+                                        ClassicLanguage lang) const;
+
+    const std::string& cached_continue_password() const noexcept { return cached_continue_password_; }
+    void clear_cached_continue_password() noexcept { cached_continue_password_.clear(); }
+
+private:
+    Phase phase_ = Phase::none;
+    ProgressRecord progress_{};
+    bool post_match_recorded_ = false;
+    std::optional<FieldSessionPhase> last_observed_phase_{};
+    std::string cached_continue_password_{};
+    std::uint8_t last_mode446_ = 0u;
+    std::uint8_t last_misugi44d_ = 0u;
+};
 
 class ClassicReplayTheaterOverlay {
 public:
@@ -1156,6 +1314,9 @@ public:
                 }
             }
         }
+        if (campaign_loop_.load_from_dir(dir)) {
+            selected_stage_ = campaign_loop_.progress().campaign.current_stage;
+        }
     }
 
     bool has_save_directory() const noexcept { return save_dir_.has_value(); }
@@ -1624,7 +1785,7 @@ public:
         if (!audio_settings_.auto_replay_on_goal ||
             replay_theater_.active() || frontend_active_ || save_browser_.active() ||
             keybind_help_.active() || stats_drawer_.active() || mod_browser_.active() ||
-            settings_card_.active()) {
+            settings_card_.active() || campaign_loop_.intro_active()) {
             return false;
         }
         const std::uint8_t ph = prev_state.session.score ? prev_state.session.score->left_goals : 0u;
@@ -1702,6 +1863,19 @@ public:
 
     const ClassicModBrowserOverlay& mod_browser() const noexcept { return mod_browser_; }
     ClassicModBrowserOverlay& mutable_mod_browser() noexcept { return mod_browser_; }
+
+    const ClassicDuelActionOverlay& duel_overlay() const noexcept { return duel_overlay_; }
+    ClassicDuelActionOverlay& mutable_duel_overlay() noexcept { return duel_overlay_; }
+
+    const ClassicCampaignLoopController& campaign_loop() const noexcept { return campaign_loop_; }
+    ClassicCampaignLoopController& mutable_campaign_loop() noexcept { return campaign_loop_; }
+
+    bool save_campaign_progress_if_configured() const {
+        if (!save_dir_) {
+            return false;
+        }
+        return campaign_loop_.save_to_dir(*save_dir_);
+    }
 
     const ClassicHostCustomKeybinds& custom_keybinds() const noexcept { return custom_keybinds_; }
     ClassicHostCustomKeybinds& mutable_custom_keybinds() noexcept { return custom_keybinds_; }
@@ -1832,6 +2006,8 @@ private:
     ClassicStatsDrawerOverlay stats_drawer_{};
     ClassicSettingsOverlay settings_card_{};
     ClassicModBrowserOverlay mod_browser_{};
+    ClassicDuelActionOverlay duel_overlay_{};
+    ClassicCampaignLoopController campaign_loop_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};
     std::uint8_t selected_stage_ = 0u;
@@ -3170,6 +3346,871 @@ inline std::wstring ClassicSettingsOverlay::controls_hint_text(ClassicLanguage l
         L"\u2191/\u2193 Row \u00B7 \u2190/\u2192 Adjust \u00B7 Enter/Z Confirm/Chime \u00B7 F2 Lang \u00B7 Esc Back",
         L"\u2191/\u2193 \u062E\u064A\u0627\u0631 \u00B7 \u2190/\u2192 \u062A\u0639\u062F\u064A\u0644 \u00B7 Enter/Z \u062A\u0623\u0643\u064A\u062F/\u0646\u063A\u0645\u0629 \u00B7 F2 \u0644\u063A\u0629 \u00B7 Esc \u0631\u062C\u0648\u0639",
         L"\u2191/\u2193 \u9805\u76EE \u00B7 \u2190/\u2192 \u8ABF\u6574 \u00B7 Enter/Z \u6C7A\u5B9A/\u30C6\u30B9\u30C8 \u00B7 F2 \u8A00\u8A9E \u00B7 Esc \u623B\u308B"));
+}
+
+inline bool ClassicDuelActionOverlay::is_keeper_duel_phase(FieldSessionPhase phase) noexcept {
+    switch (phase) {
+    case FieldSessionPhase::shot_keeper_entry:
+    case FieldSessionPhase::keeper_presentation_pending:
+    case FieldSessionPhase::stunned_keeper_pending:
+    case FieldSessionPhase::stunned_keeper_decided:
+    case FieldSessionPhase::keeper_decided:
+    case FieldSessionPhase::keeper_punch_recovery:
+    case FieldSessionPhase::restart_goal_foul_keeper_prepared:
+    case FieldSessionPhase::restart_foul_result_ready:
+    case FieldSessionPhase::keeper_event_contact_compared:
+    case FieldSessionPhase::keeper_event_control_presentation:
+        return true;
+    default:
+        break;
+    }
+    return (phase >= FieldSessionPhase::keeper_area_defense_ready &&
+            phase <= FieldSessionPhase::keeper_area_contact_presented) ||
+           (phase >= FieldSessionPhase::area_action4_keeper_entry &&
+            phase <= FieldSessionPhase::area_action4_keeper_compared) ||
+           (phase >= FieldSessionPhase::direct_keeper_entry &&
+            phase <= FieldSessionPhase::direct_keeper_dribble_result_pending);
+}
+
+inline bool ClassicDuelActionOverlay::is_duel_or_action_phase(const PhaseSessionState& session) noexcept {
+    const auto p = session.phase;
+    if (is_field_encounter_session_phase(p) || is_keeper_duel_phase(p)) {
+        return true;
+    }
+    if (p == FieldSessionPhase::goal_celebration_pending ||
+        p == FieldSessionPhase::selected_attack_presentation ||
+        p == FieldSessionPhase::route1_shot_presentation_pending ||
+        p == FieldSessionPhase::route1_defender_presentation_pending ||
+        p == FieldSessionPhase::field_contact_pending ||
+        p == FieldSessionPhase::shot_defender_next ||
+        p == FieldSessionPhase::restart_contact_prepared ||
+        p == FieldSessionPhase::restart_contact_result ||
+        p == FieldSessionPhase::restart_contact_compared ||
+        p == FieldSessionPhase::restart_delivery_presentation) {
+        return true;
+    }
+    if ((p >= FieldSessionPhase::shot_pass_defender_announced &&
+         p <= FieldSessionPhase::shot_pass_nonterminal_done) ||
+        (p >= FieldSessionPhase::area_pass_defender_announced &&
+         p <= FieldSessionPhase::area_pass_nonterminal_done)) {
+        return true;
+    }
+    if (session.special_move_context && session.special_move_context->menu &&
+        session.special_move_context->menu->stage != SpecialMoveMenuStage::choosing) {
+        return true;
+    }
+    return false;
+}
+
+inline ClassicDuelActionOverlay::Snapshot ClassicDuelActionOverlay::build_snapshot(
+    const MatchRuntimeState& state,
+    ClassicLanguage lang,
+    const ClassicNameBankOverride* custom_names) const {
+    Snapshot out{};
+    const auto& session = state.session;
+    const bool live_duel = is_duel_or_action_phase(session);
+    if (!preview_enabled_ && !live_duel) {
+        return out;
+    }
+    out.active = true;
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+
+    const auto& field = session.current.field;
+    const std::uint8_t stage0 = (session.experience && session.experience->opponent_stage < 34u)
+        ? session.experience->opponent_stage
+        : std::uint8_t{0u};
+    const std::uint8_t away_team_id = static_cast<std::uint8_t>((static_cast<unsigned>(stage0) + 3u) % classic_team_kit_count);
+
+    const std::uint8_t attacker_slot = (field.ball_owner < 22u)
+        ? field.ball_owner
+        : (field.side == 0u ? std::uint8_t{10u} : std::uint8_t{20u});
+    const bool attacker_is_home = (attacker_slot < 11u);
+
+    const bool keeper_phase = is_keeper_duel_phase(session.phase) ||
+        session.phase == FieldSessionPhase::goal_celebration_pending ||
+        session.phase == FieldSessionPhase::route1_shot_presentation_pending;
+    std::uint8_t defender_slot = attacker_is_home ? std::uint8_t{11u} : std::uint8_t{0u};
+    bool picked_field_defender = false;
+    if (!keeper_phase) {
+        if (session.recovery && session.recovery->opposing_player < 22u &&
+            session.recovery->opposing_player != attacker_slot) {
+            defender_slot = session.recovery->opposing_player;
+            picked_field_defender = (defender_slot != 0u && defender_slot != 11u);
+        } else if (session.shot_progress && session.shot_progress->defender_id < 22u &&
+                   session.shot_progress->defender_id != attacker_slot) {
+            defender_slot = session.shot_progress->defender_id;
+            picked_field_defender = (defender_slot != 0u && defender_slot != 11u);
+        } else if (session.scheduling && session.scheduling->selected_ids[0] >= 1u &&
+                   session.scheduling->selected_ids[0] < 22u &&
+                   session.scheduling->selected_ids[0] != attacker_slot) {
+            defender_slot = session.scheduling->selected_ids[0];
+            picked_field_defender = (defender_slot != 0u && defender_slot != 11u);
+        }
+    }
+    out.is_keeper_duel = keeper_phase || (!picked_field_defender && (defender_slot == 0u || defender_slot == 11u));
+    out.goal_celebration = (session.phase == FieldSessionPhase::goal_celebration_pending);
+
+    if (out.goal_celebration) {
+        out.goal_header = std::wstring(classic_banner_text(ClassicBannerKind::goal, lang));
+    }
+
+    const bool special_from_ctx = session.special_move_context && session.special_move_context->menu &&
+        session.special_move_context->menu->stage != SpecialMoveMenuStage::choosing;
+    const bool special_from_action = session.action && (session.action->action == 6u || session.action->move_flags != 0u);
+    const bool special_from_subtype = session.recovery && (session.recovery->attack_subtype & 64u) != 0u;
+    out.is_special_move = preview_enabled_ || special_from_ctx || special_from_action || special_from_subtype;
+
+    if (out.is_special_move) {
+        unsigned ordinal = 1u;
+        if (session.special_move_context && session.special_move_context->menu) {
+            const auto& m = *session.special_move_context->menu;
+            ordinal = static_cast<unsigned>(m.chooser.cursor);
+            if (ordinal == 0u && preview_enabled_) {
+                ordinal = 1u;
+            }
+        }
+        out.special_move_badge = classic_special_move_label(ordinal, lang);
+    }
+
+    if (out.goal_celebration) {
+        out.action_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"GOAL STRIKE", L"\u062A\u0633\u062F\u064A\u062F\u0629 \u0627\u0644\u0647\u062F\u0641", L"\u30B4\u30FC\u30EB\u6C7A\u5B9A\uFF01"));
+    } else if (out.is_keeper_duel) {
+        if (session.keeper_decision || session.keeper_menu_action) {
+            const std::uint8_t kact = session.keeper_decision
+                ? session.keeper_decision->defense_action
+                : *session.keeper_menu_action;
+            out.action_badge = classic_action_label(ClassicActionMenuKind::keeper_save, kact, lang);
+        } else if (session.action && session.action->action <= 6u) {
+            out.action_badge = classic_action_label(ClassicActionMenuKind::attack, session.action->action, lang);
+        } else {
+            out.action_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"Keeper Clash", L"\u0645\u0648\u0627\u062C\u0647\u0629 \u0627\u0644\u062D\u0627\u0631\u0633", L"\u30AD\u30FC\u30D1\u30FC\u5BFE\u6C7A"));
+        }
+    } else if (session.area_contact) {
+        out.action_badge = classic_action_label(
+            ClassicActionMenuKind::field_defense, session.area_contact->defense_action, lang);
+    } else if (session.action) {
+        out.action_badge = classic_action_label(
+            ClassicActionMenuKind::attack, session.action->action, lang);
+    } else {
+        out.action_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Field Clash", L"\u0645\u0648\u0627\u062C\u0647\u0629 \u0645\u064A\u062F\u0627\u0646\u064A\u0629", L"\u30D5\u30A3\u30FC\u30EB\u30C9\u5BFE\u6C7A"));
+    }
+
+    const auto make_actor = [&](std::uint8_t slot, bool is_attacker, std::uint16_t explicit_power) -> DuelActorView {
+        DuelActorView actor{};
+        const auto& p = field.roster[slot < 22u ? slot : 0u];
+        actor.visible = true;
+        actor.is_attacker = is_attacker;
+        actor.is_home = (slot < 11u);
+        actor.slot_id = slot;
+        actor.player_type = p.type;
+        actor.level = p.level;
+        actor.stamina = p.stamina;
+        actor.max_stamina_ref = std::max<std::uint16_t>(999u, p.stamina);
+        actor.power = explicit_power > 0u
+            ? explicit_power
+            : static_cast<std::uint16_t>(std::max<unsigned>(100u, unsigned(p.stamina) / 2u + unsigned(p.level) * 12u));
+        actor.name = (p.type != 0u)
+            ? classic_player_type_name(p.type, lang, custom_names)
+            : classic_player_slot_text(slot, lang);
+        actor.lv_label = L"Lv" + classic_campaign_rtl_num(actor.level, rtl);
+        actor.guts_label = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Guts ", L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 ", L"\u30AC\u30C3\u30C4 ")) +
+            classic_campaign_rtl_num(actor.stamina, rtl);
+
+        std::uint8_t aid = p.type;
+        if (aid == 0u) {
+            if (slot == 0u || slot == 11u) {
+                aid = 1u;
+            } else {
+                aid = static_cast<std::uint8_t>(slot < 11u ? slot : (slot - 10u));
+            }
+        }
+        actor.portrait.visible = true;
+        actor.portrait.active = is_attacker;
+        actor.portrait.actor_id = aid;
+        actor.portrait.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(aid));
+        actor.portrait.expression = out.goal_celebration && is_attacker
+            ? "joy"
+            : (is_attacker ? "determined" : "focused");
+        actor.portrait.team_id = actor.is_home ? std::uint8_t{0u} : away_team_id;
+        actor.portrait.away_kit = !actor.is_home;
+        return actor;
+    };
+
+    const std::uint16_t atk_power = (session.action && session.action->power > 0u) ? session.action->power : 0u;
+    const std::uint16_t def_power = (session.area_contact && session.area_contact->defender_power > 0u)
+        ? session.area_contact->defender_power : 0u;
+
+    auto attacker = make_actor(attacker_slot, true, atk_power);
+    auto defender = make_actor(defender_slot, false, def_power);
+
+    // Side-by-side layout: in LTR attacker stands left facing right (inward);
+    // in Arabic RTL attacker stands on the leading right edge mirrored horizontally (facing left/inward).
+    if (rtl) {
+        defender.mirror_horizontal = false;
+        defender.portrait.mirror_horizontal = false;
+        attacker.mirror_horizontal = true;
+        attacker.portrait.mirror_horizontal = true;
+        out.display_left = std::move(defender);
+        out.display_right = std::move(attacker);
+    } else {
+        attacker.mirror_horizontal = false;
+        attacker.portrait.mirror_horizontal = false;
+        defender.mirror_horizontal = true;
+        defender.portrait.mirror_horizontal = true;
+        out.display_left = std::move(attacker);
+        out.display_right = std::move(defender);
+    }
+
+    const unsigned total_pw = std::max<unsigned>(1u, unsigned(out.display_left.power) + unsigned(out.display_right.power));
+    const int pct = static_cast<int>((unsigned(out.display_left.power) * 100u) / total_pw);
+    out.left_power_pct = static_cast<std::uint8_t>(std::clamp(pct, 12, 88));
+
+    const std::wstring lp = classic_campaign_rtl_num(out.display_left.power, rtl);
+    const std::wstring rp = classic_campaign_rtl_num(out.display_right.power, rtl);
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        out.power_clash_label = L"\u0635\u0631\u0627\u0639 \u0627\u0644\u0642\u0648\u0629  " + lp + L" / " + rp;
+        break;
+    case ClassicLanguage::japanese:
+        out.power_clash_label = L"\u30D1\u30EF\u30FC\u5BFE\u6C7A  " + lp + L" / " + rp;
+        break;
+    case ClassicLanguage::english:
+    default:
+        out.power_clash_label = L"Power Clash  " + lp + L" / " + rp;
+        break;
+    }
+    return out;
+}
+
+inline std::string ClassicCampaignLoopController::ProgressRecord::serialize_json() const {
+    auto diff_name = [](agy::DifficultyProfileId id) -> std::string_view {
+        switch (id) {
+        case agy::DifficultyProfileId::story: return "story";
+        case agy::DifficultyProfileId::hard: return "hard";
+        case agy::DifficultyProfileId::custom: return "custom";
+        case agy::DifficultyProfileId::original:
+        default: return "original";
+        }
+    };
+    std::ostringstream os;
+    os << "{\n"
+       << "  \"version\": " << version << ",\n"
+       << "  \"current_stage\": " << static_cast<unsigned>(campaign.current_stage < 34u ? campaign.current_stage : 33u) << ",\n"
+       << "  \"highest_unlocked_stage\": " << static_cast<unsigned>(highest_unlocked_stage < 34u ? highest_unlocked_stage : 33u) << ",\n"
+       << "  \"completed\": " << (campaign.completed ? "true" : "false") << ",\n"
+       << "  \"total_matches_played\": " << campaign.total_matches_played << ",\n"
+       << "  \"total_wins\": " << total_wins << ",\n"
+       << "  \"retries\": " << campaign.retries << ",\n"
+       << "  \"home_formation\": " << static_cast<unsigned>(home_formation < 4u ? home_formation : 0u) << ",\n"
+       << "  \"difficulty\": \"" << diff_name(difficulty_id) << "\",\n"
+       << "  \"last_password\": \"";
+    for (char ch : last_password) {
+        if (ch == '"' || ch == '\\') {
+            os << '\\';
+        }
+        os << ch;
+    }
+    os << "\",\n  \"player_levels\": [";
+    for (std::size_t i = 0u; i < campaign.player_levels.size(); ++i) {
+        if (i > 0u) os << ", ";
+        os << static_cast<unsigned>(campaign.player_levels[i]);
+    }
+    os << "],\n  \"campaign_xp\": [\n";
+    for (std::size_t act = 0u; act < 3u; ++act) {
+        os << "    [";
+        for (std::size_t slot = 0u; slot < 11u; ++slot) {
+            if (slot > 0u) os << ", ";
+            os << campaign.campaign_xp[act][slot];
+        }
+        os << "]" << (act + 1u < 3u ? "," : "") << "\n";
+    }
+    os << "  ]\n}\n";
+    return os.str();
+}
+
+inline bool ClassicCampaignLoopController::ProgressRecord::parse_json(std::string_view json, ProgressRecord& out) {
+    const auto find_val = [&](std::string_view key, std::size_t& pos) -> bool {
+        const auto kpos = json.find(std::string("\"") + std::string(key) + "\"");
+        if (kpos == std::string_view::npos) return false;
+        const auto colon = json.find(':', kpos);
+        if (colon == std::string_view::npos) return false;
+        std::size_t p = colon + 1u;
+        while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) ++p;
+        pos = p;
+        return pos < json.size();
+    };
+    const auto extract_uint = [&](std::string_view key, unsigned max_val, unsigned& val) -> bool {
+        std::size_t p = 0u;
+        if (!find_val(key, p) || json[p] < '0' || json[p] > '9') return false;
+        unsigned parsed = 0u;
+        while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
+            parsed = parsed * 10u + static_cast<unsigned>(json[p++] - '0');
+            if (parsed > max_val) return false;
+        }
+        val = parsed;
+        return true;
+    };
+    const auto extract_bool = [&](std::string_view key, bool& val) -> bool {
+        std::size_t p = 0u;
+        if (!find_val(key, p)) return false;
+        if (json.substr(p).rfind("true", 0u) == 0u) { val = true; return true; }
+        if (json.substr(p).rfind("false", 0u) == 0u) { val = false; return true; }
+        return false;
+    };
+    const auto extract_str = [&](std::string_view key, std::string& val) -> bool {
+        std::size_t p = 0u;
+        if (!find_val(key, p) || json[p] != '"') return false;
+        ++p;
+        std::string res;
+        while (p < json.size() && json[p] != '"') {
+            if (json[p] == '\\' && p + 1u < json.size()) ++p;
+            res.push_back(json[p++]);
+        }
+        if (p >= json.size() || json[p] != '"') return false;
+        val = std::move(res);
+        return true;
+    };
+
+    ProgressRecord cand{};
+    unsigned ver = 0u, cur_stg = 0u, high_stg = 0u, matches = 0u, wins = 0u, retries = 0u, form = 0u;
+    std::string diff_str;
+    if (!extract_uint("version", 10u, ver) || ver != 1u ||
+        !extract_uint("current_stage", 33u, cur_stg) ||
+        !extract_uint("highest_unlocked_stage", 33u, high_stg) ||
+        !extract_bool("completed", cand.campaign.completed) ||
+        !extract_uint("total_matches_played", 65535u, matches) ||
+        !extract_uint("total_wins", 65535u, wins) ||
+        !extract_uint("retries", 65535u, retries) ||
+        !extract_uint("home_formation", 3u, form) ||
+        !extract_str("difficulty", diff_str)) {
+        return false;
+    }
+    agy::DifficultyProfileId parsed_diff = agy::DifficultyProfileId::original;
+    if (!agy::parse_difficulty_profile_id(diff_str, parsed_diff)) {
+        return false;
+    }
+    cand.version = ver;
+    cand.campaign.current_stage = static_cast<std::uint8_t>(cur_stg);
+    cand.highest_unlocked_stage = static_cast<std::uint8_t>(std::max(cur_stg, high_stg));
+    cand.campaign.total_matches_played = static_cast<std::uint16_t>(matches);
+    cand.total_wins = static_cast<std::uint16_t>(wins);
+    cand.campaign.retries = static_cast<std::uint16_t>(retries);
+    cand.home_formation = static_cast<std::uint8_t>(form);
+    cand.difficulty_id = parsed_diff;
+    (void)extract_str("last_password", cand.last_password);
+
+    // Optional player_levels array (35 entries, slot 0 == 0, each <= 127)
+    std::size_t lp = 0u;
+    if (find_val("player_levels", lp) && json[lp] == '[') {
+        ++lp;
+        for (std::size_t idx = 0u; idx < cand.campaign.player_levels.size(); ++idx) {
+            while (lp < json.size() && (json[lp] == ' ' || json[lp] == '\t' || json[lp] == '\r' || json[lp] == '\n' || json[lp] == ',')) ++lp;
+            if (lp >= json.size() || json[lp] < '0' || json[lp] > '9') return false;
+            unsigned lv = 0u;
+            while (lp < json.size() && json[lp] >= '0' && json[lp] <= '9') {
+                lv = lv * 10u + static_cast<unsigned>(json[lp++] - '0');
+                if (lv > 127u) return false;
+            }
+            cand.campaign.player_levels[idx] = static_cast<std::uint8_t>(lv);
+        }
+        if (cand.campaign.player_levels[0] != 0u) return false;
+    }
+
+    // Optional campaign_xp 3x11 nested array
+    std::size_t xp_pos = 0u;
+    if (find_val("campaign_xp", xp_pos) && json[xp_pos] == '[') {
+        ++xp_pos;
+        for (std::size_t act = 0u; act < 3u; ++act) {
+            while (xp_pos < json.size() && json[xp_pos] != '[') ++xp_pos;
+            if (xp_pos >= json.size()) return false;
+            ++xp_pos;
+            for (std::size_t slot = 0u; slot < 11u; ++slot) {
+                while (xp_pos < json.size() && (json[xp_pos] == ' ' || json[xp_pos] == '\t' || json[xp_pos] == '\r' || json[xp_pos] == '\n' || json[xp_pos] == ',')) ++xp_pos;
+                if (xp_pos >= json.size() || json[xp_pos] < '0' || json[xp_pos] > '9') return false;
+                unsigned val = 0u;
+                while (xp_pos < json.size() && json[xp_pos] >= '0' && json[xp_pos] <= '9') {
+                    val = val * 10u + static_cast<unsigned>(json[xp_pos++] - '0');
+                    if (val > 65535u) return false;
+                }
+                cand.campaign.campaign_xp[act][slot] = static_cast<std::uint16_t>(val);
+            }
+            while (xp_pos < json.size() && json[xp_pos] != ']') ++xp_pos;
+            if (xp_pos < json.size()) ++xp_pos;
+        }
+    }
+
+    try {
+        validate_classic_campaign_state(cand.campaign);
+    } catch (const std::exception&) {
+        return false;
+    }
+    out = std::move(cand);
+    return true;
+}
+
+inline bool ClassicCampaignLoopController::save_to_dir(const std::filesystem::path& dir) const {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        return false;
+    }
+    const auto cfg_path = dir / "campaign_progress.json";
+    const auto tmp_path = dir / "campaign_progress.json.tmp";
+    const auto payload = progress_.serialize_json();
+    {
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return false;
+        }
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        out.flush();
+        if (!out) {
+            std::filesystem::remove(tmp_path, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(tmp_path, cfg_path, ec);
+    if (ec) {
+        std::filesystem::remove(cfg_path, ec);
+        ec.clear();
+        std::filesystem::rename(tmp_path, cfg_path, ec);
+        if (ec) {
+            std::filesystem::remove(tmp_path, ec);
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool ClassicCampaignLoopController::load_from_dir(const std::filesystem::path& dir) {
+    const auto cfg_path = dir / "campaign_progress.json";
+    std::error_code ec;
+    if (!std::filesystem::exists(cfg_path, ec) || ec) {
+        return false;
+    }
+    std::ifstream in(cfg_path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    ProgressRecord parsed{};
+    if (!ProgressRecord::parse_json(raw, parsed)) {
+        return false;
+    }
+    progress_ = std::move(parsed);
+    cached_continue_password_ = progress_.last_password;
+    return true;
+}
+
+inline void ClassicCampaignLoopController::open_pre_match_intro(
+    std::uint8_t stage0,
+    agy::DifficultyProfileId diff_id,
+    const std::optional<std::filesystem::path>& save_dir) {
+    const std::uint8_t clamped = stage0 < 34u ? stage0 : std::uint8_t{33u};
+    progress_.campaign.current_stage = clamped;
+    if (clamped > progress_.highest_unlocked_stage) {
+        progress_.highest_unlocked_stage = clamped;
+    }
+    progress_.difficulty_id = diff_id;
+    phase_ = Phase::pre_match_intro;
+    post_match_recorded_ = false;
+    if (save_dir) {
+        (void)save_to_dir(*save_dir);
+    }
+}
+
+inline void ClassicCampaignLoopController::dismiss_intro_start_match() noexcept {
+    if (phase_ == Phase::pre_match_intro) {
+        phase_ = Phase::in_match;
+    }
+}
+
+inline void ClassicCampaignLoopController::close_intro() noexcept {
+    if (phase_ == Phase::pre_match_intro) {
+        phase_ = Phase::none;
+    }
+}
+
+inline void ClassicCampaignLoopController::observe_match_state(
+    const MatchRuntimeState& state,
+    const ClassicMatchFlowState& flow,
+    const MatchContent& content,
+    const std::optional<ClassicOriginalPasswordContent>& password_content,
+    agy::DifficultyProfileId diff_id,
+    const std::optional<std::filesystem::path>& save_dir) {
+    const auto& s = state.session;
+    const auto prev_phase = last_observed_phase_;
+    last_observed_phase_ = s.phase;
+
+    // Detect transition out of match_result_pending into next stage kickoff (driven by step_match).
+    if (prev_phase && *prev_phase == FieldSessionPhase::match_result_pending &&
+        s.phase == FieldSessionPhase::goal_kickoff_pending) {
+        const std::uint8_t next_stg = (s.experience && s.experience->opponent_stage < 34u)
+            ? s.experience->opponent_stage
+            : progress_.campaign.current_stage;
+        open_pre_match_intro(next_stg, diff_id, save_dir);
+        return;
+    }
+
+    const bool is_finished = (s.phase == FieldSessionPhase::match_result_pending) ||
+                             (flow.stage == ClassicMatchFlowStage::finished);
+    if (!is_finished) {
+        post_match_recorded_ = false;
+        return;
+    }
+    if (post_match_recorded_) {
+        return;
+    }
+    post_match_recorded_ = true;
+    phase_ = Phase::post_match_summary;
+    progress_.difficulty_id = diff_id;
+    progress_.home_formation = s.current.field.teams[0].formation < 4u
+        ? s.current.field.teams[0].formation
+        : std::uint8_t{0u};
+
+    const auto* last_res = (s.campaign && s.campaign->last_result) ? &*s.campaign->last_result : nullptr;
+    std::uint8_t finished_stage = flow.original.stage < 34u ? flow.original.stage : std::uint8_t{0u};
+    if (last_res && last_res->finished_stage26 < 34u) {
+        finished_stage = last_res->finished_stage26;
+    } else if (s.experience && s.experience->opponent_stage < 34u) {
+        finished_stage = s.experience->opponent_stage;
+    }
+    const std::uint8_t act = (s.experience && s.experience->campaign < 3u)
+        ? s.experience->campaign
+        : default_classic_campaign_for_stage(finished_stage);
+
+    const std::uint8_t hg = last_res ? last_res->goals[0] : (s.score ? s.score->left_goals : flow.home_goals);
+    const std::uint8_t ag = last_res ? last_res->goals[1] : (s.score ? s.score->right_goals : flow.away_goals);
+    const auto route = last_res ? std::optional<ClassicResultRoute>{last_res->route} : flow.result_route;
+    const bool won_or_adv = route
+        ? (*route == ClassicResultRoute::home_win_scene || *route == ClassicResultRoute::advance_after_draw)
+        : (hg > ag);
+    const bool ending = (s.lifecycle && s.lifecycle->stage == ClassicMatchLifecycleStage::ending) ||
+                        (last_res && last_res->stage == ClassicCompletedMatchStage::ending) ||
+                        (won_or_adv && finished_stage >= 33u);
+
+    if (progress_.campaign.total_matches_played < 65535u) {
+        ++progress_.campaign.total_matches_played;
+    }
+    if (won_or_adv && progress_.total_wins < 65535u) {
+        ++progress_.total_wins;
+    } else if (!won_or_adv && progress_.campaign.retries < 65535u) {
+        ++progress_.campaign.retries;
+    }
+
+    if (s.experience) {
+        progress_.campaign.campaign_xp[act] = s.experience->totals;
+        progress_.campaign.campaign_xp[act][10] = 0u;
+    }
+    for (std::size_t i = 0u; i < 11u; ++i) {
+        const auto& p = s.current.field.roster[i];
+        if (p.type >= 1u && p.type < 35u && p.level <= 127u &&
+            p.level > progress_.campaign.player_levels[p.type]) {
+            progress_.campaign.player_levels[p.type] = p.level;
+        }
+    }
+    if (s.campaign && s.campaign->reserves) {
+        for (const auto& r : *s.campaign->reserves) {
+            if (r.type >= 1u && r.type < 35u && r.level <= 127u &&
+                r.level > progress_.campaign.player_levels[r.type]) {
+                progress_.campaign.player_levels[r.type] = r.level;
+            }
+        }
+    }
+
+    if (ending) {
+        progress_.campaign.completed = true;
+        progress_.campaign.current_stage = 33u;
+        progress_.highest_unlocked_stage = 33u;
+    } else if (won_or_adv) {
+        const std::uint8_t next_stg = (last_res && last_res->resumed_stage26)
+            ? std::min<std::uint8_t>(*last_res->resumed_stage26, 33u)
+            : static_cast<std::uint8_t>(std::min<unsigned>(finished_stage + 1u, 33u));
+        progress_.campaign.current_stage = next_stg;
+        progress_.campaign.completed = false;
+        if (next_stg > progress_.highest_unlocked_stage) {
+            progress_.highest_unlocked_stage = next_stg;
+        }
+    } else {
+        progress_.campaign.current_stage = finished_stage;
+        progress_.campaign.completed = false;
+    }
+
+    last_mode446_ = s.recovery ? s.recovery->game_mode : std::uint8_t{0u};
+    last_misugi44d_ = (s.campaign && s.campaign->misugi44d)
+        ? static_cast<std::uint8_t>(*s.campaign->misugi44d & 1u)
+        : std::uint8_t{0u};
+
+    cached_continue_password_.clear();
+    if (!progress_.campaign.completed && password_content &&
+        content.data && content.data->classic_progression) {
+        try {
+            const std::array<std::uint8_t, 2> entropy{
+                state.random_memory.known[0xe1] ? state.random_memory.bytes[0xe1]
+                                                : static_cast<std::uint8_t>(state.demo_rng & 0xffu),
+                state.random_memory.known[0xe2] ? state.random_memory.bytes[0xe2]
+                                                : static_cast<std::uint8_t>((state.demo_rng >> 8u) & 0xffu)
+            };
+            const auto symbols = encode_classic_campaign_original_password(
+                progress_.campaign, *content.data->classic_progression,
+                *password_content, entropy, last_mode446_, last_misugi44d_);
+            cached_continue_password_ = format_classic_original_password_symbols(symbols);
+            progress_.last_password = cached_continue_password_;
+        } catch (const std::exception&) {
+        }
+    }
+
+    if (save_dir) {
+        (void)save_to_dir(*save_dir);
+    }
+}
+
+inline bool ClassicCampaignLoopController::advance_from_post_match(
+    MatchRuntimeState& in_out_state,
+    const MatchContent& content,
+    const std::optional<ClassicOriginalPasswordContent>& password_content,
+    agy::DifficultyProfileId diff_id,
+    const std::optional<std::filesystem::path>& save_dir,
+    std::optional<ClassicResultRoute> fallback_route) {
+    (void)password_content;
+    if (progress_.campaign.completed) {
+        return false;
+    }
+    const auto& s = in_out_state.session;
+    // 1. If the runtime is in a lifecycle match_result_pending summary awaiting Z,
+    // step_match handles the exact 6502-backed completion transition!
+    if (s.phase == FieldSessionPhase::match_result_pending && s.lifecycle &&
+        s.campaign && s.campaign->last_result &&
+        s.campaign->last_result->stage == ClassicCompletedMatchStage::summary) {
+        try {
+            auto res = step_match(in_out_state, client_input(in_out_state, 128u, 128u, true), content);
+            if (!res.unsupported) {
+                in_out_state = std::move(res.state);
+                const std::uint8_t next_stg = (in_out_state.session.experience &&
+                                               in_out_state.session.experience->opponent_stage < 34u)
+                    ? in_out_state.session.experience->opponent_stage
+                    : progress_.campaign.current_stage;
+                if (in_out_state.session.lifecycle &&
+                    in_out_state.session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+                    progress_.campaign.completed = true;
+                    if (save_dir) (void)save_to_dir(*save_dir);
+                    return false;
+                }
+                open_pre_match_intro(next_stg, diff_id, save_dir);
+                return true;
+            }
+        } catch (const std::exception&) {
+        }
+    }
+
+    // 2. Otherwise determine next stage (or apply classic campaign XP/levels if needed) and launch Stage N+1.
+    std::uint8_t target_stage = progress_.campaign.current_stage;
+    if (!post_match_recorded_) {
+        const std::uint8_t cur = s.experience && s.experience->opponent_stage < 34u
+            ? s.experience->opponent_stage
+            : target_stage;
+        const std::uint8_t hg = s.score ? s.score->left_goals : 0u;
+        const std::uint8_t ag = s.score ? s.score->right_goals : 0u;
+        const ClassicResultRoute route = fallback_route.value_or(
+            hg > ag ? ClassicResultRoute::home_win_scene : ClassicResultRoute::loss_scene);
+        bool applied = false;
+        if (s.experience && content.data && content.data->experience && content.data->classic_progression) {
+            try {
+                ClassicCampaignState base = progress_.campaign;
+                base.current_stage = cur;
+                base.completed = false;
+                ClassicLevelCurve level_curve{};
+                const auto& raw_thresholds = content.data->classic_progression->levels.thresholds;
+                level_curve.thresholds.assign(raw_thresholds.begin() + 1, raw_thresholds.end());
+                const auto adv = apply_classic_campaign_match_outcome(
+                    base, s.current.field.roster, *s.experience, route,
+                    *content.data->experience, level_curve);
+                progress_.campaign = adv.state;
+                target_stage = adv.state.current_stage;
+                applied = true;
+                if (adv.campaign_finished) {
+                    progress_.campaign.completed = true;
+                    if (save_dir) (void)save_to_dir(*save_dir);
+                    return false;
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        if (!applied &&
+            (route == ClassicResultRoute::home_win_scene ||
+             route == ClassicResultRoute::advance_after_draw)) {
+            if (cur >= 33u) {
+                progress_.campaign.completed = true;
+                if (save_dir) (void)save_to_dir(*save_dir);
+                return false;
+            }
+            target_stage = static_cast<std::uint8_t>(cur + 1u);
+            progress_.campaign.current_stage = target_stage;
+        }
+    }
+
+    if (!apply_classic_frontend_stage_selection(target_stage, content, in_out_state)) {
+        return false;
+    }
+    // Carry persistent campaign player levels & XP forward into the newly launched fixture.
+    for (std::size_t slot = 0u; slot < 11u; ++slot) {
+        const auto ptype = in_out_state.session.current.field.roster[slot].type;
+        if (ptype >= 1u && ptype < 35u &&
+            progress_.campaign.player_levels[ptype] > in_out_state.session.current.field.roster[slot].level) {
+            in_out_state.session.current.field.roster[slot].level = progress_.campaign.player_levels[ptype];
+        }
+    }
+    if (in_out_state.session.experience) {
+        const std::uint8_t act = in_out_state.session.experience->campaign < 3u
+            ? in_out_state.session.experience->campaign
+            : default_classic_campaign_for_stage(target_stage);
+        for (std::size_t i = 0u; i < 10u; ++i) {
+            if (progress_.campaign.campaign_xp[act][i] > in_out_state.session.experience->totals[i]) {
+                in_out_state.session.experience->totals[i] = progress_.campaign.campaign_xp[act][i];
+            }
+        }
+    }
+    open_pre_match_intro(target_stage, diff_id, save_dir);
+    return true;
+}
+
+inline ClassicCampaignLoopController::IntroView ClassicCampaignLoopController::build_intro_view(
+    ClassicLanguage lang, agy::DifficultyProfileId diff_id) const {
+    IntroView out{};
+    out.active = (phase_ == Phase::pre_match_intro);
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    const std::uint8_t stg0 = progress_.campaign.current_stage < 34u ? progress_.campaign.current_stage : std::uint8_t{33u};
+    out.stage_zero_based = stg0;
+    out.rival_team_id = static_cast<std::uint8_t>(stg0 + 3u);
+
+    const std::uint8_t act = default_classic_campaign_for_stage(stg0);
+    const auto act_lbl = classic_campaign_act_label(act, lang);
+    const std::wstring stg_ratio = classic_campaign_rtl_num(static_cast<unsigned>(stg0) + 1u, rtl) +
+                                   L"/" + classic_campaign_rtl_num(34u, rtl);
+    const std::wstring team_s = classic_campaign_rtl_num(out.rival_team_id, rtl);
+    const std::wstring diff_s = ClassicHostOfflineExtras::localized_difficulty_name(diff_id, lang);
+
+    out.header = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"PRE-MATCH RIVAL INTRO",
+        L"\u062A\u0642\u062F\u064A\u0645 \u0627\u0644\u062E\u0635\u0645 \u0642\u0628\u0644 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",
+        L"\u8A66\u5408\u524D\u30E9\u30A4\u30D0\u30EB\u7D39\u4ECB"));
+
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        out.stage_cup_line = L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + stg_ratio + L"  \u00B7  " + std::wstring(act_lbl);
+        out.rival_line = L"\u0627\u0644\u0641\u0631\u064A\u0642 \u0627\u0644\u0645\u0646\u0627\u0641\u0633 #" + team_s;
+        out.difficulty_line = L"\u0627\u0644\u0635\u0639\u0648\u0628\u0629: " + diff_s;
+        out.record_line = L"\u0627\u0644\u0641\u0648\u0632: " + classic_campaign_rtl_num(progress_.total_wins, rtl) +
+                          L"  \u00B7  \u0627\u0644\u0645\u0628\u0627\u0631\u064A\u0627\u062A: " + classic_campaign_rtl_num(progress_.campaign.total_matches_played, rtl);
+        break;
+    case ClassicLanguage::japanese:
+        out.stage_cup_line = L"\u30B9\u30C6\u30FC\u30B8 " + stg_ratio + L"  \u00B7  " + std::wstring(act_lbl);
+        out.rival_line = L"\u5BFE\u6226\u30C1\u30FC\u30E0 #" + team_s;
+        out.difficulty_line = L"\u96E3\u6613\u5EA6: " + diff_s;
+        out.record_line = L"\u52DD\u5229: " + std::to_wstring(progress_.total_wins) +
+                          L"  \u00B7  \u8A66\u5408\u6570: " + std::to_wstring(progress_.campaign.total_matches_played);
+        break;
+    case ClassicLanguage::english:
+    default:
+        out.stage_cup_line = L"Stage " + stg_ratio + L"  \u00B7  " + std::wstring(act_lbl);
+        out.rival_line = L"Rival Team #" + team_s;
+        out.difficulty_line = L"Difficulty: " + diff_s;
+        out.record_line = L"Wins: " + std::to_wstring(progress_.total_wins) +
+                          L"  \u00B7  Matches: " + std::to_wstring(progress_.campaign.total_matches_played);
+        break;
+    }
+
+    if (!cached_continue_password_.empty()) {
+        const auto wpw = classic_story_utf8_to_wide(cached_continue_password_);
+        out.password_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Password: ", L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631: ", L"\u30D1\u30B9\u30EF\u30FC\u30C9: ")) +
+            (rtl ? (L"\u202A" + wpw + L"\u202C") : wpw);
+    }
+
+    out.controls_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Enter/Z: Kick Off  \u00B7  D: Difficulty  \u00B7  F2: Lang  \u00B7  Esc: Close",
+        L"Enter/Z: \u0628\u062F\u0621 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629  \u00B7  D: \u0627\u0644\u0635\u0639\u0648\u0628\u0629  \u00B7  F2: \u0644\u063A\u0629  \u00B7  Esc: \u0625\u063A\u0644\u0627\u0642",
+        L"Enter/Z: \u30AD\u30C3\u30AF\u30AA\u30D5  \u00B7  D: \u96E3\u6613\u5EA6  \u00B7  F2: \u8A00\u8A9E  \u00B7  Esc: \u9589\u3058\u308B"));
+
+    out.hero_portrait.visible = true;
+    out.hero_portrait.active = true;
+    out.hero_portrait.actor_id = 10u;
+    out.hero_portrait.portrait_id = "tsubasa";
+    out.hero_portrait.expression = "determined";
+    out.hero_portrait.team_id = 0u;
+    out.hero_portrait.away_kit = false;
+    out.hero_portrait.mirror_horizontal = rtl;
+
+    out.rival_portrait.visible = true;
+    out.rival_portrait.active = false;
+    out.rival_portrait.actor_id = static_cast<std::uint8_t>(1u + (stg0 % 20u));
+    out.rival_portrait.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(out.rival_portrait.actor_id));
+    out.rival_portrait.expression = "focused";
+    out.rival_portrait.team_id = static_cast<std::uint8_t>(out.rival_team_id % classic_team_kit_count);
+    out.rival_portrait.away_kit = true;
+    out.rival_portrait.mirror_horizontal = !rtl;
+    return out;
+}
+
+inline ClassicCampaignLoopController::PostMatchView ClassicCampaignLoopController::build_post_match_view(
+    const MatchRuntimeState& state,
+    const ClassicMatchFlowState& flow,
+    ClassicLanguage lang) const {
+    PostMatchView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto summary = build_classic_post_match_campaign_summary(state, flow, lang);
+    out.can_advance = !summary.campaign_complete && !progress_.campaign.completed;
+    out.continue_password_ascii = cached_continue_password_;
+    if (!cached_continue_password_.empty()) {
+        const auto wpw = classic_story_utf8_to_wide(cached_continue_password_);
+        out.continue_password_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"CMJPWD01: ", L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631: ", L"\u30D1\u30B9\u30EF\u30FC\u30C9: ")) +
+            (rtl ? (L"\u202A" + wpw + L"\u202C") : wpw);
+    }
+    if (!out.can_advance) {
+        out.advance_hint_line = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"All 34 Stages Cleared!  \u00B7  Esc: Exit",
+            L"\u062A\u0645 \u0625\u0643\u0645\u0627\u0644 \u0627\u0644\u0645\u0631\u0627\u062D\u0644 \u0627\u0644\u0640\u202A34\u202C!  \u00B7  Esc: \u062E\u0631\u0648\u062C",
+            L"\u516834\u30B9\u30C6\u30FC\u30B8\u5236\u8987\uFF01  \u00B7  Esc: \u7D42\u4E86"));
+    } else if (summary.stage_advanced) {
+        const auto next_num = classic_campaign_rtl_num(static_cast<unsigned>(summary.next_stage_zero_based) + 1u, rtl);
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.advance_hint_line = L"Enter/Z/N: \u0627\u0644\u0627\u0646\u062A\u0642\u0627\u0644 \u0625\u0644\u0649 \u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + next_num + L"  \u00B7  P: \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631";
+            break;
+        case ClassicLanguage::japanese:
+            out.advance_hint_line = L"Enter/Z/N: \u30B9\u30C6\u30FC\u30B8 " + next_num + L" \u3078\u9032\u3080  \u00B7  P: \u30D1\u30B9\u30EF\u30FC\u30C9";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.advance_hint_line = L"Enter/Z/N: Advance to Stage " + next_num + L"  \u00B7  P: Password";
+            break;
+        }
+    } else {
+        const auto cur_num = classic_campaign_rtl_num(static_cast<unsigned>(summary.stage_zero_based) + 1u, rtl);
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.advance_hint_line = L"Enter/Z/N: \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + cur_num + L"  \u00B7  P: \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631";
+            break;
+        case ClassicLanguage::japanese:
+            out.advance_hint_line = L"Enter/Z/N: \u30B9\u30C6\u30FC\u30B8 " + cur_num + L" \u306B\u518D\u6311\u6226  \u00B7  P: \u30D1\u30B9\u30EF\u30FC\u30C9";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.advance_hint_line = L"Enter/Z/N: Retry Stage " + cur_num + L"  \u00B7  P: Password";
+            break;
+        }
+    }
+    return out;
 }
 
 } // namespace captain

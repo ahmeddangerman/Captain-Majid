@@ -615,18 +615,11 @@ std::string narrow_ascii(std::wstring_view text) {
  }
  return out;
 }
+std::string format_original_password_symbols(const ClassicOriginalPasswordSymbols& symbols) {
+ return format_classic_original_password_symbols(symbols);
+}
 constexpr std::string_view kOriginalPasswordAlphabet=
  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/";
-std::string format_original_password_symbols(const ClassicOriginalPasswordSymbols& symbols) {
- std::string out;
- out.reserve(20);
- for(std::size_t i=0;i<symbols.size();++i) {
-  if(i && (i%6u)==0u)out.push_back(' ');
-  const std::uint8_t idx=symbols[i];
-  out.push_back(idx<64u ? kOriginalPasswordAlphabet[idx] : '?');
- }
- return out;
-}
 std::vector<std::uint8_t> parse_original_password_symbols(std::string_view raw) {
  while(!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front())))raw.remove_prefix(1);
  while(!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back())))raw.remove_suffix(1);
@@ -1542,15 +1535,20 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   const std::wstring line=std::wstring(classic_pick(language,L"Password: ",L"كلمة المرور: ",L"パスワード: "))+
    classic_ltr(widen(*pwd_str),rtl);
   label(dc,line,box_x+32,box_y+382,box_w-64,24,16,gold,true,centered);
+ } else if(const auto post=app.extras.campaign_loop().build_post_match_view(state,flow,language); !post.continue_password_line.empty()) {
+  label(dc,post.continue_password_line,box_x+32,box_y+382,box_w-64,24,16,gold,true,centered);
  } else {
   label(dc,classic_pick(language,
    L"P: Enter or verify original NES password",
    L"P: إدخال أو فحص كلمة المرور الأصلية",
    L"P: パスワード入力・確認"),box_x+32,box_y+382,box_w-64,24,15,RGB(187,212,198),false,centered);
  }
- const auto footer=ending
-  ? classic_pick(language,L"P: Original Password  |  Esc: Exit",L"P: كلمة المرور  |  Esc: خروج",L"P: パスワード  |  Esc: 終了")
-  : classic_pick(language,L"Z: Continue  |  P: Original Password",L"Z: متابعة  |  P: كلمة المرور",L"Z: 次へ  |  P: パスワード");
+ const auto post_view=app.extras.campaign_loop().build_post_match_view(state,flow,language);
+ const auto footer=!post_view.advance_hint_line.empty()
+  ? std::wstring_view(post_view.advance_hint_line)
+  : (ending
+   ? classic_pick(language,L"P: Original Password  |  Esc: Exit",L"P: كلمة المرور  |  Esc: خروج",L"P: パスワード  |  Esc: 終了")
+   : classic_pick(language,L"Z: Continue  |  P: Original Password",L"Z: متابعة  |  P: كلمة المرور",L"Z: 次へ  |  P: パスワード"));
  label(dc,footer,box_x+32,box_y+412,box_w-64,24,15,paper,false,centered);
 }
 void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage language) {
@@ -1790,6 +1788,111 @@ void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage langu
  label(dc,app.extras.frontend_stage_selector_line(language),bx+30,by+bh-100,bw-60,20,14,gold,true,centered);
  label(dc,classic_story_utf8_to_wide(shell.current_hint()),bx+24,by+bh-68,bw-48,24,14,RGB(185,212,196),false,aligned);
  label(dc,app.extras.frontend_controls_line(language),bx+18,by+bh-34,bw-36,22,12,RGB(210,224,218),false,centered);
+}
+void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
+ const auto duel=app.extras.duel_overlay().build_snapshot(state,language,app.mod_manager.name_overrides(language));
+ if(!duel.active)return;
+ const bool rtl=duel.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT left_align=DT_TOP|reading|DT_LEFT;
+ const UINT right_align=DT_TOP|reading|DT_RIGHT;
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=154;
+ const COLORREF border_col=(duel.goal_celebration || duel.is_special_move) ? gold : paper;
+ fill(dc,bx,by,bw,bh,ink);
+ outline(dc,bx,by,bw,bh,border_col,3);
+ outline(dc,bx+4,by+4,bw-8,bh-8,duel.is_special_move ? away : RGB(76,120,140),1);
+
+ int top_y=by+8;
+ if(duel.goal_celebration && !duel.goal_header.empty()) {
+  fill(dc,bx+16,top_y,bw-32,22,RGB(128,42,32));
+  outline(dc,bx+16,top_y,bw-32,22,gold,1);
+  label(dc,duel.goal_header,bx+20,top_y+2,bw-40,18,14,gold,true,centered,true);
+  top_y+=24;
+ }
+
+ constexpr int p_size=76;
+ const int lx=bx+14;
+ const int rx=bx+bw-14-p_size;
+ render_classic_story_portrait_card(dc,app,duel.display_left.portrait,lx,top_y+4,p_size);
+ render_classic_story_portrait_card(dc,app,duel.display_right.portrait,rx,top_y+4,p_size);
+
+ const int mid_x=lx+p_size+12;
+ const int mid_w=std::max(160,rx-mid_x-12);
+ const int half_w=(mid_w-12)/2;
+
+ // Action / Special Move banner badges
+ if(duel.is_special_move && !duel.special_move_badge.empty()) {
+  const int bw_a=half_w,bw_s=half_w;
+  const int ax=rtl ? (mid_x+bw_s+12) : mid_x;
+  const int sx=rtl ? mid_x : (mid_x+bw_a+12);
+  fill(dc,ax,top_y+2,bw_a,24,RGB(28,62,82));
+  outline(dc,ax,top_y+2,bw_a,24,gold,1);
+  label(dc,duel.action_badge,ax+4,top_y+4,bw_a-8,20,13,paper,true,centered,true);
+  fill(dc,sx,top_y+2,bw_s,24,RGB(118,38,34));
+  outline(dc,sx,top_y+2,bw_s,24,gold,1);
+  label(dc,duel.special_move_badge,sx+4,top_y+4,bw_s-8,20,13,gold,true,centered,true);
+ } else {
+  fill(dc,mid_x,top_y+2,mid_w,24,RGB(28,62,82));
+  outline(dc,mid_x,top_y+2,mid_w,24,gold,1);
+  label(dc,duel.action_badge,mid_x+6,top_y+4,mid_w-12,20,14,gold,true,centered,true);
+ }
+
+ // Player Names + Lv + Guts
+ const int row_y=top_y+30;
+ const COLORREF l_col=duel.display_left.is_home ? RGB(132,212,252) : RGB(255,164,152);
+ const COLORREF r_col=duel.display_right.is_home ? RGB(132,212,252) : RGB(255,164,152);
+ label(dc,duel.display_left.name,mid_x,row_y,half_w,22,15,l_col,true,left_align,true);
+ label(dc,duel.display_right.name,mid_x+half_w+12,row_y,half_w,22,15,r_col,true,right_align,true);
+
+ const std::wstring l_stats=duel.display_left.lv_label+L"  \u00B7  "+duel.display_left.guts_label;
+ const std::wstring r_stats=duel.display_right.lv_label+L"  \u00B7  "+duel.display_right.guts_label;
+ label(dc,l_stats,mid_x,row_y+22,half_w,20,13,paper,false,left_align,true);
+ label(dc,r_stats,mid_x+half_w+12,row_y+22,half_w,20,13,paper,false,right_align,true);
+
+ // Live Guts / Power Clash Bar
+ const int bar_y=by+bh-44;
+ const int bar_h=12;
+ fill(dc,mid_x,bar_y,mid_w,bar_h,RGB(24,44,58));
+ const int l_w=(mid_w*static_cast<int>(duel.left_power_pct))/100;
+ fill(dc,mid_x,bar_y,l_w,bar_h,duel.display_left.is_home ? home : away);
+ fill(dc,mid_x+l_w,bar_y,mid_w-l_w,bar_h,duel.display_right.is_home ? home : away);
+ outline(dc,mid_x,bar_y,mid_w,bar_h,gold,1);
+ label(dc,duel.power_clash_label,mid_x,bar_y+14,mid_w,20,13,gold,true,centered,true);
+}
+void render_classic_campaign_intro_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
+ const auto intro=app.extras.campaign_loop().build_intro_view(language,app.extras.difficulty().id);
+ if(!intro.active)return;
+ const bool rtl=intro.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const int bx=pitch_left+36,by=pitch_y+24,bw=pitch_w-72,bh=pitch_h-48;
+ fill(dc,bx,by,bw,bh,ink);
+ outline(dc,bx,by,bw,bh,gold,3);
+ outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
+
+ label(dc,intro.header,bx+20,by+14,bw-40,30,22,gold,true,centered,true);
+ fill(dc,bx+24,by+48,bw-48,1,RGB(80,104,116));
+
+ constexpr int p_size=96;
+ const auto& left_slot=rtl ? intro.rival_portrait : intro.hero_portrait;
+ const auto& right_slot=rtl ? intro.hero_portrait : intro.rival_portrait;
+ render_classic_story_portrait_card(dc,app,left_slot,bx+24,by+68,p_size);
+ render_classic_story_portrait_card(dc,app,right_slot,bx+bw-24-p_size,by+68,p_size);
+
+ const int cx=bx+24+p_size+16;
+ const int cw=std::max(200,bw-48-(p_size+16)*2);
+ label(dc,intro.stage_cup_line,cx,by+68,cw,28,20,gold,true,centered,true);
+ label(dc,intro.rival_line,cx,by+104,cw,28,20,paper,true,centered,true);
+ label(dc,intro.difficulty_line,cx,by+142,cw,24,16,RGB(168,232,184),true,centered,true);
+ label(dc,intro.record_line,cx,by+172,cw,22,14,RGB(187,212,198),false,centered,true);
+
+ if(!intro.password_line.empty()) {
+  fill(dc,bx+28,by+216,bw-56,34,RGB(22,48,64));
+  outline(dc,bx+28,by+216,bw-56,34,gold,1);
+  label(dc,intro.password_line,bx+36,by+222,bw-72,22,15,gold,true,centered,true);
+ }
+ label(dc,intro.controls_hint,bx+20,by+bh-34,bw-40,22,14,paper,false,centered,true);
 }
 void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
  const auto& scard=app.extras.settings_card();
@@ -2186,7 +2289,8 @@ void render(HDC dc,const App& app) {
  } else if(app.paused && !app.story.active() && !app.extras.replay_theater().active() &&
            !app.extras.keybind_help().active() && !app.extras.stats_drawer().active() &&
            !app.extras.settings_card().active() && !app.extras.mod_browser().active() &&
-           !app.extras.save_browser().active() && !app.extras.frontend_active()){
+           !app.extras.save_browser().active() && !app.extras.frontend_active() &&
+           !app.extras.campaign_loop().intro_active()){
   fill(dc,288,292,520,158,ink);outline(dc,288,292,520,158,gold,3);
   const auto status_banner=app.problem.empty() ? Banner::paused : Banner::play_stopped;
   label(dc,classic_banner_text(status_banner,language),312,309,470,38,27,paper,true,aligned);
@@ -2198,7 +2302,15 @@ void render(HDC dc,const App& app) {
   if(message.empty())message=classic_pause_text(language).resume_help;
   label(dc,message,312,354,470,80,18,paper,false,wrapped);
  }
+ if(!app.password_ui.active && !app.story.active() && !app.extras.frontend_active() &&
+    !app.extras.mod_browser().active() && !app.extras.save_browser().active() &&
+    !app.extras.keybind_help().active() && !app.extras.stats_drawer().active() &&
+    !app.extras.settings_card().active() && !app.extras.campaign_loop().intro_active() &&
+    !is_classic_result_overlay_active(app,state)) {
+  render_classic_duel_action_card(dc,app,state,language,pitch_left);
+ }
  if(app.password_ui.active)render_classic_password_overlay(dc,app,language);
+ if(app.extras.campaign_loop().intro_active())render_classic_campaign_intro_overlay(dc,app,language,pitch_left);
  if(app.story.active())render_classic_story_box(dc,app,language,pitch_left);
  if(app.extras.frontend_active())render_classic_frontend_overlay(dc,app,language,pitch_left);
  if(app.extras.mod_browser().active())render_classic_mod_browser_overlay(dc,app,language,pitch_left);
@@ -2310,7 +2422,9 @@ void render(HDC dc,const App& app) {
  if(app.mod_hook_banner && app.mod_hook_banner->has_notification && app.mod_banner_ticks>0u &&
     !app.extras.frontend_active() && !app.extras.mod_browser().active() &&
     !app.extras.save_browser().active() && !app.extras.keybind_help().active() &&
-    !app.extras.stats_drawer().active() && !app.extras.settings_card().active()) {
+    !app.extras.stats_drawer().active() && !app.extras.settings_card().active() &&
+    !app.extras.campaign_loop().intro_active() &&
+    !app.extras.duel_overlay().build_snapshot(state,language).active) {
   const auto banner_msg=app.mod_manager.format_hook_banner(*app.mod_hook_banner,language);
   if(!banner_msg.empty()) {
    const int toast_w=std::min(580,pitch_w-28),toast_h=30;
@@ -2551,6 +2665,9 @@ void advance_classic(App& app) {
   app.extras.push_highlight_frame(app.state);
   app.audio_router.observe(app.state,result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
+  app.extras.mutable_campaign_loop().observe_match_state(
+   app.state,app.classic_flow,app.content,app.original_password_content,
+   app.extras.difficulty().id,app.extras.save_directory());
   if(app.extras.observe_goal_for_auto_replay(*previous,app.state,app.classic_language)) {
    app.clear_buttons();
    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
@@ -3297,6 +3414,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
        refresh_classic_flow(*app,app->state);
        sync_bench_slots_from_state(*app,true);
        app->extras.push_highlight_frame(app->state);
+       if(act.kind==agy::ShellActionKind::StartNewCampaign) {
+        app->extras.mutable_campaign_loop().open_pre_match_intro(
+         app->extras.selected_campaign_stage(),app->extras.difficulty().id,app->extras.save_directory());
+       }
       }
      } else if(act.kind==agy::ShellActionKind::ContinueCampaignSlot && app->extras.has_save_directory()) {
       app->checkpoint_message=app->extras.quick_load_slot(
@@ -3313,6 +3434,50 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     }
    }
    return 0;
+  }
+  if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
+     app->extras.campaign_loop().intro_active()) {
+   if(!repeated) {
+    const auto& kb=app->extras.custom_keybinds();
+    if(wparam==VK_F2) {
+     cycle_classic_language(window,*app);
+    } else if(wparam=='D') {
+     app->extras.cycle_difficulty(1);
+     app->extras.mutable_campaign_loop().mutable_progress().difficulty_id=app->extras.difficulty().id;
+     (void)app->extras.save_campaign_progress_if_configured();
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    } else if(wparam==VK_RETURN || wparam=='Z' || wparam==kb.confirm_vk) {
+     app->extras.mutable_campaign_loop().dismiss_intro_start_match();
+     app->paused=false;
+     app->clear_buttons();
+     app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    } else if(wparam==VK_ESCAPE || wparam=='X' || wparam==kb.cancel_vk) {
+     app->extras.mutable_campaign_loop().close_intro();
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    }
+    InvalidateRect(window,nullptr,FALSE);
+   }
+   return 0;
+  }
+  if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
+     !app->password_ui.active && is_classic_result_overlay_active(*app,app->state) && !repeated) {
+   const auto& kb=app->extras.custom_keybinds();
+   if(wparam==VK_RETURN || wparam=='Z' || wparam=='N' || wparam==kb.confirm_vk) {
+    if(app->extras.mutable_campaign_loop().advance_from_post_match(
+        app->state,app->content,app->original_password_content,
+        app->extras.difficulty().id,app->extras.save_directory(),app->classic_flow.result_route)) {
+     app->classic_stats=ClassicMatchStats{};
+     app->classic_flow=ClassicMatchFlowState{};
+     refresh_classic_flow(*app,app->state);
+     sync_bench_slots_from_state(*app,true);
+     app->extras.push_highlight_frame(app->state);
+     app->clear_buttons();
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+     InvalidateRect(window,nullptr,FALSE);
+     return 0;
+    }
+   }
   }
   if(wparam==VK_F5 && !app->recording && !repeated && !app->practice && !app->practice_setup && !app->playback &&
      !app->classic_playback && app->extras.has_save_directory()) {
@@ -3628,7 +3793,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       else if(app->extras.replay_theater().active())app->extras.mutable_replay_theater().advance_tick();
       else if(!app->extras.frontend_active() && !app->extras.save_browser().active() &&
               !app->extras.keybind_help().active() && !app->extras.stats_drawer().active() &&
-              !app->extras.settings_card().active() && !app->extras.mod_browser().active()) {
+              !app->extras.settings_card().active() && !app->extras.mod_browser().active() &&
+              !app->extras.campaign_loop().intro_active()) {
        if(app->story.current_screen_fx().flash_active() || app->story.current_screen_fx().shake_active())
         app->story.tick(&app->audio_mixer);
        advance_classic(*app);
@@ -3659,7 +3825,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
         app->story.tick(&app->audio_mixer);
       } else if(!app->extras.frontend_active() && !app->extras.save_browser().active() &&
                 !app->extras.keybind_help().active() && !app->extras.stats_drawer().active() &&
-                !app->extras.settings_card().active() && !app->extras.mod_browser().active()) {
+                !app->extras.settings_card().active() && !app->extras.mod_browser().active() &&
+                !app->extras.campaign_loop().intro_active()) {
        if(had_fx) {
         for(unsigned f=0;f<paced.nmi_frames;++f)
          app->story.tick(&app->audio_mixer);
@@ -3974,6 +4141,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   std::optional<std::uint8_t> frontend_stage_arg;
   bool launch_save_browser=false,launch_replay_theater=false,launch_help_card=false,launch_stats_drawer=false;
   bool launch_mod_browser=false,launch_tactics_preview=false,launch_settings_card=false;
+  bool launch_duel_preview=false,launch_campaign_intro=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4004,6 +4172,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--mod-browser" && !launch_mod_browser)launch_mod_browser=true;
    else if(option==L"--tactics-preview" && !launch_tactics_preview)launch_tactics_preview=true;
    else if(option==L"--settings-card" && !launch_settings_card)launch_settings_card=true;
+   else if(option==L"--duel-preview" && !launch_duel_preview)launch_duel_preview=true;
+   else if(option==L"--campaign-intro" && !launch_campaign_intro)launch_campaign_intro=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4141,6 +4311,14 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   else if(launch_mod_browser)app->extras.mutable_mod_browser().open(app->extras,app->mod_manager.mod_root(),app->classic_language);
   else if(launch_settings_card)app->extras.mutable_settings_card().open();
   if(launch_tactics_preview)app->tactics_overlay=true;
+  if(launch_duel_preview)app->extras.mutable_duel_overlay().set_preview_enabled(true);
+  if(launch_campaign_intro) {
+   app->extras.mutable_campaign_loop().open_pre_match_intro(
+    app->extras.selected_campaign_stage(),app->extras.difficulty().id,app->extras.save_directory());
+  }
+  app->extras.mutable_campaign_loop().observe_match_state(
+   app->state,app->classic_flow,app->content,app->original_password_content,
+   app->extras.difficulty().id,app->extras.save_directory());
   if(!watch && app->mod_manager.has_scripts()) {
    (void)fire_classic_mod_hook(
     app->mod_manager,app->extras,app->state,classic_period_number(app->state,app->classic_flow),

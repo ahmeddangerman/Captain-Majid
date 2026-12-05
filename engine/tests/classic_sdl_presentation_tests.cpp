@@ -617,6 +617,71 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     match->extras.mutable_mod_browser().close();
     fs::remove_all(mod_base,ec);
 }
+
+void check_duel_action_card_and_campaign_loop(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    const auto temp_dir=fs::temp_directory_path()/"cmj_block30_sdl_campaign_test";
+    std::error_code ec;
+    fs::remove_all(temp_dir,ec);
+
+    Options opts=options;
+    opts.duel_preview=true;
+    opts.save_dir=temp_dir;
+    auto match=std::make_unique<Match>();
+    load(*match,opts);
+    auto pwd_and_shot=make_bridge_pack_data(*match->content.data);
+    match->content.data=pwd_and_shot.second;
+    match->password_content=pwd_and_shot.first;
+
+    // 1. --duel-preview renders Clash Card with portraits & power bar across EN and Arabic RTL.
+    match->state.session.current.field.roster[10]={10u,9u,780u};
+    match->state.session.current.field.roster[11]={1u,8u,660u};
+    match->language=ClassicLanguage::arabic;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,375,154,930,290,gold),"SDL Duel Clash Card did not draw gold border in Arabic RTL");
+
+    match->extras.mutable_duel_overlay().set_preview_enabled(false);
+    match->state.session.phase=FieldSessionPhase::goal_celebration_pending;
+    match->language=ClassicLanguage::japanese;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,40,154,600,290,gold),"SDL Goal celebration Clash Card did not draw");
+
+    // 2. Continuous 34-stage campaign loop: Intro -> Match -> Post-Match CMJPWD01 -> Stage N+1 Intro -> campaign_progress.json.
+    match->extras.mutable_campaign_loop().open_pre_match_intro(0u,match->extras.difficulty().id,match->extras.save_directory());
+    match->language=ClassicLanguage::arabic;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,160,920,470,gold),"SDL Pre-Match Rival Intro Card did not draw");
+    match->extras.mutable_campaign_loop().dismiss_intro_start_match();
+
+    match->state.session.phase=FieldSessionPhase::match_result_pending;
+    match->state.session.score=MatchScoreContext{2u,1u,1u};
+    match->state.session.experience=ExperienceState{};
+    match->state.session.experience->opponent_stage=0u;
+    match->state.session.experience->campaign=0u;
+    match->state.session.campaign=ClassicCampaignSessionContext{};
+    match->state.session.campaign->last_result=ClassicCompletedMatchRecord{};
+    match->state.session.campaign->last_result->finished_stage26=0u;
+    match->state.session.campaign->last_result->goals={2u,1u};
+    match->state.session.campaign->last_result->route=ClassicResultRoute::home_win_scene;
+    match->state.session.campaign->last_result->resumed_stage26=std::uint8_t{1u};
+    sync_classic_match_flow(match->state,match->flow);
+    match->extras.mutable_campaign_loop().observe_match_state(
+        match->state,match->flow,match->content,match->password_content,
+        match->extras.difficulty().id,match->extras.save_directory());
+    require(!match->extras.campaign_loop().cached_continue_password().empty(),
+            "SDL post-match loop did not generate CMJPWD01 continue password");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,160,920,470,gold),"SDL post-match summary did not draw");
+
+    require(match->extras.mutable_campaign_loop().advance_from_post_match(
+                match->state,match->content,match->password_content,
+                match->extras.difficulty().id,match->extras.save_directory(),match->flow.result_route),
+            "SDL campaign loop did not advance to Stage 2");
+    require(match->extras.campaign_loop().intro_active() &&
+            match->extras.campaign_loop().progress().campaign.current_stage==1u &&
+            fs::exists(temp_dir/"campaign_progress.json"),
+            "SDL advance to Stage 2 did not persist campaign_progress.json or open Stage 2 intro");
+    fs::remove_all(temp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -689,6 +754,7 @@ int main(int argc,char** argv) {
         check_original_password_display_and_resume(renderer.get(),surface.get(),options);
         check_trilingual_rtl_postmatch_and_mod_banner(renderer.get(),surface.get(),options);
         check_keybind_rebind_and_frontend_stage_jump(renderer.get(),surface.get(),options);
+        check_duel_action_card_and_campaign_loop(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
