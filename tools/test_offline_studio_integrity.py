@@ -1486,6 +1486,136 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
                 self.assertFalse(live_res["skipped"])
                 self.assertEqual(live_res["distinct_count"], 3)
 
+    def test_block71_release_summary_and_arabic_rtl_fit(self) -> None:
+        # 1. Verify preview_arabic_line_fit_diagnostics across actor, special_move, ui, dialogue budgets
+        fit_actor = studio.preview_arabic_line_fit_diagnostics("كابتن ماجد", category="actor")
+        self.assertEqual(fit_actor["budget_kind"], "actor")
+        self.assertEqual(fit_actor["badge_label"], "FITS")
+        self.assertEqual(fit_actor["rtl_alignment"], "right")
+
+        # actor: rec=14, wrap_max=18 (MAX_CLASSIC_HUD_NAME_COLUMNS)
+        tight_move = studio.preview_arabic_line_fit_diagnostics("تسديدة الصقر السريعة", category="special_move")
+        self.assertEqual(tight_move["budget_kind"], "special_move")
+        self.assertEqual(tight_move["badge_label"], "TIGHT")
+
+        wrap_ui = studio.preview_arabic_line_fit_diagnostics(
+            "إعدادات التشكيلة والخطط المتقدمة الطويلة جدا للشاشة",
+            category="ui",
+        )
+        self.assertEqual(wrap_ui["budget_kind"], "ui")
+        self.assertEqual(wrap_ui["badge_label"], "LIKELY_WRAP")
+
+        wrap_dlg = studio.preview_arabic_line_fit_diagnostics(
+            "السطر الأول\nالسطر الثاني\nالسطر الثالث\nالسطر الرابع",
+            category="dialogue",
+        )
+        self.assertEqual(wrap_dlg["budget_kind"], "dialogue")
+        self.assertEqual(wrap_dlg["badge_label"], "LIKELY_WRAP")
+
+        batch_fit = studio.preview_arabic_line_fit_diagnostics(
+            "",
+            dub_template_rows=[
+                {"type_id": "1", "current_arabic_default": "ماجد", "human_arabic_dub": "كابتن ماجد"},
+                {"type_id": "2", "current_arabic_default": "ياسين", "human_arabic_dub": "اسم طويل جدا يتجاوز الحد المسموح به"},
+            ],
+            rows=[
+                {"id": "move_drive_shot", "category": "special_move", "current_arabic_draft": "التسديدة اللولبية", "human_approved_arabic_dub": ""},
+                {"id": "move_tiger_shot", "category": "special_move", "current_arabic_draft": "تسديدة النمر", "human_approved_arabic_dub": "تسديدة الصقر السريعة"},
+            ],
+        )
+        self.assertEqual(batch_fit["checked_count"], 4)
+        self.assertGreaterEqual(batch_fit["fits_count"], 2)
+        self.assertGreaterEqual(batch_fit["tight_count"], 1)
+        self.assertGreaterEqual(batch_fit["likely_wrap_count"], 1)
+        self.assertIn("RTL Line-Fit", batch_fit["batch_summary"])
+
+        # 2. Build custom mod workspace with kit palette, move/stat/rule deltas, campaign bracket & Arabic dub approvals
+        with tempfile.TemporaryDirectory(prefix="captain_b71_release_summary_") as tmp:
+            work = Path(tmp)
+            kit_dir = work / "kit_ws"
+            out_pack = work / "exported_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+            project = studio.import_classic_mod_bundle(kit_dir)["project"]
+
+            applied_kit = studio.apply_team_kit_palette_to_project(
+                project,
+                {
+                    "preset": "custom",
+                    "home_primary": "#0F4C81",
+                    "home_trim": "#FFFFFF",
+                    "away_primary": "#B91C1C",
+                    "away_trim": "#FDE047",
+                    "gk_primary": "#15803D",
+                    "gk_trim": "#FFFFFF",
+                    "emblem_accent": "#F59E0B",
+                },
+            )
+
+            # Mutate actor #1 Arabic display name so project diff appears vs baseline
+            chars_doc = project.characters.to_dict()
+            chars_doc["characters"][0]["names"]["ar"] = "كابتن ماجد المميز"
+            project.characters = studio.CharacterCatalog.from_dict(chars_doc)
+
+            rev_csv = kit_dir / "arabic_moves_and_ui_review.csv"
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_csv)
+            rev_rows[0]["human_approved_arabic_dub"] = "التسديدة اللولبية الخارقة"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_csv, create_backup=False)
+
+            dub_csv = kit_dir / "arabic_dub_template.csv"
+            with dub_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                dub_rows = list(csv.DictReader(fh))
+            dub_rows[0]["human_arabic_dub"] = "كابتن ماجد"
+            studio.save_arabic_dub_template_csv(dub_rows, dub_csv, create_backup=False)
+
+            rules_cfg = {"preset": "hard", "halftime_recovery_percent": 90, "carrier_speed_scale_permille": 1080}
+            studio.export_classic_mod_pack(
+                project,
+                out_pack,
+                kit_dir,
+                team_lineup=applied_kit["team_lineup"],
+                rules_config=rules_cfg,
+                stage_overrides=(),
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+            )
+            studio.save_special_move_balance_to_roster_override(
+                out_pack,
+                [{"key": "drive_shot", "base_power": 195, "stamina_cost": 185}],
+                create_backup=False,
+            )
+            shutil.copy2(rev_csv, out_pack / "arabic_moves_and_ui_review.csv")
+            shutil.copy2(dub_csv, out_pack / "arabic_dub_template.csv")
+
+            rel_rep = studio.generate_mod_release_summary_markdown(
+                out_pack,
+                project=project,
+                team_lineup=applied_kit["team_lineup"],
+                rules_config=rules_cfg,
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+                review_rows=rev_rows,
+                dub_template_rows=dub_rows,
+                write=True,
+            )
+            self.assertTrue(rel_rep["ok"])
+            self.assertTrue(rel_rep["validator_valid"])
+            self.assertTrue(rel_rep["validator_sha256"])
+            self.assertGreaterEqual(rel_rep["arabic_audit"]["approved"], 2)
+            self.assertGreater(rel_rep["arabic_audit"]["needs_human_review"], 0)
+            self.assertGreaterEqual(len(rel_rep["campaign_stages"]), 5)
+
+            summary_path = Path(rel_rep["output_path"])
+            self.assertEqual(summary_path, out_pack / "MOD_RELEASE_SUMMARY.md")
+            self.assertTrue(summary_path.is_file())
+            md_text = summary_path.read_text(encoding="utf-8")
+            self.assertIn("#0F4C81", md_text)
+            self.assertIn("#FFFFFF", md_text)
+            self.assertIn(rel_rep["validator_sha256"], md_text)
+            self.assertIn("Campaign Bracket", md_text)
+
+            # Writing MOD_RELEASE_SUMMARY.md inside out_pack preserves classic_mod_validator cleanliness
+            val_after = validator.validate_pack(out_pack)
+            self.assertTrue(val_after["valid"], f"Validator rejected mod pack with MOD_RELEASE_SUMMARY.md: {val_after}")
+            self.assertEqual(val_after["errors"], [])
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
