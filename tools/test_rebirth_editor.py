@@ -1336,6 +1336,25 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_trilingual_heatmap_and_csv_jump(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            dlg = window.open_trilingual_heatmap(show=False)
+            hw = dlg.heatmap_widget
+            self.assertEqual(hw.heatmap_table.rowCount(), 4)
+            self.assertGreater(hw.gaps_table.rowCount(), 0)
+
+            jumped = hw.jump_to_item("move_tiger_shot", "ar")
+            self.assertIsNotNone(jumped)
+            self.assertIsNotNone(window.arabic_review_widget)
+            curr_row = window.arabic_review_widget.table.currentRow()
+            self.assertGreaterEqual(curr_row, 0)
+            self.assertEqual(window.arabic_review_widget.table.item(curr_row, 0).text(), "move_tiger_shot")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

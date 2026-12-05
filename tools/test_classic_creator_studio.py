@@ -2295,6 +2295,86 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertFalse(disk_audit["ok"])
             self.assertIn("LINEUP_INVALID", {f["code"] for f in disk_audit["findings"]})
 
+    def test_block51_trilingual_completeness_analyzer_and_gaps(self):
+        starter_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        starter_rep = studio.analyze_trilingual_completeness(mod_dir=starter_dir)
+        by_id = {c["id"]: c for c in starter_rep["categories"]}
+        self.assertEqual(set(by_id), {"story_scenes", "moves_ui_csv", "actor_dub_csv", "triggers_events"})
+        self.assertEqual(by_id["story_scenes"]["percents"], {"en": 100.0, "ar": 100.0, "ja": 100.0})
+        self.assertEqual(by_id["moves_ui_csv"]["percents"]["en"], 100.0)
+        self.assertEqual(by_id["moves_ui_csv"]["percents"]["ja"], 100.0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "heatmap_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+
+            # Project with intentional EN/AR/JA gaps across Scene, Character, Manifest, and CSVs
+            gap_scene = scene_data()
+            gap_scene["id"] = "scene_gap"
+            gap_scene["dialogue_cues"][0]["speaker"] = {"en": "Majid", "ar": "", "ja": "翼"}
+            gap_char = character_data(256)
+            gap_char["names"] = {"en": "Hero", "ar": "بطل", "ja": ""}
+            project = make_project(True)
+            project.scenes = [studio.SceneDocument.from_dict(gap_scene)]
+            project.characters = studio.CharacterCatalog.from_dict({"version": 1, "characters": [gap_char]})
+            mdata = project.manifest.to_dict()
+            mdata["description"] = {"en": "Desc", "ar": "", "ja": "説明"}
+            project.manifest = studio.ModManifest.from_dict(mdata)
+
+            dub_rows = [
+                {
+                    "type_id": "1", "role_hint": "FW", "english": "Tsubasa Oozora", "japanese": "大空翼",
+                    "current_arabic_default": "تسوباسا أوزورا", "human_arabic_dub": "ماجد", "notes": "",
+                },
+                {
+                    "type_id": "4", "role_hint": "FW", "english": "Kojiro Hyuga", "japanese": "日向小次郎",
+                    "current_arabic_default": "كوجيرو هيوغا", "human_arabic_dub": "", "notes": "",
+                },
+            ]
+            rev_rows = [
+                {
+                    "id": "move_drive_shot", "category": "special_move",
+                    "english": "Drive Shot", "japanese": "ドライブシュート",
+                    "current_arabic_draft": "تسديدة القيادة", "human_approved_arabic_dub": "الضربة اللولبية", "notes": "",
+                },
+                {
+                    "id": "move_tiger_shot", "category": "special_move",
+                    "english": "Tiger Shot", "japanese": "タイガーショット",
+                    "current_arabic_draft": "تسديدة النمر", "human_approved_arabic_dub": "", "notes": "",
+                },
+            ]
+            bad_triggers = {
+                "schema_version": 1,
+                "rules": [{
+                    "rule_id": "broken_trigger",
+                    "when": {"kind": "match_event", "event": "kickoff"},
+                    "then": [{"kind": "play_cutscene", "scene_id": "missing_cutscene"}],
+                }],
+            }
+
+            report = studio.analyze_trilingual_completeness(
+                project,
+                mod_dir=pack_dir,
+                dub_template_rows=dub_rows,
+                review_rows=rev_rows,
+                triggers_doc=bad_triggers,
+            )
+            cats = {c["id"]: c for c in report["categories"]}
+            self.assertEqual(cats["moves_ui_csv"]["total"], 2)
+            self.assertEqual(cats["moves_ui_csv"]["percents"], {"en": 100.0, "ar": 50.0, "ja": 100.0})
+            self.assertEqual(cats["actor_dub_csv"]["counts"]["ar"], 2)  # 1 approved CSV + 1 char profile AR
+            self.assertLess(cats["story_scenes"]["percents"]["ar"], 100.0)
+            self.assertLess(cats["triggers_events"]["percents"]["ar"], 100.0)
+
+            gap_keys = {(g["tab_target"], g["item_id"], g["lang"]) for g in report["gaps"]}
+            self.assertIn(("Scene Builder", "scene_gap", "ar"), gap_keys)
+            self.assertIn(("Character Asset Manager", "256", "ja"), gap_keys)
+            self.assertIn(("Character Asset Manager", "4", "ar"), gap_keys)
+            self.assertIn(("Arabic Dub Review", "move_tiger_shot", "ar"), gap_keys)
+            self.assertIn(("Mod Pack Exporter", "manifest.description", "ar"), gap_keys)
+            self.assertIn(("Team Lineup & Tactics", "broken_trigger", "ar"), gap_keys)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3352,6 +3432,46 @@ class QtSmokeTests(unittest.TestCase):
             roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
             self.assertEqual(roster_doc["teams"][0]["starting_actor_ids"][0], 12)
             self.assertEqual(roster_doc["teams"][0]["formation_id"], 1)
+
+    def test_qt_block51_trilingual_heatmap_widget_and_click_to_jump(self):
+        window = self.window
+        gap_scene = scene_data()
+        gap_scene["id"] = "scene_gap"
+        gap_scene["dialogue_cues"][0]["speaker"] = {"en": "Majid", "ar": "", "ja": "翼"}
+        gap_char = character_data(256)
+        gap_char["names"] = {"en": "Hero", "ar": "بطل", "ja": ""}
+        project = make_project(True)
+        project.scenes = [studio.SceneDocument.from_dict(gap_scene)]
+        project.characters = studio.CharacterCatalog.from_dict({"version": 1, "characters": [gap_char]})
+        window.replace_project(project)
+
+        dlg = window.open_trilingual_heatmap(show=False)
+        hw = dlg.heatmap_widget
+        self.assertEqual(hw.heatmap_table.rowCount(), 4)
+        self.assertIn("%", hw.heatmap_table.item(0, 3).text())
+        self.assertGreater(hw.gaps_table.rowCount(), 2)
+
+        # Jump to Scene Builder gap -> switches tab & selects scene_gap
+        window.tabs.setCurrentWidget(window.exporter_tab)
+        jumped_scene = hw.jump_to_item("scene_gap", "ar")
+        self.assertIsNotNone(jumped_scene)
+        self.assertEqual(window.tabs.currentWidget(), window.scene_tab)
+        self.assertEqual(window.scene_tab.scenes.currentText(), "scene_gap")
+
+        # Jump to Character gap -> switches tab & selects actor 256
+        jumped_char = hw.jump_to_item("256", "ja")
+        self.assertIsNotNone(jumped_char)
+        self.assertEqual(window.tabs.currentWidget(), window.character_tab)
+        self.assertEqual(window.character_tab.identity, 256)
+
+        # Jump to Arabic Moves & UI Review CSV gap -> switches tab & selects row
+        jumped_csv = hw.jump_to_item("move_tiger_shot", "ar")
+        self.assertIsNotNone(jumped_csv)
+        self.assertEqual(window.tabs.currentWidget(), window.arabic_review_tab)
+        rev_widget = window.arabic_review_tab.review_widget
+        curr_row = rev_widget.table.currentRow()
+        self.assertGreaterEqual(curr_row, 0)
+        self.assertEqual(rev_widget.table.item(curr_row, 0).text(), "move_tiger_shot")
 
 
 if __name__ == "__main__":

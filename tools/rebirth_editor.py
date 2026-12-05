@@ -357,6 +357,8 @@ class Editor(QMainWindow):
         self.story_flowchart_button.clicked.connect(lambda: self.open_story_flowchart())
         self.formation_swap_button = QPushButton("Formation / Swap…")
         self.formation_swap_button.clicked.connect(lambda: self.open_formation_editor())
+        self.trilingual_heatmap_button = QPushButton("Trilingual Heatmap…")
+        self.trilingual_heatmap_button.clicked.connect(lambda: self.open_trilingual_heatmap())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -379,6 +381,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.audio_pack_button)
         mod_actions.addWidget(self.story_flowchart_button)
         mod_actions.addWidget(self.formation_swap_button)
+        mod_actions.addWidget(self.trilingual_heatmap_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -394,6 +397,7 @@ class Editor(QMainWindow):
         self.audio_pack_widget = None
         self.story_flowchart_dialog = None
         self.formation_swap_dialog = None
+        self.trilingual_heatmap_dialog = None
         self.team_lineup_override = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
@@ -1249,6 +1253,46 @@ class Editor(QMainWindow):
         if show:
             self.formation_swap_dialog.exec()
         return self.formation_swap_dialog
+
+    def _jump_from_heatmap(self, gap: dict):
+        if gap.get("tab_target") == "Arabic Dub Review":
+            widget = self.ensure_arabic_moves_review_widget()
+            widget.select_row(gap["item_id"])
+            self.status.setText(f"Heatmap jump -> Arabic Moves & UI row '{gap['item_id']}'.")
+        else:
+            self.status.setText(f"Heatmap gap [{gap.get('lang', '').upper()}]: {gap.get('label', gap.get('item_id'))}")
+
+    def open_trilingual_heatmap(self,
+                                mod_dir=None,
+                                *,
+                                review_rows=None,
+                                dub_template_rows=None,
+                                show=True):
+        qt_types = studio._qt_types()
+        project = self.build_classic_mod_project()
+        eff_dir = mod_dir or self.last_exported_mod_dir
+        eff_review = review_rows if review_rows is not None else (
+            self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        )
+        if self.trilingual_heatmap_dialog is None:
+            self.trilingual_heatmap_dialog = qt_types["TrilingualHeatmapDialog"](
+                project,
+                mod_dir=eff_dir,
+                review_rows=eff_review,
+                dub_template_rows=dub_template_rows,
+                on_jump_to_gap=self._jump_from_heatmap,
+                parent=self,
+            )
+        else:
+            self.trilingual_heatmap_dialog.heatmap_widget.refresh_analysis(
+                project,
+                mod_dir=eff_dir,
+                review_rows=eff_review,
+                dub_template_rows=dub_template_rows,
+            )
+        if show:
+            self.trilingual_heatmap_dialog.exec()
+        return self.trilingual_heatmap_dialog
 
     def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
         qt_types = studio._qt_types()

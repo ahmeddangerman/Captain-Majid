@@ -5721,6 +5721,323 @@ def analyze_arabic_dub_readiness(*,
     }
 
 
+def analyze_trilingual_completeness(project: StudioProject | None = None,
+                                    *,
+                                    mod_dir: str | Path | None = None,
+                                    dub_template_path: str | Path | None = None,
+                                    review_csv_path: str | Path | None = None,
+                                    dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                    review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                    triggers_doc: dict[str, Any] | None = None,
+                                    team_lineup: dict[str, Any] | None = None,
+                                    stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None) -> dict[str, Any]:
+    """Compute per-category EN/AR/JA completeness counts & percentages plus clickable gap targets."""
+    pack_dir = Path(mod_dir) if mod_dir is not None else None
+    if pack_dir is not None:
+        _reject_links(pack_dir)
+
+    categories_meta = (
+        ("story_scenes", "Story Scenes & Choices", "Scene Builder"),
+        ("moves_ui_csv", "Special Moves & UI Review CSV", "Arabic Dub Review"),
+        ("actor_dub_csv", "Actor Dub Names CSV", "Character Asset Manager"),
+        ("triggers_events", "Triggers / Events", "Mod Pack Exporter"),
+    )
+    stats: dict[str, dict[str, Any]] = {
+        cid: {
+            "id": cid,
+            "name": label,
+            "tab_target": tab_target,
+            "total": 0,
+            "counts": {lang: 0 for lang in LANGUAGES},
+            "missing_count": 0,
+        }
+        for cid, label, tab_target in categories_meta
+    }
+    gaps: list[dict[str, Any]] = []
+
+    def record_trilingual_slot(cat_id: str,
+                               tab_target: str,
+                               item_id: str,
+                               sub_id: str,
+                               label: str,
+                               mapping: Any):
+        st = stats[cat_id]
+        st["total"] += 1
+        obj = mapping if isinstance(mapping, dict) else {}
+        for lang in LANGUAGES:
+            val = str(obj.get(lang, "")).strip()
+            if val:
+                st["counts"][lang] += 1
+            else:
+                st["missing_count"] += 1
+                gaps.append({
+                    "category": st["name"],
+                    "category_id": cat_id,
+                    "tab_target": tab_target,
+                    "item_id": item_id,
+                    "sub_id": sub_id,
+                    "lang": lang,
+                    "label": f"{label} [{lang.upper()}]",
+                    "reason": "missing_text",
+                })
+
+    # 1. Story Scenes & Choices
+    known_scene_ids: set[str] = set()
+    scene_trilingual_ok: dict[str, dict[str, bool]] = {}
+    if project is not None and project.scenes:
+        for scene in project.scenes:
+            sd = scene.to_dict()
+            sid = str(sd.get("id") or "preview_scene")
+            known_scene_ids.add(sid)
+            ok_map = {lang: True for lang in LANGUAGES}
+            for cidx, cue in enumerate(sd.get("dialogue_cues", [])):
+                cue_id = str(cue.get("id") or f"cue_{cidx}")
+                for field_key in ("speaker", "text"):
+                    record_trilingual_slot("story_scenes", "Scene Builder", sid, cue_id, f"Scene {sid} · {cue_id}.{field_key}", cue.get(field_key))
+                    blk = cue.get(field_key) or {}
+                    for lang in LANGUAGES:
+                        if not str(blk.get(lang, "")).strip():
+                            ok_map[lang] = False
+                for ch_idx, choice in enumerate(cue.get("choices", [])):
+                    ch_id = str(choice.get("id") or f"choice_{ch_idx}")
+                    record_trilingual_slot("story_scenes", "Scene Builder", sid, ch_id, f"Scene {sid} · choice '{ch_id}'", choice.get("label"))
+                    blk = choice.get("label") or {}
+                    for lang in LANGUAGES:
+                        if not str(blk.get(lang, "")).strip():
+                            ok_map[lang] = False
+            scene_trilingual_ok[sid] = ok_map
+    elif pack_dir is not None and (pack_dir / "story_pack.json").is_file():
+        sp_path = pack_dir / "story_pack.json"
+        _reject_links(sp_path)
+        sp_doc = json.loads(sp_path.read_text(encoding="utf-8"))
+        for raw_scene in sp_doc.get("scenes", []):
+            sid = str(raw_scene.get("scene_id") or "")
+            known_scene_ids.add(sid)
+            ok_map = {lang: True for lang in LANGUAGES}
+            for lidx, line in enumerate(raw_scene.get("lines", [])):
+                for field_key in ("speaker", "body"):
+                    if isinstance(line.get(field_key), dict):
+                        record_trilingual_slot("story_scenes", "Scene Builder", sid, f"line_{lidx}", f"Scene {sid} · line {lidx}.{field_key}", line[field_key])
+                        for lang in LANGUAGES:
+                            if not str(line[field_key].get(lang, "")).strip():
+                                ok_map[lang] = False
+                for ch_idx, choice in enumerate(line.get("choices", [])):
+                    ch_id = str(choice.get("choice_id") or f"choice_{ch_idx}")
+                    if isinstance(choice.get("label"), dict):
+                        record_trilingual_slot("story_scenes", "Scene Builder", sid, ch_id, f"Scene {sid} · choice '{ch_id}'", choice["label"])
+                        for lang in LANGUAGES:
+                            if not str(choice["label"].get(lang, "")).strip():
+                                ok_map[lang] = False
+            scene_trilingual_ok[sid] = ok_map
+
+    # 2. Special Moves & UI Review CSV
+    eff_review_rows = list(review_rows) if review_rows is not None else None
+    if eff_review_rows is None:
+        rpath = (
+            Path(review_csv_path) if review_csv_path is not None
+            else (pack_dir / "arabic_moves_and_ui_review.csv"
+                  if pack_dir is not None and (pack_dir / "arabic_moves_and_ui_review.csv").is_file()
+                  else default_arabic_moves_review_csv_path())
+        )
+        if rpath.is_file():
+            diag_sink: list[dict[str, Any]] = []
+            eff_review_rows = _read_review_csv_raw(rpath, ARABIC_MOVES_UI_REVIEW_COLUMNS, rpath.name, diag_sink)
+    if eff_review_rows:
+        st = stats["moves_ui_csv"]
+        for idx, row in enumerate(eff_review_rows, start=1):
+            rid = str(row.get("id") or f"row_{idx}").strip()
+            cat = str(row.get("category") or "ui").strip()
+            en_val = str(row.get("english", "")).strip()
+            ja_val = str(row.get("japanese", "")).strip()
+            ar_val = str(row.get("human_approved_arabic_dub", "")).strip()
+            st["total"] += 1
+            for lang, present, reason in (
+                ("en", bool(en_val), "missing_text"),
+                ("ar", bool(ar_val), "unapproved_arabic_dub"),
+                ("ja", bool(ja_val), "missing_text"),
+            ):
+                if present:
+                    st["counts"][lang] += 1
+                else:
+                    st["missing_count"] += 1
+                    gaps.append({
+                        "category": st["name"],
+                        "category_id": "moves_ui_csv",
+                        "tab_target": "Arabic Dub Review",
+                        "item_id": rid,
+                        "sub_id": cat,
+                        "lang": lang,
+                        "label": f"{rid} ({cat}): {en_val or ja_val or rid}",
+                        "reason": reason,
+                    })
+
+    # 3. Actor Dub Names CSV + Studio Character Profiles
+    eff_dub_rows = list(dub_template_rows) if dub_template_rows is not None else None
+    if eff_dub_rows is None:
+        dpath = (
+            Path(dub_template_path) if dub_template_path is not None
+            else (pack_dir / "arabic_dub_template.csv"
+                  if pack_dir is not None and (pack_dir / "arabic_dub_template.csv").is_file()
+                  else default_arabic_dub_template_csv_path())
+        )
+        if dpath.is_file():
+            dub_cols = ("type_id", "role_hint", "english", "japanese", "current_arabic_default", "human_arabic_dub", "notes")
+            diag_sink = []
+            eff_dub_rows = _read_review_csv_raw(dpath, dub_cols, dpath.name, diag_sink)
+    if eff_dub_rows:
+        st = stats["actor_dub_csv"]
+        for idx, row in enumerate(eff_dub_rows, start=1):
+            tid = str(row.get("type_id", row.get("actor_id", idx))).strip()
+            en_val = str(row.get("english", row.get("en", ""))).strip()
+            ja_val = str(row.get("japanese", row.get("ja", ""))).strip()
+            ar_val = str(row.get("human_arabic_dub", "")).strip()
+            st["total"] += 1
+            for lang, present, reason in (
+                ("en", bool(en_val), "missing_text"),
+                ("ar", bool(ar_val), "unapproved_arabic_dub"),
+                ("ja", bool(ja_val), "missing_text"),
+            ):
+                if present:
+                    st["counts"][lang] += 1
+                else:
+                    st["missing_count"] += 1
+                    gaps.append({
+                        "category": st["name"],
+                        "category_id": "actor_dub_csv",
+                        "tab_target": "Character Asset Manager",
+                        "item_id": tid,
+                        "sub_id": "dub_csv",
+                        "lang": lang,
+                        "label": f"Actor #{tid} ({en_val or ja_val})",
+                        "reason": reason,
+                    })
+    if project is not None:
+        for ch in project.characters.to_dict().get("characters", []):
+            cid = str(ch.get("id", ""))
+            record_trilingual_slot("actor_dub_csv", "Character Asset Manager", cid, "character_profile", f"Character #{cid} names", ch.get("names"))
+
+    # 4. Triggers / Events + Manifest / Team Metadata
+    if project is not None:
+        mdata = project.manifest.to_dict()
+        record_trilingual_slot("triggers_events", "Mod Pack Exporter", "manifest.title", "manifest", "Mod title", mdata.get("title"))
+        record_trilingual_slot("triggers_events", "Mod Pack Exporter", "manifest.description", "manifest", "Mod description", mdata.get("description"))
+    elif pack_dir is not None and (pack_dir / "manifest.json").is_file():
+        mpath = pack_dir / "manifest.json"
+        _reject_links(mpath)
+        mdata = json.loads(mpath.read_text(encoding="utf-8"))
+        record_trilingual_slot("triggers_events", "Mod Pack Exporter", "manifest.title", "manifest", "Mod title", mdata.get("title"))
+        record_trilingual_slot("triggers_events", "Mod Pack Exporter", "manifest.description", "manifest", "Mod description", mdata.get("description"))
+
+    if team_lineup is not None and isinstance(team_lineup, dict):
+        record_trilingual_slot(
+            "triggers_events", "Team Lineup & Tactics",
+            f"team:{team_lineup.get('team_id', 1)}", "team_name",
+            "Team Lineup name", team_lineup.get("team_name"),
+        )
+
+    eff_triggers = triggers_doc
+    if eff_triggers is None and pack_dir is not None and (pack_dir / "triggers.json").is_file():
+        tpath = pack_dir / "triggers.json"
+        _reject_links(tpath)
+        eff_triggers = json.loads(tpath.read_text(encoding="utf-8"))
+    if isinstance(eff_triggers, dict):
+        st = stats["triggers_events"]
+        for ridx, rule in enumerate(eff_triggers.get("rules", [])):
+            if not isinstance(rule, dict):
+                continue
+            rule_id = str(rule.get("rule_id") or f"rule_{ridx}")
+            had_inline = False
+            for text_key in ("title", "label", "banner_text", "message"):
+                if isinstance(rule.get(text_key), dict):
+                    had_inline = True
+                    record_trilingual_slot(
+                        "triggers_events", "Team Lineup & Tactics",
+                        rule_id, text_key, f"Trigger {rule_id}.{text_key}", rule[text_key],
+                    )
+            if not had_inline:
+                for act in rule.get("then", []):
+                    if isinstance(act, dict) and act.get("kind") == "play_cutscene":
+                        target_sid = str(act.get("scene_id") or "").strip()
+                        st["total"] += 1
+                        if target_sid and (not known_scene_ids or target_sid in known_scene_ids):
+                            ok_map = scene_trilingual_ok.get(target_sid, {lang: True for lang in LANGUAGES})
+                            for lang in LANGUAGES:
+                                if ok_map.get(lang, True):
+                                    st["counts"][lang] += 1
+                                else:
+                                    st["missing_count"] += 1
+                                    gaps.append({
+                                        "category": st["name"],
+                                        "category_id": "triggers_events",
+                                        "tab_target": "Scene Builder",
+                                        "item_id": target_sid,
+                                        "sub_id": rule_id,
+                                        "lang": lang,
+                                        "label": f"Trigger '{rule_id}' -> Scene '{target_sid}' [{lang.upper()}]",
+                                        "reason": "missing_text",
+                                    })
+                        else:
+                            st["missing_count"] += 3
+                            for lang in LANGUAGES:
+                                gaps.append({
+                                    "category": st["name"],
+                                    "category_id": "triggers_events",
+                                    "tab_target": "Team Lineup & Tactics",
+                                    "item_id": rule_id,
+                                    "sub_id": target_sid,
+                                    "lang": lang,
+                                    "label": f"Trigger '{rule_id}' references missing scene '{target_sid}'",
+                                    "reason": "missing_cutscene_target",
+                                })
+
+    for st_idx, st_ov in enumerate(stage_overrides or ()):
+        if isinstance(st_ov, dict) and isinstance(st_ov.get("banner_text"), dict):
+            record_trilingual_slot(
+                "triggers_events", "Team Lineup & Tactics",
+                f"stage:{st_ov.get('stage_id', st_idx)}", "banner_text",
+                f"Stage {st_ov.get('stage_id', st_idx)} banner", st_ov["banner_text"],
+            )
+
+    categories_out: list[dict[str, Any]] = []
+    tot_items = 0
+    tot_counts = {lang: 0 for lang in LANGUAGES}
+    for cid, _, _ in categories_meta:
+        st = stats[cid]
+        total = st["total"]
+        percents = {
+            lang: (round(100.0 * st["counts"][lang] / total, 1) if total > 0 else 100.0)
+            for lang in LANGUAGES
+        }
+        categories_out.append({
+            **st,
+            "percents": percents,
+        })
+        tot_items += total
+        for lang in LANGUAGES:
+            tot_counts[lang] += st["counts"][lang]
+
+    tot_percents = {
+        lang: (round(100.0 * tot_counts[lang] / tot_items, 1) if tot_items > 0 else 100.0)
+        for lang in LANGUAGES
+    }
+    summary = (
+        f"Trilingual Completeness: {tot_items} item(s) · "
+        f"EN {tot_percents['en']}% · AR {tot_percents['ar']}% · JA {tot_percents['ja']}% · "
+        f"{len(gaps)} gap(s)."
+    )
+    return {
+        "categories": categories_out,
+        "totals": {
+            "total": tot_items,
+            "counts": tot_counts,
+            "percents": tot_percents,
+            "gap_count": len(gaps),
+        },
+        "gaps": gaps,
+        "summary": summary,
+    }
+
+
 def normalize_arabic_moves_review_rows(rows: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> list[dict[str, str]]:
     """Validate and normalize Arabic moves/UI review rows without inventing missing Arabic dubs."""
     _require(isinstance(rows, (list, tuple)) and len(rows) > 0, "Review CSV must contain at least one row")
@@ -8387,6 +8704,16 @@ def _qt_types():
             finally:
                 self._updating = False
             self.validate_entries()
+
+        def select_actor_row(self, actor_id: int | str) -> bool:
+            target = str(actor_id).strip()
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item and item.text().strip() == target:
+                    self.table.setCurrentCell(row, 2)
+                    self.table.scrollToItem(self.table.item(row, 2))
+                    return True
+            return False
             self._update_rtl_preview(0 if self.table.rowCount() else -1)
 
         def raw_entries(self):
@@ -8432,6 +8759,16 @@ def _qt_types():
             finally:
                 self._updating = False
             self.validate_entries()
+
+        def select_actor_row(self, actor_id: int | str) -> bool:
+            target = str(actor_id).strip()
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item and item.text().strip() == target:
+                    self.table.setCurrentCell(row, 2)
+                    self.table.scrollToItem(self.table.item(row, 2))
+                    return True
+            return False
 
         def validate_entries(self):
             report = validate_name_bank_entries(self.raw_entries())
@@ -8922,6 +9259,23 @@ def _qt_types():
 
         def open_formation_editor(self, *, show: bool = True):
             return self.window.open_formation_editor(show=show)
+
+        def select_character_by_id(self, actor_id: int | str) -> bool:
+            found = False
+            try:
+                target_id = int(str(actor_id).strip())
+            except ValueError:
+                target_id = None
+            if target_id is not None:
+                for row in range(self.characters.count()):
+                    item = self.characters.item(row)
+                    if item and item.data(Qt.UserRole) == target_id:
+                        self.characters.setCurrentRow(row)
+                        found = True
+                        break
+            if self.name_bank_widget.select_actor_row(actor_id):
+                found = True
+            return found
 
     class ScriptEditorTab(Page):
         def __init__(self, window):
@@ -10161,6 +10515,21 @@ def _qt_types():
         def visible_row_ids(self) -> list[str]:
             return [self._rows[idx]["id"] for idx in self._filtered_indices]
 
+        def select_row(self, row_id: str) -> bool:
+            target = str(row_id).strip()
+            if not any(self._rows[idx]["id"] == target for idx in self._filtered_indices):
+                self.category_filter.setCurrentIndex(0)
+                self.status_filter.setCurrentIndex(0)
+                self.search_edit.setText("")
+                self._populate_table()
+            for trow, idx in enumerate(self._filtered_indices):
+                if self._rows[idx]["id"] == target:
+                    self.table.setCurrentCell(trow, 5)
+                    self.table.scrollToItem(self.table.item(trow, 5))
+                    self._update_preview_for_table_row(trow)
+                    return True
+            return False
+
         def set_row_approval(self, row_id: str, approved_arabic: str, notes: str | None = None) -> bool:
             for idx, row in enumerate(self._rows):
                 if row["id"] == row_id:
@@ -11044,6 +11413,23 @@ def _qt_types():
 
         def open_formation_editor(self, *, show: bool = True):
             return self.window.open_formation_editor(show=show)
+
+        def select_character_by_id(self, actor_id: int | str) -> bool:
+            found = False
+            try:
+                target_id = int(str(actor_id).strip())
+            except ValueError:
+                target_id = None
+            if target_id is not None:
+                for row in range(self.characters.count()):
+                    item = self.characters.item(row)
+                    if item and item.data(Qt.UserRole) == target_id:
+                        self.characters.setCurrentRow(row)
+                        found = True
+                        break
+            if self.name_bank_widget.select_actor_row(actor_id):
+                found = True
+            return found
 
     class AudioPackEditorWidget(QWidget):
         """Reusable Sound Assignment & Audio Pack Editor widget for Studio & Rebirth Editor."""
@@ -12150,6 +12536,204 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class TrilingualHeatmapWidget(QWidget):
+        """Visual EN/AR/JA completeness heatmap & clickable missing-field jumper."""
+
+        gapSelected = Signal(dict)
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     *,
+                     mod_dir: str | Path | None = None,
+                     review_rows=None,
+                     dub_template_rows=None,
+                     on_jump_to_gap=None,
+                     parent=None):
+            super().__init__(parent)
+            self._project = project
+            self._mod_dir = Path(mod_dir) if mod_dir is not None else None
+            self._review_rows = review_rows
+            self._dub_template_rows = dub_template_rows
+            self._on_jump_to_gap = on_jump_to_gap
+            self.analysis: dict[str, Any] | None = None
+            self._visible_gaps: list[dict[str, Any]] = []
+            self.last_jumped_gap: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+            top = QHBoxLayout()
+            self.summary_label = QLabel("Trilingual Completeness Heatmap")
+            self.summary_label.setWordWrap(True)
+            self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            top.addWidget(self.summary_label, 1)
+            self.refresh_button = QPushButton("Refresh Heatmap")
+            self.refresh_button.clicked.connect(lambda: self.refresh_analysis())
+            top.addWidget(self.refresh_button)
+            layout.addLayout(top)
+
+            self.heatmap_table = QTableWidget(0, 5)
+            self.heatmap_table.setHorizontalHeaderLabels(["Category", "Items", "EN %", "AR %", "JA %"])
+            self.heatmap_table.setColumnWidth(0, 240)
+            self.heatmap_table.setColumnWidth(1, 75)
+            self.heatmap_table.setColumnWidth(2, 125)
+            self.heatmap_table.setColumnWidth(3, 125)
+            self.heatmap_table.setColumnWidth(4, 125)
+            self.heatmap_table.setMaximumHeight(175)
+            layout.addWidget(self.heatmap_table)
+
+            filter_row = QHBoxLayout()
+            filter_row.addWidget(QLabel("Missing / Unapproved Language"))
+            self.lang_filter_combo = QComboBox()
+            self.lang_filter_combo.addItem("All Languages", "")
+            for lang in LANGUAGES:
+                self.lang_filter_combo.addItem(lang.upper(), lang)
+            self.lang_filter_combo.currentIndexChanged.connect(lambda *_: self._populate_gaps())
+            filter_row.addWidget(self.lang_filter_combo)
+            self.jump_button = QPushButton("Jump to Selected Gap")
+            self.jump_button.clicked.connect(lambda: self.jump_to_gap())
+            filter_row.addStretch()
+            filter_row.addWidget(self.jump_button)
+            layout.addLayout(filter_row)
+
+            self.gaps_table = QTableWidget(0, 5)
+            self.gaps_table.setHorizontalHeaderLabels(["Lang", "Category", "Item ID", "Detail", "Target Tab"])
+            self.gaps_table.setColumnWidth(0, 60)
+            self.gaps_table.setColumnWidth(1, 195)
+            self.gaps_table.setColumnWidth(2, 145)
+            self.gaps_table.setColumnWidth(3, 280)
+            self.gaps_table.setColumnWidth(4, 165)
+            self.gaps_table.itemDoubleClicked.connect(lambda item: self.jump_to_gap(item.row()))
+            layout.addWidget(self.gaps_table, 1)
+
+            self.status_label = QLabel("Double-click any gap row (or click Jump to Selected Gap) to edit it directly.")
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            self.refresh_analysis()
+
+        @staticmethod
+        def _heat_colors(pct: float) -> tuple[str, str]:
+            if pct >= 95.0:
+                return "#1d4f3d", "#d4f7e8"
+            if pct >= 50.0:
+                return "#664917", "#ffe8b3"
+            return "#6b2329", "#ffd8dc"
+
+        def refresh_analysis(self,
+                             project: StudioProject | None = None,
+                             *,
+                             mod_dir: str | Path | None = None,
+                             review_rows=None,
+                             dub_template_rows=None) -> dict[str, Any]:
+            if project is not None:
+                self._project = project
+            if mod_dir is not None:
+                self._mod_dir = Path(mod_dir)
+            if review_rows is not None:
+                self._review_rows = review_rows
+            if dub_template_rows is not None:
+                self._dub_template_rows = dub_template_rows
+
+            report = analyze_trilingual_completeness(
+                self._project,
+                mod_dir=self._mod_dir,
+                review_rows=self._review_rows,
+                dub_template_rows=self._dub_template_rows,
+            )
+            self.analysis = report
+            self.summary_label.setText(report["summary"])
+
+            cats = report["categories"]
+            self.heatmap_table.setRowCount(len(cats))
+            for ridx, cat in enumerate(cats):
+                self.heatmap_table.setItem(ridx, 0, QTableWidgetItem(cat["name"]))
+                self.heatmap_table.setItem(ridx, 1, QTableWidgetItem(str(cat["total"])))
+                for cidx, lang in enumerate(LANGUAGES, start=2):
+                    pct = cat["percents"][lang]
+                    cnt = cat["counts"][lang]
+                    item = QTableWidgetItem(f"{pct:.1f}% ({cnt}/{cat['total']})")
+                    bg_hex, fg_hex = self._heat_colors(pct)
+                    item.setBackground(QColor(bg_hex))
+                    item.setForeground(QColor(fg_hex))
+                    self.heatmap_table.setItem(ridx, cidx, item)
+            self._populate_gaps()
+            return report
+
+        def _populate_gaps(self):
+            lang_filter = self.lang_filter_combo.currentData() or ""
+            gaps = (self.analysis or {}).get("gaps", [])
+            self._visible_gaps = [g for g in gaps if not lang_filter or g["lang"] == lang_filter]
+            self.gaps_table.setRowCount(len(self._visible_gaps))
+            for ridx, gap in enumerate(self._visible_gaps):
+                vals = (
+                    gap["lang"].upper(),
+                    gap["category"],
+                    gap["item_id"],
+                    gap["label"],
+                    gap["tab_target"],
+                )
+                for cidx, text in enumerate(vals):
+                    item = QTableWidgetItem(text)
+                    if cidx == 0:
+                        item.setData(Qt.UserRole, ridx)
+                    self.gaps_table.setItem(ridx, cidx, item)
+            if self._visible_gaps:
+                self.gaps_table.selectRow(0)
+
+        def jump_to_gap(self, row_index: int | None = None) -> dict[str, Any] | None:
+            if not self._visible_gaps:
+                return None
+            ridx = row_index if row_index is not None else max(0, self.gaps_table.currentRow())
+            if not (0 <= ridx < len(self._visible_gaps)):
+                return None
+            gap = copy.deepcopy(self._visible_gaps[ridx])
+            self.gaps_table.selectRow(ridx)
+            self.last_jumped_gap = gap
+            self.status_label.setText(f"Jumped to [{gap['lang'].upper()}] {gap['tab_target']} -> {gap['item_id']}")
+            self.gapSelected.emit(gap)
+            if callable(self._on_jump_to_gap):
+                self._on_jump_to_gap(gap)
+            return gap
+
+        def jump_to_item(self, item_id: str, lang: str | None = None) -> dict[str, Any] | None:
+            target = str(item_id).strip()
+            for idx, gap in enumerate(self._visible_gaps):
+                if gap["item_id"] == target and (lang is None or gap["lang"] == lang):
+                    return self.jump_to_gap(idx)
+            self.lang_filter_combo.setCurrentIndex(0)
+            self._populate_gaps()
+            for idx, gap in enumerate(self._visible_gaps):
+                if gap["item_id"] == target and (lang is None or gap["lang"] == lang):
+                    return self.jump_to_gap(idx)
+            return None
+
+    class TrilingualHeatmapDialog(QDialog):
+        """Dialog wrapping TrilingualHeatmapWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     *,
+                     mod_dir: str | Path | None = None,
+                     review_rows=None,
+                     dub_template_rows=None,
+                     on_jump_to_gap=None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Trilingual Completeness Heatmap & Missing-Field Jumper")
+            self.resize(960, 620)
+            layout = QVBoxLayout(self)
+            self.heatmap_widget = TrilingualHeatmapWidget(
+                project,
+                mod_dir=mod_dir,
+                review_rows=review_rows,
+                dub_template_rows=dub_template_rows,
+                on_jump_to_gap=on_jump_to_gap,
+                parent=self,
+            )
+            layout.addWidget(self.heatmap_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -12188,6 +12772,7 @@ def _qt_types():
                                             ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
                                             ("Story Branch Flowchart…", "", self.open_story_flowchart),
                                             ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
+                                            ("Trilingual Heatmap…", "", self.open_trilingual_heatmap),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -12329,6 +12914,54 @@ def _qt_types():
                 self._formation_dialog.show()
                 self._formation_dialog.raise_()
             return self._formation_dialog
+
+        def _jump_from_trilingual_heatmap(self, gap: dict[str, Any]):
+            tab_target = gap.get("tab_target", "")
+            item_id = str(gap.get("item_id", ""))
+            if tab_target == "Scene Builder":
+                self.tabs.setCurrentWidget(self.scene_tab)
+                self.scene_tab.select_scene_by_id(item_id)
+            elif tab_target == "Character Asset Manager":
+                self.tabs.setCurrentWidget(self.character_tab)
+                self.character_tab.select_character_by_id(item_id)
+            elif tab_target == "Arabic Dub Review":
+                self.tabs.setCurrentWidget(self.arabic_review_tab)
+                self.arabic_review_tab.review_widget.select_row(item_id)
+            elif tab_target == "Team Lineup & Tactics":
+                self.tabs.setCurrentWidget(self.lineup_tab)
+            elif tab_target == "Mod Pack Exporter":
+                self.tabs.setCurrentWidget(self.exporter_tab)
+
+        def open_trilingual_heatmap(self,
+                                    mod_dir: str | Path | None = None,
+                                    *,
+                                    review_rows=None,
+                                    dub_template_rows=None,
+                                    show: bool = True):
+            eff_dir = mod_dir or self.exporter_tab.last_exported_pack or (
+                self.asset_root if (self.asset_root / "manifest.json").is_file() else None
+            )
+            eff_review = review_rows if review_rows is not None else self.arabic_review_tab.review_widget.rows()
+            if getattr(self, "_heatmap_dialog", None) is None:
+                self._heatmap_dialog = TrilingualHeatmapDialog(
+                    self.controller.project,
+                    mod_dir=eff_dir,
+                    review_rows=eff_review,
+                    dub_template_rows=dub_template_rows,
+                    on_jump_to_gap=self._jump_from_trilingual_heatmap,
+                    parent=self,
+                )
+            else:
+                self._heatmap_dialog.heatmap_widget.refresh_analysis(
+                    self.controller.project,
+                    mod_dir=eff_dir,
+                    review_rows=eff_review,
+                    dub_template_rows=dub_template_rows,
+                )
+            if show:
+                self._heatmap_dialog.show()
+                self._heatmap_dialog.raise_()
+            return self._heatmap_dialog
 
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
@@ -12492,6 +13125,8 @@ def _qt_types():
                  "StoryFlowchartDialog": StoryFlowchartDialog,
                  "FormationPitchWidget": FormationPitchWidget,
                  "FormationSwapDialog": FormationSwapDialog,
+                 "TrilingualHeatmapWidget": TrilingualHeatmapWidget,
+                 "TrilingualHeatmapDialog": TrilingualHeatmapDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
