@@ -2019,6 +2019,39 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_revert_row_and_audio_pcm_card(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_b91_ws"
+            studio.clone_starter_mod_template(
+                Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit",
+                ws,
+                pack_id="rebirth.b91.test",
+                name="Rebirth B91",
+            )
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.audio_pcm_button.text(), "Audio PCM Card")
+
+            pcm = window.inspect_audio_pack_pcm(ws)
+            self.assertTrue(pcm["ok"])
+            self.assertEqual(pcm["valid_wav_count"], 2)
+            self.assertIn("Hz", window.script_diagnostics.text())
+
+            rw = window.ensure_arabic_moves_review_widget(ws / "arabic_moves_and_ui_review.csv")
+            r0 = rw.rows()[0]
+            self.assertTrue(rw.set_row_approval(r0["id"], "تعديل مؤقت"))
+            rev = window.revert_arabic_review_row_to_default(r0["id"])
+            self.assertTrue(rev["found"])
+            self.assertEqual(rw.rows()[0]["human_approved_arabic_dub"], "")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

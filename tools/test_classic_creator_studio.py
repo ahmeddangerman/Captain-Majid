@@ -3838,6 +3838,75 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertIn(token, txt_ref["text"])
         self.assertIn("Rebirth Editor", txt_ref["text"])
 
+    def test_block91_arabic_row_reset_and_audio_pack_pcm_details(self):
+        # 1. Revert moves/UI row and actor dub row back to human_pending preserving Japanese defaults
+        move_rows = [
+            {
+                "id": "move_drive_shot",
+                "category": "special_move",
+                "english": "Drive Shot",
+                "japanese": "ドライブシュート",
+                "current_arabic_draft": "التسديدة اللولبية",
+                "human_approved_arabic_dub": "الضربة السريعة المخصصة",
+                "notes": "reviewer note",
+            }
+        ]
+        rev_res = studio.reset_arabic_review_row_to_default(move_rows, "move_drive_shot")
+        self.assertTrue(rev_res["found"])
+        self.assertEqual(rev_res["status"], "human_pending")
+        self.assertEqual(rev_res["previous_approved"], "الضربة السريعة المخصصة")
+        self.assertEqual(rev_res["preserved_default"], "التسديدة اللولبية")
+        self.assertEqual(rev_res["rows"][0]["human_approved_arabic_dub"], "")
+        self.assertEqual(rev_res["rows"][0]["current_arabic_draft"], "التسديدة اللولبية")
+        self.assertEqual(rev_res["rows"][0]["notes"], "reviewer note")
+        # Original caller list not mutated in place
+        self.assertEqual(move_rows[0]["human_approved_arabic_dub"], "الضربة السريعة المخصصة")
+
+        dub_rows = [
+            {
+                "type_id": "1",
+                "role_hint": "captain",
+                "english": "Tsubasa Oozora",
+                "japanese": "大空翼",
+                "current_arabic_default": "تسوباسا أوزورا",
+                "human_arabic_dub": "ماجد كامل",
+                "notes": "",
+            }
+        ]
+        dub_res = studio.reset_arabic_review_row_to_default(dub_rows, "1", clear_notes=True)
+        self.assertTrue(dub_res["found"])
+        self.assertEqual(dub_res["rows"][0]["human_arabic_dub"], "")
+        self.assertEqual(dub_res["rows"][0]["current_arabic_default"], "تسوباسا أوزورا")
+
+        miss = studio.reset_arabic_review_row_to_default(move_rows, "missing_id")
+        self.assertFalse(miss["found"])
+
+        # 2. Audio Pack PCM metadata summary on starter mod-kit + corrupt WAV isolation
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        pcm = studio.summarize_audio_pack_details(kit_dir)
+        self.assertTrue(pcm["ok"])
+        self.assertEqual(pcm["valid_wav_count"], 2)
+        self.assertEqual(pcm["invalid_wav_count"], 0)
+        self.assertGreater(pcm["total_duration_ms"], 0.0)
+        self.assertGreater(pcm["total_wav_bytes"], 0)
+        for slot in pcm["slots"]:
+            self.assertIn(slot["channels"], (1, 2))
+            self.assertGreaterEqual(slot["sample_rate"], 8000)
+            self.assertIn(slot["bits_per_sample"], (8, 16))
+            self.assertGreater(slot["duration_ms"], 0.0)
+
+        fp = studio.inspect_exported_mod_footprint(kit_dir)
+        self.assertIsNotNone(fp["audio_details"])
+        self.assertEqual(fp["audio_details"]["valid_wav_count"], 2)
+
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / "corrupt_pcm_ws"
+            studio.clone_starter_mod_template(kit_dir, ws, pack_id="pcm.corrupt.test", name="PCM Test")
+            (ws / "audio_pack" / "whistle.wav").write_bytes(b"BAD_WAV_DATA")
+            bad_pcm = studio.summarize_audio_pack_details(ws)
+            self.assertFalse(bad_pcm["ok"])
+            self.assertEqual(bad_pcm["invalid_wav_count"], 1)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -5635,6 +5704,28 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue(Path(res["json_path"]).is_file())
             self.assertTrue(Path(res["markdown_path"]).is_file())
             self.assertIn("Export Verification Audit Report", window.exporter_tab.report.toPlainText())
+
+    def test_qt_block91_revert_row_and_audio_pcm_card(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        rw = window.arabic_review_tab.review_widget
+        self.assertEqual(rw.revert_row_button.text(), "Revert Row to Default")
+        first_row = rw.rows()[0]
+        orig_draft = first_row["current_arabic_draft"]
+        self.assertTrue(rw.set_row_approval(first_row["id"], "تعديل تجريبي"))
+        rev = window.arabic_review_tab.revert_selected_row_to_default(first_row["id"])
+        self.assertTrue(rev["found"])
+        self.assertEqual(rev["status"], "human_pending")
+        self.assertEqual(rw.rows()[0]["human_approved_arabic_dub"], "")
+        self.assertEqual(rw.rows()[0]["current_arabic_draft"], orig_draft)
+
+        self.assertEqual(window.audio_pack_tab.editor_widget.audio_diagnostics_button.text(), "PCM Metadata Card")
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        pcm = window.audio_pack_tab.refresh_audio_diagnostics_card(kit_dir)
+        self.assertTrue(pcm["ok"])
+        self.assertEqual(pcm["valid_wav_count"], 2)
+        self.assertIn("Hz", window.audio_pack_tab.editor_widget.preview_label.text())
+        self.assertIn("ms", window.audio_pack_tab.editor_widget.preview_label.text())
 
 
 if __name__ == "__main__":

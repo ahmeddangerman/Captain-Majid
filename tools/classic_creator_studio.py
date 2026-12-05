@@ -3331,6 +3331,127 @@ def validate_audio_pack_files(pack_or_audio_dir: str | os.PathLike) -> dict[str,
     }
 
 
+def summarize_audio_pack_details(
+    pack_or_audio_dir: str | os.PathLike | None = None,
+    *,
+    audio_routes: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Inspect RIFF/PCM WAV slots and report channel count, sample rate (Hz), bit depth, and duration (ms)."""
+    slots: list[dict[str, Any]] = []
+    invalid_tracks: list[dict[str, str]] = []
+    seen_cues: set[str] = set()
+    pack_name = ""
+    audio_dir_str = ""
+
+    def _add_valid_track(cue_id: str, path_label: str, meta: dict[str, Any], source: str) -> None:
+        dur_ms = round(float(meta["duration_seconds"]) * 1000.0, 2)
+        slots.append({
+            "cue_id": cue_id,
+            "path": path_label,
+            "source": source,
+            "channels": int(meta["channels"]),
+            "sample_rate": int(meta["sample_rate"]),
+            "bits_per_sample": int(meta["bits_per_sample"]),
+            "frame_count": int(meta["frame_count"]),
+            "duration_ms": dur_ms,
+            "duration_seconds": float(meta["duration_seconds"]),
+            "byte_size": int(meta["byte_size"]),
+        })
+
+    if pack_or_audio_dir is not None:
+        raw_path = Path(pack_or_audio_dir)
+        _reject_links(raw_path)
+        _require(raw_path.exists(), f"Audio pack target does not exist: {pack_or_audio_dir}")
+        has_manifest = (
+            raw_path.is_file()
+            or (raw_path / "audio_manifest.json").is_file()
+            or (raw_path / "audio_pack" / "audio_manifest.json").is_file()
+        )
+        if has_manifest:
+            val = validate_audio_pack_files(raw_path)
+            pack_name = str(val.get("pack_name", "") or "")
+            audio_dir_str = str(val.get("audio_dir", "") or "")
+            for cid, tr in sorted(val.get("tracks", {}).items()):
+                seen_cues.add(cid)
+                _add_valid_track(cid, str(tr.get("path", "")), tr, "manifest")
+            for err in val.get("errors", ()):
+                invalid_tracks.append({
+                    "cue_id": str(err.get("path", "")),
+                    "path": str(err.get("path", "")),
+                    "message": str(err.get("message", "")),
+                })
+        elif raw_path.is_dir():
+            audio_dir_str = str(raw_path)
+            scan_root = (raw_path / "audio_pack") if (raw_path / "audio_pack").is_dir() else raw_path
+            for wf in sorted(scan_root.rglob("*.wav")):
+                _reject_links(wf)
+                rel = wf.relative_to(scan_root).as_posix()
+                cid = wf.stem
+                try:
+                    meta = inspect_wav_metadata(wf)
+                    seen_cues.add(cid)
+                    _add_valid_track(cid, rel, meta, "directory")
+                except ValidationError as exc:
+                    invalid_tracks.append({"cue_id": cid, "path": rel, "message": str(exc)})
+
+    if isinstance(audio_routes, dict):
+        base_dir = Path(audio_dir_str) if audio_dir_str else None
+        for cid, spec in sorted(audio_routes.items()):
+            if not isinstance(spec, dict) or cid in seen_cues:
+                continue
+            mode = str(spec.get("mode", "") or "").strip().lower()
+            if mode != "wav":
+                continue
+            rel = str(spec.get("wav_path") or f"{cid}.wav").strip()
+            try:
+                if spec.get("wav_bytes") is not None:
+                    meta = inspect_wav_metadata(bytes(spec["wav_bytes"]))
+                    _add_valid_track(cid, rel, meta, "route_bytes")
+                elif base_dir is not None and base_dir.is_dir():
+                    wav_file = safe_asset_file(base_dir, rel)
+                    meta = inspect_wav_metadata(wav_file)
+                    _add_valid_track(cid, rel, meta, "route_file")
+                elif Path(rel).is_file():
+                    meta = inspect_wav_metadata(Path(rel))
+                    _add_valid_track(cid, rel, meta, "route_file")
+            except ValidationError as exc:
+                invalid_tracks.append({"cue_id": cid, "path": rel, "message": str(exc)})
+
+    total_bytes = sum(s["byte_size"] for s in slots)
+    total_ms = round(sum(s["duration_ms"] for s in slots), 2)
+    valid_count = len(slots)
+    invalid_count = len(invalid_tracks)
+    ok = invalid_count == 0
+    summary = (
+        f"Audio Pack PCM Details [{'PASS' if ok else 'ISSUES'}]: "
+        f"{valid_count} valid WAV slot(s), {invalid_count} invalid · "
+        f"{total_ms:.1f} ms total · {total_bytes / 1024.0:.1f} KB"
+    )
+    lines = [summary]
+    for sl in slots:
+        ch_label = "mono" if sl["channels"] == 1 else "stereo"
+        lines.append(
+            f"[PCM] {sl['cue_id']} ({sl['path']}): {sl['channels']}ch ({ch_label}), "
+            f"{sl['sample_rate']} Hz, {sl['bits_per_sample']}-bit, {sl['duration_ms']:.1f} ms, {sl['byte_size']} B"
+        )
+    for inv in invalid_tracks:
+        lines.append(f"[ERROR] {inv['cue_id']}: {inv['message']}")
+    return {
+        "ok": ok,
+        "pack_name": pack_name,
+        "audio_dir": audio_dir_str,
+        "track_count": valid_count,
+        "valid_wav_count": valid_count,
+        "invalid_wav_count": invalid_count,
+        "total_wav_bytes": total_bytes,
+        "total_duration_ms": total_ms,
+        "slots": slots,
+        "invalid_tracks": invalid_tracks,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
 def build_shader_preset_json(preset: str | dict) -> bytes:
     """Validate and serialize a Classic shader preset JSON document matching shader_preset.json."""
     renderer = _import_tool_sibling("classic_scene_renderer")
@@ -11884,6 +12005,55 @@ def next_unapproved_arabic_row(
     }
 
 
+def reset_arabic_review_row_to_default(
+    rows: list[dict[str, str]] | tuple[dict[str, str], ...],
+    row_id: str,
+    *,
+    clear_notes: bool = False,
+) -> dict[str, Any]:
+    """Revert one in-memory Arabic review or actor dub row back to empty human_pending (preserving Japanese default)."""
+    target = str(row_id or "").strip()
+    out_rows = [dict(r) for r in (rows or ())]
+    prev_approved = ""
+    preserved_default = ""
+    reverted_row: dict[str, str] | None = None
+    found = False
+
+    for row in out_rows:
+        cand_id = str(row.get("id") or row.get("type_id") or "").strip()
+        if cand_id != target or not target:
+            continue
+        found = True
+        if "human_approved_arabic_dub" in row or "current_arabic_draft" in row:
+            prev_approved = str(row.get("human_approved_arabic_dub", "") or "").strip()
+            preserved_default = str(row.get("current_arabic_draft", "") or "").strip()
+            row["human_approved_arabic_dub"] = ""
+        else:
+            prev_approved = str(row.get("human_arabic_dub", "") or "").strip()
+            preserved_default = str(row.get("current_arabic_default", "") or "").strip()
+            row["human_arabic_dub"] = ""
+        if clear_notes and "notes" in row:
+            row["notes"] = ""
+        reverted_row = dict(row)
+        break
+
+    return {
+        "ok": True,
+        "found": found,
+        "row_id": target,
+        "previous_approved": prev_approved,
+        "preserved_default": preserved_default,
+        "status": "human_pending",
+        "rows": out_rows,
+        "reverted_row": reverted_row,
+        "summary": (
+            f"Reverted '{target}' to human_pending (preserved Japanese default: '{preserved_default}')."
+            if found
+            else f"Arabic review row '{target}' not found; rows unchanged."
+        ),
+    }
+
+
 def validate_mod_cross_references(
     mod_dir_or_project: StudioProject | str | Path | None = None,
     *,
@@ -13625,6 +13795,13 @@ def inspect_exported_mod_footprint(
     if total_mb > max_total_mb:
         _emit("warning", "BUNDLE_FOOTPRINT_OVERSIZED", ".", f"Bundle size {total_mb:.2f} MB exceeds {max_total_mb:.1f} MB recommendation.")
 
+    audio_details = None
+    if mod_root is not None or audio_routes:
+        try:
+            audio_details = summarize_audio_pack_details(mod_root, audio_routes=audio_routes)
+        except ValidationError:
+            audio_details = None
+
     error_count = sum(1 for f in findings if f["severity"] == "error")
     warning_count = sum(1 for f in findings if f["severity"] == "warning")
     summary = (
@@ -13633,6 +13810,8 @@ def inspect_exported_mod_footprint(
         f"{total_kb:.1f} KB ({total_mb:.3f} MB) · {error_count} error(s), {warning_count} warning(s)."
     )
     lines = [summary]
+    if audio_details is not None and audio_details["slots"]:
+        lines.append(audio_details["summary"])
     for ff in findings:
         lines.append(f"[{ff['severity'].upper()}:{ff['code']}] {ff['path']}: {ff['message']}")
     return {
@@ -13647,6 +13826,7 @@ def inspect_exported_mod_footprint(
         "total_mb": total_mb,
         "oversized_wavs": oversized_wavs,
         "invalid_wavs": invalid_wavs,
+        "audio_details": audio_details,
         "shader_preset": shader_norm,
         "error_count": error_count,
         "warning_count": warning_count,
@@ -17573,6 +17753,8 @@ def _qt_types():
             self.search_edit.textChanged.connect(lambda *_: self._populate_table())
             self.next_untranslated_button = QPushButton("Next Untranslated")
             self.next_untranslated_button.clicked.connect(lambda: self.jump_to_next_untranslated())
+            self.revert_row_button = QPushButton("Revert Row to Default")
+            self.revert_row_button.clicked.connect(lambda: self.revert_selected_row_to_default())
             self.remaining_badge_label = QLabel("Remaining to review: 0 / 0")
             self.remaining_badge_label.setStyleSheet(
                 "border: 1px solid #385366; background: #10202e; padding: 3px 8px; border-radius: 4px; color: #ffbe6f;"
@@ -17584,6 +17766,7 @@ def _qt_types():
             filter_row.addWidget(QLabel("Search:"))
             filter_row.addWidget(self.search_edit, 1)
             filter_row.addWidget(self.next_untranslated_button)
+            filter_row.addWidget(self.revert_row_button)
             filter_row.addWidget(self.remaining_badge_label)
             outer.addLayout(filter_row)
 
@@ -17981,6 +18164,23 @@ def _qt_types():
                     return True
             return False
 
+        def revert_selected_row_to_default(self,
+                                           row_id: str | None = None,
+                                           *,
+                                           clear_notes: bool = False) -> dict[str, Any]:
+            target = str(row_id or "").strip()
+            if not target and 0 <= self.table.currentRow() < len(self._filtered_indices):
+                target = str(self._rows[self._filtered_indices[self.table.currentRow()]].get("id", "")).strip()
+            res = reset_arabic_review_row_to_default(self._rows, target, clear_notes=clear_notes)
+            if res["found"]:
+                self._rows = res["rows"]
+                self._populate_table()
+                self.select_row(target)
+                self._update_status(res["summary"])
+            else:
+                self._update_status(res["summary"])
+            return res
+
         def export_overrides(self, mod_pack_dir=None, *, dub_template_rows=()):
             if mod_pack_dir is None or isinstance(mod_pack_dir, bool):
                 chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder for approved Arabic overrides")
@@ -18296,6 +18496,15 @@ def _qt_types():
         def restore_bookmark(self, cursor: dict[str, Any] | None, *, advance_to_next_unapproved: bool = False) -> dict[str, Any]:
             res = self.review_widget.restore_bookmark(cursor, advance_to_next_unapproved=advance_to_next_unapproved)
             self._refresh_fit_summary()
+            return res
+
+        def revert_selected_row_to_default(self,
+                                           row_id: str | None = None,
+                                           *,
+                                           clear_notes: bool = False) -> dict[str, Any]:
+            res = self.review_widget.revert_selected_row_to_default(row_id, clear_notes=clear_notes)
+            self._refresh_fit_summary()
+            self.window.statusBar().showMessage(res["summary"])
             return res
 
         def jump_next_review_section(self) -> dict[str, Any]:
@@ -19247,6 +19456,8 @@ def _qt_types():
             self.assign_synth_button.clicked.connect(lambda: self.assign_synth_to_slot())
             self.clear_slot_button = QPushButton("Reset to Built-in")
             self.clear_slot_button.clicked.connect(lambda: self.clear_slot())
+            self.audio_diagnostics_button = QPushButton("PCM Metadata Card")
+            self.audio_diagnostics_button.clicked.connect(lambda: self.refresh_audio_diagnostics_card())
             self.export_audio_pack_button = QPushButton("Export audio_pack/…")
             self.export_audio_pack_button.clicked.connect(lambda: self.export_audio_pack())
             for btn in (
@@ -19254,6 +19465,7 @@ def _qt_types():
                 self.preview_button,
                 self.assign_synth_button,
                 self.clear_slot_button,
+                self.audio_diagnostics_button,
                 self.export_audio_pack_button,
             ):
                 btn_row.addWidget(btn)
@@ -19691,6 +19903,19 @@ def _qt_types():
             )
             return report
 
+        def refresh_audio_diagnostics_card(self, pack_or_audio_dir=None) -> dict[str, Any]:
+            eff_dir = pack_or_audio_dir
+            if eff_dir is None or isinstance(eff_dir, bool):
+                cand = self.audio_dir_edit.text().strip()
+                if cand and Path(cand).exists():
+                    eff_dir = cand
+                else:
+                    eff_dir = None
+            res = summarize_audio_pack_details(eff_dir, audio_routes=self.exportable_routes())
+            self.preview_label.setText(res["formatted_report"])
+            self.status_label.setText(res["summary"])
+            return res
+
     class AudioPackTab(Page):
         """Dedicated Classic Creator Studio tab for Audio Pack editing & SFX/BGM WAV routing."""
 
@@ -19728,6 +19953,17 @@ def _qt_types():
 
         def refresh(self):
             self.editor_widget._update_status_summary()
+
+        def refresh_audio_diagnostics_card(self, pack_or_audio_dir=None) -> dict[str, Any]:
+            eff_dir = pack_or_audio_dir
+            if eff_dir is None or isinstance(eff_dir, bool):
+                cand = self.window.exporter_tab.last_exported_pack or (
+                    self.window.asset_root if (self.window.asset_root / "audio_pack").is_dir() else None
+                )
+                eff_dir = cand
+            res = self.editor_widget.refresh_audio_diagnostics_card(eff_dir)
+            self.window.statusBar().showMessage(res["summary"])
+            return res
 
     class StoryFlowchartWidget(QWidget):
         """Interactive Story Branch & Choice Graph inspector with color-coded flowchart & jump-to-edit."""

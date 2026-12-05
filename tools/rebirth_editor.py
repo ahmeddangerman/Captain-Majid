@@ -505,6 +505,8 @@ class Editor(QMainWindow):
         self.new_starter_mod_button.clicked.connect(lambda: self.new_mod_from_starter_kit())
         self.export_audit_bundle_button = QPushButton("Export Audit Bundle…")
         self.export_audit_bundle_button.clicked.connect(lambda: self.export_audit_bundle())
+        self.audio_pcm_button = QPushButton("Audio PCM Card")
+        self.audio_pcm_button.clicked.connect(lambda: self.inspect_audio_pack_pcm())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -526,6 +528,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.glossary_check_button)
         mod_actions.addWidget(self.new_starter_mod_button)
         mod_actions.addWidget(self.export_audit_bundle_button)
+        mod_actions.addWidget(self.audio_pcm_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -2115,6 +2118,26 @@ class Editor(QMainWindow):
         )
         self.script_diagnostics.setText(res["markdown"])
         self.script_diagnostics.setStyleSheet("color: #16523c" if res["ready"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
+    def revert_arabic_review_row_to_default(self, row_id=None, *, clear_notes=False):
+        rw = self.ensure_arabic_moves_review_widget()
+        res = rw.revert_selected_row_to_default(row_id, clear_notes=clear_notes)
+        self.script_diagnostics.setText(res["summary"])
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def inspect_audio_pack_pcm(self, pack_or_audio_dir=None):
+        eff_dir = pack_or_audio_dir or self.last_exported_mod_dir
+        routes, _cues = self.effective_audio_config()
+        res = studio.summarize_audio_pack_details(
+            eff_dir if (eff_dir and Path(eff_dir).exists()) else None,
+            audio_routes=routes or None,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
         self.status.setText(res["summary"])
         return res
 
