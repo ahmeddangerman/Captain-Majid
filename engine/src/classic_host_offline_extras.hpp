@@ -1623,6 +1623,30 @@ struct ClassicRadarMinimapView {
     std::vector<ClassicRadarMarker> markers{};
 };
 
+struct ClassicMatchStatsSummaryRow {
+    std::wstring label{};
+    std::wstring home_text{};
+    std::wstring away_text{};
+    std::wstring display_left_text{};
+    std::wstring display_right_text{};
+    std::uint8_t home_pct = 50u;
+    std::uint8_t display_left_pct = 50u;
+};
+
+struct ClassicMatchStatsSummaryView {
+    bool active = false;
+    bool right_to_left = false;
+    bool is_halftime = false;
+    bool is_preview = false;
+    std::wstring title{};
+    std::wstring subtitle{};
+    std::wstring home_header{};
+    std::wstring away_header{};
+    std::wstring display_left_header{};
+    std::wstring display_right_header{};
+    std::array<ClassicMatchStatsSummaryRow, 5> rows{};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2603,6 +2627,9 @@ public:
     bool preview_xp_card() const noexcept { return preview_xp_card_; }
     void set_preview_xp_card(bool enabled) noexcept { preview_xp_card_ = enabled; }
 
+    bool preview_match_stats() const noexcept { return preview_match_stats_; }
+    void set_preview_match_stats(bool enabled) noexcept { preview_match_stats_ = enabled; }
+
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
         const MatchContent& content,
@@ -3017,6 +3044,139 @@ public:
             out.ball_x_permille = norm_x(static_cast<int>(ball.x));
             out.ball_y_permille = norm_y(static_cast<int>(ball.y));
         }
+        return out;
+    }
+
+    ClassicMatchStatsSummaryView build_match_stats_summary(
+        const MatchRuntimeState& state,
+        const ClassicMatchStats& stats,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang) const {
+        ClassicMatchStatsSummaryView out{};
+        const bool rtl = is_classic_rtl(lang);
+        out.right_to_left = rtl;
+        const auto& session = state.session;
+        const bool halftime_active =
+            flow.stage == ClassicMatchFlowStage::interval ||
+            (session.phase >= FieldSessionPhase::observed_period_display &&
+             session.phase <= FieldSessionPhase::observed_interval_restart);
+        const bool fulltime_active =
+            flow.stage == ClassicMatchFlowStage::finished ||
+            session.phase == FieldSessionPhase::match_result_pending;
+        if (!halftime_active && !fulltime_active && !preview_match_stats_) {
+            return out;
+        }
+        out.active = true;
+        out.is_halftime = halftime_active && !fulltime_active;
+
+        const auto rtl_wrap = [rtl](std::wstring txt) -> std::wstring {
+            return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        const auto ratio_pct = [](unsigned h, unsigned a) -> std::uint8_t {
+            if (h == 0u && a == 0u) {
+                return 50u;
+            }
+            return static_cast<std::uint8_t>(std::clamp<unsigned>((h * 100u) / (h + a), 0u, 100u));
+        };
+
+        out.home_header = std::wstring(extras_pick(
+            lang, L"HOME", L"\u0641\u0631\u064A\u0642\u0643", L"\u5473\u65B9"));
+        out.away_header = std::wstring(extras_pick(
+            lang, L"RIVAL", L"\u0627\u0644\u062E\u0635\u0645", L"\u76F8\u624B"));
+        out.display_left_header = rtl ? out.away_header : out.home_header;
+        out.display_right_header = rtl ? out.home_header : out.away_header;
+
+        const auto& hs = stats.teams[0];
+        const auto& as = stats.teams[1];
+        const bool empty_stats =
+            hs.shots == 0u && as.shots == 0u &&
+            hs.passes_attempted == 0u && as.passes_attempted == 0u &&
+            hs.interceptions == 0u && as.interceptions == 0u &&
+            hs.keeper_saves == 0u && as.keeper_saves == 0u &&
+            hs.possession_ticks == 0u && as.possession_ticks == 0u;
+        const bool use_preview = preview_match_stats_ && empty_stats;
+        out.is_preview = use_preview;
+
+        const unsigned h_pos = use_preview ? 58u : classic_possession_percent(stats, 0u);
+        const unsigned a_pos = use_preview ? 42u : classic_possession_percent(stats, 11u);
+        const unsigned h_sh = use_preview ? 9u : hs.shots;
+        const unsigned a_sh = use_preview ? 6u : as.shots;
+        const unsigned h_ot = use_preview ? 5u : hs.shots_on_target;
+        const unsigned a_ot = use_preview ? 3u : as.shots_on_target;
+        const unsigned h_sp = use_preview ? 2u : hs.special_moves;
+        const unsigned a_sp = use_preview ? 1u : as.special_moves;
+        const unsigned h_pc = use_preview ? 24u : hs.passes_completed;
+        const unsigned a_pc = use_preview ? 18u : as.passes_completed;
+        const unsigned h_pa = use_preview ? 29u : hs.passes_attempted;
+        const unsigned a_pa = use_preview ? 25u : as.passes_attempted;
+        const unsigned h_tk = use_preview ? 7u : hs.interceptions;
+        const unsigned a_tk = use_preview ? 4u : as.interceptions;
+        const unsigned h_sv = use_preview ? 3u : hs.keeper_saves;
+        const unsigned a_sv = use_preview ? 4u : as.keeper_saves;
+
+        out.title = out.is_halftime
+            ? std::wstring(extras_pick(
+                lang,
+                L"HALF-TIME MATCH STATISTICS",
+                L"\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0627\u0644\u0634\u0648\u0637 \u0627\u0644\u0623\u0648\u0644",
+                L"\u524D\u534A\u6226 \u8A66\u5408\u7D71\u8A08"))
+            : std::wstring(extras_pick(
+                lang,
+                L"TEAM MATCH STATISTICS",
+                L"\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629 \u0644\u0644\u0641\u0631\u064A\u0642\u064A\u0646",
+                L"\u30C1\u30FC\u30E0\u8A66\u5408\u7D71\u8A08"));
+
+        const std::uint8_t h_g = use_preview
+            ? std::uint8_t{2u}
+            : (session.score ? session.score->left_goals : flow.home_goals);
+        const std::uint8_t a_g = use_preview
+            ? std::uint8_t{1u}
+            : (session.score ? session.score->right_goals : flow.away_goals);
+        out.subtitle = out.display_left_header + L"  " +
+                       classic_score_text(h_g, a_g, lang) + L"  " +
+                       out.display_right_header;
+
+        auto make_row = [&](std::wstring_view lbl,
+                            std::wstring h_txt,
+                            std::wstring a_txt,
+                            unsigned h_metric,
+                            unsigned a_metric) -> ClassicMatchStatsSummaryRow {
+            ClassicMatchStatsSummaryRow row{};
+            row.label = std::wstring(lbl);
+            row.home_text = rtl_wrap(std::move(h_txt));
+            row.away_text = rtl_wrap(std::move(a_txt));
+            row.display_left_text = rtl ? row.away_text : row.home_text;
+            row.display_right_text = rtl ? row.home_text : row.away_text;
+            row.home_pct = ratio_pct(h_metric, a_metric);
+            row.display_left_pct = rtl ? static_cast<std::uint8_t>(100u - row.home_pct) : row.home_pct;
+            return row;
+        };
+
+        out.rows[0] = make_row(
+            extras_pick(lang, L"Possession %", L"\u0627\u0644\u0627\u0633\u062A\u062D\u0648\u0627\u0630", L"\u30DC\u30FC\u30EB\u652F\u914D\u7387"),
+            std::to_wstring(h_pos) + L"%",
+            std::to_wstring(a_pos) + L"%",
+            h_pos, a_pos);
+        out.rows[1] = make_row(
+            extras_pick(lang, L"Shots (OT/Sp)", L"\u0627\u0644\u062A\u0633\u062F\u064A\u062F (\u0645\u0631\u0645\u0649/\u062E\u0627\u0635)", L"\u30B7\u30E5\u30FC\u30C8 (\u67A0/\u5FC5\u6BBA)"),
+            std::to_wstring(h_sh) + L" (" + std::to_wstring(h_ot) + L"/" + std::to_wstring(h_sp) + L")",
+            std::to_wstring(a_sh) + L" (" + std::to_wstring(a_ot) + L"/" + std::to_wstring(a_sp) + L")",
+            h_sh, a_sh);
+        out.rows[2] = make_row(
+            extras_pick(lang, L"Passes (Comp/Att)", L"\u0627\u0644\u062A\u0645\u0631\u064A\u0631 (\u0646\u0627\u062C\u062D/\u0643\u0644)", L"\u30D1\u30B9 (\u6210\u529F/\u8A66\u6295)"),
+            std::to_wstring(h_pc) + L"/" + std::to_wstring(h_pa),
+            std::to_wstring(a_pc) + L"/" + std::to_wstring(a_pa),
+            h_pc, a_pc);
+        out.rows[3] = make_row(
+            extras_pick(lang, L"Tackles & Int", L"\u0627\u0644\u0627\u0641\u062A\u0643\u0627\u0643 \u0648\u0627\u0644\u0642\u0637\u0639", L"\u30BF\u30C3\u30AF\u30EB\u30FB\u30AB\u30C3\u30C8"),
+            std::to_wstring(h_tk),
+            std::to_wstring(a_tk),
+            h_tk, a_tk);
+        out.rows[4] = make_row(
+            extras_pick(lang, L"Keeper Saves", L"\u062A\u0635\u062F\u064A\u0627\u062A \u0627\u0644\u062D\u0627\u0631\u0633", L"\u30AD\u30FC\u30D1\u30FC\u30BB\u30FC\u30D6"),
+            std::to_wstring(h_sv),
+            std::to_wstring(a_sv),
+            h_sv, a_sv);
         return out;
     }
 
@@ -3458,6 +3618,7 @@ private:
     bool preview_set_piece_ = false;
     bool preview_special_banner_ = false;
     bool preview_xp_card_ = false;
+    bool preview_match_stats_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};

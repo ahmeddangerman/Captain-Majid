@@ -2398,6 +2398,72 @@ void test_block56_xp_progression_and_radar_polish() {
     CHECK(radar.markers[*radar.pass_target_index].is_pass_target);
 }
 
+void test_block58_match_stats_summary_and_rtl_badge() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchStats stats{};
+    captain::ClassicMatchFlowState flow{};
+
+    // 1. Inactive during normal live play without --preview-match-stats.
+    const auto idle = extras.build_match_stats_summary(st, stats, flow, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Active during halftime interval and full-time, mirrored cleanly in Arabic RTL.
+    stats.teams[0].possession_ticks = 60u;
+    stats.teams[1].possession_ticks = 40u;
+    stats.teams[0].shots = std::uint16_t{8u};
+    stats.teams[0].shots_on_target = std::uint16_t{5u};
+    stats.teams[0].special_moves = std::uint16_t{2u};
+    stats.teams[1].shots = std::uint16_t{4u};
+    stats.teams[1].shots_on_target = std::uint16_t{2u};
+    stats.teams[1].special_moves = std::uint16_t{1u};
+    stats.teams[0].passes_completed = std::uint16_t{18u};
+    stats.teams[0].passes_attempted = std::uint16_t{22u};
+    stats.teams[1].passes_completed = std::uint16_t{12u};
+    stats.teams[1].passes_attempted = std::uint16_t{18u};
+    stats.teams[0].interceptions = std::uint16_t{6u};
+    stats.teams[1].interceptions = std::uint16_t{4u};
+    stats.teams[0].keeper_saves = std::uint16_t{2u};
+    stats.teams[1].keeper_saves = std::uint16_t{4u};
+
+    flow.stage = captain::ClassicMatchFlowStage::interval;
+    const auto ht_en = extras.build_match_stats_summary(st, stats, flow, captain::ClassicLanguage::english);
+    CHECK(ht_en.active && ht_en.is_halftime && !ht_en.right_to_left && !ht_en.is_preview);
+    CHECK(ht_en.display_left_header == L"HOME" && ht_en.display_right_header == L"RIVAL");
+    CHECK(ht_en.rows[0].display_left_text == L"60%" && ht_en.rows[0].display_right_text == L"40%");
+    CHECK(ht_en.rows[0].home_pct == 60u && ht_en.rows[0].display_left_pct == 60u);
+    CHECK(ht_en.rows[1].display_left_text == L"8 (5/2)");
+
+    const auto ht_ar = extras.build_match_stats_summary(st, stats, flow, captain::ClassicLanguage::arabic);
+    CHECK(ht_ar.active && ht_ar.is_halftime && ht_ar.right_to_left);
+    CHECK(ht_ar.display_left_header == ht_ar.away_header && ht_ar.display_right_header == ht_ar.home_header);
+    CHECK(ht_ar.rows[0].display_left_text == ht_ar.rows[0].away_text);
+    CHECK(ht_ar.rows[0].display_right_text == ht_ar.rows[0].home_text);
+    CHECK(ht_ar.rows[0].display_left_pct == 40u);
+
+    const auto ht_ja = extras.build_match_stats_summary(st, stats, flow, captain::ClassicLanguage::japanese);
+    CHECK(ht_ja.active && !ht_ja.right_to_left && ht_ja.display_left_header == L"\u5473\u65B9");
+
+    // 3. --preview-match-stats populates clean showcase stats on empty live state.
+    captain::ClassicMatchStats empty_stats{};
+    captain::ClassicMatchFlowState live_flow{};
+    extras.set_preview_match_stats(true);
+    CHECK(extras.preview_match_stats());
+    const auto prev_en = extras.build_match_stats_summary(st, empty_stats, live_flow, captain::ClassicLanguage::english);
+    CHECK(prev_en.active && !prev_en.is_halftime && prev_en.is_preview);
+    CHECK(prev_en.rows[0].home_pct == 58u && prev_en.rows[2].display_left_text == L"24/29");
+
+    // 4. Arabic XP progression badge starts cleanly with Arabic phrase before level delta.
+    captain::MatchContent content{};
+    extras.set_preview_xp_card(true);
+    const auto xp_ar = extras.build_xp_progression_card(st, live_flow, content, captain::ClassicLanguage::arabic);
+    CHECK(xp_ar.active && xp_ar.right_to_left && xp_ar.leveled_up);
+    CHECK(xp_ar.level_badge.rfind(L"\u062A\u0631\u0642\u064A\u0629 \u0645\u0633\u062A\u0648\u0649!", 0u) == 0u);
+    CHECK(xp_ar.level_badge.find(L"\u2190") != std::wstring::npos);
+}
+
 } // namespace
 
 int main() {
@@ -2431,6 +2497,7 @@ int main() {
         test_block52_set_piece_and_pk_shootout_hud();
         test_block54_special_move_guts_preview_and_cutscene_strip();
         test_block56_xp_progression_and_radar_polish();
+        test_block58_match_stats_summary_and_rtl_badge();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
