@@ -4220,6 +4220,60 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+    def test_supervisory_launch_command_builder_and_managed_process_teardown(self):
+        port = studio.reserve_supervisory_loopback_port()
+        self.assertGreaterEqual(port, 1)
+        self.assertLessEqual(port, 65535)
+        kit = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+
+        sdl_cmd = studio.build_supervisory_launch_command(
+            kit, port=port, host="sdl", renderer="gl", difficulty="story", language="ar"
+        )
+        self.assertIn("--supervisory-port", sdl_cmd["command"])
+        self.assertIn(str(port), sdl_cmd["command"])
+        self.assertIn("--renderer", sdl_cmd["command"])
+        self.assertIn("gl", sdl_cmd["command"])
+        self.assertIn("--difficulty", sdl_cmd["command"])
+        self.assertIn("story", sdl_cmd["command"])
+        self.assertIn("--lang", sdl_cmd["command"])
+
+        win_cmd = studio.build_supervisory_launch_command(
+            kit, port=port, host="win32", renderer="sw", difficulty="hard", language="en"
+        )
+        self.assertIn("--language", win_cmd["command"])
+        self.assertIn("hard", win_cmd["command"])
+
+        class _FakeProc:
+            def __init__(self):
+                self.returncode = None
+                self.terminated = False
+                self.killed = False
+                self.waited = False
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = 0
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                self.waited = True
+                return 0
+
+        mgr = studio.ManagedSupervisoryEngineProcess()
+        fake = mgr.start(sdl_cmd["command"], port=port, spawner=lambda _cmd, cwd=None: _FakeProc())
+        self.assertTrue(mgr.is_running())
+        mgr.stop()
+        self.assertFalse(mgr.is_running())
+        self.assertTrue(fake.terminated)
+        self.assertTrue(fake.waited)
+        self.assertFalse(fake.killed)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -6162,6 +6216,91 @@ class QtSmokeTests(unittest.TestCase):
             ):
                 self.assertIn(expected, methods)
             self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_wave5_live_engine_launch_and_clean_teardown(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        kit = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+
+        # 1. Dry-run launch command construction (Win32 + GL + story)
+        dry = sw.launch_and_connect(
+            host="win32",
+            renderer="gl",
+            difficulty="story",
+            language="ar",
+            mod_pack_dir=kit,
+            dry_run=True,
+        )
+        self.assertTrue(dry["ok"])
+        self.assertTrue(dry["dry_run"])
+        self.assertIn("--supervisory-port", dry["command"])
+        self.assertIn("--renderer", dry["command"])
+        self.assertIn("gl", dry["command"])
+        self.assertIn("--difficulty", dry["command"])
+        self.assertIn("story", dry["command"])
+        self.assertFalse(sw.stop_engine_button.isEnabled())
+
+        # 2. Live spawner auto-connect + clean teardown on disconnect
+        srv = _MockSupervisoryRpcServer(original_rules_locked=False)
+        spawned_procs = []
+
+        class _StubEngineProc:
+            def __init__(self, cmd, cwd=None):
+                self.cmd = list(cmd)
+                self.cwd = cwd
+                self.returncode = None
+                self.terminated = False
+                self.waited = False
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = 0
+
+            def kill(self):
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                self.waited = True
+                return 0
+
+        def _spawn(cmd, cwd=None):
+            p = _StubEngineProc(cmd, cwd=cwd)
+            spawned_procs.append(p)
+            return p
+
+        try:
+            res = sw.launch_and_connect(
+                host="sdl",
+                renderer="sw",
+                difficulty="story",
+                mod_pack_dir=kit,
+                port=srv.port,
+                spawner=_spawn,
+                connect_timeout_s=2.0,
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["launched"])
+            self.assertEqual(len(spawned_procs), 1)
+            self.assertTrue(sw.client.connected)
+            self.assertTrue(sw.managed_engine.is_running())
+            self.assertTrue(sw.stop_engine_button.isEnabled())
+            self.assertTrue(sw.controls_group.isEnabled())
+            self.assertIn("unlocked", sw.lock_banner.text().lower())
+            self.assertEqual(window.tabs.count(), 7)
+
+            sw.disconnect_client()
+            self.assertFalse(sw.client.connected)
+            self.assertFalse(sw.managed_engine.is_running())
+            self.assertFalse(sw.stop_engine_button.isEnabled())
+            self.assertTrue(spawned_procs[0].terminated)
+            self.assertTrue(spawned_procs[0].waited)
         finally:
             sw.disconnect_client()
             srv.close()

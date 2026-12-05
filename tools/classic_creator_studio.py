@@ -42,6 +42,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Callable
 import unicodedata
 import wave
@@ -15618,6 +15619,120 @@ class LiveEngineSupervisorClient:
         return self.call("trigger_boss_moment", {"archetype": str(archetype)}, timeout=timeout)
 
 
+SUPERVISORY_RENDERERS = ("sw", "gl", "auto")
+SUPERVISORY_DIFFICULTIES = ("story", "hard", "original")
+
+
+def reserve_supervisory_loopback_port() -> int:
+    """Allocate an available ephemeral 127.0.0.1 TCP port for supervisory launch."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def build_supervisory_launch_command(
+    mod_pack_dir: str | Path,
+    *,
+    port: int,
+    host: str = "sdl",
+    renderer: str = "sw",
+    difficulty: str = "story",
+    language: str = "ar",
+    shader_preset: str | None = None,
+    no_audio: bool = True,
+    repo_root: str | Path | None = None,
+    allow_missing_binaries: bool = True,
+) -> dict[str, Any]:
+    """Build a host CLI command wired with `--supervisory-port`, `--renderer`, and `--difficulty`."""
+    _require(renderer in SUPERVISORY_RENDERERS, f"Unsupported supervisory renderer '{renderer}'")
+    _require(difficulty in SUPERVISORY_DIFFICULTIES, f"Unsupported supervisory difficulty '{difficulty}'")
+    port_int = int(port)
+    _require(1 <= port_int <= 65535, f"Supervisory port must be 1..65535, got {port_int}")
+    launch = build_classic_launch_command(
+        mod_pack_dir,
+        repo_root=repo_root,
+        host=host,
+        language=language,
+        shader_preset=shader_preset,
+        extra_flags=(
+            "--difficulty",
+            difficulty,
+            "--supervisory-port",
+            str(port_int),
+            "--renderer",
+            renderer,
+        ),
+        no_audio=no_audio,
+        allow_missing_binaries=allow_missing_binaries,
+    )
+    return {
+        **launch,
+        "port": port_int,
+        "renderer": renderer,
+        "difficulty": difficulty,
+        "mod_pack_dir": str(Path(mod_pack_dir)),
+    }
+
+
+class ManagedSupervisoryEngineProcess:
+    """Owns a child Classic host process + optional temporary mod-pack directory with leak-free teardown."""
+
+    def __init__(self):
+        self.proc: Any = None
+        self.temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        self.last_command: list[str] = []
+        self.port: int | None = None
+
+    def is_running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(
+        self,
+        cmd: list[str],
+        *,
+        cwd: Path | None = None,
+        port: int | None = None,
+        temp_dir: tempfile.TemporaryDirectory[str] | None = None,
+        spawner: Callable[..., Any] | None = None,
+    ) -> Any:
+        self.stop()
+        self.temp_dir = temp_dir
+        self.last_command = list(cmd)
+        self.port = port
+        if spawner is not None:
+            self.proc = spawner(cmd, cwd=str(cwd) if cwd else None)
+        else:
+            self.proc = subprocess.Popen(
+                cmd,
+                cwd=str(cwd) if cwd else None,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return self.proc
+
+    def stop(self, *, timeout_s: float = 2.0) -> None:
+        proc = self.proc
+        self.proc = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=timeout_s)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        if self.temp_dir is not None:
+            try:
+                self.temp_dir.cleanup()
+            except OSError:
+                pass
+            self.temp_dir = None
+        self.port = None
+
+
 # Qt is intentionally imported below this boundary, on demand only.
 _QT_TYPES = None
 
@@ -23508,6 +23623,7 @@ def _qt_types():
         def __init__(self, parent=None, client: LiveEngineSupervisorClient | None = None):
             super().__init__(parent)
             self.client = client or LiveEngineSupervisorClient()
+            self.managed_engine = ManagedSupervisoryEngineProcess()
             self.last_error_text = ""
             root = QVBoxLayout(self)
 
@@ -23527,6 +23643,22 @@ def _qt_types():
             self.interval_spin.setRange(1, 600)
             self.interval_spin.setValue(2)
             self.interval_spin.setSuffix("f")
+
+            self.host_kind_combo = QComboBox()
+            self.host_kind_combo.addItem("SDL2 (captain-classic-sdl)", "sdl")
+            self.host_kind_combo.addItem("Win32 (captain-match-window)", "win32")
+            self.renderer_combo = QComboBox()
+            for rmode in SUPERVISORY_RENDERERS:
+                self.renderer_combo.addItem(rmode, rmode)
+            self.difficulty_combo = QComboBox()
+            for diff in SUPERVISORY_DIFFICULTIES:
+                self.difficulty_combo.addItem(diff, diff)
+            self.launch_button = QPushButton("Launch Live Engine && Connect")
+            self.launch_button.clicked.connect(lambda: self.launch_and_connect())
+            self.stop_engine_button = QPushButton("Stop Engine")
+            self.stop_engine_button.setEnabled(False)
+            self.stop_engine_button.clicked.connect(self.stop_launched_engine)
+
             conn_form.addWidget(QLabel("Host"), 0, 0)
             conn_form.addWidget(self.host_edit, 0, 1)
             conn_form.addWidget(QLabel("Port"), 0, 2)
@@ -23537,6 +23669,15 @@ def _qt_types():
             stream_row.addWidget(self.subscribe_check)
             stream_row.addWidget(self.interval_spin)
             conn_form.addLayout(stream_row, 1, 3)
+            launch_opts = QHBoxLayout()
+            launch_opts.addWidget(self.host_kind_combo, 1)
+            launch_opts.addWidget(self.renderer_combo)
+            launch_opts.addWidget(self.difficulty_combo)
+            conn_form.addLayout(launch_opts, 2, 0, 1, 4)
+            launch_btns = QHBoxLayout()
+            launch_btns.addWidget(self.launch_button, 1)
+            launch_btns.addWidget(self.stop_engine_button)
+            conn_form.addLayout(launch_btns, 3, 0, 1, 4)
             root.addWidget(conn_box)
 
             self.status_label = QLabel("Disconnected · Start engine with --supervisory-port 47820")
@@ -23716,6 +23857,139 @@ def _qt_types():
                 self._sync_controls_lock_state(connected=False, locked=True)
                 return None
 
+        def _resolve_launch_mod_pack(self, repo_root: Path, mod_pack_dir: str | Path | None = None) -> tuple[Path, tempfile.TemporaryDirectory[str] | None]:
+            if mod_pack_dir is not None:
+                return Path(mod_pack_dir), None
+            win = self.parent()
+            if win is not None and hasattr(win, "exporter_tab"):
+                last_pack = getattr(win.exporter_tab, "last_exported_pack", None)
+                if last_pack is not None and Path(last_pack).is_dir():
+                    return Path(last_pack), None
+                try:
+                    tmp_obj = tempfile.TemporaryDirectory(prefix="cmj-sup-mod-")
+                    shader_id = win.exporter_tab.shader_preset_combo.currentData() or None
+                    exported = export_classic_mod_pack(
+                        win.exporter_tab.prepared_project(),
+                        Path(tmp_obj.name) / "live_mod_pack",
+                        win.pending_asset_root(),
+                        shader_preset=shader_id,
+                    )
+                    return exported, tmp_obj
+                except Exception:
+                    pass
+            showcase = repo_root / "examples" / "rebirth_showcase_kit"
+            if showcase.is_dir():
+                return showcase, None
+            return repo_root / "examples" / "classic_mod_kit", None
+
+        def stop_launched_engine(self) -> None:
+            self.managed_engine.stop()
+            self.stop_engine_button.setEnabled(False)
+
+        def launch_and_connect(
+            self,
+            *,
+            host: str | None = None,
+            renderer: str | None = None,
+            difficulty: str | None = None,
+            language: str = "ar",
+            mod_pack_dir: str | Path | None = None,
+            port: int | None = None,
+            dry_run: bool = False,
+            spawner: Callable[..., Any] | None = None,
+            repo_root: str | Path | None = None,
+            connect_timeout_s: float = 5.0,
+        ) -> dict[str, Any]:
+            self.disconnect_client()
+            root_repo = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+            eff_host = str(host or self.host_kind_combo.currentData() or "sdl")
+            eff_renderer = str(renderer or self.renderer_combo.currentData() or "sw")
+            eff_difficulty = str(difficulty or self.difficulty_combo.currentData() or "story")
+            eff_port = int(port) if port is not None else reserve_supervisory_loopback_port()
+
+            tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
+            try:
+                eff_mod_dir, tmp_dir_obj = self._resolve_launch_mod_pack(root_repo, mod_pack_dir)
+                launch = build_supervisory_launch_command(
+                    eff_mod_dir,
+                    port=eff_port,
+                    host=eff_host,
+                    renderer=eff_renderer,
+                    difficulty=eff_difficulty,
+                    language=language,
+                    repo_root=root_repo,
+                    allow_missing_binaries=True,
+                )
+                self.host_edit.setText("127.0.0.1")
+                self.port_spin.setValue(eff_port)
+                if dry_run:
+                    if tmp_dir_obj is not None:
+                        tmp_dir_obj.cleanup()
+                    self.status_label.setText(f"Dry-run launch ready on 127.0.0.1:{eff_port}")
+                    return {"ok": True, "dry_run": True, "launched": False, **launch}
+
+                if spawner is None and not launch["ready_to_launch"]:
+                    if tmp_dir_obj is not None:
+                        tmp_dir_obj.cleanup()
+                    reason = "Missing Classic runtime dependency: " + ", ".join(launch["missing_requirements"])
+                    self.last_error_text = reason
+                    self.status_label.setText(reason)
+                    return {"ok": False, "dry_run": False, "launched": False, "error": reason, **launch}
+
+                exe_dir = Path(launch["executable"]).parent
+                self.managed_engine.start(
+                    launch["command"],
+                    cwd=exe_dir if exe_dir.is_dir() else root_repo,
+                    port=eff_port,
+                    temp_dir=tmp_dir_obj,
+                    spawner=spawner,
+                )
+                tmp_dir_obj = None
+                self.stop_engine_button.setEnabled(True)
+
+                deadline = time.monotonic() + max(0.2, float(connect_timeout_s))
+                ping_res: dict[str, Any] | None = None
+                last_err: Exception | None = None
+                while time.monotonic() < deadline:
+                    if self.managed_engine.proc is not None and self.managed_engine.proc.poll() is not None:
+                        rc = self.managed_engine.proc.returncode
+                        raise RuntimeError(f"Launched host exited early (rc={rc})")
+                    try:
+                        ping_res = self.client.connect("127.0.0.1", eff_port, timeout=0.6)
+                        break
+                    except Exception as exc:
+                        last_err = exc
+                        time.sleep(0.05)
+
+                if ping_res is None:
+                    raise TimeoutError(f"Timed out connecting to launched host on 127.0.0.1:{eff_port}: {last_err}")
+
+                self.connect_button.setText("Disconnect")
+                locked = bool(ping_res.get("original_rules_locked", True))
+                self.status_label.setText(
+                    f"Launched {eff_host} ({eff_renderer}, {eff_difficulty}) & connected on 127.0.0.1:{eff_port}"
+                )
+                self._sync_controls_lock_state(connected=True, locked=locked)
+                self.refresh_telemetry()
+                return {
+                    "ok": True,
+                    "dry_run": False,
+                    "launched": True,
+                    "ping": ping_res,
+                    **launch,
+                }
+            except Exception as exc:
+                if tmp_dir_obj is not None:
+                    try:
+                        tmp_dir_obj.cleanup()
+                    except OSError:
+                        pass
+                self.stop_launched_engine()
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Launch failed: {exc}")
+                self._sync_controls_lock_state(connected=False, locked=True)
+                return {"ok": False, "dry_run": dry_run, "launched": False, "error": str(exc), "port": eff_port}
+
         def disconnect_client(self) -> None:
             self.poll_timer.stop()
             if self.client.connected and self.subscribe_check.isChecked():
@@ -23724,6 +23998,7 @@ def _qt_types():
                 except Exception:
                     pass
             self.client.disconnect()
+            self.stop_launched_engine()
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
