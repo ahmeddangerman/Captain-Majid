@@ -2135,7 +2135,26 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,chrome.placeholder_Subline,"Original animation and timing pending",
                          banner_x+12,388,banner_w-24,22,13,paper,false,rtl,!rtl,false);
     }
-    cache.draw_label(renderer,panel.title,panel.ascii_title,side,148,sidebar_width,38,22,ink,true,rtl,false,true);
+    const auto restart_pill=match.extras.build_set_piece_restart_pill(state,match.flow,match.language);
+    if(restart_pill.active) {
+        constexpr int rp_w=104,rp_h=22;
+        const int rp_x=rtl ? side : (side+sidebar_width-rp_w);
+        const int pt_x=rtl ? (side+rp_w+6) : side;
+        const SDL_Color rp_bg=(restart_pill.kind==ClassicRestartPillKind::kickoff) ? SDL_Color{22,82,56,255}
+            : (restart_pill.kind==ClassicRestartPillKind::penalty) ? SDL_Color{118,28,36,255}
+            : (restart_pill.kind==ClassicRestartPillKind::corner || restart_pill.kind==ClassicRestartPillKind::free_kick)
+                ? SDL_Color{96,68,20,255} : SDL_Color{20,62,86,255};
+        const SDL_Color rp_fg=(restart_pill.kind==ClassicRestartPillKind::kickoff) ? SDL_Color{178,248,204,255}
+            : (restart_pill.kind==ClassicRestartPillKind::goal_kick || restart_pill.kind==ClassicRestartPillKind::throw_in)
+                ? SDL_Color{166,236,248,255} : gold;
+        fill(renderer,rp_x,152,rp_w,rp_h,rp_bg);
+        outline(renderer,{rp_x,152,rp_w,rp_h},rp_fg);
+        cache.draw_label(renderer,restart_pill.label,ascii_text(restart_pill.label),
+                         rp_x+3,154,rp_w-6,18,11,rp_fg,true,rtl,true,false);
+        cache.draw_label(renderer,panel.title,panel.ascii_title,pt_x,148,sidebar_width-rp_w-6,38,20,ink,true,rtl,false,true);
+    } else {
+        cache.draw_label(renderer,panel.title,panel.ascii_title,side,148,sidebar_width,38,22,ink,true,rtl,false,true);
+    }
     for(std::size_t i=0;i<panel.lines.size() && i<12u;++i) {
         const std::string ascii_line=i<panel.ascii_lines.size() ? panel.ascii_lines[i] : "";
         cache.draw_label(renderer,panel.lines[i],ascii_line,side,192+static_cast<int>(i)*24,sidebar_width,24,16,ink,false,rtl,false,false);
@@ -3163,7 +3182,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     outline(renderer,{bx,by,bw,bh},gold);
                     outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{78,128,148,255});
 
-                    constexpr int pill_w=172;
+                    constexpr int pill_w=244;
                     const int hdr_x=rtl ? (bx+10+pill_w+6) : (bx+10);
                     const int hdr_w=std::max(140,bw-20-pill_w-6);
                     const int pill_x=rtl ? (bx+10) : (bx+bw-10-pill_w);
@@ -3624,7 +3643,16 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
-        cache.draw_label(renderer,intro.header,"PRE-MATCH RIVAL INTRO",bx+14,by+10,bw-28,24,18,gold,true,rtl,true,false);
+        const auto intro_sb=match.extras.build_campaign_stage_badge(state,match.flow,match.language);
+        constexpr int intro_sb_w=140;
+        const int intro_sb_x=rtl ? (bx+14) : (bx+bw-14-intro_sb_w);
+        fill(renderer,intro_sb_x,by+11,intro_sb_w,22,SDL_Color{22,74,56,255});
+        outline(renderer,{intro_sb_x,by+11,intro_sb_w,22},gold);
+        cache.draw_label(renderer,intro_sb.badge_text,ascii_text(intro_sb.badge_text),
+                         intro_sb_x+4,by+13,intro_sb_w-8,18,10,SDL_Color{196,255,214,255},true,rtl,true,false);
+        const int intro_hx=rtl ? (bx+14+intro_sb_w+8) : (bx+14);
+        const int intro_hw=std::max(160,bw-28-intro_sb_w-8);
+        cache.draw_label(renderer,intro.header,"PRE-MATCH RIVAL INTRO",intro_hx,by+10,intro_hw,24,17,gold,true,rtl,false,false);
         constexpr int p_size=72;
         const auto* spr=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
         const auto& lslot=rtl ? intro.rival_portrait : intro.hero_portrait;
@@ -4364,14 +4392,22 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         !match.extras.settings_card().active() &&
         !match.extras.mod_browser().active() &&
         !match.extras.campaign_loop().intro_active()) || !message.empty()) {
+        const auto pause_sb=match.extras.build_campaign_stage_badge(state,match.flow,match.language);
         if(paused && message.empty() && match.extras.focus_loss_paused()) {
             const int bw=std::min(460,pitch.w-32),bh=112;
             const int bx=pitch.x+(pitch.w-bw)/2,by=pitch.y+(pitch.h-bh)/2;
             fill(renderer,bx,by,bw,bh,ink);
             outline(renderer,{bx,by,bw,bh},gold);
             outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
+            constexpr int sb_w=138;
+            const int sb_x=rtl ? (bx+14) : (bx+bw-14-sb_w);
+            fill(renderer,sb_x,by+18,sb_w,20,SDL_Color{22,74,56,255});
+            outline(renderer,{sb_x,by+18,sb_w,20},gold);
+            cache.draw_label(renderer,pause_sb.badge_text,ascii_text(pause_sb.badge_text),
+                             sb_x+4,by+19,sb_w-8,18,10,SDL_Color{196,255,214,255},true,rtl,true,false);
             const auto [ftitle,fhelp]=ClassicHostOfflineExtras::focus_loss_pause_texts(match.language);
-            cache.draw_label(renderer,std::wstring(ftitle),"Paused (window unfocused)",bx+16,by+16,bw-32,32,20,gold,true,rtl,true,false);
+            const int ftx=rtl ? (bx+14+sb_w+8) : (bx+16);
+            cache.draw_label(renderer,std::wstring(ftitle),"Paused (window unfocused)",ftx,by+16,bw-30-sb_w-8,32,19,gold,true,rtl,false,false);
             cache.draw_label(renderer,std::wstring(fhelp),"Press Space or click window to resume",bx+16,by+56,bw-32,38,15,paper,false,rtl,true,false);
         }
         fill(renderer,0,664,width,56,ink);
@@ -4384,7 +4420,18 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                    pick_wide(match.language,L"Press Space to continue.",L"\u0627\u0636\u063a\u0637 Space \u0644\u0644\u0645\u062a\u0627\u0628\u0639\u0629.",L"Space \u3067\u518d\u958b")));
         const std::string amsg=!message.empty() ? message
             : (match.extras.focus_loss_paused() ? "Paused (window unfocused). Space/Click to resume." : "Paused. Press Space to continue.");
-        cache.draw_label(renderer,wmsg,amsg,26,678,width-52,32,18,paper,false,rtl,false,true);
+        if(paused && message.empty()) {
+            constexpr int sb_w=154;
+            const int sb_x=rtl ? 26 : (width-26-sb_w);
+            const int msg_x=rtl ? (26+sb_w+12) : 26;
+            fill(renderer,sb_x,680,sb_w,24,SDL_Color{22,74,56,255});
+            outline(renderer,{sb_x,680,sb_w,24},gold);
+            cache.draw_label(renderer,pause_sb.badge_text,ascii_text(pause_sb.badge_text),
+                             sb_x+4,682,sb_w-8,20,11,SDL_Color{196,255,214,255},true,rtl,true,false);
+            cache.draw_label(renderer,wmsg,amsg,msg_x,678,width-52-sb_w-12,32,18,paper,false,rtl,false,true);
+        } else {
+            cache.draw_label(renderer,wmsg,amsg,26,678,width-52,32,18,paper,false,rtl,false,true);
+        }
     } else {
         const auto hk=match.extras.build_hotkey_footer_bar(match.language);
         const int f_x=26,f_y=682,f_w=width-52,f_h=26;

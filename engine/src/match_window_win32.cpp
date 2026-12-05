@@ -2159,7 +2159,13 @@ void render_classic_campaign_intro_overlay(HDC dc,const App& app,ClassicLanguage
  outline(dc,bx,by,bw,bh,gold,3);
  outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
 
- label(dc,intro.header,bx+20,by+14,bw-40,30,22,gold,true,centered,true);
+ const auto intro_sb=app.extras.build_campaign_stage_badge(app.state,app.classic_flow,language);
+ constexpr int intro_sb_w=160;
+ const int intro_sb_x=rtl ? (bx+20) : (bx+bw-20-intro_sb_w);
+ fill(dc,intro_sb_x,by+15,intro_sb_w,24,RGB(22,74,56));
+ outline(dc,intro_sb_x,by+15,intro_sb_w,24,gold,1);
+ label(dc,intro_sb.badge_text,intro_sb_x+4,by+18,intro_sb_w-8,18,11,RGB(196,255,214),true,centered,true);
+ label(dc,intro.header,bx+20+intro_sb_w+8,by+14,std::max(180,bw-40-(intro_sb_w+8)*2),30,22,gold,true,centered,true);
  fill(dc,bx+24,by+48,bw-48,1,RGB(80,104,116));
 
  constexpr int p_size=96;
@@ -2860,7 +2866,25 @@ void render(HDC dc,const App& app) {
  const auto panel_title=lifecycle_text?lifecycle_text->title:keeper_outlet_pending ? classic_player_slot_text(field.ball_owner,language)+L" · "+classic_action_label(Menu::attack,1,language) :
                         editor_moving && editor_player ? classic_restart_editor_move_text(*editor_player,language) :
                         std::wstring(classic_banner_text(phase_banner,language));
- label(dc,panel_title,panel_x,152,285,52,23,ink,true,wrapped,true);
+ const auto restart_pill=app.extras.build_set_piece_restart_pill(state,app.classic_flow,language);
+ if(restart_pill.active) {
+  constexpr int rp_w=104,rp_h=24;
+  const int rp_x=rtl ? panel_x : (panel_x+285-rp_w);
+  const int pt_x=rtl ? (panel_x+rp_w+8) : panel_x;
+  const COLORREF rp_bg=(restart_pill.kind==ClassicRestartPillKind::kickoff) ? RGB(22,82,56)
+   : (restart_pill.kind==ClassicRestartPillKind::penalty) ? RGB(118,28,36)
+   : (restart_pill.kind==ClassicRestartPillKind::corner || restart_pill.kind==ClassicRestartPillKind::free_kick)
+    ? RGB(96,68,20) : RGB(20,62,86);
+  const COLORREF rp_fg=(restart_pill.kind==ClassicRestartPillKind::kickoff) ? RGB(178,248,204)
+   : (restart_pill.kind==ClassicRestartPillKind::goal_kick || restart_pill.kind==ClassicRestartPillKind::throw_in)
+    ? RGB(166,236,248) : gold;
+  fill(dc,rp_x,154,rp_w,rp_h,rp_bg);
+  outline(dc,rp_x,154,rp_w,rp_h,rp_fg,1);
+  label(dc,restart_pill.label,rp_x+4,157,rp_w-8,18,11,rp_fg,true,centered,true);
+  label(dc,panel_title,pt_x,152,285-rp_w-8,52,21,ink,true,wrapped,true);
+ } else {
+  label(dc,panel_title,panel_x,152,285,52,23,ink,true,wrapped,true);
+ }
  auto instructions=app.classic_playback ? chrome.replay_controls : controlled ? chrome.open_play_controls : chrome.menu_controls;
  if(!app.classic_playback && state.session.special_move_context && state.session.special_move_context->menu)
   instructions=state.session.special_move_context->menu->stage==SpecialMoveMenuStage::choosing?
@@ -3061,13 +3085,21 @@ void render(HDC dc,const App& app) {
            !app.extras.campaign_loop().intro_active()){
   const int pause_x=pitch_left+(pitch_w-520)/2;
   fill(dc,pause_x,292,520,158,ink);outline(dc,pause_x,292,520,158,gold,3);
+  const auto pause_sb=app.extras.build_campaign_stage_badge(state,app.classic_flow,language);
+  constexpr int psb_w=150;
+  const int psb_x=rtl ? (pause_x+20) : (pause_x+520-20-psb_w);
+  fill(dc,psb_x,312,psb_w,22,RGB(22,74,56));
+  outline(dc,psb_x,312,psb_w,22,gold,1);
+  label(dc,pause_sb.badge_text,psb_x+4,315,psb_w-8,16,11,RGB(196,255,214),true,centered,true);
+  const int ph_x=rtl ? (pause_x+20+psb_w+10) : (pause_x+24);
+  const int ph_w=472-psb_w-10;
   if(app.problem.empty() && app.extras.focus_loss_paused()) {
    const auto [ftitle,fhelp]=ClassicHostOfflineExtras::focus_loss_pause_texts(language);
-   label(dc,ftitle,pause_x+24,309,472,40,24,gold,true,centered,true);
+   label(dc,ftitle,ph_x,309,ph_w,40,22,gold,true,aligned,true);
    label(dc,fhelp,pause_x+24,358,472,76,18,paper,false,centered|DT_WORDBREAK,true);
   } else {
    const auto status_banner=app.problem.empty() ? Banner::paused : Banner::play_stopped;
-   label(dc,classic_banner_text(status_banner,language),pause_x+24,309,472,38,27,paper,true,aligned);
+   label(dc,classic_banner_text(status_banner,language),ph_x,309,ph_w,38,25,paper,true,aligned,true);
    auto message=app.checkpoint_message;
    if(!app.problem.empty()) {
     if(!message.empty())message+=L"\n";
@@ -3445,7 +3477,7 @@ void render(HDC dc,const App& app) {
      outline(dc,bx,by,bw,bh,gold,2);
      outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
 
-     constexpr int pill_w=204;
+     constexpr int pill_w=276;
      const int hdr_x=rtl ? (bx+14+pill_w+8) : (bx+14);
      const int hdr_w=std::max(180,bw-28-pill_w-8);
      const int pill_x=rtl ? (bx+14) : (bx+bw-14-pill_w);

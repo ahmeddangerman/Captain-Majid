@@ -3548,6 +3548,75 @@ void test_block86_scoreboard_period_tiebreaker_and_audio_cues() {
     CHECK(!mixer.is_muted() && mixer.is_headless_silent());
 }
 
+void test_block88_campaign_stage_badge_and_restart_pills() {
+    ++g_groups;
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicMatchFlowState flow{};
+    auto st = make_valid_state(120u, 0u, 0u, 0u, 180u);
+
+    // 1. Campaign Stage (S1..S34) & Cup Tier formatting across all 5 Cup Tiers in EN/AR(RTL)/JA
+    const std::array<std::uint8_t, 5> cup_stages{0u, 6u, 14u, 21u, 33u};
+    const std::array<const wchar_t*, 5> en_tags{L"S1", L"S7", L"S15", L"S22", L"S34"};
+    const std::array<const wchar_t*, 5> en_cups{L"Rio Cup", L"High School", L"Nationals", L"Europe Tour", L"World Youth"};
+    for (std::size_t i = 0u; i < cup_stages.size(); ++i) {
+        st.session.experience->opponent_stage = cup_stages[i];
+        const auto b_en = extras.build_campaign_stage_badge(st, flow, captain::ClassicLanguage::english);
+        const auto b_ar = extras.build_campaign_stage_badge(st, flow, captain::ClassicLanguage::arabic);
+        const auto b_ja = extras.build_campaign_stage_badge(st, flow, captain::ClassicLanguage::japanese);
+        CHECK(b_en.stage_zero_based == cup_stages[i] && b_en.cup_index == i);
+        CHECK(b_en.stage_tag == en_tags[i]);
+        CHECK(b_en.cup_tier_label == en_cups[i]);
+        CHECK(b_en.badge_text.find(en_tags[i]) != std::wstring::npos);
+        CHECK(b_en.badge_text.find(en_cups[i]) != std::wstring::npos);
+        CHECK(!b_ar.badge_text.empty() && b_ar.badge_text.find(en_tags[i]) != std::wstring::npos);
+        CHECK(!b_ja.badge_text.empty() && b_ja.badge_text.find(en_tags[i]) != std::wstring::npos);
+    }
+
+    // Starting XI scouting pill also surfaces Cup Tier alongside Stage & Difficulty
+    captain::ClassicBenchState bench{};
+    st.session.experience->opponent_stage = 33u;
+    const auto lv_en = extras.build_match_lineup_scouting_view(st, bench, flow, true, captain::ClassicLanguage::english);
+    CHECK(lv_en.active && lv_en.stage_diff_pill.find(L"World Youth") != std::wstring::npos);
+    const auto lv_ar = extras.build_match_lineup_scouting_view(st, bench, flow, true, captain::ClassicLanguage::arabic);
+    CHECK(lv_ar.active && lv_ar.stage_diff_pill.find(L"\u0627\u0644\u0639\u0627\u0644\u0645") != std::wstring::npos);
+    const auto lv_ja = extras.build_match_lineup_scouting_view(st, bench, flow, true, captain::ClassicLanguage::japanese);
+    CHECK(lv_ja.active && lv_ja.stage_diff_pill.find(L"\u30EF\u30FC\u30EB\u30C9") != std::wstring::npos);
+
+    // 2. Set-Piece Restart Indicator Pill: inactive in default open play
+    const auto idle_rp = extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::english);
+    CHECK(!idle_rp.active && idle_rp.kind == captain::ClassicRestartPillKind::none);
+
+    // Kickoff phase
+    st.session.phase = captain::FieldSessionPhase::goal_kickoff_pending;
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::english).label == L"KICKOFF");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::arabic).label == L"\u0636\u0631\u0628\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::japanese).label == L"\u30AD\u30C3\u30AF\u30AA\u30D5");
+
+    // Boundary restart callers: corner, goal_kick, field_foul (free kick), throw_in
+    st.session.phase = captain::FieldSessionPhase::player_control;
+    captain::BoundaryRestartContext br{};
+    br.caller = captain::BoundaryRestartCaller::corner;
+    st.session.boundary_restart = br;
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::english).label == L"CORNER");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::arabic).label == L"\u0631\u0643\u0646\u064A\u0629");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::japanese).label == L"\u30B3\u30FC\u30CA\u30FC");
+
+    st.session.boundary_restart->caller = captain::BoundaryRestartCaller::goal_kick;
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::english).label == L"GOAL KICK");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::arabic).label == L"\u0636\u0631\u0628\u0629 \u0645\u0631\u0645\u0649");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::japanese).label == L"\u30B4\u30FC\u30EB\u30AD\u30C3\u30AF");
+
+    st.session.boundary_restart->caller = captain::BoundaryRestartCaller::field_foul;
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::english).label == L"FREE KICK");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::arabic).label == L"\u0631\u0643\u0644\u0629 \u062D\u0631\u0629");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::japanese).label == L"\u30D5\u30EA\u30FC\u30AD\u30C3\u30AF");
+
+    st.session.boundary_restart->caller = captain::BoundaryRestartCaller::throw_in;
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::english).label == L"THROW-IN");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::arabic).label == L"\u0631\u0645\u064A\u0629 \u062A\u0645\u0627\u0633");
+    CHECK(extras.build_set_piece_restart_pill(st, flow, captain::ClassicLanguage::japanese).label == L"\u30B9\u30ED\u30FC\u30A4\u30F3");
+}
+
 } // namespace
 
 int main() {
@@ -3596,6 +3665,7 @@ int main() {
         test_block82_goal_log_and_replay_timeline();
         test_block84_synced_f1_keybinds_and_cup_ribbon();
         test_block86_scoreboard_period_tiebreaker_and_audio_cues();
+        test_block88_campaign_stage_badge_and_restart_pills();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

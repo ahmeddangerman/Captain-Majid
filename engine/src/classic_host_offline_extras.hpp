@@ -1599,6 +1599,31 @@ struct ClassicSetPieceHudView {
     std::array<wchar_t, 5> display_right_marks{{L'-', L'-', L'-', L'-', L'-'}};
 };
 
+enum class ClassicRestartPillKind : std::uint8_t {
+    none = 0,
+    kickoff = 1,
+    corner = 2,
+    goal_kick = 3,
+    free_kick = 4,
+    throw_in = 5,
+    penalty = 6
+};
+
+struct ClassicSetPieceRestartPillView {
+    bool active = false;
+    bool right_to_left = false;
+    ClassicRestartPillKind kind = ClassicRestartPillKind::none;
+    std::wstring label{};
+};
+
+struct ClassicCampaignStageBadgeView {
+    std::uint8_t stage_zero_based = 0u;
+    std::uint8_t cup_index = 0u;
+    std::wstring stage_tag{};
+    std::wstring cup_tier_label{};
+    std::wstring badge_text{};
+};
+
 struct ClassicSpecialMoveBannerView {
     bool active = false;
     bool right_to_left = false;
@@ -5113,20 +5138,21 @@ public:
             L"\u0627\u0644\u062A\u0634\u0643\u064A\u0644\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 \u0648\u0643\u0634\u0641 \u0627\u0644\u062E\u0635\u0645",
             L"\u30B9\u30BF\u30FC\u30C6\u30A3\u30F3\u30B0XI\u30FB\u30E9\u30A4\u30D0\u30EB\u60C5\u5831"));
 
+        const auto cup_lbl = std::wstring(classic_campaign_cup_label(classic_campaign_cup_index(stg0), lang));
         switch (lang) {
         case ClassicLanguage::arabic:
-            out.stage_diff_pill = L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + stg_ratio + L"  \u00B7  " + diff_s;
+            out.stage_diff_pill = L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + stg_ratio + L" \u00B7 " + cup_lbl + L" \u00B7 " + diff_s;
             out.ace_player_line = classic_player_type_name(rival_ace_type, lang, name_overrides) +
                                   L"  \u00B7  \u0645." + rtl_wrap(std::to_wstring(field.roster[ace_slot].level));
             break;
         case ClassicLanguage::japanese:
-            out.stage_diff_pill = L"\u30B9\u30C6\u30FC\u30B8 " + stg_ratio + L"  \u00B7  " + diff_s;
+            out.stage_diff_pill = L"\u30B9\u30C6\u30FC\u30B8 " + stg_ratio + L" \u00B7 " + cup_lbl + L" \u00B7 " + diff_s;
             out.ace_player_line = classic_player_type_name(rival_ace_type, lang, name_overrides) +
                                   L"  \u00B7  \u30EC\u30D9\u30EB " + std::to_wstring(field.roster[ace_slot].level);
             break;
         case ClassicLanguage::english:
         default:
-            out.stage_diff_pill = L"Stage " + stg_ratio + L"  \u00B7  " + diff_s;
+            out.stage_diff_pill = L"Stage " + stg_ratio + L" \u00B7 " + cup_lbl + L" \u00B7 " + diff_s;
             out.ace_player_line = classic_player_type_name(rival_ace_type, lang, name_overrides) +
                                   L"  \u00B7  Lv " + std::to_wstring(field.roster[ace_slot].level);
             break;
@@ -5235,6 +5261,128 @@ public:
         default:
             return L"";
         }
+    }
+
+    ClassicCampaignStageBadgeView build_campaign_stage_badge(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang) const {
+        ClassicCampaignStageBadgeView out{};
+        const bool rtl = is_classic_rtl(lang);
+        const std::uint8_t stg0 =
+            (campaign_loop_.intro_active() && campaign_loop_.progress().campaign.current_stage < 34u)
+                ? campaign_loop_.progress().campaign.current_stage
+                : (state.session.experience && state.session.experience->opponent_stage < 34u)
+                    ? state.session.experience->opponent_stage
+                    : (flow.original.stage > 0u && flow.original.stage < 34u)
+                        ? flow.original.stage
+                        : (selected_stage_ < 34u ? selected_stage_ : std::uint8_t{0u});
+        out.stage_zero_based = stg0;
+        out.cup_index = classic_campaign_cup_index(stg0);
+        out.cup_tier_label = std::wstring(classic_campaign_cup_label(out.cup_index, lang));
+        const unsigned stg1 = static_cast<unsigned>(stg0) + 1u;
+        const std::wstring s_num = L"S" + std::to_wstring(stg1);
+        out.stage_tag = rtl ? (L"\u202A" + s_num + L"\u202C") : s_num;
+        out.badge_text = out.stage_tag + L" \u00B7 " + out.cup_tier_label;
+        return out;
+    }
+
+    ClassicSetPieceRestartPillView build_set_piece_restart_pill(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang) const {
+        ClassicSetPieceRestartPillView out{};
+        const bool rtl = is_classic_rtl(lang);
+        out.right_to_left = rtl;
+        const auto& session = state.session;
+        const auto phase = session.phase;
+
+        ClassicRestartPillKind resolved = ClassicRestartPillKind::none;
+        if (session.boundary_restart) {
+            switch (session.boundary_restart->caller) {
+            case BoundaryRestartCaller::scored_goal:
+                resolved = ClassicRestartPillKind::kickoff;
+                break;
+            case BoundaryRestartCaller::corner:
+                resolved = ClassicRestartPillKind::corner;
+                break;
+            case BoundaryRestartCaller::goal_kick:
+            case BoundaryRestartCaller::keeper_outlet:
+                resolved = ClassicRestartPillKind::goal_kick;
+                break;
+            case BoundaryRestartCaller::field_foul:
+                resolved = ClassicRestartPillKind::free_kick;
+                break;
+            case BoundaryRestartCaller::throw_in:
+                resolved = ClassicRestartPillKind::throw_in;
+                break;
+            case BoundaryRestartCaller::goal_foul:
+                resolved = ClassicRestartPillKind::penalty;
+                break;
+            default:
+                break;
+            }
+        } else if (phase == FieldSessionPhase::penalty_shootout_pending ||
+                   flow.stage == ClassicMatchFlowStage::penalties ||
+                   session.original_penalty.has_value() ||
+                   phase == FieldSessionPhase::restart_goal_foul_choice ||
+                   phase == FieldSessionPhase::restart_goal_foul_keeper_prepared) {
+            resolved = ClassicRestartPillKind::penalty;
+        } else if (phase >= FieldSessionPhase::goal_kickoff_pending &&
+                   phase <= FieldSessionPhase::kickoff_control_pending) {
+            resolved = ClassicRestartPillKind::kickoff;
+        } else if (phase >= FieldSessionPhase::player21_corner_setup &&
+                   phase <= FieldSessionPhase::player21_corner_clocked) {
+            resolved = ClassicRestartPillKind::corner;
+        } else if (phase == FieldSessionPhase::selected_goal_restart) {
+            resolved = ClassicRestartPillKind::goal_kick;
+        } else if (phase == FieldSessionPhase::selected_boundary_restart) {
+            resolved = ClassicRestartPillKind::throw_in;
+        } else if (phase == FieldSessionPhase::restart_foul_style_poll ||
+                   phase == FieldSessionPhase::restart_taker_poll ||
+                   phase == FieldSessionPhase::restart_target_poll ||
+                   phase == FieldSessionPhase::restart_options ||
+                   phase == FieldSessionPhase::restart_tactics ||
+                   phase == FieldSessionPhase::restart_options_done) {
+            resolved = ClassicRestartPillKind::free_kick;
+        }
+
+        if (resolved == ClassicRestartPillKind::none && preview_set_piece_) {
+            resolved = ClassicRestartPillKind::penalty;
+        }
+        if (resolved == ClassicRestartPillKind::none) {
+            return out;
+        }
+        out.active = true;
+        out.kind = resolved;
+        switch (resolved) {
+        case ClassicRestartPillKind::kickoff:
+            out.label = std::wstring(extras_pick(
+                lang, L"KICKOFF", L"\u0636\u0631\u0628\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629", L"\u30AD\u30C3\u30AF\u30AA\u30D5"));
+            break;
+        case ClassicRestartPillKind::corner:
+            out.label = std::wstring(extras_pick(
+                lang, L"CORNER", L"\u0631\u0643\u0646\u064A\u0629", L"\u30B3\u30FC\u30CA\u30FC"));
+            break;
+        case ClassicRestartPillKind::goal_kick:
+            out.label = std::wstring(extras_pick(
+                lang, L"GOAL KICK", L"\u0636\u0631\u0628\u0629 \u0645\u0631\u0645\u0649", L"\u30B4\u30FC\u30EB\u30AD\u30C3\u30AF"));
+            break;
+        case ClassicRestartPillKind::free_kick:
+            out.label = std::wstring(extras_pick(
+                lang, L"FREE KICK", L"\u0631\u0643\u0644\u0629 \u062D\u0631\u0629", L"\u30D5\u30EA\u30FC\u30AD\u30C3\u30AF"));
+            break;
+        case ClassicRestartPillKind::throw_in:
+            out.label = std::wstring(extras_pick(
+                lang, L"THROW-IN", L"\u0631\u0645\u064A\u0629 \u062A\u0645\u0627\u0633", L"\u30B9\u30ED\u30FC\u30A4\u30F3"));
+            break;
+        case ClassicRestartPillKind::penalty:
+        default:
+            out.label = std::wstring(extras_pick(
+                lang, L"PENALTY", L"\u0631\u0643\u0644\u0629 \u062C\u0632\u0627\u0621", L"PK\u30AD\u30C3\u30AF"));
+            break;
+        }
+        return out;
     }
 
     ClassicSetPieceHudView build_set_piece_hud(
