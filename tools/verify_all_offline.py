@@ -697,6 +697,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("17. Campaign & Duel Host Soak", gate_campaign_duel_soak)
 
+    # 18. Shader & Replay Determinism Soak (SDL + Win32)
+    def gate_shader_replay_soak() -> str:
+        detail = _run_unittest_gate(repo_root, build_dir, "test_shader_and_replay_determinism_soak.py", timeout=240)
+        print(f"  [determinism] {detail}")
+        return detail
+
+    record("18. Shader & Replay Determinism Soak", gate_shader_replay_soak)
+
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
     print(f"{'Gate':<36} {'Status':<8} {'Time':>7}  Detail")
