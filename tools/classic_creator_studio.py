@@ -36,6 +36,7 @@ from pathlib import Path
 import re
 import shlex
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -8898,6 +8899,466 @@ def simulate_story_progression(source: StudioProject | dict[str, Any] | str | os
     }
 
 
+KIT_PALETTE_SLOTS: tuple[tuple[str, str], ...] = (
+    ("home_primary", "Home Primary"),
+    ("home_trim", "Home Trim"),
+    ("away_primary", "Away Primary"),
+    ("away_trim", "Away Trim"),
+    ("gk_primary", "Goalkeeper Primary"),
+    ("gk_trim", "Goalkeeper Trim"),
+    ("emblem_accent", "Emblem / Accent"),
+)
+
+
+CLASSIC_TEAM_KIT_PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "nankatsu_blue",
+        "label_en": "Nankatsu / Majid Classic Blue",
+        "label_ar": "طقم ماجد الكلاسيكي الأزرق",
+        "label_ja": "南葛クラシックブルー",
+        "home_primary": "#1E6BD6",
+        "home_trim": "#FFFFFF",
+        "away_primary": "#F2F5FA",
+        "away_trim": "#1E6BD6",
+        "gk_primary": "#F5A623",
+        "gk_trim": "#16202C",
+        "emblem_accent": "#FFD166",
+    },
+    {
+        "id": "toho_black",
+        "label_en": "Toho / Bassam Midnight Black",
+        "label_ar": "طقم بسام الأسود الكلاسيكي",
+        "label_ja": "東邦ミッドナイトブラック",
+        "home_primary": "#1A1E29",
+        "home_trim": "#F8FAFC",
+        "away_primary": "#E2E8F0",
+        "away_trim": "#1A1E29",
+        "gk_primary": "#2A9D8F",
+        "gk_trim": "#FFFFFF",
+        "emblem_accent": "#E63946",
+    },
+    {
+        "id": "shutetsu_red",
+        "label_en": "Shutetsu / Crimson Striker",
+        "label_ar": "طقم المهاجم القرمزي",
+        "label_ja": "修哲クリムゾンレッド",
+        "home_primary": "#C1121F",
+        "home_trim": "#FFFFFF",
+        "away_primary": "#FFFFFF",
+        "away_trim": "#C1121F",
+        "gk_primary": "#264653",
+        "gk_trim": "#FFD166",
+        "emblem_accent": "#FFD166",
+    },
+    {
+        "id": "musashi_teal",
+        "label_en": "Musashi / Mazen Royal Teal",
+        "label_ar": "طقم مازن الفيروزي",
+        "label_ja": "武蔵ロイヤルティール",
+        "home_primary": "#14746F",
+        "home_trim": "#FFFFFF",
+        "away_primary": "#F4F1DE",
+        "away_trim": "#14746F",
+        "gk_primary": "#6A4C93",
+        "gk_trim": "#FFFFFF",
+        "emblem_accent": "#F4A261",
+    },
+    {
+        "id": "brazil_gold",
+        "label_en": "Brazil / Seleção Gold & Green",
+        "label_ar": "طقم البرازيل الذهبي والأخضر",
+        "label_ja": "ブラジル・カナリアゴールド",
+        "home_primary": "#F4C430",
+        "home_trim": "#0B6E4F",
+        "away_primary": "#1446A0",
+        "away_trim": "#FFFFFF",
+        "gk_primary": "#1D3557",
+        "gk_trim": "#F1FAEE",
+        "emblem_accent": "#0B6E4F",
+    },
+    {
+        "id": "custom",
+        "label_en": "Custom Team Kit Palette",
+        "label_ar": "ألوان طقم مخصصة",
+        "label_ja": "カスタムユニフォーム配色",
+        "home_primary": "#1E6BD6",
+        "home_trim": "#FFFFFF",
+        "away_primary": "#F2F5FA",
+        "away_trim": "#1E6BD6",
+        "gk_primary": "#F5A623",
+        "gk_trim": "#16202C",
+        "emblem_accent": "#FFD166",
+    },
+)
+
+
+def parse_hex_rgb(value: Any, label: str = "color") -> tuple[str, dict[str, int], int]:
+    """Parse `#RRGGBB`, `#RRGGBBAA`, `RRGGBB`, or `{r,g,b}` into `(#RRGGBB, {r,g,b}, uint32_rrggbbaa)`."""
+    if isinstance(value, dict):
+        rgb = _validate_rgb_dict(value, label)
+        r, g, b = rgb["r"], rgb["g"], rgb["b"]
+        return f"#{r:02X}{g:02X}{b:02X}", rgb, (r << 24) | (g << 16) | (b << 8) | 0xFF
+    if isinstance(value, int) and not isinstance(value, bool):
+        u = _integer(value, 0, UINT32_MAX, label)
+        r = (u >> 24) & 0xFF
+        g = (u >> 16) & 0xFF
+        b = (u >> 8) & 0xFF
+        return f"#{r:02X}{g:02X}{b:02X}", {"r": r, "g": g, "b": b}, u
+    _require(isinstance(value, str), f"{label}: expected #RRGGBB hex string or RGB object")
+    raw = value.strip()
+    if raw.startswith("#"):
+        raw = raw[1:]
+    _require(re.fullmatch(r"[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?", raw) is not None,
+             f"{label}: expected #RRGGBB or #RRGGBBAA hex color, got {value!r}")
+    r = int(raw[0:2], 16)
+    g = int(raw[2:4], 16)
+    b = int(raw[4:6], 16)
+    a = int(raw[6:8], 16) if len(raw) == 8 else 0xFF
+    return f"#{r:02X}{g:02X}{b:02X}", {"r": r, "g": g, "b": b}, (r << 24) | (g << 16) | (b << 8) | a
+
+
+def evaluate_kit_contrast_ratio(rgb1: dict[str, int], rgb2: dict[str, int]) -> float:
+    """Compute WCAG 2.1 contrast ratio between two `{r, g, b}` colors (1.0 .. 21.0)."""
+    def _lin(ch: int) -> float:
+        s = max(0.0, min(1.0, ch / 255.0))
+        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+
+    def _lum(rgb: dict[str, int]) -> float:
+        return 0.2126 * _lin(rgb["r"]) + 0.7152 * _lin(rgb["g"]) + 0.0722 * _lin(rgb["b"])
+
+    l1 = _lum(rgb1)
+    l2 = _lum(rgb2)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return round((hi + 0.05) / (lo + 0.05), 2)
+
+
+def validate_team_kit_palette(kit_config: dict[str, Any] | str | None = None) -> dict[str, Any]:
+    """Validate Home/Away/GK/Emblem kit palette colors, compute contrast telemetry, and emit Classic-safe schemas."""
+    defaults = CLASSIC_TEAM_KIT_PRESETS[0]
+    if kit_config is None:
+        raw: dict[str, Any] = {"preset": defaults["id"]}
+    elif isinstance(kit_config, str):
+        raw = {"preset": kit_config.strip() or defaults["id"]}
+    else:
+        _require(isinstance(kit_config, dict), "kit_config must be a preset string or mapping")
+        raw = dict(kit_config)
+
+    preset_id = str(raw.get("preset", "custom") or "custom").strip()
+    preset_spec = next((p for p in CLASSIC_TEAM_KIT_PRESETS if p["id"] == preset_id), None)
+    base = preset_spec if preset_spec is not None else defaults
+
+    hex_map: dict[str, str] = {}
+    rgb_map: dict[str, dict[str, int]] = {}
+    u32_map: dict[str, int] = {}
+    for slot_key, _ in KIT_PALETTE_SLOTS:
+        src_val = raw.get(slot_key, base[slot_key])
+        hx, rgb, u32 = parse_hex_rgb(src_val, slot_key)
+        hex_map[slot_key] = hx
+        rgb_map[slot_key] = rgb
+        u32_map[slot_key] = u32
+
+    contrasts = {
+        "home_trim": evaluate_kit_contrast_ratio(rgb_map["home_primary"], rgb_map["home_trim"]),
+        "away_trim": evaluate_kit_contrast_ratio(rgb_map["away_primary"], rgb_map["away_trim"]),
+        "gk_trim": evaluate_kit_contrast_ratio(rgb_map["gk_primary"], rgb_map["gk_trim"]),
+        "home_vs_away": evaluate_kit_contrast_ratio(rgb_map["home_primary"], rgb_map["away_primary"]),
+        "home_vs_gk": evaluate_kit_contrast_ratio(rgb_map["home_primary"], rgb_map["gk_primary"]),
+    }
+
+    warnings: list[str] = []
+    if contrasts["home_trim"] < 3.0:
+        warnings.append(f"Home kit primary/trim contrast {contrasts['home_trim']}:1 is below 3.0:1 readability threshold")
+    if contrasts["away_trim"] < 3.0:
+        warnings.append(f"Away kit primary/trim contrast {contrasts['away_trim']}:1 is below 3.0:1 readability threshold")
+    if contrasts["gk_trim"] < 3.0:
+        warnings.append(f"Goalkeeper primary/trim contrast {contrasts['gk_trim']}:1 is below 3.0:1 readability threshold")
+    if contrasts["home_vs_away"] < 2.0:
+        warnings.append(f"Home vs Away primary kits clash on pitch ({contrasts['home_vs_away']}:1 < 2.0:1)")
+    if contrasts["home_vs_gk"] < 1.8:
+        warnings.append(f"Home vs Goalkeeper primary kits may look too similar ({contrasts['home_vs_gk']}:1 < 1.8:1)")
+
+    return {
+        "ok": True,
+        "preset": preset_spec["id"] if preset_spec is not None else "custom",
+        "hex": hex_map,
+        "rgb": rgb_map,
+        "character_kit_palette": u32_map,
+        "lineup_colors": {
+            "primary_rgb": dict(rgb_map["home_primary"]),
+            "secondary_rgb": dict(rgb_map["home_trim"]),
+        },
+        "contrasts": contrasts,
+        "contrast_ok": not warnings,
+        "warnings": warnings,
+        "summary": (
+            f"Kit '{preset_spec['id'] if preset_spec else 'custom'}': "
+            f"Home {hex_map['home_primary']}/{hex_map['home_trim']} ({contrasts['home_trim']}:1) · "
+            f"Away {hex_map['away_primary']}/{hex_map['away_trim']} · "
+            f"GK {hex_map['gk_primary']}/{hex_map['gk_trim']}"
+            + (f" · {len(warnings)} contrast warning(s)" if warnings else " · Contrast PASS")
+        ),
+    }
+
+
+def extract_team_kit_palette(project: StudioProject | None = None,
+                             *,
+                             team_lineup: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read team kit palette from CharacterCatalog.kit_palette and optional TeamLineup primary/secondary RGB."""
+    raw: dict[str, Any] = {}
+    if project is not None:
+        for ch in project.characters.to_dict().get("characters", []):
+            kp = ch.get("kit_palette") or {}
+            if any(k in kp for k, _ in KIT_PALETTE_SLOTS):
+                for k, _ in KIT_PALETTE_SLOTS:
+                    if k in kp:
+                        raw[k] = kp[k]
+                break
+    if team_lineup is not None:
+        if "primary_rgb" in team_lineup and "home_primary" not in raw:
+            raw["home_primary"] = team_lineup["primary_rgb"]
+        if "secondary_rgb" in team_lineup and "home_trim" not in raw:
+            raw["home_trim"] = team_lineup["secondary_rgb"]
+    return validate_team_kit_palette(raw if raw else "nankatsu_blue")
+
+
+def apply_team_kit_palette_to_project(project: StudioProject,
+                                      kit_config: dict[str, Any] | str,
+                                      *,
+                                      team_lineup: dict[str, Any] | None = None,
+                                      actor_ids: list[int] | tuple[int, ...] | None = None) -> dict[str, Any]:
+    """Validate and apply Team Kit Palette cleanly to CharacterCatalog (`kit_palette`) and TeamLineup RGBs."""
+    validated_kit = validate_team_kit_palette(kit_config)
+    updated_lineup = copy.deepcopy(team_lineup) if team_lineup is not None else default_team_lineup()
+    updated_lineup["primary_rgb"] = dict(validated_kit["lineup_colors"]["primary_rgb"])
+    updated_lineup["secondary_rgb"] = dict(validated_kit["lineup_colors"]["secondary_rgb"])
+    updated_lineup = validate_team_lineup(updated_lineup)
+
+    cat = project.characters.to_dict()
+    chars = list(cat.get("characters", []))
+    target_set = {int(a) for a in actor_ids} if actor_ids is not None else None
+    updated_ids: list[int] = []
+    for ch in chars:
+        cid = int(ch["id"])
+        if target_set is None or cid in target_set:
+            pal = dict(ch.get("kit_palette") or {})
+            pal.update(validated_kit["character_kit_palette"])
+            ch["kit_palette"] = pal
+            updated_ids.append(cid)
+
+    if not chars and actor_ids:
+        for aid in actor_ids:
+            prof = new_character(int(aid))
+            prof["names"] = {"en": f"Actor #{aid}", "ar": f"لاعب #{aid}", "ja": f"選手{aid}"}
+            prof["kit_palette"] = dict(validated_kit["character_kit_palette"])
+            chars.append(prof)
+            updated_ids.append(int(aid))
+
+    project.characters = CharacterCatalog.from_dict({"version": 1, "characters": chars})
+    return {
+        "ok": True,
+        "kit": validated_kit,
+        "team_lineup": updated_lineup,
+        "updated_actor_ids": updated_ids,
+    }
+
+
+def inspect_custom_sprite_portrait_pack(project: StudioProject | None = None,
+                                        asset_root: str | Path = ".",
+                                        *,
+                                        pack_dir: str | Path | None = None) -> dict[str, Any]:
+    """Batch-inspect portrait/sprite PNG dimensions, alpha/indexed status, alignment, and orphan asset files."""
+    asset_builder = _import_tool_sibling("classic_asset_pack_builder")
+    root = Path(asset_root).absolute()
+    _reject_links(root)
+    pdir = Path(pack_dir).absolute() if pack_dir is not None else None
+    if pdir is not None:
+        _reject_links(pdir)
+
+    findings: list[dict[str, Any]] = []
+    inspected_assets: list[dict[str, Any]] = []
+    referenced_rels: set[str] = set()
+
+    if project is not None:
+        base_health = analyze_mod_asset_health(project, root, pack_dir=pdir)
+        for f in base_health["findings"]:
+            findings.append(dict(f))
+        for profile in project.characters.to_dict().get("characters", []):
+            for rel in (profile.get("portraits") or {}).values():
+                if rel:
+                    referenced_rels.add(str(rel).replace("\\", "/"))
+            for clip in (profile.get("field_clips") or {}).values():
+                for rel in (clip.get("frames") or []):
+                    if rel:
+                        referenced_rels.add(str(rel).replace("\\", "/"))
+            for rel in (profile.get("cinema_layers") or {}).values():
+                if rel:
+                    referenced_rels.add(str(rel).replace("\\", "/"))
+            for mv in (profile.get("special_moves") or {}).values():
+                for rel in mv.values():
+                    if rel:
+                        referenced_rels.add(str(rel).replace("\\", "/"))
+        for sc_doc in project.scenes:
+            sc = sc_doc.to_dict()
+            for field_name in ("backdrop",):
+                if sc.get(field_name):
+                    referenced_rels.add(str(sc[field_name]).replace("\\", "/"))
+            for layer_key in ("backdrop_layers", "actors"):
+                for entry in (sc.get(layer_key) or []):
+                    for k in ("asset", "portrait"):
+                        if isinstance(entry, dict) and entry.get(k):
+                            referenced_rels.add(str(entry[k]).replace("\\", "/"))
+
+    staged = dict(getattr(project, "_staged_assets", None) or {}) if project is not None else {}
+
+    def _has_trns_chunk(raw: bytes) -> bool:
+        off = 8
+        while off + 12 <= len(raw):
+            ln, tag = struct.unpack_from(">I4s", raw, off)
+            if tag == b"tRNS":
+                return True
+            if tag == b"IEND":
+                break
+            off += 12 + ln
+        return False
+
+    disk_pngs: dict[str, Path] = {}
+    scan_bases = [pdir] if pdir is not None and pdir.is_dir() else [root]
+    for base in scan_bases:
+        for folder_name in ("assets", "portraits", "sprites"):
+            sub = base / folder_name
+            if not sub.is_dir():
+                continue
+            for fp in sorted(sub.rglob("*.png"), key=lambda p: p.as_posix()):
+                _reject_links(fp)
+                rel = fp.relative_to(base).as_posix()
+                disk_pngs.setdefault(rel, fp)
+
+    all_png_rels = sorted(
+        {rel for rel in referenced_rels if rel.lower().endswith(".png")}
+        | {rel for rel in staged if rel.lower().endswith(".png")}
+        | set(disk_pngs)
+    )
+
+    orphan_files: list[str] = []
+    for rel in all_png_rels:
+        raw: bytes | None = None
+        if rel in staged:
+            raw = bytes(staged[rel])
+        elif rel in disk_pngs:
+            raw = disk_pngs[rel].read_bytes()
+        else:
+            for base in (root, pdir):
+                if base is None:
+                    continue
+                cand = (base / rel).resolve()
+                if cand.is_relative_to(base.resolve()) and cand.is_file():
+                    raw = cand.read_bytes()
+                    break
+
+        is_ref = (not referenced_rels) or (rel in referenced_rels)
+        if referenced_rels and rel not in referenced_rels and rel in disk_pngs:
+            orphan_files.append(rel)
+            findings.append({
+                "severity": "warning",
+                "code": "ORPHAN_ASSET",
+                "path": rel,
+                "message": f"Unreferenced PNG asset '{rel}' on disk (orphan sprite/portrait)",
+            })
+
+        if raw is None:
+            continue
+        try:
+            info = asset_builder.inspect_png(raw)
+        except (ValueError, OSError) as exc:
+            inspected_assets.append({
+                "path": rel,
+                "valid": False,
+                "width": 0,
+                "height": 0,
+                "color_type": -1,
+                "bit_depth": 0,
+                "indexed": False,
+                "transparent": False,
+                "referenced": is_ref,
+                "status": "ERROR",
+            })
+            if not any(f.get("path") == rel and f.get("code") == "ASSET_CORRUPT_PNG" for f in findings):
+                findings.append({
+                    "severity": "error",
+                    "code": "ASSET_CORRUPT_PNG",
+                    "path": rel,
+                    "message": f"Corrupt PNG '{rel}': {exc}",
+                })
+            continue
+
+        indexed = info.color_type == 3
+        transparent = info.color_type in (4, 6) or _has_trns_chunk(raw)
+        asset_status = "OK"
+        if info.width % 8 != 0 or info.height % 8 != 0:
+            asset_status = "WARN"
+            findings.append({
+                "severity": "warning",
+                "code": "TILE_ALIGNMENT_WARN",
+                "path": rel,
+                "message": f"'{rel}' is {info.width}x{info.height} (not aligned to 8px NES tile grid)",
+            })
+        if info.width > 512 or info.height > 512:
+            asset_status = "WARN"
+            findings.append({
+                "severity": "warning",
+                "code": "OVERSIZED_CLASSIC_ASSET",
+                "path": rel,
+                "message": f"'{rel}' dimensions {info.width}x{info.height} exceed recommended 512x512 Classic envelope",
+            })
+        if not transparent and not indexed:
+            asset_status = "WARN"
+            findings.append({
+                "severity": "warning",
+                "code": "OPAQUE_NO_ALPHA_WARN",
+                "path": rel,
+                "message": f"'{rel}' has color_type={info.color_type} without alpha/tRNS or indexed palette",
+            })
+        if rel in orphan_files and asset_status == "OK":
+            asset_status = "WARN"
+
+        inspected_assets.append({
+            "path": rel,
+            "valid": True,
+            "width": info.width,
+            "height": info.height,
+            "color_type": info.color_type,
+            "bit_depth": info.bit_depth,
+            "indexed": indexed,
+            "transparent": transparent,
+            "referenced": is_ref,
+            "status": asset_status,
+        })
+
+    error_count = sum(1 for f in findings if f.get("severity") == "error")
+    warning_count = sum(1 for f in findings if f.get("severity") == "warning")
+    summary = (
+        f"Sprite/Portrait Pack Inspector: {len(inspected_assets)} PNG(s) checked · "
+        f"{error_count} error(s), {warning_count} warning(s), {len(orphan_files)} orphan(s)."
+    )
+    lines = [summary]
+    for f in findings[:30]:
+        lines.append(f"[{f.get('severity', 'info').upper()}:{f.get('code', '')}] {f.get('path', '')}: {f.get('message', '')}")
+
+    return {
+        "ok": error_count == 0,
+        "valid": error_count == 0,
+        "checked_count": len(inspected_assets),
+        "referenced_count": len(referenced_rels),
+        "orphan_files": orphan_files,
+        "assets": inspected_assets,
+        "findings": findings,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -9876,8 +10337,8 @@ def _qt_types():
             QKeySequence, QPainter, QPen, QPixmap, QShortcut, QTransform,
         )
         from PySide6.QtWidgets import (
-            QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-            QFormLayout, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
+            QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+            QFormLayout, QFrame, QGraphicsItemGroup, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
             QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
             QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QTreeWidget, QTreeWidgetItem,
@@ -10929,6 +11390,11 @@ def _qt_types():
             self.button("Apply ID / names", self.apply_names, buttons)
             self.button("Palette / special moves / profile JSON", self.advanced, buttons)
             self.formation_swap_button = self.button("Formation / Swap…", self.open_formation_editor, buttons)
+            self.kit_palette_customizer_button = self.button(
+                "Team Kit & Asset Pack…",
+                lambda: self.window.open_team_kit_palette_customizer(),
+                buttons,
+            )
             right.addLayout(buttons)
 
             preview_row = QHBoxLayout()
@@ -13315,6 +13781,8 @@ def _qt_types():
         def __init__(self, window):
             super().__init__(window)
             defaults = default_team_lineup()
+            self._primary_rgb = copy.deepcopy(defaults["primary_rgb"])
+            self._secondary_rgb = copy.deepcopy(defaults["secondary_rgb"])
             outer = QVBoxLayout(self)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -13596,6 +14064,8 @@ def _qt_types():
                 "bench_actor_ids": self._parse_bench_ids(),
                 "captain_actor_id": int(self.captain_spin.value()),
                 "ace_actor_id": int(self.ace_spin.value()),
+                "primary_rgb": copy.deepcopy(self._primary_rgb),
+                "secondary_rgb": copy.deepcopy(self._secondary_rgb),
             }
             return validate_team_lineup(candidate)
 
@@ -13650,6 +14120,10 @@ def _qt_types():
                     self.captain_spin.setValue(int(team_lineup["captain_actor_id"]))
                 if team_lineup.get("ace_actor_id") is not None:
                     self.ace_spin.setValue(int(team_lineup["ace_actor_id"]))
+                if isinstance(team_lineup.get("primary_rgb"), dict):
+                    self._primary_rgb = copy.deepcopy(team_lineup["primary_rgb"])
+                if isinstance(team_lineup.get("secondary_rgb"), dict):
+                    self._secondary_rgb = copy.deepcopy(team_lineup["secondary_rgb"])
             else:
                 self.include_lineup.setChecked(False)
 
@@ -16207,6 +16681,251 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class TeamKitPaletteWidget(QWidget):
+        """Team Home/Away/GK Kit Palette customizer with live swatches & batch Sprite/Portrait Pack inspector."""
+
+        kitApplied = Signal(dict)
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     asset_root: str | Path = ".",
+                     *,
+                     team_lineup: dict[str, Any] | None = None,
+                     pack_dir: str | Path | None = None,
+                     on_apply=None,
+                     parent=None):
+            super().__init__(parent)
+            self._project = project
+            self._asset_root = Path(asset_root)
+            self._pack_dir = Path(pack_dir) if pack_dir else None
+            self._team_lineup = team_lineup
+            self._on_apply = on_apply
+            self.last_kit_report: dict[str, Any] | None = None
+            self.last_asset_report: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+
+            kit_box = QGroupBox("Team Kit Palette (Home / Away / Goalkeeper / Emblem)")
+            kit_layout = QVBoxLayout(kit_box)
+
+            preset_row = QHBoxLayout()
+            self.preset_combo = QComboBox()
+            for spec in CLASSIC_TEAM_KIT_PRESETS:
+                self.preset_combo.addItem(f"{spec['id']} — {spec['label_en']}", spec["id"])
+            self.load_preset_button = QPushButton("Load Kit Preset")
+            self.load_preset_button.clicked.connect(lambda: self.load_preset_colors())
+            self.apply_kit_button = QPushButton("Apply Kit Palette")
+            self.apply_kit_button.clicked.connect(lambda: self.apply_kit())
+            preset_row.addWidget(QLabel("Preset:"))
+            preset_row.addWidget(self.preset_combo, 1)
+            preset_row.addWidget(self.load_preset_button)
+            preset_row.addWidget(self.apply_kit_button)
+            kit_layout.addLayout(preset_row)
+
+            grid = QGridLayout()
+            self.color_edits: dict[str, QLineEdit] = {}
+            self.pick_buttons: dict[str, QPushButton] = {}
+            for idx, (slot_key, label) in enumerate(KIT_PALETTE_SLOTS):
+                r, c = divmod(idx, 2)
+                fld = QLineEdit()
+                fld.setMaximumWidth(105)
+                fld.editingFinished.connect(lambda: self.refresh_kit_preview())
+                pbtn = QPushButton("Pick")
+                pbtn.clicked.connect(lambda checked=False, k=slot_key: self._pick_color(k))
+                row_w = QHBoxLayout()
+                row_w.addWidget(fld)
+                row_w.addWidget(pbtn)
+                self.color_edits[slot_key] = fld
+                self.pick_buttons[slot_key] = pbtn
+                grid.addWidget(QLabel(label), r, c * 2)
+                grid.addLayout(row_w, r, c * 2 + 1)
+            kit_layout.addLayout(grid)
+
+            swatch_row = QHBoxLayout()
+            self.swatch_cards: dict[str, QLabel] = {}
+            for card_key, title in (("home", "HOME KIT"), ("away", "AWAY KIT"), ("gk", "GK KIT")):
+                card = QLabel(title)
+                card.setAlignment(Qt.AlignCenter)
+                card.setMinimumHeight(46)
+                card.setFrameShape(QFrame.Box)
+                swatch_row.addWidget(card, 1)
+                self.swatch_cards[card_key] = card
+            kit_layout.addLayout(swatch_row)
+
+            self.contrast_label = QLabel("Kit contrast check ready.")
+            self.contrast_label.setWordWrap(True)
+            self.contrast_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            kit_layout.addWidget(self.contrast_label)
+            layout.addWidget(kit_box)
+
+            asset_box = QGroupBox("Portrait & Sprite Override Pack Health Inspector")
+            asset_layout = QVBoxLayout(asset_box)
+            top_a = QHBoxLayout()
+            self.asset_root_edit = QLineEdit(str(self._pack_dir or self._asset_root))
+            self.inspect_assets_button = QPushButton("Inspect Sprites & Portraits")
+            self.inspect_assets_button.clicked.connect(lambda: self.inspect_assets())
+            top_a.addWidget(self.asset_root_edit, 1)
+            top_a.addWidget(self.inspect_assets_button)
+            asset_layout.addLayout(top_a)
+
+            self.asset_summary_label = QLabel("Asset pack inspection ready.")
+            self.asset_summary_label.setWordWrap(True)
+            self.asset_summary_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            asset_layout.addWidget(self.asset_summary_label)
+
+            self.asset_table = QTableWidget(0, 5)
+            self.asset_table.setHorizontalHeaderLabels(["Status", "Path", "Dimensions", "Format / Alpha", "Referenced"])
+            self.asset_table.setColumnWidth(0, 75)
+            self.asset_table.setColumnWidth(1, 240)
+            self.asset_table.setColumnWidth(2, 100)
+            self.asset_table.setColumnWidth(3, 170)
+            self.asset_table.setColumnWidth(4, 90)
+            self.asset_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            asset_layout.addWidget(self.asset_table, 1)
+            layout.addWidget(asset_box, 1)
+
+            initial_kit = extract_team_kit_palette(project, team_lineup=team_lineup)
+            self.load_kit_dict({"preset": initial_kit["preset"], **initial_kit["hex"]})
+            self.inspect_assets()
+
+        def _pick_color(self, slot_key: str):
+            cur = QColor(self.color_edits[slot_key].text().strip() or "#FFFFFF")
+            chosen = QColorDialog.getColor(cur, self, f"Choose {slot_key}")
+            if chosen.isValid():
+                self.color_edits[slot_key].setText(chosen.name(QColor.HexRgb).upper())
+                self.refresh_kit_preview()
+
+        def load_preset_colors(self, preset_id: str | None = None):
+            pid = preset_id or (self.preset_combo.currentData() or "nankatsu_blue")
+            spec = next((p for p in CLASSIC_TEAM_KIT_PRESETS if p["id"] == pid), CLASSIC_TEAM_KIT_PRESETS[0])
+            self.load_kit_dict(spec)
+            return self.last_kit_report
+
+        def load_kit_dict(self, kit_config: dict[str, Any] | str):
+            report = validate_team_kit_palette(kit_config)
+            self.last_kit_report = report
+            pidx = self.preset_combo.findData(report["preset"])
+            self.preset_combo.setCurrentIndex(max(0, pidx))
+            for slot_key, _ in KIT_PALETTE_SLOTS:
+                self.color_edits[slot_key].setText(report["hex"][slot_key])
+            self.refresh_kit_preview()
+
+        def current_raw_kit(self) -> dict[str, Any]:
+            out: dict[str, Any] = {"preset": self.preset_combo.currentData() or "custom"}
+            for slot_key, _ in KIT_PALETTE_SLOTS:
+                out[slot_key] = self.color_edits[slot_key].text().strip()
+            return out
+
+        def refresh_kit_preview(self) -> dict[str, Any] | None:
+            try:
+                rep = validate_team_kit_palette(self.current_raw_kit())
+                self.last_kit_report = rep
+            except ValidationError as exc:
+                self.contrast_label.setText(f"INVALID COLOR: {exc}")
+                self.contrast_label.setStyleSheet("padding: 6px; border: 1px solid #d9534f; background: #4a1919; color: #ffd8dc;")
+                return None
+
+            hx = rep["hex"]
+            for card_key, p_key, t_key, title in (
+                ("home", "home_primary", "home_trim", "HOME"),
+                ("away", "away_primary", "away_trim", "AWAY"),
+                ("gk", "gk_primary", "gk_trim", "GK"),
+            ):
+                self.swatch_cards[card_key].setText(f"{title}\n{hx[p_key]} / {hx[t_key]}")
+                self.swatch_cards[card_key].setStyleSheet(
+                    f"background: {hx[p_key]}; color: {hx[t_key]}; "
+                    f"border: 3px solid {hx['emblem_accent']}; font-weight: bold; padding: 6px;"
+                )
+            if rep["warnings"]:
+                self.contrast_label.setText(rep["summary"] + "\n" + " | ".join(rep["warnings"]))
+                self.contrast_label.setStyleSheet("padding: 6px; border: 1px solid #d18f4b; background: #4a2a12; color: #ffe4c4;")
+            else:
+                self.contrast_label.setText(rep["summary"])
+                self.contrast_label.setStyleSheet("padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
+            return rep
+
+        def apply_kit(self) -> dict[str, Any] | None:
+            rep = self.refresh_kit_preview()
+            if rep is None:
+                return None
+            payload = {
+                "kit": rep,
+                "kit_config": self.current_raw_kit(),
+            }
+            if self._project is not None:
+                applied = apply_team_kit_palette_to_project(
+                    self._project,
+                    self.current_raw_kit(),
+                    team_lineup=self._team_lineup,
+                )
+                payload["applied"] = applied
+                self._team_lineup = applied["team_lineup"]
+            self.kitApplied.emit(payload)
+            if callable(self._on_apply):
+                self._on_apply(payload)
+            return payload
+
+        def inspect_assets(self,
+                           project: StudioProject | None = None,
+                           asset_root: str | Path | None = None,
+                           pack_dir: str | Path | None = None) -> dict[str, Any]:
+            eff_project = project if project is not None else self._project
+            eff_root = Path(asset_root) if asset_root is not None else self._asset_root
+            edit_txt = self.asset_root_edit.text().strip()
+            eff_pack = Path(pack_dir) if pack_dir is not None else (Path(edit_txt) if edit_txt and Path(edit_txt).is_dir() else self._pack_dir)
+            report = inspect_custom_sprite_portrait_pack(eff_project, eff_root, pack_dir=eff_pack)
+            self.last_asset_report = report
+            self.asset_summary_label.setText(report["formatted_report"])
+            if report["error_count"] > 0:
+                self.asset_summary_label.setStyleSheet("padding: 6px; border: 1px solid #d9534f; background: #4a1919; color: #ffd8dc;")
+            elif report["warning_count"] > 0:
+                self.asset_summary_label.setStyleSheet("padding: 6px; border: 1px solid #d18f4b; background: #4a2a12; color: #ffe4c4;")
+            else:
+                self.asset_summary_label.setStyleSheet("padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
+
+            rows = report["assets"]
+            self.asset_table.setRowCount(len(rows))
+            for ridx, a in enumerate(rows):
+                fmt = f"ct={a['color_type']} {'idx' if a['indexed'] else 'rgb'} {'alpha' if a['transparent'] else 'opaque'}"
+                vals = (
+                    a["status"],
+                    a["path"],
+                    f"{a['width']}x{a['height']}",
+                    fmt,
+                    "yes" if a["referenced"] else "ORPHAN",
+                )
+                for cidx, v in enumerate(vals):
+                    self.asset_table.setItem(ridx, cidx, QTableWidgetItem(v))
+            return report
+
+    class TeamKitPaletteDialog(QDialog):
+        """Dialog wrapping TeamKitPaletteWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     asset_root: str | Path = ".",
+                     *,
+                     team_lineup: dict[str, Any] | None = None,
+                     pack_dir: str | Path | None = None,
+                     on_apply=None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Team Kit Palette Customizer & Sprite/Portrait Pack Inspector")
+            self.resize(900, 660)
+            layout = QVBoxLayout(self)
+            self.kit_widget = TeamKitPaletteWidget(
+                project,
+                asset_root,
+                team_lineup=team_lineup,
+                pack_dir=pack_dir,
+                on_apply=on_apply,
+                parent=self,
+            )
+            layout.addWidget(self.kit_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -16249,6 +16968,7 @@ def _qt_types():
                                             ("Story Branch Flowchart…", "", self.open_story_flowchart),
                                             ("Story Cutscene Playtest Simulator…", "", self.open_story_simulator),
                                             ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
+                                            ("Team Kit Palette & Asset Inspector…", "", self.open_team_kit_palette_customizer),
                                             ("Special-Move Balance Tuner…", "", self.open_move_balance_tuner),
                                             ("Trilingual Heatmap…", "", self.open_trilingual_heatmap),
                                             ("Modder Preflight Checklist…", "", self.open_preflight_dashboard),
@@ -16769,6 +17489,45 @@ def _qt_types():
                 self._shortcuts_help_dialog.raise_()
             return self._shortcuts_help_dialog
 
+        def _apply_team_kit_palette_to_window(self, payload: dict[str, Any]):
+            applied = payload.get("applied")
+            if applied:
+                self.controller.replace_project(self.controller.project)
+                self.lineup_tab.apply_extras(
+                    applied["team_lineup"],
+                    self.lineup_tab.rules_config(),
+                    self.lineup_tab.stage_overrides(),
+                )
+                self.lineup_tab.include_lineup.setChecked(True)
+                self.refresh()
+            self.statusBar().showMessage(payload["kit"]["summary"])
+
+        def open_team_kit_palette_customizer(self, *, pack_dir=None, show: bool = True):
+            eff_pack = pack_dir or self.exporter_tab.last_exported_pack or (
+                self.asset_root if (self.asset_root / "manifest.json").is_file() else None
+            )
+            if getattr(self, "_team_kit_dialog", None) is None:
+                self._team_kit_dialog = TeamKitPaletteDialog(
+                    self.controller.project,
+                    self.asset_root,
+                    team_lineup=self.lineup_tab.build_lineup_dict(),
+                    pack_dir=eff_pack,
+                    on_apply=self._apply_team_kit_palette_to_window,
+                    parent=self,
+                )
+            else:
+                self._team_kit_dialog.kit_widget._project = self.controller.project
+                self._team_kit_dialog.kit_widget._team_lineup = self.lineup_tab.build_lineup_dict()
+                self._team_kit_dialog.kit_widget.inspect_assets(
+                    self.controller.project,
+                    self.asset_root,
+                    pack_dir=eff_pack,
+                )
+            if show:
+                self._team_kit_dialog.show()
+                self._team_kit_dialog.raise_()
+            return self._team_kit_dialog
+
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
                 chosen, _ = QFileDialog.getOpenFileName(
@@ -16946,6 +17705,8 @@ def _qt_types():
                  "StoryFlowSimulatorWidget": StoryFlowSimulatorWidget,
                  "StoryFlowSimulatorDialog": StoryFlowSimulatorDialog,
                  "CreatorShortcutsHelpDialog": CreatorShortcutsHelpDialog,
+                 "TeamKitPaletteWidget": TeamKitPaletteWidget,
+                 "TeamKitPaletteDialog": TeamKitPaletteDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,

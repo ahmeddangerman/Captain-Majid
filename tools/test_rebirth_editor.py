@@ -1543,6 +1543,39 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_kit_palette_customizer_and_asset_inspector(self):
+        try:
+            import classic_creator_studio as studio
+            import classic_mod_validator as validator
+        except ImportError:
+            from tools import classic_creator_studio as studio
+            from tools import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            dlg = window.open_team_kit_palette_customizer(show=False)
+            kw = dlg.kit_widget
+            kw.load_preset_colors("brazil_gold")
+            res = kw.apply_kit()
+            self.assertIsNotNone(res)
+            self.assertTrue(window.include_lineup_rules.isChecked())
+            lineup, rules = window.build_classic_lineup_and_rules()
+            self.assertEqual(lineup["primary_rgb"], {"r": 244, "g": 196, "b": 48})
+
+            out_pack = root / "rebirth_kit_pack"
+            studio.export_classic_mod_pack(
+                window.build_classic_mod_project(),
+                out_pack,
+                root,
+                team_lineup=lineup,
+                rules_config=rules,
+            )
+            self.assertTrue(validator.validate_pack(out_pack)["valid"])
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

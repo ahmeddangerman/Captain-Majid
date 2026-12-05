@@ -377,6 +377,8 @@ class Editor(QMainWindow):
         self.story_simulator_button.clicked.connect(lambda: self.open_story_simulator())
         self.shortcuts_help_button = QPushButton("Shortcuts (F1)")
         self.shortcuts_help_button.clicked.connect(lambda: self.open_shortcuts_help())
+        self.kit_palette_button = QPushButton("Kit Palette & Assets…")
+        self.kit_palette_button.clicked.connect(lambda: self.open_team_kit_palette_customizer())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -409,6 +411,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.rules_inspector_button)
         mod_actions.addWidget(self.story_simulator_button)
         mod_actions.addWidget(self.shortcuts_help_button)
+        mod_actions.addWidget(self.kit_palette_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         self.preview_host_combo = QComboBox()
@@ -447,9 +450,11 @@ class Editor(QMainWindow):
         self.rules_inspector_dialog = None
         self.story_simulator_dialog = None
         self.shortcuts_help_dialog = None
+        self.team_kit_dialog = None
         self.ui_theme = "dark"
         self.ui_font_scale = 100
         self.team_lineup_override = None
+        self.team_kit_overrides = None
         self.rules_config_overrides = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
@@ -971,12 +976,24 @@ class Editor(QMainWindow):
             project.characters = studio.CharacterCatalog.from_dict({"version": 1, "characters": chars_list})
         if self.staged_portrait_assets:
             object.__setattr__(project, "_staged_assets", dict(self.staged_portrait_assets))
+        if self.team_kit_overrides:
+            kit_res = studio.apply_team_kit_palette_to_project(
+                project,
+                self.team_kit_overrides,
+                team_lineup=self.team_lineup_override,
+                actor_ids=[10, 1] if not project.characters.to_dict().get("characters") else None,
+            )
+            self.team_lineup_override = kit_res["team_lineup"]
         return project
 
     def build_classic_lineup_and_rules(self):
         if not self.include_lineup_rules.isChecked():
             return None, None
         lineup = copy.deepcopy(self.team_lineup_override) if self.team_lineup_override is not None else studio.default_team_lineup()
+        if self.team_kit_overrides:
+            kit_rep = studio.validate_team_kit_palette(self.team_kit_overrides)
+            lineup["primary_rgb"] = dict(kit_rep["lineup_colors"]["primary_rgb"])
+            lineup["secondary_rgb"] = dict(kit_rep["lineup_colors"]["secondary_rgb"])
         lineup["formation_id"] = int(self.team_formation.currentData() or 0)
         lineup["ai_strategy_id"] = int(self.team_tactic.currentData() or 0)
         rules = dict(self.rules_config_overrides or {})
@@ -1614,6 +1631,42 @@ class Editor(QMainWindow):
         if show:
             self.shortcuts_help_dialog.exec()
         return self.shortcuts_help_dialog
+
+    def _apply_team_kit_palette(self, payload):
+        self.team_kit_overrides = copy.deepcopy(payload["kit_config"])
+        self.include_lineup_rules.setChecked(True)
+        applied = payload.get("applied")
+        if applied and "team_lineup" in applied:
+            self.team_lineup_override = copy.deepcopy(applied["team_lineup"])
+        else:
+            lineup = copy.deepcopy(self.team_lineup_override) if self.team_lineup_override is not None else studio.default_team_lineup()
+            lineup["primary_rgb"] = dict(payload["kit"]["lineup_colors"]["primary_rgb"])
+            lineup["secondary_rgb"] = dict(payload["kit"]["lineup_colors"]["secondary_rgb"])
+            self.team_lineup_override = lineup
+        self.edited()
+        self.status.setText(payload["kit"]["summary"])
+
+    def open_team_kit_palette_customizer(self, *, pack_dir=None, show=True):
+        qt_types = studio._qt_types()
+        project = self.build_classic_mod_project()
+        lineup, _ = self.build_classic_lineup_and_rules()
+        eff_pack = pack_dir or self.last_exported_mod_dir
+        if self.team_kit_dialog is None:
+            self.team_kit_dialog = qt_types["TeamKitPaletteDialog"](
+                project,
+                ROOT,
+                team_lineup=lineup or self.team_lineup_override or studio.default_team_lineup(),
+                pack_dir=eff_pack,
+                on_apply=self._apply_team_kit_palette,
+                parent=self,
+            )
+        else:
+            self.team_kit_dialog.kit_widget._project = project
+            self.team_kit_dialog.kit_widget._team_lineup = lineup or self.team_lineup_override or studio.default_team_lineup()
+            self.team_kit_dialog.kit_widget.inspect_assets(project, ROOT, pack_dir=eff_pack)
+        if show:
+            self.team_kit_dialog.exec()
+        return self.team_kit_dialog
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")

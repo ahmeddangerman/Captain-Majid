@@ -2755,6 +2755,71 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
         self.assertEqual(lo_spec["font_scale_percent"], 85)
         self.assertGreaterEqual(len(studio.CLASSIC_STUDIO_SHORTCUTS), 10)
 
+    def test_block63_team_kit_palette_and_sprite_portrait_inspector(self):
+        good_kit = studio.validate_team_kit_palette("nankatsu_blue")
+        self.assertTrue(good_kit["ok"])
+        self.assertTrue(good_kit["contrast_ok"])
+        self.assertGreater(good_kit["contrasts"]["home_trim"], 4.0)
+
+        low_contrast = studio.validate_team_kit_palette({
+            "preset": "custom",
+            "home_primary": "#222222",
+            "home_trim": "#2A2A2A",
+            "away_primary": "#232323",
+            "away_trim": "#FFFFFF",
+            "gk_primary": "#242424",
+            "gk_trim": "#FFFFFF",
+            "emblem_accent": "#FFD166",
+        })
+        self.assertFalse(low_contrast["contrast_ok"])
+        self.assertGreaterEqual(len(low_contrast["warnings"]), 2)
+
+        with self.assertRaises(studio.ValidationError):
+            studio.validate_team_kit_palette({"home_primary": "#ZZZZZZ"})
+
+        project = make_project(True)
+        md = project.manifest.to_dict()
+        md["description"] = {"en": "Kit test mod", "ar": "حزمة ألوان الطقم", "ja": "ユニフォームモッド"}
+        project.manifest = studio.ModManifest.from_dict(md)
+        applied = studio.apply_team_kit_palette_to_project(project, "toho_black")
+        self.assertEqual(applied["team_lineup"]["primary_rgb"], {"r": 26, "g": 30, "b": 41})
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            out_dir = root / "kit_mod_pack"
+            studio.export_classic_mod_pack(
+                project,
+                out_dir,
+                root,
+                team_lineup=applied["team_lineup"],
+            )
+            self.assertTrue(studio.inspect_classic_mod_pack(out_dir)["valid"])
+            roster_doc = json.loads((out_dir / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["teams"][0]["primary_rgb"], {"r": 26, "g": 30, "b": 41})
+
+            # Sprite & Portrait Pack Inspector detects alignment, non-alpha RGB, orphan, and corrupt PNGs
+            import struct as _st, zlib as _zl
+            def _make_rgb_png(w: int, h: int) -> bytes:
+                def _chunk(tag: bytes, payload: bytes) -> bytes:
+                    return _st.pack(">I", len(payload)) + tag + payload + _st.pack(">I", _zl.crc32(tag + payload) & 0xFFFFFFFF)
+                ihdr = _st.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+                raw_rows = b"".join(b"\x00" + (b"\x40\x80\xc0" * w) for _ in range(h))
+                return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", _zl.compress(raw_rows)) + _chunk(b"IEND", b"")
+
+            (root / "assets").mkdir(exist_ok=True)
+            unaligned = root / "assets" / "unaligned_opaque.png"
+            unaligned.write_bytes(_make_rgb_png(13, 13))
+            corrupt = root / "assets" / "corrupt.png"
+            corrupt.write_bytes(b"NOT_A_PNG")
+            insp = studio.inspect_custom_sprite_portrait_pack(project, root)
+            codes = {f["code"] for f in insp["findings"]}
+            self.assertIn("ORPHAN_ASSET", codes)
+            self.assertIn("TILE_ALIGNMENT_WARN", codes)
+            self.assertIn("OPAQUE_NO_ALPHA_WARN", codes)
+            self.assertIn("ASSET_CORRUPT_PNG", codes)
+            self.assertGreaterEqual(insp["error_count"], 1)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4059,6 +4124,24 @@ class QtSmokeTests(unittest.TestCase):
         self.assertEqual(spec_scale["font_scale_percent"], 130)
         window.set_studio_theme("dark")
         window.set_ui_font_scale(100)
+
+    def test_qt_block63_team_kit_palette_customizer_and_asset_inspector(self):
+        window = self.window
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            window.exporter_tab.asset_root_field.setText(str(root))
+            window.asset_root = root
+            dlg = window.open_team_kit_palette_customizer(show=False)
+            kw = dlg.kit_widget
+            kw.load_preset_colors("shutetsu_red")
+            res = kw.apply_kit()
+            self.assertIsNotNone(res)
+            self.assertTrue(window.lineup_tab.include_lineup.isChecked())
+            self.assertEqual(window.lineup_tab.build_lineup_dict()["primary_rgb"], {"r": 193, "g": 18, "b": 31})
+            asset_rep = kw.inspect_assets(window.controller.project, root)
+            self.assertTrue(asset_rep["ok"])
+            self.assertGreaterEqual(kw.asset_table.rowCount(), 0)
 
 
 if __name__ == "__main__":
