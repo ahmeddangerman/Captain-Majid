@@ -109,6 +109,7 @@ struct Options {
     bool save_browser_preview=false;
     bool mod_browser_preview=false;
     bool frontend_preview=false;
+    bool password_preview=false;
 };
 
 Options parse(int argc,char** argv) {
@@ -170,6 +171,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-frontend" && !result.frontend_preview) {
             result.frontend_preview=true;
+            continue;
+        }
+        if(option=="--preview-password" && !result.password_preview) {
+            result.password_preview=true;
             continue;
         }
         if(option=="--stats-drawer" && !result.stats_drawer) {
@@ -322,6 +327,7 @@ struct ClassicPasswordUiState {
     ClassicOriginalPasswordKeyboard keyboard{};
     ClassicOriginalPasswordSymbols encoded_symbols{};
     bool has_encoded_password=false;
+    bool entry_touched=false;
     std::optional<bool> last_apply_accepted{};
     std::string status_text;
 };
@@ -568,6 +574,9 @@ void sync_telemetry_on_load(Match& match) {
     sync_campaign_continue_from_match(match);
 }
 
+bool open_classic_password_display(Match& match,std::array<std::uint8_t,2> entropy_e1_e2);
+void open_classic_password_entry(Match& match);
+
 void load(Match& match,const Options& options) {
     // Presentation is window-local evidence, never restored from a save.
     match.presented_placeholder.reset();
@@ -713,6 +722,17 @@ void load(Match& match,const Options& options) {
     if(options.tactics_preview) {
         match.tactics_overlay=true;
         sync_tactics_ui_from_session(match);
+    }
+    if(options.password_preview) {
+        if(match.password_content && open_classic_password_display(match,std::array<std::uint8_t,2>{0u,0u})) {
+            match.password_ui.mode=ClassicPasswordOverlayMode::entry;
+            match.password_ui.keyboard=ClassicOriginalPasswordKeyboard{};
+            match.password_ui.keyboard.symbols=match.password_ui.encoded_symbols;
+            match.password_ui.keyboard.caret=0u;
+            match.password_ui.entry_touched=true;
+        } else {
+            open_classic_password_entry(match);
+        }
     }
     if(!options.watch && match.mod_manager.has_scripts()) {
         (void)fire_classic_mod_hook(match,agy::ScriptHook::on_kickoff,classic_period_number(match.state,match.flow));
@@ -870,6 +890,7 @@ bool open_classic_password_display(Match& match,std::array<std::uint8_t,2> entro
 void open_classic_password_entry(Match& match) {
     match.password_ui.mode=ClassicPasswordOverlayMode::entry;
     match.password_ui.keyboard=ClassicOriginalPasswordKeyboard{};
+    match.password_ui.entry_touched=false;
     match.password_ui.last_apply_accepted.reset();
     match.password_ui.status_text.clear();
 }
@@ -894,6 +915,7 @@ bool submit_classic_password_symbols(Match& match,const std::vector<std::uint8_t
             match.campaign_continue,symbols,*match.password_content,
             *match.content.data->classic_progression,*match.content.data->experience,
             *match.content.data->classic_fixtures);
+        match.password_ui.entry_touched=true;
         match.password_ui.last_apply_accepted=accepted;
         if(accepted) {
             sync_bench_from_continue_state(match);
@@ -919,6 +941,7 @@ void handle_classic_password_input(Match& match,std::uint8_t held,std::uint8_t p
     const auto polled=poll_classic_original_password_keyboard(
         match.password_ui.keyboard,held,pressed,*match.password_content);
     match.password_ui.keyboard=polled.state;
+    if(pressed!=0u)match.password_ui.entry_touched=true;
     if(polled.operation==ClassicOriginalPasswordKeyboardOperation::validate) {
         (void)submit_classic_password_symbols(match,match.password_ui.keyboard.symbols);
     }
@@ -2567,6 +2590,113 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                          "Up/Dn Slot | L/R Mode | S Save | L Load | Enter/Z Apply | Esc/F10 Close",
                          bx+14,by+bh-22,bw-28,16,11,paper,false,rtl,true,false);
     }
+    if(match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
+        std::optional<std::string> current_ascii;
+        if(match.password_ui.has_encoded_password) {
+            current_ascii=format_classic_original_password_symbols(match.password_ui.encoded_symbols);
+        } else if(match.password_content && match.content.data && match.content.data->classic_progression) {
+            const auto syms=encode_classic_campaign_original_password(
+                match.campaign_continue,*match.content.data->classic_progression,*match.password_content,
+                std::array<std::uint8_t,2>{0u,0u});
+            current_ascii=format_classic_original_password_symbols(syms);
+        }
+        std::optional<std::string_view> cur_view;
+        if(current_ascii)cur_view=*current_ascii;
+        const bool is_display=(match.password_ui.mode==ClassicPasswordOverlayMode::display);
+        const auto& src_syms=is_display ? match.password_ui.encoded_symbols : match.password_ui.keyboard.symbols;
+        const bool touched=is_display || match.password_ui.entry_touched;
+        const auto* pwd_ptr=match.password_content ? &(*match.password_content) : nullptr;
+        const bool apply_err=match.password_ui.last_apply_accepted.has_value() && !(*match.password_ui.last_apply_accepted);
+        std::optional<std::uint8_t> resumed_stg;
+        if(match.password_ui.last_apply_accepted.has_value() && *match.password_ui.last_apply_accepted &&
+           match.campaign_continue.campaign.current_stage<34u) {
+            resumed_stg=match.campaign_continue.campaign.current_stage;
+        }
+        const auto view=classic_build_password_overlay_view(
+            pwd_ptr,cur_view,&src_syms,touched,{},
+            is_display ? 0u : static_cast<std::size_t>(match.password_ui.keyboard.caret),
+            apply_err,resumed_stg,match.language);
+
+        const int bx=pitch.x+8,by=pitch.y+4,bw=pitch.w-16,bh=pitch.h-8;
+        fill(renderer,bx,by,bw,bh,ink);
+        outline(renderer,{bx,by,bw,bh},gold);
+        outline(renderer,{bx+3,by+3,bw-6,bh-6},SDL_Color{64,104,124,255});
+
+        cache.draw_label(renderer,view.title,"ORIGINAL NES PASSWORD",bx+14,by+4,bw-28,19,13,gold,true,rtl,true,false);
+
+        if(!view.current_password_line.empty()) {
+            cache.draw_label(renderer,view.current_header,"Current Campaign Password:",bx+16,by+23,bw-32,16,9,
+                             SDL_Color{187,212,198,255},false,rtl,false,false);
+            fill(renderer,bx+16,by+40,bw-32,20,SDL_Color{26,50,66,255});
+            outline(renderer,{bx+16,by+40,bw-32,20},paper);
+            cache.draw_label(renderer,view.current_password_line,current_ascii.value_or(""),
+                             bx+20,by+42,bw-40,16,12,gold,true,false,true,false);
+        } else {
+            fill(renderer,bx+16,by+28,bw-32,32,SDL_Color{20,38,52,255});
+            outline(renderer,{bx+16,by+28,bw-32,32},SDL_Color{84,124,144,255});
+            cache.draw_label(renderer,view.missing_provider_hint,"Supply CMJPWD01",
+                             bx+22,by+32,bw-44,24,10,SDL_Color{187,212,198,255},false,rtl,true,true);
+        }
+
+        const int cnt_w=60;
+        const int cnt_x=rtl ? (bx+16) : (bx+bw-16-cnt_w);
+        const int hdr_x=rtl ? (bx+16+cnt_w+8) : (bx+16);
+        const int hdr_w=bw-32-cnt_w-8;
+        cache.draw_label(renderer,view.entry_header,"18-Symbol Password Slot Strip:",hdr_x,by+66,hdr_w,16,11,paper,true,rtl,false,false);
+        fill(renderer,cnt_x,by+65,cnt_w,18,SDL_Color{24,58,76,255});
+        outline(renderer,{cnt_x,by+65,cnt_w,18},gold);
+        cache.draw_label(renderer,view.counter_badge,"18/18",cnt_x+2,by+66,cnt_w-4,16,10,gold,true,false,true,false);
+
+        const int grp_gap=6,cell_gap=2;
+        const int cell_w=std::max(24,(bw-24-15*cell_gap-2*grp_gap)/18);
+        const int strip_w=18*cell_w+15*cell_gap+2*grp_gap;
+        const int strip_x=bx+(bw-strip_w)/2;
+        const int strip_y=by+87,cell_h=38;
+        for(std::size_t i=0u;i<18u;++i) {
+            const auto& cell=view.slots[i];
+            const int grp=static_cast<int>(i/6u);
+            const int cx=strip_x+static_cast<int>(i)*(cell_w+cell_gap)+grp*grp_gap;
+            const SDL_Color bg=cell.active ? SDL_Color{52,58,34,255}
+                : (cell.occupied ? SDL_Color{24,56,74,255} : SDL_Color{16,32,44,255});
+            const SDL_Color bd=cell.active ? gold
+                : (cell.occupied ? SDL_Color{96,176,196,255} : SDL_Color{62,88,104,255});
+            fill(renderer,cx,strip_y,cell_w,cell_h,bg);
+            outline(renderer,{cx,strip_y,cell_w,cell_h},bd);
+            cache.draw_label(renderer,cell.glyph,ascii_text(cell.glyph),cx+1,strip_y+3,cell_w-2,18,13,
+                             cell.active ? gold : paper,true,false,true,false);
+            cache.draw_label(renderer,cell.code_text,ascii_text(cell.code_text),cx+1,strip_y+21,cell_w-2,15,9,
+                             cell.active ? gold : SDL_Color{165,204,210,255},false,false,true,false);
+        }
+
+        const int card_x=bx+16,card_w=bw-32,card_h=82;
+        const int card_y=by+136;
+        SDL_Color st_bg{20,44,60,255},st_bd{84,132,156,255},bdg_bg{28,62,84,255},bdg_fg=gold;
+        if(view.validity==ClassicPasswordValidityKind::valid) {
+            st_bg={18,64,44,255};st_bd={96,224,152,255};bdg_bg={26,92,62,255};bdg_fg={190,255,212,255};
+        } else if(view.validity==ClassicPasswordValidityKind::invalid) {
+            st_bg={78,24,28,255};st_bd={240,108,104,255};bdg_bg={118,34,40,255};bdg_fg={255,198,196,255};
+        }
+        fill(renderer,card_x,card_y,card_w,card_h,st_bg);
+        outline(renderer,{card_x,card_y,card_w,card_h},st_bd);
+        fill(renderer,rtl ? (card_x+card_w-5) : card_x,card_y,5,card_h,st_bd);
+
+        constexpr int bdg_w=96;
+        const int bdg_x=rtl ? (card_x+card_w-12-bdg_w) : (card_x+12);
+        const int det_x=rtl ? (card_x+10) : (bdg_x+bdg_w+10);
+        const int det_w=card_w-28-bdg_w;
+        fill(renderer,bdg_x,card_y+8,bdg_w,22,bdg_bg);
+        outline(renderer,{bdg_x,card_y+8,bdg_w,22},st_bd);
+        cache.draw_label(renderer,view.status_badge,ascii_text(view.status_badge),
+                         bdg_x+3,card_y+10,bdg_w-6,18,11,bdg_fg,true,rtl,true,false);
+        cache.draw_label(renderer,view.status_detail,"Status",det_x,card_y+9,det_w,64,12,paper,true,rtl,false,true);
+
+        const int ctrl_y=by+bh-21;
+        const int gp_y=ctrl_y-20;
+        cache.draw_label(renderer,view.gamepad_hint,"D-Pad L/R Slot | U/D Symbol | A Apply | B/X Close",
+                         bx+12,gp_y,bw-24,18,10,gold,true,rtl,true,false);
+        cache.draw_label(renderer,view.keyboard_hint,"Type Symbols | Enter Apply | Esc Close",
+                         bx+12,ctrl_y,bw-24,18,10,SDL_Color{187,212,198,255},false,rtl,true,false);
+    }
     if(match.extras.replay_theater().active()) {
         const auto& rt=match.extras.replay_theater();
         const int bx=pitch.x+14,bw=pitch.w-28,bh=168,by=pitch.y+pitch.h-bh-10;
@@ -2961,7 +3091,8 @@ std::uint8_t sdl_pad_mask_for_event(const SDL_Keysym& key,const ClassicHostCusto
 }
 
 bool classic_sdl_overlay_nav_active(const Match& match,const PracticeSdlInput& input) noexcept {
-    return match.extras.save_browser().active() || match.extras.stats_drawer().active() ||
+    return match.password_ui.mode!=ClassicPasswordOverlayMode::hidden ||
+           match.extras.save_browser().active() || match.extras.stats_drawer().active() ||
            match.extras.keybind_help().active() || match.extras.replay_theater().active() ||
            match.extras.settings_card().active() || match.extras.mod_browser().active() ||
            match.extras.frontend_active() || match.extras.campaign_loop().intro_active() ||
@@ -2981,6 +3112,42 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
     const bool tp=(pressed&gp_tab_prev)!=0u,tn=(pressed&gp_tab_next)!=0u;
     const bool sel_btn=(pressed&gp_select)!=0u;
     redraw=true;
+
+    if(match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
+        if(sel_btn)match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
+        if(no) {
+            match.password_ui.mode=ClassicPasswordOverlayMode::hidden;
+            ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
+        } else if(match.password_ui.mode==ClassicPasswordOverlayMode::display) {
+            if(ok) {
+                const auto kept=match.password_ui.encoded_symbols;
+                open_classic_password_entry(match);
+                match.password_ui.keyboard.symbols=kept;
+                match.password_ui.entry_touched=true;
+                ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+            }
+        } else {
+            if(lf||rt) {
+                classic_step_password_symbols_gamepad(
+                    match.password_ui.keyboard.symbols,match.password_ui.keyboard.caret,lf?-1:1,0);
+                match.password_ui.entry_touched=true;
+                ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+            } else if(up||dn) {
+                classic_step_password_symbols_gamepad(
+                    match.password_ui.keyboard.symbols,match.password_ui.keyboard.caret,0,up?1:-1);
+                match.password_ui.entry_touched=true;
+                match.password_ui.last_apply_accepted.reset();
+                ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+            } else if(ok||st) {
+                match.password_ui.entry_touched=true;
+                if(submit_classic_password_symbols(match,match.password_ui.keyboard.symbols))
+                    ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+                else
+                    ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
+            }
+        }
+        return;
+    }
 
     if(match.extras.stats_drawer().active()) {
         if(ex||sel_btn)match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
@@ -3771,8 +3938,32 @@ int play(const Options& options,Match& match) {
                         match.password_ui.mode=ClassicPasswordOverlayMode::hidden;
                     }
                 } else if(match.password_ui.mode==ClassicPasswordOverlayMode::entry) {
-                    const auto mask=sdl_pad_mask_for_event(event.key.keysym,&kb);
-                    if(mask)handle_classic_password_input(match,static_cast<std::uint8_t>(mask & 15u),mask);
+                    if(scancode==SDL_SCANCODE_ESCAPE) {
+                        match.password_ui.mode=ClassicPasswordOverlayMode::hidden;
+                        ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
+                    } else if(scancode==SDL_SCANCODE_LEFT || scancode==SDL_SCANCODE_RIGHT) {
+                        classic_step_password_symbols_gamepad(
+                            match.password_ui.keyboard.symbols,match.password_ui.keyboard.caret,
+                            scancode==SDL_SCANCODE_LEFT?-1:1,0);
+                        match.password_ui.entry_touched=true;
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    } else if(scancode==SDL_SCANCODE_UP || scancode==SDL_SCANCODE_DOWN) {
+                        classic_step_password_symbols_gamepad(
+                            match.password_ui.keyboard.symbols,match.password_ui.keyboard.caret,
+                            0,scancode==SDL_SCANCODE_UP?1:-1);
+                        match.password_ui.entry_touched=true;
+                        match.password_ui.last_apply_accepted.reset();
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    } else if(scancode==SDL_SCANCODE_RETURN || scancode==SDL_SCANCODE_KP_ENTER) {
+                        match.password_ui.entry_touched=true;
+                        if(submit_classic_password_symbols(match,match.password_ui.keyboard.symbols))
+                            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+                        else
+                            ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
+                    } else {
+                        const auto mask=sdl_pad_mask_for_event(event.key.keysym,&kb);
+                        if(mask)handle_classic_password_input(match,static_cast<std::uint8_t>(mask & 15u),mask);
+                    }
                 } else if(tactics_active(match)) {
                     const auto mask=sdl_pad_mask_for_event(event.key.keysym,&kb);
                     if(mask)handle_classic_tactics_input(match,mask);

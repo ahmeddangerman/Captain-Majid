@@ -2113,6 +2113,92 @@ void test_block48_frontend_dashboard_polish() {
     CHECK(d_long.profile_pills[4].value == L"Classic S...");
 }
 
+void test_block50_password_overlay_polish() {
+    ++g_groups;
+
+    captain::ClassicOriginalPasswordContent pwd{};
+    for (unsigned i = 0; i < 64u; ++i) {
+        pwd.level_thresholds[i] = static_cast<std::uint16_t>(100u * i);
+        pwd.permutation[i] = static_cast<std::uint8_t>((7u * i + 3u) % 64u);
+    }
+    pwd.encoder_adjacent_cap_word = 6400u;
+    pwd.checksum_bias = 0x555u;
+    pwd.mode_threshold = 1u;
+    pwd.restored_mode = 5u;
+    pwd.confirmation_marker = 64u;
+    for (unsigned i = 0; i < 18u; ++i) {
+        pwd.packed_offsets[i] = static_cast<std::uint8_t>((6u * i) / 8u);
+        pwd.caret_positions[i] = static_cast<std::uint8_t>(10u * i);
+        pwd.output_positions[i] = static_cast<std::uint8_t>(200u - 2u * i);
+    }
+    pwd.movement_raw.fill(1u);
+    pwd.movement_raw[0] = 0u;
+
+    captain::ClassicOriginalPasswordEncodeInput enc_in{};
+    enc_in.stage26 = 13u; // Stage 14/34 (World Youth)
+    enc_in.entropy_e1_e2 = std::array<std::uint8_t, 2>{0x20u, 0x90u};
+    const auto valid_syms = captain::encode_classic_original_password(enc_in, pwd);
+    const auto valid_ascii = captain::format_classic_original_password_symbols(valid_syms);
+
+    // 1. Neutral partial input (< 18 symbols).
+    const auto v_neutral = captain::classic_build_password_overlay_view(
+        &pwd, valid_ascii, nullptr, true, "01AB", 4u, false, std::nullopt, captain::ClassicLanguage::english);
+    CHECK(!v_neutral.right_to_left && v_neutral.has_provider);
+    CHECK(v_neutral.validity == captain::ClassicPasswordValidityKind::neutral);
+    CHECK(v_neutral.filled_count == 4u && v_neutral.counter_badge == L"4/18");
+    CHECK(v_neutral.slots[0].occupied && v_neutral.slots[3].occupied && !v_neutral.slots[4].occupied);
+    CHECK(v_neutral.slots[4].active && !v_neutral.slots[0].active);
+    CHECK(v_neutral.status_badge == L"READY");
+
+    // 2. Valid 18-symbol decode -> emerald VALID + Stage 14/34 & Cup label across EN/AR/JA.
+    const auto v_valid_en = captain::classic_build_password_overlay_view(
+        &pwd, valid_ascii, &valid_syms, true, {}, 2u, false, std::nullopt, captain::ClassicLanguage::english);
+    CHECK(v_valid_en.validity == captain::ClassicPasswordValidityKind::valid);
+    CHECK(v_valid_en.filled_count == 18u && v_valid_en.slots[2].active);
+    CHECK(v_valid_en.status_badge == L"VALID");
+    CHECK(v_valid_en.status_detail.find(L"14/34") != std::wstring::npos);
+    CHECK(v_valid_en.status_detail.find(L"World Youth") != std::wstring::npos);
+
+    const auto v_valid_ar = captain::classic_build_password_overlay_view(
+        &pwd, valid_ascii, &valid_syms, true, {}, 0u, false, std::nullopt, captain::ClassicLanguage::arabic);
+    CHECK(v_valid_ar.right_to_left && v_valid_ar.validity == captain::ClassicPasswordValidityKind::valid);
+    CHECK(v_valid_ar.status_badge == L"\u0635\u0627\u0644\u062D\u0629");
+    CHECK(v_valid_ar.slots[0].index == 0u && v_valid_ar.slots[17].index == 17u);
+
+    const auto v_valid_ja = captain::classic_build_password_overlay_view(
+        &pwd, valid_ascii, &valid_syms, true, {}, 0u, false, std::nullopt, captain::ClassicLanguage::japanese);
+    CHECK(!v_valid_ja.right_to_left && v_valid_ja.validity == captain::ClassicPasswordValidityKind::valid);
+    CHECK(v_valid_ja.status_badge == L"\u6709\u52B9");
+
+    // 3. Invalid checksum -> crimson INVALID across EN/AR/JA.
+    auto bad_syms = valid_syms;
+    bad_syms[5] = static_cast<std::uint8_t>((bad_syms[5] + 1u) % 64u);
+    const auto v_bad_en = captain::classic_build_password_overlay_view(
+        &pwd, valid_ascii, &bad_syms, true, {}, 5u, false, std::nullopt, captain::ClassicLanguage::english);
+    CHECK(v_bad_en.validity == captain::ClassicPasswordValidityKind::invalid && v_bad_en.status_badge == L"INVALID");
+    const auto v_bad_ar = captain::classic_build_password_overlay_view(
+        &pwd, valid_ascii, &bad_syms, true, {}, 5u, false, std::nullopt, captain::ClassicLanguage::arabic);
+    CHECK(v_bad_ar.validity == captain::ClassicPasswordValidityKind::invalid &&
+          v_bad_ar.status_badge == L"\u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    const auto v_bad_ja = captain::classic_build_password_overlay_view(
+        &pwd, valid_ascii, &bad_syms, true, {}, 5u, false, std::nullopt, captain::ClassicLanguage::japanese);
+    CHECK(v_bad_ja.validity == captain::ClassicPasswordValidityKind::invalid && v_bad_ja.status_badge == L"\u7121\u52B9");
+
+    // 4. Gamepad D-pad character stepping (slot wrap 0..17 & glyph wrap 0..63).
+    auto step_syms = valid_syms;
+    std::uint8_t caret = 0u;
+    captain::classic_step_password_symbols_gamepad(step_syms, caret, -1, 0);
+    CHECK(caret == 17u);
+    const std::uint8_t before_g = step_syms[17];
+    captain::classic_step_password_symbols_gamepad(step_syms, caret, 0, 1);
+    CHECK(step_syms[17] == static_cast<std::uint8_t>((before_g + 1u) % 64u));
+
+    std::wstring txt = L"0";
+    std::size_t wcaret = 0u;
+    captain::classic_step_password_text_slot(txt, wcaret, 0, -1);
+    CHECK(txt.size() == 20u && txt[0] == L'/'); // 0 -> 63 ('/')
+}
+
 } // namespace
 
 int main() {
@@ -2142,6 +2228,7 @@ int main() {
         test_block44_rich_save_browser_cards();
         test_block46_rich_mod_browser_cards();
         test_block48_frontend_dashboard_polish();
+        test_block50_password_overlay_polish();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

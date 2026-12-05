@@ -229,6 +229,7 @@ struct ClassicPasswordUiState {
  bool active=false;
  bool prior_paused=true;
  bool ignore_next_char=false;
+ std::size_t gamepad_caret=0u;
  std::wstring input_text{};
  std::wstring error{};
  std::wstring info{};
@@ -1620,61 +1621,105 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  label(dc,footer,box_x+32,box_y+412,box_w-64,24,15,paper,false,centered);
 }
 void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage language) {
- const bool rtl=is_classic_rtl(language);
- const UINT reading=rtl ? DT_RTLREADING : 0;
- const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
- const UINT centered=DT_TOP|DT_CENTER|reading;
- const int bx=180,by=180,bw=840,bh=400;
- fill(dc,bx,by,bw,bh,ink);
- outline(dc,bx,by,bw,bh,gold,3);
-
- label(dc,classic_pick(language,
-  L"ORIGINAL NES PASSWORD (18 SYMBOLS)",
-  L"كلمة المرور الأصلية (18 رمزًا)",
-  L"オリジナル版パスワード (18文字)"),
-  bx+24,by+18,bw-48,34,23,gold,true,centered);
-
  const auto& state=app.classic_playback ? app.classic_playback->state()
   : (app.extras.replay_theater().active() && app.extras.replay_theater().displayed_state())
    ? *app.extras.replay_theater().displayed_state() : app.state;
- if(const auto current=build_current_original_password_string(app,state)) {
-  label(dc,classic_pick(language,
-   L"Current Campaign Password (Ctrl+C to copy):",
-   L"كلمة مرور البطولة الحالية (Ctrl+C للنسخ):",
-   L"現在の大会パスワード (Ctrl+Cでコピー):"),
-   bx+32,by+64,bw-64,24,15,RGB(187,212,198),false,aligned);
-  fill(dc,bx+32,by+92,bw-64,42,RGB(26,50,66));
-  outline(dc,bx+32,by+92,bw-64,42,paper,1);
-  label(dc,classic_ltr(widen(*current),rtl),bx+44,by+101,bw-88,26,20,gold,true,centered);
+ const auto current=build_current_original_password_string(app,state);
+ std::optional<std::string_view> cur_view;
+ if(current)cur_view=*current;
+ const std::string raw_ascii=narrow_ascii(app.password_ui.input_text);
+ const auto* pwd_ptr=app.original_password_content ? &(*app.original_password_content) : nullptr;
+ std::optional<std::uint8_t> resumed_stg;
+ if(app.classic_continue_state && app.classic_continue_state->campaign.current_stage<34u &&
+    !app.password_ui.info.empty()) {
+  resumed_stg=app.classic_continue_state->campaign.current_stage;
+ }
+ const auto view=classic_build_password_overlay_view(
+  pwd_ptr,cur_view,nullptr,true,raw_ascii,
+  app.password_ui.gamepad_caret,!app.password_ui.error.empty(),resumed_stg,language);
+
+ const bool rtl=view.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ const int bx=160,by=154,bw=880,bh=456;
+ fill(dc,bx,by,bw,bh,ink);
+ outline(dc,bx,by,bw,bh,gold,3);
+ outline(dc,bx+4,by+4,bw-8,bh-8,RGB(64,104,124),1);
+
+ label(dc,view.title,bx+24,by+12,bw-48,30,22,gold,true,centered,true);
+
+ if(!view.current_password_line.empty()) {
+  label(dc,view.current_header,bx+28,by+48,bw-56,20,14,RGB(187,212,198),false,aligned,true);
+  fill(dc,bx+28,by+70,bw-56,36,RGB(26,50,66));
+  outline(dc,bx+28,by+70,bw-56,36,paper,1);
+  label(dc,view.current_password_line,bx+38,by+76,bw-76,24,18,gold,true,centered,true);
  } else {
-  label(dc,classic_pick(language,
-   L"Supply --password-provider CMJPWD01 to encode/decode 18-symbol passwords.",
-   L"أضف --password-provider CMJPWD01 لتفعيل كلمات المرور الأصلية (18 رمزًا).",
-   L"18文字パスワードを使うには --password-provider CMJPWD01 を指定してください。"),
-   bx+32,by+86,bw-64,40,16,RGB(187,212,198),false,centered);
+  fill(dc,bx+28,by+52,bw-56,46,RGB(20,38,52));
+  outline(dc,bx+28,by+52,bw-56,46,RGB(84,124,144),1);
+  label(dc,view.missing_provider_hint,bx+38,by+62,bw-76,28,14,RGB(187,212,198),false,centered,true);
  }
 
- label(dc,classic_pick(language,
-  L"Enter Original Password to Resume Campaign:",
-  L"أدخل كلمة المرور الأصلية لاستئناف البطولة:",
-  L"再開するパスワードを入力してください:"),
-  bx+32,by+152,bw-64,24,16,paper,true,aligned);
+ const int cnt_w=78;
+ const int cnt_x=rtl ? (bx+28) : (bx+bw-28-cnt_w);
+ const int hdr_x=rtl ? (bx+28+cnt_w+10) : (bx+28);
+ const int hdr_w=bw-56-cnt_w-10;
+ label(dc,view.entry_header,hdr_x,by+115,hdr_w,22,15,paper,true,aligned,true);
+ fill(dc,cnt_x,by+114,cnt_w,22,RGB(24,58,76));
+ outline(dc,cnt_x,by+114,cnt_w,22,gold,1);
+ label(dc,view.counter_badge,cnt_x+4,by+116,cnt_w-8,18,13,gold,true,centered,true);
 
- fill(dc,bx+32,by+182,bw-64,48,RGB(26,50,66));
- outline(dc,bx+32,by+182,bw-64,48,gold,2);
+ // 18-symbol boxed slot strip (3 groups of 6, left-to-right order).
+ constexpr int cell_w=40,cell_h=50,cell_gap=3,grp_gap=12;
+ constexpr int strip_w=18*cell_w+15*cell_gap+2*grp_gap;
+ const int strip_x=bx+(bw-strip_w)/2;
+ const int strip_y=by+144;
+ for(std::size_t i=0u;i<18u;++i) {
+  const auto& cell=view.slots[i];
+  const int grp=static_cast<int>(i/6u);
+  const int cx=strip_x+static_cast<int>(i)*(cell_w+cell_gap)+grp*grp_gap;
+  const COLORREF bg=cell.active ? RGB(52,58,34) : (cell.occupied ? RGB(24,56,74) : RGB(16,32,44));
+  const COLORREF bd=cell.active ? gold : (cell.occupied ? RGB(96,176,196) : RGB(62,88,104));
+  fill(dc,cx,strip_y,cell_w,cell_h,bg);
+  outline(dc,cx,strip_y,cell_w,cell_h,bd,cell.active ? 2 : 1);
+  label(dc,std::to_wstring(i+1u),cx+2,strip_y+2,cell_w-4,11,9,RGB(142,172,184),false,DT_CENTER|DT_TOP,true);
+  label(dc,cell.glyph,cx+2,strip_y+13,cell_w-4,20,16,cell.active ? gold : paper,true,DT_CENTER|DT_TOP,true);
+  label(dc,cell.code_text,cx+2,strip_y+34,cell_w-4,13,10,cell.active ? gold : RGB(165,204,210),false,DT_CENTER|DT_TOP,true);
+ }
+
+ fill(dc,bx+28,by+204,bw-56,38,RGB(20,42,56));
+ outline(dc,bx+28,by+204,bw-56,38,gold,1);
  const std::wstring shown=classic_ltr(app.password_ui.input_text+L"_",rtl);
- label(dc,shown,bx+44,by+192,bw-88,28,20,paper,true,DT_LEFT|DT_TOP);
+ label(dc,shown,bx+40,by+210,bw-80,26,17,paper,true,DT_LEFT|DT_TOP,true);
 
- label(dc,classic_pick(language,
-  L"Type 18 symbols (0-9 A-Z a-z + / or 00..63), Backspace edit, Ctrl+V paste, Enter apply, Esc close.",
-  L"اكتب 18 رمزًا (0-9 A-Z a-z + / أو 00..63)، Backspace للحذف، Ctrl+V لصق، Enter تأكيد، Esc إغلاق.",
-  L"18文字 (0-9 A-Z a-z + / または 00..63) 入力 / Backspace / Ctrl+V 貼付 / Enter 確定 / Esc 閉じる"),
-  bx+32,by+244,bw-64,44,14,RGB(187,212,198),false,aligned|DT_WORDBREAK);
+ const int card_x=bx+28,card_y=by+252,card_w=bw-56,card_h=96;
+ COLORREF st_bg=RGB(20,44,60),st_bd=RGB(84,132,156),bdg_bg=RGB(28,62,84),bdg_fg=gold;
+ if(view.validity==ClassicPasswordValidityKind::valid) {
+  st_bg=RGB(18,64,44);st_bd=RGB(96,224,152);bdg_bg=RGB(26,92,62);bdg_fg=RGB(190,255,212);
+ } else if(view.validity==ClassicPasswordValidityKind::invalid) {
+  st_bg=RGB(78,24,28);st_bd=RGB(240,108,104);bdg_bg=RGB(118,34,40);bdg_fg=RGB(255,198,196);
+ }
+ fill(dc,card_x,card_y,card_w,card_h,st_bg);
+ outline(dc,card_x,card_y,card_w,card_h,st_bd,2);
+ fill(dc,rtl ? (card_x+card_w-6) : card_x,card_y,6,card_h,st_bd);
 
- if(!app.password_ui.error.empty())
-  label(dc,app.password_ui.error,bx+32,by+298,bw-64,76,16,RGB(255,140,130),true,aligned|DT_WORDBREAK);
- else if(!app.password_ui.info.empty())
-  label(dc,app.password_ui.info,bx+32,by+298,bw-64,76,16,RGB(165,232,180),true,aligned|DT_WORDBREAK);
+ constexpr int bdg_w=132;
+ const int bdg_x=rtl ? (card_x+card_w-16-bdg_w) : (card_x+16);
+ const int det_x=rtl ? (card_x+14) : (bdg_x+bdg_w+12);
+ const int det_w=card_w-38-bdg_w;
+ fill(dc,bdg_x,card_y+10,bdg_w,26,bdg_bg);
+ outline(dc,bdg_x,card_y+10,bdg_w,26,st_bd,1);
+ label(dc,view.status_badge,bdg_x+4,card_y+13,bdg_w-8,20,13,bdg_fg,true,centered,true);
+ label(dc,view.status_detail,det_x,card_y+11,det_w,40,14,paper,true,aligned|DT_WORDBREAK,true);
+
+ if(!app.password_ui.error.empty()) {
+  label(dc,app.password_ui.error,card_x+16,card_y+54,card_w-32,36,13,RGB(255,172,164),true,aligned|DT_WORDBREAK,true);
+ } else if(!app.password_ui.info.empty()) {
+  label(dc,app.password_ui.info,card_x+16,card_y+54,card_w-32,36,13,RGB(172,240,192),true,aligned|DT_WORDBREAK,true);
+ }
+
+ label(dc,view.gamepad_hint,bx+24,by+bh-56,bw-48,22,13,gold,true,centered,true);
+ label(dc,view.keyboard_hint,bx+24,by+bh-30,bw-48,22,12,RGB(187,212,198),false,centered,true);
 }
 std::wstring classic_hud_clock_text(const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
@@ -3233,7 +3278,8 @@ void cycle_classic_language(HWND window,App& app) {
  InvalidateRect(window,nullptr,FALSE);
 }
 bool classic_gamepad_overlay_active(const App& app) noexcept {
- return app.extras.save_browser().active() || app.extras.stats_drawer().active() ||
+ return app.password_ui.active ||
+        app.extras.save_browser().active() || app.extras.stats_drawer().active() ||
         app.extras.keybind_help().active() || app.extras.replay_theater().active() ||
         app.extras.settings_card().active() || app.extras.mod_browser().active() ||
         app.extras.frontend_active() || app.extras.campaign_loop().intro_active() ||
@@ -3249,6 +3295,28 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
  const bool tp=(pressed&gp_tab_prev)!=0u,tn=(pressed&gp_tab_next)!=0u;
  const bool sel_btn=(pressed&gp_select)!=0u;
  auto redraw=[&]{InvalidateRect(window,nullptr,FALSE);};
+
+ if(app.password_ui.active) {
+  if(sel_btn)cycle_classic_language(window,app);
+  if(no||st) {
+   app.password_ui.active=false;
+   app.paused=app.password_ui.prior_paused;
+   app.clear_buttons();
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+  } else if(lf||rt) {
+   classic_step_password_text_slot(app.password_ui.input_text,app.password_ui.gamepad_caret,lf?-1:1,0);
+   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+  } else if(up||dn) {
+   classic_step_password_text_slot(app.password_ui.input_text,app.password_ui.gamepad_caret,0,up?1:-1);
+   app.password_ui.error.clear();
+   app.password_ui.info.clear();
+   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+  } else if(ok) {
+   if(submit_original_password(app,app.password_ui.input_text))ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+  }
+  redraw();return;
+ }
 
  if(app.extras.save_browser().active()) {
   auto& b=app.extras.mutable_save_browser();
@@ -3478,7 +3546,7 @@ bool poll_classic_xinput(HWND window,App& app,bool focused) {
  const bool start_down=(raw_buttons&XINPUT_GAMEPAD_START)!=0;
  const bool fresh_start=start_down && !app.classic_xinput_start_down;
  app.classic_xinput_start_down=start_down;
- const bool overlay_nav=!app.password_ui.active && classic_gamepad_overlay_active(app);
+ const bool overlay_nav=classic_gamepad_overlay_active(app);
  if(overlay_nav || app.paused || app.password_ui.active) {
   app.classic_xinput_held=0;
   app.classic_xinput_stick=0;
@@ -3601,6 +3669,16 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam==VK_RETURN && !repeated) {
     submit_original_password(*app,app->password_ui.input_text);
+    InvalidateRect(window,nullptr,FALSE);
+   } else if(wparam==VK_LEFT || wparam==VK_RIGHT) {
+    classic_step_password_text_slot(app->password_ui.input_text,app->password_ui.gamepad_caret,wparam==VK_LEFT?-1:1,0);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    InvalidateRect(window,nullptr,FALSE);
+   } else if(wparam==VK_UP || wparam==VK_DOWN) {
+    classic_step_password_text_slot(app->password_ui.input_text,app->password_ui.gamepad_caret,0,wparam==VK_UP?1:-1);
+    app->password_ui.error.clear();
+    app->password_ui.info.clear();
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam==VK_BACK) {
     if(!app->password_ui.input_text.empty())app->password_ui.input_text.pop_back();
@@ -4770,7 +4848,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
-  bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false;
+  bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -4815,6 +4893,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-save-browser" && !launch_save_browser_preview)launch_save_browser_preview=true;
    else if(option==L"--preview-mod-browser" && !launch_mod_browser_preview)launch_mod_browser_preview=true;
    else if(option==L"--preview-frontend" && !launch_frontend_preview)launch_frontend_preview=true;
+   else if(option==L"--preview-password" && !launch_password_preview)launch_password_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--camera" && i<argc && !camera_mode) {
     const std::wstring_view mode=argv[i++];
@@ -4966,6 +5045,15 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    app->extras.mutable_stats_drawer().open();
   }
   if(launch_keybinds_preview)app->extras.mutable_keybind_help().open();
+  if(launch_password_preview) {
+   app->password_ui.active=true;
+   app->password_ui.gamepad_caret=0u;
+   app->password_ui.error.clear();
+   app->password_ui.info.clear();
+   if(const auto current=build_current_original_password_string(*app,app->state)) {
+    app->password_ui.input_text=widen(*current);
+   }
+  }
   if(launch_focus_pause_preview){app->paused=true;app->extras.set_focus_loss_paused(true);}
   if(launch_campaign_intro) {
    app->extras.mutable_campaign_loop().open_pre_match_intro(

@@ -211,6 +211,170 @@ inline std::string format_classic_original_password_symbols(const ClassicOrigina
     return out;
 }
 
+enum class ClassicPasswordValidityKind : std::uint8_t {
+    neutral = 0,
+    valid = 1,
+    invalid = 2
+};
+
+struct ClassicPasswordSlotCell {
+    std::uint8_t index = 0u;
+    std::uint8_t symbol_id = 0u;
+    bool occupied = false;
+    bool active = false;
+    std::wstring glyph{};
+    std::wstring code_text{};
+};
+
+struct ClassicPasswordOverlayView {
+    bool right_to_left = false;
+    bool has_provider = false;
+    std::wstring title{};
+    std::wstring current_header{};
+    std::wstring current_password_line{};
+    std::wstring missing_provider_hint{};
+    std::wstring entry_header{};
+    std::wstring counter_badge{};
+    std::array<ClassicPasswordSlotCell, 18> slots{};
+    std::size_t filled_count = 0u;
+    std::size_t active_slot = 0u;
+    ClassicPasswordValidityKind validity = ClassicPasswordValidityKind::neutral;
+    std::wstring status_badge{};
+    std::wstring status_detail{};
+    std::wstring gamepad_hint{};
+    std::wstring keyboard_hint{};
+};
+
+inline bool classic_parse_password_input_partial(
+    std::string_view raw,
+    std::vector<std::uint8_t>& out_symbols) {
+    out_symbols.clear();
+    static constexpr std::string_view kAlphabet =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/";
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) {
+        raw.remove_prefix(1);
+    }
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) {
+        raw.remove_suffix(1);
+    }
+    if (raw.empty()) {
+        return true;
+    }
+
+    // Check space/comma/semicolon-separated decimal token mode ("00..63") if separators appear.
+    const bool has_sep = raw.find_first_of(" \t\r\n,;") != std::string_view::npos;
+    if (has_sep) {
+        std::vector<std::string_view> tokens;
+        std::size_t pos = 0u;
+        while (pos < raw.size()) {
+            while (pos < raw.size() && (std::isspace(static_cast<unsigned char>(raw[pos])) ||
+                                        raw[pos] == ',' || raw[pos] == ';')) {
+                ++pos;
+            }
+            if (pos >= raw.size()) {
+                break;
+            }
+            const std::size_t start = pos;
+            while (pos < raw.size() && !std::isspace(static_cast<unsigned char>(raw[pos])) &&
+                   raw[pos] != ',' && raw[pos] != ';') {
+                ++pos;
+            }
+            tokens.push_back(raw.substr(start, pos - start));
+        }
+        const bool looks_decimal_tokens = tokens.size() > 3u && std::all_of(tokens.begin(), tokens.end(), [](std::string_view tok) {
+            return !tok.empty() && tok.size() <= 2u &&
+                   std::all_of(tok.begin(), tok.end(), [](char c) { return c >= '0' && c <= '9'; });
+        });
+        if (looks_decimal_tokens) {
+            if (tokens.size() > 18u) {
+                return false;
+            }
+            out_symbols.reserve(tokens.size());
+            for (const auto tok : tokens) {
+                unsigned val = 0u;
+                for (char c : tok) {
+                    val = val * 10u + static_cast<unsigned>(c - '0');
+                }
+                if (val >= 64u) {
+                    return false;
+                }
+                out_symbols.push_back(static_cast<std::uint8_t>(val));
+            }
+            return true;
+        }
+    }
+
+    out_symbols.reserve(18u);
+    for (char c : raw) {
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '-') {
+            continue;
+        }
+        const auto pos = kAlphabet.find(c);
+        if (pos == std::string_view::npos || out_symbols.size() >= 18u) {
+            return false;
+        }
+        out_symbols.push_back(static_cast<std::uint8_t>(pos));
+    }
+    return true;
+}
+
+inline void classic_step_password_text_slot(
+    std::wstring& in_out_text,
+    std::size_t& in_out_caret,
+    int delta_slot,
+    int delta_glyph) {
+    const int next_slot = ((static_cast<int>(in_out_caret % 18u) + delta_slot) % 18 + 18) % 18;
+    in_out_caret = static_cast<std::size_t>(next_slot);
+    if (delta_glyph == 0) {
+        return;
+    }
+    std::string ascii;
+    ascii.reserve(in_out_text.size());
+    for (wchar_t ch : in_out_text) {
+        if (ch >= 0x20 && ch <= 0x7e) {
+            ascii.push_back(static_cast<char>(ch));
+        }
+    }
+    std::vector<std::uint8_t> parsed;
+    if (!classic_parse_password_input_partial(ascii, parsed)) {
+        parsed.clear();
+    }
+    ClassicOriginalPasswordSymbols syms{};
+    for (std::size_t i = 0u; i < parsed.size() && i < 18u; ++i) {
+        syms[i] = parsed[i];
+    }
+    const int cur = static_cast<int>(syms[in_out_caret] & 63u);
+    const int nxt = ((cur + delta_glyph) % 64 + 64) % 64;
+    syms[in_out_caret] = static_cast<std::uint8_t>(nxt);
+    const auto formatted = format_classic_original_password_symbols(syms);
+    in_out_text.assign(formatted.begin(), formatted.end());
+}
+
+inline void classic_step_password_symbols_gamepad(
+    ClassicOriginalPasswordSymbols& symbols,
+    std::uint8_t& caret,
+    int delta_slot,
+    int delta_glyph) noexcept {
+    const int next_slot = ((static_cast<int>(caret % 18u) + delta_slot) % 18 + 18) % 18;
+    caret = static_cast<std::uint8_t>(next_slot);
+    if (delta_glyph != 0) {
+        const int cur = static_cast<int>(symbols[caret] & 63u);
+        const int nxt = ((cur + delta_glyph) % 64 + 64) % 64;
+        symbols[caret] = static_cast<std::uint8_t>(nxt);
+    }
+}
+
+inline ClassicPasswordOverlayView classic_build_password_overlay_view(
+    const ClassicOriginalPasswordContent* pwd_content,
+    std::optional<std::string_view> current_password_ascii,
+    const ClassicOriginalPasswordSymbols* direct_symbols,
+    bool direct_touched,
+    std::string_view raw_input_ascii,
+    std::size_t active_caret,
+    bool explicit_apply_error,
+    std::optional<std::uint8_t> resumed_stage0,
+    ClassicLanguage lang);
+
 class ClassicDuelActionOverlay {
 public:
     struct DuelActorView {
@@ -5700,6 +5864,185 @@ inline ClassicCampaignLoopController::PostMatchView ClassicCampaignLoopControlle
             break;
         }
     }
+    return out;
+}
+
+inline ClassicPasswordOverlayView classic_build_password_overlay_view(
+    const ClassicOriginalPasswordContent* pwd_content,
+    std::optional<std::string_view> current_password_ascii,
+    const ClassicOriginalPasswordSymbols* direct_symbols,
+    bool direct_touched,
+    std::string_view raw_input_ascii,
+    std::size_t active_caret,
+    bool explicit_apply_error,
+    std::optional<std::uint8_t> resumed_stage0,
+    ClassicLanguage lang) {
+    static constexpr std::string_view kAlphabet =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/";
+    ClassicPasswordOverlayView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.has_provider = pwd_content != nullptr;
+    out.title = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"ORIGINAL NES PASSWORD (18 SYMBOLS)",
+        L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0623\u0635\u0644\u064A\u0629 (\u202A18\u202C \u0631\u0645\u0632\u0627\u064B)",
+        L"\u30AA\u30EA\u30B8\u30CA\u30EB\u7248\u30D1\u30B9\u30EF\u30FC\u30C9 (18\u6587\u5B57)"));
+    out.current_header = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Current Campaign Password:",
+        L"\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0628\u0637\u0648\u0644\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629:",
+        L"\u73FE\u5728\u306E\u30B7\u30CA\u30EA\u30AA\u30D1\u30B9\u30EF\u30FC\u30C9:"));
+    if (current_password_ascii && !current_password_ascii->empty()) {
+        const auto wpw = classic_story_utf8_to_wide(*current_password_ascii);
+        out.current_password_line = rtl ? (L"\u202A" + wpw + L"\u202C") : wpw;
+    }
+    out.missing_provider_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Supply --password-provider CMJPWD01 to encode/decode 18-symbol passwords.",
+        L"\u0623\u0636\u0641 \u0645\u0644\u0641 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0644\u062A\u0641\u0639\u064A\u0644 \u0643\u0644\u0645\u0627\u062A \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0623\u0635\u0644\u064A\u0629.",
+        L"18\u6587\u5B57\u30D1\u30B9\u30EF\u30FC\u30C9\u3092\u5229\u7528\u3059\u308B\u306B\u306F CMJPWD01 \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002"));
+    out.entry_header = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"18-Symbol Password Slot Strip:",
+        L"\u0634\u0631\u064A\u0637 \u062E\u0627\u0646\u0627\u062A \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 (\u202A18\u202C):",
+        L"18\u6587\u5B57\u30D1\u30B9\u30EF\u30FC\u30C9\u30B9\u30ED\u30C3\u30C8:"));
+
+    std::vector<std::uint8_t> parsed;
+    bool syntax_ok = true;
+    if (direct_symbols != nullptr) {
+        parsed.assign(direct_symbols->begin(), direct_symbols->end());
+    } else {
+        syntax_ok = classic_parse_password_input_partial(raw_input_ascii, parsed);
+    }
+
+    const std::size_t clamped_caret = active_caret < 18u ? active_caret : 17u;
+    out.active_slot = clamped_caret;
+    out.filled_count = std::min<std::size_t>(parsed.size(), 18u);
+
+    for (std::size_t i = 0u; i < 18u; ++i) {
+        auto& cell = out.slots[i];
+        cell.index = static_cast<std::uint8_t>(i);
+        cell.active = (i == clamped_caret);
+        if (i < out.filled_count) {
+            const std::uint8_t sym = static_cast<std::uint8_t>(parsed[i] & 63u);
+            cell.occupied = true;
+            cell.symbol_id = sym;
+            cell.glyph.assign(1u, static_cast<wchar_t>(kAlphabet[sym]));
+            const std::wstring d1(1u, static_cast<wchar_t>(L'0' + (sym / 10u) % 10u));
+            const std::wstring d2(1u, static_cast<wchar_t>(L'0' + (sym % 10u)));
+            cell.code_text = d1 + d2;
+        } else {
+            cell.occupied = false;
+            cell.symbol_id = 0u;
+            cell.glyph = L"\u00B7";
+            cell.code_text = L"--";
+        }
+    }
+
+    const std::wstring cnt_raw = std::to_wstring(out.filled_count) + L"/18";
+    out.counter_badge = rtl ? (L"\u202A" + cnt_raw + L"\u202C") : cnt_raw;
+
+    const auto fmt_stage_cup = [&](std::uint8_t stage0) -> std::wstring {
+        const auto act = default_classic_campaign_for_stage(stage0);
+        const auto act_lbl = classic_campaign_act_label(act, lang);
+        const auto stg_ratio = classic_campaign_rtl_num(static_cast<unsigned>(stage0) + 1u, rtl) +
+                               (rtl ? L"\u202A/34\u202C" : L"/34");
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            return L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + stg_ratio + L" \u00B7 " + std::wstring(act_lbl);
+        case ClassicLanguage::japanese:
+            return L"\u30B9\u30C6\u30FC\u30B8 " + stg_ratio + L" \u00B7 " + std::wstring(act_lbl);
+        case ClassicLanguage::english:
+        default:
+            return L"Stage " + stg_ratio + L" \u00B7 " + std::wstring(act_lbl);
+        }
+    };
+
+    const bool can_decode_now =
+        syntax_ok && out.filled_count == 18u && pwd_content != nullptr &&
+        (direct_symbols == nullptr || direct_touched);
+
+    if (!syntax_ok) {
+        out.validity = ClassicPasswordValidityKind::invalid;
+        out.status_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"INVALID", L"\u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629", L"\u7121\u52B9"));
+        out.status_detail = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Unsupported symbol. Use 18 symbols (0-9 A-Z a-z + / or 00..63).",
+            L"\u0631\u0645\u0632 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645. \u0627\u0633\u062A\u062E\u062F\u0645 \u202A18\u202C \u0631\u0645\u0632\u0627\u064B \u0635\u0627\u0644\u062D\u0627\u064B.",
+            L"\u7121\u52B9\u306A\u6587\u5B57\u3067\u3059\u30020-9 A-Z a-z + / \u307E\u305F\u306F 00..63 \u309218\u6587\u5B57\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\u3002"));
+    } else if (can_decode_now) {
+        std::optional<ClassicOriginalPasswordDecoded> decoded;
+        try {
+            decoded = decode_classic_original_password(parsed, *pwd_content);
+        } catch (const std::exception&) {
+            decoded.reset();
+        }
+        if (decoded && decoded->stage26 < 34u) {
+            out.validity = ClassicPasswordValidityKind::valid;
+            out.status_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"VALID", L"\u0635\u0627\u0644\u062D\u0629", L"\u6709\u52B9"));
+            out.status_detail = fmt_stage_cup(decoded->stage26) + L" \u00B7 " +
+                std::wstring(ClassicHostOfflineExtras::extras_pick(
+                    lang,
+                    L"Ready to resume campaign (Enter / A).",
+                    L"\u062C\u0627\u0647\u0632\u0629 \u0644\u0627\u0633\u062A\u0626\u0646\u0627\u0641 \u0627\u0644\u0628\u0637\u0648\u0644\u0629.",
+                    L"\u30B7\u30CA\u30EA\u30AA\u518D\u958B\u6E96\u5099\u5B8C\u4E86 (Enter / A)\u3002"));
+        } else {
+            out.validity = ClassicPasswordValidityKind::invalid;
+            out.status_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"INVALID", L"\u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629", L"\u7121\u52B9"));
+            out.status_detail = std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang,
+                L"Checksum mismatch. Current campaign state remains unchanged.",
+                L"\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631. \u062A\u0628\u0642\u0649 \u0627\u0644\u0628\u0637\u0648\u0644\u0629 \u062F\u0648\u0646 \u062A\u063A\u064A\u064A\u0631.",
+                L"\u30C1\u30A7\u30C3\u30AF\u30B5\u30E0\u4E0D\u4E00\u81F4\u3002\u73FE\u5728\u306E\u9032\u884C\u72B6\u6CC1\u306F\u7DAD\u6301\u3055\u308C\u307E\u3059\u3002"));
+        }
+    } else if (explicit_apply_error) {
+        out.validity = ClassicPasswordValidityKind::invalid;
+        out.status_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"INVALID", L"\u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629", L"\u7121\u52B9"));
+        out.status_detail = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Enter all 18 valid symbols or load CMJPWD01 before applying.",
+            L"\u0623\u062F\u062E\u0644 \u202A18\u202C \u0631\u0645\u0632\u0627\u064B \u0635\u0627\u0644\u062D\u0627\u064B \u0642\u0628\u0644 \u0627\u0644\u062A\u0623\u0643\u064A\u062F.",
+            L"18\u6587\u5B57\u3059\u3079\u3066\u5165\u529B\u3059\u308B\u304B CMJPWD01 \u3092\u8AAD\u307F\u8FBC\u3093\u3067\u304F\u3060\u3055\u3044\u3002"));
+    } else if (resumed_stage0 && *resumed_stage0 < 34u) {
+        out.validity = ClassicPasswordValidityKind::valid;
+        out.status_badge = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"RESUMED", L"\u062A\u0645 \u0627\u0644\u0627\u0633\u062A\u0626\u0646\u0627\u0641", L"\u518D\u958B\u6E08\u307F"));
+        out.status_detail = fmt_stage_cup(*resumed_stage0);
+    } else {
+        out.validity = ClassicPasswordValidityKind::neutral;
+        out.status_badge = pwd_content != nullptr
+            ? std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"READY", L"\u062C\u0627\u0647\u0632", L"\u5165\u529B\u5F85\u3061"))
+            : std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang, L"NEUTRAL", L"\u0645\u062D\u0627\u064A\u062F", L"\u672A\u8A2D\u5B9A"));
+        out.status_detail = pwd_content != nullptr
+            ? std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang,
+                L"Enter 18 symbols or step slots with D-Pad / Arrows to decode Stage & Cup.",
+                L"\u0623\u062F\u062E\u0644 \u202A18\u202C \u0631\u0645\u0632\u0627\u064B \u0623\u0648 \u062A\u0646\u0642\u0651\u0644 \u0628\u0627\u0644\u0623\u0633\u0647\u0645 \u0644\u0641\u0643 \u062A\u0634\u0641\u064A\u0631 \u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0648\u0627\u0644\u0628\u0637\u0648\u0644\u0629.",
+                L"18\u6587\u5B57\u3092\u5165\u529B\u307E\u305F\u306F\u5341\u5B57\u30AD\u30FC\u3067\u9078\u629E\u3059\u308B\u3068\u30B9\u30C6\u30FC\u30B8\u3068\u5927\u4F1A\u3092\u5224\u5B9A\u3057\u307E\u3059\u3002"))
+            : std::wstring(ClassicHostOfflineExtras::extras_pick(
+                lang,
+                L"Slot grid active (no CMJPWD01 provider loaded for checksum decode).",
+                L"\u0634\u0628\u0643\u0629 \u0627\u0644\u062E\u0627\u0646\u0627\u062A \u0646\u0634\u0637\u0629 (\u0644\u0645 \u064A\u062A\u0645 \u062A\u062D\u0645\u064A\u0644 \u0645\u0644\u0641 \u0627\u0644\u062A\u062D\u0642\u0642).",
+                L"\u30B9\u30ED\u30C3\u30C8\u8868\u793A\u4E2D\uFF08CMJPWD01 \u672A\u6307\u5B9A\u306E\u305F\u3081\u5224\u5B9A\u4FDD\u7559\uFF09\u3002"));
+    }
+
+    out.gamepad_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"D-Pad \u2190/\u2192 Slot \u00B7 \u2191/\u2193 Symbol (00-63) \u00B7 A Apply \u00B7 B/X Close",
+        L"\u0627\u0644\u0623\u0633\u0647\u0645 \u2190/\u2192 \u0627\u0644\u062E\u0627\u0646\u0629 \u00B7 \u2191/\u2193 \u0627\u0644\u0631\u0645\u0632 (\u202A00-63\u202C) \u00B7 \u062A\u0623\u0643\u064A\u062F \u00B7 \u0625\u063A\u0644\u0627\u0642",
+        L"\u5341\u5B57 \u2190/\u2192 \u6841 \u00B7 \u2191/\u2193 \u6587\u5B57 (00-63) \u00B7 A \u6C7A\u5B9A \u00B7 B/X \u9589\u3058\u308B"));
+    out.keyboard_hint = std::wstring(ClassicHostOfflineExtras::extras_pick(
+        lang,
+        L"Type 0-9 A-Z a-z + / \u00B7 Backspace Edit \u00B7 Ctrl+C/V Copy/Paste \u00B7 Enter Apply \u00B7 Esc Close",
+        L"\u0627\u0643\u062A\u0628 \u202A18\u202C \u0631\u0645\u0632\u0627\u064B \u00B7 \u062D\u0630\u0641 \u00B7 \u0646\u0633\u062E/\u0644\u0635\u0642 \u00B7 \u0625\u062F\u062E\u0627\u0644 \u062A\u0623\u0643\u064A\u062F \u00B7 Esc \u0625\u063A\u0644\u0627\u0642",
+        L"0-9 A-Z a-z + / \u5165\u529B \u00B7 Backspace \u00B7 Ctrl+C/V \u00B7 Enter \u6C7A\u5B9A \u00B7 Esc \u9589\u3058\u308B"));
     return out;
 }
 
