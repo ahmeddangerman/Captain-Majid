@@ -1954,6 +1954,38 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_glossary_check_and_starter_cloner(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "rebirth_cloned_mod"
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.glossary_check_button.text(), "Arabic Glossary")
+            self.assertEqual(window.new_starter_mod_button.text(), "New Mod from Starter")
+
+            cloned = window.new_mod_from_starter_kit(
+                dest,
+                pack_id="rebirth.starter.clone",
+                name="Rebirth Cloned Mod",
+                author="Rebirth Tester",
+                version="1.4.0",
+            )
+            self.assertTrue(cloned["ok"])
+            self.assertEqual(cloned["pack_id"], "rebirth.starter.clone")
+            self.assertEqual(window.mod_pack_id.text(), "rebirth.starter.clone")
+
+            gl = window.run_glossary_consistency_check(dest)
+            self.assertTrue(gl["ok"])
+            self.assertEqual(gl["warning_count"], 0)
+            self.assertIn("Arabic Glossary Consistency", window.script_diagnostics.text())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

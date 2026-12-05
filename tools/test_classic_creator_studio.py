@@ -3645,6 +3645,139 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             restored_legacy = studio.restore_studio_draft_snapshot(ws)
             self.assertIsNone(restored_legacy["arabic_review_cursor"])
 
+    def test_block87_arabic_glossary_audit_and_starter_mod_cloner(self):
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        clean = studio.audit_arabic_glossary_consistency(kit_dir)
+        self.assertTrue(clean["ok"])
+        self.assertTrue(clean["non_blocking"])
+        self.assertEqual(clean["warning_count"], 0, clean["formatted_report"])
+        self.assertEqual(clean["checked_actor_rows"], 63)
+        self.assertEqual(clean["checked_review_rows"], 60)
+        self.assertGreaterEqual(clean["checked_story_lines"], 2)
+
+        # Synthetic glossary conflicts + leftover placeholders across layers (non-blocking)
+        dub_rows = [
+            {
+                "type_id": "1",
+                "role_hint": "captain",
+                "english": "Tsubasa Oozora",
+                "japanese": "大空翼",
+                "current_arabic_default": "تسوباسا أوزورا",
+                "human_arabic_dub": "ماجد كامل",
+                "notes": "",
+            },
+            {
+                "type_id": "3",
+                "role_hint": "midfielder",
+                "english": "Jun Misugi",
+                "japanese": "三杉淳",
+                "current_arabic_default": "جون ميسوغي",
+                "human_arabic_dub": "مازن",
+                "notes": "",
+            },
+            {
+                "type_id": "25",
+                "role_hint": "rival",
+                "english": "Jun Misugi",
+                "japanese": "三杉淳",
+                "current_arabic_default": "جون ميسوغي",
+                "human_arabic_dub": "",
+                "notes": "",
+            },
+        ]
+        rev_rows = [
+            {
+                "id": "move_drive_shot",
+                "category": "special_move",
+                "english": "Drive Shot",
+                "japanese": "ドライブシュート",
+                "current_arabic_draft": "التسديدة اللولبية",
+                "human_approved_arabic_dub": "الضربة اللولبية",
+                "notes": "",
+            },
+            {
+                "id": "ui_placeholder_row",
+                "category": "ui",
+                "english": "Formation",
+                "japanese": "フォーメーション",
+                "current_arabic_draft": "التشكيلة",
+                "human_approved_arabic_dub": "TODO: مراجعة [DRAFT]",
+                "notes": "",
+            },
+        ]
+        story_doc = {
+            "entry_scene_id": "s1",
+            "scenes": [
+                {
+                    "scene_id": "s1",
+                    "lines": [
+                        {
+                            "speaker": {"en": "Tsubasa Ozora", "ar": "تسوباسا أوزورا", "ja": "大空翼"},
+                            "body": {"en": "Use Drive Shot right now!", "ar": "سدد تسديدة سريعة الآن!", "ja": "ドライブシュートだ！"},
+                        }
+                    ],
+                }
+            ],
+        }
+        diag = studio.audit_arabic_glossary_consistency(
+            dub_template_rows=dub_rows,
+            review_rows=rev_rows,
+            story_pack=story_doc,
+        )
+        self.assertTrue(diag["ok"])
+        codes = {f["code"] for f in diag["findings"]}
+        self.assertIn("INCONSISTENT_ACTOR_DUB", codes)
+        self.assertIn("STORY_SPEAKER_GLOSSARY_MISMATCH", codes)
+        self.assertIn("STORY_TERM_GLOSSARY_MISMATCH", codes)
+        self.assertIn("LEFTOVER_PLACEHOLDER", codes)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Refuses cloning inside examples/
+            with self.assertRaises(studio.ValidationError):
+                studio.clone_starter_mod_template(
+                    kit_dir,
+                    kit_dir.parent / "forbidden_clone_target",
+                )
+
+            # Non-empty folder blocked without overwrite=True
+            non_empty = root / "non_empty"
+            non_empty.mkdir()
+            (non_empty / "existing.txt").write_text("keep", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.clone_starter_mod_template(kit_dir, non_empty, overwrite=False)
+
+            # Clean clone normalizes manifest.json and validates via classic_mod_validator
+            cloned = root / "al_majid_mod"
+            res = studio.clone_starter_mod_template(
+                kit_dir,
+                cloned,
+                pack_id="community.almajid.cup",
+                name="Al-Majid Cup Mod",
+                author="Studio Tester",
+                version="1.2.3",
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["validator_report"]["valid"])
+            self.assertEqual(res["pack_id"], "community.almajid.cup")
+            self.assertEqual(res["name"], "Al-Majid Cup Mod")
+            self.assertEqual(res["author"], "Studio Tester")
+            self.assertEqual(res["version"], "1.2.3")
+            mjson = json.loads((cloned / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(mjson["pack_id"], "community.almajid.cup")
+            self.assertEqual(mjson["author"], "Studio Tester")
+            self.assertEqual(mjson["version"], "1.2.3")
+
+            # Pre-export readiness stays non-blocking when glossary advisories exist
+            readiness = studio.build_pre_export_readiness_report(
+                cloned,
+                dub_template_rows=dub_rows,
+                review_rows=rev_rows,
+            )
+            self.assertTrue(readiness["ready"])
+            self.assertEqual(len(readiness["checks"]), 5)
+            self.assertGreater(readiness["arabic_glossary"]["warning_count"], 0)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -5392,6 +5525,29 @@ class QtSmokeTests(unittest.TestCase):
             sec_res = window.arabic_review_tab.jump_next_review_section()
             self.assertTrue(sec_res["ok"])
             self.assertTrue(bool(sec_res["selected_row_id"]))
+
+    def test_qt_block87_glossary_check_and_starter_cloner(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        self.assertEqual(window.arabic_review_tab.glossary_check_button.text(), "Glossary Consistency")
+
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "qt_cloned_mod"
+            cloned = window.new_mod_from_starter_kit(
+                dest,
+                pack_id="qt.starter.clone",
+                name="Qt Starter Clone",
+                author="Qt Tester",
+                version="2.0.1",
+            )
+            self.assertTrue(cloned["ok"])
+            self.assertEqual(cloned["pack_id"], "qt.starter.clone")
+            self.assertEqual(window.exporter_tab.output_field.text(), str(dest))
+
+            clean_gl = window.run_glossary_consistency_check(dest)
+            self.assertTrue(clean_gl["ok"])
+            self.assertEqual(clean_gl["warning_count"], 0)
+            self.assertIn("CLEAN", window.arabic_review_tab.dual_csv_summary_label.text())
 
 
 if __name__ == "__main__":

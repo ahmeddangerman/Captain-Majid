@@ -497,6 +497,10 @@ class Editor(QMainWindow):
         self.footprint_button.clicked.connect(lambda: self.inspect_mod_footprint())
         self.preset_delta_button = QPushButton("Classic vs Rebirth Delta")
         self.preset_delta_button.clicked.connect(lambda: self.show_preset_delta_summary())
+        self.glossary_check_button = QPushButton("Arabic Glossary")
+        self.glossary_check_button.clicked.connect(lambda: self.run_glossary_consistency_check())
+        self.new_starter_mod_button = QPushButton("New Mod from Starter")
+        self.new_starter_mod_button.clicked.connect(lambda: self.new_mod_from_starter_kit())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -515,6 +519,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.pre_export_readiness_button)
         mod_actions.addWidget(self.footprint_button)
         mod_actions.addWidget(self.preset_delta_button)
+        mod_actions.addWidget(self.glossary_check_button)
+        mod_actions.addWidget(self.new_starter_mod_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -1992,6 +1998,53 @@ class Editor(QMainWindow):
             format=format,
         )
         self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def run_glossary_consistency_check(self, mod_dir=None, *, dub_template_rows=None):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        rev_rows = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        res = studio.audit_arabic_glossary_consistency(
+            eff_mod if (eff_mod and Path(eff_mod).is_dir()) else self.build_classic_mod_project(),
+            dub_template_rows=dub_template_rows,
+            review_rows=rev_rows,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #9a5b13" if res["warning_count"] > 0 else "color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def new_mod_from_starter_kit(self,
+                                 dest_dir=None,
+                                 *,
+                                 source_dir=None,
+                                 pack_id=None,
+                                 name=None,
+                                 author=None,
+                                 version=None,
+                                 overwrite=False):
+        target = dest_dir
+        if target is None or isinstance(target, bool):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose empty parent folder for New Classic Mod", str(ROOT))
+            if not chosen:
+                return None
+            target = str(Path(chosen) / "new_classic_mod")
+        res = studio.clone_starter_mod_template(
+            source_dir,
+            target,
+            pack_id=pack_id,
+            name=name,
+            author=author,
+            version=version,
+            overwrite=overwrite,
+            repo_root=ROOT,
+        )
+        self.last_exported_mod_dir = Path(res["dest_dir"])
+        self.import_classic_mod(res["dest_dir"])
+        if self.arabic_review_widget is not None and Path(res["review_csv"]).is_file():
+            self.arabic_review_widget.load_csv(res["review_csv"])
+        self.script_diagnostics.setText(res["summary"])
         self.script_diagnostics.setStyleSheet("color: #16523c")
         self.status.setText(res["summary"])
         return res

@@ -7453,6 +7453,128 @@ def clone_starter_kit_workspace(dest_dir: str | Path,
     }
 
 
+def clone_starter_mod_template(
+    source_dir: str | Path | None = None,
+    dest_dir: str | Path | None = None,
+    *,
+    pack_id: str | None = None,
+    name: str | None = None,
+    author: str | None = None,
+    version: str | None = None,
+    overwrite: bool = False,
+    repo_root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Safely clone a starter mod directory to a target folder, normalizing manifest metadata and validating."""
+    _require(dest_dir is not None and str(dest_dir).strip(), "Destination mod directory is required")
+    root_repo = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    src = Path(source_dir) if source_dir is not None else (root_repo / "examples" / "classic_mod_kit")
+    _reject_links(src)
+    _require(src.is_dir(), f"Starter mod source directory does not exist: {src}")
+
+    dest = Path(dest_dir)
+    _reject_links(dest)
+    _require(dest.parent.is_dir(), f"Destination parent directory does not exist: {dest.parent}")
+
+    examples_root = (root_repo / "examples").resolve(strict=False)
+    src_resolved = src.resolve()
+    dest_resolved = dest.resolve(strict=False)
+    _require(
+        not dest_resolved.is_relative_to(examples_root),
+        f"Refusing to clone starter template inside examples/: {dest}",
+    )
+    _require(
+        dest_resolved != src_resolved and not dest_resolved.is_relative_to(src_resolved),
+        f"Refusing to clone starter template into its own source directory: {dest}",
+    )
+
+    if dest.exists():
+        _require(dest.is_dir(), f"Destination exists and is not a directory: {dest}")
+        existing_entries = [p for p in dest.iterdir()]
+        if existing_entries and not overwrite:
+            raise ValidationError(
+                f"Target folder is non-empty; choose an empty folder or set overwrite=True: {dest}"
+            )
+    else:
+        dest.mkdir(parents=True, exist_ok=True)
+
+    copied_files = 0
+    for item in sorted(src.rglob("*")):
+        rel = item.relative_to(src)
+        if _is_shareable_excluded(rel.parts):
+            continue
+        out_path = dest / rel
+        if item.is_dir():
+            out_path.mkdir(parents=True, exist_ok=True)
+        elif item.is_file():
+            _reject_links(item)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(item.read_bytes())
+            copied_files += 1
+
+    clean_name = str(name or "").strip()
+    clean_pack_id = str(pack_id or "").strip()
+    clean_author = str(author or "").strip()
+    clean_version = str(version or "").strip()
+
+    if clean_name and not clean_pack_id:
+        slug = re.sub(r"[^a-z0-9._-]+", "_", clean_name.lower()).strip("._-") or "starter_mod"
+        clean_pack_id = f"studio.mod.{slug}"[:60]
+
+    for fname in ("manifest.json", "mod_manifest.json", "creator_project.json"):
+        fpath = dest / fname
+        if not fpath.is_file():
+            continue
+        doc = json.loads(fpath.read_text(encoding="utf-8"))
+        manifest_obj = doc.get("manifest") if fname == "creator_project.json" else doc
+        if isinstance(manifest_obj, dict):
+            if clean_pack_id:
+                manifest_obj["pack_id"] = clean_pack_id
+            if clean_name:
+                title = manifest_obj.get("title")
+                if not isinstance(title, dict):
+                    title = {}
+                    manifest_obj["title"] = title
+                title["en"] = clean_name
+                if not str(title.get("ar", "")).strip():
+                    title["ar"] = clean_name
+                if not str(title.get("ja", "")).strip():
+                    title["ja"] = clean_name
+            if clean_author:
+                manifest_obj["author"] = clean_author
+            if clean_version:
+                manifest_obj["version"] = clean_version
+        fpath.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    validator = _import_tool_sibling("classic_mod_validator")
+    validator_report = validator.validate_pack(dest)
+    _require(
+        validator_report["valid"],
+        "Cloned starter mod failed validation: "
+        + "; ".join(e.get("message", "") for e in validator_report.get("errors", [])),
+    )
+    bundle = import_classic_mod_bundle(dest)
+    mmeta = bundle["project"].manifest.to_dict()
+    return {
+        "ok": True,
+        "source_dir": str(src),
+        "dest_dir": str(dest),
+        "pack_id": mmeta.get("pack_id", ""),
+        "name": (mmeta.get("title") or {}).get("en", ""),
+        "author": mmeta.get("author", ""),
+        "version": mmeta.get("version", ""),
+        "file_count": copied_files,
+        "validator_report": validator_report,
+        "bundle": bundle,
+        "dub_template_csv": str(dest / "arabic_dub_template.csv"),
+        "review_csv": str(dest / "arabic_moves_and_ui_review.csv"),
+        "summary": (
+            f"Cloned starter mod '{mmeta.get('title', {}).get('en', dest.name)}' "
+            f"({mmeta.get('pack_id', '')} v{mmeta.get('version', '1.0.0')}) -> {dest} "
+            f"({copied_files} file(s), validator=PASS)."
+        ),
+    }
+
+
 _SHARE_EXCLUDED_DIR_NAMES = frozenset({".studio_backups", "__pycache__", ".git", ".venv"})
 _SHARE_EXCLUDED_FILE_NAMES = frozenset({"thumbs.db", ".ds_store", "desktop.ini"})
 
@@ -12404,6 +12526,359 @@ def summarize_arabic_translation_bundle(
     }
 
 
+_ARABIC_GLOSSARY_PLACEHOLDER_RE = re.compile(
+    r"(?:\b(?:TODO|TBD|FIXME|XXX|PLACEHOLDER)\b|\[DRAFT\]|\?\?\?|<<[^<>]+>>)",
+    re.IGNORECASE,
+)
+
+
+def _norm_glossary_en(text: str) -> str:
+    collapsed = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    # Fold minor Hepburn Romanization differences (Oozora vs Ozora) for cross-layer matching
+    return collapsed.replace("oo", "o").replace("ou", "o")
+
+
+def audit_arabic_glossary_consistency(
+    mod_dir_or_project: StudioProject | str | Path | None = None,
+    *,
+    dub_template_rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    review_rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    dub_template_path: str | Path | None = None,
+    review_csv_path: str | Path | None = None,
+    story_pack: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read-only diagnostic scanning actor dubs, move/UI review CSV, and story_pack lines for Arabic glossary mismatches & placeholders."""
+    mod_root: Path | None = None
+    eff_project: StudioProject | None = None
+    if isinstance(mod_dir_or_project, StudioProject):
+        eff_project = mod_dir_or_project
+    elif mod_dir_or_project is not None:
+        mod_root = Path(mod_dir_or_project)
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod directory does not exist: {mod_dir_or_project}")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    default_kit = repo_root / "examples" / "classic_mod_kit"
+
+    # Load actor dub rows strictly read-only
+    eff_dub_rows: list[dict[str, str]] = []
+    if dub_template_rows is not None:
+        eff_dub_rows = [dict(r) for r in dub_template_rows if isinstance(r, dict)]
+    else:
+        cand_dub = (
+            Path(dub_template_path)
+            if dub_template_path is not None
+            else (
+                (mod_root / "arabic_dub_template.csv")
+                if (mod_root is not None and (mod_root / "arabic_dub_template.csv").is_file())
+                else (default_kit / "arabic_dub_template.csv")
+            )
+        )
+        if cand_dub.is_file():
+            _reject_links(cand_dub)
+            with cand_dub.open("r", encoding="utf-8-sig", newline="") as fh:
+                eff_dub_rows = [
+                    {str(k).strip(): str(v or "").strip() for k, v in r.items() if k is not None}
+                    for r in csv.DictReader(fh)
+                ]
+
+    # Load move/UI review rows strictly read-only
+    eff_rev_rows: list[dict[str, str]] = []
+    if review_rows is not None:
+        eff_rev_rows = [dict(r) for r in review_rows if isinstance(r, dict)]
+    else:
+        cand_rev = (
+            Path(review_csv_path)
+            if review_csv_path is not None
+            else (
+                (mod_root / "arabic_moves_and_ui_review.csv")
+                if (mod_root is not None and (mod_root / "arabic_moves_and_ui_review.csv").is_file())
+                else default_arabic_moves_review_csv_path(repo_root)
+            )
+        )
+        if cand_rev is not None and cand_rev.is_file():
+            eff_rev_rows = load_arabic_moves_and_ui_review_csv(cand_rev)
+
+    # Load story_pack strictly read-only
+    eff_story: dict[str, Any] = {}
+    if isinstance(story_pack, dict):
+        eff_story = copy.deepcopy(story_pack)
+    elif eff_project is not None:
+        eff_story = eff_project.story_pack.to_dict()
+    elif mod_root is not None and (mod_root / "story_pack.json").is_file():
+        _reject_links(mod_root / "story_pack.json")
+        try:
+            eff_story = json.loads((mod_root / "story_pack.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            eff_story = {}
+    elif (default_kit / "story_pack.json").is_file():
+        try:
+            eff_story = json.loads((default_kit / "story_pack.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            eff_story = {}
+
+    findings: list[dict[str, Any]] = []
+    seen_finding_keys: set[tuple[str, str, str]] = set()
+
+    def _add_finding(
+        severity: str,
+        code: str,
+        term: str,
+        sources: list[str],
+        variants: list[str],
+        message: str,
+        suggestion: str,
+    ) -> None:
+        dedup_key = (code, term, "|".join(sorted(variants)))
+        if dedup_key in seen_finding_keys:
+            return
+        seen_finding_keys.add(dedup_key)
+        findings.append({
+            "severity": severity,
+            "code": code,
+            "term": term,
+            "sources": list(sources),
+            "variants": list(variants),
+            "message": message,
+            "suggestion": suggestion,
+        })
+
+    # 1. Scan actor dub template rows for placeholders & duplicate English name discrepancies
+    actor_variants: dict[str, dict[str, list[str]]] = {}
+    actor_display_en: dict[str, str] = {}
+    actor_effective_ar: dict[str, str] = {}
+    actor_ja_to_ar: dict[str, tuple[str, str]] = {}
+    for row in eff_dub_rows:
+        tid = str(row.get("type_id", "") or "").strip() or "?"
+        en = str(row.get("english", "") or "").strip()
+        ja = str(row.get("japanese", "") or "").strip()
+        custom_ar = str(row.get("human_arabic_dub", "") or "").strip()
+        default_ar = str(row.get("current_arabic_default", "") or "").strip()
+        eff_ar = custom_ar or default_ar
+        src_ref = f"actor_dub:type_{tid}"
+        for field_name, val in (("human_arabic_dub", custom_ar), ("current_arabic_default", default_ar)):
+            if val and _ARABIC_GLOSSARY_PLACEHOLDER_RE.search(val):
+                _add_finding(
+                    "warning",
+                    "LEFTOVER_PLACEHOLDER",
+                    en or src_ref,
+                    [f"{src_ref}.{field_name}"],
+                    [val],
+                    f"Actor dub '{en or tid}' ({field_name}) contains leftover placeholder marker: {val!r}",
+                    "Replace placeholder marker with approved Arabic dub or leave human column blank to preserve Japanese default.",
+                )
+        if en and eff_ar:
+            ekey = _norm_glossary_en(en)
+            actor_display_en.setdefault(ekey, en)
+            actor_variants.setdefault(ekey, {}).setdefault(eff_ar, []).append(src_ref)
+            if custom_ar or ekey not in actor_effective_ar:
+                actor_effective_ar[ekey] = eff_ar
+            if ja:
+                actor_ja_to_ar.setdefault(ja, (en, eff_ar))
+
+    for ekey, ar_map in sorted(actor_variants.items()):
+        if len(ar_map) > 1:
+            variants = sorted(ar_map.keys())
+            sources = [s for lst in ar_map.values() for s in lst]
+            _add_finding(
+                "warning",
+                "INCONSISTENT_ACTOR_DUB",
+                actor_display_en[ekey],
+                sources,
+                variants,
+                f"Actor '{actor_display_en[ekey]}' has {len(variants)} different Arabic spellings across dub rows ({', '.join(sources)}): {' vs '.join(variants)}",
+                "Align human_arabic_dub across matching type_id entries for this character.",
+            )
+
+    # 2. Scan move/UI review rows for placeholders & conflicting approved overrides
+    review_approved_variants: dict[str, dict[str, list[str]]] = {}
+    review_all_variants: dict[tuple[str, str], dict[str, list[str]]] = {}
+    approved_terms: list[dict[str, str]] = []
+    for row in eff_rev_rows:
+        rid = str(row.get("id", "") or "").strip() or "?"
+        cat = str(row.get("category", "") or "").strip().lower()
+        en = str(row.get("english", "") or "").strip()
+        approved_ar = str(row.get("human_approved_arabic_dub", "") or "").strip()
+        draft_ar = str(row.get("current_arabic_draft", "") or "").strip()
+        eff_ar = approved_ar or draft_ar
+        src_ref = f"review_csv:{rid}"
+        for field_name, val in (("human_approved_arabic_dub", approved_ar), ("current_arabic_draft", draft_ar)):
+            if val and _ARABIC_GLOSSARY_PLACEHOLDER_RE.search(val):
+                _add_finding(
+                    "warning",
+                    "LEFTOVER_PLACEHOLDER",
+                    rid,
+                    [f"{src_ref}.{field_name}"],
+                    [val],
+                    f"Review row '{rid}' ({field_name}) contains leftover placeholder marker: {val!r}",
+                    "Replace placeholder marker with final Arabic text or clear human_approved_arabic_dub.",
+                )
+        if en and eff_ar:
+            ekey = _norm_glossary_en(en)
+            if approved_ar:
+                review_approved_variants.setdefault(ekey, {}).setdefault(approved_ar, []).append(src_ref)
+                approved_terms.append({"id": rid, "category": cat, "english": en, "ekey": ekey, "arabic": approved_ar})
+            elif cat != "action_menu":
+                review_all_variants.setdefault((cat, ekey), {}).setdefault(eff_ar, []).append(src_ref)
+            if cat in ("special_move", "move", "shot") and eff_ar:
+                approved_terms.append({"id": rid, "category": cat, "english": en, "ekey": ekey, "arabic": eff_ar})
+
+    for ekey, ar_map in sorted(review_approved_variants.items()):
+        if len(ar_map) > 1:
+            variants = sorted(ar_map.keys())
+            sources = [s for lst in ar_map.values() for s in lst]
+            _add_finding(
+                "warning",
+                "INCONSISTENT_APPROVED_TERM",
+                ekey,
+                sources,
+                variants,
+                f"Approved Arabic overrides disagree for English term '{ekey}' ({', '.join(sources)}): {' vs '.join(variants)}",
+                "Unify human_approved_arabic_dub spelling across matching review rows.",
+            )
+
+    for (cat, ekey), ar_map in sorted(review_all_variants.items()):
+        if len(ar_map) > 1:
+            variants = sorted(ar_map.keys())
+            sources = [s for lst in ar_map.values() for s in lst]
+            _add_finding(
+                "warning",
+                "INCONSISTENT_CATEGORY_TERM",
+                f"{cat}:{ekey}",
+                sources,
+                variants,
+                f"Category '{cat}' uses inconsistent Arabic renderings for '{ekey}' ({', '.join(sources)}): {' vs '.join(variants)}",
+                "Standardize the Arabic phrasing for this term.",
+            )
+
+    # 3. Cross-check story_pack.json speakers, body text & choices against actor dubs + special moves/approved terms
+    checked_story_lines = 0
+    for scene in eff_story.get("scenes", ()) if isinstance(eff_story, dict) else ():
+        if not isinstance(scene, dict):
+            continue
+        scene_id = str(scene.get("scene_id", "") or "").strip() or "scene"
+        for lidx, line in enumerate(scene.get("lines", ())):
+            if not isinstance(line, dict):
+                continue
+            checked_story_lines += 1
+            line_ref = f"story:{scene_id}#line{lidx + 1}"
+            spk = line.get("speaker") if isinstance(line.get("speaker"), dict) else {}
+            body = line.get("body") if isinstance(line.get("body"), dict) else {}
+            spk_en = str(spk.get("en", "") or "").strip()
+            spk_ar = str(spk.get("ar", "") or "").strip()
+            spk_ja = str(spk.get("ja", "") or "").strip()
+            body_en = str(body.get("en", "") or "").strip()
+            body_ar = str(body.get("ar", "") or "").strip()
+
+            if spk_ar and _ARABIC_GLOSSARY_PLACEHOLDER_RE.search(spk_ar):
+                _add_finding(
+                    "warning",
+                    "LEFTOVER_PLACEHOLDER",
+                    line_ref,
+                    [f"{line_ref}.speaker.ar"],
+                    [spk_ar],
+                    f"{line_ref} speaker.ar contains placeholder marker: {spk_ar!r}",
+                    "Replace placeholder marker in story_pack.json.",
+                )
+            if body_ar and _ARABIC_GLOSSARY_PLACEHOLDER_RE.search(body_ar):
+                _add_finding(
+                    "warning",
+                    "LEFTOVER_PLACEHOLDER",
+                    line_ref,
+                    [f"{line_ref}.body.ar"],
+                    [body_ar],
+                    f"{line_ref} body.ar contains placeholder marker: {body_ar!r}",
+                    "Replace placeholder marker in story_pack.json.",
+                )
+
+            # Check speaker.ar consistency against dub template actor
+            expected_actor_ar = None
+            matched_en_label = spk_en
+            if spk_en:
+                skey = _norm_glossary_en(spk_en)
+                if skey in actor_effective_ar and len(actor_variants.get(skey, {})) == 1:
+                    expected_actor_ar = actor_effective_ar[skey]
+                    matched_en_label = actor_display_en.get(skey, spk_en)
+            if expected_actor_ar is None and spk_ja and spk_ja in actor_ja_to_ar:
+                matched_en_label, expected_actor_ar = actor_ja_to_ar[spk_ja]
+
+            if expected_actor_ar and spk_ar and spk_ar != expected_actor_ar:
+                _add_finding(
+                    "warning",
+                    "STORY_SPEAKER_GLOSSARY_MISMATCH",
+                    matched_en_label,
+                    [line_ref, "arabic_dub_template.csv"],
+                    [spk_ar, expected_actor_ar],
+                    f"{line_ref} speaker '{spk_en or spk_ja}' uses Arabic '{spk_ar}', differing from dub glossary '{expected_actor_ar}'.",
+                    "Align story speaker.ar with your chosen actor Arabic dub or update the dub CSV.",
+                )
+
+            # Check special move / approved term presence when body.en explicitly names it
+            norm_body_en = _norm_glossary_en(body_en)
+            for term_info in approved_terms:
+                ten = term_info["english"]
+                tar = term_info["arabic"]
+                tkey = term_info["ekey"]
+                if len(tkey) < 4:
+                    continue
+                if re.search(rf"\b{re.escape(tkey)}\b", norm_body_en) and body_ar and tar not in body_ar:
+                    _add_finding(
+                        "warning",
+                        "STORY_TERM_GLOSSARY_MISMATCH",
+                        ten,
+                        [line_ref, f"review_csv:{term_info['id']}"],
+                        [body_ar, tar],
+                        f"{line_ref} mentions '{ten}' in English without glossary Arabic '{tar}' in body.ar ('{body_ar}').",
+                        f"Check whether '{ten}' should match review term '{tar}' in {line_ref}.",
+                    )
+
+            for cidx, choice in enumerate(line.get("choices", ()) or ()):
+                if not isinstance(choice, dict):
+                    continue
+                lbl = choice.get("label") if isinstance(choice.get("label"), dict) else {}
+                lbl_ar = str(lbl.get("ar", "") or "").strip()
+                if lbl_ar and _ARABIC_GLOSSARY_PLACEHOLDER_RE.search(lbl_ar):
+                    _add_finding(
+                        "warning",
+                        "LEFTOVER_PLACEHOLDER",
+                        f"{line_ref}.choice{cidx + 1}",
+                        [f"{line_ref}.choice{cidx + 1}.ar"],
+                        [lbl_ar],
+                        f"{line_ref} choice label.ar contains placeholder marker: {lbl_ar!r}",
+                        "Replace placeholder marker in choice label.",
+                    )
+
+    placeholder_count = sum(1 for f in findings if f["code"] == "LEFTOVER_PLACEHOLDER")
+    inconsistent_count = len(findings) - placeholder_count
+    warning_count = len(findings)
+    summary = (
+        f"Arabic Glossary Consistency [CLEAN]: 0 issue(s) across "
+        f"{len(eff_dub_rows)} actor row(s), {len(eff_rev_rows)} move/UI row(s), {checked_story_lines} story line(s)."
+        if warning_count == 0
+        else (
+            f"Arabic Glossary Consistency [{warning_count} ADVISORY]: "
+            f"{inconsistent_count} glossary mismatch(es), {placeholder_count} placeholder marker(s) (non-blocking)."
+        )
+    )
+    lines = [summary]
+    for f in findings:
+        lines.append(f"[{f['severity'].upper()}:{f['code']}] {f['message']} -> {f['suggestion']}")
+    return {
+        "ok": True,
+        "non_blocking": True,
+        "finding_count": warning_count,
+        "warning_count": warning_count,
+        "placeholder_count": placeholder_count,
+        "inconsistent_term_count": inconsistent_count,
+        "checked_actor_rows": len(eff_dub_rows),
+        "checked_review_rows": len(eff_rev_rows),
+        "checked_story_lines": checked_story_lines,
+        "findings": findings,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
 def build_pre_export_readiness_report(
     mod_dir_or_project: StudioProject | str | Path | None = None,
     *,
@@ -12441,6 +12916,11 @@ def build_pre_export_readiness_report(
     )
     dual = summarize_arabic_translation_bundle(
         mod_root,
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+    )
+    glossary = audit_arabic_glossary_consistency(
+        mod_root if mod_root is not None else eff_project,
         dub_template_rows=dub_template_rows,
         review_rows=review_rows,
     )
@@ -12500,23 +12980,26 @@ def build_pre_export_readiness_report(
         "action": "Review extreme speed/Guts deltas in Rules & Pacing Comparator." if p_status != "pass" else "Within Classic pacing guidelines.",
     })
 
-    # 3. Arabic dual-CSV readiness
+    # 3. Arabic dual-CSV & glossary readiness
     if not dual["ok"]:
         a_status = "error"
         action_items.append("[Arabic CSV] Fix corrupt/malformed Arabic CSV entries before export.")
-    elif dual["totals"]["rtl_fit_warnings"] > 0:
+    elif dual["totals"]["rtl_fit_warnings"] > 0 or glossary["placeholder_count"] > 0:
         a_status = "warnings"
-        action_items.append(
-            f"[Arabic RTL Fit] {dual['totals']['rtl_fit_warnings']} string(s) are tight or likely to wrap in 960x720 / 1200x760."
-        )
+        if dual["totals"]["rtl_fit_warnings"] > 0:
+            action_items.append(
+                f"[Arabic RTL Fit] {dual['totals']['rtl_fit_warnings']} string(s) are tight or likely to wrap in 960x720 / 1200x760."
+            )
     else:
         a_status = "pass"
+    for gf in glossary["findings"][:5]:
+        action_items.append(f"[Arabic Glossary] {gf['message']}")
     checks.append({
         "id": "arabic_dual_csv",
         "label": "Arabic Dual-CSV Readiness",
         "status": a_status,
-        "detail": dual["summary"],
-        "action": "Review RTL fit hints; empty human dub rows safely keep Japanese defaults." if a_status != "pass" else "Dual-CSV integrity valid.",
+        "detail": f"{dual['summary']} · {glossary['summary']}",
+        "action": "Review RTL fit hints & Arabic glossary warnings; empty human dub rows safely keep Japanese defaults." if a_status != "pass" else "Dual-CSV & Arabic glossary consistency valid.",
     })
 
     # 4. Stage AI tactics completeness
@@ -12591,6 +13074,7 @@ def build_pre_export_readiness_report(
         "cross_references": xref,
         "balance_pacing": pacing,
         "arabic_dual_csv": dual,
+        "arabic_glossary": glossary,
         "stage_ai_completeness": {
             "total_stages": total_stages,
             "configured_stages": configured_ai,
@@ -17428,6 +17912,9 @@ def _qt_types():
             )
             guide_row = QHBoxLayout()
             guide_row.addWidget(self.rtl_fit_summary_label, 1)
+            self.glossary_check_button = QPushButton("Glossary Consistency")
+            self.glossary_check_button.clicked.connect(lambda: self.run_glossary_consistency_check())
+            guide_row.addWidget(self.glossary_check_button)
             self.next_section_button = QPushButton("Next Section / Resume")
             self.next_section_button.clicked.connect(lambda: self.jump_next_review_section())
             guide_row.addWidget(self.next_section_button)
@@ -17507,6 +17994,26 @@ def _qt_types():
 
         def line_fit_summary(self, *, dub_template_rows=None):
             return self._refresh_fit_summary(dub_template_rows=dub_template_rows)
+
+        def run_glossary_consistency_check(self, mod_dir=None, *, dub_template_rows=None) -> dict[str, Any]:
+            eff_mod = mod_dir or self.window.exporter_tab.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            eff_target = (
+                eff_mod
+                if (eff_mod is not None and Path(eff_mod).is_dir())
+                else self.window.exporter_tab.prepared_project()
+            )
+            res = audit_arabic_glossary_consistency(
+                eff_target,
+                dub_template_rows=dub_template_rows,
+                review_rows=self.review_widget.rows(),
+                dub_template_path=self.review_widget._dub_template_path,
+            )
+            self.dual_csv_summary_label.setText(res["summary"])
+            self.window.exporter_tab.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
 
         def next_unapproved_arabic_row(self, after_id: str | None = None, *, dub_template_rows=None, select_in_table: bool = True):
             return self.review_widget.next_unapproved_arabic_row(
@@ -21651,8 +22158,10 @@ def _qt_types():
                                             ("Pre-Export Readiness Report", "", self.run_pre_export_readiness),
                                             ("Inspect Mod Asset Footprint", "", self.inspect_mod_footprint),
                                             ("Classic vs Rebirth Preset Delta", "", self.show_preset_delta_summary),
+                                            ("Arabic Glossary Consistency Check", "", self.run_glossary_consistency_check),
                                             ("Save Opt-In Draft Snapshot…", "", self.save_draft_snapshot),
                                             ("Restore Opt-In Draft Snapshot…", "", self.restore_draft_snapshot),
+                                            ("New Mod from Starter Kit…", "", self.new_mod_from_starter_kit),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
@@ -22266,6 +22775,54 @@ def _qt_types():
 
         def show_preset_delta_summary(self, mod_dir=None, *, format: str = "markdown"):
             return self.exporter_tab.show_preset_delta_summary(mod_dir=mod_dir, format=format)
+
+        def run_glossary_consistency_check(self, mod_dir=None, *, dub_template_rows=None):
+            return self.arabic_review_tab.run_glossary_consistency_check(
+                mod_dir=mod_dir, dub_template_rows=dub_template_rows
+            )
+
+        def new_mod_from_starter_kit(self,
+                                     dest_dir=None,
+                                     *,
+                                     source_dir=None,
+                                     pack_id: str | None = None,
+                                     name: str | None = None,
+                                     author: str | None = None,
+                                     version: str | None = None,
+                                     overwrite: bool = False,
+                                     dry_run: bool = False):
+            target = dest_dir
+            if target is None or isinstance(target, bool):
+                chosen = QFileDialog.getExistingDirectory(self, "Choose target parent folder for New Mod")
+                if not chosen:
+                    return None
+                target = str(Path(chosen) / "new_classic_mod")
+            mod_name = name
+            if mod_name is None and not dry_run and (dest_dir is None or isinstance(dest_dir, bool)):
+                entered, ok = QInputDialog.getText(self, "New Mod from Starter Kit", "Mod Title (EN):", text="My Classic Mod")
+                if not ok:
+                    return None
+                mod_name = entered
+            res = clone_starter_mod_template(
+                source_dir,
+                target,
+                pack_id=pack_id,
+                name=mod_name,
+                author=author,
+                version=version,
+                overwrite=overwrite,
+            )
+            self.load_mod_bundle(res["bundle"])
+            self.asset_root = Path(res["dest_dir"]).resolve()
+            self.saved_asset_root = self.asset_root
+            self.exporter_tab.asset_root_field.setText(res["dest_dir"])
+            self.exporter_tab.output_field.setText(res["dest_dir"])
+            self.exporter_tab.last_exported_pack = Path(res["dest_dir"])
+            if Path(res["review_csv"]).is_file():
+                self.arabic_review_tab.review_widget.load_csv(res["review_csv"])
+            self.exporter_tab.report.setPlainText(res["summary"])
+            self.statusBar().showMessage(res["summary"])
+            return res
 
         def save_draft_snapshot(self, workspace_dir=None, *, notes: str = ""):
             target = workspace_dir
