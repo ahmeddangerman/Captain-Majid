@@ -1,3 +1,5 @@
+#include "captain/action_menu.hpp"
+#include "captain/ai_action_candidate.hpp"
 #include "captain/boundary_restart_content.hpp"
 #include "captain/classic_agy_difficulty_profiles.hpp"
 #include "captain/classic_agy_logic_rules.hpp"
@@ -5,6 +7,8 @@
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
+#include "captain/classic_direct_keeper_session.hpp"
+#include "captain/classic_field_attack_choice.hpp"
 #include "captain/classic_fixture_content.hpp"
 #include "captain/classic_level_progression.hpp"
 #include "captain/classic_match_completion.hpp"
@@ -2179,6 +2183,531 @@ void test_field_duel_exhaustion_and_custom_ruleset_scaling_invariants() {
             "Malformed JSON accepted or mutated target ClassicLogicRuleset");
 }
 
+struct RivalAiTables {
+    PlayerProfileMappings profiles{};
+    AiKeeperContent keeper{};
+    AiFieldChoiceContent field{};
+    AiAreaChoiceContent area{};
+    AiGoalAreaChoiceContent goal{};
+    AiPassDefenseContent pass_def{};
+    std::array<std::array<std::uint8_t, 2>, 10> teammates{};
+    std::array<std::uint8_t, 10> home_types{};
+};
+
+std::unique_ptr<RivalAiTables> make_rival_ai_tables() {
+    auto t = std::make_unique<RivalAiTables>();
+    t->profiles.generic_slot_offsets.fill(0u);
+    t->profiles.team_types.resize(12u, 35u);
+    t->profiles.team_types[0] = 199u;
+    t->profiles.team_types[1] = 35u;
+    t->profiles.team_types[2] = 77u;
+    t->profiles.team_types[3] = 120u;
+    t->profiles.team_types[4] = 160u;
+    t->profiles.team_types[5] = 199u;
+
+    // Keeper AI across types 35..199 and routes 0, 1, 3, 4.
+    for (std::size_t i = 0; i < t->keeper.profile_rows.size(); ++i) {
+        const auto row_idx = static_cast<std::uint8_t>(i % 4u);
+        t->keeper.profile_rows[i] = {row_idx, static_cast<std::uint8_t>((row_idx + 1u) % 4u),
+                                     static_cast<std::uint8_t>((row_idx + 2u) % 4u)};
+    }
+    t->keeper.rows[0].fill(0x11u);
+    t->keeper.rows[1].fill(0x23u);
+    t->keeper.rows[2].fill(0x01u);
+    t->keeper.rows[3].fill(0x32u);
+    // Generic direct-keeper route 3 uses actions 5/6 when player.type == 0.
+    for (std::size_t col = 8; col < 12u; ++col) {
+        t->keeper.rows[0][col] = 0x56u;
+        t->keeper.rows[1][col] = 0x65u;
+        t->keeper.rows[2][col] = 0x55u;
+        t->keeper.rows[3][col] = 0x66u;
+    }
+    t->keeper.special_options.fill({0u, 0u});
+    t->keeper.special_options[35] = {4u, 0u};
+
+    // Field AI across types 35..199.
+    t->field.profile_rows.fill(0u);
+    t->field.recipient_profile_rows.fill(0u);
+    for (unsigned type = 35u; type <= 199u; ++type) {
+        t->field.profile_rows[type] = static_cast<std::uint8_t>(type % 3u);
+        t->field.recipient_profile_rows[type] = static_cast<std::uint8_t>(type % 3u);
+    }
+    t->field.profile_rows[36] = 2u; // candidate 2 (pass)
+    for (std::size_t n = 0; n < t->field.low_x_categories.size(); ++n) {
+        t->field.low_x_categories[n] = {static_cast<std::uint8_t>(n), 4u};
+    }
+    t->field.rows.resize(3u);
+    t->field.rows[0].fill(0x13u); // candidates 1 / 3
+    t->field.rows[1].fill(0x03u); // candidates 0 / 3
+    t->field.rows[2].fill(0x22u); // candidate 2 (pass)
+    t->field.empty_pass_options = std::array<std::uint8_t, 118>{};
+    t->field.empty_pass_options->fill(1u);
+    t->field.empty_action2_options = std::array<std::uint8_t, 118>{};
+    t->field.empty_action2_options->fill(1u);
+
+    // Area AI across types 35..199.
+    t->area.profile_rows.assign(166u, 0u); // covers types 35..200
+    for (std::size_t i = 0; i < t->area.profile_rows.size(); ++i) {
+        t->area.profile_rows[i] = static_cast<std::uint8_t>(i % 3u);
+    }
+    t->area.cells.fill({255u, 0u});
+    t->area.cells[0] = {field_cell_at(52u, 124u), 0u};
+    t->area.cells[1] = {field_cell_at(100u, 124u), 4u};
+    t->area.cells[2] = {field_cell_at(static_cast<std::uint8_t>(180u ^ 255u), 124u), 8u};
+    t->area.cells[3] = {field_cell_at(76u, static_cast<std::uint8_t>(132u ^ 255u)), 4u};
+    t->area.rows.resize(3u);
+    t->area.rows[0].fill(0x01u); // candidates 0 / 1
+    t->area.rows[1].fill(0x30u); // candidates 3 / 0
+    t->area.rows[2].fill(0x22u); // candidate 2 (pass)
+    t->area.recipient_profile_rows.assign(166u, 0u);
+    for (std::size_t i = 0; i < t->area.recipient_profile_rows.size(); ++i) {
+        t->area.recipient_profile_rows[i] = static_cast<std::uint8_t>(i % 3u);
+    }
+    t->area.recipient_rows.resize(3u);
+    t->area.recipient_rows[0].fill(24u); // encoded 6 -> slot 16, strategy 0
+    t->area.recipient_rows[1].fill(26u); // encoded 6 -> slot 16, strategy 2
+    t->area.recipient_rows[2].fill(27u); // encoded 6 -> slot 16, strategy 3
+
+    // Goal-area AI across types 1..199.
+    t->goal.profile_rows.assign(204u, 0u);
+    for (unsigned type = 35u; type <= 199u; ++type) {
+        t->goal.profile_rows[type] = static_cast<std::uint8_t>(type % 2u);
+    }
+    t->goal.profile_rows[199] = 1u;
+    t->goal.rows.resize(2u);
+    t->goal.rows[0].fill(0x01u);
+    t->goal.rows[1].fill(0x22u);
+
+    // Pass-defense & goal-area defense AI across types 35..199.
+    t->pass_def.profile_rows.assign(203u, 0u);
+    for (unsigned type = 35u; type <= 199u; ++type) {
+        t->pass_def.profile_rows[type - 1u] = static_cast<std::uint8_t>(type % 2u);
+    }
+    for (std::size_t n = 0; n < t->pass_def.cells.size(); ++n) {
+        t->pass_def.cells[n] = {static_cast<std::uint8_t>(n), 4u};
+    }
+    t->pass_def.rows.resize(2u);
+    t->pass_def.rows[0].fill(0x02u); // candidates 0 / 2
+    t->pass_def.rows[1].fill(0x12u); // candidates 1 / 2
+    t->pass_def.tackle_options.resize(118u);
+    t->pass_def.block_options.resize(118u);
+
+    for (std::size_t i = 0; i < 10u; ++i) {
+        t->teammates[i] = {static_cast<std::uint8_t>(72u + i * 6u), 124u};
+        t->home_types[i] = static_cast<std::uint8_t>(i + 1u);
+    }
+    return t;
+}
+
+std::unique_ptr<PhaseSessionState> make_rival_direct_keeper_source() {
+    auto s = std::make_unique<PhaseSessionState>();
+    s->phase = FieldSessionPhase::goal_area_action;
+    s->lifecycle = ClassicMatchLifecycleContext{};
+    s->lifecycle->period27 = std::uint8_t{0};
+    s->lifecycle->opening44f = std::uint8_t{0};
+    s->lifecycle->opponent2b = std::uint8_t{3};
+    s->action = ActionContext{4u, 1u, 197u, 255u, 3u, 169u, 155u, 0xbabeu};
+    s->recovery = RecoveryContext{7u, 128u, 129u, 2u, 5u, 219u};
+    s->control = ControlContext{10u, 0u, 3u, 77u, 65535u, 7u, 83u};
+    s->scheduling = SchedulingContext{5u, 1u, 0u, {250u, 0u, 11u, 255u, 83u}};
+    s->experience = ExperienceState{};
+    s->experience->totals[0] = 1234u;
+    s->experience->totals[10] = 0x012bu;
+    s->score = MatchScoreContext{2u, 1u, 199u};
+    s->keeper_menu_action = std::uint8_t{197};
+    s->area_defender_cursor = std::uint8_t{216};
+    s->area_sequence_result = std::uint8_t{93};
+    s->saved_ball_flight_flag = std::uint8_t{1};
+    s->keeper_area = KeeperAreaContext{255u};
+    s->area_ai_target = PhaseSessionState::AreaAiTarget{0u, 0u, 80u};
+    s->area_defense = KeeperAreaDefenseContext{{4u, 3u, 255u, 244u}, {255u, 128u, 127u, 0u}, 197u, 128u};
+    s->human_defense_choices = HumanDefenseChoices{{4u, 3u, 255u, 244u, 6u}, {255u, 128u, 127u, 0u, 83u}};
+    s->special_move_context = SpecialMoveSessionContext{};
+    s->special_move_context->story_stage2b = std::uint8_t{3};
+    s->special_move_context->flags448 = std::uint8_t{128};
+    s->special_move_context->cursor622 = std::uint8_t{255};
+    s->special_move_context->defense_effect445 = std::uint8_t{169};
+    s->special_move_context->defense_subtype43e = std::uint8_t{255};
+    s->special_move_context->move_cost43f = std::uint16_t{0xbeef};
+    s->special_move_context->prepared_strength32 = std::uint16_t{0x1234};
+    auto& f = s->current.field;
+    f.side = 11u;
+    f.ball_owner = 18u;
+    f.ball_x = 52u;
+    f.ball_y = 124u;
+    f.ball_cell = field_cell_at(52u, 124u);
+    f.random_first = 173u;
+    f.random_second = 211u;
+    for (auto& p : f.roster) {
+        p = {2u, 0u, 440u};
+    }
+    f.roster[18] = {0u, 13u, 64u};
+    for (auto& m : f.motion) {
+        m.x = 112u << 8u;
+        m.y = 132u << 8u;
+    }
+    f.motion[field_motion_index(18u)].x = static_cast<std::uint16_t>((52u << 8u) | 17u);
+    f.motion[field_motion_index(18u)].y = static_cast<std::uint16_t>((124u << 8u) | 211u);
+    f.motion[field_motion_index(16u)].x = static_cast<std::uint16_t>((100u << 8u) | 29u);
+    f.motion[field_motion_index(16u)].y = static_cast<std::uint16_t>((124u << 8u) | 31u);
+    f.keepers[1].stun = 6u;
+    f.keepers[0].stun = 0u;
+    s->current.clock = {132u, 0u, 0u, 0u, 0u};
+    validate_phase_session(*s);
+    return std::make_unique<PhaseSessionState>(begin_classic_direct_keeper(*s));
+}
+
+void test_rival_ai_field_area_decision_determinism(const EnduranceFixture& fx) {
+    auto ai = make_rival_ai_tables();
+
+    // 1. All-34-stage fixture catalog + keeper AI sweep across teams 3..36 & types 35..199.
+    for (std::uint8_t stage = 0; stage < 34u; ++stage) {
+        auto sel_a = std::make_unique<ShotContent>(select_classic_fixture_content(*fx.match_content.data, stage));
+        auto sel_b = std::make_unique<ShotContent>(select_classic_fixture_content(*fx.match_content.data, stage));
+        require(sel_a->selected_classic_stage == stage && sel_b->selected_classic_stage == stage &&
+                    sel_a->ai_keeper_choice->team_id == static_cast<std::uint8_t>(stage + 3u) &&
+                    sel_a->field_players.team_types == sel_b->field_players.team_types,
+                "All-34 select_classic_fixture_content determinism/team_id invariant failed");
+
+        ai->keeper.team_id = static_cast<std::uint8_t>(stage + 3u);
+        for (std::uint8_t route : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{3}, std::uint8_t{4}}) {
+            for (std::uint8_t r = 0; r < 8u; ++r) {
+                const auto gen_a = choose_opponent_keeper_action(
+                    FieldPlayerRecord{11u, 0u, 0u, 0u, 1u}, ai->profiles, route, r, ai->keeper);
+                const auto gen_b = choose_opponent_keeper_action(
+                    FieldPlayerRecord{11u, 0u, 0u, 0u, 1u}, ai->profiles, route, r, ai->keeper);
+                require(gen_a.action == gen_b.action && gen_a.subtype == gen_b.subtype,
+                        "Generic opponent keeper AI non-deterministic");
+                require(route == 3u ? (gen_a.action == 5u || gen_a.action == 6u) : (gen_a.action <= 3u),
+                        "Opponent keeper AI produced out-of-range action for route");
+            }
+        }
+    }
+    ai->keeper.team_id = 20u;
+    for (std::uint8_t type : {std::uint8_t{35}, std::uint8_t{77}, std::uint8_t{120}, std::uint8_t{160}, std::uint8_t{199}}) {
+        const auto named_a = choose_opponent_keeper_action(
+            FieldPlayerRecord{11u, type, 0u, 0u, 1u}, ai->profiles, 1u, 3u, ai->keeper);
+        const auto flagged = choose_opponent_keeper_action(
+            FieldPlayerRecord{11u, 35u, 128u, type, 1u}, ai->profiles, 1u, 3u, ai->keeper);
+        require(named_a.action <= 3u && flagged.action == named_a.action,
+                "Named vs flag-128 alternate keeper AI mismatch");
+    }
+
+    // 2. Field AI candidates & pass planning across low-X, midfield, high-X zones and types 35..199.
+    struct FieldZoneExpectation {
+        std::uint8_t x;
+        std::uint8_t category;
+    };
+    const std::array<FieldZoneExpectation, 3> field_zones{{
+        {52u, 4u},
+        {120u, 16u},
+        {180u, 20u},
+    }};
+    for (const auto& zone : field_zones) {
+        for (std::uint8_t type : {std::uint8_t{35}, std::uint8_t{36}, std::uint8_t{77}, std::uint8_t{120}, std::uint8_t{160}, std::uint8_t{199}}) {
+            for (std::uint8_t r = 0; r < 8u; ++r) {
+                const auto ca = choose_ai_field_candidate(type, 0u, 0u, zone.x, 124u, r, ai->field);
+                const auto cb = choose_ai_field_candidate(type, 128u, type, zone.x, 131u, r, ai->field);
+                require(ca.category == zone.category && cb.category == zone.category &&
+                            ca.candidate == cb.candidate && ca.candidate <= 3u,
+                        "choose_ai_field_candidate zone/mirror determinism invariant failed");
+            }
+        }
+    }
+    for (std::uint8_t carrier : {std::uint8_t{12}, std::uint8_t{13}, std::uint8_t{17}}) {
+        const auto gcand = choose_generic_ai_field_candidate(carrier, 0u, 0u, 120u, 124u, 2u, ai->profiles, ai->field);
+        require(gcand.category == 16u && gcand.candidate <= 3u,
+                "choose_generic_ai_field_candidate bounds failed");
+    }
+    // Candidate-2 pass resolution (type 36 / generic slot 12->type 199->row 1 no, type 160 -> row 2 -> candidate 2!).
+    const auto pass_ok = plan_ai_field_pass_candidate(
+        36u, 0u, 0u, 18u, 120u, 124u, 1u, 2u, ai->teammates, ai->field, ai->area);
+    require(pass_ok.action == 1u && pass_ok.recipient && *pass_ok.recipient == 16u &&
+                pass_ok.cell && *pass_ok.cell < 240u,
+            "plan_ai_field_pass_candidate failed valid recipient pass");
+    auto ahead_mates = ai->teammates;
+    for (auto& m : ahead_mates) {
+        m[0] = 160u;
+    }
+    const auto pass_fallback = plan_ai_field_pass_candidate(
+        36u, 0u, 0u, 18u, 120u, 124u, 0u, 2u, ahead_mates, ai->field, ai->area);
+    require(pass_fallback.action == 2u && !pass_fallback.recipient.has_value(),
+            "plan_ai_field_pass_candidate failed no-recipient fallback to dribble");
+    ai->profiles.team_types[0] = 36u;
+    const auto gpass = plan_generic_ai_field_pass(
+        18u, 0u, 0u, 120u, 124u, 1u, 2u, ai->teammates, ai->profiles, ai->field, ai->area);
+    require(gpass.action == 1u && gpass.recipient && *gpass.recipient == 16u,
+            "plan_generic_ai_field_pass failed valid recipient");
+    ai->profiles.team_types[0] = 199u;
+
+    // 3. Area AI actions, goal-area AI candidates & pass planning across types 35..199.
+    require(resolve_goal_area_action_subtype(0u, 0u, 2u) == 2u &&
+                resolve_goal_area_action_subtype(0u, 9u, 2u) == 9u &&
+                resolve_goal_area_action_subtype(1u, 0u, 2u) == 0u,
+            "resolve_goal_area_action_subtype precedence invariant failed");
+    for (std::uint8_t type : {std::uint8_t{35}, std::uint8_t{36}, std::uint8_t{37}, std::uint8_t{199}}) {
+        for (std::uint8_t variant : {std::uint8_t{1}, std::uint8_t{2}}) {
+            const auto plan_a = plan_ai_area_action(
+                type, 0u, 0u, 18u, 52u, 124u, 2u, 3u, variant, ai->teammates, ai->area);
+            const auto plan_b = plan_ai_area_action(
+                type, 128u, type, 18u, 52u, 124u, 2u, 3u, variant, ai->teammates, ai->area);
+            require(plan_a.action == plan_b.action && plan_a.subtype == plan_b.subtype &&
+                        plan_a.recipient == plan_b.recipient &&
+                        (plan_a.action == 1u || plan_a.action == 4u || plan_a.action == 6u),
+                    "plan_ai_area_action determinism/action bounds failed");
+        }
+    }
+    const auto act0 = choose_ai_area_action(35u, 0u, 0u, 52u, 124u, 0u, ai->area);
+    const auto act1 = choose_ai_area_action(35u, 0u, 0u, 52u, 124u, 1u, ai->area);
+    const auto act3 = choose_ai_area_action(36u, 0u, 0u, 52u, 124u, 0u, ai->area);
+    require(act0.action == 4u && act1.action == 6u && act1.subtype == 0u &&
+                act3.action == 6u && act3.subtype == 1u,
+            "choose_ai_area_action candidate 0/1/3 mapping failed");
+
+    const auto ga_cand = choose_generic_goal_area_candidate(
+        12u, 0u, 0u, 52u, 124u, 2u, ai->profiles, ai->goal, ai->area);
+    require(ga_cand.row == 1u && ga_cand.candidate == 2u,
+            "choose_generic_goal_area_candidate failed for type 199");
+    const auto ga_pass = plan_generic_goal_area_pass(
+        12u, 0u, 0u, 52u, 124u, 2u, 3u, 1u, ai->teammates, ai->profiles, ai->goal, ai->area);
+    require(ga_pass.action == 1u && ga_pass.recipient && *ga_pass.recipient == 13u &&
+                ga_pass.cell && *ga_pass.cell < 240u,
+            "plan_generic_goal_area_pass strategy-3 scan invariant failed");
+
+    // 4. Pass-defense & goal-area shot/pass defense AI across zones, ordinary (<118) & generic (35..199) types.
+    for (std::uint8_t type : {std::uint8_t{35}, std::uint8_t{76}, std::uint8_t{100}, std::uint8_t{117}}) {
+        for (std::uint8_t bv : {std::uint8_t{0}, std::uint8_t{1}}) {
+            const auto pd1 = choose_ordinary_ai_pass_defense(
+                type, 0u, 0u, 108u, 124u, 1u, bv, ai->home_types, ai->pass_def);
+            require(pd1 == 0u, "choose_ordinary_ai_pass_defense candidate-2 block action mismatch");
+            if (type % 2u == 0u) {
+                const auto pd0 = choose_ordinary_ai_pass_defense(
+                    type, 0u, 0u, 108u, 124u, 0u, bv, ai->home_types, ai->pass_def);
+                require(pd0 == 1u, "choose_ordinary_ai_pass_defense candidate-0 tackle action mismatch");
+            }
+        }
+    }
+    for (std::uint8_t gtype : {std::uint8_t{120}, std::uint8_t{160}, std::uint8_t{199}}) {
+        ai->profiles.team_types[0] = gtype;
+        for (std::uint8_t id : {std::uint8_t{12}, std::uint8_t{15}, std::uint8_t{17}, std::uint8_t{21}}) {
+            const auto g_pd = choose_generic_ai_pass_defense(
+                id, 0u, 0u, 108u, 124u, 1u, 0u, ai->home_types, ai->profiles, ai->pass_def);
+            const auto g_ga_sd = choose_generic_ai_goal_area_shot_defense(
+                id, 0u, 0u, 180u, 124u, 1u, ai->profiles, ai->area, ai->pass_def);
+            require(g_pd <= 2u && (g_ga_sd == 2u || g_ga_sd == 3u),
+                    "Generic goal-area shot defense bounds failed");
+        }
+    }
+    ai->profiles.team_types[0] = 199u;
+    for (std::uint8_t id : {std::uint8_t{13}, std::uint8_t{14}, std::uint8_t{15}, std::uint8_t{18}}) {
+        const auto g_ga_pd = choose_generic_ai_goal_area_pass_defense(
+            id, 0u, 0u, 76u, 132u, 1u, ai->profiles, ai->area, ai->pass_def);
+        require(g_ga_pd == 2u || g_ga_pd == 4u,
+                "Generic goal-area pass defense bounds failed");
+    }
+
+    // 5. Full session integration: choose_classic_field_attack + choose_classic_direct_keeper_ai + ruleset scaling.
+    auto dk_src = make_rival_direct_keeper_source();
+    auto dk_content = std::make_unique<ShotContent>(*fx.match_content.data);
+    static_cast<PlayerProfileMappings&>(dk_content->field_players) = ai->profiles;
+    static_cast<PlayerProfileMappings&>(dk_content->goalkeepers) = ai->profiles;
+    dk_content->ai_field_choice = ai->field;
+    dk_content->ai_area_choice = ai->area;
+    auto keeper_ptr = std::make_shared<AiKeeperContent>(ai->keeper);
+    keeper_ptr->team_id = 3u;
+    dk_content->ai_keeper_choice = std::move(keeper_ptr);
+    auto rules = std::make_shared<SpecialMoveContent>();
+    rules->predicates = {29u, 41u, 4u, 0u, 3u, 8u};
+    rules->dispatch = {{0u, 1u, 2u, 3u}, {4u, 5u, 6u}, 127u, 0u};
+    rules->home_keeper.action = 2u;
+    rules->types[0].first_slot_kind = SpecialMoveFirstSlotKind::field_shot_list;
+    rules->types[0].slots[0] = {{7u, {}, SpecialMovePredicateKind::always, {}}};
+    validate_special_move_content(*rules);
+    dk_content->special_moves = rules;
+
+    // random_first & 32 gates special shot subtype 7 when candidate == 0/1.
+    auto shot_src = std::make_unique<PhaseSessionState>(*dk_src);
+    ai->field.profile_rows[199] = 0u;
+    ai->field.rows[0].fill(0x00u); // candidate 0
+    dk_content->ai_field_choice = ai->field;
+    shot_src->current.field.random_first = 0u;
+    const auto ord_shot = choose_classic_field_attack(*shot_src, *dk_content);
+    shot_src->current.field.random_first = 32u;
+    const auto sp_shot = choose_classic_field_attack(*shot_src, *dk_content);
+    require(ord_shot.action == 0u && ord_shot.raw_subtype == 2u &&
+                sp_shot.action == 0u && sp_shot.raw_subtype == 7u,
+            "choose_classic_field_attack random bit-5 special shot gate failed");
+
+    const auto dk_out_a = choose_classic_direct_keeper_ai(*dk_src, *dk_content);
+    const auto dk_out_b = choose_classic_direct_keeper_ai(*dk_src, *dk_content);
+    validate_saved_classic_direct_keeper(dk_out_a);
+    validate_phase_session(dk_out_a);
+    require(serialize_session(dk_out_a) == serialize_session(dk_out_b) &&
+                dk_out_a.phase == FieldSessionPhase::direct_keeper_menu_pending,
+            "choose_classic_direct_keeper_ai deterministic parity failed");
+
+    // Verify ClassicLogicRuleset (original, story, hard) determinism on MatchRuntime kickoff across stages 0/15/33.
+    const std::array<ClassicLogicRuleset, 3> rulesets{
+        ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::original),
+        ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::story),
+        ClassicLogicRuleset::from_preset(ClassicDifficultyPreset::hard),
+    };
+    for (const auto& rs : rulesets) {
+        const auto crc_a = rs.deterministic_crc32();
+        const auto crc_b = rs.deterministic_crc32();
+        require(crc_a == crc_b && crc_a != 0u, "ClassicLogicRuleset CRC32 non-deterministic");
+    }
+    for (std::uint8_t stage : {std::uint8_t{0}, std::uint8_t{15}, std::uint8_t{33}}) {
+        auto stage_mc = std::make_unique<MatchContent>(fx.match_content);
+        stage_mc->data = select_classic_fixture_content(*fx.match_content.data, stage);
+        auto cfg = std::make_unique<MatchConfig>();
+        cfg->mode = MatchTimingMode::provisional_demo;
+        cfg->seed = static_cast<std::uint32_t>(47u + stage);
+        cfg->initial = *dk_src;
+        cfg->retained_defense_action = dk_src->keeper_menu_action;
+        cfg->ball_fraction = MatchBallFraction{17u, 211u};
+        auto m1 = std::make_unique<MatchStepResult>(create_match(*cfg, *stage_mc));
+        auto m2 = std::make_unique<MatchStepResult>(create_match(*cfg, *stage_mc));
+        const auto id_byte = static_cast<std::uint8_t>(stage + 1u);
+        require(!m1->unsupported && !m2->unsupported &&
+                    serialize_runtime(m1->state, id_byte) == serialize_runtime(m2->state, id_byte),
+                "Multi-stage MatchRuntime initialization parity drifted");
+        const MatchInput input_a{MatchInputKind::tick, m1->state.last_sequence + 1u, 0x80u, 0x80u};
+        const auto r1 = step_match_heap(m1->state, input_a, *stage_mc);
+        const auto r2 = step_match_heap(m2->state, input_a, *stage_mc);
+        require(r1->unsupported == r2->unsupported && r1->state.demo_rng == r2->state.demo_rng &&
+                    serialize_runtime(r1->state, id_byte) == serialize_runtime(r2->state, id_byte),
+                "Multi-stage MatchRuntime step_match determinism drifted");
+    }
+}
+
+void test_rival_ai_invalid_bounds_and_session_atomicity(const EnduranceFixture& fx) {
+    auto ai = make_rival_ai_tables();
+
+    // 1. Out-of-range stage IDs (>= 34) leave ShotContent & ClassicFixtureCatalog untouched.
+    const auto before_stage = fx.match_content.data->selected_classic_stage;
+    for (std::uint8_t bad_stage : {std::uint8_t{34}, std::uint8_t{35}, std::uint8_t{255}}) {
+        expect_invalid([&] { (void)select_classic_fixture_content(*fx.match_content.data, bad_stage); },
+                       "Out-of-range stage >= 34 accepted by select_classic_fixture_content");
+        expect_invalid([&] { (void)select_classic_fixture_record(*fx.catalog, bad_stage); },
+                       "Out-of-range stage >= 34 accepted by select_classic_fixture_record");
+    }
+    require(fx.match_content.data->selected_classic_stage == before_stage,
+            "Failed select_classic_fixture_content mutated caller ShotContent");
+
+    // Missing required AI provider on select_classic_fixture_content rejects atomically.
+    {
+        auto incomplete = std::make_unique<ShotContent>(*fx.match_content.data);
+        incomplete->ai_field_choice.reset();
+        expect_invalid([&] { (void)select_classic_fixture_content(*incomplete, 0u); },
+                       "select_classic_fixture_content succeeded without ai_field_choice");
+        require(incomplete->selected_classic_stage == before_stage && !incomplete->ai_field_choice.has_value(),
+                "Failed select_classic_fixture_content mutated incomplete ShotContent");
+    }
+
+    // 2. Keeper AI bounds: bad player_id, bad team_id, bad route, type < 35, corrupt profile row.
+    ai->keeper.team_id = 10u;
+    expect_invalid([&] {
+        (void)choose_opponent_keeper_action(FieldPlayerRecord{10u, 35u, 0u, 0u, 1u}, ai->profiles, 0u, 0u, ai->keeper);
+    }, "Non-keeper slot 10 accepted by choose_opponent_keeper_action");
+    expect_invalid([&] {
+        (void)choose_opponent_keeper_action(FieldPlayerRecord{11u, 34u, 0u, 0u, 1u}, ai->profiles, 0u, 0u, ai->keeper);
+    }, "Out-of-range keeper type 34 accepted by choose_opponent_keeper_action");
+    expect_invalid([&] {
+        (void)choose_opponent_keeper_action(FieldPlayerRecord{11u, 35u, 0u, 0u, 1u}, ai->profiles, 2u, 0u, ai->keeper);
+    }, "Unsupported route 2 accepted by choose_opponent_keeper_action");
+    expect_invalid([&] {
+        (void)choose_opponent_keeper_action(FieldPlayerRecord{11u, 35u, 0u, 0u, 1u}, ai->profiles, 5u, 0u, ai->keeper);
+    }, "Out-of-range route 5 accepted by choose_opponent_keeper_action");
+    {
+        auto corrupt_keeper = std::make_unique<AiKeeperContent>(ai->keeper);
+        corrupt_keeper->profile_rows[0][0] = 99u; // >= rows.size() (11)
+        expect_invalid([&] {
+            (void)choose_opponent_keeper_action(
+                FieldPlayerRecord{11u, 35u, 0u, 0u, 1u}, ai->profiles, 0u, 0u, *corrupt_keeper);
+        }, "Corrupt keeper profile row >= 11 accepted");
+    }
+
+    // 3. Field / Area / Goal-area / Pass-defense AI invalid actor, OOB coordinates, and corrupt tables.
+    expect_invalid([&] {
+        (void)choose_ai_field_candidate(0u, 0u, 0u, 120u, 124u, 0u, ai->field);
+    }, "Type 0 accepted by choose_ai_field_candidate");
+    expect_invalid([&] {
+        (void)choose_ai_field_candidate(35u, 0u, 0u, 20u, 124u, 0u, ai->field);
+    }, "Out-of-field x=20 accepted by choose_ai_field_candidate");
+    expect_invalid([&] {
+        (void)choose_generic_ai_field_candidate(11u, 0u, 0u, 120u, 124u, 0u, ai->profiles, ai->field);
+    }, "Keeper ID 11 accepted by choose_generic_ai_field_candidate");
+    expect_invalid([&] {
+        (void)choose_ai_area_action(37u, 0u, 0u, 52u, 124u, 0u, ai->area); // row 2 = candidate 2
+    }, "Candidate 2 accepted by choose_ai_area_action");
+    expect_invalid([&] {
+        (void)plan_ai_area_action(35u, 0u, 0u, 11u, 52u, 124u, 0u, 0u, 1u, ai->teammates, ai->area);
+    }, "Invalid carrier 11 accepted by plan_ai_area_action");
+    expect_invalid([&] {
+        (void)plan_ai_area_action(35u, 0u, 0u, 18u, 52u, 124u, 0u, 0u, 3u, ai->teammates, ai->area);
+    }, "Invalid ball_variant 3 accepted by plan_ai_area_action");
+    expect_invalid([&] {
+        (void)choose_ordinary_ai_pass_defense(0u, 0u, 0u, 108u, 124u, 0u, 0u, ai->home_types, ai->pass_def);
+    }, "Type 0 accepted by choose_ordinary_ai_pass_defense");
+    {
+        auto corrupt_area = std::make_unique<AiAreaChoiceContent>(ai->area);
+        corrupt_area->profile_rows[0] = 99u; // >= rows.size()
+        expect_invalid([&] {
+            (void)choose_ai_area_candidate(35u, 0u, 0u, 52u, 124u, 0u, *corrupt_area);
+        }, "Corrupt area profile row accepted");
+    }
+
+    // 4. PhaseSessionState & MatchRuntimeState byte-for-byte atomicity on rejected AI/step operations.
+    auto dk_src = make_rival_direct_keeper_source();
+    const auto dk_bytes_before = serialize_session(*dk_src);
+    expect_invalid([&] {
+        (void)choose_classic_direct_keeper_ai(*dk_src, ShotContent{});
+    }, "choose_classic_direct_keeper_ai succeeded with empty ShotContent");
+    expect_invalid([&] {
+        (void)choose_classic_field_attack(*dk_src, ShotContent{});
+    }, "choose_classic_field_attack succeeded with empty ShotContent");
+    require(serialize_session(*dk_src) == dk_bytes_before,
+            "Rejected AI chooser mutated input PhaseSessionState bytes");
+
+    auto corrupt_dk = std::make_unique<PhaseSessionState>(*dk_src);
+    corrupt_dk->current.field.ball_owner = 0u; // invalid owner for side=11
+    expect_invalid([&] {
+        (void)choose_classic_direct_keeper_ai(*corrupt_dk, *fx.match_content.data);
+    }, "choose_classic_direct_keeper_ai accepted invalid ball_owner 0");
+    require(corrupt_dk->current.field.ball_owner == 0u &&
+                corrupt_dk->phase == FieldSessionPhase::direct_keeper_entry,
+            "Rejected corrupt direct-keeper session mutated state");
+
+    auto stage_mc = std::make_unique<MatchContent>(fx.match_content);
+    stage_mc->data = select_classic_fixture_content(*fx.match_content.data, 0u);
+    auto cfg = std::make_unique<MatchConfig>();
+    cfg->mode = MatchTimingMode::provisional_demo;
+    cfg->seed = 47u;
+    cfg->initial = *dk_src;
+    cfg->retained_defense_action = dk_src->keeper_menu_action;
+    cfg->ball_fraction = MatchBallFraction{17u, 211u};
+    auto created = std::make_unique<MatchStepResult>(create_match(*cfg, *stage_mc));
+    require(!created->unsupported, "Match creation failed for stage 0 atomicity check");
+    auto invalid_rt = std::make_unique<MatchRuntimeState>(created->state);
+    const auto rt_before = serialize_runtime(*invalid_rt);
+    const auto rejected_step = step_match_heap(
+        *invalid_rt, {MatchInputKind::presentation_complete, invalid_rt->last_sequence + 1u, 0u, 0u}, *stage_mc);
+    require(rejected_step->unsupported && serialize_runtime(*invalid_rt) == rt_before &&
+                serialize_runtime(rejected_step->state) == rt_before,
+            "step_match did not reject wrong-kind input atomically");
+    const auto prev_seq = invalid_rt->last_sequence;
+    const auto prev_rng = invalid_rt->demo_rng;
+    invalid_rt->session.current.field.ball_cell = 250u; // corrupt cell >= 240
+    const auto corrupt_step = step_match_heap(
+        *invalid_rt, {MatchInputKind::tick, invalid_rt->last_sequence + 1u, 0u, 0u}, *stage_mc);
+    require(corrupt_step->unsupported && corrupt_step->state.session.current.field.ball_cell == 250u &&
+                corrupt_step->state.last_sequence == prev_seq && corrupt_step->state.demo_rng == prev_rng &&
+                invalid_rt->session.current.field.ball_cell == 250u &&
+                invalid_rt->last_sequence == prev_seq && invalid_rt->demo_rng == prev_rng,
+            "step_match did not reject corrupt ball_cell >= 240 atomically");
+}
+
 void run_all_checks() {
     auto fx = std::make_unique<EnduranceFixture>();
     std::vector<std::string> run_a_trace;
@@ -2197,6 +2726,8 @@ void run_all_checks() {
     test_consecutive_multimatch_campaign_replay_and_difficulty_endurance(*fx);
     test_set_piece_restarts_pass_distance_and_boundary_atomicity();
     test_field_duel_exhaustion_and_custom_ruleset_scaling_invariants();
+    test_rival_ai_field_area_decision_determinism(*fx);
+    test_rival_ai_invalid_bounds_and_session_atomicity(*fx);
 }
 
 } // namespace
