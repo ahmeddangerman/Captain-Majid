@@ -132,9 +132,9 @@ std::wstring_view classic_banner_text(ClassicBannerKind kind, ClassicLanguage la
     case ClassicBannerKind::choose_keeper_action:
         return pick(language, L"Choose a goalkeeper action", L"اختر تصدي الحارس", L"キーパーコマンド選択");
     case ClassicBannerKind::shot_placeholder:
-        return pick(language, L"Shot presentation placeholder", L"مشهد التسديدة (مؤقت)", L"シュート演出（仮）");
+        return pick(language, L"Shot preview (temp)", L"مشهد التسديدة (مؤقت)", L"シュート演出（仮）");
     case ClassicBannerKind::defender_placeholder:
-        return pick(language, L"Defender announcement placeholder", L"إعلان المدافع (مؤقت)", L"ディフェンダー表示（仮）");
+        return pick(language, L"Defender call (temp)", L"إعلان المدافع (مؤقت)", L"ディフェンダー表示（仮）");
     case ClassicBannerKind::goal:
         return pick(language, L"Goal!", L"هدف!", L"ゴール！");
     case ClassicBannerKind::halftime:
@@ -293,7 +293,7 @@ std::wstring_view classic_restart_option_text(bool tactics,ClassicLanguage langu
                      pick(language,L"Continue",L"متابعة",L"続ける");
 }
 std::wstring_view classic_restart_tactics_notice(ClassicLanguage language) {
-    return pick(language,L"This menu is not available yet.",L"هذه القائمة غير متاحة حاليًا.",L"このメニューはまだ利用できません。");
+    return pick(language,L"Menu not available yet.",L"القائمة غير متاحة حاليًا.",L"このメニューはまだ利用できません。");
 }
 std::wstring classic_restart_duel_text(std::uint8_t attack,std::uint8_t keeper,
                                      std::optional<std::uint8_t> result,ClassicLanguage language) {

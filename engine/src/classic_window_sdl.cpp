@@ -594,7 +594,7 @@ void load(Match& match,const Options& options) {
     } else if(match.story.is_story_enabled() && !options.watch && !options.render) {
         match.story.observe_match_state(match.state.session,match.stats,&match.audio_mixer);
     }
-    match.extras.push_highlight_frame(match.state);
+    match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
     if(options.save_browser) {
         match.extras.mutable_save_browser().open(match.extras,match.identity,match.language);
     } else if(options.replay_theater) {
@@ -1005,7 +1005,7 @@ void append_stats_lines(Panel& panel,const ClassicMatchStats& stats,ClassicLangu
     add_panel_line(panel,
         pick_wide(lang,L"Int ",L"\u0627\u0644\u062a\u062f\u062e\u0644\u0627\u062a ",L"\u30ab\u30c3\u30c8 ")+
             ltr_embed(ht.interceptions,rtl)+L"-"+ltr_embed(at.interceptions,rtl)+
-            L" Sp "+ltr_embed(ht.special_moves,rtl)+L"-"+ltr_embed(at.special_moves,rtl),
+            pick_wide(lang,L" Sp ",L" \u062E\u0627\u0635 ",L" \u7279\u6280 ")+ltr_embed(ht.special_moves,rtl)+L"-"+ltr_embed(at.special_moves,rtl),
         "Int "+std::to_string(ht.interceptions)+"-"+std::to_string(at.interceptions)+
             " Sp "+std::to_string(ht.special_moves)+"-"+std::to_string(at.special_moves));
 }
@@ -1110,9 +1110,9 @@ Panel tactics_panel_for(const Match& match) {
         add_panel_line(panel,
             classic_menu_item_text(
                 classic_roster_entry_text(ui.cursor_slot,classic_player_type_name(cur.type,lang,match.mod_manager.name_overrides(lang)),lang)+
-                L" Lv"+ltr_embed(cur.level,rtl)+L" ("+ltr_embed(cur.stamina,rtl)+L")",true,lang),
+                pick_wide(lang,L" Lv",L" \u0645.",L" Lv")+ltr_embed(cur.level,rtl)+L" ("+ltr_embed(cur.stamina,rtl)+L")",true,lang),
             "> #"+std::to_string(ui.cursor_slot)+" T"+std::to_string(cur.type)+" Lv"+std::to_string(cur.level));
-        add_panel_line(panel,pick_wide(lang,L"Z:Select/Swap Tab:Next X:Back",L"Z:\u0627\u062e\u062a\u064a\u0627\u0631/\u062a\u0628\u062f\u064a\u0644 Tab:\u0627\u0644\u062a\u0627\u0644\u064a X:\u0639\u0648\u062f\u0629",L"Z:\u9078\u629e/\u5165\u66ff Tab:\u6b21\u3078 X:\u623b\u308b"),"Z:Select/Swap Tab:Next X:Back");
+        add_panel_line(panel,pick_wide(lang,L"Z:Swap Tab:Next X:Back",L"Z:\u062a\u0628\u062f\u064a\u0644 Tab:\u0627\u0644\u062a\u0627\u0644\u064a X:\u0639\u0648\u062f\u0629",L"Z:\u5165\u66ff Tab:\u6b21\u3078 X:\u623b\u308b"),"Z:Select/Swap Tab:Next X:Back");
     } else {
         add_panel_line(panel,
             pick_wide(lang,L"[3/3] Substitutions",L"[3/3] \u0627\u0644\u062a\u0628\u062f\u064a\u0644\u0627\u062a",L"[3/3] \u9078\u624b\u4ea4\u4ee3"),
@@ -1125,7 +1125,7 @@ Panel tactics_panel_for(const Match& match) {
         add_panel_line(panel,
             classic_menu_item_text(
                 classic_roster_entry_text(static_cast<std::uint8_t>(ui.bench_cursor+1u),classic_player_type_name(b.type,lang,match.mod_manager.name_overrides(lang)),lang)+
-                L" St"+ltr_embed(b.stamina,rtl),ui.selecting_bench,lang),
+                pick_wide(lang,L" St",L" \u0644\u064A\u0627\u0642\u0629 ",L" \u30AC\u30C3\u30C4")+ltr_embed(b.stamina,rtl),ui.selecting_bench,lang),
             std::string(ui.selecting_bench?">B":" B")+std::to_string(ui.bench_cursor)+" T"+std::to_string(b.type)+" St"+std::to_string(b.stamina));
         const std::uint8_t active_slot=ui.selecting_bench
             ? (ui.bench_cursor>=kClassicOutfieldBenchCount ? std::uint8_t{0} : ui.cursor_slot)
@@ -1233,7 +1233,7 @@ Panel panel_for(const Match& match) {
             if(match.flow.summary && match.flow.summary->penalties) {
                 const auto& pk=*match.flow.summary->penalties;
                 add_panel_line(panel,
-                    L"PK "+ltr_embed(pk.home_scored,rtl)+L" - "+ltr_embed(pk.away_scored,rtl),
+                    std::wstring(pick_wide(lang,L"PK ",L"\u062A\u0631\u062C\u064A\u062D ",L"PK\u6226 "))+ltr_embed(pk.home_scored,rtl)+L" - "+ltr_embed(pk.away_scored,rtl),
                     "PK "+std::to_string(pk.home_scored)+" - "+std::to_string(pk.away_scored));
             }
             append_stats_lines(panel,match.stats,lang);
@@ -1265,7 +1265,7 @@ Panel panel_for(const Match& match) {
         if(match.flow.summary && match.flow.summary->penalties) {
             const auto& pk=*match.flow.summary->penalties;
             add_panel_line(panel,
-                L"PK "+ltr_embed(pk.home_scored,rtl)+L" - "+ltr_embed(pk.away_scored,rtl),
+                std::wstring(pick_wide(lang,L"PK ",L"\u062A\u0631\u062C\u064A\u062D ",L"PK\u6226 "))+ltr_embed(pk.home_scored,rtl)+L" - "+ltr_embed(pk.away_scored,rtl),
                 "PK "+std::to_string(pk.home_scored)+" - "+std::to_string(pk.away_scored));
         }
         append_stats_lines(panel,match.stats,lang);
@@ -1338,7 +1338,11 @@ Panel panel_for(const Match& match) {
                 const auto action=session.area_defense->actions[cursor];
                 const auto found=std::find(choices->begin(),choices->end(),action);
                 add_menu_lines(panel,*choices,action==255 ? std::nullopt : std::optional<unsigned>(static_cast<unsigned>(found-choices->begin())),lang,
-                    [](unsigned value){return value==255 ? std::wstring(L"Unavailable") : L"Action "+std::to_wstring(value);});
+                    [lang,rtl](unsigned value){
+                        return value==255
+                            ? std::wstring(pick_wide(lang,L"Unavailable",L"\u063A\u064A\u0631 \u0645\u062A\u0627\u062D",L"\u9078\u629E\u4E0D\u53EF"))
+                            : std::wstring(pick_wide(lang,L"Action ",L"\u0625\u062C\u0631\u0627\u0621 ",L"\u884C\u52D5 "))+ltr_embed(value,rtl);
+                    });
             }
         }
     } else if(phase==FieldSessionPhase::field_contact_pending && state.defense_menu &&
@@ -1832,9 +1836,12 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const auto wmsg=std::wstring(plabel)+L" - "+classic_player_slot_text(outcome->player_number,match.language);
             const std::string amsg=std::string(outcome->kind==PassOutcomeKind::intercepted ? "Pass intercepted - Player " : "Pass received - Player ")+
                                    std::to_string(outcome->player_number);
-            fill(renderer,26,675,390,29,gold);
-            fill(renderer,26,675,3,29,outcome->home_team ? home : away);
-            cache.draw_label(renderer,wmsg,amsg,38,679,370,22,15,ink,true,rtl,false,false);
+            const int toast_x=rtl ? (width-26-390) : 26;
+            const int bar_x=rtl ? (toast_x+390-3) : toast_x;
+            const int text_x=rtl ? (toast_x+8) : (toast_x+12);
+            fill(renderer,toast_x,675,390,29,gold);
+            fill(renderer,bar_x,675,3,29,outcome->home_team ? home : away);
+            cache.draw_label(renderer,wmsg,amsg,text_x,679,370,22,15,ink,true,rtl,false,false);
         }
         return;
     }
@@ -2029,7 +2036,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
         if(!box.status_badge.empty()) {
             const int badge_x=box.right_to_left ? text_left : (text_right-140);
-            cache.draw_label(renderer,box.status_badge,"AUTO",badge_x,by+10,140,20,13,paper,true,!box.right_to_left,false,false);
+            cache.draw_label(renderer,box.status_badge,"AUTO",badge_x,by+10,140,20,13,paper,true,box.right_to_left,false,false);
         }
         cache.draw_label(renderer,box.body_with_indicator,"Story dialogue",text_left,by+36,text_w,box.waiting_for_choice ? 46 : 74,16,paper,false,box.right_to_left,false,true);
         if(box.waiting_for_choice && !box.choice_labels.empty()) {
@@ -2040,7 +2047,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 cache.draw_label(renderer,classic_menu_item_text(box.choice_labels[i],selected,match.language),"Choice",cx,by+86,col_w-6,22,15,selected?gold:paper,selected,box.right_to_left,false,false);
             }
         }
-        cache.draw_label(renderer,box.controls_hint,"Z Next | F4 Auto | Tab Speed | X Skip",text_left,by+bh-22,text_w,16,12,paper,false,!box.right_to_left,false,false);
+        cache.draw_label(renderer,box.controls_hint,"Z Next | F4 Auto | Tab Speed | X Skip",text_left,by+bh-22,text_w,16,12,paper,false,box.right_to_left,false,false);
     }
     if(match.extras.frontend_active()) {
         const auto& shell=match.extras.frontend_shell();
@@ -2296,9 +2303,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if(match.extras.is_rewinding()) {
         const auto rbadge=pick_wide(match.language,L"INSTANT REPLAY",L"\u0625\u0639\u0627\u062F\u0629 \u0641\u0648\u0631\u064A\u0629",L"\u30EA\u30D7\u30EC\u30A4");
-        fill(renderer,pitch.x+pitch.w-162,pitch.y+8,154,24,ink);
-        outline(renderer,{pitch.x+pitch.w-162,pitch.y+8,154,24},gold);
-        cache.draw_label(renderer,rbadge,"REPLAY",pitch.x+pitch.w-156,pitch.y+11,142,18,13,gold,true,false,true,false);
+        const int rbx=rtl ? (pitch.x+8) : (pitch.x+pitch.w-162);
+        fill(renderer,rbx,pitch.y+8,154,24,ink);
+        outline(renderer,{rbx,pitch.y+8,154,24},gold);
+        cache.draw_label(renderer,rbadge,"REPLAY",rtl ? (pitch.x+14) : (pitch.x+pitch.w-156),pitch.y+11,142,18,13,gold,true,rtl,true,false);
     }
     if((paused && !match.story.active() && !match.extras.frontend_active() &&
         !match.extras.save_browser().active() && !match.extras.replay_theater().active() &&
@@ -2395,9 +2403,14 @@ void render_check(const Options& options,const Match& match) {
     if(!renderer)throw std::runtime_error(SDL_GetError());
     ClassicSdlRenderCache cache{};
     draw(renderer.get(),options.width,match,true,{},false,cache);
-    apply_sdl_shader_overlay(renderer.get(),options.width,height,match.extras);
     cache.reset();
     SDL_RenderPresent(renderer.get());
+    if(!match.extras.is_shader_passthrough()) {
+        if(SDL_MUSTLOCK(surface.get()))SDL_LockSurface(surface.get());
+        match.extras.apply_shader_to_bgra32(
+            static_cast<std::uint8_t*>(surface->pixels),surface->w,surface->h,surface->pitch);
+        if(SDL_MUSTLOCK(surface.get()))SDL_UnlockSurface(surface.get());
+    }
     // Keep CRT FILE handles inside this executable. SDL may use a different CRT.
     std::vector<unsigned char> bytes(static_cast<std::size_t>(options.width)*height*4+256);
     SdlPtr<SDL_RWops,SDL_FreeRW> stream(SDL_RWFromMem(bytes.data(),static_cast<int>(bytes.size())),SDL_FreeRW);
@@ -2778,7 +2791,7 @@ int play(const Options& options,Match& match) {
                         match.stats=ClassicMatchStats{};
                         match.seen_story_cutscene=0;
                         sync_telemetry_on_load(match);
-                        match.extras.push_highlight_frame(match.state);
+                        match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
                         clear_classic_sdl_keys(match,input);
                         ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
                         redraw=true;
@@ -2925,7 +2938,7 @@ int play(const Options& options,Match& match) {
                                     match.stats=ClassicMatchStats{};
                                     match.seen_story_cutscene=0;
                                     sync_telemetry_on_load(match);
-                                    match.extras.push_highlight_frame(match.state);
+                                    match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
                                     if(act.kind==agy::ShellActionKind::StartNewCampaign) {
                                         match.extras.mutable_campaign_loop().open_pre_match_intro(
                                             match.extras.selected_campaign_stage(),
@@ -3084,7 +3097,7 @@ int play(const Options& options,Match& match) {
                                 message=std::string("Play stopped: ")+capability_name(*result.unsupported);
                                 detail=std::move(result.diagnostic);
                             } else {
-                                match.extras.push_highlight_frame(match.state);
+                                match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
                                 match.audio_router.observe(match.state,result.pass_outcome,match.audio_mixer);
                                 match.story.observe_match_state(match.state.session,match.stats,&match.audio_mixer);
                                 match.extras.mutable_campaign_loop().observe_match_state(

@@ -382,7 +382,9 @@ public:
         live_restore_ = std::make_unique<MatchRuntimeState>(live_state);
         status_message_.clear();
 
-        const std::uint64_t now_utc = static_cast<std::uint64_t>(std::time(nullptr));
+        const std::uint64_t now_utc = !frame_timestamps.empty() && frame_timestamps.back() != 0u
+            ? frame_timestamps.back()
+            : static_cast<std::uint64_t>(std::time(nullptr));
         const auto frame_ts = [&](std::size_t idx) -> std::uint64_t {
             if (idx < frame_timestamps.size() && frame_timestamps[idx] != 0u) {
                 return frame_timestamps[idx];
@@ -2888,7 +2890,9 @@ inline ClassicPostMatchCampaignSummary build_classic_post_match_campaign_summary
             if (i > 0u) {
                 names += L", ";
             }
-            names += out.level_ups[i].first + L" Lv" + classic_campaign_rtl_num(out.level_ups[i].second, rtl);
+            names += out.level_ups[i].first + L" " +
+                     std::wstring(ClassicHostOfflineExtras::extras_pick(lang, L"Lv", L"\u0645.", L"Lv")) +
+                     classic_campaign_rtl_num(out.level_ups[i].second, rtl);
         }
         if (out.level_ups.size() > shown) {
             names += L" +" + classic_campaign_rtl_num(static_cast<unsigned>(out.level_ups.size() - shown), rtl);
@@ -3184,7 +3188,7 @@ inline std::wstring ClassicModBrowserOverlay::format_layers_line(const ClassicMo
         if (key == "Audio") return ClassicHostOfflineExtras::extras_pick(lang, L"Audio", L"\u0635\u0648\u062A", L"\u97F3\u58F0");
         if (key == "Rules") return ClassicHostOfflineExtras::extras_pick(lang, L"Rules", L"\u0642\u0648\u0627\u0639\u062F", L"\u30EB\u30FC\u30EB");
         if (key == "Sprites") return ClassicHostOfflineExtras::extras_pick(lang, L"Sprites", L"\u0631\u0633\u0648\u0645", L"\u30B9\u30D7\u30E9\u30A4\u30C8");
-        return L"Layer";
+        return ClassicHostOfflineExtras::extras_pick(lang, L"Layer", L"\u0637\u0628\u0642\u0629", L"\u30EC\u30A4\u30E4\u30FC");
     };
     std::wstring prefix(ClassicHostOfflineExtras::extras_pick(
         lang, L"Layers: ", L"\u0627\u0644\u0637\u0628\u0642\u0627\u062A: ", L"\u30EC\u30A4\u30E4\u30FC: "));
@@ -3516,7 +3520,8 @@ inline ClassicDuelActionOverlay::Snapshot ClassicDuelActionOverlay::build_snapsh
         actor.name = (p.type != 0u)
             ? classic_player_type_name(p.type, lang, custom_names)
             : classic_player_slot_text(slot, lang);
-        actor.lv_label = L"Lv" + classic_campaign_rtl_num(actor.level, rtl);
+        actor.lv_label = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Lv", L"\u0645.", L"Lv")) + classic_campaign_rtl_num(actor.level, rtl);
         actor.guts_label = std::wstring(ClassicHostOfflineExtras::extras_pick(
             lang, L"Guts ", L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 ", L"\u30AC\u30C3\u30C4 ")) +
             classic_campaign_rtl_num(actor.stamina, rtl);
