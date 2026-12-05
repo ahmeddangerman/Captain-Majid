@@ -340,6 +340,36 @@ struct ClassicClockHudView {
     std::wstring badge_label{};
 };
 
+inline std::uint8_t classic_campaign_cup_index(std::uint8_t stage_zero_based) noexcept {
+    if (stage_zero_based <= 5u) return 0u;
+    if (stage_zero_based <= 12u) return 1u;
+    if (stage_zero_based <= 18u) return 2u;
+    if (stage_zero_based <= 25u) return 3u;
+    return 4u;
+}
+
+struct ClassicCampaignCupStep {
+    std::uint8_t cup_index = 0u;
+    bool completed = false;
+    bool active = false;
+    std::wstring label{};
+};
+
+struct ClassicCampaignCupStepperView {
+    bool right_to_left = false;
+    std::uint8_t active_cup_index = 0u;
+    std::uint8_t stage_zero_based = 0u;
+    bool campaign_completed = false;
+    std::array<ClassicCampaignCupStep, 5> steps{};
+};
+
+struct ClassicAudioStatusPill {
+    bool active = false;
+    bool muted = false;
+    std::wstring label{};
+    std::wstring settings_mix_summary{};
+};
+
 class ClassicGoalAtmosphereFx {
 public:
     static constexpr unsigned kDefaultFlashTicks = 28u;
@@ -2182,6 +2212,18 @@ public:
     bool preview_urgent_clock() const noexcept { return preview_urgent_clock_; }
     void set_preview_urgent_clock(bool enabled) noexcept { preview_urgent_clock_ = enabled; }
 
+    bool preview_muted() const noexcept { return preview_muted_; }
+    void set_preview_muted(bool enabled) noexcept { preview_muted_ = enabled; }
+
+    ClassicCampaignCupStepperView build_campaign_cup_stepper(
+        std::uint8_t stage_zero_based,
+        bool campaign_completed,
+        ClassicLanguage lang) const;
+
+    ClassicAudioStatusPill build_audio_status_pill(
+        const ClassicAudioMixer& mixer,
+        ClassicLanguage lang) const;
+
     ClassicGoalAtmosphereFx& goal_fx() noexcept { return goal_fx_; }
     const ClassicGoalAtmosphereFx& goal_fx() const noexcept { return goal_fx_; }
 
@@ -2380,6 +2422,7 @@ private:
     bool preview_pass_target_ = false;
     bool preview_period_banner_ = false;
     bool preview_urgent_clock_ = false;
+    bool preview_muted_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
     ClassicHostCustomKeybinds custom_keybinds_{};
     ClassicHostAudioSettings audio_settings_{};
@@ -3113,6 +3156,82 @@ inline std::wstring_view classic_campaign_act_label(std::uint8_t act, ClassicLan
         return ClassicHostOfflineExtras::extras_pick(
             lang, L"World Youth", L"\u0628\u0637\u0648\u0644\u0629 \u0627\u0644\u0639\u0627\u0644\u0645", L"\u30EF\u30FC\u30EB\u30C9\u30E6\u30FC\u30B9");
     }
+}
+
+inline std::wstring_view classic_campaign_cup_label(std::uint8_t cup_index, ClassicLanguage lang) noexcept {
+    switch (cup_index) {
+    case 0:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"Rio Cup", L"\u0643\u0623\u0633 \u0631\u064A\u0648", L"\u30EA\u30AA\u30AB\u30C3\u30D7");
+    case 1:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"High School", L"\u0627\u0644\u0645\u062F\u0627\u0631\u0633", L"\u9AD8\u6821\u5927\u4F1A");
+    case 2:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"Nationals", L"\u0627\u0644\u0648\u0637\u0646\u064A\u0629", L"\u5168\u56FD\u5927\u4F1A");
+    case 3:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"Europe Tour", L"\u062C\u0648\u0644\u0629 \u0623\u0648\u0631\u0648\u0628\u0627", L"\u6B27\u5DDE\u9060\u5F81");
+    case 4:
+    default:
+        return ClassicHostOfflineExtras::extras_pick(
+            lang, L"World Youth", L"\u0627\u0644\u0639\u0627\u0644\u0645", L"\u30EF\u30FC\u30EB\u30C9");
+    }
+}
+
+inline ClassicCampaignCupStepperView ClassicHostOfflineExtras::build_campaign_cup_stepper(
+    std::uint8_t stage_zero_based,
+    bool campaign_completed,
+    ClassicLanguage lang) const {
+    ClassicCampaignCupStepperView out{};
+    const std::uint8_t clamped = std::min<std::uint8_t>(stage_zero_based, 33u);
+    const std::uint8_t active_cup = classic_campaign_cup_index(clamped);
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.stage_zero_based = clamped;
+    out.active_cup_index = active_cup;
+    out.campaign_completed = campaign_completed;
+    for (std::size_t col = 0u; col < 5u; ++col) {
+        const std::uint8_t cup_idx = rtl
+            ? static_cast<std::uint8_t>(4u - col)
+            : static_cast<std::uint8_t>(col);
+        out.steps[col].cup_index = cup_idx;
+        out.steps[col].completed = campaign_completed || (cup_idx < active_cup);
+        out.steps[col].active = (!campaign_completed) && (cup_idx == active_cup);
+        out.steps[col].label = std::wstring(classic_campaign_cup_label(cup_idx, lang));
+    }
+    return out;
+}
+
+inline ClassicAudioStatusPill ClassicHostOfflineExtras::build_audio_status_pill(
+    const ClassicAudioMixer& mixer,
+    ClassicLanguage lang) const {
+    ClassicAudioStatusPill out{};
+    const bool is_muted = mixer.is_muted() || preview_muted_;
+    out.muted = is_muted;
+    out.active = is_muted;
+    if (is_muted) {
+        out.label = std::wstring(extras_pick(
+            lang, L"Muted", L"\u0645\u0643\u062A\u0648\u0645", L"\u30DF\u30E5\u30FC\u30C8"));
+    }
+    const bool rtl = is_classic_rtl(lang);
+    const int bgm_pct = std::clamp(static_cast<int>(mixer.bgm_volume() * 100.0f + 0.5f), 0, 100);
+    const int sfx_pct = std::clamp(static_cast<int>(mixer.sfx_volume() * 100.0f + 0.5f), 0, 100);
+    const auto fmt_pct = [&](int pct) -> std::wstring {
+        const std::wstring s = std::to_wstring(pct) + L"%";
+        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    };
+    const std::wstring prefix = std::wstring(extras_pick(
+        lang, L"Audio Mix: ", L"\u0645\u0632\u062C \u0627\u0644\u0635\u0648\u062A: ", L"\u97F3\u91CF\u8A2D\u5B9A: "));
+    const std::wstring bgm_lbl = std::wstring(extras_pick(
+        lang, L"BGM ", L"\u0627\u0644\u0645\u0648\u0633\u064A\u0642\u0649 ", L"\u97F3\u697D "));
+    const std::wstring sfx_lbl = std::wstring(extras_pick(
+        lang, L"SFX ", L"\u0627\u0644\u0645\u0624\u062B\u0631\u0627\u062A ", L"\u52B9\u679C\u97F3 "));
+    const std::wstring state_lbl = std::wstring(is_muted
+        ? extras_pick(lang, L"Muted (M)", L"\u0645\u0643\u062A\u0648\u0645 (\u202AM\u202C)", L"\u30DF\u30E5\u30FC\u30C8 (M)")
+        : extras_pick(lang, L"Active (M Mute)", L"\u0646\u0634\u0637 (\u202AM\u202C \u0643\u062A\u0645)", L"\u6709\u52B9 (M \u6D88\u97F3)"));
+    out.settings_mix_summary = prefix + bgm_lbl + fmt_pct(bgm_pct) + L" \u00B7 " + sfx_lbl + fmt_pct(sfx_pct) + L" \u00B7 " + state_lbl;
+    return out;
 }
 
 inline std::wstring classic_campaign_rtl_num(unsigned value, bool rtl) {

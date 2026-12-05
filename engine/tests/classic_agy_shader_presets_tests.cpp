@@ -1788,6 +1788,84 @@ void test_block36_match_atmosphere_and_hud_polish() {
     CHECK(!fx.active());
 }
 
+void test_block38_cup_stepper_and_audio_mute_polish() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+
+    // 1. 5-cup boundary mapping across the 34-stage campaign.
+    CHECK(captain::classic_campaign_cup_index(0u) == 0u);
+    CHECK(captain::classic_campaign_cup_index(5u) == 0u);
+    CHECK(captain::classic_campaign_cup_index(6u) == 1u);
+    CHECK(captain::classic_campaign_cup_index(12u) == 1u);
+    CHECK(captain::classic_campaign_cup_index(13u) == 2u);
+    CHECK(captain::classic_campaign_cup_index(18u) == 2u);
+    CHECK(captain::classic_campaign_cup_index(19u) == 3u);
+    CHECK(captain::classic_campaign_cup_index(25u) == 3u);
+    CHECK(captain::classic_campaign_cup_index(26u) == 4u);
+    CHECK(captain::classic_campaign_cup_index(33u) == 4u);
+
+    // 2. LTR vs RTL mirroring and mid-campaign progress flags (stage 20 -> Europe Tour, cup index 3).
+    const auto ltr_mid = extras.build_campaign_cup_stepper(20u, false, captain::ClassicLanguage::english);
+    CHECK(!ltr_mid.right_to_left);
+    CHECK(ltr_mid.active_cup_index == 3u);
+    CHECK(ltr_mid.steps[0].cup_index == 0u && ltr_mid.steps[0].completed && !ltr_mid.steps[0].active);
+    CHECK(ltr_mid.steps[1].cup_index == 1u && ltr_mid.steps[1].completed && !ltr_mid.steps[1].active);
+    CHECK(ltr_mid.steps[2].cup_index == 2u && ltr_mid.steps[2].completed && !ltr_mid.steps[2].active);
+    CHECK(ltr_mid.steps[3].cup_index == 3u && !ltr_mid.steps[3].completed && ltr_mid.steps[3].active);
+    CHECK(ltr_mid.steps[4].cup_index == 4u && !ltr_mid.steps[4].completed && !ltr_mid.steps[4].active);
+    CHECK(ltr_mid.steps[0].label == L"Rio Cup");
+    CHECK(ltr_mid.steps[3].label == L"Europe Tour");
+    CHECK(ltr_mid.steps[4].label == L"World Youth");
+
+    const auto rtl_mid = extras.build_campaign_cup_stepper(20u, false, captain::ClassicLanguage::arabic);
+    CHECK(rtl_mid.right_to_left);
+    CHECK(rtl_mid.active_cup_index == 3u);
+    CHECK(rtl_mid.steps[0].cup_index == 4u && !rtl_mid.steps[0].completed && !rtl_mid.steps[0].active);
+    CHECK(rtl_mid.steps[1].cup_index == 3u && !rtl_mid.steps[1].completed && rtl_mid.steps[1].active);
+    CHECK(rtl_mid.steps[2].cup_index == 2u && rtl_mid.steps[2].completed && !rtl_mid.steps[2].active);
+    CHECK(rtl_mid.steps[3].cup_index == 1u && rtl_mid.steps[3].completed && !rtl_mid.steps[3].active);
+    CHECK(rtl_mid.steps[4].cup_index == 0u && rtl_mid.steps[4].completed && !rtl_mid.steps[4].active);
+    for (const auto& s : rtl_mid.steps) {
+        CHECK(!s.label.empty());
+    }
+
+    const auto ja_done = extras.build_campaign_cup_stepper(33u, true, captain::ClassicLanguage::japanese);
+    CHECK(!ja_done.right_to_left);
+    CHECK(ja_done.campaign_completed);
+    for (std::size_t idx = 0u; idx < 5u; ++idx) {
+        CHECK(ja_done.steps[idx].cup_index == idx);
+        CHECK(ja_done.steps[idx].completed && !ja_done.steps[idx].active);
+        CHECK(!ja_done.steps[idx].label.empty());
+    }
+
+    // 3. Quick mute indicator pill & Settings audio status badge across live mute and --preview-muted.
+    captain::ClassicAudioMixer mixer;
+    mixer.set_bgm_volume(0.8f);
+    mixer.set_sfx_volume(0.6f);
+    mixer.set_muted(false);
+    const auto pill_live = extras.build_audio_status_pill(mixer, captain::ClassicLanguage::english);
+    CHECK(!pill_live.active && !pill_live.muted && pill_live.label.empty());
+    CHECK(pill_live.settings_mix_summary.find(L"80%") != std::wstring::npos);
+    CHECK(pill_live.settings_mix_summary.find(L"60%") != std::wstring::npos);
+
+    mixer.set_muted(true);
+    const auto pill_muted_en = extras.build_audio_status_pill(mixer, captain::ClassicLanguage::english);
+    const auto pill_muted_ar = extras.build_audio_status_pill(mixer, captain::ClassicLanguage::arabic);
+    const auto pill_muted_ja = extras.build_audio_status_pill(mixer, captain::ClassicLanguage::japanese);
+    CHECK(pill_muted_en.active && pill_muted_en.muted && pill_muted_en.label == L"Muted");
+    CHECK(pill_muted_ar.active && pill_muted_ar.muted && pill_muted_ar.label == L"\u0645\u0643\u062A\u0648\u0645");
+    CHECK(pill_muted_ja.active && pill_muted_ja.muted && pill_muted_ja.label == L"\u30DF\u30E5\u30FC\u30C8");
+    CHECK(!pill_muted_ar.settings_mix_summary.empty() && !pill_muted_ja.settings_mix_summary.empty());
+
+    mixer.set_muted(false);
+    extras.set_preview_muted(true);
+    const auto pill_preview = extras.build_audio_status_pill(mixer, captain::ClassicLanguage::english);
+    CHECK(pill_preview.active && pill_preview.muted && pill_preview.label == L"Muted");
+    extras.set_preview_muted(false);
+    CHECK(!extras.build_audio_status_pill(mixer, captain::ClassicLanguage::english).active);
+}
+
 } // namespace
 
 int main() {
@@ -1811,6 +1889,7 @@ int main() {
         test_duel_action_overlay_and_34stage_campaign_loop();
         test_block34_live_playtest_polish();
         test_block36_match_atmosphere_and_hud_polish();
+        test_block38_cup_stepper_and_audio_mute_polish();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
