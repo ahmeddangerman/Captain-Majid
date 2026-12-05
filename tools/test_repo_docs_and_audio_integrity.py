@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -22,6 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from tools import classic_creator_studio as studio  # noqa: E402
 from tools import classic_mod_validator as validator  # noqa: E402
 from tools import verify_all_offline as offline  # noqa: E402
 
@@ -259,6 +262,111 @@ class RepoDocsAndAudioIntegrityTests(unittest.TestCase):
             [],
             f"Forbidden ROM/RAM/dump/binary files tracked in git: {forbidden_hits}",
         )
+
+    def test_studio_assigned_audio_pack_loads_in_both_hosts(self) -> None:
+        suffix = ".exe" if os.name == "nt" else ""
+        sdl_exe = BUILD_DIR / f"captain-classic-sdl{suffix}"
+        win_exe = BUILD_DIR / f"captain-match-window{suffix}"
+        rt_exe = BUILD_DIR / f"match-runtime-tests{suffix}"
+        lab_exe = BUILD_DIR / f"captain-match-lab{suffix}"
+
+        if not (sdl_exe.is_file() and win_exe.is_file() and rt_exe.is_file() and lab_exe.is_file()):
+            self.skipTest(f"Host or runtime/lab binaries missing in {BUILD_DIR}")
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(22050)
+            wf.writeframes(b"\x00\x20\x00\xe0" * 200)
+        wav_bytes = buf.getvalue()
+
+        with tempfile.TemporaryDirectory(prefix="captain_studio_audio_e2e_") as tmp:
+            work = Path(tmp)
+            tmp_kit = work / "mod_kit_audio"
+            shutil.copytree(REPO_ROOT / "examples" / "classic_mod_kit", tmp_kit)
+            tmp_audio_dir = tmp_kit / "audio_pack"
+            assigned = studio.assign_audio_event_wav(
+                tmp_audio_dir,
+                "crowd_goal_cheer",
+                wav_bytes,
+                target_rel_path="goal_cheer_synth.wav",
+            )
+            self.assertTrue(assigned["ok"])
+
+            audio_check = studio.validate_audio_pack_files(tmp_audio_dir)
+            self.assertTrue(audio_check["valid"], f"Audio dir invalid: {audio_check['errors']}")
+            mod_check = validator.validate_pack(tmp_kit)
+            self.assertTrue(mod_check.get("valid"), f"Mod kit validator failed: {mod_check}")
+            self.assertEqual(mod_check.get("errors"), [])
+
+            pack = work / "syn.cmjpack"
+            pack.write_bytes(offline.synthetic_pack())
+            sess = work / "syn.cmjsession"
+            save = work / "syn.cmjmatch"
+            subprocess.run(
+                [str(rt_exe), "--write-synthetic-pass-target", str(sess)],
+                check=True,
+                capture_output=True,
+                timeout=20,
+            )
+            raw_sess = bytearray(sess.read_bytes())
+            field_idx = raw_sess.find(b"CMJFIELD1")
+            if field_idx >= 0:
+                struct.pack_into("<BBH", raw_sess, field_idx + 23 + 2 * 4, 1, 5, 700)
+                sess.write_bytes(bytes(raw_sess))
+            subprocess.run(
+                [str(lab_exe), str(pack), str(sess), "--demo", "1", "6", "--save", str(save)],
+                check=True,
+                capture_output=True,
+                timeout=20,
+            )
+
+            hosts = (
+                ("sdl", sdl_exe, "--lang", dict(os.environ, SDL_VIDEODRIVER="dummy")),
+                ("win32", win_exe, "--language", None),
+            )
+            for hname, exe, lang_flag, env in hosts:
+                digests: dict[str, str] = {}
+                for lang in ("en", "ar"):
+                    with self.subTest(host=hname, lang=lang):
+                        out_bmp = work / f"studio_audio_{hname}_{lang}.bmp"
+                        cmd = [
+                            str(exe),
+                            str(pack),
+                            "--resume",
+                            str(save),
+                            "--no-audio",
+                            "--render-check",
+                            str(out_bmp),
+                            "--audio-pack",
+                            str(tmp_audio_dir),
+                            lang_flag,
+                            lang,
+                        ]
+                        proc = subprocess.run(
+                            cmd,
+                            cwd=str(REPO_ROOT),
+                            env=env,
+                            startupinfo=_win32_hidden_startupinfo(),
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=30,
+                        )
+                        self.assertEqual(
+                            proc.returncode,
+                            0,
+                            f"{hname} Studio audio_pack dir ({lang}) failed:\n{proc.stdout}\n{proc.stderr}",
+                        )
+                        w, h, nbytes = offline.verify_bmp(out_bmp)
+                        self.assertGreater(w, 0)
+                        self.assertGreater(h, 0)
+                        self.assertGreater(nbytes, 10_000)
+                        digests[lang] = _sha256(out_bmp)
+                with self.subTest(host=hname, check="en_distinct_from_ar"):
+                    self.assertNotEqual(digests["en"], digests["ar"])
 
 
 def main(argv: list[str] | None = None) -> int:

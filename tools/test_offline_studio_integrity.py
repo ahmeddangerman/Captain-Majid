@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 import zipfile
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -361,6 +363,76 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
             self.assertFalse(corrupt["ok"])
             self.assertGreaterEqual(corrupt["error_count"], 1)
             self.assertTrue(any(f.get("code") == "ASSET_CORRUPT_PNG" for f in corrupt["findings"]))
+
+    def test_block45_audio_pack_manager_and_validation(self) -> None:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(22050)
+            wf.writeframes(b"\x00\x10\x00\xf0" * 200)
+        wav_bytes = buf.getvalue()
+
+        meta = studio.inspect_wav_metadata(wav_bytes)
+        self.assertTrue(meta["valid"])
+        self.assertEqual(meta["comptype"], "NONE")
+        self.assertEqual(meta["channels"], 1)
+        self.assertEqual(meta["bits_per_sample"], 16)
+        self.assertEqual(meta["sample_rate"], 22050)
+        self.assertEqual(meta["frame_count"], 400)
+
+        with self.assertRaises(studio.ValidationError):
+            studio.inspect_wav_metadata(b"NOT_A_RIFF_WAVE_FILE")
+
+        with tempfile.TemporaryDirectory(prefix="captain_b45_audio_") as tmp:
+            work = Path(tmp)
+            audio_dir = work / "audio_pack"
+            res1 = studio.assign_audio_event_wav(
+                audio_dir,
+                "text_typewriter_blip",
+                wav_bytes,
+                target_rel_path="blip_custom.wav",
+            )
+            self.assertTrue(res1["ok"])
+            self.assertTrue((audio_dir / "blip_custom.wav").is_file())
+
+            res2 = studio.assign_audio_event_wav(
+                audio_dir,
+                "crowd_goal_cheer",
+                wav_bytes,
+                gain_db=-1.5,
+            )
+            self.assertTrue(res2["ok"])
+            self.assertIsNotNone(res2["backup_path"])
+            manifest_path = audio_dir / "audio_manifest.json"
+            self.assertGreaterEqual(len(studio.list_studio_backups(manifest_path)), 1)
+
+            save_res = studio.save_audio_manifest(audio_dir, res2["manifest"], create_backup=True)
+            self.assertIsNotNone(save_res["backup_path"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(manifest_path)), 2)
+
+            val_ok = studio.validate_audio_pack_files(audio_dir)
+            self.assertTrue(val_ok["valid"], f"Audio pack validation failed: {val_ok['errors']}")
+            self.assertEqual(val_ok["track_count"], 2)
+
+            # Reject path traversal and corrupt WAV payloads cleanly
+            with self.assertRaises(studio.ValidationError):
+                studio.assign_audio_event_wav(
+                    audio_dir,
+                    "referee_whistle_short",
+                    wav_bytes,
+                    target_rel_path="../escape.wav",
+                )
+            self.assertFalse((work / "escape.wav").exists())
+
+            with self.assertRaises(studio.ValidationError):
+                studio.assign_audio_event_wav(audio_dir, "referee_whistle_short", b"RIFFBADWAVDATA")
+
+            # Corrupt WAV on disk must fail validate_audio_pack_files
+            (audio_dir / "blip_custom.wav").write_bytes(b"CORRUPTED_BYTES")
+            val_bad = studio.validate_audio_pack_files(audio_dir)
+            self.assertFalse(val_bad["valid"])
+            self.assertGreaterEqual(len(val_bad["errors"]), 1)
 
 
 def main(argv: list[str] | None = None) -> int:
