@@ -895,18 +895,16 @@ bool perform_classic_tactics_outfield_swap(Match& match,std::uint8_t slot_a,std:
 }
 
 bool perform_classic_tactics_bench_substitution(Match& match,std::uint8_t active_slot,std::size_t bench_index) {
-    try {
-        const auto sub=substitute_classic_bench_player(
-            match.state.session.current.field,match.bench,active_slot,bench_index);
-        match.state.session.current.field=sub.field;
-        match.bench=sub.bench;
+    const auto sub=match.extras.apply_classic_bench_substitution(
+        match.state,match.bench,active_slot,bench_index,
+        match.language,match.audio_mixer,match.mod_manager.name_overrides(match.language));
+    if(sub.applied) {
         match.tactics_ui.selecting_bench=true;
         match.tactics_ui.status_error.clear();
         return true;
-    } catch(const std::exception& err) {
-        match.tactics_ui.status_error=err.what();
-        return false;
     }
+    match.tactics_ui.status_error=sub.error_text;
+    return false;
 }
 
 bool confirm_classic_tactics(Match& match,bool return_to_options_menu=false) {
@@ -921,6 +919,7 @@ bool confirm_classic_tactics(Match& match,bool return_to_options_menu=false) {
         }
         match.tactics_overlay=false;
         match.tactics_ui.status_error.clear();
+        match.extras.clear_bench_sub_toast();
         return true;
     } catch(const std::exception& err) {
         match.tactics_ui.status_error=err.what();
@@ -941,8 +940,9 @@ void handle_classic_tactics_input(Match& match,std::uint8_t pressed) {
         }
         return;
     }
+    const bool sub_confirm=(ui.tab==ClassicTacticsTab::substitution && !ui.selecting_bench);
     if(pressed & (1u | 2u | 4u | 8u))ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
-    if(pressed & 128u)ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+    if((pressed & 128u) && !sub_confirm)ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
     if(pressed & 64u)ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
     if(ui.tab==ClassicTacticsTab::match_stats) {
         if(pressed & 64u)step_classic_sdl_tactics_tab(match,-1,false);
@@ -976,6 +976,7 @@ void handle_classic_tactics_input(Match& match,std::uint8_t pressed) {
                 ui.cursor_slot=ui.bench_cursor>=kClassicOutfieldBenchCount ? std::uint8_t{0} :
                     (ui.cursor_slot>=1u && ui.cursor_slot<=10u ? ui.cursor_slot : std::uint8_t{1});
                 ui.status_error.clear();
+                match.extras.clear_bench_sub_toast();
             } else if(pressed & 64u) {
                 (void)confirm_classic_tactics(match,true);
             }
@@ -2265,6 +2266,45 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,chrome.checkpoint_hint,"F5 save checkpoint",
                          side,612,sidebar_width,24,15,ink,false,rtl,false,false);
     }
+    const auto draw_xp_card_box=[&](const ClassicXpProgressionView& xp_v,int bx,int by,int bw,int bh) {
+        const SDL_Color bd_col=xp_v.leveled_up ? gold : SDL_Color{96,214,152,255};
+        fill(renderer,bx,by,bw,bh,ink);
+        outline(renderer,{bx,by,bw,bh},bd_col);
+        outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{60,198,138,255});
+
+        constexpr int badge_w=206;
+        const int hdr_x=rtl ? (bx+12+badge_w+8) : (bx+12);
+        const int hdr_w=std::max(140,bw-24-badge_w-8);
+        const int bdg_x=rtl ? (bx+12) : (bx+bw-12-badge_w);
+        cache.draw_label(renderer,xp_v.header_label,"Post-Match XP",hdr_x,by+7,hdr_w,20,13,gold,true,rtl,false,false);
+        fill(renderer,bdg_x,by+6,badge_w,20,xp_v.leveled_up ? SDL_Color{22,82,56,255} : SDL_Color{24,52,70,255});
+        outline(renderer,{bdg_x,by+6,badge_w,20},bd_col);
+        cache.draw_label(renderer,xp_v.level_badge,"Level Badge",bdg_x+4,by+7,badge_w-8,18,11,
+                         xp_v.leveled_up ? SDL_Color{196,255,214,255} : gold,true,rtl,true,false);
+        fill(renderer,bx+10,by+30,bw-20,2,SDL_Color{48,88,108,255});
+
+        const int half_w=(bw-32)/2;
+        const int col1_x=rtl ? (bx+bw-12-half_w) : (bx+12);
+        const int col2_x=rtl ? (bx+12) : (bx+bw-12-half_w);
+        cache.draw_label(renderer,xp_v.player_label,"Player",col1_x,by+36,half_w,18,12,
+                         SDL_Color{187,224,240,255},true,rtl,false,false);
+        cache.draw_label(renderer,xp_v.xp_gained_line,"Match XP",col2_x,by+36,half_w,18,12,
+                         SDL_Color{168,242,192,255},true,rtl,false,false);
+
+        const int bar_x=bx+12,bar_y=by+59,bar_w=bw-24,bar_h=14;
+        fill(renderer,bar_x,bar_y,bar_w,bar_h,SDL_Color{16,38,52,255});
+        const int fw=(bar_w*static_cast<int>(xp_v.progress_pct))/100;
+        if(fw>0) {
+            const int fx=rtl ? (bar_x+bar_w-fw) : bar_x;
+            fill(renderer,fx,bar_y,fw,bar_h,xp_v.leveled_up ? SDL_Color{72,216,148,255} : SDL_Color{84,192,232,255});
+            const int tip_x=rtl ? fx : (fx+fw-std::min(3,fw));
+            fill(renderer,tip_x,bar_y,std::min(3,fw),bar_h,gold);
+        }
+        outline(renderer,{bar_x,bar_y,bar_w,bar_h},bd_col);
+
+        cache.draw_label(renderer,xp_v.progress_bar_label,"Progress",col1_x,by+80,half_w,18,11,paper,true,rtl,false,false);
+        cache.draw_label(renderer,xp_v.next_level_hint,"Next Lv Hint",col2_x,by+80,half_w,18,11,gold,false,rtl,false,false);
+    };
     if((match.flow.stage==ClassicMatchFlowStage::finished || session.phase==FieldSessionPhase::match_result_pending) &&
        match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
        !match.story.active() && !match.extras.frontend_active() && !match.extras.save_browser().active()) {
@@ -2274,8 +2314,61 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
         const auto camp=build_classic_post_match_campaign_summary(
             state,match.flow,match.language,match.mod_manager.name_overrides(match.language));
+        const bool xp_step=(match.extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup);
         const auto xp=match.extras.build_xp_progression_card(
-            state,match.flow,match.content,match.language,match.mod_manager.name_overrides(match.language));
+            state,match.flow,match.content,match.language,match.mod_manager.name_overrides(match.language),xp_step);
+        if(xp_step) {
+            cache.draw_label(renderer,xp.header_label,"POST-MATCH XP",bx+16,by+12,bw-32,24,18,gold,true,rtl,true,false);
+            cache.draw_label(renderer,camp.header_line,"Campaign Summary",bx+16,by+40,bw-32,20,14,paper,true,rtl,true,false);
+            const int half_w=(bw-48)/2;
+            const int col1_x=rtl ? (bx+bw-20-half_w) : (bx+20);
+            const int col2_x=rtl ? (bx+20) : (bx+bw-20-half_w);
+            cache.draw_label(renderer,camp.stage_line,"Stage",col1_x,by+64,half_w,18,12,SDL_Color{187,224,240,255},true,rtl,false,false);
+            cache.draw_label(renderer,camp.rival_line,"Rival",col2_x,by+64,half_w,18,12,SDL_Color{187,212,198,255},false,rtl,false,false);
+
+            draw_xp_card_box(xp,bx+16,by+88,bw-32,106);
+
+            fill(renderer,bx+16,by+202,bw-32,40,SDL_Color{20,44,58,255});
+            outline(renderer,{bx+16,by+202,bw-32,40},SDL_Color{78,128,148,255});
+            cache.draw_label(renderer,camp.level_ups_line,"Level Ups",col1_x,by+212,half_w,19,12,gold,true,rtl,false,false);
+            cache.draw_label(renderer,camp.next_stage_line,"Next Stage",col2_x,by+212,half_w,19,12,paper,true,rtl,false,false);
+
+            const auto stepper=match.extras.build_campaign_cup_stepper(
+                camp.stage_zero_based,camp.campaign_complete,match.language);
+            const int step_y=by+250,step_h=34,step_bx=bx+16,step_bw=bw-32;
+            constexpr int step_gap=6;
+            const int node_w=(step_bw-step_gap*4)/5;
+            fill(renderer,step_bx,step_y+step_h/2-1,step_bw,2,SDL_Color{72,96,112,255});
+            for(std::size_t col=0;col<5u;++col) {
+                const auto& st=stepper.steps[col];
+                const int nx=step_bx+static_cast<int>(col)*(node_w+step_gap);
+                const SDL_Color bg=st.active ? SDL_Color{58,52,24,255} : (st.completed ? SDL_Color{20,66,52,255} : SDL_Color{20,40,54,255});
+                const SDL_Color bd=st.active ? gold : (st.completed ? SDL_Color{96,214,152,255} : SDL_Color{72,96,112,255});
+                const SDL_Color fg=st.active ? gold : (st.completed ? SDL_Color{178,242,204,255} : SDL_Color{150,174,186,255});
+                fill(renderer,nx,step_y,node_w,step_h,bg);
+                outline(renderer,{nx,step_y,node_w,step_h},bd);
+                cache.draw_label(renderer,st.label,"Cup",nx+4,step_y+9,node_w-8,step_h-14,11,fg,
+                                 st.active || st.completed,rtl,true,false);
+            }
+
+            const auto post_view=match.extras.campaign_loop().build_post_match_view(state,match.flow,match.language);
+            if(!post_view.continue_password_line.empty()) {
+                cache.draw_label(renderer,post_view.continue_password_line,
+                                 "CMJPWD01: "+post_view.continue_password_ascii,
+                                 bx+16,by+294,bw-32,20,13,gold,true,rtl,true,false);
+            }
+            const auto footer=camp.campaign_complete
+                ? pick_wide(match.language,
+                            L"Z / Enter: Finish   |   X: Back   |   P: Password",
+                            L"Z / Enter: \u0625\u0646\u0647\u0627\u0621   |   X: \u0631\u062C\u0648\u0639   |   P: \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",
+                            L"Z / Enter: \u7D42\u4E86   |   X: \u623B\u308B   |   P: \u30D1\u30B9\u30EF\u30FC\u30C9")
+                : pick_wide(match.language,
+                            L"Z / Enter: Next Stage   |   X: Back   |   P: Password",
+                            L"Z / Enter: \u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629   |   X: \u0631\u062C\u0648\u0639   |   P: \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",
+                            L"Z / Enter: \u6B21\u306E\u30B9\u30C6\u30FC\u30B8   |   X: \u623B\u308B   |   P: \u30D1\u30B9\u30EF\u30FC\u30C9");
+            cache.draw_label(renderer,footer,"Z/Enter Next Stage | X Back",
+                             bx+16,by+bh-32,bw-32,20,14,paper,true,rtl,true,false);
+        } else {
         const auto title=camp.campaign_complete
             ? pick_wide(match.language,L"CAMPAIGN COMPLETE",L"\u0627\u0643\u062A\u0645\u0644\u062A \u0627\u0644\u0628\u0637\u0648\u0644\u0629",L"\u5927\u4F1A\u30AF\u30EA\u30A2\uFF01")
             : pick_wide(match.language,L"FULL-TIME RESULT SUMMARY",L"\u0645\u0644\u062E\u0635 \u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",L"\u8A66\u5408\u7D50\u679C\u30B5\u30DE\u30EA\u30FC");
@@ -2387,6 +2480,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 fill(renderer,sx+lw,bar_y,sw-lw,bar_h,r_bar);
                 fill(renderer,sx+sw/2-1,bar_y-1,2,bar_h+2,gold);
             }
+        }
         }
     }
     if(match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
@@ -2606,44 +2700,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const auto xp=match.extras.build_xp_progression_card(
                 state,match.flow,match.content,match.language,match.mod_manager.name_overrides(match.language));
             if(xp.active) {
-                const int bx=pitch.x+24,by=pitch.y+pitch.h-168,bw=pitch.w-48,bh=106;
-                const SDL_Color bd_col=xp.leveled_up ? gold : SDL_Color{96,214,152,255};
-                fill(renderer,bx,by,bw,bh,ink);
-                outline(renderer,{bx,by,bw,bh},bd_col);
-                outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{60,198,138,255});
-
-                constexpr int badge_w=206;
-                const int hdr_x=rtl ? (bx+12+badge_w+8) : (bx+12);
-                const int hdr_w=std::max(140,bw-24-badge_w-8);
-                const int bdg_x=rtl ? (bx+12) : (bx+bw-12-badge_w);
-                cache.draw_label(renderer,xp.header_label,"Post-Match XP",hdr_x,by+7,hdr_w,20,13,gold,true,rtl,false,false);
-                fill(renderer,bdg_x,by+6,badge_w,20,xp.leveled_up ? SDL_Color{22,82,56,255} : SDL_Color{24,52,70,255});
-                outline(renderer,{bdg_x,by+6,badge_w,20},bd_col);
-                cache.draw_label(renderer,xp.level_badge,"Level Badge",bdg_x+4,by+7,badge_w-8,18,11,
-                                 xp.leveled_up ? SDL_Color{196,255,214,255} : gold,true,rtl,true,false);
-                fill(renderer,bx+10,by+30,bw-20,2,SDL_Color{48,88,108,255});
-
-                const int half_w=(bw-32)/2;
-                const int col1_x=rtl ? (bx+bw-12-half_w) : (bx+12);
-                const int col2_x=rtl ? (bx+12) : (bx+bw-12-half_w);
-                cache.draw_label(renderer,xp.player_label,"Player",col1_x,by+36,half_w,18,12,
-                                 SDL_Color{187,224,240,255},true,rtl,false,false);
-                cache.draw_label(renderer,xp.xp_gained_line,"Match XP",col2_x,by+36,half_w,18,12,
-                                 SDL_Color{168,242,192,255},true,rtl,false,false);
-
-                const int bar_x=bx+12,bar_y=by+59,bar_w=bw-24,bar_h=14;
-                fill(renderer,bar_x,bar_y,bar_w,bar_h,SDL_Color{16,38,52,255});
-                const int fw=(bar_w*static_cast<int>(xp.progress_pct))/100;
-                if(fw>0) {
-                    const int fx=rtl ? (bar_x+bar_w-fw) : bar_x;
-                    fill(renderer,fx,bar_y,fw,bar_h,xp.leveled_up ? SDL_Color{72,216,148,255} : SDL_Color{84,192,232,255});
-                    const int tip_x=rtl ? fx : (fx+fw-std::min(4,fw));
-                    fill(renderer,tip_x,bar_y,std::min(4,fw),bar_h,gold);
-                }
-                outline(renderer,{bar_x,bar_y,bar_w,bar_h},bd_col);
-
-                cache.draw_label(renderer,xp.progress_bar_label,"Progress",col1_x,by+80,half_w,18,11,paper,true,rtl,false,false);
-                cache.draw_label(renderer,xp.next_level_hint,"Next Lv Hint",col2_x,by+80,half_w,18,11,gold,false,rtl,false,false);
+                draw_xp_card_box(xp,pitch.x+24,pitch.y+pitch.h-168,pitch.w-48,106);
             }
         }
         const bool stats_tab=tactics_active(match) && match.tactics_ui.tab==ClassicTacticsTab::match_stats;
@@ -2781,8 +2838,18 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     };
                     draw_col(subs.display_left,lx);
                     draw_col(subs.display_right,rx);
-                    cache.draw_label(renderer,subs.controls_hint,"Select/Confirm Sub",bx+12,by+bh-19,bw-24,15,10,
-                                     SDL_Color{187,212,198,255},false,rtl,true,false);
+                    if(!subs.feedback_toast.empty()) {
+                        const SDL_Color tbg=subs.feedback_is_error ? SDL_Color{78,24,28,255} : SDL_Color{20,76,54,255};
+                        const SDL_Color tbd=subs.feedback_is_error ? SDL_Color{236,98,98,255} : SDL_Color{96,222,156,255};
+                        const SDL_Color tfg=subs.feedback_is_error ? SDL_Color{255,210,210,255} : SDL_Color{204,255,220,255};
+                        fill(renderer,bx+12,by+bh-22,bw-24,18,tbg);
+                        outline(renderer,{bx+12,by+bh-22,bw-24,18},tbd);
+                        cache.draw_label(renderer,subs.feedback_toast,"Sub Toast",bx+16,by+bh-21,bw-32,16,11,
+                                         tfg,true,rtl,true,false);
+                    } else {
+                        cache.draw_label(renderer,subs.controls_hint,"Select/Confirm Sub",bx+12,by+bh-19,bw-24,15,10,
+                                         SDL_Color{187,212,198,255},false,rtl,true,false);
+                    }
                 }
             }
         }
@@ -4324,16 +4391,22 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
     if((match.flow.stage==ClassicMatchFlowStage::finished ||
         match.state.session.phase==FieldSessionPhase::match_result_pending) &&
        match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
-       !match.story.active() && !match.extras.frontend_active() &&
-       (ok||st)) {
-        if(match.extras.mutable_campaign_loop().advance_from_post_match(
-               match.state,match.content,match.password_content,
-               match.extras.difficulty().id,match.extras.save_directory(),match.flow.result_route)) {
-            match.stats=ClassicMatchStats{};match.seen_story_cutscene=0;
-            sync_telemetry_on_load(match);
-            match.extras.push_highlight_frame(match.state,deterministic_ts ? 1700000000ULL : 0u);
-            clear_classic_sdl_keys(match,input);
-            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+       !match.story.active() && !match.extras.frontend_active()) {
+        if(ok||st) {
+            const auto pm=match.extras.step_post_match_result_flow(
+                match.state,match.content,match.password_content,
+                match.extras.difficulty().id,match.extras.save_directory(),match.flow.result_route,match.audio_mixer);
+            if(pm.advanced_to_next_stage) {
+                match.stats=ClassicMatchStats{};match.seen_story_cutscene=0;
+                sync_telemetry_on_load(match);
+                match.extras.push_highlight_frame(match.state,deterministic_ts ? 1700000000ULL : 0u);
+                clear_classic_sdl_keys(match,input);
+            } else if(pm.handled) {
+                clear_classic_sdl_keys(match,input);
+            }
+        } else if(no && match.extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup) {
+            match.extras.reset_post_match_flow_step();
+            ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
         }
         return;
     }
@@ -4852,20 +4925,33 @@ int play(const Options& options,Match& match) {
                     match.state.session.phase==FieldSessionPhase::match_result_pending) &&
                    match.password_ui.mode==ClassicPasswordOverlayMode::hidden &&
                    !match.story.active() && !match.extras.frontend_active() &&
-                   !match.extras.save_browser().active() &&
-                   ((vk!=0u && vk==kb.confirm_vk) || scancode==SDL_SCANCODE_Z ||
-                    scancode==SDL_SCANCODE_N || scancode==SDL_SCANCODE_RETURN ||
-                    scancode==SDL_SCANCODE_KP_ENTER)) {
-                    if(match.extras.mutable_campaign_loop().advance_from_post_match(
-                           match.state,match.content,match.password_content,
-                           match.extras.difficulty().id,match.extras.save_directory(),
-                           match.flow.result_route)) {
-                        match.stats=ClassicMatchStats{};
-                        match.seen_story_cutscene=0;
-                        sync_telemetry_on_load(match);
-                        match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
-                        clear_classic_sdl_keys(match,input);
-                        ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+                   !match.extras.save_browser().active()) {
+                    if((vk!=0u && vk==kb.confirm_vk) || scancode==SDL_SCANCODE_Z ||
+                       scancode==SDL_SCANCODE_N || scancode==SDL_SCANCODE_RETURN ||
+                       scancode==SDL_SCANCODE_KP_ENTER) {
+                        const auto pm=match.extras.step_post_match_result_flow(
+                            match.state,match.content,match.password_content,
+                            match.extras.difficulty().id,match.extras.save_directory(),
+                            match.flow.result_route,match.audio_mixer);
+                        if(pm.advanced_to_next_stage) {
+                            match.stats=ClassicMatchStats{};
+                            match.seen_story_cutscene=0;
+                            sync_telemetry_on_load(match);
+                            match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
+                            clear_classic_sdl_keys(match,input);
+                            redraw=true;
+                            continue;
+                        }
+                        if(pm.handled) {
+                            clear_classic_sdl_keys(match,input);
+                            redraw=true;
+                            continue;
+                        }
+                    } else if(((vk!=0u && vk==kb.cancel_vk) || scancode==SDL_SCANCODE_X ||
+                               scancode==SDL_SCANCODE_BACKSPACE) &&
+                              match.extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup) {
+                        match.extras.reset_post_match_flow_step();
+                        ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
                         redraw=true;
                         continue;
                     }

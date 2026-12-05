@@ -2897,6 +2897,153 @@ void test_block72_ergonomics_multipage_tactics_audio() {
     CHECK(mixer.is_headless_silent());
 }
 
+void test_block74_interactive_subs_and_post_match_flow() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicAudioMixer mixer;
+    mixer.set_headless_silent(true);
+
+    // 1. Live bench substitution execution updates FieldState, ClassicBenchState, campaign->reserves, and toast.
+    captain::MatchRuntimeState st{};
+    st.session.campaign = captain::ClassicCampaignSessionContext{};
+    st.session.campaign->reserves.emplace();
+    for (std::uint8_t i = 0u; i < 11u; ++i) {
+        st.session.current.field.roster[i] = {static_cast<std::uint8_t>(i + 1u), std::uint8_t{2u}, std::uint16_t{420u}};
+    }
+    captain::ClassicBenchState bench{};
+    bench.campaign = std::uint8_t{2u};
+    bench.max_substitutions = std::uint8_t{3u};
+    bench.slots[0] = {std::uint8_t{12u}, std::uint8_t{3u}, std::uint16_t{580u}};
+    bench.slots[1] = {std::uint8_t{13u}, std::uint8_t{2u}, std::uint16_t{540u}};
+    bench.slots[2] = {std::uint8_t{14u}, std::uint8_t{2u}, std::uint16_t{500u}};
+    bench.slots[3] = {std::uint8_t{17u}, std::uint8_t{3u}, std::uint16_t{560u}};
+    bench.slots[8] = {std::uint8_t{18u}, std::uint8_t{2u}, std::uint16_t{600u}};
+    for (std::size_t i = 0u; i < captain::kClassicBenchSlotCount; ++i) {
+        (*st.session.campaign->reserves)[i] = {bench.slots[i].type, bench.slots[i].level, bench.slots[i].stamina};
+    }
+
+    const auto sub1 = extras.apply_classic_bench_substitution(
+        st, bench, std::uint8_t{9u}, 0u, captain::ClassicLanguage::english, mixer);
+    CHECK(sub1.applied && !sub1.blocked_limit && !sub1.blocked_subbed);
+    CHECK(sub1.incoming_type == 12u && sub1.subs_remaining == 2u);
+    CHECK(bench.substitutions_used == 1u);
+    CHECK(st.session.current.field.roster[9].type == 12u);
+    CHECK((*st.session.campaign->reserves)[0].type == 10u);
+    CHECK(sub1.toast_text.find(L"Subs Left: 2/3") != std::wstring::npos);
+
+    captain::MatchContent empty_content{};
+    const auto sub_view_en = extras.build_substitution_overlay_view(
+        st, bench, empty_content, true, false, std::uint8_t{9u}, 0u, captain::ClassicLanguage::english);
+    CHECK(sub_view_en.active && !sub_view_en.feedback_is_error);
+    CHECK(sub_view_en.feedback_toast == sub1.toast_text);
+
+    // 2. Re-entry of subbed-out player (#10 now sitting in bench.slots[0]) is blocked atomically.
+    const auto before_reentry_field = st.session.current.field;
+    const auto before_reentry_bench = bench;
+    const auto blocked_reentry = extras.apply_classic_bench_substitution(
+        st, bench, std::uint8_t{8u}, 0u, captain::ClassicLanguage::arabic, mixer);
+    CHECK(!blocked_reentry.applied && blocked_reentry.blocked_subbed && !blocked_reentry.blocked_limit);
+    CHECK(st.session.current.field.roster[8].type == before_reentry_field.roster[8].type);
+    CHECK(bench.substitutions_used == before_reentry_bench.substitutions_used);
+    const auto sub_view_ar = extras.build_substitution_overlay_view(
+        st, bench, empty_content, true, true, std::uint8_t{8u}, 0u, captain::ClassicLanguage::arabic);
+    CHECK(sub_view_ar.active && sub_view_ar.right_to_left && sub_view_ar.feedback_is_error);
+    CHECK(!sub_view_ar.feedback_toast.empty());
+
+    // 3. Apply remaining 2 subs -> 4th substitution hits Classic 3/3 limit atomically (JA toast).
+    const auto sub2 = extras.apply_classic_bench_substitution(
+        st, bench, std::uint8_t{8u}, 1u, captain::ClassicLanguage::japanese, mixer);
+    CHECK(sub2.applied && sub2.subs_remaining == 1u);
+    const auto sub3 = extras.apply_classic_bench_substitution(
+        st, bench, std::uint8_t{7u}, 2u, captain::ClassicLanguage::japanese, mixer);
+    CHECK(sub3.applied && sub3.subs_remaining == 0u && bench.substitutions_used == 3u);
+    const auto blocked_cap = extras.apply_classic_bench_substitution(
+        st, bench, std::uint8_t{6u}, 3u, captain::ClassicLanguage::japanese, mixer);
+    CHECK(!blocked_cap.applied && blocked_cap.blocked_limit && blocked_cap.subs_remaining == 0u);
+    CHECK(st.session.current.field.roster[6].type == 7u);
+    CHECK(bench.substitutions_used == 3u);
+    const auto sub_view_ja = extras.build_substitution_overlay_view(
+        st, bench, empty_content, true, true, std::uint8_t{6u}, 3u, captain::ClassicLanguage::japanese);
+    CHECK(sub_view_ja.feedback_is_error && sub_view_ja.feedback_toast.find(L"3/3") != std::wstring::npos);
+
+    // 4. Smooth 2-step post-match flow: result_summary -> xp_levelup -> Stage N+1 intro.
+    captain::ShotContent shot{};
+    captain::ExperienceContent xp_content{};
+    xp_content.campaign_offsets = {0u, 35u, 35u};
+    xp_content.player_mappings.fill(0xFFu);
+    for (std::uint8_t type = 1u; type <= 34u; ++type) {
+        xp_content.player_mappings[type] = static_cast<std::uint8_t>((type - 1u) % 10u);
+    }
+    shot.experience = xp_content;
+    auto fixtures = std::make_shared<captain::ClassicFixtureCatalog>();
+    for (std::size_t i = 0; i < 11u; ++i) {
+        fixtures->home_seeds[i] = static_cast<std::uint8_t>(i + 1u);
+        fixtures->home_seeds[12u + i] = static_cast<std::uint8_t>(i + 12u);
+        fixtures->home_seeds[24u + i] = static_cast<std::uint8_t>(i + 23u);
+    }
+    fixtures->home_seeds[11] = 0u;
+    fixtures->home_seeds[23] = 2u;
+    fixtures->home_seeds[45] = 1u;
+    for (std::size_t i = 0; i < 10u; ++i) fixtures->home_seeds[35u + i] = static_cast<std::uint8_t>(15u + i);
+    for (std::size_t stage = 0; stage < 34u; ++stage) {
+        fixtures->team_records[stage] = std::vector<std::uint8_t>{0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 15u};
+    }
+    shot.classic_fixtures = fixtures;
+    shot.world_step = captain::WorldStepContent{};
+    shot.field_players.team_types.assign(64u, 10u);
+    shot.goalkeepers.team_types.assign(32u, 1u);
+    captain::MatchContent content{};
+    content.data = shot;
+
+    captain::MatchRuntimeState fin{};
+    fin.demo_rng = 0x24681357u;
+    fin.session.phase = captain::FieldSessionPhase::match_result_pending;
+    fin.session.score = captain::MatchScoreContext{3u, 1u, 1u};
+    fin.session.experience = captain::ExperienceState{};
+    fin.session.experience->opponent_stage = 0u;
+    fin.session.experience->campaign = 0u;
+    fin.session.experience->totals[9] = 265u;
+    fin.session.current.field.roster[10] = {10u, 4u, 520u};
+    fin.session.campaign = captain::ClassicCampaignSessionContext{};
+    fin.session.campaign->last_result = captain::ClassicCompletedMatchRecord{};
+    fin.session.campaign->last_result->finished_stage26 = 0u;
+    fin.session.campaign->last_result->goals = {3u, 1u};
+    fin.session.campaign->last_result->route = captain::ClassicResultRoute::home_win_scene;
+    fin.session.campaign->last_result->resumed_stage26 = std::uint8_t{1u};
+    fin.session.campaign->last_result->changed_types = {10u};
+
+    captain::ClassicMatchFlowState flow{};
+    flow.stage = captain::ClassicMatchFlowStage::finished;
+    flow.original.stage = 0u;
+    flow.home_goals = 3u;
+    flow.away_goals = 1u;
+    flow.result_route = captain::ClassicResultRoute::home_win_scene;
+
+    CHECK(extras.post_match_flow_step() == captain::ClassicPostMatchFlowStep::result_summary);
+    const auto step1 = extras.step_post_match_result_flow(
+        fin, content, std::nullopt, extras.difficulty().id, std::nullopt, flow.result_route, mixer);
+    CHECK(step1.handled && step1.show_xp_card && !step1.advanced_to_next_stage);
+    CHECK(extras.post_match_flow_step() == captain::ClassicPostMatchFlowStep::xp_levelup);
+
+    const auto xp_card = extras.build_xp_progression_card(
+        fin, flow, content, captain::ClassicLanguage::english, nullptr, true);
+    CHECK(xp_card.active && xp_card.leveled_up && xp_card.level_after == 4u);
+
+    extras.reset_post_match_flow_step();
+    CHECK(extras.post_match_flow_step() == captain::ClassicPostMatchFlowStep::result_summary);
+    const auto step1_again = extras.step_post_match_result_flow(
+        fin, content, std::nullopt, extras.difficulty().id, std::nullopt, flow.result_route, mixer);
+    CHECK(step1_again.show_xp_card);
+
+    const auto step2 = extras.step_post_match_result_flow(
+        fin, content, std::nullopt, extras.difficulty().id, std::nullopt, flow.result_route, mixer);
+    CHECK(step2.handled && step2.advanced_to_next_stage && !step2.campaign_completed);
+    CHECK(extras.post_match_flow_step() == captain::ClassicPostMatchFlowStep::result_summary);
+    CHECK(extras.campaign_loop().intro_active());
+    CHECK(fin.session.experience && fin.session.experience->opponent_stage == 1u);
+}
+
 } // namespace
 
 int main() {
@@ -2938,6 +3085,7 @@ int main() {
         test_block68_penalty_shootout_card();
         test_block70_story_cutscene_vignette_card();
         test_block72_ergonomics_multipage_tactics_audio();
+        test_block74_interactive_subs_and_post_match_flow();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

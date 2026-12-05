@@ -1691,6 +1691,31 @@ struct ClassicSubstitutionOverlayView {
     std::vector<ClassicSubPlayerCardRow> reserves{};
     std::vector<ClassicSubPlayerCardRow> display_left{};
     std::vector<ClassicSubPlayerCardRow> display_right{};
+    std::wstring feedback_toast{};
+    bool feedback_is_error = false;
+};
+
+struct ClassicBenchSubActionResult {
+    bool applied = false;
+    bool blocked_limit = false;
+    bool blocked_subbed = false;
+    std::uint8_t incoming_type = 0u;
+    std::uint8_t subs_remaining = 0u;
+    std::wstring toast_text{};
+    std::string error_text{};
+};
+
+enum class ClassicPostMatchFlowStep : std::uint8_t {
+    result_summary = 0u,
+    xp_levelup = 1u,
+    completed_or_advanced = 2u
+};
+
+struct ClassicPostMatchStepOutcome {
+    bool handled = false;
+    bool show_xp_card = false;
+    bool advanced_to_next_stage = false;
+    bool campaign_completed = false;
 };
 
 struct ClassicTacticsPitchMarker {
@@ -2911,6 +2936,172 @@ public:
     bool preview_pk_shootout() const noexcept { return preview_pk_shootout_; }
     void set_preview_pk_shootout(bool enabled) noexcept { preview_pk_shootout_ = enabled; }
 
+    ClassicPostMatchFlowStep post_match_flow_step() const noexcept { return post_match_flow_step_; }
+    void reset_post_match_flow_step() noexcept { post_match_flow_step_ = ClassicPostMatchFlowStep::result_summary; }
+    void clear_bench_sub_toast() noexcept {
+        sub_toast_text_.clear();
+        sub_toast_is_error_ = false;
+    }
+
+    ClassicBenchSubActionResult apply_classic_bench_substitution(
+        MatchRuntimeState& state,
+        ClassicBenchState& bench,
+        std::uint8_t active_slot,
+        std::size_t bench_index,
+        ClassicLanguage lang,
+        ClassicAudioMixer& mixer,
+        const ClassicNameBankOverride* name_overrides = nullptr) {
+        ClassicBenchSubActionResult res{};
+        const auto rtl_wrap = [lang](std::wstring txt) -> std::wstring {
+            return is_classic_rtl(lang) ? (L"\u202A" + txt + L"\u202C") : txt;
+        };
+        const std::uint8_t rem_before = (bench.max_substitutions > bench.substitutions_used)
+            ? static_cast<std::uint8_t>(bench.max_substitutions - bench.substitutions_used)
+            : std::uint8_t{0u};
+        res.subs_remaining = rem_before;
+
+        if (bench.substitutions_used >= bench.max_substitutions) {
+            res.blocked_limit = true;
+            res.error_text = "Maximum Classic substitutions reached";
+            const std::wstring cap_ratio = std::to_wstring(bench.max_substitutions) + L"/" + std::to_wstring(bench.max_substitutions);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                res.toast_text = L"\u0627\u0644\u062A\u0628\u062F\u064A\u0644 \u0645\u0631\u0641\u0648\u0636 \u00B7 \u0627\u0633\u062A\u0646\u0641\u062F\u062A " + rtl_wrap(cap_ratio);
+                break;
+            case ClassicLanguage::japanese:
+                res.toast_text = L"\u4EA4\u4EE3\u4E0D\u53EF \u00B7 \u4EA4\u4EE3\u67A0\u4E0A\u9650 (" + cap_ratio + L")";
+                break;
+            case ClassicLanguage::english:
+            default:
+                res.toast_text = L"Sub Blocked \u00B7 Max " + cap_ratio + L" Used";
+                break;
+            }
+            sub_toast_text_ = res.toast_text;
+            sub_toast_is_error_ = true;
+            ClassicAudioEventRouter::play_menu_cancel(mixer);
+            return res;
+        }
+
+        if (bench_index < bench.slots.size()) {
+            const auto& candidate = bench.slots[bench_index];
+            if (candidate.type != 0u &&
+                std::find(bench.subbed_out_types.begin(), bench.subbed_out_types.end(), candidate.type) !=
+                    bench.subbed_out_types.end()) {
+                res.blocked_subbed = true;
+                res.error_text = "Subbed player cannot re-enter Classic match";
+                switch (lang) {
+                case ClassicLanguage::arabic:
+                    res.toast_text = L"\u0644\u0627 \u064A\u0645\u0643\u0646 \u0639\u0648\u062F\u0629 \u0644\u0627\u0639\u0628 \u0645\u0633\u062A\u0628\u062F\u0644";
+                    break;
+                case ClassicLanguage::japanese:
+                    res.toast_text = L"\u4EA4\u4EE3\u9000\u5834\u9078\u624B\u306F\u518D\u51FA\u5834\u4E0D\u53EF";
+                    break;
+                case ClassicLanguage::english:
+                default:
+                    res.toast_text = L"Sub Blocked \u00B7 Cannot Re-Enter";
+                    break;
+                }
+                sub_toast_text_ = res.toast_text;
+                sub_toast_is_error_ = true;
+                ClassicAudioEventRouter::play_menu_cancel(mixer);
+                return res;
+            }
+        }
+
+        try {
+            const auto sub = substitute_classic_bench_player(
+                state.session.current.field, bench, active_slot, bench_index);
+            state.session.current.field = sub.field;
+            bench = sub.bench;
+            if (state.session.campaign && state.session.campaign->reserves) {
+                for (std::size_t i = 0u; i < kClassicBenchSlotCount; ++i) {
+                    auto& rslot = (*state.session.campaign->reserves)[i];
+                    rslot.type = bench.slots[i].type;
+                    rslot.level = bench.slots[i].level;
+                    rslot.stamina = bench.slots[i].stamina;
+                }
+            }
+            res.applied = true;
+            res.incoming_type = sub.incoming_type;
+            res.subs_remaining = (bench.max_substitutions > bench.substitutions_used)
+                ? static_cast<std::uint8_t>(bench.max_substitutions - bench.substitutions_used)
+                : std::uint8_t{0u};
+            const auto pname = classic_player_type_name(sub.incoming_type, lang, name_overrides);
+            const std::wstring ratio = std::to_wstring(res.subs_remaining) + L"/" + std::to_wstring(bench.max_substitutions);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                res.toast_text = L"\u062A\u0645 \u0627\u0644\u062A\u0628\u062F\u064A\u0644 (" + pname + L") \u00B7 \u0627\u0644\u0645\u062A\u0628\u0642\u064A: " + rtl_wrap(ratio);
+                break;
+            case ClassicLanguage::japanese:
+                res.toast_text = L"\u4EA4\u4EE3\u5B8C\u4E86 (" + pname + L") \u00B7 \u6B8B\u308A\u67A0: " + ratio;
+                break;
+            case ClassicLanguage::english:
+            default:
+                res.toast_text = L"Sub Applied (" + pname + L") \u00B7 Subs Left: " + ratio;
+                break;
+            }
+            sub_toast_text_ = res.toast_text;
+            sub_toast_is_error_ = false;
+            ClassicAudioEventRouter::play_menu_confirm(mixer);
+        } catch (const std::exception& err) {
+            res.error_text = err.what();
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                res.toast_text = L"\u0627\u0644\u062A\u0628\u062F\u064A\u0644 \u0645\u0631\u0641\u0648\u0636 \u00B7 \u062E\u0627\u0646\u0629 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629";
+                break;
+            case ClassicLanguage::japanese:
+                res.toast_text = L"\u4EA4\u4EE3\u4E0D\u53EF \u00B7 \u5BFE\u8C61\u67A0\u304C\u7121\u52B9\u3067\u3059";
+                break;
+            case ClassicLanguage::english:
+            default:
+                res.toast_text = L"Sub Blocked \u00B7 Invalid Slot";
+                break;
+            }
+            sub_toast_text_ = res.toast_text;
+            sub_toast_is_error_ = true;
+            ClassicAudioEventRouter::play_menu_cancel(mixer);
+        }
+        return res;
+    }
+
+    ClassicPostMatchStepOutcome step_post_match_result_flow(
+        MatchRuntimeState& in_out_state,
+        const MatchContent& content,
+        const std::optional<ClassicOriginalPasswordContent>& password_content,
+        agy::DifficultyProfileId difficulty_id,
+        const std::optional<std::filesystem::path>& save_dir,
+        std::optional<ClassicResultRoute> result_route,
+        ClassicAudioMixer& mixer) {
+        ClassicPostMatchStepOutcome out{};
+        if (post_match_flow_step_ == ClassicPostMatchFlowStep::result_summary) {
+            post_match_flow_step_ = ClassicPostMatchFlowStep::xp_levelup;
+            out.handled = true;
+            out.show_xp_card = true;
+            ClassicAudioEventRouter::play_menu_confirm(mixer);
+            return out;
+        }
+        const bool was_ending = in_out_state.session.lifecycle &&
+            in_out_state.session.lifecycle->stage == ClassicMatchLifecycleStage::ending;
+        if (campaign_loop_.advance_from_post_match(
+                in_out_state, content, password_content, difficulty_id, save_dir, result_route)) {
+            post_match_flow_step_ = ClassicPostMatchFlowStep::result_summary;
+            clear_bench_sub_toast();
+            out.handled = true;
+            out.advanced_to_next_stage = true;
+            out.campaign_completed = was_ending || campaign_loop_.progress().campaign.completed;
+            emit_host_feedback_audio(mixer, ClassicHostFeedbackCue::whistle_kickoff);
+            ClassicAudioEventRouter::play_menu_confirm(mixer);
+            return out;
+        }
+        if (was_ending || campaign_loop_.progress().campaign.completed) {
+            post_match_flow_step_ = ClassicPostMatchFlowStep::completed_or_advanced;
+            out.handled = true;
+            out.campaign_completed = true;
+            ClassicAudioEventRouter::play_menu_confirm(mixer);
+        }
+        return out;
+    }
+
     bool preview_story_cutscene() const noexcept { return preview_story_cutscene_; }
     void set_preview_story_cutscene(bool enabled) noexcept {
         preview_story_cutscene_ = enabled;
@@ -3155,7 +3346,8 @@ public:
         const ClassicMatchFlowState& flow,
         const MatchContent& content,
         ClassicLanguage lang,
-        const ClassicNameBankOverride* name_overrides = nullptr) const {
+        const ClassicNameBankOverride* name_overrides = nullptr,
+        bool force_active = false) const {
         ClassicXpProgressionView out{};
         const bool rtl = is_classic_rtl(lang);
         out.right_to_left = rtl;
@@ -3165,6 +3357,7 @@ public:
                                       ? &*session.campaign->last_result
                                       : nullptr;
         const bool post_match_active =
+            force_active ||
             flow.stage == ClassicMatchFlowStage::finished ||
             session.phase == FieldSessionPhase::match_result_pending ||
             last_result != nullptr;
@@ -3789,6 +3982,10 @@ public:
         out.display_right_header = rtl ? out.pitch_header : out.bench_header;
         out.display_left = rtl ? out.reserves : out.starters;
         out.display_right = rtl ? out.starters : out.reserves;
+        if (tactics_sub_active && !sub_toast_text_.empty()) {
+            out.feedback_toast = sub_toast_text_;
+            out.feedback_is_error = sub_toast_is_error_;
+        }
         return out;
     }
 
@@ -4586,6 +4783,9 @@ private:
     std::uint8_t selected_stage_ = 0u;
     bool frontend_active_ = false;
     agy::FrontEndShell shell_{};
+    std::wstring sub_toast_text_{};
+    bool sub_toast_is_error_ = false;
+    ClassicPostMatchFlowStep post_match_flow_step_ = ClassicPostMatchFlowStep::result_summary;
 };
 
 inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extras,
