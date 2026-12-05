@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -203,6 +204,10 @@ class CampaignAndDuelHostSoakTests(unittest.TestCase):
                     0,
                     f"{exe.name} failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
                 )
+                if stem == "classic-agy-shader-presets-tests":
+                    m = re.search(r"PASS\s+\((\d+)\s+test groups", proc.stdout)
+                    self.assertIsNotNone(m, f"Expected PASS group count in {exe.name}: {proc.stdout}")
+                    self.assertGreaterEqual(int(m.group(1)), 38)
 
         optional_save_tests = BUILD_DIR / f"classic-campaign-save-tests{suffix}"
         if optional_save_tests.is_file():
