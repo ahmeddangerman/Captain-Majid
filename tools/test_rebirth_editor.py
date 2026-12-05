@@ -1728,6 +1728,27 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_balance_pacing_comparator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.balance_comparator_button.text(), "Balance Pacing Diff")
+            window.include_lineup_rules.setChecked(True)
+            window.rules_config_overrides = {
+                "preset": "custom",
+                "halftime_recovery_percent": 175,
+                "carrier_speed_scale_permille": 2400,
+                "defender_speed_scale_permille": 800,
+                "pass_speed_scale_permille": 1000,
+            }
+            comp = window.compare_balance_pacing()
+            self.assertTrue(comp["ok"])
+            self.assertTrue(comp["non_blocking"])
+            self.assertGreater(comp["alert_count"], 0)
+            self.assertIn("Balance Pacing Comparator", window.script_diagnostics.text())
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

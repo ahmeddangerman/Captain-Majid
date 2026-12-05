@@ -11069,6 +11069,282 @@ def validate_and_batch_approve_arabic_rows(
     }
 
 
+def compute_mod_balance_delta_table(
+    mod_dir_or_project: StudioProject | str | Path | None = None,
+    *,
+    rules_config: dict[str, Any] | None = None,
+    team_lineup: dict[str, Any] | None = None,
+    stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    special_moves: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    baseline_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Compare rules.json, team/player overrides, stages & special moves vs Classic baseline + flag pacing alerts."""
+    mod_root: Path | None = None
+    eff_project: StudioProject | None = None
+    if isinstance(mod_dir_or_project, StudioProject):
+        eff_project = mod_dir_or_project
+    elif mod_dir_or_project is not None:
+        mod_root = Path(mod_dir_or_project)
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod pack directory does not exist: {mod_dir_or_project}")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    default_kit = repo_root / "examples" / "classic_mod_kit"
+    base_root: Path | None = None
+    if baseline_dir is not None:
+        base_root = Path(baseline_dir)
+        _reject_links(base_root)
+        _require(base_root.is_dir(), f"Baseline directory does not exist: {baseline_dir}")
+    elif default_kit.is_dir():
+        _reject_links(default_kit)
+        base_root = default_kit
+
+    eff_rules = copy.deepcopy(rules_config) if rules_config is not None else None
+    raw_roster: dict[str, Any] = {}
+    if mod_root is not None:
+        if eff_rules is None and (mod_root / "rules.json").is_file():
+            try:
+                eff_rules = json.loads((mod_root / "rules.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                eff_rules = None
+        if (mod_root / "roster_override.json").is_file():
+            try:
+                raw_roster = json.loads((mod_root / "roster_override.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw_roster = {}
+        if eff_project is None and (mod_root / "manifest.json").is_file():
+            try:
+                eff_project = import_classic_mod_bundle(mod_root)["project"]
+            except (ValidationError, OSError):
+                eff_project = None
+
+    normalized_rules = normalize_and_clamp_rules_config(eff_rules, strict=False)["rules"]
+    base_rules = dict(CLASSIC_CAMPAIGN_DIFFICULTY_PRESETS[0]["rules"])
+
+    rows: list[dict[str, Any]] = []
+    alerts: list[dict[str, str]] = []
+
+    def _pct_delta(cur: float, base: float) -> float:
+        return round(100.0 * (cur - base) / base, 1) if base else 0.0
+
+    def _add_row(category: str, item_id: str, metric: str, base_val: Any, cur_val: Any, delta_pct: float, alert: str = ""):
+        rows.append({
+            "category": category,
+            "id": item_id,
+            "metric": metric,
+            "baseline": base_val,
+            "current": cur_val,
+            "delta_pct": delta_pct,
+            "status": "ALERT" if alert else ("MODIFIED" if cur_val != base_val else "BASELINE"),
+            "alert": alert,
+        })
+        if alert:
+            alerts.append({"category": category, "id": item_id, "metric": metric, "message": alert})
+
+    # 1. Rules & Speed Pacing
+    ht_cur = int(normalized_rules.get("halftime_recovery_percent", 100))
+    ht_base = int(base_rules.get("halftime_recovery_percent", 100))
+    ht_alert = ""
+    if ht_cur < 30:
+        ht_alert = f"Halftime recovery {ht_cur}% (< 30%) risks extreme late-match stamina starvation"
+    elif ht_cur > 160:
+        ht_alert = f"Halftime recovery {ht_cur}% (> 160%) may trivialize stamina attrition"
+    _add_row("rules", "halftime", "halftime_recovery_percent", ht_base, ht_cur, _pct_delta(ht_cur, ht_base), ht_alert)
+
+    for skey in ("carrier_speed_scale_permille", "defender_speed_scale_permille", "pass_speed_scale_permille"):
+        cur_s = int(normalized_rules.get(skey, 1000))
+        base_s = int(base_rules.get(skey, 1000))
+        s_alert = ""
+        if cur_s > 2000:
+            s_alert = f"{skey}={cur_s}‰ (> 2000‰) exceeds balanced Classic pacing"
+        elif cur_s < 400:
+            s_alert = f"{skey}={cur_s}‰ (< 400‰) may feel overly sluggish"
+        _add_row("rules", skey, skey, base_s, cur_s, _pct_delta(cur_s, base_s), s_alert)
+
+    carrier_s = int(normalized_rules.get("carrier_speed_scale_permille", 1000))
+    def_s = int(normalized_rules.get("defender_speed_scale_permille", 1000))
+    if abs(carrier_s - def_s) > 800:
+        alerts.append({
+            "category": "rules",
+            "id": "speed_gap",
+            "metric": "carrier_vs_defender_gap",
+            "message": f"Carrier vs defender speed gap ({carrier_s}‰ vs {def_s}‰) > 800‰ skews duel frequency",
+        })
+
+    # 2. Team Kit Contrast & Player Base Guts
+    base_players, base_moves = _read_roster_maps(base_root) if base_root is not None else ({}, {})
+    eff_teams = [team_lineup] if isinstance(team_lineup, dict) else [
+        t for t in (raw_roster.get("teams") or ()) if isinstance(t, dict)
+    ]
+    for tidx, t_obj in enumerate(eff_teams):
+        tid = int(t_obj.get("team_id", tidx + 1))
+        pri = t_obj.get("primary_rgb") or {"r": 30, "g": 107, "b": 214}
+        sec = t_obj.get("secondary_rgb") or {"r": 255, "g": 255, "b": 255}
+        if isinstance(pri, (list, tuple)):
+            pri = {"r": int(pri[0]), "g": int(pri[1]), "b": int(pri[2])}
+        if isinstance(sec, (list, tuple)):
+            sec = {"r": int(sec[0]), "g": int(sec[1]), "b": int(sec[2])}
+        ratio = round(float(evaluate_kit_contrast_ratio(pri, sec)), 2)
+        k_alert = f"Team #{tid} kit contrast {ratio}:1 (< 3.0:1) may reduce pitch readability" if ratio < 3.0 else ""
+        _add_row("team_kit", f"team_{tid}", "kit_contrast_ratio", 5.09, ratio, _pct_delta(ratio, 5.09), k_alert)
+
+    for p_obj in (raw_roster.get("players") or ()):
+        if not isinstance(p_obj, dict) or "actor_id" not in p_obj:
+            continue
+        aid = int(p_obj["actor_id"])
+        cur_g = int(p_obj.get("base_guts", 100))
+        base_g = int((base_players.get(aid) or {}).get("base_guts", 100))
+        g_alert = ""
+        if cur_g > 250:
+            g_alert = f"Actor #{aid} base_guts={cur_g} (> 250) enables excessive special-move spam"
+        elif cur_g < 40:
+            g_alert = f"Actor #{aid} base_guts={cur_g} (< 40) severely limits special moves"
+        if cur_g != base_g or g_alert:
+            _add_row("player", f"actor_{aid}", "base_guts", base_g, cur_g, _pct_delta(cur_g, base_g), g_alert)
+
+    # 3. Special Moves (reusing evaluate_special_move_balance)
+    moves_list: list[dict[str, Any]] = list(special_moves or ())
+    if not moves_list and isinstance(raw_roster.get("special_moves"), list):
+        moves_list = [m for m in raw_roster["special_moves"] if isinstance(m, dict)]
+    if not moves_list and eff_project is not None:
+        for ch in eff_project.characters.to_dict().get("characters", ()):
+            sm_map = ch.get("special_moves") or {}
+            if isinstance(sm_map, dict):
+                for mkey, mval in sm_map.items():
+                    if isinstance(mval, dict) and ("base_power" in mval or "stamina_cost" in mval):
+                        moves_list.append({"move_id": mval.get("move_id", mkey), **mval})
+
+    for m_obj in moves_list:
+        mref = m_obj.get("move_id", m_obj.get("key", 1))
+        cur_p = int(m_obj.get("base_power", 40))
+        cur_g = int(m_obj.get("stamina_cost", 40))
+        ev = evaluate_special_move_balance(mref, cur_p, cur_g, category=m_obj.get("category"))
+        m_alert = "; ".join(ev["warnings"]) if not ev["within_classic_envelope"] else ""
+        _add_row(
+            "special_move",
+            f"move_{ev['move_id']}",
+            "power_to_guts_ratio",
+            round(ev["baseline_power"] / max(1, ev["baseline_guts"]), 2),
+            ev["efficiency_ratio"],
+            ev["power_delta_pct"],
+            m_alert,
+        )
+
+    # 4. Campaign Stage Overrides
+    eff_stages = list(stage_overrides or ())
+    if not eff_stages and isinstance(raw_roster.get("stage_overrides"), list):
+        eff_stages = [s for s in raw_roster["stage_overrides"] if isinstance(s, dict)]
+    for st in eff_stages:
+        sid = st.get("stage_id", st.get("stage_index", 0))
+        e_bps = int(st.get("enemy_scale_bps", 10000))
+        xp_bps = int(st.get("xp_multiplier_bps", 10000))
+        st_alert = ""
+        if e_bps > 20000:
+            st_alert = f"Stage {sid} enemy_scale_bps={e_bps} (> 20000) creates severe stat spike"
+        elif xp_bps > 25000:
+            st_alert = f"Stage {sid} xp_multiplier_bps={xp_bps} (> 25000) accelerates level progression"
+        if e_bps != 10000 or xp_bps != 10000 or st_alert:
+            _add_row("stage", f"stage_{sid}", "enemy_scale_bps", 10000, e_bps, _pct_delta(e_bps, 10000), st_alert)
+
+    delta_count = sum(1 for r in rows if abs(float(r["delta_pct"])) > 0.0)
+    summary = (
+        f"Balance Pacing Comparator: {len(rows)} metric(s) checked · "
+        f"{delta_count} delta(s) vs Classic · {len(alerts)} pacing alert(s) (non-blocking)."
+    )
+    lines = [summary]
+    for r in rows:
+        lines.append(
+            f"[{r['status']}] {r['category']}/{r['id']} {r['metric']}: "
+            f"base={r['baseline']} -> cur={r['current']} ({r['delta_pct']:+.1f}%)"
+            + (f" — {r['alert']}" if r["alert"] else "")
+        )
+    for a in alerts:
+        if a["id"] == "speed_gap":
+            lines.append(f"[ALERT] {a['message']}")
+
+    return {
+        "ok": True,
+        "non_blocking": True,
+        "rows": rows,
+        "alerts": alerts,
+        "alert_count": len(alerts),
+        "delta_count": delta_count,
+        "rules": normalized_rules,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def next_unapproved_arabic_row(
+    rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    *,
+    dub_template_rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    after_id: str | None = None,
+) -> dict[str, Any]:
+    """Locate the next unapproved Arabic move/UI or actor row with RTL line-fit check without inventing text."""
+    eff_rows = list(rows or ())
+    candidates: list[dict[str, Any]] = []
+    for r in eff_rows:
+        if not isinstance(r, dict):
+            continue
+        if not str(r.get("human_approved_arabic_dub", "")).strip():
+            rid = str(r.get("id", "")).strip()
+            draft = str(r.get("current_arabic_draft", "")).strip()
+            fit = preview_arabic_line_fit_diagnostics(draft, category=str(r.get("category", "ui")))
+            candidates.append({
+                "source": "arabic_moves_and_ui_review.csv",
+                "id": rid,
+                "category": str(r.get("category", "ui")),
+                "english": str(r.get("english", "")),
+                "japanese": str(r.get("japanese", "")),
+                "draft_arabic": draft,
+                "line_fit": fit,
+            })
+    for a in (dub_template_rows or ()):
+        if not isinstance(a, dict):
+            continue
+        if not str(a.get("human_arabic_dub", "")).strip():
+            tid = str(a.get("type_id", a.get("actor_id", ""))).strip()
+            default_ar = str(a.get("current_arabic_default", a.get("ar", ""))).strip()
+            fit = preview_arabic_line_fit_diagnostics(default_ar, category="actor")
+            candidates.append({
+                "source": "arabic_dub_template.csv",
+                "id": f"actor_{tid}" if tid else "actor",
+                "type_id": tid,
+                "category": "actor",
+                "english": str(a.get("english", a.get("en", ""))),
+                "japanese": str(a.get("japanese", a.get("ja", ""))),
+                "draft_arabic": default_ar,
+                "line_fit": fit,
+            })
+
+    if not candidates:
+        return {
+            "found": False,
+            "remaining_count": 0,
+            "entry": None,
+            "summary": "All Arabic dub & move/UI rows have approved overrides.",
+        }
+
+    chosen = candidates[0]
+    if after_id is not None:
+        anchor = str(after_id).strip()
+        for idx, cand in enumerate(candidates):
+            if cand["id"] == anchor:
+                chosen = candidates[(idx + 1) % len(candidates)]
+                break
+
+    return {
+        "found": True,
+        "remaining_count": len(candidates),
+        "entry": chosen,
+        "summary": (
+            f"Next Unapproved [{chosen['source']}] {chosen['id']} ({chosen['english']}) · "
+            f"{chosen['line_fit']['badge_label']} · {len(candidates)} remaining"
+        ),
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -13996,6 +14272,7 @@ def _qt_types():
             self.recovery_audit_button = self.button("Recovery Audit & Fix", lambda: self.run_recovery_audit(apply_fixes=True), preview_bar)
             self.host_smoke_button = self.button("Host Smoke Verify", lambda: self.run_host_smoke_verify(), preview_bar)
             self.release_summary_button = self.button("Release Summary (MD)…", lambda: self.generate_release_summary(), preview_bar)
+            self.balance_comparator_button = self.button("Balance Pacing Diff", lambda: self.compare_balance_pacing(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -14576,6 +14853,19 @@ def _qt_types():
             self.window.statusBar().showMessage(res["summary"])
             return res
 
+        def compare_balance_pacing(self, mod_dir=None):
+            eff_mod = mod_dir or self.last_exported_pack
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            res = compute_mod_balance_delta_table(
+                eff_mod if (eff_mod and Path(eff_mod).is_dir()) else self.prepared_project(),
+                rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
+                team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
+                stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+            )
+            self.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
         def export_classic_mod(self):
             def action():
                 _require(bool(self.output_field.text()), "Choose a new output folder")
@@ -15071,6 +15361,20 @@ def _qt_types():
             self._update_status("All visible items translated!")
             return None
 
+        def next_unapproved_arabic_row(self,
+                                       after_id: str | None = None,
+                                       *,
+                                       dub_template_rows=None,
+                                       select_in_table: bool = True) -> dict[str, Any]:
+            if after_id is None and 0 <= self.table.currentRow() < len(self._filtered_indices):
+                after_id = self._rows[self._filtered_indices[self.table.currentRow()]]["id"]
+            res = next_unapproved_arabic_row(
+                self._rows, dub_template_rows=dub_template_rows, after_id=after_id
+            )
+            if select_in_table and res["found"] and res["entry"]["source"] == "arabic_moves_and_ui_review.csv":
+                self.select_row(res["entry"]["id"])
+            return res
+
         @staticmethod
         def _row_matches_status(row: dict[str, str], status_code: str) -> bool:
             if not status_code:
@@ -15376,7 +15680,12 @@ def _qt_types():
             self.rtl_fit_summary_label.setStyleSheet(
                 "border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; border-radius: 4px; color: #b7d7e8;"
             )
-            layout.addWidget(self.rtl_fit_summary_label)
+            guide_row = QHBoxLayout()
+            guide_row.addWidget(self.rtl_fit_summary_label, 1)
+            self.next_unapproved_export_button = QPushButton("Next Unapproved & Export Patch")
+            self.next_unapproved_export_button.clicked.connect(lambda: self.next_unapproved_and_export_patch())
+            guide_row.addWidget(self.next_unapproved_export_button)
+            layout.addLayout(guide_row)
             layout.addWidget(self.review_widget)
             self.review_widget.table.itemChanged.connect(lambda *_: self._refresh_fit_summary())
             self._refresh_fit_summary()
@@ -15429,6 +15738,70 @@ def _qt_types():
 
         def line_fit_summary(self, *, dub_template_rows=None):
             return self._refresh_fit_summary(dub_template_rows=dub_template_rows)
+
+        def next_unapproved_arabic_row(self, after_id: str | None = None, *, dub_template_rows=None, select_in_table: bool = True):
+            return self.review_widget.next_unapproved_arabic_row(
+                after_id=after_id, dub_template_rows=dub_template_rows, select_in_table=select_in_table
+            )
+
+        def next_unapproved_and_export_patch(self,
+                                             output_dir=None,
+                                             *,
+                                             after_id: str | None = None,
+                                             dub_template_rows=None,
+                                             save_csv: bool = True,
+                                             dry_run: bool = False):
+            next_res = self.next_unapproved_arabic_row(
+                after_id=after_id, dub_template_rows=dub_template_rows, select_in_table=True
+            )
+            fit_res = self._refresh_fit_summary(dub_template_rows=dub_template_rows)
+            saved_csv = None
+            if save_csv and not dry_run and self.review_widget.csv_path is not None:
+                saved_csv = str(self.review_widget.save_csv())
+
+            export_report = None
+            if not dry_run:
+                target = output_dir
+                if target is None or isinstance(target, bool):
+                    candidate = str(
+                        self.window.exporter_tab.last_exported_pack
+                        or self.window.exporter_tab.output_field.text()
+                        or ""
+                    ).strip()
+                    if candidate and Path(candidate).is_dir():
+                        target = candidate
+                    else:
+                        chosen = QFileDialog.getExistingDirectory(self, "Choose output folder for Arabic Override Patch")
+                        if chosen:
+                            target = chosen
+                if target is not None:
+                    tpath = Path(target)
+                    if tpath.is_dir() and (tpath / "manifest.json").is_file():
+                        export_report = export_approved_arabic_dub_overrides(
+                            self.review_widget.rows(), tpath, dub_template_rows=dub_template_rows or ()
+                        )
+                    else:
+                        export_classic_mod_pack(
+                            self.window.exporter_tab.prepared_project(),
+                            tpath,
+                            self.window.pending_asset_root(),
+                        )
+                        export_report = export_approved_arabic_dub_overrides(
+                            self.review_widget.rows(), tpath, dub_template_rows=dub_template_rows or ()
+                        )
+                    self.window.exporter_tab.last_exported_pack = tpath
+            msg = next_res["summary"]
+            if export_report is not None:
+                msg += f" · Patch exported ({export_report['approved_review_rows']} approved)"
+            self.window.statusBar().showMessage(msg)
+            return {
+                "ok": True,
+                "next_unapproved": next_res,
+                "line_fit": fit_res,
+                "saved_csv": saved_csv,
+                "export_report": export_report,
+                "summary": msg,
+            }
 
         def refresh(self):
             self.review_widget._update_status()
@@ -18299,6 +18672,7 @@ def _qt_types():
             self._stage_overrides = list(stage_overrides or ())
             self._on_apply = on_apply
             self.last_inspection: dict[str, Any] | None = None
+            self.last_pacing_report: dict[str, Any] | None = None
 
             layout = QVBoxLayout(self)
             form = QFormLayout()
@@ -18441,11 +18815,23 @@ def _qt_types():
                 shader_preset=self.shader_combo.currentData() or None,
                 project=self._project,
             )
+            parsed_rules = json.loads(report["serialized_rules_json"])
+            pacing = compute_mod_balance_delta_table(
+                self._project,
+                rules_config=parsed_rules,
+                stage_overrides=self._stage_overrides,
+            )
             self.last_inspection = report
-            self.status_label.setText(report["formatted_report"])
+            self.last_pacing_report = pacing
+            self.status_label.setText(report["formatted_report"] + "\n" + pacing["summary"])
             preview_payload = {
-                "rules_json": json.loads(report["serialized_rules_json"]),
+                "rules_json": parsed_rules,
                 "rebirth_wrapper": report["rebirth_wrapper_preview"],
+                "pacing_comparator": {
+                    "summary": pacing["summary"],
+                    "alerts": pacing["alerts"],
+                    "rows": pacing["rows"],
+                },
             }
             self.preview_text.setPlainText(json.dumps(preview_payload, ensure_ascii=False, indent=2))
             return report
@@ -19349,6 +19735,7 @@ def _qt_types():
                                             ("Workspace Recovery Audit & Quick-Fix", "", lambda: self.run_recovery_audit(apply_fixes=True)),
                                             ("Headless Host Smoke Verify", "", self.run_host_smoke_verify),
                                             ("Generate Mod Release Summary (MD)…", "", self.generate_mod_release_summary),
+                                            ("Compare Classic vs Custom Balance Pacing", "", self.compare_mod_balance_pacing),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
@@ -19947,6 +20334,9 @@ def _qt_types():
             return self.exporter_tab.generate_release_summary(
                 mod_dir=mod_dir, output_dir=output_dir, write=write, dry_run=dry_run
             )
+
+        def compare_mod_balance_pacing(self, mod_dir=None):
+            return self.exporter_tab.compare_balance_pacing(mod_dir=mod_dir)
 
         def _apply_campaign_bracket_to_window(self, payload: dict[str, Any]):
             self.exporter_tab.campaign_bracket_stages = copy.deepcopy(payload["stages"])

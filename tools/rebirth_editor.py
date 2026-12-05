@@ -443,6 +443,8 @@ class Editor(QMainWindow):
         self.host_smoke_button.clicked.connect(lambda: self.run_host_smoke_verify())
         self.release_summary_button = QPushButton("Release Summary (MD)…")
         self.release_summary_button.clicked.connect(lambda: self.generate_release_summary())
+        self.balance_comparator_button = QPushButton("Balance Pacing Diff")
+        self.balance_comparator_button.clicked.connect(lambda: self.compare_balance_pacing())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -454,6 +456,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.recovery_audit_button)
         mod_actions.addWidget(self.host_smoke_button)
         mod_actions.addWidget(self.release_summary_button)
+        mod_actions.addWidget(self.balance_comparator_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -1843,6 +1846,21 @@ class Editor(QMainWindow):
         )
         self.script_diagnostics.setText(res["markdown"])
         self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def compare_balance_pacing(self, mod_dir=None):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        stage_overrides = self.build_classic_stage_overrides()
+        res = studio.compute_mod_balance_delta_table(
+            eff_mod if (eff_mod and Path(eff_mod).is_dir()) else self.build_classic_mod_project(),
+            rules_config=rules_config,
+            team_lineup=team_lineup,
+            stage_overrides=stage_overrides,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #9e2a2b" if res["alert_count"] > 0 else "color: #16523c")
         self.status.setText(res["summary"])
         return res
 

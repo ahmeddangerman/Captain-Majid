@@ -3201,6 +3201,50 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertEqual(updated[0]["human_approved_arabic_dub"], "الضربة اللولبية")
             self.assertEqual(updated[1]["human_approved_arabic_dub"], "")
 
+    def test_block75_balance_pacing_comparator_and_next_unapproved_arabic(self):
+        rules = {
+            "preset": "custom",
+            "halftime_recovery_percent": 180,
+            "carrier_speed_scale_permille": 2600,
+            "defender_speed_scale_permille": 700,
+            "pass_speed_scale_permille": 1000,
+        }
+        spam_move = {"move_id": 1, "category": "shot", "base_power": 95, "stamina_cost": 12}
+        stages = [{"stage_id": 0, "opponent_team_id": 3, "enemy_scale_bps": 22000, "xp_multiplier_bps": 10000}]
+        comp = studio.compute_mod_balance_delta_table(
+            rules_config=rules,
+            team_lineup=studio.default_team_lineup(),
+            stage_overrides=stages,
+            special_moves=[spam_move],
+        )
+        self.assertTrue(comp["ok"])
+        self.assertTrue(comp["non_blocking"])
+        self.assertGreaterEqual(comp["alert_count"], 4)
+        joined_alerts = " | ".join(a["message"] for a in comp["alerts"])
+        self.assertIn("2600‰", joined_alerts)
+        self.assertIn("halftime", joined_alerts.lower())
+        self.assertIn("enemy_scale_bps", joined_alerts)
+        self.assertIn("Power/Guts ratio", joined_alerts)
+
+        # Next unapproved guided cursor preserves empty defaults without inventing Arabic
+        rows = [
+            {"id": "move_1", "category": "special_move", "english": "Drive Shot", "japanese": "ドライブ",
+             "current_arabic_draft": "التسديدة اللولبية", "human_approved_arabic_dub": "الضربة اللولبية", "notes": ""},
+            {"id": "move_2", "category": "special_move", "english": "Tiger Shot", "japanese": "タイガー",
+             "current_arabic_draft": "تسديدة النمر", "human_approved_arabic_dub": "", "notes": ""},
+            {"id": "ui_1", "category": "ui", "english": "Clock", "japanese": "残り時間",
+             "current_arabic_draft": "الوقت", "human_approved_arabic_dub": "", "notes": ""},
+        ]
+        n1 = studio.next_unapproved_arabic_row(rows)
+        self.assertTrue(n1["found"])
+        self.assertEqual(n1["remaining_count"], 2)
+        self.assertEqual(n1["entry"]["id"], "move_2")
+        n2 = studio.next_unapproved_arabic_row(rows, after_id="move_2")
+        self.assertEqual(n2["entry"]["id"], "ui_1")
+        all_done = studio.next_unapproved_arabic_row([{**r, "human_approved_arabic_dub": "معتمد"} for r in rows])
+        self.assertFalse(all_done["found"])
+        self.assertEqual(all_done["remaining_count"], 0)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4694,6 +4738,49 @@ class QtSmokeTests(unittest.TestCase):
             with self.assertRaises(studio.ValidationError):
                 studio.load_exported_mod_pack_into_project(corrupt)
             self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], saved_pid)
+
+    def test_qt_block75_balance_comparator_and_guided_arabic_patch(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+
+        dlg = window.open_rules_campaign_inspector(show=False)
+        rw = dlg.inspector_widget
+        rw.carrier_speed_spin.setValue(2500)
+        rw.refresh_inspection()
+        self.assertIsNotNone(rw.last_pacing_report)
+        self.assertGreater(rw.last_pacing_report["alert_count"], 0)
+        self.assertIn("pacing_comparator", rw.preview_text.toPlainText())
+        rw.apply_to_workspace()
+
+        pacing = window.compare_mod_balance_pacing()
+        self.assertTrue(pacing["non_blocking"])
+        self.assertGreater(pacing["alert_count"], 0)
+        self.assertIn("Balance Pacing Comparator", window.exporter_tab.report.toPlainText())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            window.exporter_tab.asset_root_field.setText(str(root))
+            window.asset_root = root
+            for code, txt in (("en", "Guided patch"), ("ar", "اختبار التوجيه"), ("ja", "パッチ")):
+                fld = window.exporter_tab.fields[f"description_{code}"]
+                if hasattr(fld, "setPlainText"):
+                    fld.setPlainText(txt)
+                else:
+                    fld.setText(txt)
+
+            rev_tab = window.arabic_review_tab
+            first_id = rev_tab.review_widget.rows()[0]["id"]
+            rev_tab.review_widget.set_row_approval(first_id, "الضربة اللولبية المعتمدة")
+            out_dir = root / "guided_arabic_patch"
+            guided = rev_tab.next_unapproved_and_export_patch(
+                output_dir=out_dir, after_id=first_id, save_csv=False
+            )
+            self.assertTrue(guided["ok"])
+            self.assertTrue(guided["next_unapproved"]["found"])
+            self.assertNotEqual(guided["next_unapproved"]["entry"]["id"], first_id)
+            self.assertIsNotNone(guided["export_report"])
+            self.assertTrue(studio.inspect_classic_mod_pack(out_dir)["valid"])
 
 
 if __name__ == "__main__":
