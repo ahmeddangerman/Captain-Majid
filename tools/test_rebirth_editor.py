@@ -1355,6 +1355,36 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_move_balance_tuner_and_audit_report_export(self):
+        try:
+            import classic_creator_studio as studio
+            import classic_mod_validator as validator
+        except ImportError:
+            from tools import classic_creator_studio as studio
+            from tools import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            dlg = window.open_move_balance_tuner(show=False)
+            bw = dlg.balance_widget
+            bw.apply_selected_tuning(205, 220, move_key="move_drive_shot")
+
+            pack_dir = root / "rebirth_balance_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+            saved = bw.save_to_roster_override(pack_dir)
+            self.assertTrue(saved["ok"])
+            self.assertTrue(validator.validate_pack(pack_dir)["valid"])
+
+            out_md = root / "rebirth_audit_report.md"
+            rep = window.export_audit_report(pack_dir, out_md)
+            self.assertTrue(rep["ok"])
+            self.assertTrue(out_md.is_file())
+            self.assertIn("# Classic Mod Audit Report", out_md.read_text(encoding="utf-8"))
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

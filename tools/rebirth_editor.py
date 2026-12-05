@@ -359,6 +359,10 @@ class Editor(QMainWindow):
         self.formation_swap_button.clicked.connect(lambda: self.open_formation_editor())
         self.trilingual_heatmap_button = QPushButton("Trilingual Heatmap…")
         self.trilingual_heatmap_button.clicked.connect(lambda: self.open_trilingual_heatmap())
+        self.move_balance_button = QPushButton("Move Balance Tuner…")
+        self.move_balance_button.clicked.connect(lambda: self.open_move_balance_tuner())
+        self.export_audit_report_button = QPushButton("Export Audit Report…")
+        self.export_audit_report_button.clicked.connect(lambda: self.export_audit_report())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -382,6 +386,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.story_flowchart_button)
         mod_actions.addWidget(self.formation_swap_button)
         mod_actions.addWidget(self.trilingual_heatmap_button)
+        mod_actions.addWidget(self.move_balance_button)
+        mod_actions.addWidget(self.export_audit_report_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -398,6 +404,7 @@ class Editor(QMainWindow):
         self.story_flowchart_dialog = None
         self.formation_swap_dialog = None
         self.trilingual_heatmap_dialog = None
+        self.move_balance_dialog = None
         self.team_lineup_override = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
@@ -1293,6 +1300,45 @@ class Editor(QMainWindow):
         if show:
             self.trilingual_heatmap_dialog.exec()
         return self.trilingual_heatmap_dialog
+
+    def open_move_balance_tuner(self, *, show=True):
+        qt_types = studio._qt_types()
+        if self.move_balance_dialog is None:
+            self.move_balance_dialog = qt_types["SpecialMoveBalanceDialog"](
+                project=self.build_classic_mod_project(),
+                default_roster_path=self.last_exported_mod_dir,
+                parent=self,
+            )
+        if show:
+            self.move_balance_dialog.exec()
+        return self.move_balance_dialog
+
+    def export_audit_report(self, mod_dir=None, out_path=None):
+        target_dir = mod_dir or self.last_exported_mod_dir
+        if target_dir is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to audit")
+            if not chosen:
+                return None
+            target_dir = chosen
+        eff_out = out_path
+        if eff_out is None and mod_dir is None:
+            default_md = str(Path(target_dir).with_name(f"{Path(target_dir).name}_AUDIT_REPORT.md"))
+            chosen_md, _ = QFileDialog.getSaveFileName(
+                self, "Export Mod Audit Report (Markdown)", default_md, "Markdown (*.md)"
+            )
+            if not chosen_md:
+                return None
+            eff_out = chosen_md
+        eff_review = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        res = studio.export_studio_audit_report(
+            target_dir,
+            eff_out,
+            project=self.build_classic_mod_project(),
+            asset_root=ROOT,
+            review_rows=eff_review,
+        )
+        self.status.setText(f"Exported Mod Audit Report -> {res['report_path']} (overall_valid={res['overall_valid']}).")
+        return res
 
     def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
         qt_types = studio._qt_types()

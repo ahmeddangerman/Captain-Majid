@@ -2375,6 +2375,59 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertIn(("Mod Pack Exporter", "manifest.description", "ar"), gap_keys)
             self.assertIn(("Team Lineup & Tactics", "broken_trigger", "ar"), gap_keys)
 
+    def test_block53_special_move_balance_tuner_and_markdown_audit_report(self):
+        import classic_mod_validator as validator
+
+        balanced = studio.evaluate_special_move_balance("move_drive_shot", 190, 200)
+        self.assertTrue(balanced["within_classic_envelope"])
+        self.assertEqual(balanced["warning_badge"], "BALANCED")
+        self.assertEqual(balanced["power_delta_pct"], 5.6)
+
+        extreme = studio.evaluate_special_move_balance("move_drive_shot", 310, 80)
+        self.assertFalse(extreme["within_classic_envelope"])
+        self.assertEqual(extreme["warning_badge"], "OUTSIDE_CLASSIC_ENVELOPE")
+        self.assertGreaterEqual(len(extreme["warnings"]), 2)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "balance_audit_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+
+            saved = studio.save_special_move_balance_to_roster_override(
+                pack_dir,
+                [
+                    {"key": "move_drive_shot", "base_power": 198, "stamina_cost": 210},
+                    {"key": "move_tiger_shot", "base_power": 295, "stamina_cost": 120},
+                ],
+            )
+            self.assertTrue(saved["ok"])
+            self.assertIsNotNone(saved["backup_path"])
+            self.assertEqual(saved["outside_envelope_count"], 1)
+            self.assertGreaterEqual(len(studio.list_studio_backups(pack_dir / "roster_override.json")), 1)
+            self.assertTrue(validator.validate_pack(pack_dir)["valid"])
+
+            roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
+            moves_by_id = {int(m["move_id"]): m for m in roster_doc["special_moves"]}
+            self.assertEqual(moves_by_id[101]["base_power"], 198)
+            self.assertEqual(moves_by_id[104]["stamina_cost"], 120)
+
+            out_md = root / "MOD_AUDIT_REPORT.md"
+            rep1 = studio.export_studio_audit_report(pack_dir, out_md)
+            self.assertTrue(rep1["ok"])
+            self.assertTrue(rep1["overall_valid"])
+            self.assertIsNone(rep1["backup_path"])
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertIn("# Classic Mod Audit Report", md_text)
+            self.assertIn("## 1. Mod Pack Validator", md_text)
+            self.assertIn("## 2. Arabic Dub Readiness", md_text)
+            self.assertIn("## 3. Trilingual Completeness Heatmap", md_text)
+            self.assertIn("## 4. Mod Asset & Portrait Health", md_text)
+            self.assertIn("## 5. Story Branch & Flowchart Graph", md_text)
+            self.assertIn(rep1["sha256"], md_text)
+
+            rep2 = studio.export_studio_audit_report(pack_dir, out_md)
+            self.assertIsNotNone(rep2["backup_path"])
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3472,6 +3525,43 @@ class QtSmokeTests(unittest.TestCase):
         curr_row = rev_widget.table.currentRow()
         self.assertGreaterEqual(curr_row, 0)
         self.assertEqual(rev_widget.table.item(curr_row, 0).text(), "move_tiger_shot")
+
+    def test_qt_block53_move_balance_tuner_and_export_audit_report(self):
+        import classic_mod_validator as validator
+
+        window = self.window
+        window.tabs.setCurrentWidget(window.character_tab)
+        dlg = window.character_tab.open_move_balance_tuner(show=False)
+        bw = dlg.balance_widget
+        self.assertEqual(bw.table.rowCount(), len(studio.CLASSIC_REVIEW_MOVE_SPECS))
+
+        warn_eval = bw.apply_selected_tuning(310, 80, move_key="move_drive_shot")
+        self.assertFalse(warn_eval["within_classic_envelope"])
+        self.assertIn("OUTSIDE CLASSIC ENVELOPE", bw.warning_badge_label.text())
+
+        bw.reset_selected_to_baseline("move_drive_shot")
+        self.assertIn("BALANCED", bw.warning_badge_label.text())
+        ok_eval = bw.apply_selected_tuning(195, 210, move_key="move_drive_shot")
+        self.assertTrue(ok_eval["within_classic_envelope"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "qt_balance_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+            saved = bw.save_to_roster_override(pack_dir)
+            self.assertTrue(saved["ok"])
+            self.assertIsNotNone(saved["backup_path"])
+            self.assertTrue(validator.validate_pack(pack_dir)["valid"])
+
+            # Export human-readable Markdown audit report from ModExporterTab
+            write_assets(root)
+            window.exporter_tab.asset_root_field.setText(str(root))
+            out_md = root / "qt_audit_report.md"
+            rep = window.exporter_tab.export_audit_report(pack_dir, out_md)
+            self.assertIsNotNone(rep)
+            self.assertTrue(rep["ok"])
+            self.assertTrue(out_md.is_file())
+            self.assertIn("AUDIT REPORT EXPORTED", window.exporter_tab.report.toPlainText())
 
 
 if __name__ == "__main__":

@@ -5484,6 +5484,217 @@ CLASSIC_REVIEW_MOVE_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
+CLASSIC_MOVE_CATEGORY_ENVELOPES: dict[str, dict[str, Any]] = {
+    "shot": {"label": "Shot", "baseline_power": 180, "baseline_guts": 200, "min_power": 90, "max_power": 280, "min_guts": 100, "max_guts": 360},
+    "pass": {"label": "Pass", "baseline_power": 140, "baseline_guts": 150, "min_power": 70, "max_power": 230, "min_guts": 80, "max_guts": 280},
+    "one_two": {"label": "Pass / One-Two", "baseline_power": 140, "baseline_guts": 160, "min_power": 70, "max_power": 230, "min_guts": 80, "max_guts": 280},
+    "dribble": {"label": "Dribble", "baseline_power": 145, "baseline_guts": 140, "min_power": 75, "max_power": 240, "min_guts": 70, "max_guts": 260},
+    "keeper_catch": {"label": "Catch", "baseline_power": 190, "baseline_guts": 180, "min_power": 100, "max_power": 290, "min_guts": 90, "max_guts": 340},
+    "block": {"label": "Block", "baseline_power": 150, "baseline_guts": 120, "min_power": 80, "max_power": 250, "min_guts": 60, "max_guts": 260},
+    "tackle": {"label": "Tackle", "baseline_power": 145, "baseline_guts": 120, "min_power": 75, "max_power": 240, "min_guts": 60, "max_guts": 260},
+    "intercept": {"label": "Intercept", "baseline_power": 140, "baseline_guts": 115, "min_power": 75, "max_power": 240, "min_guts": 60, "max_guts": 250},
+}
+
+
+def _lookup_special_move_baseline(move_ref: int | str, category: str | None = None) -> tuple[str, int, dict[str, Any]]:
+    """Resolve baseline power/guts spec by CLASSIC_REVIEW_MOVE_SPECS key, move_id, or category."""
+    if isinstance(move_ref, str):
+        raw = move_ref.strip()
+        if raw in CLASSIC_REVIEW_MOVE_SPECS:
+            spec = CLASSIC_REVIEW_MOVE_SPECS[raw]
+            return raw, int(spec["move_id"]), dict(spec)
+        if raw.isdecimal():
+            move_ref = int(raw)
+    if isinstance(move_ref, int) and not isinstance(move_ref, bool):
+        for key, spec in CLASSIC_REVIEW_MOVE_SPECS.items():
+            if int(spec["move_id"]) == move_ref:
+                return key, int(move_ref), dict(spec)
+        cat_key = (category or "shot").strip().lower()
+        env = CLASSIC_MOVE_CATEGORY_ENVELOPES.get(cat_key, CLASSIC_MOVE_CATEGORY_ENVELOPES["shot"])
+        return f"custom_move_{move_ref}", int(move_ref), {
+            "move_id": int(move_ref),
+            "category": cat_key if cat_key in CLASSIC_MOVE_CATEGORY_ENVELOPES else "shot",
+            "stamina_cost": env["baseline_guts"],
+            "base_power": env["baseline_power"],
+            "ball_height_mask": ["ground", "low", "high"],
+            "required_actor_id": 1,
+        }
+    cat_key = (category or "shot").strip().lower()
+    env = CLASSIC_MOVE_CATEGORY_ENVELOPES.get(cat_key, CLASSIC_MOVE_CATEGORY_ENVELOPES["shot"])
+    return str(move_ref), 199, {
+        "move_id": 199,
+        "category": cat_key if cat_key in CLASSIC_MOVE_CATEGORY_ENVELOPES else "shot",
+        "stamina_cost": env["baseline_guts"],
+        "base_power": env["baseline_power"],
+        "ball_height_mask": ["ground", "low", "high"],
+        "required_actor_id": 1,
+    }
+
+
+def evaluate_special_move_balance(move_ref: int | str,
+                                  custom_power: int,
+                                  custom_guts: int,
+                                  *,
+                                  category: str | None = None,
+                                  move_name: dict[str, str] | str | None = None) -> dict[str, Any]:
+    """Compare custom special-move power/guts vs Classic baseline and emit delta % & balance envelope warnings."""
+    power = _integer(custom_power, 1, 999, "base_power")
+    guts = _integer(custom_guts, 1, 999, "stamina_cost")
+    key, mid, baseline = _lookup_special_move_baseline(move_ref, category=category)
+    cat = str((category or baseline.get("category") or "shot")).strip().lower()
+    env = CLASSIC_MOVE_CATEGORY_ENVELOPES.get(cat, CLASSIC_MOVE_CATEGORY_ENVELOPES["shot"])
+    base_power = int(baseline["base_power"])
+    base_guts = int(baseline["stamina_cost"])
+
+    power_delta_pct = round(100.0 * (power - base_power) / max(1, base_power), 1)
+    guts_delta_pct = round(100.0 * (guts - base_guts) / max(1, base_guts), 1)
+    efficiency_ratio = round(power / max(1, guts), 3)
+
+    warnings: list[str] = []
+    if abs(power_delta_pct) > 25.0:
+        warnings.append(f"Power delta {power_delta_pct:+.1f}% exceeds Classic +/-25% balance envelope ({base_power})")
+    if abs(guts_delta_pct) > 25.0:
+        warnings.append(f"Guts cost delta {guts_delta_pct:+.1f}% exceeds Classic +/-25% balance envelope ({base_guts})")
+    if power < env["min_power"] or power > env["max_power"]:
+        warnings.append(f"Power {power} outside {env['label']} envelope [{env['min_power']}..{env['max_power']}]")
+    if guts < env["min_guts"] or guts > env["max_guts"]:
+        warnings.append(f"Guts cost {guts} outside {env['label']} envelope [{env['min_guts']}..{env['max_guts']}]")
+    if efficiency_ratio > 1.8:
+        warnings.append(f"Power/Guts ratio {efficiency_ratio:.2f} (> 1.80) may make move overly cheap")
+
+    within_envelope = len(warnings) == 0
+    badge = "BALANCED" if within_envelope else "OUTSIDE_CLASSIC_ENVELOPE"
+    return {
+        "key": key,
+        "move_id": mid,
+        "category": cat,
+        "category_label": env["label"],
+        "move_name": copy.deepcopy(move_name) if isinstance(move_name, dict) else (str(move_name) if move_name else key),
+        "baseline_power": base_power,
+        "baseline_guts": base_guts,
+        "custom_power": power,
+        "custom_guts": guts,
+        "power_delta_pct": power_delta_pct,
+        "guts_delta_pct": guts_delta_pct,
+        "efficiency_ratio": efficiency_ratio,
+        "within_classic_envelope": within_envelope,
+        "warning_badge": badge,
+        "warnings": warnings,
+        "ball_height_mask": list(baseline.get("ball_height_mask", ["ground", "low", "high"])),
+        "required_actor_id": int(baseline.get("required_actor_id", 1)),
+    }
+
+
+def save_special_move_balance_to_roster_override(pack_or_roster_path: str | os.PathLike,
+                                                 move_tunings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | dict[str | int, dict[str, Any]],
+                                                 *,
+                                                 project: StudioProject | None = None,
+                                                 create_backup: bool = True) -> dict[str, Any]:
+    """Persist tuned special-move power/guts curves into `roster_override.json` with `.studio_backups/` backup."""
+    target = Path(pack_or_roster_path)
+    _reject_links(target)
+    roster_path = target / "roster_override.json" if (target.is_dir() or target.suffix.lower() != ".json") else target
+    _reject_links(roster_path)
+    roster_path.parent.mkdir(parents=True, exist_ok=True)
+
+    items = list(move_tunings.values()) if isinstance(move_tunings, dict) else list(move_tunings)
+    _require(len(items) > 0, "At least one special move tuning entry is required")
+
+    evaluations: list[dict[str, Any]] = []
+    for raw in items:
+        _require(isinstance(raw, dict), "Move tuning entry must be an object")
+        mref = raw.get("key") or raw.get("move_id")
+        _require(mref is not None, "Move tuning entry requires move_id or key")
+        ev = evaluate_special_move_balance(
+            mref,
+            int(raw.get("base_power", raw.get("custom_power", 180))),
+            int(raw.get("stamina_cost", raw.get("custom_guts", 200))),
+            category=raw.get("category"),
+            move_name=raw.get("move_name"),
+        )
+        if "ball_height_mask" in raw and isinstance(raw["ball_height_mask"], list):
+            ev["ball_height_mask"] = [str(x) for x in raw["ball_height_mask"]]
+        if "required_actor_id" in raw and raw["required_actor_id"] is not None:
+            ev["required_actor_id"] = _integer(int(raw["required_actor_id"]), 1, 255, "required_actor_id")
+        evaluations.append(ev)
+
+    backup_path = backup_studio_file(roster_path) if (create_backup and roster_path.is_file()) else None
+    if roster_path.is_file():
+        try:
+            doc = json.loads(roster_path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+            raise ValidationError(f"Invalid roster_override.json {roster_path}: {exc}") from exc
+        _require(isinstance(doc, dict), "roster_override.json must be a JSON object")
+    else:
+        doc = build_classic_roster_override(project or StudioProject.new()) or {
+            "schema_version": 1,
+            "mod_id": "studio_roster",
+            "version": "1.0.0",
+            "title": {"en": "Studio Roster", "ar": "قائمة الاستوديو", "ja": "スタジオロスター"},
+            "author": "Creator Studio",
+            "target_mode": "classic_override",
+        }
+
+    moves_by_id: dict[int, dict[str, Any]] = {
+        int(m["move_id"]): dict(m)
+        for m in (doc.get("special_moves") or [])
+        if isinstance(m, dict) and "move_id" in m
+    }
+    review_defaults_by_id = {}
+    rev_path = default_arabic_moves_review_csv_path()
+    if rev_path.is_file():
+        try:
+            for r in load_arabic_moves_and_ui_review_csv(rev_path):
+                if r["id"] in CLASSIC_REVIEW_MOVE_SPECS:
+                    review_defaults_by_id[int(CLASSIC_REVIEW_MOVE_SPECS[r["id"]]["move_id"])] = r
+        except ValidationError:
+            pass
+
+    for ev in evaluations:
+        mid = ev["move_id"]
+        existing = moves_by_id.get(mid, {})
+        if isinstance(ev["move_name"], dict) and all(str(ev["move_name"].get(l, "")).strip() for l in LANGUAGES):
+            mname = copy.deepcopy(ev["move_name"])
+        elif isinstance(existing.get("move_name"), dict) and all(str(existing["move_name"].get(l, "")).strip() for l in LANGUAGES):
+            mname = copy.deepcopy(existing["move_name"])
+        elif mid in review_defaults_by_id:
+            rr = review_defaults_by_id[mid]
+            mname = {
+                "en": rr["english"],
+                "ar": rr["human_approved_arabic_dub"] or rr["current_arabic_draft"],
+                "ja": rr["japanese"],
+            }
+        else:
+            mname = {"en": f"Special Move {mid}", "ar": f"مهارة خاصة {mid}", "ja": f"必殺技{mid}"}
+        moves_by_id[mid] = {
+            "move_id": mid,
+            "category": ev["category"],
+            "move_name": mname,
+            "stamina_cost": ev["custom_guts"],
+            "base_power": ev["custom_power"],
+            "ball_height_mask": ev["ball_height_mask"],
+            "required_actor_id": ev["required_actor_id"],
+        }
+
+    doc["special_moves"] = [moves_by_id[k] for k in sorted(moves_by_id)]
+    tmp = roster_path.parent / f".{roster_path.name}.tmp.{os.getpid()}"
+    _reject_links(tmp)
+    try:
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(roster_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "roster_path": str(roster_path),
+        "backup_path": str(backup_path) if backup_path is not None else None,
+        "evaluations": evaluations,
+        "outside_envelope_count": sum(1 for e in evaluations if not e["within_classic_envelope"]),
+        "document": doc,
+    }
+
 
 def default_arabic_dub_template_csv_path(repo_root: str | Path | None = None) -> Path:
     """Return the default repo path for `examples/classic_mod_kit/arabic_dub_template.csv`."""
@@ -6333,6 +6544,191 @@ def export_approved_arabic_dub_overrides(review_rows: list[dict[str, Any]] | tup
         "roster_applied": roster_applied,
         "story_path": str(story_path) if story_applied > 0 else None,
         "roster_path": str(roster_path) if roster_applied > 0 else None,
+    }
+
+
+def build_studio_audit_report_markdown(mod_dir: str | Path,
+                                       *,
+                                       project: StudioProject | None = None,
+                                       asset_root: str | Path | None = None,
+                                       dub_template_rows=None,
+                                       review_rows=None) -> dict[str, Any]:
+    """Aggregate validator SHA-256, dub readiness, trilingual heatmap, asset health, and story graph into Markdown."""
+    pack_dir = Path(mod_dir)
+    _reject_links(pack_dir)
+    _require(pack_dir.is_dir(), f"Mod pack directory does not exist: {pack_dir}")
+
+    val_report = inspect_classic_mod_pack(pack_dir)
+    eff_project = project
+    eff_root = Path(asset_root) if asset_root is not None else pack_dir
+    if eff_project is None:
+        if (pack_dir / "creator_project.json").is_file():
+            try:
+                eff_project = load_project(pack_dir / "creator_project.json")
+            except ValidationError:
+                eff_project = None
+        if eff_project is None and (pack_dir / "manifest.json").is_file():
+            try:
+                eff_project = import_classic_mod_bundle(pack_dir)["project"]
+            except (ValidationError, OSError):
+                eff_project = None
+
+    dub_report = analyze_arabic_dub_readiness(
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+        dub_template_path=(
+            pack_dir / "arabic_dub_template.csv"
+            if dub_template_rows is None and (pack_dir / "arabic_dub_template.csv").is_file()
+            else None
+        ),
+        review_csv_path=(
+            pack_dir / "arabic_moves_and_ui_review.csv"
+            if review_rows is None and (pack_dir / "arabic_moves_and_ui_review.csv").is_file()
+            else None
+        ),
+    )
+    trilingual_report = analyze_trilingual_completeness(
+        eff_project,
+        mod_dir=pack_dir,
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+    )
+    asset_report = (
+        analyze_mod_asset_health(eff_project, eff_root)
+        if eff_project is not None
+        else {"ok": True, "checked_images": 0, "checked_json": 0, "error_count": 0, "warning_count": 0,
+              "findings": [], "summary": "Asset Health: skipped (no StudioProject metadata)."}
+    )
+    story_source: Any = (
+        (pack_dir / "story_pack.json")
+        if (pack_dir / "story_pack.json").is_file()
+        else (eff_project if eff_project is not None else {"scenes": []})
+    )
+    story_report = analyze_story_branch_graph(story_source)
+
+    pack_title = str(eff_project.manifest.to_dict().get("pack_id", pack_dir.name)) if eff_project is not None else pack_dir.name
+    overall_valid = bool(
+        val_report["valid"]
+        and dub_report["ok"]
+        and asset_report.get("ok", True)
+        and story_report["ok"]
+    )
+    md: list[str] = [
+        f"# Classic Mod Audit Report — `{pack_title}`",
+        "",
+        f"- **Generated (UTC)**: `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')}`",
+        f"- **Pack Directory**: `{pack_dir}`",
+        f"- **Overall Audit Status**: `{'PASS' if overall_valid else 'ISSUES_FOUND'}`",
+        f"- **Pack SHA-256 (`classic_mod_validator`)**: `{val_report['sha256']}`",
+        "",
+        "## 1. Mod Pack Validator",
+        "",
+        f"- **Result**: `{'VALID' if val_report['valid'] else 'INVALID'}` ({val_report['file_count']} files checked, {len(val_report['errors'])} error(s))",
+    ]
+    for err in val_report["errors"][:25]:
+        md.append(f"  - `[{err.get('code', 'error')}]` `{err.get('path', '.')}`: {err.get('message', '')}")
+
+    md.extend([
+        "",
+        "## 2. Arabic Dub Readiness",
+        "",
+        f"- {dub_report['summary']}",
+        f"- Actors: `{dub_report['actors']['approved_custom']}` approved custom / `{dub_report['actors']['japanese_default']}` Japanese defaults ({dub_report['actors']['total']} total)",
+        f"- Moves & UI: `{dub_report['moves_and_ui']['approved_custom']}` approved custom / `{dub_report['moves_and_ui']['pending_review']}` pending ({dub_report['moves_and_ui']['total']} total)",
+    ])
+    for d in dub_report["diagnostics"][:20]:
+        md.append(f"  - `[{d['severity'].upper()}]` `{d['source']}` ({d['code']}): {d['message']}")
+
+    md.extend([
+        "",
+        "## 3. Trilingual Completeness Heatmap",
+        "",
+        f"- {trilingual_report['summary']}",
+        "",
+        "| Category | Items | EN % | AR % | JA % | Gaps |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for cat in trilingual_report["categories"]:
+        md.append(
+            f"| {cat['name']} | {cat['total']} | {cat['percents']['en']:.1f}% | "
+            f"{cat['percents']['ar']:.1f}% | {cat['percents']['ja']:.1f}% | {cat['missing_count']} |"
+        )
+    if trilingual_report["gaps"]:
+        md.append("")
+        md.append("Top missing/unapproved items:")
+        for g in trilingual_report["gaps"][:15]:
+            md.append(f"- `[{g['lang'].upper()}]` **{g['tab_target']}** (`{g['item_id']}`): {g['label']}")
+
+    md.extend([
+        "",
+        "## 4. Mod Asset & Portrait Health",
+        "",
+        f"- {asset_report['summary']}",
+    ])
+    for af in asset_report.get("findings", [])[:20]:
+        md.append(f"  - `[{af['severity'].upper()}]` `{af['code']}` (`{af['path']}`): {af['message']}")
+
+    md.extend([
+        "",
+        "## 5. Story Branch & Flowchart Graph",
+        "",
+        f"- {story_report['summary']}",
+        "",
+        "```text",
+        story_report["ascii_flowchart"],
+        "```",
+    ])
+    for gf in story_report["findings"][:20]:
+        md.append(f"- `[{gf['severity'].upper()}]` `{gf['code']}` (`{gf['scene_id']}`): {gf['message']}")
+
+    markdown_text = "\n".join(md) + "\n"
+    return {
+        "overall_valid": overall_valid,
+        "sha256": val_report["sha256"],
+        "markdown": markdown_text,
+        "validator": val_report,
+        "dub_readiness": dub_report,
+        "trilingual": trilingual_report,
+        "asset_health": asset_report,
+        "story_graph": story_report,
+    }
+
+
+def export_studio_audit_report(mod_dir: str | Path,
+                               out_md_path: str | Path | None = None,
+                               *,
+                               project: StudioProject | None = None,
+                               asset_root: str | Path | None = None,
+                               dub_template_rows=None,
+                               review_rows=None,
+                               create_backup: bool = True) -> dict[str, Any]:
+    """Write a clean human-readable Markdown mod audit report with optional `.studio_backups/` snapshot."""
+    pack_dir = Path(mod_dir)
+    bundle = build_studio_audit_report_markdown(
+        pack_dir,
+        project=project,
+        asset_root=asset_root,
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+    )
+    dest = Path(out_md_path) if out_md_path is not None else pack_dir.with_name(f"{pack_dir.name}_AUDIT_REPORT.md")
+    _reject_links(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    backup_path = backup_studio_file(dest) if (create_backup and dest.is_file()) else None
+    tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
+    _reject_links(tmp)
+    try:
+        tmp.write_text(bundle["markdown"], encoding="utf-8")
+        tmp.replace(dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "report_path": str(dest),
+        "backup_path": str(backup_path) if backup_path is not None else None,
+        **bundle,
     }
 
 
@@ -8892,6 +9288,7 @@ def _qt_types():
             self.button("Add special move", self.add_special_move, move_buttons)
             self.button("Edit move", self.edit_special_move, move_buttons)
             self.button("Delete move", self.delete_special_move, move_buttons)
+            self.move_balance_button = self.button("Tune Move Balance…", self.open_move_balance_tuner, move_buttons)
             right.addLayout(move_buttons)
 
             name_bank_group = QGroupBox("Classic Actor Dub Name Bank (1–255)")
@@ -9277,6 +9674,9 @@ def _qt_types():
                 found = True
             return found
 
+        def open_move_balance_tuner(self, *, show: bool = True):
+            return self.window.open_move_balance_tuner(show=show)
+
     class ScriptEditorTab(Page):
         def __init__(self, window):
             super().__init__(window)
@@ -9649,6 +10049,7 @@ def _qt_types():
             self.button("Check project safety", self.check_safety, buttons)
             self.lint_localization_button = self.button("Lint AR RTL & Text", self.lint_localization, buttons)
             self.self_audit_button = self.button("Run Studio Self-Audit", self.run_self_audit, buttons)
+            self.export_audit_report_button = self.button("Export Audit Report…", self.export_audit_report, buttons)
             self.inspect_pack_button = self.button("Inspect Exported Pack…", self.inspect_exported_pack, buttons)
             self.diff_baseline_button = self.button("Compare vs Baseline Pack…", self.compare_vs_baseline, buttons)
             self.button("Export kit", self.export, buttons)
@@ -10044,6 +10445,45 @@ def _qt_types():
                 self.report.setPlainText(res["formatted_report"])
                 return res
             return self.run(run_diff, refresh=False)
+
+        def export_audit_report(self, mod_dir=None, out_path=None):
+            target_dir = (
+                str(mod_dir).strip()
+                if mod_dir is not None and not isinstance(mod_dir, bool)
+                else str(self.last_exported_pack or self.output_field.text() or "").strip()
+            )
+            if not target_dir or not Path(target_dir).is_dir():
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to audit")
+                if not chosen:
+                    return None
+                target_dir = chosen
+
+            eff_out = out_path
+            if eff_out is None and (mod_dir is None or isinstance(mod_dir, bool)):
+                default_md = str(Path(target_dir).with_name(f"{Path(target_dir).name}_AUDIT_REPORT.md"))
+                chosen_md, _ = QFileDialog.getSaveFileName(
+                    self, "Export Mod Audit Report (Markdown)", default_md, "Markdown (*.md)"
+                )
+                if not chosen_md:
+                    return None
+                eff_out = chosen_md
+
+            def do_export():
+                res = export_studio_audit_report(
+                    target_dir,
+                    eff_out,
+                    project=self.prepared_project(),
+                    asset_root=self.window.pending_asset_root(),
+                    review_rows=self.window.arabic_review_tab.review_widget.rows(),
+                )
+                self.report.setPlainText(
+                    f"AUDIT REPORT EXPORTED -> {res['report_path']}\n"
+                    f"overall_valid={res['overall_valid']} · sha256={res['sha256'][:12]}\n"
+                    + res["trilingual"]["summary"]
+                )
+                return res
+
+            return self.run(do_export, refresh=False)
 
         def export_classic_mod(self):
             def action():
@@ -11431,6 +11871,9 @@ def _qt_types():
                 found = True
             return found
 
+        def open_move_balance_tuner(self, *, show: bool = True):
+            return self.window.open_move_balance_tuner(show=show)
+
     class AudioPackEditorWidget(QWidget):
         """Reusable Sound Assignment & Audio Pack Editor widget for Studio & Rebirth Editor."""
 
@@ -12734,6 +13177,249 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class SpecialMoveBalanceWidget(QWidget):
+        """Interactive Classic Special-Move Power & Guts Cost Curve Tuner."""
+
+        def __init__(self,
+                     *,
+                     project: StudioProject | None = None,
+                     default_roster_path: str | Path | None = None,
+                     parent=None):
+            super().__init__(parent)
+            self._project = project
+            self.last_save_report: dict[str, Any] | None = None
+            self._tunings: dict[str, dict[str, Any]] = {}
+            for key, spec in CLASSIC_REVIEW_MOVE_SPECS.items():
+                self._tunings[key] = {
+                    "key": key,
+                    "move_id": int(spec["move_id"]),
+                    "category": str(spec["category"]),
+                    "base_power": int(spec["base_power"]),
+                    "stamina_cost": int(spec["stamina_cost"]),
+                    "ball_height_mask": list(spec["ball_height_mask"]),
+                    "required_actor_id": int(spec["required_actor_id"]),
+                }
+            self._ordered_keys = list(self._tunings.keys())
+
+            layout = QVBoxLayout(self)
+            self.table = QTableWidget(0, 8)
+            self.table.setHorizontalHeaderLabels([
+                "Move Key / ID", "Category", "Base Power", "Custom Power",
+                "Base Guts", "Custom Guts", "Delta % (P / G)", "Balance Envelope",
+            ])
+            self.table.setColumnWidth(0, 165)
+            self.table.setColumnWidth(1, 105)
+            self.table.setColumnWidth(2, 85)
+            self.table.setColumnWidth(3, 95)
+            self.table.setColumnWidth(4, 85)
+            self.table.setColumnWidth(5, 95)
+            self.table.setColumnWidth(6, 130)
+            self.table.setColumnWidth(7, 175)
+            self.table.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._load_selected_into_controls(r))
+            layout.addWidget(self.table, 1)
+
+            ctrl_row = QHBoxLayout()
+            ctrl_row.addWidget(QLabel("Category"))
+            self.category_combo = QComboBox()
+            for cat_key, cspec in CLASSIC_MOVE_CATEGORY_ENVELOPES.items():
+                self.category_combo.addItem(cspec["label"], cat_key)
+            ctrl_row.addWidget(self.category_combo)
+            ctrl_row.addWidget(QLabel("Power"))
+            self.power_spin = QSpinBox()
+            self.power_spin.setRange(1, 999)
+            ctrl_row.addWidget(self.power_spin)
+            ctrl_row.addWidget(QLabel("Guts Cost"))
+            self.guts_spin = QSpinBox()
+            self.guts_spin.setRange(1, 999)
+            ctrl_row.addWidget(self.guts_spin)
+            self.apply_tuning_button = QPushButton("Apply Tuning")
+            self.apply_tuning_button.clicked.connect(lambda: self.apply_selected_tuning())
+            self.reset_move_button = QPushButton("Reset Classic Baseline")
+            self.reset_move_button.clicked.connect(lambda: self.reset_selected_to_baseline())
+            ctrl_row.addWidget(self.apply_tuning_button)
+            ctrl_row.addWidget(self.reset_move_button)
+            layout.addLayout(ctrl_row)
+
+            self.warning_badge_label = QLabel("BALANCED · Within Classic envelope")
+            self.warning_badge_label.setWordWrap(True)
+            self.warning_badge_label.setStyleSheet("padding: 6px; border: 1px solid #2e7d5b; background: #102a20; color: #d4f7e8;")
+            layout.addWidget(self.warning_badge_label)
+
+            save_row = QHBoxLayout()
+            self.roster_path_edit = QLineEdit(str(default_roster_path or ""))
+            self.roster_path_edit.setPlaceholderText("Path to roster_override.json or mod pack folder…")
+            self.browse_roster_button = QPushButton("Browse…")
+            self.browse_roster_button.clicked.connect(self.choose_roster_target)
+            self.save_roster_button = QPushButton("Save Tunings to roster_override.json…")
+            self.save_roster_button.clicked.connect(lambda: self.save_to_roster_override())
+            save_row.addWidget(self.roster_path_edit, 1)
+            save_row.addWidget(self.browse_roster_button)
+            save_row.addWidget(self.save_roster_button)
+            layout.addLayout(save_row)
+
+            self._populate_table()
+            if self._ordered_keys:
+                self.table.selectRow(0)
+                self._load_selected_into_controls(0)
+
+        def _populate_table(self):
+            prev_row = max(0, self.table.currentRow())
+            self.table.blockSignals(True)
+            self.table.setRowCount(len(self._ordered_keys))
+            for ridx, key in enumerate(self._ordered_keys):
+                raw = self._tunings[key]
+                ev = evaluate_special_move_balance(
+                    key, raw["base_power"], raw["stamina_cost"], category=raw["category"]
+                )
+                vals = (
+                    f"{key} (#{ev['move_id']})",
+                    ev["category_label"],
+                    str(ev["baseline_power"]),
+                    str(ev["custom_power"]),
+                    str(ev["baseline_guts"]),
+                    str(ev["custom_guts"]),
+                    f"{ev['power_delta_pct']:+.1f}% / {ev['guts_delta_pct']:+.1f}%",
+                    "OK · Balanced" if ev["within_classic_envelope"] else "WARN · Outside Envelope",
+                )
+                for cidx, text in enumerate(vals):
+                    item = QTableWidgetItem(text)
+                    if cidx == 0:
+                        item.setData(Qt.UserRole, key)
+                    if cidx == 7:
+                        if ev["within_classic_envelope"]:
+                            item.setBackground(QColor("#1d4f3d"))
+                            item.setForeground(QColor("#d4f7e8"))
+                        else:
+                            item.setBackground(QColor("#664917"))
+                            item.setForeground(QColor("#ffe8b3"))
+                    self.table.setItem(ridx, cidx, item)
+            self.table.blockSignals(False)
+            if self._ordered_keys:
+                self.table.selectRow(min(prev_row, len(self._ordered_keys) - 1))
+
+        def _selected_key(self) -> str:
+            row = max(0, self.table.currentRow())
+            if 0 <= row < len(self._ordered_keys):
+                return self._ordered_keys[row]
+            return self._ordered_keys[0]
+
+        def select_move(self, move_key_or_id: str | int) -> bool:
+            target = str(move_key_or_id).strip()
+            for ridx, key in enumerate(self._ordered_keys):
+                if key == target or str(self._tunings[key]["move_id"]) == target:
+                    self.table.selectRow(ridx)
+                    self._load_selected_into_controls(ridx)
+                    return True
+            return False
+
+        def _load_selected_into_controls(self, row: int):
+            if not (0 <= row < len(self._ordered_keys)):
+                return
+            key = self._ordered_keys[row]
+            raw = self._tunings[key]
+            cidx = self.category_combo.findData(raw["category"])
+            self.category_combo.setCurrentIndex(max(0, cidx))
+            self.power_spin.setValue(int(raw["base_power"]))
+            self.guts_spin.setValue(int(raw["stamina_cost"]))
+            ev = evaluate_special_move_balance(key, raw["base_power"], raw["stamina_cost"], category=raw["category"])
+            if ev["within_classic_envelope"]:
+                self.warning_badge_label.setStyleSheet(
+                    "padding: 6px; border: 1px solid #2e7d5b; background: #102a20; color: #d4f7e8;"
+                )
+                self.warning_badge_label.setText(
+                    f"BALANCED · {key} (Power {ev['custom_power']} vs {ev['baseline_power']}, "
+                    f"Guts {ev['custom_guts']} vs {ev['baseline_guts']})"
+                )
+            else:
+                self.warning_badge_label.setStyleSheet(
+                    "padding: 6px; border: 1px solid #8a6d3b; background: #332712; color: #ffe8b3;"
+                )
+                self.warning_badge_label.setText(
+                    f"OUTSIDE CLASSIC ENVELOPE ({key}): " + "; ".join(ev["warnings"])
+                )
+
+        def apply_selected_tuning(self,
+                                  power: int | None = None,
+                                  guts: int | None = None,
+                                  *,
+                                  category: str | None = None,
+                                  move_key: str | None = None) -> dict[str, Any]:
+            if move_key is not None:
+                self.select_move(move_key)
+            key = self._selected_key()
+            raw = self._tunings[key]
+            if category is not None:
+                raw["category"] = str(category).strip().lower()
+            else:
+                raw["category"] = str(self.category_combo.currentData() or raw["category"])
+            raw["base_power"] = int(power if power is not None else self.power_spin.value())
+            raw["stamina_cost"] = int(guts if guts is not None else self.guts_spin.value())
+            self._populate_table()
+            self._load_selected_into_controls(self._ordered_keys.index(key))
+            return evaluate_special_move_balance(key, raw["base_power"], raw["stamina_cost"], category=raw["category"])
+
+        def reset_selected_to_baseline(self, move_key: str | None = None):
+            if move_key is not None:
+                self.select_move(move_key)
+            key = self._selected_key()
+            base = CLASSIC_REVIEW_MOVE_SPECS[key]
+            self._tunings[key]["category"] = str(base["category"])
+            self._tunings[key]["base_power"] = int(base["base_power"])
+            self._tunings[key]["stamina_cost"] = int(base["stamina_cost"])
+            self._populate_table()
+            self._load_selected_into_controls(self._ordered_keys.index(key))
+
+        def choose_roster_target(self):
+            chosen, _ = QFileDialog.getSaveFileName(
+                self, "Save tuned moves to roster_override.json", self.roster_path_edit.text() or "roster_override.json", "JSON (*.json)"
+            )
+            if chosen:
+                self.roster_path_edit.setText(chosen)
+            return chosen or None
+
+        def save_to_roster_override(self, target_path: str | Path | None = None, *, create_backup: bool = True) -> dict[str, Any] | None:
+            raw_target = (
+                str(target_path).strip()
+                if target_path is not None and not isinstance(target_path, bool)
+                else self.roster_path_edit.text().strip()
+            )
+            if not raw_target:
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder for roster_override.json")
+                if not chosen:
+                    return None
+                raw_target = chosen
+            res = save_special_move_balance_to_roster_override(
+                raw_target,
+                list(self._tunings.values()),
+                project=self._project,
+                create_backup=create_backup,
+            )
+            self.roster_path_edit.setText(res["roster_path"])
+            self.last_save_report = res
+            return res
+
+    class SpecialMoveBalanceDialog(QDialog):
+        """Dialog wrapping SpecialMoveBalanceWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     *,
+                     project: StudioProject | None = None,
+                     default_roster_path: str | Path | None = None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Special-Move Power & Guts Cost Curve Tuner")
+            self.resize(940, 560)
+            layout = QVBoxLayout(self)
+            self.balance_widget = SpecialMoveBalanceWidget(
+                project=project,
+                default_roster_path=default_roster_path,
+                parent=self,
+            )
+            layout.addWidget(self.balance_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -12772,7 +13458,9 @@ def _qt_types():
                                             ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
                                             ("Story Branch Flowchart…", "", self.open_story_flowchart),
                                             ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
+                                            ("Special-Move Balance Tuner…", "", self.open_move_balance_tuner),
                                             ("Trilingual Heatmap…", "", self.open_trilingual_heatmap),
+                                            ("Export Audit Report…", "", self.export_audit_report),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
@@ -12963,6 +13651,22 @@ def _qt_types():
                 self._heatmap_dialog.raise_()
             return self._heatmap_dialog
 
+        def open_move_balance_tuner(self, *, show: bool = True):
+            default_roster = self.exporter_tab.last_exported_pack or self.asset_root
+            if getattr(self, "_balance_dialog", None) is None:
+                self._balance_dialog = SpecialMoveBalanceDialog(
+                    project=self.controller.project,
+                    default_roster_path=default_roster,
+                    parent=self,
+                )
+            if show:
+                self._balance_dialog.show()
+                self._balance_dialog.raise_()
+            return self._balance_dialog
+
+        def export_audit_report(self, mod_dir=None, out_path=None):
+            return self.exporter_tab.export_audit_report(mod_dir=mod_dir, out_path=out_path)
+
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
                 chosen, _ = QFileDialog.getOpenFileName(
@@ -13127,6 +13831,8 @@ def _qt_types():
                  "FormationSwapDialog": FormationSwapDialog,
                  "TrilingualHeatmapWidget": TrilingualHeatmapWidget,
                  "TrilingualHeatmapDialog": TrilingualHeatmapDialog,
+                 "SpecialMoveBalanceWidget": SpecialMoveBalanceWidget,
+                 "SpecialMoveBalanceDialog": SpecialMoveBalanceDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
