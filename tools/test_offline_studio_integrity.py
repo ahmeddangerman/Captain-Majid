@@ -2184,6 +2184,115 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
             exec(compile(mod, str(src_path), "exec"), ns)
             _verify_cleanup_with_class(ns["PlaytestDirectory"])
 
+    def test_block83_story_dialogue_fit_and_mod_footprint(self) -> None:
+        kit_dir = REPO_ROOT / "examples" / "classic_mod_kit"
+        before_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+
+        kit_fit = studio.preview_story_dialogue_fit(kit_dir / "story_pack.json")
+        self.assertTrue(kit_fit["ok"])
+        self.assertTrue(kit_fit["fits_cleanly"], kit_fit.get("summary"))
+        self.assertEqual(kit_fit["overflow_lines"], [])
+        self.assertEqual(kit_fit["long_choices"], [])
+
+        clean_fit = studio.preview_story_dialogue_fit(
+            speaker={"en": "Tsubasa", "ar": "ماجد", "ja": "翼"},
+            text={
+                "en": "Kickoff! Follow the wing pass.",
+                "ar": "بداية المباراة! انطلق نحو الجناح.",
+                "ja": "キックオフ！サイドへつなごう。",
+            },
+            choices=[
+                {"choice_id": "pass", "label": {"en": "Pass Wing", "ar": "مرّر للجناح", "ja": "サイドパス"}},
+                {"choice_id": "shoot", "label": {"en": "Drive Shot", "ar": "التسديدة اللولبية", "ja": "ドライブシュート"}},
+            ],
+        )
+        self.assertTrue(clean_fit["ok"])
+        self.assertTrue(clean_fit["fits_cleanly"], clean_fit.get("summary"))
+        self.assertEqual(clean_fit["overflow_lines"], [])
+        self.assertEqual(clean_fit["long_choices"], [])
+
+        overflow_fit = studio.preview_story_dialogue_fit(
+            speaker={"en": "Tsubasa", "ar": "ماجد", "ja": "翼"},
+            text={
+                "en": " ".join(["Unstoppable midfield charge straight toward the penalty box"] * 4),
+                "ar": " ".join(["اندفاع هجومي طويل ومتواصل عبر وسط الملعب نحو منطقة الجزاء الآن"] * 4),
+                "ja": "中盤を一気に駆け上がってゴール前まで力強くドリブル突破を仕掛け続けるのだ！" * 2,
+            },
+            choices=[
+                {
+                    "choice_id": "oversized",
+                    "label": {
+                        "en": "Execute an ultra long midfield counterattack decision",
+                        "ar": "تنفيذ هجمة مرتدة طويلة جدا عبر منتصف الميدان",
+                        "ja": "非常に長い中盤カウンター攻撃の選択肢",
+                    },
+                }
+            ],
+        )
+        self.assertTrue(overflow_fit["ok"])
+        self.assertFalse(overflow_fit["fits_cleanly"])
+        overflow_langs = {item["lang"] for item in overflow_fit["overflow_lines"]}
+        long_choice_langs = {item["lang"] for item in overflow_fit["long_choices"]}
+        self.assertEqual(overflow_langs, {"en", "ar", "ja"})
+        self.assertEqual(long_choice_langs, {"en", "ar", "ja"})
+        self.assertTrue(any(item["lang"] == "ar" and item["rtl"] is True for item in overflow_fit["overflow_lines"]))
+        self.assertTrue(bool(overflow_fit["recommended_split_hint"].strip()))
+
+        footprint = studio.inspect_exported_mod_footprint(kit_dir)
+        self.assertTrue(footprint["ok"], footprint.get("formatted_report"))
+        self.assertTrue(footprint["valid"], footprint.get("formatted_report"))
+        self.assertGreater(footprint["total_bytes"], 0)
+        self.assertGreaterEqual(footprint["file_count"], 1)
+        self.assertGreaterEqual(footprint["json_file_count"], 1)
+        self.assertGreaterEqual(footprint["wav_file_count"], 1)
+        self.assertEqual(footprint["error_count"], 0)
+        self.assertEqual(footprint["invalid_wavs"], [])
+        self.assertTrue(bool(str(footprint.get("formatted_report", "")).strip()))
+
+        after_snapshot = {
+            p.relative_to(kit_dir).as_posix(): p.read_bytes()
+            for p in sorted(kit_dir.rglob("*"))
+            if p.is_file()
+        }
+        self.assertEqual(before_snapshot, after_snapshot, "Block 83 QA inspection mutated examples/classic_mod_kit")
+
+        with tempfile.TemporaryDirectory(prefix="captain_block83_footprint_") as tmp:
+            kit_copy = Path(tmp) / "kit_copy"
+            shutil.copytree(kit_dir, kit_copy)
+            audio_dir = kit_copy / "audio_pack"
+            audio_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = audio_dir / "qa_kickoff.wav"
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(22050)
+                wf.writeframes(b"\x00\x00" * 256)
+            (audio_dir / "audio_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "pack_name": "QA Footprint Check",
+                        "track_overrides": {"home_possession_bgm": {"path": "qa_kickoff.wav"}},
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            wav_fp = studio.inspect_exported_mod_footprint(kit_copy)
+            self.assertTrue(wav_fp["ok"], wav_fp.get("formatted_report"))
+            self.assertGreaterEqual(wav_fp["wav_file_count"], 3)
+            self.assertEqual(wav_fp["invalid_wavs"], [])
+
+            (audio_dir / "qa_corrupt.wav").write_bytes(b"NOT_A_RIFF_WAV")
+            bad_fp = studio.inspect_exported_mod_footprint(kit_copy)
+            self.assertFalse(bad_fp["ok"])
+            self.assertGreaterEqual(bad_fp["error_count"], 1)
+            self.assertTrue(any("qa_corrupt.wav" in item["path"] for item in bad_fp["invalid_wavs"]))
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
