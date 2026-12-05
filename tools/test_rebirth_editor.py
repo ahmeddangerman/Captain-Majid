@@ -1008,6 +1008,54 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_arabic_moves_review_csv_and_mod_wizard_pipeline(self):
+        import json
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+
+            review_widget = window.open_arabic_moves_review(show=False)
+            self.assertGreaterEqual(len(review_widget.rows()), 60)
+            review_widget.set_category_filter("tactics")
+            self.assertIn("tactics_title", review_widget.visible_row_ids())
+            review_widget.set_category_filter("")
+            review_widget.set_row_approval("move_golden_combi", "الثنائي الذهبي المعتمد", "Rebirth review")
+
+            saved_csv = root / "rebirth_moves_review.csv"
+            review_widget.save_csv(saved_csv)
+            self.assertTrue(saved_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            # Validation failure blocks wizard export.
+            window.mod_pack_id.setText("invalid pack id!")
+            blocked_dir = root / "rebirth_wizard_blocked"
+            blocked = window.open_classic_mod_wizard(output_dir=str(blocked_dir), dry_run=True)
+            self.assertFalse(blocked["ok"])
+            self.assertEqual(blocked["stage"], "validate")
+            self.assertFalse(blocked_dir.exists())
+
+            # Valid pack_id exports, validates, applies approved Arabic override, and prepares launch CLI.
+            window.mod_pack_id.setText("rebirth.wizard.mod")
+            good_dir = root / "rebirth_wizard_good"
+            launched = []
+            res = window.open_classic_mod_wizard(
+                output_dir=str(good_dir),
+                launch=True,
+                dry_run=True,
+                runner=lambda cmd: launched.append(cmd),
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["launched"])
+            self.assertEqual(len(launched), 1)
+            self.assertIn("--mod-pack", launched[0])
+            self.assertTrue(validator.validate_pack(good_dir)["valid"])
+            roster_doc = json.loads((good_dir / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "الثنائي الذهبي المعتمد")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

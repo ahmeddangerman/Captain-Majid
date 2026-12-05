@@ -32,6 +32,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -4129,6 +4130,606 @@ def import_name_bank_json(source: str | Path | dict[str, Any] | list[dict[str, A
     return report["entries"]
 
 
+ARABIC_MOVES_UI_REVIEW_COLUMNS: tuple[str, ...] = (
+    "id",
+    "category",
+    "english",
+    "japanese",
+    "current_arabic_draft",
+    "human_approved_arabic_dub",
+    "notes",
+)
+
+_MOVES_UI_CSV_COLUMN_ALIASES: dict[str, str] = {
+    "id": "id",
+    "key": "id",
+    "category": "category",
+    "kind": "category",
+    "english": "english",
+    "english_text": "english",
+    "en": "english",
+    "japanese": "japanese",
+    "japanese_text": "japanese",
+    "ja": "japanese",
+    "current_arabic_draft": "current_arabic_draft",
+    "ar": "current_arabic_draft",
+    "human_approved_arabic_dub": "human_approved_arabic_dub",
+    "approved_arabic_dub": "human_approved_arabic_dub",
+    "notes": "notes",
+    "reviewer_notes": "notes",
+}
+
+CLASSIC_REVIEW_MOVE_SPECS: dict[str, dict[str, Any]] = {
+    "move_drive_shot": {
+        "move_id": 101,
+        "category": "shot",
+        "stamina_cost": 200,
+        "base_power": 180,
+        "ball_height_mask": ["ground", "low", "high"],
+        "required_actor_id": 1,
+    },
+    "move_twin_shot": {
+        "move_id": 102,
+        "category": "shot",
+        "stamina_cost": 240,
+        "base_power": 210,
+        "ball_height_mask": ["ground", "low", "high"],
+        "required_actor_id": 1,
+    },
+    "move_golden_combi": {
+        "move_id": 103,
+        "category": "one_two",
+        "stamina_cost": 160,
+        "base_power": 140,
+        "ball_height_mask": ["ground"],
+        "required_actor_id": 1,
+    },
+    "move_tiger_shot": {
+        "move_id": 104,
+        "category": "shot",
+        "stamina_cost": 220,
+        "base_power": 195,
+        "ball_height_mask": ["ground", "low", "high"],
+        "required_actor_id": 4,
+    },
+    "move_sggk_catch": {
+        "move_id": 105,
+        "category": "keeper_catch",
+        "stamina_cost": 180,
+        "base_power": 190,
+        "ball_height_mask": ["ground", "low", "high"],
+        "required_actor_id": 3,
+    },
+    "move_face_block": {
+        "move_id": 106,
+        "category": "block",
+        "stamina_cost": 120,
+        "base_power": 150,
+        "ball_height_mask": ["ground", "low", "high"],
+        "required_actor_id": 8,
+    },
+}
+
+
+def default_arabic_moves_review_csv_path(repo_root: str | Path | None = None) -> Path:
+    """Return the default repo path for `examples/classic_mod_kit/arabic_moves_and_ui_review.csv`."""
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    return root / "examples" / "classic_mod_kit" / "arabic_moves_and_ui_review.csv"
+
+
+def normalize_arabic_moves_review_rows(rows: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> list[dict[str, str]]:
+    """Validate and normalize Arabic moves/UI review rows without inventing missing Arabic dubs."""
+    _require(isinstance(rows, (list, tuple)) and len(rows) > 0, "Review CSV must contain at least one row")
+    seen_ids: set[str] = set()
+    normalized: list[dict[str, str]] = []
+    for idx, raw in enumerate(rows, start=1):
+        _require(isinstance(raw, dict), f"Review row {idx} must be an object")
+        row: dict[str, str] = {col: "" for col in ARABIC_MOVES_UI_REVIEW_COLUMNS}
+        for key, value in raw.items():
+            if key is None:
+                continue
+            mapped = _MOVES_UI_CSV_COLUMN_ALIASES.get(str(key).strip().lower())
+            if mapped:
+                text = "" if value is None else str(value).strip()
+                if not row[mapped]:
+                    row[mapped] = text
+        rid = _string(row["id"], f"row[{idx}].id", 128, False).strip()
+        _require(bool(rid), f"Review row {idx} is missing non-empty 'id'")
+        _require(rid not in seen_ids, f"Duplicate review row id {rid!r}")
+        seen_ids.add(rid)
+        row["id"] = rid
+        for req_col in ("category", "english", "japanese", "current_arabic_draft"):
+            val = _string(row[req_col], f"{rid}.{req_col}", 1024, True).strip()
+            _require(bool(val), f"Review row {rid!r} is missing required column {req_col!r}")
+            row[req_col] = val
+        row["human_approved_arabic_dub"] = _string(
+            row["human_approved_arabic_dub"], f"{rid}.human_approved_arabic_dub", 1024, True
+        ).strip()
+        row["notes"] = _string(row["notes"], f"{rid}.notes", 2048, True).strip()
+        normalized.append(row)
+    return normalized
+
+
+def load_arabic_moves_and_ui_review_csv(source: str | Path) -> list[dict[str, str]]:
+    """Load `arabic_moves_and_ui_review.csv` strictly (UTF-8/UTF-8-BOM) preserving empty approval cells."""
+    path = Path(source)
+    _reject_links(path)
+    _require(path.is_file(), f"Arabic review CSV does not exist: {path}")
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValidationError(f"Review CSV is not valid UTF-8: {exc}") from exc
+    _require("\ufffd" not in text and "\x00" not in text, "Review CSV contains invalid replacement or NUL bytes")
+    reader = csv.DictReader(io.StringIO(text))
+    _require(bool(reader.fieldnames), "Review CSV is missing header row")
+    mapped_headers = {_MOVES_UI_CSV_COLUMN_ALIASES.get(h.strip().lower(), h.strip()) for h in reader.fieldnames if h}
+    required = ("id", "category", "english", "japanese", "current_arabic_draft")
+    missing = [col for col in required if col not in mapped_headers]
+    _require(not missing, f"Review CSV header missing required column(s): {', '.join(missing)}")
+
+    raw_rows: list[dict[str, str]] = []
+    for raw_row in reader:
+        if None in raw_row:
+            raise ValidationError("Review CSV row contains extra unmapped columns")
+        cleaned = {k.strip(): (v or "") for k, v in raw_row.items() if k is not None}
+        if not any(val.strip() for val in cleaned.values()):
+            continue
+        raw_rows.append(cleaned)
+    return normalize_arabic_moves_review_rows(raw_rows)
+
+
+def save_arabic_moves_and_ui_review_csv(rows: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                                        destination: str | Path) -> Path:
+    """Save `arabic_moves_and_ui_review.csv` as UTF-8-BOM with canonical columns and empty unapproved cells."""
+    normalized = normalize_arabic_moves_review_rows(rows)
+    dest = Path(destination)
+    _reject_links(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(ARABIC_MOVES_UI_REVIEW_COLUMNS), lineterminator="\n")
+    writer.writeheader()
+    for row in normalized:
+        writer.writerow({col: row[col] for col in ARABIC_MOVES_UI_REVIEW_COLUMNS})
+    payload = buf.getvalue().encode("utf-8-sig")
+    tmp = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+    _reject_links(tmp)
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return dest
+
+
+def apply_approved_arabic_dub_to_story_pack(story_pack: dict[str, Any],
+                                            review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> tuple[dict[str, Any], int]:
+    """Apply ONLY non-empty `human_approved_arabic_dub` entries to `story_pack.json`, leaving empty rows untouched."""
+    out = copy.deepcopy(story_pack)
+    normalized = normalize_arabic_moves_review_rows(review_rows) if review_rows else []
+    approved = [r for r in normalized if r["human_approved_arabic_dub"]]
+    if not approved:
+        return out, 0
+
+    by_english = {r["english"].casefold(): r["human_approved_arabic_dub"] for r in approved}
+    for scene in out.get("scenes", []):
+        for line in scene.get("lines", []):
+            for block_key in ("speaker", "body"):
+                block = line.get(block_key)
+                if isinstance(block, dict):
+                    en_val = str(block.get("en", "")).strip().casefold()
+                    if en_val in by_english:
+                        block["ar"] = by_english[en_val]
+            for choice in line.get("choices", []):
+                lbl = choice.get("label")
+                if isinstance(lbl, dict):
+                    en_val = str(lbl.get("en", "")).strip().casefold()
+                    if en_val in by_english:
+                        lbl["ar"] = by_english[en_val]
+
+    override_lines = [
+        {
+            "speaker": {
+                "en": f"{r['category']} ({r['id']})",
+                "ar": f"{r['category']} ({r['id']})",
+                "ja": f"{r['category']} ({r['id']})",
+            },
+            "body": {
+                "en": r["english"],
+                "ar": r["human_approved_arabic_dub"],
+                "ja": r["japanese"],
+            },
+        }
+        for r in approved
+    ]
+    scenes = list(out.get("scenes", []))
+    scenes = [s for s in scenes if s.get("scene_id") != "arabic_dub_review_overrides"]
+    scenes.append({
+        "scene_id": "arabic_dub_review_overrides",
+        "background_key": "pitch_kickoff",
+        "provenance": "custom_script",
+        "skippable": True,
+        "lines": override_lines,
+    })
+    out["scenes"] = scenes
+    if not out.get("entry_scene_id") and scenes:
+        out["entry_scene_id"] = scenes[0]["scene_id"]
+    out["approved_arabic_overrides"] = {
+        r["id"]: {
+            "category": r["category"],
+            "en": r["english"],
+            "ar": r["human_approved_arabic_dub"],
+            "ja": r["japanese"],
+        }
+        for r in approved
+    }
+    return out, len(approved)
+
+
+def apply_approved_arabic_dub_to_roster_override(roster_override: dict[str, Any] | None,
+                                                 *,
+                                                 review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+                                                 dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = ()) -> tuple[dict[str, Any] | None, int]:
+    """Apply ONLY non-empty approved Arabic move/actor dubs into `roster_override.json`."""
+    normalized_reviews = normalize_arabic_moves_review_rows(review_rows) if review_rows else []
+    approved_moves = [
+        r for r in normalized_reviews
+        if r["human_approved_arabic_dub"] and r["id"] in CLASSIC_REVIEW_MOVE_SPECS
+    ]
+    approved_players = []
+    for raw in dub_template_rows or ():
+        if not isinstance(raw, dict):
+            continue
+        ar_dub = str(raw.get("human_arabic_dub", "")).strip()
+        if not ar_dub:
+            continue
+        tid_raw = raw.get("type_id", raw.get("actor_id", ""))
+        tid = int(tid_raw)
+        approved_players.append({
+            "actor_id": tid,
+            "en": str(raw.get("english", raw.get("en", ""))).strip(),
+            "ar": ar_dub,
+            "ja": str(raw.get("japanese", raw.get("ja", ""))).strip(),
+        })
+
+    if not approved_moves and not approved_players:
+        return copy.deepcopy(roster_override), 0
+
+    out = copy.deepcopy(roster_override) if roster_override is not None else {
+        "schema_version": 1,
+        "mod_id": "creator_classic_roster",
+        "version": "1.0.0",
+        "title": {
+            "en": "Approved Arabic Dub Overrides",
+            "ar": "تعديلات الدبلجة العربية المعتمدة",
+            "ja": "アラビア語吹替承認上書き",
+        },
+        "author": "Creator Studio",
+        "target_mode": "classic_override",
+        "players": [],
+    }
+
+    applied = 0
+    if approved_players:
+        players_by_id = {int(p["actor_id"]): p for p in out.get("players", []) if isinstance(p, dict) and "actor_id" in p}
+        for p in approved_players:
+            existing = players_by_id.get(p["actor_id"])
+            if existing is None:
+                players_by_id[p["actor_id"]] = {
+                    "actor_id": p["actor_id"],
+                    "display_name": {"en": p["en"], "ar": p["ar"], "ja": p["ja"]},
+                    "base_guts": 100,
+                }
+            else:
+                dn = dict(existing.get("display_name", {}))
+                dn["ar"] = p["ar"]
+                if p["en"] and not dn.get("en"):
+                    dn["en"] = p["en"]
+                if p["ja"] and not dn.get("ja"):
+                    dn["ja"] = p["ja"]
+                existing["display_name"] = dn
+            applied += 1
+        out["players"] = [players_by_id[k] for k in sorted(players_by_id)]
+
+    if approved_moves:
+        moves_by_id = {int(m["move_id"]): m for m in out.get("special_moves", []) if isinstance(m, dict) and "move_id" in m}
+        for row in approved_moves:
+            spec = CLASSIC_REVIEW_MOVE_SPECS[row["id"]]
+            mid = int(spec["move_id"])
+            moves_by_id[mid] = {
+                "move_id": mid,
+                "category": spec["category"],
+                "move_name": {
+                    "en": row["english"],
+                    "ar": row["human_approved_arabic_dub"],
+                    "ja": row["japanese"],
+                },
+                "stamina_cost": spec["stamina_cost"],
+                "base_power": spec["base_power"],
+                "ball_height_mask": list(spec["ball_height_mask"]),
+                "required_actor_id": spec["required_actor_id"],
+            }
+            applied += 1
+        out["special_moves"] = [moves_by_id[k] for k in sorted(moves_by_id)]
+
+    return out, applied
+
+
+def export_approved_arabic_dub_overrides(review_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+                                         mod_pack_dir: str | Path,
+                                         *,
+                                         dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = ()) -> dict[str, Any]:
+    """Export non-empty approved Arabic overrides into `story_pack.json` and `roster_override.json` of a mod pack."""
+    pack_dir = Path(mod_pack_dir)
+    _reject_links(pack_dir)
+    _require(pack_dir.is_dir(), f"Mod pack directory does not exist: {pack_dir}")
+    normalized = normalize_arabic_moves_review_rows(review_rows) if review_rows else []
+    approved_count = sum(1 for r in normalized if r["human_approved_arabic_dub"])
+    untouched_count = len(normalized) - approved_count
+
+    manifest_path = pack_dir / "manifest.json"
+    story_path = pack_dir / "story_pack.json"
+    roster_path = pack_dir / "roster_override.json"
+
+    story_applied = 0
+    if story_path.is_file():
+        story_doc = json.loads(story_path.read_text(encoding="utf-8"))
+        updated_story, story_applied = apply_approved_arabic_dub_to_story_pack(story_doc, normalized)
+        if story_applied > 0:
+            story_path.write_text(json.dumps(updated_story, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    existing_roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
+    updated_roster, roster_applied = apply_approved_arabic_dub_to_roster_override(
+        existing_roster,
+        review_rows=normalized,
+        dub_template_rows=dub_template_rows,
+    )
+    if roster_applied > 0 and updated_roster is not None:
+        roster_path.write_text(json.dumps(updated_roster, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if manifest_path.is_file():
+            manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            layers = dict(manifest_doc.get("layers", {}))
+            if not layers.get("roster"):
+                layers["roster"] = "roster_override.json"
+                manifest_doc["layers"] = layers
+                manifest_path.write_text(json.dumps(manifest_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "applied_count": story_applied + roster_applied,
+        "approved_review_rows": approved_count,
+        "untouched_empty_rows": untouched_count,
+        "story_applied": story_applied,
+        "roster_applied": roster_applied,
+        "story_path": str(story_path) if story_applied > 0 else None,
+        "roster_path": str(roster_path) if roster_applied > 0 else None,
+    }
+
+
+def resolve_classic_host_executable(repo_root: str | Path | None = None,
+                                    host: str = "sdl") -> Path | None:
+    """Locate the Classic native host binary (`captain-classic-sdl` or `captain-match-window`)."""
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    exe_names = (
+        ("captain-classic-sdl.exe", "captain-classic-sdl")
+        if host == "sdl"
+        else ("captain-match-window.exe", "captain-match-window")
+    )
+    candidates = [
+        root / "build" / "task013-msvc-final",
+        root / "build" / "w",
+        root / "build" / "msvc",
+        root / "build",
+    ]
+    for folder in candidates:
+        for name in exe_names:
+            candidate = folder / name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def build_classic_launch_command(mod_pack_dir: str | Path,
+                                 *,
+                                 repo_root: str | Path | None = None,
+                                 host: str = "sdl",
+                                 language: str = "ar",
+                                 shader_preset: str | None = None,
+                                 story_preview: bool = False,
+                                 no_audio: bool = True,
+                                 allow_missing_binaries: bool = True) -> dict[str, Any]:
+    """Build the exact Classic host CLI command for a validated `--mod-pack` directory."""
+    _require(host in ("sdl", "win32"), f"Unsupported Classic host '{host}'; expected 'sdl' or 'win32'")
+    _require(language in LANGUAGES, f"Unsupported language '{language}'")
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    exe = resolve_classic_host_executable(root, host=host)
+    exe_str = str(exe) if exe is not None else str(
+        root / "build" / "task013-msvc-final" / ("captain-classic-sdl.exe" if host == "sdl" else "captain-match-window.exe")
+    )
+    analysis = root.parent / "Captain-Majid-analysis"
+    pack = analysis / "field-ai-pipe-20261204.cmjpack"
+    dist = analysis / "pass-distance-20261109.cmjpdist"
+    vel = analysis / "shot-velocity-20261111.cmjball"
+
+    missing: list[str] = []
+    if exe is None or not exe.is_file():
+        missing.append(exe_str)
+    for req in (pack, dist, vel):
+        if not req.is_file():
+            missing.append(str(req))
+    if not allow_missing_binaries and missing:
+        raise ValidationError("Missing Classic runtime dependency: " + ", ".join(missing))
+
+    cmd = [
+        exe_str,
+        str(pack),
+        "--first-match",
+        "--distance",
+        str(dist),
+        "--velocity",
+        str(vel),
+        "--language",
+        language,
+        "--mod-pack",
+        str(Path(mod_pack_dir)),
+    ]
+    if shader_preset:
+        cmd.extend(["--shader", str(shader_preset)])
+    if story_preview:
+        cmd.append("--story-preview")
+    if no_audio:
+        cmd.append("--no-audio")
+
+    command_line = subprocess.list2cmdline(cmd) if os.name == "nt" else " ".join(shlex.quote(arg) for arg in cmd)
+    return {
+        "host": host,
+        "executable": exe_str,
+        "command": cmd,
+        "command_line": command_line,
+        "ready_to_launch": not missing,
+        "missing_requirements": missing,
+    }
+
+
+def run_classic_mod_wizard(project: StudioProject,
+                           output_dir: str | Path,
+                           asset_root: str | Path = ".",
+                           *,
+                           shader_preset: str | dict | None = None,
+                           synth_audio_cues: tuple[str, ...] | list[str] | None = None,
+                           audio_routes: dict[str, Any] | list[Any] | None = None,
+                           team_lineup: dict[str, Any] | None = None,
+                           rules_config: dict[str, Any] | str | None = None,
+                           stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                           review_csv_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                           dub_template_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                           repo_root: str | Path | None = None,
+                           host: str = "sdl",
+                           language: str = "ar",
+                           story_preview: bool = False,
+                           no_audio: bool = True,
+                           launch: bool = False,
+                           runner: Callable[[list[str]], Any] | None = None) -> dict[str, Any]:
+    """One-click Validate -> Export -> Validate Pack -> Launch Classic pipeline (blocking on any error)."""
+    errors: list[str] = []
+    audit: dict[str, Any] | None = None
+    dest = Path(output_dir)
+
+    try:
+        _reject_links(dest)
+        if dest.exists():
+            errors.append(f"Export destination already exists; choose a new folder: {dest}")
+        elif not dest.parent.is_dir():
+            errors.append(f"Export parent folder does not exist: {dest.parent}")
+        safety = validate_project_files(project, asset_root)
+        if not safety.passed:
+            errors.extend(f"{v.path}: {v.reason}" for v in safety.violations)
+        audit = run_studio_self_audit(
+            project,
+            asset_root,
+            team_lineup=team_lineup,
+            rules_config=rules_config,
+            stage_overrides=stage_overrides,
+            shader_preset=shader_preset,
+            synth_audio_cues=synth_audio_cues,
+            audio_routes=audio_routes,
+        )
+        for diag in audit.get("findings", []):
+            if diag.get("severity") == "error":
+                errors.append(f"{diag.get('code')}: {diag.get('message')}")
+    except (ValidationError, OSError, ValueError) as exc:
+        errors.append(str(exc))
+
+    if errors:
+        return {
+            "ok": False,
+            "stage": "validate",
+            "errors": errors,
+            "summary": f"Wizard blocked at Validate ({len(errors)} error(s)): {errors[0]}",
+            "audit": audit,
+            "exported_dir": None,
+            "validator_report": None,
+            "override_report": None,
+            "launch_info": None,
+            "launched": False,
+        }
+
+    exported = export_classic_mod_pack(
+        project,
+        dest,
+        asset_root,
+        shader_preset=shader_preset,
+        synth_audio_cues=synth_audio_cues,
+        audio_routes=audio_routes,
+        team_lineup=team_lineup,
+        rules_config=rules_config,
+        stage_overrides=stage_overrides,
+    )
+    override_report = None
+    if review_csv_rows or dub_template_rows:
+        override_report = export_approved_arabic_dub_overrides(
+            review_csv_rows or (),
+            exported,
+            dub_template_rows=dub_template_rows or (),
+        )
+
+    validator = _import_tool_sibling("classic_mod_validator")
+    validator_report = validator.validate_pack(exported)
+    if not validator_report["valid"]:
+        pack_errors = [
+            f"{e['code']} ({e['path']}): {e['message']}"
+            for e in validator_report["errors"]
+        ]
+        return {
+            "ok": False,
+            "stage": "post_validate",
+            "errors": pack_errors,
+            "summary": f"Wizard blocked by classic_mod_validator ({len(pack_errors)} error(s)).",
+            "audit": audit,
+            "exported_dir": str(exported),
+            "validator_report": validator_report,
+            "override_report": override_report,
+            "launch_info": None,
+            "launched": False,
+        }
+
+    shader_id = shader_preset["id"] if isinstance(shader_preset, dict) else shader_preset
+    launch_info = build_classic_launch_command(
+        exported,
+        repo_root=repo_root,
+        host=host,
+        language=language,
+        shader_preset=shader_id,
+        story_preview=story_preview,
+        no_audio=no_audio,
+        allow_missing_binaries=(not launch or runner is not None),
+    )
+
+    launched = False
+    if launch:
+        if runner is not None:
+            runner(launch_info["command"])
+        else:
+            subprocess.Popen(launch_info["command"])
+        launched = True
+
+    return {
+        "ok": True,
+        "stage": "launched" if launched else "ready",
+        "errors": [],
+        "summary": (
+            f"PASS · validated ({len(validator_report['files'])} files) -> exported {exported.name}"
+            + (" -> launched Classic" if launched else " -> command ready")
+        ),
+        "audit": audit,
+        "exported_dir": str(exported),
+        "validator_report": validator_report,
+        "override_report": override_report,
+        "launch_info": launch_info,
+        "launched": launched,
+    }
+
+
 def _snapshot_for_diff(source: StudioProject | dict[str, Any] | str | Path) -> dict[str, Any]:
     """Normalize a StudioProject, mod bundle dict, or exported Classic mod folder into diff sections."""
     if isinstance(source, (str, Path)):
@@ -6128,6 +6729,7 @@ def _qt_types():
             self.diff_baseline_button = self.button("Compare vs Baseline Pack…", self.compare_vs_baseline, buttons)
             self.button("Export kit", self.export, buttons)
             self.button("Export Classic mod", self.export_classic_mod, buttons)
+            self.wizard_button = self.button("Validate -> Export -> Launch Wizard…", self.open_mod_wizard, buttons)
             self.button("Preview in Classic", self.preview_classic, buttons)
             layout.addLayout(buttons)
             self.report = QPlainTextEdit()
@@ -6573,6 +7175,510 @@ def _qt_types():
                 self.report.setPlainText("PASS · launched Classic Engine preview with current draft mod bundle.")
             self.run(action, refresh=False)
 
+        def open_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
+            default_out = output_dir or self.output_field.text().strip()
+            if not default_out:
+                data = self.controller.project.manifest.to_dict()
+                default_out = str(self.window.asset_root / f"{data['pack_id']}-{data['version']}-wizard")
+            dialog = ClassicModWizardDialog(
+                project_provider=self.prepared_project,
+                asset_root_provider=self.window.pending_asset_root,
+                extras_provider=lambda: {
+                    "shader_preset": self.shader_preset_combo.currentData() or None,
+                    "audio_routes": self.audio_routes_config(),
+                    "synth_audio_cues": (
+                        tuple(self.audio_routes_config().keys())
+                        if self.audio_routes_config()
+                        else (DEFAULT_BUNDLE_AUDIO_CUES if self.bundle_audio_cues.isChecked() else None)
+                    ),
+                    "team_lineup": self.window.lineup_tab.lineup_config() if hasattr(self.window, "lineup_tab") else None,
+                    "rules_config": self.window.lineup_tab.rules_config() if hasattr(self.window, "lineup_tab") else None,
+                    "stage_overrides": self.window.lineup_tab.stage_overrides() if hasattr(self.window, "lineup_tab") else None,
+                    "review_csv_rows": (
+                        self.window.arabic_review_tab.review_widget.rows()
+                        if hasattr(self.window, "arabic_review_tab") else None
+                    ),
+                },
+                default_output=default_out,
+                parent=self,
+                on_exported=lambda res: setattr(self, "last_exported_pack", Path(res["exported_dir"])) if res.get("exported_dir") else None,
+            )
+            if dry_run:
+                return dialog.run_wizard(launch=launch, runner=runner)
+            dialog.exec()
+            return dialog.last_result
+
+    class ArabicMovesReviewWidget(QWidget):
+        """Side-by-side EN / JA / Arabic Draft / Approved Arabic Dub CSV editor (UTF-8-BOM)."""
+
+        def __init__(self, default_csv: Path | None = None, parent=None):
+            super().__init__(parent)
+            self._rows: list[dict[str, str]] = []
+            self._filtered_indices: list[int] = []
+            self._updating_table = False
+            self.csv_path: Path | None = None
+
+            outer = QVBoxLayout(self)
+            file_row = QHBoxLayout()
+            self.csv_path_edit = QLineEdit()
+            self.csv_path_edit.setPlaceholderText("examples/classic_mod_kit/arabic_moves_and_ui_review.csv")
+            file_row.addWidget(QLabel("Review CSV:"))
+            file_row.addWidget(self.csv_path_edit, 1)
+            self.load_button = QPushButton("Load CSV…")
+            self.load_button.clicked.connect(lambda: self.load_csv())
+            self.save_button = QPushButton("Save CSV")
+            self.save_button.clicked.connect(lambda: self.save_csv())
+            self.save_as_button = QPushButton("Save CSV As…")
+            self.save_as_button.clicked.connect(lambda: self.save_csv_as())
+            self.export_overrides_button = QPushButton("Export Approved Overrides…")
+            self.export_overrides_button.clicked.connect(lambda: self.export_overrides())
+            for btn in (self.load_button, self.save_button, self.save_as_button, self.export_overrides_button):
+                file_row.addWidget(btn)
+            outer.addLayout(file_row)
+
+            filter_row = QHBoxLayout()
+            self.category_filter = QComboBox()
+            self.category_filter.addItem("All Categories", "")
+            self.category_filter.currentIndexChanged.connect(lambda *_: self._populate_table())
+            self.search_edit = QLineEdit()
+            self.search_edit.setPlaceholderText("Filter by ID, English, Japanese, or Arabic text…")
+            self.search_edit.textChanged.connect(lambda *_: self._populate_table())
+            filter_row.addWidget(QLabel("Category:"))
+            filter_row.addWidget(self.category_filter)
+            filter_row.addWidget(QLabel("Search:"))
+            filter_row.addWidget(self.search_edit, 1)
+            outer.addLayout(filter_row)
+
+            self.table = QTableWidget(0, 7)
+            self.table.setHorizontalHeaderLabels([
+                "ID", "Category", "English", "Japanese",
+                "Arabic Draft", "Approved Arabic Dub (RTL)", "Reviewer Notes",
+            ])
+            self.table.setColumnWidth(0, 175)
+            self.table.setColumnWidth(1, 100)
+            self.table.setColumnWidth(2, 175)
+            self.table.setColumnWidth(3, 165)
+            self.table.setColumnWidth(4, 185)
+            self.table.setColumnWidth(5, 200)
+            self.table.setColumnWidth(6, 220)
+            self.table.itemChanged.connect(self._on_item_changed)
+            self.table.currentCellChanged.connect(self._on_current_cell_changed)
+            outer.addWidget(self.table, 1)
+
+            preview_box = QGroupBox("Side-by-Side Reference & Arabic RTL Preview")
+            preview_layout = QFormLayout(preview_box)
+            self.reference_preview_label = QLabel("—")
+            self.reference_preview_label.setWordWrap(True)
+            self.rtl_preview_label = QLabel("—")
+            self.rtl_preview_label.setLayoutDirection(Qt.RightToLeft)
+            self.rtl_preview_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.rtl_preview_label.setWordWrap(True)
+            self.rtl_preview_label.setStyleSheet(
+                "border: 1px solid #385366; background: #0e1c29; padding: 6px 10px; border-radius: 4px; color: #f6e7cb;"
+            )
+            preview_layout.addRow("EN / JA", self.reference_preview_label)
+            preview_layout.addRow("Arabic RTL", self.rtl_preview_label)
+            outer.addWidget(preview_box)
+
+            self.status_label = QLabel("Ready · empty 'Approved Arabic Dub' cells preserve C++ Japanese defaults.")
+            self.status_label.setWordWrap(True)
+            outer.addWidget(self.status_label)
+
+            candidate = default_csv if default_csv is not None else default_arabic_moves_review_csv_path()
+            if candidate and Path(candidate).is_file():
+                try:
+                    self.load_csv(candidate)
+                except (ValidationError, OSError):
+                    pass
+
+        def rows(self) -> list[dict[str, str]]:
+            return [dict(r) for r in self._rows]
+
+        def approved_rows(self) -> list[dict[str, str]]:
+            return [dict(r) for r in self._rows if r.get("human_approved_arabic_dub", "").strip()]
+
+        def load_csv(self, file_path=None):
+            if file_path is None or isinstance(file_path, bool):
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, "Open Arabic Moves & UI Review CSV", str(self.csv_path_edit.text() or ""), "CSV (*.csv)"
+                )
+                if not chosen:
+                    return []
+                target = Path(chosen)
+            else:
+                target = Path(file_path)
+            loaded = load_arabic_moves_and_ui_review_csv(target)
+            self._rows = loaded
+            self.csv_path = target
+            self.csv_path_edit.setText(str(target))
+            self._refresh_categories()
+            self._populate_table()
+            self._update_status()
+            return self.rows()
+
+        def save_csv(self, destination=None):
+            target = destination or self.csv_path or self.csv_path_edit.text().strip()
+            if not target:
+                return self.save_csv_as()
+            saved = save_arabic_moves_and_ui_review_csv(self._rows, target)
+            self.csv_path = saved
+            self.csv_path_edit.setText(str(saved))
+            self._update_status(f"Saved {len(self._rows)} rows (UTF-8-BOM) to {saved.name}.")
+            return saved
+
+        def save_csv_as(self):
+            chosen, _ = QFileDialog.getSaveFileName(
+                self, "Save Arabic Moves & UI Review CSV",
+                str(self.csv_path_edit.text() or "arabic_moves_and_ui_review.csv"), "CSV (*.csv)"
+            )
+            if not chosen:
+                return None
+            return self.save_csv(chosen)
+
+        def set_category_filter(self, category: str):
+            idx = self.category_filter.findData(category)
+            self.category_filter.setCurrentIndex(max(0, idx))
+
+        def visible_row_ids(self) -> list[str]:
+            return [self._rows[idx]["id"] for idx in self._filtered_indices]
+
+        def set_row_approval(self, row_id: str, approved_arabic: str, notes: str | None = None) -> bool:
+            for idx, row in enumerate(self._rows):
+                if row["id"] == row_id:
+                    row["human_approved_arabic_dub"] = str(approved_arabic).strip()
+                    if notes is not None:
+                        row["notes"] = str(notes).strip()
+                    self._populate_table()
+                    self._update_status()
+                    return True
+            return False
+
+        def export_overrides(self, mod_pack_dir=None, *, dub_template_rows=()):
+            if mod_pack_dir is None or isinstance(mod_pack_dir, bool):
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder for approved Arabic overrides")
+                if not chosen:
+                    return None
+                target = Path(chosen)
+            else:
+                target = Path(mod_pack_dir)
+            report = export_approved_arabic_dub_overrides(self._rows, target, dub_template_rows=dub_template_rows)
+            if report["applied_count"] == 0:
+                self._update_status(
+                    f"No approved Arabic dub rows to export ({report['untouched_empty_rows']} empty rows left untouched)."
+                )
+            else:
+                self._update_status(
+                    f"Exported {report['approved_review_rows']} approved Arabic override(s) to {target.name} "
+                    f"({report['untouched_empty_rows']} empty row(s) left untouched)."
+                )
+            return report
+
+        def _refresh_categories(self):
+            prev = self.category_filter.currentData() or ""
+            self.category_filter.blockSignals(True)
+            self.category_filter.clear()
+            self.category_filter.addItem("All Categories", "")
+            seen: list[str] = []
+            for row in self._rows:
+                cat = row["category"]
+                if cat not in seen:
+                    seen.append(cat)
+                    self.category_filter.addItem(cat, cat)
+            idx = self.category_filter.findData(prev)
+            self.category_filter.setCurrentIndex(max(0, idx))
+            self.category_filter.blockSignals(False)
+
+        def _populate_table(self):
+            cat_filter = self.category_filter.currentData() or ""
+            query = self.search_edit.text().strip().casefold()
+            self._filtered_indices = []
+            for idx, row in enumerate(self._rows):
+                if cat_filter and row["category"] != cat_filter:
+                    continue
+                if query and not any(query in row[col].casefold() for col in ARABIC_MOVES_UI_REVIEW_COLUMNS):
+                    continue
+                self._filtered_indices.append(idx)
+
+            self._updating_table = True
+            try:
+                self.table.setRowCount(0)
+                for row_idx in self._filtered_indices:
+                    row = self._rows[row_idx]
+                    trow = self.table.rowCount()
+                    self.table.insertRow(trow)
+                    for col_idx, col_key in enumerate(ARABIC_MOVES_UI_REVIEW_COLUMNS):
+                        item = QTableWidgetItem(row[col_key])
+                        if col_idx == 0:
+                            item.setData(Qt.UserRole, row_idx)
+                        if col_idx < 5:
+                            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                        if col_idx in (4, 5):
+                            item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                        self.table.setItem(trow, col_idx, item)
+            finally:
+                self._updating_table = False
+            self._update_preview_for_table_row(0 if self.table.rowCount() else -1)
+
+        def _on_item_changed(self, item):
+            if self._updating_table:
+                return
+            trow = item.row()
+            col = item.column()
+            if col not in (5, 6):
+                return
+            id_item = self.table.item(trow, 0)
+            if id_item is None:
+                return
+            src_idx = id_item.data(Qt.UserRole)
+            if src_idx is None or not (0 <= src_idx < len(self._rows)):
+                return
+            key = ARABIC_MOVES_UI_REVIEW_COLUMNS[col]
+            self._rows[src_idx][key] = item.text().strip()
+            self._update_preview_for_table_row(trow)
+            self._update_status()
+
+        def _on_current_cell_changed(self, row, _col, _prev_row, _prev_col):
+            self._update_preview_for_table_row(row)
+
+        def _update_preview_for_table_row(self, table_row: int):
+            if table_row < 0 or table_row >= len(self._filtered_indices):
+                self.reference_preview_label.setText("—")
+                self.rtl_preview_label.setText("—")
+                return
+            row = self._rows[self._filtered_indices[table_row]]
+            self.reference_preview_label.setText(f"[{row['category']}] {row['english']}  |  {row['japanese']}")
+            approved = row["human_approved_arabic_dub"].strip()
+            if approved:
+                self.rtl_preview_label.setText(f"المعتمد: {approved}  (المسودة: {row['current_arabic_draft']})")
+            else:
+                self.rtl_preview_label.setText(f"المسودة الحالية: {row['current_arabic_draft']}  (غير معتمد بعد — الافتراضي محفوظ)")
+
+        def _update_status(self, prefix: str | None = None):
+            approved = len(self.approved_rows())
+            base = (
+                f"{len(self._rows)} entries ({len(self._filtered_indices)} shown) · "
+                f"{approved} approved Arabic override(s) · "
+                f"{len(self._rows) - approved} empty (defaults preserved)."
+            )
+            self.status_label.setText(f"{prefix} · {base}" if prefix else base)
+
+    class ArabicDubReviewTab(Page):
+        """Dedicated Classic Creator Studio tab for side-by-side Arabic moves & UI review."""
+
+        def __init__(self, window):
+            super().__init__(window)
+            layout = QVBoxLayout(self)
+            self.review_widget = ArabicMovesReviewWidget(parent=self)
+            self.review_widget.export_overrides_button.clicked.disconnect()
+            self.review_widget.export_overrides_button.clicked.connect(lambda: self.export_approved_overrides())
+            layout.addWidget(self.review_widget)
+
+        def export_approved_overrides(self, mod_pack_dir=None):
+            def do_export():
+                target = mod_pack_dir
+                if target is None or isinstance(target, bool):
+                    candidate = str(
+                        self.window.exporter_tab.last_exported_pack
+                        or self.window.exporter_tab.output_field.text()
+                        or ""
+                    ).strip()
+                    if candidate and Path(candidate).is_dir():
+                        target = candidate
+                return self.review_widget.export_overrides(target)
+            return self.run(do_export, refresh=False)
+
+        def refresh(self):
+            self.review_widget._update_status()
+
+    class ClassicModWizardDialog(QDialog):
+        """One-click Validate -> Export -> Launch Classic wizard dialog."""
+
+        def __init__(self,
+                     *,
+                     project_provider,
+                     asset_root_provider,
+                     extras_provider=None,
+                     default_output: str = "",
+                     parent=None,
+                     on_exported=None):
+            super().__init__(parent)
+            self.setWindowTitle("Classic Mod Wizard — Validate → Export → Launch")
+            self.resize(680, 440)
+            self._project_provider = project_provider
+            self._asset_root_provider = asset_root_provider
+            self._extras_provider = extras_provider or (lambda: {})
+            self._on_exported = on_exported
+            self.last_result = None
+
+            layout = QVBoxLayout(self)
+            form = QFormLayout()
+            out_row = QHBoxLayout()
+            self.output_edit = QLineEdit(default_output)
+            self.browse_button = QPushButton("Browse…")
+            self.browse_button.clicked.connect(self._choose_output)
+            out_row.addWidget(self.output_edit, 1)
+            out_row.addWidget(self.browse_button)
+            form.addRow("New mod pack folder", out_row)
+
+            opts_row = QHBoxLayout()
+            self.host_combo = QComboBox()
+            self.host_combo.addItem("captain-classic-sdl", "sdl")
+            self.host_combo.addItem("captain-match-window", "win32")
+            self.language_combo = QComboBox()
+            for code in LANGUAGES:
+                self.language_combo.addItem(code.upper(), code)
+            self.language_combo.setCurrentIndex(1)  # Default AR
+            self.story_preview_check = QCheckBox("--story-preview")
+            self.apply_overrides_check = QCheckBox("Apply approved Arabic CSV overrides")
+            self.apply_overrides_check.setChecked(True)
+            opts_row.addWidget(QLabel("Host"))
+            opts_row.addWidget(self.host_combo)
+            opts_row.addWidget(QLabel("Lang"))
+            opts_row.addWidget(self.language_combo)
+            opts_row.addWidget(self.story_preview_check)
+            opts_row.addWidget(self.apply_overrides_check)
+            form.addRow("Launch options", opts_row)
+            layout.addLayout(form)
+
+            steps_box = QGroupBox("Pipeline Steps")
+            steps_layout = QVBoxLayout(steps_box)
+            self.step_validate_label = QLabel("1. Validate: pending")
+            self.step_export_label = QLabel("2. Export + classic_mod_validator: pending")
+            self.step_launch_label = QLabel("3. Launch Classic: pending")
+            for lbl in (self.step_validate_label, self.step_export_label, self.step_launch_label):
+                steps_layout.addWidget(lbl)
+            layout.addWidget(steps_box)
+
+            self.command_preview_edit = QPlainTextEdit()
+            self.command_preview_edit.setReadOnly(True)
+            self.command_preview_edit.setMaximumHeight(68)
+            self.command_preview_edit.setPlaceholderText("Classic CLI command preview appears after validation & export…")
+            layout.addWidget(self.command_preview_edit)
+
+            self.log_edit = QPlainTextEdit()
+            self.log_edit.setReadOnly(True)
+            self.log_edit.setMaximumHeight(110)
+            layout.addWidget(self.log_edit)
+
+            btns = QHBoxLayout()
+            self.preview_cmd_button = QPushButton("Validate & Export (Preview Command)")
+            self.preview_cmd_button.clicked.connect(lambda: self.run_wizard(launch=False))
+            self.launch_button = QPushButton("Validate → Export → Launch Classic")
+            self.launch_button.clicked.connect(lambda: self.run_wizard(launch=True))
+            self.close_button = QPushButton("Close")
+            self.close_button.clicked.connect(self.accept)
+            btns.addStretch()
+            btns.addWidget(self.preview_cmd_button)
+            btns.addWidget(self.launch_button)
+            btns.addWidget(self.close_button)
+            layout.addLayout(btns)
+
+        def _choose_output(self):
+            parent = QFileDialog.getExistingDirectory(self, "Choose parent folder for wizard export")
+            if parent:
+                self.output_edit.setText(str(Path(parent) / "classic-mod-wizard-pack"))
+
+        def run_wizard(self, *, launch: bool = False, runner=None) -> dict[str, Any]:
+            target = self.output_edit.text().strip()
+            if not target:
+                res = {
+                    "ok": False,
+                    "stage": "validate",
+                    "errors": ["Choose a new mod pack output folder"],
+                    "summary": "Wizard blocked at Validate: output folder is required.",
+                    "exported_dir": None,
+                    "validator_report": None,
+                    "override_report": None,
+                    "launch_info": None,
+                    "launched": False,
+                }
+                self._apply_result(res)
+                return res
+
+            extras = self._extras_provider() or {}
+            review_rows = extras.get("review_csv_rows") if self.apply_overrides_check.isChecked() else None
+            try:
+                project = self._project_provider()
+                asset_root = self._asset_root_provider()
+            except (ValidationError, OSError, ValueError) as exc:
+                res = {
+                    "ok": False,
+                    "stage": "validate",
+                    "errors": [str(exc)],
+                    "summary": f"Wizard blocked at Validate: {exc}",
+                    "exported_dir": None,
+                    "validator_report": None,
+                    "override_report": None,
+                    "launch_info": None,
+                    "launched": False,
+                }
+                self._apply_result(res)
+                return res
+
+            try:
+                res = run_classic_mod_wizard(
+                    project,
+                    target,
+                    asset_root,
+                    shader_preset=extras.get("shader_preset"),
+                    synth_audio_cues=extras.get("synth_audio_cues"),
+                    audio_routes=extras.get("audio_routes"),
+                    team_lineup=extras.get("team_lineup"),
+                    rules_config=extras.get("rules_config"),
+                    stage_overrides=extras.get("stage_overrides"),
+                    review_csv_rows=review_rows,
+                    dub_template_rows=extras.get("dub_template_rows"),
+                    host=self.host_combo.currentData() or "sdl",
+                    language=self.language_combo.currentData() or "ar",
+                    story_preview=self.story_preview_check.isChecked(),
+                    launch=launch,
+                    runner=runner,
+                )
+            except (ValidationError, OSError, ValueError) as exc:
+                res = {
+                    "ok": False,
+                    "stage": "launch",
+                    "errors": [str(exc)],
+                    "summary": f"Wizard launch failed: {exc}",
+                    "exported_dir": str(target),
+                    "validator_report": None,
+                    "override_report": None,
+                    "launch_info": None,
+                    "launched": False,
+                }
+            self._apply_result(res)
+            if res.get("ok") and self._on_exported is not None:
+                self._on_exported(res)
+            return res
+
+        def _apply_result(self, res: dict[str, Any]):
+            self.last_result = res
+            stage = res.get("stage")
+            if stage == "validate" and not res.get("ok"):
+                self.step_validate_label.setText("1. Validate: BLOCKED")
+                self.step_export_label.setText("2. Export + classic_mod_validator: skipped")
+                self.step_launch_label.setText("3. Launch Classic: skipped")
+            elif stage == "post_validate":
+                self.step_validate_label.setText("1. Validate: PASS")
+                self.step_export_label.setText("2. Export + classic_mod_validator: BLOCKED")
+                self.step_launch_label.setText("3. Launch Classic: skipped")
+            elif res.get("ok"):
+                self.step_validate_label.setText("1. Validate: PASS")
+                self.step_export_label.setText("2. Export + classic_mod_validator: PASS")
+                self.step_launch_label.setText(
+                    "3. Launch Classic: LAUNCHED" if res.get("launched") else "3. Launch Classic: COMMAND READY"
+                )
+            else:
+                self.step_validate_label.setText("1. Validate: PASS")
+                self.step_export_label.setText("2. Export + classic_mod_validator: PASS")
+                self.step_launch_label.setText("3. Launch Classic: FAILED")
+
+            launch_info = res.get("launch_info") or {}
+            self.command_preview_edit.setPlainText(launch_info.get("command_line", ""))
+            lines = [res.get("summary", "")]
+            lines.extend(res.get("errors", []))
+            self.log_edit.setPlainText("\n".join(line for line in lines if line))
+
     class LineupTacticsTab(Page):
         """Author Classic 11-slot starting lineup, bench, formation, tactics, captain/ace flags, and rules.json."""
         def __init__(self, window):
@@ -6920,9 +8026,11 @@ def _qt_types():
             self.script_tab = ScriptEditorTab(self)
             self.exporter_tab = ModExporterTab(self)
             self.lineup_tab = LineupTacticsTab(self)
+            self.arabic_review_tab = ArabicDubReviewTab(self)
             for page, title in ((self.scene_tab, "Scene Builder"), (self.character_tab, "Character Asset Manager"),
                                 (self.script_tab, "Script & Logic Editor"), (self.exporter_tab, "Mod Pack Exporter"),
-                                (self.lineup_tab, "Team Lineup & Tactics")):
+                                (self.lineup_tab, "Team Lineup & Tactics"),
+                                (self.arabic_review_tab, "Arabic Dub Review")):
                 self.tabs.addTab(page, title)
             self.setCentralWidget(self.tabs)
             menu = self.menuBar().addMenu("Project")
@@ -6930,6 +8038,7 @@ def _qt_types():
                                             ("New From Template…", "", self.new_from_template),
                                             ("Open…", "Ctrl+O", self.open_project),
                                             ("Import Classic Mod…", "", self.import_classic_mod),
+                                            ("Classic Mod Wizard…", "", self.open_classic_mod_wizard),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
                 item = QAction(title, self)
                 if shortcut:
@@ -6956,7 +8065,8 @@ def _qt_types():
             self.setWindowTitle(f"Classic Creator Studio — {self.project_path.name if self.project_path else 'Untitled'}{dirty}")
 
         def refresh(self):
-            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab, self.lineup_tab):
+            for page in (self.scene_tab, self.character_tab, self.script_tab,
+                         self.exporter_tab, self.lineup_tab, self.arabic_review_tab):
                 page.refresh()
             self.update_title()
 
@@ -6998,6 +8108,11 @@ def _qt_types():
 
         def import_classic_mod(self, folder=None):
             return self.exporter_tab.import_classic_mod(folder)
+
+        def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
+            return self.exporter_tab.open_mod_wizard(
+                output_dir=output_dir, launch=launch, dry_run=dry_run, runner=runner
+            )
 
         def confirm_delete(self, message):
             return QMessageBox.question(self, "Delete", message, QMessageBox.Yes | QMessageBox.No,
@@ -7071,7 +8186,8 @@ def _qt_types():
             if path:
                 self.asset_root = resolve_project_asset_root(project, path)
             self.saved_asset_root = self.asset_root.resolve()
-            for page in (self.scene_tab, self.character_tab, self.script_tab, self.exporter_tab, self.lineup_tab):
+            for page in (self.scene_tab, self.character_tab, self.script_tab,
+                         self.exporter_tab, self.lineup_tab, self.arabic_review_tab):
                 page.controller = self.controller
             self.character_tab._drafts.clear()
             self.script_tab._drafts.clear()
@@ -7142,6 +8258,9 @@ def _qt_types():
                  "JsonDialog": JsonDialog, "SceneCanvas": SceneCanvas,
                  "SceneEditorTab": SceneBuilderTab, "LineupTacticsTab": LineupTacticsTab,
                  "PlayerNameBankTable": PlayerNameBankTable,
+                 "ArabicMovesReviewWidget": ArabicMovesReviewWidget,
+                 "ArabicDubReviewTab": ArabicDubReviewTab,
+                 "ClassicModWizardDialog": ClassicModWizardDialog,
                  "ensure_fonts": ensure_fonts}
     return _QT_TYPES
 

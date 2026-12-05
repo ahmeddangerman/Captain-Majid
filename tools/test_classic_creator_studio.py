@@ -1363,6 +1363,164 @@ class CLITests(unittest.TestCase):
             self.assertNotEqual(png_crisp, png_crt)
 
 
+@unittest.skipIf(studio is None, "classic_creator_studio failed to import")
+class ArabicMovesReviewAndWizardTests(unittest.TestCase):
+    def test_arabic_moves_review_csv_load_save_bom_and_empty_preservation(self):
+        import csv
+        import classic_mod_validator as validator
+
+        src = studio.default_arabic_moves_review_csv_path()
+        rows = studio.load_arabic_moves_and_ui_review_csv(src)
+        self.assertGreaterEqual(len(rows), 60)
+        self.assertTrue(all(r["human_approved_arabic_dub"] == "" for r in rows))
+
+        # Edit a single approval + reviewer note while leaving all other rows empty.
+        edited = copy.deepcopy(rows)
+        for row in edited:
+            if row["id"] == "move_drive_shot":
+                row["human_approved_arabic_dub"] = "تسديدة المجد اللولبية"
+                row["notes"] = "Approved dub wording"
+                break
+
+        with tempfile.TemporaryDirectory() as directory:
+            out_csv = Path(directory) / "arabic_moves_and_ui_review.csv"
+            studio.save_arabic_moves_and_ui_review_csv(edited, out_csv)
+            raw_bytes = out_csv.read_bytes()
+            self.assertTrue(raw_bytes.startswith(b"\xef\xbb\xbf"))
+            reloaded = studio.load_arabic_moves_and_ui_review_csv(out_csv)
+            self.assertEqual(len(reloaded), len(rows))
+            by_id = {r["id"]: r for r in reloaded}
+            self.assertEqual(by_id["move_drive_shot"]["human_approved_arabic_dub"], "تسديدة المجد اللولبية")
+            self.assertEqual(by_id["move_drive_shot"]["notes"], "Approved dub wording")
+            self.assertEqual(by_id["move_tiger_shot"]["human_approved_arabic_dub"], "")
+
+            # Confirm saved CSV passes classic_mod_validator CSV check.
+            parsed_reader = csv.DictReader(raw_bytes.decode("utf-8-sig").splitlines())
+            self.assertEqual(list(parsed_reader.fieldnames or []), list(studio.ARABIC_MOVES_UI_REVIEW_COLUMNS))
+            errors = []
+            validator.check_review_csv(raw_bytes.decode("utf-8"), "arabic_moves_and_ui_review.csv", errors)
+            self.assertEqual(errors, [])
+
+    def test_export_approved_arabic_dub_overrides_updates_story_and_roster_only_for_nonempty(self):
+        import classic_mod_validator as validator
+
+        project = studio.StudioProject.new()
+        manifest = project.manifest.to_dict()
+        manifest["description"] = {"en": "Clean test", "ar": "اختبار نظيف", "ja": "クリーンテスト"}
+        project.manifest = studio.ModManifest.from_dict(manifest)
+        rows = studio.load_arabic_moves_and_ui_review_csv(studio.default_arabic_moves_review_csv_path())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+
+            pack_empty = root / "pack_untouched"
+            studio.export_classic_mod_pack(project, pack_empty, source)
+            story_before = (pack_empty / "story_pack.json").read_text(encoding="utf-8")
+            noop = studio.export_approved_arabic_dub_overrides(rows, pack_empty)
+            self.assertEqual(noop["applied_count"], 0)
+            self.assertEqual(noop["untouched_empty_rows"], len(rows))
+            self.assertEqual((pack_empty / "story_pack.json").read_text(encoding="utf-8"), story_before)
+            self.assertFalse((pack_empty / "roster_override.json").exists())
+
+            # Now approve only 2 entries (`move_drive_shot` and `ui_game_title`), leaving the rest empty.
+            for r in rows:
+                if r["id"] == "move_drive_shot":
+                    r["human_approved_arabic_dub"] = "التسديدة اللولبية المعتمدة"
+                elif r["id"] == "ui_game_title":
+                    r["human_approved_arabic_dub"] = "الكابتن ماجد — النسخة الكلاسيكية"
+
+            pack_approved = root / "pack_approved"
+            studio.export_classic_mod_pack(project, pack_approved, source)
+            applied = studio.export_approved_arabic_dub_overrides(rows, pack_approved)
+            self.assertEqual(applied["approved_review_rows"], 2)
+            self.assertEqual(applied["untouched_empty_rows"], len(rows) - 2)
+            self.assertEqual(applied["story_applied"], 2)
+            self.assertEqual(applied["roster_applied"], 1)
+
+            story_doc = json.loads((pack_approved / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(story_doc["approved_arabic_overrides"].keys()), ["move_drive_shot", "ui_game_title"])
+            roster_doc = json.loads((pack_approved / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(roster_doc["special_moves"]), 1)
+            self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "التسديدة اللولبية المعتمدة")
+
+            report = validator.validate_pack(pack_approved)
+            self.assertTrue(report["valid"], report["errors"])
+
+    def test_run_classic_mod_wizard_happy_path_and_validation_blocking(self):
+        bundle = studio.get_starter_template_bundle("arabic_story_episode")
+        project = bundle["project"]
+        rows = studio.load_arabic_moves_and_ui_review_csv(studio.default_arabic_moves_review_csv_path())
+        rows[0]["human_approved_arabic_dub"] = "ضربة النصر اللولبية"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+
+            # 1. Validation failure (empty required description) blocks export & launch cleanly.
+            bad_project = studio.StudioProject.from_dict(project.to_dict())
+            bad_manifest = bad_project.manifest.to_dict()
+            bad_manifest["description"]["en"] = ""
+            bad_project.manifest = studio.ModManifest.from_dict(bad_manifest)
+            blocked_dest = root / "should_not_exist"
+            called = []
+            blocked = studio.run_classic_mod_wizard(
+                bad_project,
+                blocked_dest,
+                source,
+                launch=True,
+                runner=lambda cmd: called.append(cmd),
+            )
+            self.assertFalse(blocked["ok"])
+            self.assertEqual(blocked["stage"], "validate")
+            self.assertFalse(blocked_dest.exists())
+            self.assertEqual(called, [])
+
+            # 2. Valid project -> validates -> exports -> validates pack -> builds command & launches via mock runner.
+            good_dest = root / "wizard_good_mod"
+            preview_res = studio.run_classic_mod_wizard(
+                project,
+                good_dest,
+                source,
+                shader_preset="crt_scanlines",
+                review_csv_rows=rows,
+                host="sdl",
+                language="ar",
+                story_preview=True,
+                launch=False,
+            )
+            self.assertTrue(preview_res["ok"], preview_res)
+            self.assertEqual(preview_res["stage"], "ready")
+            self.assertTrue(preview_res["validator_report"]["valid"])
+            self.assertEqual(preview_res["override_report"]["approved_review_rows"], 1)
+            cmd = preview_res["launch_info"]["command"]
+            self.assertIn("--mod-pack", cmd)
+            self.assertIn(str(good_dest), cmd)
+            self.assertIn("--shader", cmd)
+            self.assertIn("crt_scanlines", cmd)
+            self.assertIn("--story-preview", cmd)
+
+            # 3. Launch=True with a fresh folder invokes runner with exact CLI command.
+            launched_dest = root / "wizard_launch_mod"
+            launch_res = studio.run_classic_mod_wizard(
+                project,
+                launched_dest,
+                source,
+                host="win32",
+                language="ar",
+                launch=True,
+                runner=lambda c: called.append(c),
+            )
+            self.assertTrue(launch_res["ok"], launch_res)
+            self.assertTrue(launch_res["launched"])
+            self.assertEqual(len(called), 1)
+            self.assertIn("captain-match-window.exe", called[0][0])
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -1687,8 +1845,9 @@ class QtSmokeTests(unittest.TestCase):
 
     def test_qt_block21_scene_scrubber_lineup_tab_and_pack_inspector(self):
         window = self.window
-        self.assertEqual(window.tabs.count(), 5)
+        self.assertEqual(window.tabs.count(), 6)
         self.assertEqual(window.tabs.tabText(4), "Team Lineup & Tactics")
+        self.assertEqual(window.tabs.tabText(5), "Arabic Dub Review")
 
         window.tabs.setCurrentWidget(window.scene_tab)
         window.scene_tab.shader_preset_combo.setCurrentIndex(
@@ -1954,6 +2113,93 @@ class QtSmokeTests(unittest.TestCase):
             window.scene_tab.advance()
         self.assertEqual(window.scene_tab.scrubber.value(), 59)
         self.assertEqual(window.scene_tab.play_button.text(), "Play")
+
+    def test_qt_block33_arabic_dub_review_tab_filter_edit_save_and_override_export(self):
+        from PySide6.QtCore import Qt
+
+        window = self.window
+        window.tabs.setCurrentWidget(window.arabic_review_tab)
+        widget = window.arabic_review_tab.review_widget
+        self.assertGreaterEqual(len(widget.rows()), 60)
+        self.assertEqual(widget.rtl_preview_label.layoutDirection(), Qt.RightToLeft)
+
+        # Filter by category (`special_move`), verify filtered IDs, edit one approval via the table.
+        widget.set_category_filter("special_move")
+        visible_ids = widget.visible_row_ids()
+        self.assertIn("move_drive_shot", visible_ids)
+        self.assertNotIn("tactics_title", visible_ids)
+
+        row_idx = visible_ids.index("move_drive_shot")
+        widget.table.setCurrentCell(row_idx, 5)
+        widget.table.item(row_idx, 5).setText("الضربة اللولبية الخاصة")
+        widget.table.item(row_idx, 6).setText("Reviewed in Qt tab")
+        self.assertIn("الضربة اللولبية الخاصة", widget.rtl_preview_label.text())
+
+        # Clear filter and verify both edited row and untouched empty rows remain intact.
+        widget.set_category_filter("")
+        self.assertEqual(len(widget.visible_row_ids()), len(widget.rows()))
+        self.assertEqual(len(widget.approved_rows()), 1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            saved_csv = root / "saved_review.csv"
+            widget.save_csv(saved_csv)
+            self.assertTrue(saved_csv.read_bytes().startswith(b"\xef\xbb\xbf"))
+            reloaded = studio.load_arabic_moves_and_ui_review_csv(saved_csv)
+            drive_row = next(r for r in reloaded if r["id"] == "move_drive_shot")
+            self.assertEqual(drive_row["human_approved_arabic_dub"], "الضربة اللولبية الخاصة")
+            self.assertEqual(drive_row["notes"], "Reviewed in Qt tab")
+
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            pack_dir = root / "exported_pack"
+            studio.export_classic_mod_pack(window.controller.project, pack_dir, source)
+            report = window.arabic_review_tab.export_approved_overrides(pack_dir)
+            self.assertEqual(report["approved_review_rows"], 1)
+            self.assertEqual(report["roster_applied"], 1)
+            story_doc = json.loads((pack_dir / "story_pack.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                story_doc["approved_arabic_overrides"]["move_drive_shot"]["ar"],
+                "الضربة اللولبية الخاصة",
+            )
+
+    def test_qt_block33_classic_mod_wizard_dialog_preview_and_validation_block(self):
+        import classic_mod_validator as validator
+
+        window = self.window
+        bundle = studio.get_starter_template_bundle("arabic_story_episode")
+        window.load_mod_bundle(bundle)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            write_assets(source)
+            window.exporter_tab.asset_root_field.setText(str(source))
+            window.exporter_tab.fields["description_en"].setPlainText("Wizard Qt test mod")
+            window.exporter_tab.fields["description_ar"].setPlainText("تعديل اختبار")
+            window.exporter_tab.fields["description_ja"].setPlainText("ウィザードテスト")
+
+            # Blocking check when pack_id is invalid -> never creates destination.
+            window.exporter_tab.fields["pack_id"].setText("invalid pack id!")
+            blocked_out = root / "blocked_wizard_out"
+            blocked = window.open_classic_mod_wizard(output_dir=str(blocked_out), dry_run=True)
+            self.assertFalse(blocked["ok"])
+            self.assertEqual(blocked["stage"], "validate")
+            self.assertFalse(blocked_out.exists())
+
+            # Fix pack_id -> wizard validates, exports, validates exported pack, and generates command.
+            window.exporter_tab.fields["pack_id"].setText("studio.wizard.test")
+            window.arabic_review_tab.review_widget.set_row_approval("move_tiger_shot", "زئير النمر")
+            good_out = root / "good_wizard_out"
+            res = window.open_classic_mod_wizard(output_dir=str(good_out), dry_run=True)
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(good_out.is_dir())
+            self.assertTrue(validator.validate_pack(good_out)["valid"])
+            self.assertIn("--mod-pack", res["launch_info"]["command"])
+            self.assertIn(str(good_out), res["launch_info"]["command"])
+            roster_doc = json.loads((good_out / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["special_moves"][0]["move_name"]["ar"], "زئير النمر")
 
 
 if __name__ == "__main__":

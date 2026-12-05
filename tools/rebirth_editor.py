@@ -11,7 +11,7 @@ import tempfile
 from PySide6.QtCore import QProcess, QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QFont, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
     QFrame, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
     QSizePolicy, QSpinBox, QStyleFactory, QVBoxLayout, QWidget,
 )
@@ -340,6 +340,10 @@ class Editor(QMainWindow):
         self.dry_run_script_button.clicked.connect(self.dry_run_classic_script)
         self.export_mod_button = QPushButton("Export Classic Mod Pack…")
         self.export_mod_button.clicked.connect(self.export_classic_mod)
+        self.mod_wizard_button = QPushButton("Mod Wizard…")
+        self.mod_wizard_button.clicked.connect(lambda: self.open_classic_mod_wizard())
+        self.arabic_review_button = QPushButton("Arabic Moves & UI CSV…")
+        self.arabic_review_button.clicked.connect(lambda: self.open_arabic_moves_review())
         self.preview_classic_button = QPushButton("Preview in Classic")
         self.preview_classic_button.clicked.connect(self.preview_classic)
         mod_actions.addWidget(self.validate_script_button)
@@ -348,12 +352,16 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.inspect_pack_button)
         mod_actions.addWidget(self.diff_baseline_button)
         mod_actions.addWidget(self.import_mod_button)
+        mod_actions.addWidget(self.arabic_review_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
+        mod_actions.addWidget(self.mod_wizard_button)
         mod_actions.addWidget(self.preview_classic_button)
         form_layout.addLayout(mod_actions)
+        self.arabic_review_dialog = None
+        self.arabic_review_widget = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
         char_row = QHBoxLayout()
@@ -1090,6 +1098,72 @@ class Editor(QMainWindow):
             self.status.setText("Launched Classic Engine preview with current Classic Mod Pack.")
         except (OSError, ValueError, studio.ValidationError) as error:
             QMessageBox.warning(self, "Could not preview in Classic Engine", str(error))
+
+    def ensure_arabic_moves_review_widget(self, csv_path=None):
+        qt_types = studio._qt_types()
+        if self.arabic_review_widget is None:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Arabic Moves & UI Dub Review (UTF-8-BOM)")
+            dialog.resize(980, 560)
+            layout = QVBoxLayout(dialog)
+            widget = qt_types["ArabicMovesReviewWidget"](
+                default_csv=Path(csv_path) if csv_path else studio.default_arabic_moves_review_csv_path(ROOT),
+                parent=dialog,
+            )
+            layout.addWidget(widget)
+            self.arabic_review_dialog = dialog
+            self.arabic_review_widget = widget
+        elif csv_path is not None:
+            self.arabic_review_widget.load_csv(csv_path)
+        return self.arabic_review_widget
+
+    def open_arabic_moves_review(self, csv_path=None, *, show=True):
+        widget = self.ensure_arabic_moves_review_widget(csv_path)
+        if show and self.arabic_review_dialog is not None:
+            self.arabic_review_dialog.exec()
+        return widget
+
+    def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):
+        qt_types = studio._qt_types()
+        pack_id = self.mod_pack_id.text().strip() or "rebirth.classic.mod"
+        default_out = output_dir or str(ROOT / f"{pack_id}-wizard")
+
+        def extras():
+            shader = self.shader_preset.currentData() or None
+            routes, cues = self.effective_audio_config()
+            team_lineup, rules_config = self.build_classic_lineup_and_rules()
+            stage_overrides = self.build_classic_stage_overrides()
+            return {
+                "shader_preset": shader,
+                "audio_routes": routes,
+                "synth_audio_cues": cues,
+                "team_lineup": team_lineup,
+                "rules_config": rules_config,
+                "stage_overrides": stage_overrides,
+                "review_csv_rows": (
+                    self.arabic_review_widget.rows()
+                    if self.arabic_review_widget is not None else None
+                ),
+            }
+
+        dialog = qt_types["ClassicModWizardDialog"](
+            project_provider=self.build_classic_mod_project,
+            asset_root_provider=lambda: ROOT,
+            extras_provider=extras,
+            default_output=str(default_out),
+            parent=self,
+            on_exported=lambda res: setattr(
+                self, "last_exported_mod_dir", Path(res["exported_dir"])
+            ) if res.get("exported_dir") else None,
+        )
+        if dry_run:
+            res = dialog.run_wizard(launch=launch, runner=runner)
+            self.status.setText(res.get("summary", ""))
+            return res
+        dialog.exec()
+        if dialog.last_result:
+            self.status.setText(dialog.last_result.get("summary", ""))
+        return dialog.last_result
 
     def keep_changes(self):
         if not self.isWindowModified():
