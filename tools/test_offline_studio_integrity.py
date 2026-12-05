@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -512,6 +514,63 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
         self.assertFalse(cycle_rep["ok"])
         self.assertEqual(cycle_rep["cycle_traps"], ["loop_a", "loop_b"])
         self.assertIn("STORY_CYCLE_TRAP", {f["code"] for f in cycle_rep["findings"]})
+
+    def test_block49_formation_templates_swap_and_audit(self) -> None:
+        self.assertGreaterEqual(len(studio.CLASSIC_FORMATION_TEMPLATES), 4)
+        for fid, code, expected_fw in ((0, "4-4-2", 2), (1, "4-3-3", 3), (2, "3-5-2", 2), (3, "3-4-3", 3)):
+            tmpl_by_code = studio.resolve_formation_template(code)
+            tmpl_by_id = studio.resolve_formation_template(fid)
+            self.assertEqual(tmpl_by_code["code"], code)
+            self.assertEqual(tmpl_by_id["code"], code)
+            self.assertEqual(len(tmpl_by_code["slots"]), 11)
+            self.assertEqual(tmpl_by_code["slots"][0]["role"], "GK")
+            self.assertEqual(sum(1 for s in tmpl_by_code["slots"] if s["role"] == "FW"), expected_fw)
+
+        base_lineup = studio.default_team_lineup()
+        swapped_starters = studio.swap_lineup_slots(base_lineup, 9, 10)
+        self.assertEqual(swapped_starters["starting_actor_ids"][9], base_lineup["starting_actor_ids"][10])
+        self.assertEqual(swapped_starters["starting_actor_ids"][10], base_lineup["starting_actor_ids"][9])
+        self.assertEqual(len(set(swapped_starters["starting_actor_ids"])), 11)
+
+        swapped_bench = studio.swap_lineup_slots(swapped_starters, "gk", "bench:0")
+        self.assertEqual(swapped_bench["starting_actor_ids"][0], base_lineup["bench_actor_ids"][0])
+        self.assertEqual(swapped_bench["bench_actor_ids"][0], base_lineup["starting_actor_ids"][0])
+
+        with tempfile.TemporaryDirectory(prefix="captain_b49_formation_") as tmp:
+            work = Path(tmp)
+            pack_dir = work / "formation_kit"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", pack_dir)
+
+            save_rep = studio.save_lineup_to_roster_override(pack_dir, swapped_bench)
+            self.assertTrue(save_rep["ok"])
+            self.assertIsNotNone(save_rep["backup_path"])
+            self.assertGreaterEqual(len(studio.list_studio_backups(pack_dir / "roster_override.json")), 1)
+            val_rep = validator.validate_pack(pack_dir)
+            self.assertTrue(val_rep["valid"], f"Validator failed after lineup save: {val_rep['errors']}")
+
+            roster_doc = json.loads((pack_dir / "roster_override.json").read_text(encoding="utf-8"))
+            new_gk_id = swapped_bench["starting_actor_ids"][0]
+            self.assertEqual(roster_doc["teams"][0]["starting_actor_ids"][0], new_gk_id)
+            self.assertEqual(len(set(roster_doc["teams"][0]["starting_actor_ids"])), 11)
+            players_by_id = {int(p["actor_id"]): p for p in roster_doc["players"]}
+            self.assertTrue(players_by_id[new_gk_id]["player_type_flags"] & studio.CLASSIC_PLAYER_FLAG_GK)
+
+            bundle = studio.import_classic_mod_bundle(pack_dir)
+            project = bundle["project"]
+            ok_audit = studio.run_studio_self_audit(project, pack_dir, team_lineup=swapped_bench)
+            self.assertTrue(ok_audit["ok"], ok_audit["formatted_report"])
+
+            dup_lineup = copy.deepcopy(swapped_bench)
+            dup_lineup["starting_actor_ids"][1] = dup_lineup["starting_actor_ids"][0]
+            dup_audit = studio.run_studio_self_audit(project, pack_dir, team_lineup=dup_lineup)
+            self.assertFalse(dup_audit["ok"])
+            self.assertIn("LINEUP_INVALID", {f["code"] for f in dup_audit["findings"]})
+
+            bad_gk_lineup = copy.deepcopy(swapped_bench)
+            bad_gk_lineup["starting_actor_ids"][0] = 0
+            gk_audit = studio.run_studio_self_audit(project, pack_dir, team_lineup=bad_gk_lineup)
+            self.assertFalse(gk_audit["ok"])
+            self.assertIn("LINEUP_INVALID", {f["code"] for f in gk_audit["findings"]})
 
 
 def main(argv: list[str] | None = None) -> int:
