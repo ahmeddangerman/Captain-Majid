@@ -1667,5 +1667,36 @@ time.sleep(10)
             window.close()
 
 
+    def test_rebirth_editor_release_summary_and_rtl_fit(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_release_ws"
+            out_dir = root / "rebirth_release_out"
+            studio.clone_starter_kit_workspace(ws, project_name="Rebirth Release", preset_id="classic_mod_kit")
+
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.release_summary_button.text(), "Release Summary (MD)…")
+            rel = window.generate_release_summary(ws, output_dir=out_dir, write=True)
+            self.assertTrue(rel["ok"])
+            self.assertTrue(rel["validator_valid"])
+            out_md = out_dir / "MOD_RELEASE_SUMMARY.md"
+            self.assertTrue(out_md.is_file())
+            self.assertIn(rel["validator_sha256"], out_md.read_text(encoding="utf-8"))
+
+            dlg = window.open_arabic_moves_review(show=False)
+            self.assertIsNotNone(window.arabic_review_widget)
+            window.arabic_review_widget.table.setCurrentCell(0, 5)
+            self.assertIn("[", window.arabic_review_widget.rtl_fit_hint_label.text())
+            dlg.close()
+
+            window.setWindowModified(False)
+            window.close()
+
+
 if __name__ == "__main__":
     unittest.main()

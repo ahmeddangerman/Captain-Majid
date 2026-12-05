@@ -3045,6 +3045,88 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             self.assertFalse(smoke_run["skipped"])
             self.assertEqual(smoke_run["distinct_count"], 3)
 
+    def test_block71_release_summary_markdown_and_arabic_rtl_fit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "release_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Release Cup", preset_id="classic_mod_kit")
+
+            # Edit team kit palette + campaign bracket + approved Arabic overrides
+            bundle = studio.import_classic_mod_bundle(ws)
+            proj = bundle["project"]
+            kit_res = studio.apply_team_kit_palette_to_project(
+                proj,
+                {"home_primary": "#D2282D", "home_trim": "#F5F5FA"},
+                team_lineup=bundle.get("team_lineup") or studio.default_team_lineup(),
+            )
+            roster_path = ws / "roster_override.json"
+            rdoc = json.loads(roster_path.read_text(encoding="utf-8"))
+            rdoc["teams"] = [kit_res["team_lineup"]]
+            roster_path.write_text(json.dumps(rdoc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            rev_path = ws / "arabic_moves_and_ui_review.csv"
+            rev_rows = studio.load_arabic_moves_and_ui_review_csv(rev_path)
+            rev_rows[0]["human_approved_arabic_dub"] = "الضربة اللولبية"
+            studio.save_arabic_moves_and_ui_review_csv(rev_rows, rev_path, create_backup=False)
+
+            dub_path = ws / "arabic_dub_template.csv"
+            dub_text = dub_path.read_text(encoding="utf-8-sig")
+            dub_lines = dub_text.splitlines()
+            # Fill human_arabic_dub for the first data row cleanly
+            first_fields = dub_lines[1].split(",")
+            first_fields[5] = "ماجد"
+            dub_lines[1] = ",".join(first_fields)
+            dub_path.write_bytes(("\n".join(dub_lines) + "\n").encode("utf-8-sig"))
+
+            out_dir = root / "release_out"
+            expected_sha = studio.inspect_classic_mod_pack(ws)["sha256"]
+            res = studio.generate_mod_release_summary_markdown(
+                ws,
+                team_lineup=kit_res["team_lineup"],
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+                audio_routes={"goal_jingle": {"mode": "synth", "preset": "goal_jingle"}},
+                output_dir=out_dir,
+                write=True,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["validator_valid"])
+            self.assertEqual(res["validator_sha256"], expected_sha)
+            self.assertEqual(res["arabic_audit"]["approved"], 2)
+            self.assertGreater(res["arabic_audit"]["needs_human_review"], 10)
+            out_md = Path(res["output_path"])
+            self.assertTrue(out_md.is_file())
+            self.assertEqual(out_md.name, "MOD_RELEASE_SUMMARY.md")
+            # No hidden temp files inside output folder
+            self.assertEqual([p.name for p in out_dir.iterdir()], ["MOD_RELEASE_SUMMARY.md"])
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertIn(expected_sha, md_text)
+            self.assertIn("#D2282D", md_text)
+            self.assertIn("needs_human_review", md_text)
+
+            # Saving inside an exported pack folder must also keep classic_mod_validator 100% green
+            inside_res = studio.generate_mod_release_summary_markdown(ws, output_dir=ws, write=True)
+            self.assertTrue(Path(inside_res["output_path"]).is_file())
+            post_val = studio.inspect_classic_mod_pack(ws)
+            self.assertTrue(post_val["valid"])
+
+            # Non-blocking Arabic RTL line-fit diagnostics
+            fit_ok = studio.preview_arabic_line_fit_diagnostics("ماجد", category="actor")
+            self.assertTrue(fit_ok["non_blocking"])
+            self.assertEqual(fit_ok["status"], "ok")
+            self.assertEqual(fit_ok["rtl_alignment"], "right")
+
+            fit_tight = studio.preview_arabic_line_fit_diagnostics("التسديدة اللولبية القوية", category="special_move")
+            self.assertEqual(fit_tight["status"], "tight")
+
+            fit_wrap = studio.preview_arabic_line_fit_diagnostics(
+                "ضربة النمر المزدوجة الخارقة في الشوط الثاني 99", category="special_move"
+            )
+            self.assertEqual(fit_wrap["status"], "likely_wrap")
+            self.assertTrue(fit_wrap["has_mixed_ltr"])
+
+            batch_fit = studio.preview_arabic_line_fit_diagnostics("", rows=rev_rows)
+            self.assertEqual(batch_fit["checked_count"], len(rev_rows))
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4444,6 +4526,42 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue(smoke_res["ok"])
             self.assertTrue(smoke_res["validator_valid"])
             self.assertEqual(smoke_res["commands"]["ar"][2:5], ["--first-match", "--no-audio", "--render-check"])
+
+    def test_qt_block71_release_summary_and_rtl_fit_preview(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        rev_widget = window.arabic_review_tab.review_widget
+        self.assertGreater(len(rev_widget.rows()), 0)
+        rev_widget.table.setCurrentCell(0, 5)
+        self.assertIn("[", rev_widget.rtl_fit_hint_label.text())
+        self.assertIn("RTL Line-Fit", window.arabic_review_tab.rtl_fit_summary_label.text())
+
+        # Overly long Arabic entry stays non-blocking and displays [LIKELY_WRAP]
+        item = rev_widget.table.item(0, 5)
+        item.setText("الضربة اللولبية المزدوجة الخارقة الطويلة جدا للمباراة النهائية")
+        self.app.processEvents()
+        self.assertIn("LIKELY_WRAP", rev_widget.rtl_fit_hint_label.text())
+
+        # NameBank actor preview in CharacterManagerTab also shows fit metrics
+        nb = window.character_tab.name_bank_widget
+        nb.load_entries([{"actor_id": 1, "en": "Tsubasa", "ar": "ماجد", "ja": "大空翼"}])
+        nb.select_actor_row(1)
+        nb._update_rtl_preview(0)
+        self.assertIn("FITS", nb.rtl_preview.text())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_assets(root)
+            window.exporter_tab.asset_root_field.setText(str(root))
+            window.asset_root = root
+            ws = root / "qt_release_ws"
+            out_dir = root / "qt_release_out"
+            studio.clone_starter_kit_workspace(ws, project_name="Qt Release", preset_id="classic_mod_kit")
+            rel = window.generate_mod_release_summary(ws, output_dir=out_dir, write=True)
+            self.assertTrue(rel["ok"])
+            self.assertTrue(rel["validator_valid"])
+            self.assertTrue((out_dir / "MOD_RELEASE_SUMMARY.md").is_file())
+            self.assertIn(rel["validator_sha256"], window.exporter_tab.report.toPlainText())
 
 
 if __name__ == "__main__":

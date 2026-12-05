@@ -10295,6 +10295,601 @@ def run_exported_mod_host_smoke(mod_or_project: StudioProject | str | Path,
         }
 
 
+ARABIC_LINE_FIT_BUDGETS: dict[str, dict[str, Any]] = {
+    "actor": {
+        "label": "Actor Nameplate (960x720 / 1200x760)",
+        "recommended_max_chars": 14,
+        "wrap_max_chars": MAX_CLASSIC_HUD_NAME_COLUMNS,
+        "max_lines": 1,
+        "px_per_col": 11,
+        "max_box_px": 210,
+    },
+    "special_move": {
+        "label": "Special Move Slot (960x720 / 1200x760)",
+        "recommended_max_chars": 18,
+        "wrap_max_chars": 24,
+        "max_lines": 1,
+        "px_per_col": 11,
+        "max_box_px": 270,
+    },
+    "ui": {
+        "label": "UI / Tactics Box (960x720 / 1200x760)",
+        "recommended_max_chars": 22,
+        "wrap_max_chars": 30,
+        "max_lines": 2,
+        "px_per_col": 11,
+        "max_box_px": 330,
+    },
+    "dialogue": {
+        "label": "Cutscene Dialogue (3 lines x 36 cols)",
+        "recommended_max_chars": 36,
+        "wrap_max_chars": 48,
+        "max_lines": 3,
+        "px_per_col": 10,
+        "max_box_px": 540,
+    },
+}
+
+
+def _resolve_arabic_fit_budget(category: str | None) -> tuple[str, dict[str, Any]]:
+    raw = str(category or "ui").strip().casefold()
+    if raw in ("actor", "actor_name", "player", "dub_actor", "name_bank"):
+        key = "actor"
+    elif "move" in raw or "shot" in raw:
+        key = "special_move"
+    elif raw in ("dialogue", "cutscene", "story", "script"):
+        key = "dialogue"
+    else:
+        key = "ui"
+    return key, ARABIC_LINE_FIT_BUDGETS[key]
+
+
+def preview_arabic_line_fit_diagnostics(
+    text: str = "",
+    *,
+    category: str = "ui",
+    rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    dub_template_rows: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+) -> dict[str, Any]:
+    """Non-blocking Classic 960x720 / 1200x760 Arabic RTL line-fit & alignment diagnostic."""
+    budget_key, budget = _resolve_arabic_fit_budget(category)
+    raw_text = str(text or "")
+    stripped = raw_text.strip()
+    lines = raw_text.splitlines() if raw_text else []
+    line_count = len(lines)
+    longest_line_chars = max((_visible_display_columns(ln) for ln in lines), default=0)
+    total_visible_chars = _visible_display_columns(raw_text)
+    estimated_px = longest_line_chars * int(budget["px_per_col"])
+    rec_max = int(budget["recommended_max_chars"])
+    wrap_max = int(budget["wrap_max_chars"])
+    max_lines = int(budget["max_lines"])
+    max_box_px = int(budget["max_box_px"])
+    has_arabic = bool(_ARABIC_SCRIPT_RE.search(stripped)) if stripped else False
+    has_mixed_ltr = bool(re.search(r"[A-Za-z0-9]", stripped)) if stripped else False
+    fill_pct = round((longest_line_chars / rec_max) * 100.0, 1) if rec_max > 0 else 0.0
+
+    if not stripped:
+        status = "empty"
+        badge_label = "EMPTY"
+        hint_text = f"[EMPTY] No Arabic text · RTL aligned · budget <= {rec_max} cols ({budget['label']})"
+    elif longest_line_chars > wrap_max or (budget_key == "dialogue" and line_count > max_lines):
+        status = "likely_wrap"
+        badge_label = "LIKELY_WRAP"
+        hint_text = (
+            f"[LIKELY_WRAP] {longest_line_chars}/{wrap_max} max cols (~{estimated_px}/{max_box_px}px) · "
+            f"likely to wrap/clip in {budget['label']}"
+        )
+    elif longest_line_chars > rec_max or (line_count > max_lines):
+        status = "tight"
+        badge_label = "TIGHT"
+        hint_text = (
+            f"[TIGHT] {longest_line_chars}/{rec_max} rec cols (<= {wrap_max} max, ~{estimated_px}/{max_box_px}px) · "
+            f"may feel cramped in {budget['label']}"
+        )
+    else:
+        status = "ok"
+        badge_label = "FITS"
+        hint_text = (
+            f"[FITS] {longest_line_chars}/{rec_max} cols (~{estimated_px}/{max_box_px}px · RTL right-aligned)"
+        )
+
+    if stripped and has_arabic and has_mixed_ltr:
+        hint_text += " · mixed LTR/digits: check BiDi alignment"
+    elif stripped and not has_arabic:
+        hint_text += " · non-Arabic script"
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "non_blocking": True,
+        "category": str(category or "ui"),
+        "budget_kind": budget_key,
+        "budget_label": budget["label"],
+        "status": status,
+        "badge_label": badge_label,
+        "rtl_alignment": "right",
+        "has_arabic": has_arabic,
+        "has_mixed_ltr": has_mixed_ltr,
+        "visible_chars": longest_line_chars,
+        "longest_line_chars": longest_line_chars,
+        "total_visible_chars": total_visible_chars,
+        "raw_chars": len(raw_text),
+        "line_count": line_count,
+        "recommended_max_chars": rec_max,
+        "wrap_max_chars": wrap_max,
+        "estimated_px": estimated_px,
+        "max_box_px": max_box_px,
+        "fill_pct": fill_pct,
+        "hint_text": hint_text,
+    }
+
+    if rows is not None or dub_template_rows is not None:
+        items: list[dict[str, Any]] = []
+        counts = {"ok": 0, "tight": 0, "likely_wrap": 0, "empty": 0}
+        for raw_row in (dub_template_rows or ()):
+            if not isinstance(raw_row, dict):
+                continue
+            tid = str(raw_row.get("type_id", raw_row.get("actor_id", ""))).strip()
+            approved = str(raw_row.get("human_arabic_dub", "")).strip()
+            default_ar = str(raw_row.get("current_arabic_default", raw_row.get("ar", ""))).strip()
+            effective = approved or default_ar
+            diag = preview_arabic_line_fit_diagnostics(effective, category="actor")
+            counts[diag["status"]] = counts.get(diag["status"], 0) + 1
+            items.append({
+                "id": f"actor_{tid}" if tid else "actor",
+                "source": "arabic_dub_template.csv",
+                "approved": bool(approved),
+                "text": effective,
+                **diag,
+            })
+        for raw_row in (rows or ()):
+            if not isinstance(raw_row, dict):
+                continue
+            rid = str(raw_row.get("id", "")).strip()
+            rcat = str(raw_row.get("category", "ui")).strip() or "ui"
+            approved = str(raw_row.get("human_approved_arabic_dub", "")).strip()
+            draft = str(raw_row.get("current_arabic_draft", "")).strip()
+            effective = approved or draft
+            diag = preview_arabic_line_fit_diagnostics(effective, category=rcat)
+            counts[diag["status"]] = counts.get(diag["status"], 0) + 1
+            items.append({
+                "id": rid,
+                "source": "arabic_moves_and_ui_review.csv",
+                "approved": bool(approved),
+                "text": effective,
+                **diag,
+            })
+        cramped = [it for it in items if it["status"] in ("tight", "likely_wrap")]
+        result.update({
+            "items": items,
+            "checked_count": len(items),
+            "fits_count": counts["ok"],
+            "tight_count": counts["tight"],
+            "likely_wrap_count": counts["likely_wrap"],
+            "empty_count": counts["empty"],
+            "cramped_items": cramped,
+            "batch_summary": (
+                f"RTL Line-Fit (960x720 / 1200x760): {counts['ok']}/{len(items)} fit cleanly · "
+                f"{counts['tight']} tight · {counts['likely_wrap']} likely wrap (non-blocking)"
+            ),
+        })
+    return result
+
+
+def generate_mod_release_summary_markdown(
+    mod_dir: str | Path | None = None,
+    *,
+    project: StudioProject | None = None,
+    baseline_dir: str | Path | None = None,
+    team_lineup: dict[str, Any] | None = None,
+    rules_config: dict[str, Any] | None = None,
+    stage_overrides: list[dict[str, Any]] | None = None,
+    campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    audio_routes: dict[str, Any] | None = None,
+    review_rows: list[dict[str, str]] | None = None,
+    dub_template_rows: list[dict[str, str]] | None = None,
+    output_dir: str | Path | None = None,
+    filename: str = "MOD_RELEASE_SUMMARY.md",
+    write: bool = False,
+) -> dict[str, Any]:
+    """Build deterministic Release Notes & Translation Audit Markdown (+ optional clean save)."""
+    mod_root = Path(mod_dir) if mod_dir is not None else None
+    if mod_root is not None:
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod pack directory does not exist: {mod_root}")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    default_kit = repo_root / "examples" / "classic_mod_kit"
+    base_root: Path | None = None
+    if baseline_dir is not None:
+        base_root = Path(baseline_dir)
+        _reject_links(base_root)
+        _require(base_root.is_dir(), f"Baseline pack directory does not exist: {base_root}")
+    elif default_kit.is_dir():
+        _reject_links(default_kit)
+        base_root = default_kit
+
+    validator_report = None
+    if mod_root is not None:
+        validator_report = inspect_classic_mod_pack(mod_root)
+
+    eff_project = project
+    bundle_extras: dict[str, Any] = {}
+    if eff_project is None and mod_root is not None:
+        if (mod_root / "creator_project.json").is_file():
+            try:
+                eff_project = load_project(mod_root / "creator_project.json")
+            except ValidationError:
+                eff_project = None
+        if eff_project is None and (mod_root / "manifest.json").is_file():
+            try:
+                bundle = import_classic_mod_bundle(mod_root)
+                eff_project = bundle["project"]
+                bundle_extras = bundle
+            except (ValidationError, OSError):
+                eff_project = None
+
+    eff_lineup = team_lineup if team_lineup is not None else bundle_extras.get("team_lineup")
+    eff_rules = rules_config if rules_config is not None else bundle_extras.get("rules_config")
+    eff_stages = stage_overrides if stage_overrides is not None else bundle_extras.get("stage_overrides")
+    eff_routes = audio_routes if audio_routes is not None else bundle_extras.get("audio_routes")
+    eff_bracket = list(campaign_bracket) if campaign_bracket is not None else None
+
+    if mod_root is not None:
+        roster_path = mod_root / "roster_override.json"
+        if roster_path.is_file():
+            try:
+                rdoc = json.loads(roster_path.read_text(encoding="utf-8"))
+                if isinstance(rdoc, dict):
+                    if eff_lineup is None and isinstance(rdoc.get("teams"), list) and rdoc["teams"]:
+                        eff_lineup = rdoc["teams"][0]
+                    if eff_stages is None and isinstance(rdoc.get("stage_overrides"), list):
+                        eff_stages = rdoc["stage_overrides"]
+            except (OSError, ValueError):
+                pass
+        if eff_rules is None and (mod_root / "rules.json").is_file():
+            try:
+                raw_rules = json.loads((mod_root / "rules.json").read_text(encoding="utf-8"))
+                if isinstance(raw_rules, dict):
+                    eff_rules = raw_rules
+            except (OSError, ValueError):
+                pass
+        if eff_bracket is None and (mod_root / "story_pack.json").is_file():
+            try:
+                sdoc = json.loads((mod_root / "story_pack.json").read_text(encoding="utf-8"))
+                if isinstance(sdoc, dict) and isinstance(sdoc.get("campaign_bracket"), list) and sdoc["campaign_bracket"]:
+                    eff_bracket = sdoc["campaign_bracket"]
+            except (OSError, ValueError):
+                pass
+
+    diff_info = None
+    if mod_root is not None and base_root is not None:
+        diff_info = summarize_mod_changes_vs_baseline(mod_root, base_root, custom_project=eff_project)
+    elif eff_project is not None and base_root is not None:
+        try:
+            pack_diff = diff_studio_project_vs_pack(eff_project, base_root)
+            diff_info = {"pack_diff": pack_diff, "stat_deltas": [], "move_deltas": [], "added_files": [], "modified_files": [], "removed_files": []}
+        except ValidationError:
+            diff_info = None
+
+    # Teams & kit palette summary
+    base_teams: dict[int, dict[str, Any]] = {}
+    if base_root is not None and (base_root / "roster_override.json").is_file():
+        try:
+            bdoc = json.loads((base_root / "roster_override.json").read_text(encoding="utf-8"))
+            for t in (bdoc.get("teams") or []):
+                if isinstance(t, dict) and "team_id" in t:
+                    base_teams[int(t["team_id"])] = t
+        except (OSError, ValueError):
+            pass
+
+    team_entries: list[dict[str, Any]] = []
+    raw_teams: list[dict[str, Any]] = []
+    if mod_root is not None and (mod_root / "roster_override.json").is_file():
+        try:
+            rdoc = json.loads((mod_root / "roster_override.json").read_text(encoding="utf-8"))
+            if isinstance(rdoc.get("teams"), list):
+                raw_teams = [t for t in rdoc["teams"] if isinstance(t, dict)]
+        except (OSError, ValueError):
+            pass
+    if not raw_teams and isinstance(eff_lineup, dict):
+        raw_teams = [eff_lineup]
+    def _rgb_triple(raw_val: Any, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
+        if isinstance(raw_val, dict):
+            return (
+                max(0, min(255, int(raw_val.get("r", fallback[0])))),
+                max(0, min(255, int(raw_val.get("g", fallback[1])))),
+                max(0, min(255, int(raw_val.get("b", fallback[2])))),
+            )
+        if isinstance(raw_val, (list, tuple)) and len(raw_val) >= 3:
+            return (
+                max(0, min(255, int(raw_val[0]))),
+                max(0, min(255, int(raw_val[1]))),
+                max(0, min(255, int(raw_val[2]))),
+            )
+        return fallback
+
+    for raw_t in raw_teams:
+        tid = int(raw_t.get("team_id", 1) or 1)
+        pri_rgb = _rgb_triple(raw_t.get("primary_rgb"), (240, 240, 240))
+        sec_rgb = _rgb_triple(raw_t.get("secondary_rgb"), (20, 48, 96))
+        pri_hex = "#{:02X}{:02X}{:02X}".format(*pri_rgb)
+        sec_hex = "#{:02X}{:02X}{:02X}".format(*sec_rgb)
+        ratio = evaluate_kit_contrast_ratio(
+            {"r": pri_rgb[0], "g": pri_rgb[1], "b": pri_rgb[2]},
+            {"r": sec_rgb[0], "g": sec_rgb[1], "b": sec_rgb[2]},
+        )
+        dname = raw_t.get("display_name") or {}
+        if isinstance(dname, dict):
+            team_name = dname.get("en") or dname.get("ar") or f"Team {tid}"
+        else:
+            team_name = str(dname or f"Team {tid}")
+        edited_vs_base = (base_teams.get(tid) != raw_t) if tid in base_teams else True
+        team_entries.append({
+            "team_id": tid,
+            "name": str(team_name),
+            "formation_id": str(raw_t.get("formation_id", "")),
+            "primary_hex": pri_hex,
+            "secondary_hex": sec_hex,
+            "contrast_ratio": round(float(ratio), 2),
+            "edited": edited_vs_base,
+        })
+
+    # Adjusted stats & special moves summary
+    stat_deltas = list((diff_info or {}).get("stat_deltas") or ())
+    move_deltas = list((diff_info or {}).get("move_deltas") or ())
+    if not stat_deltas and eff_project is not None:
+        base_actors = {a["actor_id"]: a for a in CLASSIC_DEFAULT_DUB_ACTORS}
+        for ch in eff_project.characters.to_dict().get("characters", ()):
+            cid = int(ch.get("id", 0) or 0)
+            base_a = base_actors.get(cid)
+            en_name = (ch.get("names") or {}).get("en", "")
+            if cid and (base_a is None or en_name != base_a.get("en")):
+                stat_deltas.append({"actor_id": cid, "kind": "project_entry", "changes": {"display_name": en_name}})
+
+    # Campaign stage schedule & rules summary
+    bracket_report = validate_campaign_schedule_graph(eff_bracket) if eff_bracket else None
+    stage_rows = list(eff_stages or ())
+
+    # Custom audio cues summary (merge exported audio_manifest.json + live studio routes)
+    custom_audio_cues: list[dict[str, Any]] = []
+    seen_cues: set[str] = set()
+    if isinstance(eff_routes, dict):
+        for cue_id, spec in sorted(eff_routes.items()):
+            if isinstance(spec, dict) and spec.get("mode", "builtin") != "builtin":
+                cid = str(cue_id)
+                seen_cues.add(cid)
+                custom_audio_cues.append({
+                    "cue_id": cid,
+                    "mode": str(spec.get("mode")),
+                    "target": str(spec.get("preset") or spec.get("wav_path") or ""),
+                })
+    if mod_root is not None and ((mod_root / "audio_pack" / "audio_manifest.json").is_file() or (mod_root / "audio_manifest.json").is_file()):
+        try:
+            ares = validate_audio_pack_files(mod_root)
+            for tr in ares.get("tracks", ()):
+                if isinstance(tr, dict):
+                    cid = str(tr.get("cue_id", ""))
+                    if cid and cid not in seen_cues:
+                        seen_cues.add(cid)
+                        custom_audio_cues.append({
+                            "cue_id": cid,
+                            "mode": "wav",
+                            "target": str(tr.get("wav_path", "")),
+                        })
+        except ValidationError:
+            pass
+
+    # Arabic dub & UI completion counts (`approved` vs `needs_human_review`)
+    eff_dub_path = None
+    if dub_template_rows is None:
+        if mod_root is not None and (mod_root / "arabic_dub_template.csv").is_file():
+            eff_dub_path = mod_root / "arabic_dub_template.csv"
+        elif base_root is not None and (base_root / "arabic_dub_template.csv").is_file():
+            eff_dub_path = base_root / "arabic_dub_template.csv"
+    eff_rev_path = None
+    if review_rows is None:
+        if mod_root is not None and (mod_root / "arabic_moves_and_ui_review.csv").is_file():
+            eff_rev_path = mod_root / "arabic_moves_and_ui_review.csv"
+        elif base_root is not None and (base_root / "arabic_moves_and_ui_review.csv").is_file():
+            eff_rev_path = base_root / "arabic_moves_and_ui_review.csv"
+
+    dub_readiness = analyze_arabic_dub_readiness(
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+        dub_template_path=eff_dub_path,
+        review_csv_path=eff_rev_path,
+    )
+    loaded_rev_rows = list(review_rows) if review_rows is not None else (
+        load_arabic_moves_and_ui_review_csv(eff_rev_path) if eff_rev_path is not None else []
+    )
+    loaded_dub_rows = list(dub_template_rows) if dub_template_rows is not None else []
+    if not loaded_dub_rows and eff_dub_path is not None:
+        try:
+            with eff_dub_path.open("r", encoding="utf-8-sig", newline="") as fh:
+                loaded_dub_rows = [
+                    {str(k).strip(): str(v or "").strip() for k, v in row.items() if k is not None}
+                    for row in csv.DictReader(fh)
+                ]
+        except OSError:
+            loaded_dub_rows = []
+    line_fit = preview_arabic_line_fit_diagnostics(
+        "",
+        category="ui",
+        rows=loaded_rev_rows,
+        dub_template_rows=loaded_dub_rows,
+    )
+
+    actors_approved = int(dub_readiness["actors"]["approved_custom"])
+    actors_review = int(dub_readiness["actors"]["japanese_default"])
+    moves_approved = int(dub_readiness["moves_and_ui"]["approved_custom"])
+    moves_review = int(dub_readiness["moves_and_ui"]["pending_review"])
+    arabic_audit = {
+        "approved": actors_approved + moves_approved,
+        "needs_human_review": actors_review + moves_review,
+        "actors_approved": actors_approved,
+        "actors_needs_human_review": actors_review,
+        "actors_total": int(dub_readiness["actors"]["total"]),
+        "moves_ui_approved": moves_approved,
+        "moves_ui_needs_human_review": moves_review,
+        "moves_ui_total": int(dub_readiness["moves_and_ui"]["total"]),
+    }
+
+    manifest_meta = eff_project.manifest.to_dict() if eff_project is not None else {}
+    pack_id = str(manifest_meta.get("pack_id") or (mod_root.name if mod_root is not None else "classic-mod-workspace"))
+    version = str(manifest_meta.get("version") or "0.1.0")
+    val_status = (
+        ("VALID" if validator_report["valid"] else "INVALID")
+        if validator_report is not None
+        else "PENDING_EXPORT"
+    )
+    val_sha = str(validator_report.get("sha256", "")) if validator_report is not None else ""
+
+    md: list[str] = [
+        f"# Mod Release Notes & Translation Audit — `{pack_id}` (`v{version}`)",
+        "",
+        "## 1. Validator Receipt",
+        "",
+        f"- **Pack / Workspace**: `{pack_id}`",
+        f"- **Validator Status**: `{val_status}`" + (
+            f" ({validator_report['file_count']} file(s), {len(validator_report['errors'])} error(s))"
+            if validator_report is not None
+            else " (run Export Classic Mod to generate SHA-256 receipt)"
+        ),
+        f"- **Validator SHA-256**: `{val_sha or 'PENDING_EXPORT'}`",
+        "",
+        "## 2. Teams & Kit Palettes",
+        "",
+    ]
+    if team_entries:
+        for te in team_entries:
+            tag = "edited" if te["edited"] else "baseline"
+            md.append(
+                f"- **Team #{te['team_id']} ({te['name']})** [{tag}] · formation `{te['formation_id'] or 'default'}` · "
+                f"kit `{te['primary_hex']}` / `{te['secondary_hex']}` (contrast `{te['contrast_ratio']}:1`)"
+            )
+    else:
+        md.append("- Using Classic built-in team rosters & kit palettes.")
+
+    md.extend(["", "## 3. Adjusted Stats & Special Moves", ""])
+    if stat_deltas:
+        for sd in stat_deltas[:25]:
+            md.append(f"- **Actor #{sd['actor_id']}** ({sd['kind']}): `{', '.join(sorted(sd.get('changes', {})))}`")
+    else:
+        md.append("- No character stat overrides vs baseline.")
+    if move_deltas:
+        for md_item in move_deltas[:25]:
+            md.append(f"- **Special Move #{md_item['move_id']}** ({md_item['kind']})")
+    else:
+        md.append("- No special-move stat overrides vs baseline.")
+
+    md.extend(["", "## 4. Campaign Schedule & Match Rules", ""])
+    if eff_bracket:
+        b_sum = bracket_report["summary"] if bracket_report else f"{len(eff_bracket)} stage(s)"
+        md.append(f"- **Campaign Bracket**: {b_sum}")
+        for st in eff_bracket[:16]:
+            rival = st.get("rival_name")
+            if isinstance(rival, dict):
+                rival_label = rival.get("en") or rival.get("ar") or rival.get("ja") or ""
+            else:
+                rival_label = str(rival or st.get("opponent_id") or f"Team #{st.get('opponent_team_id', '?')}")
+            md.append(
+                f"  - Stage {st.get('stage_id', '?')}: `{rival_label}` · "
+                f"difficulty `{st.get('difficulty_preset', 'original')}` · "
+                f"half `{st.get('half_length_ticks', 180)} ticks`"
+            )
+    elif stage_rows:
+        for sr in stage_rows[:16]:
+            md.append(
+                f"- Stage {sr.get('stage_index', '?')}: enemy `{sr.get('enemy_scale_bps', 10000)} bps` · "
+                f"HT `{sr.get('halftime_recovery_pct', 100)}%` · XP `{sr.get('xp_multiplier_bps', 10000)} bps`"
+            )
+    else:
+        md.append("- Using Classic default campaign schedule & match rules.")
+    if isinstance(eff_rules, dict) and eff_rules:
+        md.append(f"- **Rules Config Keys**: `{', '.join(sorted(eff_rules.keys()))}`")
+
+    md.extend(["", "## 5. Custom Audio Cues", ""])
+    if custom_audio_cues:
+        for ac in custom_audio_cues:
+            md.append(f"- `{ac['cue_id']}` -> `{ac['mode']}` ({ac['target']})")
+    else:
+        md.append("- Using Classic built-in mixer audio defaults.")
+
+    md.extend([
+        "",
+        "## 6. Arabic Dub & UI Translation Audit",
+        "",
+        f"- **Combined Status**: `{arabic_audit['approved']}` approved / `{arabic_audit['needs_human_review']}` needs_human_review",
+        f"- **Actor Names (`arabic_dub_template.csv`)**: `approved={actors_approved}`, `needs_human_review={actors_review}` (`{arabic_audit['actors_total']}` total)",
+        f"- **Moves & UI (`arabic_moves_and_ui_review.csv`)**: `approved={moves_approved}`, `needs_human_review={moves_review}` (`{arabic_audit['moves_ui_total']}` total)",
+        f"- **RTL Line-Fit Check**: {line_fit.get('batch_summary', 'N/A')}",
+    ])
+    for ci in (line_fit.get("cramped_items") or [])[:10]:
+        md.append(f"  - `[{ci['badge_label']}]` `{ci['id']}` ({ci['visible_chars']}/{ci['recommended_max_chars']} cols): {ci['text']}")
+
+    md.extend(["", "## 7. File Diff vs Baseline", ""])
+    if diff_info and (diff_info.get("added_files") or diff_info.get("modified_files") or diff_info.get("removed_files")):
+        md.append(
+            f"- Added: `{len(diff_info.get('added_files', []))}`, Modified: `{len(diff_info.get('modified_files', []))}`, "
+            f"Removed: `{len(diff_info.get('removed_files', []))}`"
+        )
+        for p in (diff_info.get("added_files") or [])[:10]:
+            md.append(f"  - `+ {p}`")
+        for p in (diff_info.get("modified_files") or [])[:10]:
+            md.append(f"  - `~ {p}`")
+    else:
+        md.append("- No workspace file diffs vs baseline.")
+
+    markdown_text = "\n".join(md) + "\n"
+    written_path: Path | None = None
+    if write:
+        target_dir = Path(output_dir) if output_dir is not None else mod_root
+        _require(target_dir is not None, "output_dir or mod_dir is required when write=True")
+        _reject_links(target_dir)
+        clean_name = str(filename or "MOD_RELEASE_SUMMARY.md").strip()
+        _require(
+            bool(clean_name)
+            and "/" not in clean_name
+            and "\\" not in clean_name
+            and not clean_name.startswith(".")
+            and clean_name.lower().endswith(".md")
+            and ".." not in clean_name,
+            f"Unsafe summary filename {clean_name!r}; expected a plain .md basename",
+        )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = target_dir / clean_name
+        _reject_links(dest)
+        dest.write_text(markdown_text, encoding="utf-8")
+        written_path = dest
+
+    summary_line = (
+        f"Release Summary [{pack_id}] · validator={val_status} · "
+        f"AR approved={arabic_audit['approved']}, needs_human_review={arabic_audit['needs_human_review']} · "
+        f"fit tight={line_fit.get('tight_count', 0)}, wrap={line_fit.get('likely_wrap_count', 0)}"
+    )
+    if written_path is not None:
+        summary_line += f" · saved {written_path.name}"
+
+    return {
+        "ok": True,
+        "pack_id": pack_id,
+        "version": version,
+        "validator_valid": validator_report["valid"] if validator_report is not None else None,
+        "validator_sha256": val_sha,
+        "validator_status": val_status,
+        "teams": team_entries,
+        "stat_deltas": stat_deltas,
+        "move_deltas": move_deltas,
+        "campaign_stages": eff_bracket or stage_rows,
+        "custom_audio_cues": custom_audio_cues,
+        "arabic_audit": arabic_audit,
+        "line_fit": line_fit,
+        "markdown": markdown_text,
+        "output_path": str(written_path) if written_path is not None else None,
+        "summary": summary_line,
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -12278,9 +12873,8 @@ def _qt_types():
             ar_text = (ar_item.text() if ar_item else "").strip()
             aid_text = (aid_item.text() if aid_item else "").strip()
             if ar_text:
-                cols = _visible_display_columns(ar_text)
-                tag = f" ({cols} cols!)" if cols > MAX_CLASSIC_HUD_NAME_COLUMNS else f" ({cols} cols)"
-                self.rtl_preview.setText(f"#{aid_text}: {ar_text}{tag}")
+                fit = preview_arabic_line_fit_diagnostics(ar_text, category="actor")
+                self.rtl_preview.setText(f"#{aid_text}: {ar_text}  |  {fit['hint_text']}")
             else:
                 self.rtl_preview.setText("—")
 
@@ -13221,6 +13815,7 @@ def _qt_types():
             )
             self.recovery_audit_button = self.button("Recovery Audit & Fix", lambda: self.run_recovery_audit(apply_fixes=True), preview_bar)
             self.host_smoke_button = self.button("Host Smoke Verify", lambda: self.run_host_smoke_verify(), preview_bar)
+            self.release_summary_button = self.button("Release Summary (MD)…", lambda: self.generate_release_summary(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -13763,6 +14358,44 @@ def _qt_types():
                 return do_smoke()
             return self.run(do_smoke, refresh=False)
 
+        def generate_release_summary(self,
+                                     mod_dir=None,
+                                     output_dir=None,
+                                     *,
+                                     write: bool = True,
+                                     dry_run: bool = False):
+            eff_mod = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            eff_out = output_dir
+            if write and eff_out is None and not dry_run:
+                candidate = str(eff_mod or self.output_field.text() or "").strip()
+                if candidate and Path(candidate).is_dir():
+                    eff_out = candidate
+                else:
+                    chosen = QFileDialog.getExistingDirectory(self, "Choose output folder for MOD_RELEASE_SUMMARY.md")
+                    if not chosen:
+                        return None
+                    eff_out = chosen
+            lineup_tab = getattr(self.window, "lineup_tab", None)
+            review_tab = getattr(self.window, "arabic_review_tab", None)
+            routes = self.audio_routes_config()
+            res = generate_mod_release_summary_markdown(
+                eff_mod,
+                project=self.prepared_project(),
+                team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
+                rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
+                stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+                campaign_bracket=self.campaign_bracket_stages or None,
+                audio_routes=routes or None,
+                review_rows=review_tab.review_widget.rows() if review_tab is not None else None,
+                output_dir=eff_out,
+                write=bool(write and eff_out is not None and not dry_run),
+            )
+            self.report.setPlainText(res["markdown"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
         def export_classic_mod(self):
             def action():
                 _require(bool(self.output_field.text()), "Choose a new output folder")
@@ -14057,8 +14690,14 @@ def _qt_types():
             self.rtl_preview_label.setStyleSheet(
                 "border: 1px solid #385366; background: #0e1c29; padding: 6px 10px; border-radius: 4px; color: #f6e7cb;"
             )
+            self.rtl_fit_hint_label = QLabel("—")
+            self.rtl_fit_hint_label.setWordWrap(True)
+            self.rtl_fit_hint_label.setStyleSheet(
+                "border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; border-radius: 4px; color: #65d3b6;"
+            )
             preview_layout.addRow("EN / JA", self.reference_preview_label)
             preview_layout.addRow("Arabic RTL", self.rtl_preview_label)
+            preview_layout.addRow("RTL Fit (960×720 / 1200×760)", self.rtl_fit_hint_label)
             outer.addWidget(preview_box)
 
             self.readiness_box = QGroupBox("Arabic Dub & Mod-Kit Readiness")
@@ -14353,18 +14992,61 @@ def _qt_types():
         def _on_current_cell_changed(self, row, _col, _prev_row, _prev_col):
             self._update_preview_for_table_row(row)
 
+        def current_line_fit_report(self) -> dict[str, Any]:
+            trow = self.table.currentRow()
+            if trow < 0 or trow >= len(self._filtered_indices):
+                return preview_arabic_line_fit_diagnostics("", category="ui")
+            row = self._rows[self._filtered_indices[trow]]
+            effective = row["human_approved_arabic_dub"].strip() or row["current_arabic_draft"].strip()
+            return preview_arabic_line_fit_diagnostics(effective, category=row["category"])
+
+        def line_fit_summary(self, *, dub_template_rows=None) -> dict[str, Any]:
+            eff_dub = dub_template_rows
+            if eff_dub is None:
+                dpath = (
+                    (self.csv_path.parent / "arabic_dub_template.csv")
+                    if (self.csv_path is not None and (self.csv_path.parent / "arabic_dub_template.csv").is_file())
+                    else default_arabic_dub_template_csv_path()
+                )
+                if dpath is not None and Path(dpath).is_file():
+                    try:
+                        with Path(dpath).open("r", encoding="utf-8-sig", newline="") as fh:
+                            eff_dub = [
+                                {str(k).strip(): str(v or "").strip() for k, v in r.items() if k is not None}
+                                for r in csv.DictReader(fh)
+                            ]
+                    except OSError:
+                        eff_dub = None
+            return preview_arabic_line_fit_diagnostics(
+                "", category="ui", rows=self._rows, dub_template_rows=eff_dub
+            )
+
         def _update_preview_for_table_row(self, table_row: int):
             if table_row < 0 or table_row >= len(self._filtered_indices):
                 self.reference_preview_label.setText("—")
                 self.rtl_preview_label.setText("—")
+                self.rtl_fit_hint_label.setText("—")
                 return
             row = self._rows[self._filtered_indices[table_row]]
             self.reference_preview_label.setText(f"[{row['category']}] {row['english']}  |  {row['japanese']}")
             approved = row["human_approved_arabic_dub"].strip()
+            effective_ar = approved or row["current_arabic_draft"].strip()
             if approved:
                 self.rtl_preview_label.setText(f"المعتمد: {approved}  (المسودة: {row['current_arabic_draft']})")
             else:
                 self.rtl_preview_label.setText(f"المسودة الحالية: {row['current_arabic_draft']}  (غير معتمد بعد — الافتراضي محفوظ)")
+            fit = preview_arabic_line_fit_diagnostics(effective_ar, category=row["category"])
+            color_map = {
+                "ok": "#65d3b6",
+                "tight": "#ffbe6f",
+                "likely_wrap": "#ff8f6b",
+                "empty": "#9db4c4",
+            }
+            tint = color_map.get(fit["status"], "#65d3b6")
+            self.rtl_fit_hint_label.setText(fit["hint_text"])
+            self.rtl_fit_hint_label.setStyleSheet(
+                f"border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; border-radius: 4px; color: {tint};"
+            )
 
         def _update_status(self, prefix: str | None = None):
             approved = len(self.approved_rows())
@@ -14411,7 +15093,15 @@ def _qt_types():
             self.review_widget = ArabicMovesReviewWidget(parent=self)
             self.review_widget.export_overrides_button.clicked.disconnect()
             self.review_widget.export_overrides_button.clicked.connect(lambda: self.export_approved_overrides())
+            self.rtl_fit_summary_label = QLabel("RTL Line-Fit: checking…")
+            self.rtl_fit_summary_label.setWordWrap(True)
+            self.rtl_fit_summary_label.setStyleSheet(
+                "border: 1px solid #385366; background: #0e1c29; padding: 4px 8px; border-radius: 4px; color: #b7d7e8;"
+            )
+            layout.addWidget(self.rtl_fit_summary_label)
             layout.addWidget(self.review_widget)
+            self.review_widget.table.itemChanged.connect(lambda *_: self._refresh_fit_summary())
+            self._refresh_fit_summary()
 
         def export_approved_overrides(self, mod_pack_dir=None):
             def do_export():
@@ -14454,8 +15144,17 @@ def _qt_types():
                 show=show,
             )
 
+        def _refresh_fit_summary(self, *, dub_template_rows=None):
+            fit = self.review_widget.line_fit_summary(dub_template_rows=dub_template_rows)
+            self.rtl_fit_summary_label.setText(fit.get("batch_summary", "RTL Line-Fit ready."))
+            return fit
+
+        def line_fit_summary(self, *, dub_template_rows=None):
+            return self._refresh_fit_summary(dub_template_rows=dub_template_rows)
+
         def refresh(self):
             self.review_widget._update_status()
+            self._refresh_fit_summary()
 
     class ClassicModWizardDialog(QDialog):
         """One-click Validate -> Export -> Launch Classic wizard dialog."""
@@ -18370,6 +19069,7 @@ def _qt_types():
                                             ("Modder Preflight Checklist…", "", self.open_preflight_dashboard),
                                             ("Workspace Recovery Audit & Quick-Fix", "", lambda: self.run_recovery_audit(apply_fixes=True)),
                                             ("Headless Host Smoke Verify", "", self.run_host_smoke_verify),
+                                            ("Generate Mod Release Summary (MD)…", "", self.generate_mod_release_summary),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
@@ -18949,6 +19649,11 @@ def _qt_types():
 
         def apply_export_profile(self, profile_id: str | None = None):
             return self.exporter_tab.apply_export_profile(profile_id)
+
+        def generate_mod_release_summary(self, mod_dir=None, output_dir=None, *, write: bool = True, dry_run: bool = False):
+            return self.exporter_tab.generate_release_summary(
+                mod_dir=mod_dir, output_dir=output_dir, write=write, dry_run=dry_run
+            )
 
         def _apply_campaign_bracket_to_window(self, payload: dict[str, Any]):
             self.exporter_tab.campaign_bracket_stages = copy.deepcopy(payload["stages"])

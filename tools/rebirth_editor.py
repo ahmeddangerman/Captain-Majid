@@ -438,6 +438,8 @@ class Editor(QMainWindow):
         self.recovery_audit_button.clicked.connect(lambda: self.run_recovery_audit_and_fix())
         self.host_smoke_button = QPushButton("Host Smoke Verify")
         self.host_smoke_button.clicked.connect(lambda: self.run_host_smoke_verify())
+        self.release_summary_button = QPushButton("Release Summary (MD)…")
+        self.release_summary_button.clicked.connect(lambda: self.generate_release_summary())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -448,6 +450,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.merge_csv_button)
         mod_actions.addWidget(self.recovery_audit_button)
         mod_actions.addWidget(self.host_smoke_button)
+        mod_actions.addWidget(self.release_summary_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -1805,6 +1808,33 @@ class Editor(QMainWindow):
         )
         self.script_diagnostics.setText(res["summary"])
         self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
+    def generate_release_summary(self, mod_dir=None, output_dir=None, *, write: bool = True):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        eff_out = output_dir or eff_mod
+        if write and eff_out is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Choose output folder for MOD_RELEASE_SUMMARY.md", str(ROOT))
+            if not chosen:
+                return None
+            eff_out = chosen
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        stage_overrides = self.build_classic_stage_overrides()
+        routes, _cues = self.effective_audio_config()
+        res = studio.generate_mod_release_summary_markdown(
+            eff_mod,
+            project=self.build_classic_mod_project(),
+            team_lineup=team_lineup,
+            rules_config=rules_config,
+            stage_overrides=stage_overrides,
+            campaign_bracket=self.campaign_bracket_stages or None,
+            audio_routes=routes or None,
+            output_dir=eff_out,
+            write=bool(write and eff_out is not None),
+        )
+        self.script_diagnostics.setText(res["markdown"])
+        self.script_diagnostics.setStyleSheet("color: #16523c")
         self.status.setText(res["summary"])
         return res
 
