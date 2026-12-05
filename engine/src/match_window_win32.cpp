@@ -1671,9 +1671,37 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  if(const auto pwd_str=build_current_original_password_string(app,state)) {
   const std::wstring line=std::wstring(classic_pick(language,L"Password: ",L"كلمة المرور: ",L"パスワード: "))+
    classic_ltr(widen(*pwd_str),rtl);
-  label(dc,line,box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,15,gold,true,centered,true);
+  if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+   constexpr int rib_w=204,gap_r=10;
+   const int pwd_x=rtl ? (box_x+32+rib_w+gap_r) : (box_x+32);
+   const int pwd_w=std::max(140,box_w-64-rib_w-gap_r);
+   const int rib_x=rtl ? (box_x+32) : (box_x+box_w-32-rib_w);
+   label(dc,line,pwd_x,box_y+(glog.active ? 386 : 384),pwd_w,22,14,gold,true,aligned,true);
+   fill(dc,rib_x,box_y+(glog.active ? 385 : 383),rib_w,22,RGB(68,52,16));
+   outline(dc,rib_x,box_y+(glog.active ? 385 : 383),rib_w,22,gold,1);
+   label(dc,xp.cup_ribbon_badge,rib_x+6,box_y+(glog.active ? 387 : 385),rib_w-12,18,12,RGB(255,232,138),true,centered,true);
+  } else {
+   label(dc,line,box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,15,gold,true,centered,true);
+  }
  } else if(const auto post=app.extras.campaign_loop().build_post_match_view(state,flow,language); !post.continue_password_line.empty()) {
-  label(dc,post.continue_password_line,box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,15,gold,true,centered,true);
+  if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+   constexpr int rib_w=204,gap_r=10;
+   const int pwd_x=rtl ? (box_x+32+rib_w+gap_r) : (box_x+32);
+   const int pwd_w=std::max(140,box_w-64-rib_w-gap_r);
+   const int rib_x=rtl ? (box_x+32) : (box_x+box_w-32-rib_w);
+   label(dc,post.continue_password_line,pwd_x,box_y+(glog.active ? 386 : 384),pwd_w,22,14,gold,true,aligned,true);
+   fill(dc,rib_x,box_y+(glog.active ? 385 : 383),rib_w,22,RGB(68,52,16));
+   outline(dc,rib_x,box_y+(glog.active ? 385 : 383),rib_w,22,gold,1);
+   label(dc,xp.cup_ribbon_badge,rib_x+6,box_y+(glog.active ? 387 : 385),rib_w-12,18,12,RGB(255,232,138),true,centered,true);
+  } else {
+   label(dc,post.continue_password_line,box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,15,gold,true,centered,true);
+  }
+ } else if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+  constexpr int rib_w=260;
+  const int rib_x=box_x+(box_w-rib_w)/2;
+  fill(dc,rib_x,box_y+(glog.active ? 385 : 383),rib_w,22,RGB(68,52,16));
+  outline(dc,rib_x,box_y+(glog.active ? 385 : 383),rib_w,22,gold,1);
+  label(dc,xp.cup_ribbon_badge,rib_x+8,box_y+(glog.active ? 387 : 385),rib_w-16,18,13,RGB(255,232,138),true,centered,true);
  } else {
   label(dc,classic_pick(language,
    L"P: Enter or verify original NES password",
@@ -2476,19 +2504,34 @@ void render_classic_xp_card_box(HDC dc,const ClassicXpProgressionView& xp,int bx
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT centered=DT_TOP|DT_CENTER|reading;
- const COLORREF bd_col=xp.leveled_up ? gold : RGB(96,214,152);
+ const COLORREF bd_col=(xp.cup_milestone_ribbon || xp.leveled_up) ? gold : RGB(96,214,152);
  fill(dc,bx,by,bw,bh,ink);
  outline(dc,bx,by,bw,bh,bd_col,2);
- outline(dc,bx+3,by+3,bw-6,bh-6,RGB(60,198,138),1);
+ outline(dc,bx+3,by+3,bw-6,bh-6,xp.cup_milestone_ribbon ? RGB(255,224,112) : RGB(60,198,138),1);
 
- constexpr int badge_w=236;
- const int hdr_x=rtl ? (bx+16+badge_w+10) : (bx+16);
- const int hdr_w=std::max(160,bw-32-badge_w-10);
- const int bdg_x=rtl ? (bx+16) : (bx+bw-16-badge_w);
- label(dc,xp.header_label,hdr_x,by+10,hdr_w,22,15,gold,true,aligned,true);
- fill(dc,bdg_x,by+9,badge_w,24,xp.leveled_up ? RGB(22,82,56) : RGB(24,52,70));
- outline(dc,bdg_x,by+9,badge_w,24,bd_col,1);
- label(dc,xp.level_badge,bdg_x+6,by+12,badge_w-12,18,13,xp.leveled_up ? RGB(196,255,214) : gold,true,centered,true);
+ if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+  constexpr int badge_w=204,rib_w=178,gap_r=8;
+  const int hdr_w=std::max(120,bw-32-badge_w-rib_w-gap_r*2);
+  const int hdr_x=rtl ? (bx+16+badge_w+gap_r+rib_w+gap_r) : (bx+16);
+  const int rib_x=rtl ? (bx+16+badge_w+gap_r) : (bx+bw-16-badge_w-gap_r-rib_w);
+  const int bdg_x=rtl ? (bx+16) : (bx+bw-16-badge_w);
+  label(dc,xp.header_label,hdr_x,by+10,hdr_w,22,14,gold,true,aligned,true);
+  fill(dc,rib_x,by+9,rib_w,24,RGB(68,52,16));
+  outline(dc,rib_x,by+9,rib_w,24,gold,1);
+  label(dc,xp.cup_ribbon_badge,rib_x+5,by+12,rib_w-10,18,12,RGB(255,232,138),true,centered,true);
+  fill(dc,bdg_x,by+9,badge_w,24,xp.leveled_up ? RGB(22,82,56) : RGB(24,52,70));
+  outline(dc,bdg_x,by+9,badge_w,24,bd_col,1);
+  label(dc,xp.level_badge,bdg_x+6,by+12,badge_w-12,18,12,xp.leveled_up ? RGB(196,255,214) : gold,true,centered,true);
+ } else {
+  constexpr int badge_w=236;
+  const int hdr_x=rtl ? (bx+16+badge_w+10) : (bx+16);
+  const int hdr_w=std::max(160,bw-32-badge_w-10);
+  const int bdg_x=rtl ? (bx+16) : (bx+bw-16-badge_w);
+  label(dc,xp.header_label,hdr_x,by+10,hdr_w,22,15,gold,true,aligned,true);
+  fill(dc,bdg_x,by+9,badge_w,24,xp.leveled_up ? RGB(22,82,56) : RGB(24,52,70));
+  outline(dc,bdg_x,by+9,badge_w,24,bd_col,1);
+  label(dc,xp.level_badge,bdg_x+6,by+12,badge_w-12,18,13,xp.leveled_up ? RGB(196,255,214) : gold,true,centered,true);
+ }
  fill(dc,bx+12,by+37,bw-24,2,RGB(48,88,108));
 
  const int half_w=(bw-44)/2;
@@ -2562,9 +2605,37 @@ void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRunti
  if(const auto pwd_str=build_current_original_password_string(app,state)) {
   const std::wstring line=std::wstring(classic_pick(language,L"Password: ",L"كلمة المرور: ",L"パスワード: "))+
    classic_ltr(widen(*pwd_str),rtl);
-  label(dc,line,box_x+28,box_y+348,box_w-56,22,15,gold,true,centered,true);
+  if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+   constexpr int rib_w=204,gap_r=10;
+   const int pwd_x=rtl ? (box_x+28+rib_w+gap_r) : (box_x+28);
+   const int pwd_w=std::max(140,box_w-56-rib_w-gap_r);
+   const int rib_x=rtl ? (box_x+28) : (box_x+box_w-28-rib_w);
+   label(dc,line,pwd_x,box_y+348,pwd_w,22,14,gold,true,aligned,true);
+   fill(dc,rib_x,box_y+347,rib_w,22,RGB(68,52,16));
+   outline(dc,rib_x,box_y+347,rib_w,22,gold,1);
+   label(dc,xp.cup_ribbon_badge,rib_x+6,box_y+349,rib_w-12,18,12,RGB(255,232,138),true,centered,true);
+  } else {
+   label(dc,line,box_x+28,box_y+348,box_w-56,22,15,gold,true,centered,true);
+  }
  } else if(const auto post=app.extras.campaign_loop().build_post_match_view(state,flow,language); !post.continue_password_line.empty()) {
-  label(dc,post.continue_password_line,box_x+28,box_y+348,box_w-56,22,15,gold,true,centered,true);
+  if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+   constexpr int rib_w=204,gap_r=10;
+   const int pwd_x=rtl ? (box_x+28+rib_w+gap_r) : (box_x+28);
+   const int pwd_w=std::max(140,box_w-56-rib_w-gap_r);
+   const int rib_x=rtl ? (box_x+28) : (box_x+box_w-28-rib_w);
+   label(dc,post.continue_password_line,pwd_x,box_y+348,pwd_w,22,14,gold,true,aligned,true);
+   fill(dc,rib_x,box_y+347,rib_w,22,RGB(68,52,16));
+   outline(dc,rib_x,box_y+347,rib_w,22,gold,1);
+   label(dc,xp.cup_ribbon_badge,rib_x+6,box_y+349,rib_w-12,18,12,RGB(255,232,138),true,centered,true);
+  } else {
+   label(dc,post.continue_password_line,box_x+28,box_y+348,box_w-56,22,15,gold,true,centered,true);
+  }
+ } else if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+  constexpr int rib_w=260;
+  const int rib_x=box_x+(box_w-rib_w)/2;
+  fill(dc,rib_x,box_y+347,rib_w,22,RGB(68,52,16));
+  outline(dc,rib_x,box_y+347,rib_w,22,gold,1);
+  label(dc,xp.cup_ribbon_badge,rib_x+8,box_y+349,rib_w-16,18,13,RGB(255,232,138),true,centered,true);
  }
 
  label(dc,classic_pick(language,
@@ -3869,7 +3940,7 @@ void render(HDC dc,const App& app) {
   label(dc,help.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered,true);
   fill(dc,bx+22,by+44,bw-44,1,RGB(80,104,116));
   const auto rows=help.build_rows(&app.classic_input_map,&app.extras.custom_keybinds(),language);
-  const int row_h=29,key_w=154,pad_w=112;
+  const int row_h=29,key_w=162,pad_w=116;
   for(std::size_t idx=0;idx<rows.size() && idx<9u;++idx) {
    const int ry=by+48+static_cast<int>(idx)*row_h;
    const int kx=rtl ? (bx+bw-22-key_w) : (bx+22);

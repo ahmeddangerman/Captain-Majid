@@ -1615,6 +1615,8 @@ struct ClassicSpecialMoveBannerView {
     ClassicStoryPortraitSlotView portrait{};
 };
 
+inline std::wstring_view classic_campaign_cup_label(std::uint8_t cup_index, ClassicLanguage lang) noexcept;
+
 struct ClassicXpProgressionView {
     bool active = false;
     bool right_to_left = false;
@@ -1628,12 +1630,16 @@ struct ClassicXpProgressionView {
     std::uint16_t xp_into_level = 0u;
     std::uint16_t xp_to_next_level = 100u;
     std::uint8_t progress_pct = 0u;
+    bool cup_milestone_ribbon = false;
+    bool champion_ribbon = false;
+    std::uint8_t cleared_cup_index = 0u;
     std::wstring header_label{};
     std::wstring player_label{};
     std::wstring xp_gained_line{};
     std::wstring level_badge{};
     std::wstring progress_bar_label{};
     std::wstring next_level_hint{};
+    std::wstring cup_ribbon_badge{};
 };
 
 struct ClassicRadarMarker {
@@ -4379,6 +4385,58 @@ public:
             out.next_level_hint = std::to_wstring(rem) + L" XP to next level";
             break;
         }
+
+        std::uint8_t stage0 = flow.original.stage;
+        if (last_result) {
+            stage0 = last_result->finished_stage26;
+        } else if (use_preview_fallback && selected_stage_ > 0u) {
+            stage0 = selected_stage_;
+        } else if (session.experience) {
+            stage0 = session.experience->opponent_stage;
+        }
+        if (stage0 >= 34u) {
+            stage0 = 33u;
+        }
+        const bool lifecycle_ending = session.lifecycle && session.lifecycle->stage == ClassicMatchLifecycleStage::ending;
+        const bool record_ending = last_result && last_result->stage == ClassicCompletedMatchStage::ending;
+        const auto route = last_result ? std::optional<ClassicResultRoute>{last_result->route} : flow.result_route;
+        const bool won_or_adv = route && (*route == ClassicResultRoute::home_win_scene ||
+                                          *route == ClassicResultRoute::advance_after_draw);
+        const std::uint8_t cup_idx = classic_campaign_cup_index(stage0);
+        const bool cup_boundary = (stage0 == 5u || stage0 == 12u || stage0 == 18u || stage0 == 25u);
+        const bool crosses_cup = (last_result && last_result->resumed_stage26 &&
+                                  classic_campaign_cup_index(std::min<std::uint8_t>(*last_result->resumed_stage26, 33u)) > cup_idx);
+        const bool is_champion = lifecycle_ending || record_ending ||
+                                 (won_or_adv && stage0 >= 33u) ||
+                                 (use_preview_fallback && stage0 >= 33u);
+        const bool is_cup_clear = !is_champion &&
+                                  ((won_or_adv && (cup_boundary || crosses_cup)) ||
+                                   (use_preview_fallback && cup_boundary));
+
+        out.cleared_cup_index = cup_idx;
+        out.champion_ribbon = is_champion;
+        out.cup_milestone_ribbon = is_champion || is_cup_clear;
+        if (out.champion_ribbon) {
+            out.cup_ribbon_badge = std::wstring(extras_pick(
+                lang,
+                L"CHAMPION (34/34)",
+                L"\u0628\u0637\u0644 \u0627\u0644\u0628\u0637\u0648\u0644\u0629 (\u202A34/34\u202C)",
+                L"\u5B8C\u5168\u5236\u8987 (34/34)"));
+        } else if (out.cup_milestone_ribbon) {
+            const auto cup_lbl = std::wstring(classic_campaign_cup_label(cup_idx, lang));
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                out.cup_ribbon_badge = L"\u062A\u0623\u0647\u0644 \u0627\u0644\u0643\u0623\u0633: " + cup_lbl;
+                break;
+            case ClassicLanguage::japanese:
+                out.cup_ribbon_badge = L"\u5236\u8987: " + cup_lbl;
+                break;
+            case ClassicLanguage::english:
+            default:
+                out.cup_ribbon_badge = L"CUP CLEAR: " + cup_lbl;
+                break;
+            }
+        }
         return out;
     }
 
@@ -6357,47 +6415,48 @@ inline std::vector<ClassicKeybindHelpOverlay::Row> ClassicKeybindHelpOverlay::bu
 
     return {
         {slot_badge(0u, confirm_k + L" / Enter"), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Confirm / Pass / Shoot", L"\u062A\u0623\u0643\u064A\u062F / \u062A\u0645\u0631\u064A\u0631 / \u062A\u0633\u062F\u064A\u062F", L"\u6C7A\u5B9A / \u30D1\u30B9 / \u30B7\u30E5\u30FC\u30C8")),
+            lang, L"Confirm / Cutscene & Subs", L"\u062A\u0623\u0643\u064A\u062F / \u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0645\u0634\u0647\u062F \u0648\u0627\u0644\u062A\u0628\u062F\u064A\u0644\u0627\u062A", L"\u6C7A\u5B9A / \u4F1A\u8A71\u30FB\u4EA4\u4EE3\u3092\u9032\u3081\u308B")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
                 lang, L"Pad: A", L"\u064A\u062F: \u202AA\u202C", L"\u30D1\u30C3\u30C9: A")),
             true, cursor_ == 0u},
-        {slot_badge(1u, cancel_k + L" / Bksp"), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Action menu / Cancel / Back", L"\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0623\u0648\u0627\u0645\u0631 / \u0625\u0644\u063A\u0627\u0621 / \u0631\u062C\u0648\u0639", L"\u30B3\u30DE\u30F3\u30C9 / \u623B\u308B")),
+        {slot_badge(1u, cancel_k + std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L" / Esc", L" / \u202AEsc\u202C", L" / Esc"))), std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Back / Skip / Action Menu", L"\u0631\u062C\u0648\u0639 / \u062A\u062E\u0637\u064A / \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0623\u0648\u0627\u0645\u0631", L"\u623B\u308B / \u30B9\u30AD\u30C3\u30D7 / \u30B3\u30DE\u30F3\u30C9")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
                 lang, L"Pad: B", L"\u064A\u062F: \u202AB\u202C", L"\u30D1\u30C3\u30C9: B")),
             true, cursor_ == 1u},
         {slot_badge(2u, pause_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Pause / Resume match", L"\u0625\u064A\u0642\u0627\u0641 \u0645\u0624\u0642\u062A / \u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u4E00\u6642\u505C\u6B62 / \u518D\u958B")),
+            lang, L"Pause / Replay Play-Pause", L"\u0625\u064A\u0642\u0627\u0641 \u0645\u0624\u0642\u062A / \u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u4E00\u6642\u505C\u6B62 / \u30EA\u30D7\u30EC\u30A4\u518D\u751F")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
                 lang, L"Pad: Start", L"\u064A\u062F: \u202AStart\u202C", L"\u30D1\u30C3\u30C9: Start")),
             true, cursor_ == 2u},
-        {slot_badge(3u, speed_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Speed / Tactics Tab", L"\u0627\u0644\u0633\u0631\u0639\u0629 / \u062A\u0628\u0648\u064A\u0628 \u0627\u0644\u062E\u0637\u0637", L"\u901F\u5EA6 / \u4F5C\u6226\u30BF\u30D6")),
+        {slot_badge(3u, speed_k + L" / Q / E"), std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"Tactics Tabs / Replay Seek", L"\u062A\u0628\u0648\u064A\u0628\u0627\u062A \u0627\u0644\u062A\u0643\u062A\u064A\u0643 / \u062A\u0646\u0642\u0644 \u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u6226\u8853\u30BF\u30D6 / \u30EA\u30D7\u30EC\u30A4\u9001\u308A")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
-                lang, L"Pad: Back", L"\u064A\u062F: \u202ABack\u202C", L"\u30D1\u30C3\u30C9: Back")),
+                lang, L"Pad: LB/RB", L"\u064A\u062F: \u202ALB/RB\u202C", L"\u30D1\u30C3\u30C9: LB/RB")),
             true, cursor_ == 3u},
         {slot_badge(4u, tactics_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Open Tactics overlay", L"\u0641\u062A\u062D \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u062E\u0637\u0637", L"\u4F5C\u6226\u30E1\u30CB\u30E5\u30FC")),
+            lang, L"Open Tactics / Subs overlay", L"\u0641\u062A\u062D \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u062A\u0643\u062A\u064A\u0643 \u0648\u0627\u0644\u062A\u0628\u062F\u064A\u0644\u0627\u062A", L"\u6226\u8853\u30FB\u4EA4\u4EE3\u30E1\u30CB\u30E5\u30FC")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
-                lang, L"Pad: LB", L"\u064A\u062F: \u202ALB\u202C", L"\u30D1\u30C3\u30C9: LB")),
+                lang, L"Pad: X", L"\u064A\u062F: \u202AX\u202C", L"\u30D1\u30C3\u30C9: X")),
             true, cursor_ == 4u},
-        {slot_badge(5u, password_k), std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"NES Password overlay", L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0623\u0635\u0644\u064A\u0629", L"\u30D1\u30B9\u30EF\u30FC\u30C9\u753B\u9762")),
+        {slot_badge(5u, password_k + L" / D"), std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L"NES Password / Difficulty", L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 / \u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0639\u0648\u0628\u0629", L"\u30D1\u30B9\u30EF\u30FC\u30C9 / \u96E3\u6613\u5EA6\u5207\u66FF")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
-                lang, L"Pad: RB", L"\u064A\u062F: \u202ARB\u202C", L"\u30D1\u30C3\u30C9: RB")),
+                lang, L"Pad: Back", L"\u064A\u062F: \u202ABack\u202C", L"\u30D1\u30C3\u30C9: Back")),
             true, cursor_ == 5u},
         {L"F1 / F2 / M", std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Keybinds / EN-AR-JA / Mute", L"\u0627\u0644\u0623\u0632\u0631\u0627\u0631 / \u0627\u0644\u0644\u063A\u0629 / \u0643\u062A\u0645 \u0627\u0644\u0635\u0648\u062A", L"\u30D8\u30EB\u30D7 / \u8A00\u8A9E / \u30DF\u30E5\u30FC\u30C8")),
+            lang, L"Keybinds / Language / Mute", L"\u0627\u0644\u0623\u0632\u0631\u0627\u0631 / \u0627\u0644\u0644\u063A\u0629 / \u0643\u062A\u0645 \u0627\u0644\u0635\u0648\u062A", L"\u30D8\u30EB\u30D7 / \u8A00\u8A9E / \u30DF\u30E5\u30FC\u30C8")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
                 lang, L"D-Pad: Move", L"\u0623\u0633\u0647\u0645 \u0627\u0644\u064A\u062F: \u062A\u062D\u0631\u0643", L"\u5341\u5B57\u30AD\u30FC: \u79FB\u52D5")),
             false, false},
         {L"F5 / F9 / F10", std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Quick save / Quick load / 8-Slot browser", L"\u062D\u0641\u0638 \u0633\u0631\u064A\u0639 / \u062A\u062D\u0645\u064A\u0644 / 8 \u062E\u0627\u0646\u0627\u062A", L"\u4FDD\u5B58 / \u8AAD\u8FBC / 8\u30B9\u30ED\u30C3\u30C8")),
+            lang, L"Quick Save / Load / 8-Slot", L"\u062D\u0641\u0638 \u0633\u0631\u064A\u0639 / \u062A\u062D\u0645\u064A\u0644 / 8 \u062E\u0627\u0646\u0627\u062A", L"\u4FDD\u5B58 / \u8AAD\u8FBC / 8\u30B9\u30ED\u30C3\u30C8")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
                 lang, L"XInput Auto", L"\u064A\u062F \u202AXInput\u202C \u062A\u0644\u0642\u0627\u0626\u064A", L"XInput\u81EA\u52D5")),
             false, false},
         {L"F6 / F11 / F12", std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Shader / Replay theater / Match stats", L"\u0627\u0644\u0645\u0638\u0647\u0631 / \u0645\u0633\u0631\u062D \u0627\u0644\u0625\u0639\u0627\u062F\u0629 / \u0627\u0644\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A", L"\u30B7\u30A7\u30FC\u30C0\u30FC / \u30B7\u30A2\u30BF\u30FC / \u7D71\u8A08")),
+            lang, L"Shader / Replay Theater / Stats", L"\u0627\u0644\u0645\u0638\u0647\u0631 / \u0645\u0633\u0631\u062D \u0627\u0644\u0625\u0639\u0627\u062F\u0629 / \u0627\u0644\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A", L"\u30B7\u30A7\u30FC\u30C0\u30FC / \u30B7\u30A2\u30BF\u30FC / \u7D71\u8A08")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
                 lang, L"Start+Back: Help", L"\u202AStart+Back\u202C: \u0645\u0633\u0627\u0639\u062F\u0629", L"Start+Back: \u30D8\u30EB\u30D7")),
             false, false},
@@ -6408,13 +6467,13 @@ inline std::array<std::wstring, 5> ClassicKeybindHelpOverlay::gamepad_strip_pill
     const bool rtl = is_classic_rtl(lang);
     const std::array<std::wstring, 5> ordered{{
         std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"D-Pad Move/Menu", L"\u0623\u0633\u0647\u0645 \u0627\u0644\u064A\u062F: \u062A\u062D\u0631\u0643", L"\u5341\u5B57\u30AD\u30FC: \u79FB\u52D5")),
+            lang, L"D-Pad Move/Seek", L"\u0623\u0633\u0647\u0645 \u0627\u0644\u064A\u062F: \u062A\u062D\u0631\u0643", L"\u5341\u5B57\u30AD\u30FC: \u79FB\u52D5/\u9001\u308A")),
         std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"A Confirm", L"\u062A\u0623\u0643\u064A\u062F \u202AA\u202C", L"A \u6C7A\u5B9A")),
+            lang, L"A Confirm/Sub", L"\u062A\u0623\u0643\u064A\u062F \u202AA\u202C", L"A \u6C7A\u5B9A")),
         std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"B Back/Cancel", L"\u0631\u062C\u0648\u0639 \u202AB\u202C", L"B \u623B\u308B")),
+            lang, L"B Back/Skip", L"\u0631\u062C\u0648\u0639 \u202AB\u202C", L"B \u623B\u308B")),
         std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"X Tactics", L"\u0627\u0644\u062E\u0637\u0637 \u202AX\u202C", L"X \u4F5C\u6226")),
+            lang, L"LB/RB \u00B7 X Tabs", L"\u202ALB/RB\u00B7X\u202C \u062A\u0628\u0648\u064A\u0628", L"LB/RB\u00B7X \u30BF\u30D6")),
         std::wstring(ClassicHostOfflineExtras::extras_pick(
             lang, L"Start Pause", L"\u0625\u064A\u0642\u0627\u0641 \u202AStart\u202C", L"Start \u505C\u6B62")),
     }};

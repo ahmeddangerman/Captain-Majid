@@ -3378,6 +3378,82 @@ void test_block82_goal_log_and_replay_timeline() {
     (void)extras.close_replay_theater();
 }
 
+void test_block84_synced_f1_keybinds_and_cup_ribbon() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    const auto imap = captain::default_classic_keyboard_map();
+    const auto& help = extras.keybind_help();
+    for (const auto lang : {captain::ClassicLanguage::english,
+                            captain::ClassicLanguage::arabic,
+                            captain::ClassicLanguage::japanese}) {
+        const auto rows = help.build_rows(&imap, &extras.custom_keybinds(), lang);
+        CHECK(rows.size() == 9u);
+        CHECK(rows[0].key_label.find(L"Enter") != std::wstring::npos);
+        CHECK(rows[1].key_label.find(L"Esc") != std::wstring::npos);
+        CHECK(rows[3].key_label.find(L"Q / E") != std::wstring::npos);
+        CHECK(rows[3].gamepad_label.find(L"LB/RB") != std::wstring::npos);
+        CHECK(rows[5].key_label.find(L"/ D") != std::wstring::npos);
+        CHECK(rows[6].key_label == L"F1 / F2 / M");
+        CHECK(rows[7].key_label == L"F5 / F9 / F10");
+        CHECK(rows[8].key_label == L"F6 / F11 / F12");
+        const auto strip = help.gamepad_strip_pills(lang);
+        for (const auto& s : strip) CHECK(!s.empty());
+    }
+
+    // Cup-Milestone / Champion Ribbon logic inside build_xp_progression_card.
+    captain::MatchContent content{};
+    auto st = make_valid_state(100u, 0u, 2u, 1u, 0u);
+    captain::ClassicMatchFlowState flow{};
+    // Default non-post-match without preview remains inactive.
+    CHECK(!extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english).active);
+
+    // Non-clinching Stage 3 win (stage0 = 2) -> no ribbon.
+    st.session.phase = captain::FieldSessionPhase::match_result_pending;
+    st.session.experience->opponent_stage = 2u;
+    flow.stage = captain::ClassicMatchFlowStage::finished;
+    flow.original.stage = 2u;
+    flow.result_route = captain::ClassicResultRoute::home_win_scene;
+    const auto stg3 = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    CHECK(stg3.active && !stg3.cup_milestone_ribbon && !stg3.champion_ribbon);
+
+    // Loss on Cup boundary (stage0 = 5) -> no ribbon.
+    st.session.experience->opponent_stage = 5u;
+    flow.original.stage = 5u;
+    flow.result_route = captain::ClassicResultRoute::loss_scene;
+    const auto loss5 = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    CHECK(loss5.active && !loss5.cup_milestone_ribbon && !loss5.champion_ribbon);
+
+    // Cup-clinching win on Stage 6 (stage0 = 5) -> Cup Clear ribbon across EN/AR/JA.
+    flow.result_route = captain::ClassicResultRoute::home_win_scene;
+    const auto cup_en = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    const auto cup_ar = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::arabic);
+    const auto cup_ja = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::japanese);
+    CHECK(cup_en.cup_milestone_ribbon && !cup_en.champion_ribbon);
+    CHECK(cup_en.cup_ribbon_badge.find(L"CUP CLEAR") != std::wstring::npos);
+    CHECK(cup_ar.cup_ribbon_badge.find(L"\u062A\u0623\u0647\u0644 \u0627\u0644\u0643\u0623\u0633") != std::wstring::npos);
+    CHECK(cup_ja.cup_ribbon_badge.find(L"\u5236\u8987") != std::wstring::npos);
+
+    // Stage 34 victory (stage0 = 33) -> Champion Ribbon across EN/AR/JA.
+    st.session.experience->opponent_stage = 33u;
+    flow.original.stage = 33u;
+    const auto ch_en = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::english);
+    const auto ch_ar = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::arabic);
+    const auto ch_ja = extras.build_xp_progression_card(st, flow, content, captain::ClassicLanguage::japanese);
+    CHECK(ch_en.cup_milestone_ribbon && ch_en.champion_ribbon);
+    CHECK(ch_en.cup_ribbon_badge.find(L"CHAMPION") != std::wstring::npos);
+    CHECK(ch_ar.cup_ribbon_badge.find(L"\u0628\u0637\u0644 \u0627\u0644\u0628\u0637\u0648\u0644\u0629") != std::wstring::npos);
+    CHECK(ch_ja.cup_ribbon_badge.find(L"\u5B8C\u5168\u5236\u8987") != std::wstring::npos);
+
+    // Preview mode with --frontend-stage 34 activates Champion ribbon cleanly.
+    auto fresh = make_valid_state(1u, 0u, 0u, 0u, 180u);
+    captain::ClassicMatchFlowState fresh_flow{};
+    extras.set_preview_xp_card(true);
+    extras.set_selected_campaign_stage(33u);
+    const auto pv = extras.build_xp_progression_card(fresh, fresh_flow, content, captain::ClassicLanguage::english);
+    CHECK(pv.active && pv.cup_milestone_ribbon && pv.champion_ribbon);
+}
+
 } // namespace
 
 int main() {
@@ -3424,6 +3500,7 @@ int main() {
         test_block78_event_toasts_and_post_match_hints();
         test_block80_carrier_matchup_card_and_unified_toasts();
         test_block82_goal_log_and_replay_timeline();
+        test_block84_synced_f1_keybinds_and_cup_ribbon();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

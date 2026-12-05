@@ -2287,20 +2287,38 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                          side,612,sidebar_width,24,15,ink,false,rtl,false,false);
     }
     const auto draw_xp_card_box=[&](const ClassicXpProgressionView& xp_v,int bx,int by,int bw,int bh) {
-        const SDL_Color bd_col=xp_v.leveled_up ? gold : SDL_Color{96,214,152,255};
+        const SDL_Color bd_col=(xp_v.cup_milestone_ribbon || xp_v.leveled_up) ? gold : SDL_Color{96,214,152,255};
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},bd_col);
-        outline(renderer,{bx+2,by+2,bw-4,bh-4},SDL_Color{60,198,138,255});
+        outline(renderer,{bx+2,by+2,bw-4,bh-4},
+                xp_v.cup_milestone_ribbon ? SDL_Color{255,224,112,255} : SDL_Color{60,198,138,255});
 
-        constexpr int badge_w=206;
-        const int hdr_x=rtl ? (bx+12+badge_w+8) : (bx+12);
-        const int hdr_w=std::max(140,bw-24-badge_w-8);
-        const int bdg_x=rtl ? (bx+12) : (bx+bw-12-badge_w);
-        cache.draw_label(renderer,xp_v.header_label,"Post-Match XP",hdr_x,by+7,hdr_w,20,13,gold,true,rtl,false,false);
-        fill(renderer,bdg_x,by+6,badge_w,20,xp_v.leveled_up ? SDL_Color{22,82,56,255} : SDL_Color{24,52,70,255});
-        outline(renderer,{bdg_x,by+6,badge_w,20},bd_col);
-        cache.draw_label(renderer,xp_v.level_badge,"Level Badge",bdg_x+4,by+7,badge_w-8,18,11,
-                         xp_v.leveled_up ? SDL_Color{196,255,214,255} : gold,true,rtl,true,false);
+        if(xp_v.cup_milestone_ribbon && !xp_v.cup_ribbon_badge.empty()) {
+            constexpr int badge_w=172,rib_w=144,gap_r=6;
+            const int hdr_w=std::max(100,bw-24-badge_w-rib_w-gap_r*2);
+            const int hdr_x=rtl ? (bx+12+badge_w+gap_r+rib_w+gap_r) : (bx+12);
+            const int rib_x=rtl ? (bx+12+badge_w+gap_r) : (bx+bw-12-badge_w-gap_r-rib_w);
+            const int bdg_x=rtl ? (bx+12) : (bx+bw-12-badge_w);
+            cache.draw_label(renderer,xp_v.header_label,"Post-Match XP",hdr_x,by+7,hdr_w,20,12,gold,true,rtl,true,false);
+            fill(renderer,rib_x,by+6,rib_w,20,SDL_Color{68,52,16,255});
+            outline(renderer,{rib_x,by+6,rib_w,20},gold);
+            cache.draw_label(renderer,xp_v.cup_ribbon_badge,"Cup Ribbon",rib_x+4,by+7,rib_w-8,18,10,
+                             SDL_Color{255,232,138,255},true,rtl,true,false);
+            fill(renderer,bdg_x,by+6,badge_w,20,xp_v.leveled_up ? SDL_Color{22,82,56,255} : SDL_Color{24,52,70,255});
+            outline(renderer,{bdg_x,by+6,badge_w,20},bd_col);
+            cache.draw_label(renderer,xp_v.level_badge,"Level Badge",bdg_x+4,by+7,badge_w-8,18,10,
+                             xp_v.leveled_up ? SDL_Color{196,255,214,255} : gold,true,rtl,true,false);
+        } else {
+            constexpr int badge_w=206;
+            const int hdr_x=rtl ? (bx+12+badge_w+8) : (bx+12);
+            const int hdr_w=std::max(140,bw-24-badge_w-8);
+            const int bdg_x=rtl ? (bx+12) : (bx+bw-12-badge_w);
+            cache.draw_label(renderer,xp_v.header_label,"Post-Match XP",hdr_x,by+7,hdr_w,20,13,gold,true,rtl,true,false);
+            fill(renderer,bdg_x,by+6,badge_w,20,xp_v.leveled_up ? SDL_Color{22,82,56,255} : SDL_Color{24,52,70,255});
+            outline(renderer,{bdg_x,by+6,badge_w,20},bd_col);
+            cache.draw_label(renderer,xp_v.level_badge,"Level Badge",bdg_x+4,by+7,badge_w-8,18,11,
+                             xp_v.leveled_up ? SDL_Color{196,255,214,255} : gold,true,rtl,true,false);
+        }
         fill(renderer,bx+10,by+30,bw-20,2,SDL_Color{48,88,108,255});
 
         const int half_w=(bw-32)/2;
@@ -2405,10 +2423,29 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             }
 
             const auto post_view=match.extras.campaign_loop().build_post_match_view(state,match.flow,match.language);
-            if(!post_view.continue_password_line.empty()) {
+            if(!post_view.continue_password_line.empty() && xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+                constexpr int rib_w=172,gap_r=8;
+                const int pwd_x=rtl ? (bx+16+rib_w+gap_r) : (bx+16);
+                const int pwd_w=std::max(120,bw-32-rib_w-gap_r);
+                const int rib_x=rtl ? (bx+16) : (bx+bw-16-rib_w);
+                cache.draw_label(renderer,post_view.continue_password_line,
+                                 "CMJPWD01: "+post_view.continue_password_ascii,
+                                 pwd_x,by+284,pwd_w,18,11,gold,true,rtl,true,false);
+                fill(renderer,rib_x,by+283,rib_w,19,SDL_Color{68,52,16,255});
+                outline(renderer,{rib_x,by+283,rib_w,19},gold);
+                cache.draw_label(renderer,xp.cup_ribbon_badge,"Cup Ribbon",
+                                 rib_x+4,by+284,rib_w-8,17,10,SDL_Color{255,232,138,255},true,rtl,true,false);
+            } else if(!post_view.continue_password_line.empty()) {
                 cache.draw_label(renderer,post_view.continue_password_line,
                                  "CMJPWD01: "+post_view.continue_password_ascii,
                                  bx+16,by+284,bw-32,18,12,gold,true,rtl,true,false);
+            } else if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+                constexpr int rib_w=210;
+                const int rib_x=bx+(bw-rib_w)/2;
+                fill(renderer,rib_x,by+283,rib_w,19,SDL_Color{68,52,16,255});
+                outline(renderer,{rib_x,by+283,rib_w,19},gold);
+                cache.draw_label(renderer,xp.cup_ribbon_badge,"Cup Ribbon",
+                                 rib_x+6,by+284,rib_w-12,17,11,SDL_Color{255,232,138,255},true,rtl,true,false);
             }
             cache.draw_label(renderer,
                              pick_wide(match.language,
@@ -2499,10 +2536,29 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
         const auto post_view=match.extras.campaign_loop().build_post_match_view(state,match.flow,match.language);
         const int footer_y=post_view.continue_password_line.empty() ? (by+bh-30) : (by+bh-50);
-        if(!post_view.continue_password_line.empty()) {
+        if(!post_view.continue_password_line.empty() && xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+            constexpr int rib_w=172,gap_r=8;
+            const int pwd_x=rtl ? (bx+16+rib_w+gap_r) : (bx+16);
+            const int pwd_w=std::max(120,bw-32-rib_w-gap_r);
+            const int rib_x=rtl ? (bx+16) : (bx+bw-16-rib_w);
+            cache.draw_label(renderer,post_view.continue_password_line,
+                             "CMJPWD01: "+post_view.continue_password_ascii,
+                             pwd_x,by+bh-52,pwd_w,20,12,gold,true,rtl,true,false);
+            fill(renderer,rib_x,by+bh-53,rib_w,20,SDL_Color{68,52,16,255});
+            outline(renderer,{rib_x,by+bh-53,rib_w,20},gold);
+            cache.draw_label(renderer,xp.cup_ribbon_badge,"Cup Ribbon",
+                             rib_x+4,by+bh-52,rib_w-8,18,10,SDL_Color{255,232,138,255},true,rtl,true,false);
+        } else if(!post_view.continue_password_line.empty()) {
             cache.draw_label(renderer,post_view.continue_password_line,
                              "CMJPWD01: "+post_view.continue_password_ascii,
                              bx+16,by+bh-52,bw-32,20,13,gold,true,rtl,true,false);
+        } else if(xp.cup_milestone_ribbon && !xp.cup_ribbon_badge.empty()) {
+            constexpr int rib_w=210;
+            const int rib_x=bx+(bw-rib_w)/2;
+            fill(renderer,rib_x,by+bh-53,rib_w,20,SDL_Color{68,52,16,255});
+            outline(renderer,{rib_x,by+bh-53,rib_w,20},gold);
+            cache.draw_label(renderer,xp.cup_ribbon_badge,"Cup Ribbon",
+                             rib_x+6,by+bh-52,rib_w-12,18,11,SDL_Color{255,232,138,255},true,rtl,true,false);
         }
         const auto footer=!post_view.advance_hint_line.empty()
             ? post_view.advance_hint_line
@@ -4096,7 +4152,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,help.title_text(match.language),"KEYBIND & REBIND (F1)",
                          bx+14,by+8,bw-28,20,15,gold,true,rtl,true,false);
         const auto rows=help.build_rows(&match.input_map,&match.extras.custom_keybinds(),match.language);
-        const int row_h=22,key_w=122,pad_w=94;
+        const int row_h=22,key_w=132,pad_w=96;
         for(std::size_t idx=0;idx<rows.size() && idx<9u;++idx) {
             const int ry=by+30+static_cast<int>(idx)*row_h;
             const int kx=rtl ? (bx+bw-14-key_w) : (bx+14);
@@ -4115,7 +4171,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,rows[idx].gamepad_label,"Pad",px+3,ry+2,pad_w-6,row_h-5,10,
                              SDL_Color{185,240,214,255},true,rtl,true,false);
             const auto act_txt=sel ? classic_menu_item_text(rows[idx].action_label,true,match.language) : rows[idx].action_label;
-            cache.draw_label(renderer,act_txt,"Action",ax,ry+2,aw,row_h-5,11,sel ? kfg : paper,sel,rtl,false,false);
+            cache.draw_label(renderer,act_txt,"Action",ax,ry+2,aw,row_h-5,11,sel ? kfg : paper,sel,rtl,true,false);
         }
         {
             const auto pads=help.gamepad_strip_pills(match.language);
