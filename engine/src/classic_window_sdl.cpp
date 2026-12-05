@@ -880,6 +880,29 @@ void load(Match& match,const Options& options) {
         const auto* sreg=match.mod_manager.has_scripts() ? &match.mod_manager.script_registry() : nullptr;
         trigger_classic_foundation_boss_moment_preview(
             match.foundation,match.state,sreg,rebirth_fx,true);
+    } else if(!options.watch && match.mod_manager.has_scripts()) {
+        const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
+        const auto* sreg=&match.mod_manager.script_registry();
+        std::vector<MatchEvent> preview_events{};
+        if(options.goal_flash_preview) {
+            (void)apply_classic_mod_boss_moment_hook(
+                match.foundation,sreg,agy::ScriptHook::on_goal,match.state,preview_events,rebirth_fx,true,true);
+        } else if(options.cutin_preview) {
+            if(*options.cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
+               *options.cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {
+                preview_events.push_back(MatchEvent{{ControlPresentationKind::script,10u}});
+                (void)apply_classic_mod_boss_moment_hook(
+                    match.foundation,sreg,agy::ScriptHook::on_keeper_duel,match.state,preview_events,rebirth_fx,true,true);
+            } else {
+                preview_events.push_back(MatchEvent{{ControlPresentationKind::script,50u}});
+                (void)apply_classic_mod_boss_moment_hook(
+                    match.foundation,sreg,agy::ScriptHook::on_shot_compare,match.state,preview_events,rebirth_fx,true,true);
+            }
+        } else {
+            (void)apply_classic_mod_boss_moment_hook(
+                match.foundation,sreg,agy::ScriptHook::on_kickoff,match.state,preview_events,rebirth_fx,
+                rebirth_fx && match.extras.selected_campaign_stage()>0u,true);
+        }
     }
 }
 
@@ -899,6 +922,9 @@ MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
             match.state,result,sreg,rebirth_fx,1.0f/60.0f,
             rebirth_fx && match.extras.selected_campaign_stage()>0u);
         clamp_classic_foundation_fx_transforms_to_pitch(match.foundation,match.state,rebirth_fx);
+        apply_classic_mod_boss_moment_step_hooks(
+            match.foundation,sreg,previous,match.state,result.events,
+            rebirth_fx,rebirth_fx && match.extras.selected_campaign_stage()>0u);
         sync_classic_match_flow(match.state,match.flow);
         step_classic_mod_hooks_and_curves(match,previous);
         if(was_interval && match.flow.stage==ClassicMatchFlowStage::playing &&
@@ -4859,7 +4885,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const bool top_busy=match.duel_cutin.active() ||
                             match.extras.duel_overlay().build_snapshot(state,match.language).active ||
                             match.extras.build_period_banner(state,match.flow,match.language).active;
-        const int bw=top_busy ? std::min(410,pitch.w-28) : std::min(560,pitch.w-28);
+        const int bw=top_busy ? std::min(380,pitch.w-40) : std::min(392,pitch.w-164);
         const int bh=52;
         const int bx=pitch.x+(pitch.w-bw)/2;
         const int by=top_busy ? (pitch.y+pitch.h-bh-74) : (pitch.y+10);
@@ -4868,7 +4894,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         fill(renderer,bx,by,bw,bh,bm_bg);
         outline(renderer,{bx,by,bw,bh},bm_bd);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},SDL_Color{96,196,255,255});
-        constexpr int badge_w=172;
+        constexpr int badge_w=148;
         const int badge_x=rtl ? (bx+bw-12-badge_w) : (bx+12);
         const int title_x=rtl ? (bx+12) : (badge_x+badge_w+10);
         const int title_w=std::max(120,bw-24-badge_w-10);
@@ -6051,8 +6077,11 @@ int play(const Options& options,Match& match) {
         const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
         match.foundation.set_original_rules_locked(!rebirth_fx);
         match.foundation.begin_frame();
-        if(match.foundation.poll_supervisory()>0u)redraw=true;
-        if(!replay && !input.paused && paced.nmi_frames>0u && rebirth_fx &&
+        if(match.foundation.poll_supervisory()>0u) {
+            clamp_classic_foundation_fx_transforms_to_pitch(match.foundation,match.state,rebirth_fx);
+            redraw=true;
+        }
+        if(!replay && paced.nmi_frames>0u && rebirth_fx &&
            classic_foundation_has_active_fx(match.foundation)) {
             match.foundation.ecs().step_presentation(static_cast<float>(paced.nmi_frames)/60.0f);
             redraw=true;

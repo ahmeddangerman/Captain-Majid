@@ -2652,7 +2652,7 @@ void render_classic_boss_moment_banner(HDC dc,const App& app,const MatchRuntimeS
  const bool top_busy=app.duel_cutin.active() ||
                      app.extras.duel_overlay().build_snapshot(state,language).active ||
                      app.extras.build_period_banner(state,app.classic_flow,language).active;
- const int bw=top_busy ? 410 : std::min(560,pitch_w-32);
+ const int bw=top_busy ? 410 : 500;
  const int bh=52;
  const int bx=pitch_left+(pitch_w-bw)/2;
  const int by=top_busy ? (pitch_y+pitch_h-bh-68) : (pitch_y+10);
@@ -4709,6 +4709,9 @@ void advance_classic(App& app) {
    app.state,*result,classic_foundation_script_registry(app),rebirth_fx,1.0f/60.0f,
    rebirth_fx && app.extras.selected_campaign_stage()>0u);
   clamp_classic_foundation_fx_transforms_to_pitch(app.foundation,app.state,rebirth_fx);
+  apply_classic_mod_boss_moment_step_hooks(
+   app.foundation,classic_foundation_script_registry(app),*previous,app.state,result->events,
+   rebirth_fx,rebirth_fx && app.extras.selected_campaign_stage()>0u);
   app.extras.sync_host_audio_state(app.state,app.classic_flow,app.story.active(),result->pass_outcome,app.audio_mixer);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
   app.extras.mutable_campaign_loop().observe_match_state(
@@ -6115,7 +6118,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    classic_key_update(*app,static_cast<std::uint16_t>(wparam),false);
   }
   return 0;
- case WM_TIMER:
+ case WM_TIMER:{
   if(app->mod_banner_ticks>0u) {
    --app->mod_banner_ticks;
    if(app->mod_banner_ticks==0u)app->mod_hook_banner.reset();
@@ -6191,6 +6194,35 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    }
    return 0;
   }
+  struct FoundationTimerScope {
+   ClassicHostFoundationRuntime* rt=nullptr;
+   bool active=false;
+   explicit FoundationTimerScope(ClassicHostFoundationRuntime* r,bool enable) noexcept
+    : rt(r),active(enable && r!=nullptr && r->is_initialized()) {
+    if(active)rt->begin_frame();
+   }
+   ~FoundationTimerScope() {
+    if(active)rt->end_frame(60.0);
+   }
+  };
+  FoundationTimerScope foundation_scope(
+   &app->foundation,!app->practice && !app->practice_setup && !app->playback && !app->classic_playback);
+  bool foundation_ticked=false;
+  if(foundation_scope.active) {
+   const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
+   app->foundation.set_original_rules_locked(!rebirth_fx);
+   foundation_ticked=app->foundation.poll_supervisory()>0u;
+   if(foundation_ticked) {
+    clamp_classic_foundation_fx_transforms_to_pitch(app->foundation,app->state,rebirth_fx);
+   }
+   if(app->paused && rebirth_fx && classic_foundation_has_active_fx(app->foundation)) {
+    app->foundation.ecs().step_presentation(1.0f/60.0f);
+    foundation_ticked=true;
+   }
+   if(foundation_ticked && app->paused) {
+    InvalidateRect(window,nullptr,FALSE);
+   }
+  }
   if(app->paused && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
      app->extras.replay_theater().active() && app->extras.replay_theater().is_playing() && !app->manual_classic_ticks) {
    const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
@@ -6238,10 +6270,6 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      } else {
       const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
       const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
-      app->foundation.set_original_rules_locked(!rebirth_fx);
-      app->foundation.begin_frame();
-      const bool sup_changed=app->foundation.poll_supervisory()>0u;
-      bool foundation_ticked=sup_changed;
       if(paced.nmi_frames>0u && rebirth_fx && classic_foundation_has_active_fx(app->foundation)) {
        app->foundation.ecs().step_presentation(static_cast<float>(paced.nmi_frames)/60.0f);
        foundation_ticked=true;
@@ -6298,7 +6326,6 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       }
       app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),app->last_pass,app->audio_mixer);
       app->wave_out.pump(app->audio_mixer);
-      app->foundation.end_frame(60.0);
       if(!paced.logic_steps && !cutin_ticked && !foundation_ticked && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
      }
     }
@@ -6306,6 +6333,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    InvalidateRect(window,nullptr,FALSE);
   }
   return 0;
+ }
  case WM_ERASEBKGND:return 1;
  case WM_PAINT:{
   const bool pending=!app->practice && !app->practice_setup && !app->classic_playback && !app->playback && !app->paused &&
@@ -6915,6 +6943,29 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    trigger_classic_foundation_boss_moment_preview(
     app->foundation,app->state,classic_foundation_script_registry(*app),
     rebirth_fx,true);
+  } else if(!watch && app->mod_manager.has_scripts()) {
+   const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
+   const auto* sreg=classic_foundation_script_registry(*app);
+   std::vector<MatchEvent> preview_events{};
+   if(launch_goal_flash_preview) {
+    (void)apply_classic_mod_boss_moment_hook(
+     app->foundation,sreg,agy::ScriptHook::on_goal,app->state,preview_events,rebirth_fx,true,true);
+   } else if(launch_cutin_preview) {
+    if(*launch_cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
+       *launch_cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {
+     preview_events.push_back(MatchEvent{{ControlPresentationKind::script,10u}});
+     (void)apply_classic_mod_boss_moment_hook(
+      app->foundation,sreg,agy::ScriptHook::on_keeper_duel,app->state,preview_events,rebirth_fx,true,true);
+    } else {
+     preview_events.push_back(MatchEvent{{ControlPresentationKind::script,50u}});
+     (void)apply_classic_mod_boss_moment_hook(
+      app->foundation,sreg,agy::ScriptHook::on_shot_compare,app->state,preview_events,rebirth_fx,true,true);
+    }
+   } else {
+    (void)apply_classic_mod_boss_moment_hook(
+     app->foundation,sreg,agy::ScriptHook::on_kickoff,app->state,preview_events,rebirth_fx,
+     rebirth_fx && app->extras.selected_campaign_stage()>0u,true);
+   }
   }
   }
   if(render_output){app->paused=app->extras.focus_loss_paused();render_check(*app,*render_output);LocalFree(argv);return 0;}

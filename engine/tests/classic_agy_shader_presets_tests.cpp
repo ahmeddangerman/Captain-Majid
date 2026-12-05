@@ -4210,6 +4210,30 @@ void test_foundation_host_boss_moment_and_lockout() {
 
     CHECK(runtime.render_fx_and_lighting(baseline, vp, crisp));
     CHECK(baseline.pixels != expected_bytes);
+
+    // Mod VM hook pipeline (on_goal, on_keeper_duel) obeys Original lockout & populates Rebirth FX.
+    captain::agy::ScriptHookRegistry hook_reg{};
+    captain::agy::ScriptError script_err{};
+    CHECK(hook_reg.load(captain::agy::boss_moment_archetype_pack(), script_err));
+    captain::ClassicHostFoundationRuntime mod_rt{};
+    CHECK(mod_rt.initialize(cfg));
+    auto prev_goal = std::make_unique<captain::MatchRuntimeState>(*state);
+    auto next_goal = std::make_unique<captain::MatchRuntimeState>(*state);
+    next_goal->session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    std::vector<captain::MatchEvent> no_events{};
+
+    // Original locked: zero FX emitted.
+    captain::apply_classic_mod_boss_moment_step_hooks(
+        mod_rt, &hook_reg, *prev_goal, *next_goal, no_events, false, true);
+    CHECK(!captain::classic_foundation_has_active_fx(mod_rt));
+
+    // Rebirth unlocked: on_goal fires floodlight surge registers cleanly.
+    mod_rt.set_original_rules_locked(false);
+    captain::apply_classic_mod_boss_moment_step_hooks(
+        mod_rt, &hook_reg, *prev_goal, *next_goal, no_events, true, true);
+    CHECK(captain::classic_foundation_has_active_fx(mod_rt));
+    CHECK(mod_rt.ecs().boss_auras().size() > 0u);
+    CHECK(mod_rt.ecs().point_lights().size() > 0u);
 }
 
 } // namespace

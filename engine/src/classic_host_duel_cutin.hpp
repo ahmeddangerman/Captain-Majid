@@ -1083,6 +1083,106 @@ inline void clamp_classic_foundation_fx_transforms_to_pitch(
     }
 }
 
+inline bool classic_foundation_schema_matches_boss_moment(
+    const std::vector<agy::ScriptVariable>& vars) noexcept {
+    const auto expected = agy::boss_moment_script_schema();
+    if (vars.size() != expected.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < expected.size(); ++i) {
+        if (vars[i].name != expected[i].name || vars[i].type != expected[i].type) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool apply_classic_mod_boss_moment_hook(
+    ClassicHostFoundationRuntime& foundation,
+    const agy::ScriptHookRegistry* script_registry,
+    agy::ScriptHook hook,
+    const MatchRuntimeState& state,
+    const std::vector<MatchEvent>& events,
+    bool allow_rebirth_fx,
+    bool is_boss_stage,
+    bool step_once = false) {
+    if (!allow_rebirth_fx || foundation.original_rules_locked() || !foundation.is_initialized() ||
+        script_registry == nullptr || !classic_foundation_schema_matches_boss_moment(script_registry->variables())) {
+        return false;
+    }
+    agy::ScriptContext ctx{};
+    agy::ScriptError err{};
+    if (!agy::make_boss_moment_script_context(ctx, err)) {
+        return false;
+    }
+    agy::populate_boss_moment_inputs(ctx, state, events, is_boss_stage);
+    const agy::ScriptRunResult res = script_registry->run(hook, ctx);
+    if (!res.ok) {
+        return false;
+    }
+    const auto outputs = agy::read_boss_moment_outputs(ctx);
+    if (!outputs.aura.active && !outputs.has_point_light &&
+        outputs.burst_particles == 0u && outputs.environment.flash_alpha <= 0.001f) {
+        return false;
+    }
+    const auto& field = state.session.current.field;
+    const EntityId target_entity = (field.ball_owner >= 1u && field.ball_owner <= 21u)
+        ? (kFieldPlayerEntityBase + static_cast<EntityId>(field.ball_owner))
+        : kBallEntityId;
+    if (!agy::apply_boss_moment_outputs(outputs, foundation.ecs(), target_entity, true)) {
+        return false;
+    }
+    clamp_classic_foundation_fx_transforms_to_pitch(foundation, state, true);
+    if (step_once) {
+        foundation.ecs().step_presentation(0.06f);
+    }
+    return true;
+}
+
+inline void apply_classic_mod_boss_moment_step_hooks(
+    ClassicHostFoundationRuntime& foundation,
+    const agy::ScriptHookRegistry* script_registry,
+    const MatchRuntimeState& previous,
+    const MatchRuntimeState& state,
+    const std::vector<MatchEvent>& events,
+    bool allow_rebirth_fx,
+    bool is_boss_stage) {
+    if (!allow_rebirth_fx || foundation.original_rules_locked() || !foundation.is_initialized() ||
+        script_registry == nullptr) {
+        return;
+    }
+    const bool scored_goal =
+        (state.session.phase == FieldSessionPhase::goal_celebration_pending &&
+         previous.session.phase != FieldSessionPhase::goal_celebration_pending) ||
+        (state.session.score && previous.session.score &&
+         (state.session.score->left_goals != previous.session.score->left_goals ||
+          state.session.score->right_goals != previous.session.score->right_goals));
+    if (scored_goal) {
+        (void)apply_classic_mod_boss_moment_hook(
+            foundation, script_registry, agy::ScriptHook::on_goal,
+            state, events, true, is_boss_stage, false);
+    }
+    bool has_keeper_duel = (state.session.phase == FieldSessionPhase::keeper_presentation_pending);
+    for (const MatchEvent& ev : events) {
+        if (ev.presentation.kind == ControlPresentationKind::script &&
+            (ev.presentation.id == 10u || ev.presentation.id == 12u || ev.presentation.id == 58u)) {
+            has_keeper_duel = true;
+            break;
+        }
+    }
+    if (has_keeper_duel) {
+        (void)apply_classic_mod_boss_moment_hook(
+            foundation, script_registry, agy::ScriptHook::on_keeper_duel,
+            state, events, true, is_boss_stage, false);
+    }
+    if (state.session.phase == FieldSessionPhase::goal_kickoff_pending &&
+        previous.session.phase != FieldSessionPhase::goal_kickoff_pending) {
+        (void)apply_classic_mod_boss_moment_hook(
+            foundation, script_registry, agy::ScriptHook::on_kickoff,
+            state, events, true, is_boss_stage, false);
+    }
+}
+
 inline ClassicBossMomentBannerView build_classic_boss_moment_banner_view(
     const ClassicHostFoundationRuntime& foundation,
     const MatchRuntimeState& state,
