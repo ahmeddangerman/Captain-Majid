@@ -432,6 +432,8 @@ class Editor(QMainWindow):
         self.apply_export_profile_button.clicked.connect(lambda: self.apply_export_profile())
         self.campaign_bracket_button = QPushButton("Campaign Bracket…")
         self.campaign_bracket_button.clicked.connect(lambda: self.open_campaign_bracket_designer())
+        self.merge_csv_button = QPushButton("Merge Arabic CSV…")
+        self.merge_csv_button.clicked.connect(lambda: self.open_arabic_csv_merge_wizard())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -439,6 +441,7 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.export_profile_combo)
         mod_actions.addWidget(self.apply_export_profile_button)
         mod_actions.addWidget(self.campaign_bracket_button)
+        mod_actions.addWidget(self.merge_csv_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -462,6 +465,7 @@ class Editor(QMainWindow):
         self.shortcuts_help_dialog = None
         self.team_kit_dialog = None
         self.campaign_bracket_dialog = None
+        self.arabic_csv_merge_dialog = None
         self.ui_theme = "dark"
         self.ui_font_scale = 100
         self.team_lineup_override = None
@@ -1726,6 +1730,35 @@ class Editor(QMainWindow):
         if show:
             self.campaign_bracket_dialog.exec()
         return self.campaign_bracket_dialog
+
+    def open_arabic_csv_merge_wizard(self,
+                                     base_csv=None,
+                                     external_csv=None,
+                                     *,
+                                     preserve_existing_approved=True,
+                                     show=True):
+        qt_types = studio._qt_types()
+        eff_base = base_csv or (
+            self.last_exported_mod_dir / "arabic_moves_and_ui_review.csv"
+            if self.last_exported_mod_dir and (self.last_exported_mod_dir / "arabic_moves_and_ui_review.csv").is_file()
+            else studio.default_arabic_moves_review_csv_path()
+        )
+
+        def _after_apply(res):
+            if res.get("applied") and res.get("csv_kind") == "moves_review" and self.arabic_review_widget is not None:
+                self.arabic_review_widget.load_csv(Path(res["base_path"]))
+            self.status.setText(res["summary"])
+
+        self.arabic_csv_merge_dialog = qt_types["ArabicCsvMergeWizardDialog"](
+            eff_base,
+            external_csv,
+            preserve_existing_approved=preserve_existing_approved,
+            on_applied=_after_apply,
+            parent=self,
+        )
+        if show:
+            self.arabic_csv_merge_dialog.exec()
+        return self.arabic_csv_merge_dialog
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")

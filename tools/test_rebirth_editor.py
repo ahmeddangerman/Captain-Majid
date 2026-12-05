@@ -1606,6 +1606,36 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_arabic_csv_merge_wizard(self):
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base_rev = root / "arabic_moves_and_ui_review.csv"
+            rows = studio.load_arabic_moves_and_ui_review_csv(kit_dir / "arabic_moves_and_ui_review.csv")
+            studio.save_arabic_moves_and_ui_review_csv(rows, base_rev, create_backup=False)
+            ext_rev = root / "ext_moves.csv"
+            studio.save_arabic_moves_and_ui_review_csv(
+                [{**rows[0], "human_approved_arabic_dub": "الضربة اللولبية الرسمية"}],
+                ext_rev,
+                create_backup=False,
+            )
+
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            mdlg = window.open_arabic_csv_merge_wizard(base_rev, ext_rev, show=False)
+            res = mdlg.merge_widget.apply_merge()
+            self.assertTrue(res["applied"])
+            self.assertIsNotNone(res["backup_path"])
+            updated = studio.load_arabic_moves_and_ui_review_csv(base_rev)
+            self.assertEqual(updated[0]["human_approved_arabic_dub"], "الضربة اللولبية الرسمية")
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

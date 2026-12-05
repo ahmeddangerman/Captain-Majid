@@ -2878,6 +2878,97 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             story_doc = json.loads((out_dir / "story_pack.json").read_text(encoding="utf-8"))
             self.assertEqual(len(story_doc["campaign_bracket"]), 5)
 
+    def test_block67_incremental_arabic_csv_merge_and_encoding_guard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # 1. Encoding & mojibake guard
+            bad_bin = root / "bad_cp1256.csv"
+            bad_bin.write_bytes(b"\xff\xfe\x80\x81")
+            with self.assertRaises(studio.ValidationError):
+                studio.detect_csv_encoding_and_mojibake(bad_bin)
+
+            moji_csv = root / "mojibake.csv"
+            moji_csv.write_bytes("id,english\n1,Ø§Ù„Ø¶Ø±Ø¨Ø©\n".encode("utf-8"))
+            moji_rep = studio.detect_csv_encoding_and_mojibake(moji_csv)
+            self.assertFalse(moji_rep["ok"])
+            self.assertGreaterEqual(len(moji_rep["mojibake_lines"]), 1)
+
+            # 2. Incremental merge on arabic_moves_and_ui_review.csv (preserve vs overwrite + backup)
+            kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+            base_rev = root / "arabic_moves_and_ui_review.csv"
+            orig_rows = studio.load_arabic_moves_and_ui_review_csv(kit_dir / "arabic_moves_and_ui_review.csv")
+            orig_rows[0]["human_approved_arabic_dub"] = "الضربة المعتمدة"
+            studio.save_arabic_moves_and_ui_review_csv(orig_rows, base_rev, create_backup=False)
+            id0 = orig_rows[0]["id"]
+            id1 = orig_rows[1]["id"]
+
+            ext_rev = root / "external_moves.csv"
+            ext_rows = [
+                {**orig_rows[0], "human_approved_arabic_dub": "نسخة ثانية"},
+                {**orig_rows[1], "human_approved_arabic_dub": "الضربة الثانية المعتمدة"},
+            ]
+            studio.save_arabic_moves_and_ui_review_csv(ext_rows, ext_rev, create_backup=False)
+
+            prev = studio.preview_and_merge_arabic_review_csv(
+                base_rev, ext_rev, preserve_existing_approved=True, apply=False
+            )
+            self.assertTrue(prev["ok"])
+            self.assertEqual(prev["changed_count"], 1)
+            self.assertEqual(prev["conflict_count"], 1)
+            self.assertEqual(prev["conflicts"][0]["id"], id0)
+            self.assertEqual(prev["changes"][0]["id"], id1)
+
+            # Apply preserve mode -> creates .studio_backups/ & preserves id0 while applying id1
+            applied_pres = studio.preview_and_merge_arabic_review_csv(
+                base_rev, ext_rev, preserve_existing_approved=True, apply=True
+            )
+            self.assertTrue(applied_pres["applied"])
+            self.assertIsNotNone(applied_pres["backup_path"])
+            self.assertTrue(Path(applied_pres["backup_path"]).is_file())
+            self.assertTrue(base_rev.read_bytes().startswith(b"\xef\xbb\xbf"))
+            after_pres = {r["id"]: r for r in studio.load_arabic_moves_and_ui_review_csv(base_rev)}
+            self.assertEqual(after_pres[id0]["human_approved_arabic_dub"], "الضربة المعتمدة")
+            self.assertEqual(after_pres[id1]["human_approved_arabic_dub"], "الضربة الثانية المعتمدة")
+
+            # Overwrite mode -> updates id0 as well
+            applied_ow = studio.preview_and_merge_arabic_review_csv(
+                base_rev, ext_rev, preserve_existing_approved=False, apply=True
+            )
+            self.assertEqual(applied_ow["changed_count"], 1)
+            after_ow = {r["id"]: r for r in studio.load_arabic_moves_and_ui_review_csv(base_rev)}
+            self.assertEqual(after_ow[id0]["human_approved_arabic_dub"], "نسخة ثانية")
+
+            # 3. Blank override when status=approved + malformed headers block cleanly without modifying base
+            before_bytes = base_rev.read_bytes()
+            bad_status = root / "bad_status.csv"
+            bad_status.write_bytes(
+                (
+                    "id,category,english,japanese,current_arabic_draft,human_approved_arabic_dub,notes,status\n"
+                    f"{id0},shot,Drive,ドライブ,درايف,,missing,approved\n"
+                ).encode("utf-8-sig")
+            )
+            blocked = studio.preview_and_merge_arabic_review_csv(base_rev, bad_status, apply=False)
+            self.assertFalse(blocked["ok"])
+            self.assertEqual(blocked["blocking_errors"][0]["code"], "BLANK_APPROVED_OVERRIDE")
+            with self.assertRaises(studio.ValidationError):
+                studio.preview_and_merge_arabic_review_csv(base_rev, bad_status, apply=True)
+            self.assertEqual(base_rev.read_bytes(), before_bytes)
+
+            # 4. Also supports arabic_dub_template.csv incremental merge
+            base_dub = root / "arabic_dub_template.csv"
+            base_dub.write_bytes((kit_dir / "arabic_dub_template.csv").read_bytes())
+            ext_dub = root / "ext_dub.csv"
+            ext_dub.write_bytes(
+                (
+                    "type_id,role_hint,english,japanese,current_arabic_default,human_arabic_dub,notes\n"
+                    "1,hero,Tsubasa,翼,تسوباسا,كابتن ماجد,approved hero\n"
+                ).encode("utf-8-sig")
+            )
+            dub_merged = studio.preview_and_merge_arabic_review_csv(base_dub, ext_dub, apply=True)
+            self.assertTrue(dub_merged["applied"])
+            self.assertEqual(dub_merged["csv_kind"], "dub_template")
+            self.assertEqual(dub_merged["changed_count"], 1)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4223,6 +4314,30 @@ class QtSmokeTests(unittest.TestCase):
         self.assertTrue(window.lineup_tab.include_rules.isChecked())
         self.assertTrue(window.exporter_tab.bundle_audio_cues.isChecked())
         self.assertEqual(window.exporter_tab.shader_preset_combo.currentData(), "crt_scanlines")
+
+    def test_qt_block67_arabic_csv_merge_wizard(self):
+        window = self.window
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base_rev = root / "arabic_moves_and_ui_review.csv"
+            rows = studio.load_arabic_moves_and_ui_review_csv(kit_dir / "arabic_moves_and_ui_review.csv")
+            studio.save_arabic_moves_and_ui_review_csv(rows, base_rev, create_backup=False)
+            window.arabic_review_tab.review_widget.load_csv(base_rev)
+
+            ext_rev = root / "external.csv"
+            ext_rows = [{**rows[0], "human_approved_arabic_dub": "تصويبة السحاب المعتمدة"}]
+            studio.save_arabic_moves_and_ui_review_csv(ext_rows, ext_rev, create_backup=False)
+
+            dlg = window.open_arabic_csv_merge_wizard(base_rev, ext_rev, show=False)
+            mw = dlg.merge_widget
+            self.assertIsNotNone(mw.last_report)
+            self.assertEqual(mw.last_report["changed_count"], 1)
+            res = mw.apply_merge()
+            self.assertTrue(res["applied"])
+            self.assertIsNotNone(res["backup_path"])
+            reloaded = window.arabic_review_tab.review_widget.rows()
+            self.assertEqual(reloaded[0]["human_approved_arabic_dub"], "تصويبة السحاب المعتمدة")
 
 
 if __name__ == "__main__":

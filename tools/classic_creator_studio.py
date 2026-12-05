@@ -9635,6 +9635,270 @@ def resolve_studio_export_profile(profile_id: str) -> dict[str, Any]:
     return copy.deepcopy(STUDIO_EXPORT_PROFILES[key])
 
 
+_MOJIBAKE_RE = re.compile(r"(?:\ufffd|[ØÙ][^\sA-Za-z0-9]|Ã[©ª«¬­®¯±²³´µ¶·¸¹º»¼½¾¿]|â€[\x98-\x9f™œ])")
+
+
+def detect_csv_encoding_and_mojibake(source: str | Path | bytes) -> dict[str, Any]:
+    """Verify strict UTF-8/UTF-8-BOM CSV bytes without NUL bytes and detect Arabic/Japanese mojibake markers."""
+    if isinstance(source, bytes):
+        raw = source
+        label = "<bytes>"
+    else:
+        path = Path(source)
+        _reject_links(path)
+        _require(path.is_file(), f"CSV file does not exist: {path}")
+        raw = path.read_bytes()
+        label = str(path)
+
+    has_bom = raw.startswith(b"\xef\xbb\xbf")
+    if b"\x00" in raw:
+        raise ValidationError(f"CSV '{label}' contains NUL bytes (likely binary or UTF-16 corrupt export)")
+    try:
+        text = raw.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValidationError(
+            f"CSV '{label}' is not valid UTF-8 / UTF-8-BOM (byte offset {exc.start}): {exc.reason}"
+        ) from exc
+
+    mojibake_lines: list[dict[str, Any]] = []
+    for lno, line in enumerate(text.splitlines(), start=1):
+        if _MOJIBAKE_RE.search(line) or any(0x80 <= ord(ch) <= 0x9F for ch in line):
+            mojibake_lines.append({"line": lno, "sample": line[:96]})
+
+    return {
+        "ok": not mojibake_lines,
+        "label": label,
+        "has_bom": has_bom,
+        "text": text,
+        "mojibake_lines": mojibake_lines,
+    }
+
+
+def _detect_arabic_csv_kind(headers: list[str]) -> str:
+    norm = {str(h or "").strip().lower() for h in headers if h is not None}
+    dub_req = {"type_id", "english", "japanese", "current_arabic_default", "human_arabic_dub"}
+    rev_req = {"id", "category", "english", "japanese", "current_arabic_draft", "human_approved_arabic_dub"}
+    if dub_req <= norm:
+        return "dub_template"
+    if rev_req <= norm:
+        return "moves_review"
+    raise ValidationError(
+        "Unrecognized CSV header columns; expected arabic_dub_template.csv "
+        "(type_id, english, japanese, current_arabic_default, human_arabic_dub) or "
+        "arabic_moves_and_ui_review.csv (id, category, english, japanese, current_arabic_draft, human_approved_arabic_dub)"
+    )
+
+
+def preview_and_merge_arabic_review_csv(base_csv: str | Path,
+                                        external_csv: str | Path,
+                                        *,
+                                        preserve_existing_approved: bool = True,
+                                        apply: bool = False,
+                                        backup_before_write: bool = True,
+                                        strict: bool = False) -> dict[str, Any]:
+    """Safely preview or incrementally merge an external UTF-8/BOM Arabic review CSV with backup & encoding guards."""
+    base_path = Path(base_csv)
+    ext_path = Path(external_csv)
+    base_enc = detect_csv_encoding_and_mojibake(base_path)
+    ext_enc = detect_csv_encoding_and_mojibake(ext_path)
+
+    base_reader = csv.DictReader(io.StringIO(base_enc["text"]))
+    ext_reader = csv.DictReader(io.StringIO(ext_enc["text"]))
+    base_kind = _detect_arabic_csv_kind(list(base_reader.fieldnames or ()))
+    ext_kind = _detect_arabic_csv_kind(list(ext_reader.fieldnames or ()))
+    _require(base_kind == ext_kind, f"CSV schema mismatch: target is {base_kind} but external file is {ext_kind}")
+
+    id_col = "type_id" if base_kind == "dub_template" else "id"
+    target_col = "human_arabic_dub" if base_kind == "dub_template" else "human_approved_arabic_dub"
+    cols = (
+        ("type_id", "role_hint", "english", "japanese", "current_arabic_default", "human_arabic_dub", "notes")
+        if base_kind == "dub_template" else ARABIC_MOVES_UI_REVIEW_COLUMNS
+    )
+
+    def _clean_rows(reader) -> list[dict[str, str]]:
+        out = []
+        for raw in reader:
+            cleaned = {str(k).strip(): str(v or "").strip() for k, v in raw.items() if k is not None}
+            if any(cleaned.values()):
+                out.append(cleaned)
+        return out
+
+    base_rows = _clean_rows(base_reader)
+    ext_rows = _clean_rows(ext_reader)
+
+    blocking_errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+    for ml in ext_enc["mojibake_lines"]:
+        warnings.append({
+            "code": "MOJIBAKE_WARNING",
+            "id": f"line:{ml['line']}",
+            "message": f"Possible encoding/mojibake artifact at line {ml['line']}: {ml['sample']}",
+        })
+    if not ext_enc["has_bom"]:
+        warnings.append({
+            "code": "MISSING_UTF8_BOM",
+            "id": ext_path.name,
+            "message": "External CSV lacks UTF-8 BOM (accepted as UTF-8, output will be normalized to UTF-8-BOM).",
+        })
+
+    ext_by_id: dict[str, dict[str, str]] = {}
+    for idx, row in enumerate(ext_rows, start=1):
+        rid = row.get(id_col, "").strip()
+        if not rid:
+            blocking_errors.append({
+                "code": "MISSING_ROW_ID",
+                "id": f"row:{idx}",
+                "message": f"External CSV row {idx} is missing required '{id_col}'",
+            })
+            continue
+        if rid in ext_by_id:
+            blocking_errors.append({
+                "code": "DUPLICATE_EXTERNAL_ID",
+                "id": rid,
+                "message": f"Duplicate '{id_col}' {rid!r} inside external CSV",
+            })
+            continue
+        status_val = (row.get("status") or row.get("approval_status") or "").strip().lower()
+        incoming_val = row.get(target_col, "").strip()
+        if status_val == "approved" and not incoming_val:
+            blocking_errors.append({
+                "code": "BLANK_APPROVED_OVERRIDE",
+                "id": rid,
+                "message": f"Row {rid!r} is marked status='approved' but '{target_col}' is blank",
+            })
+        if incoming_val and _MOJIBAKE_RE.search(incoming_val):
+            warnings.append({
+                "code": "MOJIBAKE_IN_OVERRIDE",
+                "id": rid,
+                "message": f"Incoming '{target_col}' for {rid!r} contains suspected mojibake ({incoming_val!r})",
+            })
+        if incoming_val and not _ARABIC_SCRIPT_RE.search(incoming_val):
+            blocking_errors.append({
+                "code": "NON_ARABIC_OVERRIDE",
+                "id": rid,
+                "message": f"Incoming '{target_col}' for {rid!r} ({incoming_val!r}) must contain Arabic script",
+            })
+        ext_by_id[rid] = row
+
+    merged_rows: list[dict[str, str]] = []
+    changes: list[dict[str, str]] = []
+    conflicts: list[dict[str, str]] = []
+    unchanged: list[dict[str, str]] = []
+    base_ids: set[str] = set()
+
+    for raw in base_rows:
+        rid = raw.get(id_col, "").strip()
+        base_ids.add(rid)
+        row_out = {c: raw.get(c, "").strip() for c in cols}
+        ext_row = ext_by_id.get(rid)
+        cur_val = row_out.get(target_col, "").strip()
+        if ext_row is None:
+            unchanged.append({"status": "UNCHANGED", "id": rid, "current": cur_val, "incoming": "", "result": cur_val, "note": "Not in external CSV"})
+            merged_rows.append(row_out)
+            continue
+
+        inc_val = ext_row.get(target_col, "").strip()
+        inc_notes = ext_row.get("notes", "").strip()
+        if not inc_val:
+            if inc_notes and not row_out.get("notes", ""):
+                row_out["notes"] = inc_notes
+            unchanged.append({"status": "UNCHANGED", "id": rid, "current": cur_val, "incoming": "", "result": cur_val, "note": "Incoming override empty (kept existing)"})
+            merged_rows.append(row_out)
+            continue
+
+        if inc_val == cur_val:
+            if inc_notes and inc_notes != row_out.get("notes", ""):
+                row_out["notes"] = inc_notes
+            unchanged.append({"status": "UNCHANGED", "id": rid, "current": cur_val, "incoming": inc_val, "result": cur_val, "note": "Already identical"})
+            merged_rows.append(row_out)
+            continue
+
+        if cur_val and preserve_existing_approved:
+            conflicts.append({
+                "status": "CONFLICT_PRESERVED",
+                "id": rid,
+                "current": cur_val,
+                "incoming": inc_val,
+                "result": cur_val,
+                "note": "Preserved existing approved Arabic dub (conflict skipped)",
+            })
+            merged_rows.append(row_out)
+            continue
+
+        row_out[target_col] = inc_val
+        if inc_notes:
+            row_out["notes"] = inc_notes
+        changes.append({
+            "status": "OVERWRITTEN" if cur_val else "CHANGED",
+            "id": rid,
+            "current": cur_val,
+            "incoming": inc_val,
+            "result": inc_val,
+            "note": "Updated approved override" if cur_val else "Filled new approved override",
+        })
+        merged_rows.append(row_out)
+
+    unknown_ids = sorted(rid for rid in ext_by_id if rid not in base_ids)
+    for uid in unknown_ids:
+        warnings.append({
+            "code": "UNKNOWN_EXTERNAL_ID",
+            "id": uid,
+            "message": f"External CSV row {uid!r} is not in base CSV (ignored cleanly)",
+        })
+
+    if strict and blocking_errors:
+        raise ValidationError("; ".join(e["message"] for e in blocking_errors))
+
+    backup_path: str | None = None
+    applied = False
+    if apply:
+        _require(not blocking_errors, "Merge blocked by localization guard: " + "; ".join(e["message"] for e in blocking_errors))
+        if backup_before_write and base_path.is_file():
+            backup_path = str(backup_studio_file(base_path))
+        if base_kind == "dub_template":
+            save_arabic_dub_template_csv(merged_rows, base_path, create_backup=False)
+        else:
+            save_arabic_moves_and_ui_review_csv(merged_rows, base_path, create_backup=False)
+        applied = True
+
+    ok = not blocking_errors
+    summary = (
+        f"CSV Merge [{base_kind}]: {'APPLIED' if applied else ('READY' if ok else 'BLOCKED')} · "
+        f"{len(changes)} change(s), {len(conflicts)} preserved conflict(s), {len(unchanged)} unchanged · "
+        f"{len(blocking_errors)} error(s), {len(warnings)} warning(s)."
+    )
+    lines = [summary]
+    for e in blocking_errors[:20]:
+        lines.append(f"[ERROR:{e['code']}] {e['id']}: {e['message']}")
+    for w in warnings[:20]:
+        lines.append(f"[WARN:{w['code']}] {w['id']}: {w['message']}")
+
+    return {
+        "ok": ok,
+        "applied": applied,
+        "csv_kind": base_kind,
+        "base_path": str(base_path),
+        "external_path": str(ext_path),
+        "has_bom": ext_enc["has_bom"],
+        "preserve_existing_approved": preserve_existing_approved,
+        "changed_count": len(changes),
+        "conflict_count": len(conflicts),
+        "unchanged_count": len(unchanged),
+        "warning_count": len(warnings),
+        "error_count": len(blocking_errors),
+        "unknown_ids": unknown_ids,
+        "changes": changes,
+        "conflicts": conflicts,
+        "unchanged": unchanged,
+        "warnings": warnings,
+        "blocking_errors": blocking_errors,
+        "merged_rows": merged_rows,
+        "backup_path": backup_path,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
 def export_shareable_mod_package(source_dir: str | Path,
                                  out_path: str | Path,
                                  *,
@@ -13280,10 +13544,13 @@ def _qt_types():
             self.export_overrides_button.clicked.connect(lambda: self.export_overrides())
             self.batch_sync_button = QPushButton("Arabic Dub Batch Sync…")
             self.batch_sync_button.clicked.connect(lambda: self.open_batch_sync())
+            self.merge_csv_button = QPushButton("Merge External CSV…")
+            self.merge_csv_button.clicked.connect(lambda: self.open_merge_csv_wizard())
             self.restore_backup_button = QPushButton("Restore Backup…")
             self.restore_backup_button.clicked.connect(lambda: self.restore_backup())
             for btn in (self.load_button, self.save_button, self.save_as_button,
-                        self.export_overrides_button, self.batch_sync_button, self.restore_backup_button):
+                        self.export_overrides_button, self.batch_sync_button,
+                        self.merge_csv_button, self.restore_backup_button):
                 file_row.addWidget(btn)
             outer.addLayout(file_row)
 
@@ -13668,6 +13935,30 @@ def _qt_types():
             self.status_label.setText(f"{prefix} · {base}" if prefix else base)
             self.refresh_readiness()
 
+        def open_merge_csv_wizard(self,
+                                  base_csv: str | Path | None = None,
+                                  external_csv: str | Path | None = None,
+                                  *,
+                                  preserve_existing_approved: bool = True,
+                                  show: bool = True):
+            target_base = base_csv or self.csv_path or default_arabic_moves_review_csv_path()
+
+            def _after_apply(res: dict[str, Any]):
+                if res.get("applied") and res.get("csv_kind") == "moves_review":
+                    self.load_csv(Path(res["base_path"]))
+                    self._update_status(f"Merged +{res['changed_count']} row(s)")
+
+            dlg = ArabicCsvMergeWizardDialog(
+                target_base,
+                external_csv,
+                preserve_existing_approved=preserve_existing_approved,
+                on_applied=_after_apply,
+                parent=self,
+            )
+            if show:
+                dlg.exec()
+            return dlg
+
     class ArabicDubReviewTab(Page):
         """Dedicated Classic Creator Studio tab for side-by-side Arabic moves & UI review."""
 
@@ -13705,6 +13996,19 @@ def _qt_types():
                     target = candidate
             return self.review_widget.open_batch_sync(
                 target, dub_template_path=dub_template_path, dry_run=dry_run, apply=apply
+            )
+
+        def open_merge_csv_wizard(self,
+                                  base_csv=None,
+                                  external_csv=None,
+                                  *,
+                                  preserve_existing_approved: bool = True,
+                                  show: bool = True):
+            return self.review_widget.open_merge_csv_wizard(
+                base_csv=base_csv,
+                external_csv=external_csv,
+                preserve_existing_approved=preserve_existing_approved,
+                show=show,
             )
 
         def refresh(self):
@@ -17418,6 +17722,161 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class ArabicCsvMergeWizardWidget(QWidget):
+        """Safe incremental UTF-8/BOM Arabic Dub & Review CSV merge preview & apply widget."""
+
+        mergeApplied = Signal(dict)
+
+        def __init__(self,
+                     base_csv: str | Path | None = None,
+                     external_csv: str | Path | None = None,
+                     *,
+                     preserve_existing_approved: bool = True,
+                     on_applied=None,
+                     parent=None):
+            super().__init__(parent)
+            self._on_applied = on_applied
+            self.last_report: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+            form = QFormLayout()
+
+            base_row = QHBoxLayout()
+            self.base_csv_edit = QLineEdit(str(base_csv or default_arabic_moves_review_csv_path()))
+            self.browse_base_button = QPushButton("Browse Target…")
+            self.browse_base_button.clicked.connect(lambda: self._browse_file(self.base_csv_edit, "Select Target Arabic CSV"))
+            base_row.addWidget(self.base_csv_edit, 1)
+            base_row.addWidget(self.browse_base_button)
+            form.addRow("Target Studio CSV", base_row)
+
+            ext_row = QHBoxLayout()
+            self.external_csv_edit = QLineEdit(str(external_csv or ""))
+            self.external_csv_edit.setPlaceholderText("Path to external translator UTF-8/UTF-8-BOM CSV…")
+            self.browse_ext_button = QPushButton("Browse External…")
+            self.browse_ext_button.clicked.connect(lambda: self._browse_file(self.external_csv_edit, "Select External Translator CSV"))
+            ext_row.addWidget(self.external_csv_edit, 1)
+            ext_row.addWidget(self.browse_ext_button)
+            form.addRow("External Translator CSV", ext_row)
+            layout.addLayout(form)
+
+            opts = QHBoxLayout()
+            self.preserve_approved_check = QCheckBox("Preserve existing approved Arabic strings (skip conflicting overwrites)")
+            self.preserve_approved_check.setChecked(preserve_existing_approved)
+            self.preview_button = QPushButton("Preview Merge")
+            self.preview_button.clicked.connect(lambda: self.preview_merge())
+            self.apply_button = QPushButton("Apply Merge (Creates Backup)")
+            self.apply_button.clicked.connect(lambda: self.apply_merge())
+            opts.addWidget(self.preserve_approved_check, 1)
+            opts.addWidget(self.preview_button)
+            opts.addWidget(self.apply_button)
+            layout.addLayout(opts)
+
+            self.status_label = QLabel("Select target and external CSVs, then click Preview Merge.")
+            self.status_label.setWordWrap(True)
+            self.status_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            layout.addWidget(self.status_label)
+
+            self.diff_table = QTableWidget(0, 5)
+            self.diff_table.setHorizontalHeaderLabels(["Status", "ID", "Current Approved", "Incoming External", "Note / Guard"])
+            self.diff_table.setColumnWidth(0, 145)
+            self.diff_table.setColumnWidth(1, 140)
+            self.diff_table.setColumnWidth(2, 180)
+            self.diff_table.setColumnWidth(3, 180)
+            self.diff_table.setColumnWidth(4, 240)
+            self.diff_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            layout.addWidget(self.diff_table, 1)
+
+            if base_csv and external_csv and Path(base_csv).is_file() and Path(external_csv).is_file():
+                self.preview_merge()
+
+        def _browse_file(self, target_edit: QLineEdit, title: str):
+            chosen, _ = QFileDialog.getOpenFileName(self, title, target_edit.text() or ".", "CSV (*.csv)")
+            if chosen:
+                target_edit.setText(chosen)
+
+        def _run_merge(self, *, apply: bool) -> dict[str, Any] | None:
+            base = self.base_csv_edit.text().strip()
+            ext = self.external_csv_edit.text().strip()
+            try:
+                res = preview_and_merge_arabic_review_csv(
+                    base,
+                    ext,
+                    preserve_existing_approved=self.preserve_approved_check.isChecked(),
+                    apply=apply,
+                    backup_before_write=True,
+                )
+            except (ValidationError, OSError) as exc:
+                self.status_label.setText(f"BLOCKED: {exc}")
+                self.status_label.setStyleSheet("padding: 6px; border: 1px solid #d9534f; background: #4a1919; color: #ffd8dc;")
+                self.apply_button.setEnabled(False)
+                self.last_report = {"ok": False, "applied": False, "error": str(exc)}
+                return None
+
+            self.last_report = res
+            self.status_label.setText(res["formatted_report"])
+            if not res["ok"]:
+                self.status_label.setStyleSheet("padding: 6px; border: 1px solid #d9534f; background: #4a1919; color: #ffd8dc;")
+            elif res["warnings"] or res["conflicts"]:
+                self.status_label.setStyleSheet("padding: 6px; border: 1px solid #d18f4b; background: #4a2a12; color: #ffe4c4;")
+            else:
+                self.status_label.setStyleSheet("padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
+            self.apply_button.setEnabled(bool(res["ok"]))
+
+            rows_view = list(res["changes"]) + list(res["conflicts"])
+            for err in res["blocking_errors"]:
+                rows_view.append({
+                    "status": f"ERROR:{err['code']}",
+                    "id": err["id"],
+                    "current": "",
+                    "incoming": "",
+                    "note": err["message"],
+                })
+            self.diff_table.setRowCount(len(rows_view))
+            for ridx, item_row in enumerate(rows_view):
+                for cidx, k in enumerate(("status", "id", "current", "incoming", "note")):
+                    cell = QTableWidgetItem(str(item_row.get(k, "")))
+                    if cidx in (2, 3):
+                        cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    self.diff_table.setItem(ridx, cidx, cell)
+
+            if res["applied"]:
+                self.mergeApplied.emit(res)
+                if callable(self._on_applied):
+                    self._on_applied(res)
+            return res
+
+        def preview_merge(self) -> dict[str, Any] | None:
+            return self._run_merge(apply=False)
+
+        def apply_merge(self) -> dict[str, Any] | None:
+            return self._run_merge(apply=True)
+
+    class ArabicCsvMergeWizardDialog(QDialog):
+        """Dialog wrapping ArabicCsvMergeWizardWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     base_csv: str | Path | None = None,
+                     external_csv: str | Path | None = None,
+                     *,
+                     preserve_existing_approved: bool = True,
+                     on_applied=None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Safe Incremental Arabic Dub CSV Merge Wizard")
+            self.resize(940, 560)
+            layout = QVBoxLayout(self)
+            self.merge_widget = ArabicCsvMergeWizardWidget(
+                base_csv,
+                external_csv,
+                preserve_existing_approved=preserve_existing_approved,
+                on_applied=on_applied,
+                parent=self,
+            )
+            layout.addWidget(self.merge_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -17457,6 +17916,7 @@ def _qt_types():
                                             ("Export Shareable Package…", "", self.export_shareable_package),
                                             ("Import Shareable Package…", "", self.import_shareable_package),
                                             ("Arabic Dub Batch Sync…", "", self.open_arabic_dub_batch_sync),
+                                            ("Incremental Arabic CSV Merge Wizard…", "", self.open_arabic_csv_merge_wizard),
                                             ("Story Branch Flowchart…", "", self.open_story_flowchart),
                                             ("Story Cutscene Playtest Simulator…", "", self.open_story_simulator),
                                             ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
@@ -17599,6 +18059,19 @@ def _qt_types():
         def open_arabic_dub_batch_sync(self, mod_pack_dir=None, *, dub_template_path=None, dry_run=False, apply=True):
             return self.arabic_review_tab.open_batch_sync(
                 mod_pack_dir=mod_pack_dir, dub_template_path=dub_template_path, dry_run=dry_run, apply=apply
+            )
+
+        def open_arabic_csv_merge_wizard(self,
+                                         base_csv=None,
+                                         external_csv=None,
+                                         *,
+                                         preserve_existing_approved: bool = True,
+                                         show: bool = True):
+            return self.arabic_review_tab.open_merge_csv_wizard(
+                base_csv=base_csv,
+                external_csv=external_csv,
+                preserve_existing_approved=preserve_existing_approved,
+                show=show,
             )
 
         def open_story_flowchart(self, story_source=None, *, show: bool = True):
@@ -18230,6 +18703,8 @@ def _qt_types():
                  "TeamKitPaletteDialog": TeamKitPaletteDialog,
                  "CampaignBracketWidget": CampaignBracketWidget,
                  "CampaignBracketDialog": CampaignBracketDialog,
+                 "ArabicCsvMergeWizardWidget": ArabicCsvMergeWizardWidget,
+                 "ArabicCsvMergeWizardDialog": ArabicCsvMergeWizardDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
