@@ -176,7 +176,7 @@ void validate_restart_contact(const PhaseSessionState& s) {
  if((caller.caller!=BoundaryRestartCaller::goal_kick && caller.caller!=BoundaryRestartCaller::keeper_outlet && !corner && !foul) ||
     ((corner || foul)?(!caller.cursor624 || (corner && !caller.raw626)):
      (caller.caller==BoundaryRestartCaller::goal_kick &&
-      (caller.cursor624!=std::optional<std::uint8_t>{4} || caller.raw626 || caller.depth627))) ||
+      (caller.cursor624!=std::optional<std::uint8_t>{std::uint8_t{4}} || caller.raw626 || caller.depth627))) ||
     (!shot && s.action->action!=1) || s.saved_ball_flight_flag!=flight_flag ||
     !s.area_ai_target || s.area_ai_target->cell>=240 || s.area_ai_target->cost || !s.shot_flight ||
     s.shot_flight->counter!=(shot?102:corner?77:foul?255:26) || (!shot && s.shot_flight->loose_ball) || s.shot_flight->destination!=s.area_ai_target->cell ||
@@ -235,9 +235,9 @@ void validate_corner_restart(const PhaseSessionState& s) {
     !c.cursor624 || (c.recipient5fc && *c.recipient5fc>21 && *c.recipient5fc!=255))
   throw std::invalid_argument("Corner requires its actual taker, formation and physical scratch");
  if(taker) {
-  const bool first=c.cursor624==std::optional<std::uint8_t>{4};
-  const bool returned=c.raw626 && (*c.cursor624==0 || *c.cursor624==64);
-  if((!first && !returned) ||
+  const bool first=c.cursor624==std::optional<std::uint8_t>{std::uint8_t{4}};
+  const bool returned_cursor=c.raw626 && (*c.cursor624==0 || *c.cursor624==64);
+  if((!first && !returned_cursor) ||
      (p==FieldSessionPhase::restart_taker_poll && f.side))
    throw std::invalid_argument("Corner taker stage has premature confirmation scratch");
   return;
@@ -688,7 +688,7 @@ void validate_boundary_restart_session(const PhaseSessionState& s) {
      (p==FieldSessionPhase::restart_options_done && menu.cursor!=4))
    throw std::invalid_argument("Invalid shared restart options or tactics boundary");
  } else if(p==FieldSessionPhase::restart_position_ready) {
-  if(c.cursor624!=std::optional<std::uint8_t>{4} ||
+  if(c.cursor624!=std::optional<std::uint8_t>{std::uint8_t{4}} ||
      ((c.caller==BoundaryRestartCaller::throw_in || c.caller==BoundaryRestartCaller::goal_kick) &&
       (c.raw626 || c.depth627)))
    throw std::invalid_argument("Restart position must retain the completed options cursor");
@@ -776,7 +776,7 @@ void validate_boundary_restart_session(const PhaseSessionState& s) {
     p==FieldSessionPhase::restart_possession_pending || p==FieldSessionPhase::restart_control_entry ||
     p==FieldSessionPhase::period_end)) {
   const bool received=p==FieldSessionPhase::restart_possession_pending || p==FieldSessionPhase::restart_control_entry;
-  if(c.cursor624!=std::optional<std::uint8_t>{4} || c.raw626 || c.depth627 ||
+  if(c.cursor624!=std::optional<std::uint8_t>{std::uint8_t{4}} || c.raw626 || c.depth627 ||
      (!received && f.ball_owner!=f.side) || (received && (!s.area_ai_target || f.ball_owner!=s.area_ai_target->recipient)))
    throw std::invalid_argument("Invalid goal-kick caller or retained options scratch");
   const bool placed=p!=FieldSessionPhase::restart_position_ready && p!=FieldSessionPhase::restart_formation_ready;
