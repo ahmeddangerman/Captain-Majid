@@ -1100,6 +1100,109 @@ class OfflineStudioIntegrityTests(unittest.TestCase):
         self.assertIn("missing_target_scene", broken_res["broken_targets_hit"])
         self.assertTrue(any("BROKEN_BRANCH_TARGET" in w for w in broken_res["warnings"]))
 
+    def test_block63_team_kit_palette_and_asset_pack_inspector(self) -> None:
+        import struct
+        import zlib
+
+        def _make_png(w: int, h: int, color_type: int = 6) -> bytes:
+            bpp = 4 if color_type == 6 else 3
+            raw_rows = b"".join(b"\x00" + (b"\x20" * (w * bpp)) for _ in range(h))
+
+            def _chunk(tag: bytes, payload: bytes) -> bytes:
+                return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, color_type, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw_rows)) + _chunk(b"IEND", b"")
+
+        # 1. Contrast ratio bounds (black vs white == 21.0, identical == 1.0)
+        self.assertEqual(
+            studio.evaluate_kit_contrast_ratio({"r": 0, "g": 0, "b": 0}, {"r": 255, "g": 255, "b": 255}),
+            21.0,
+        )
+        self.assertEqual(
+            studio.evaluate_kit_contrast_ratio({"r": 30, "g": 90, "b": 200}, {"r": 30, "g": 90, "b": 200}),
+            1.0,
+        )
+
+        # 2. Kit validation: preset passes cleanly; clashing colors emit readability/clash warnings
+        kit_ok = studio.validate_team_kit_palette("nankatsu_blue")
+        self.assertTrue(kit_ok["ok"])
+        self.assertTrue(kit_ok["contrast_ok"])
+        self.assertEqual(kit_ok["warnings"], [])
+
+        kit_clash = studio.validate_team_kit_palette({
+            "preset": "custom",
+            "home_primary": "#1E3A8A",
+            "home_trim": "#203D8E",
+            "away_primary": "#223E92",
+            "away_trim": "#FFFFFF",
+            "gk_primary": "#213B8C",
+            "gk_trim": "#FFFFFF",
+            "emblem_accent": "#FFD166",
+        })
+        self.assertTrue(kit_clash["ok"])
+        self.assertFalse(kit_clash["contrast_ok"])
+        self.assertGreaterEqual(len(kit_clash["warnings"]), 3)
+
+        # 3. Apply kit palette onto imported starter project -> export mod pack -> validate schema & roster_override.json
+        with tempfile.TemporaryDirectory(prefix="captain_b63_kit_assets_") as tmp:
+            work = Path(tmp)
+            kit_dir = work / "kit_ws"
+            out_pack = work / "exported_pack"
+            studio.create_mod_kit_from_template("classic_arabic_dub_kit", kit_dir)
+            project = studio.import_classic_mod_bundle(kit_dir)["project"]
+
+            custom_kit = {
+                "preset": "custom",
+                "home_primary": "#0F4C81",
+                "home_trim": "#FFFFFF",
+                "away_primary": "#B91C1C",
+                "away_trim": "#FDE047",
+                "gk_primary": "#15803D",
+                "gk_trim": "#FFFFFF",
+                "emblem_accent": "#F59E0B",
+            }
+            applied = studio.apply_team_kit_palette_to_project(project, custom_kit)
+            self.assertTrue(applied["ok"])
+            self.assertEqual(applied["team_lineup"]["primary_rgb"], {"r": 15, "g": 76, "b": 129})
+            self.assertEqual(applied["team_lineup"]["secondary_rgb"], {"r": 255, "g": 255, "b": 255})
+
+            studio.export_classic_mod_pack(project, out_pack, kit_dir, team_lineup=applied["team_lineup"])
+            val_rep = validator.validate_pack(out_pack)
+            self.assertTrue(val_rep["valid"], f"Validator rejected kit-palette mod pack: {val_rep}")
+            self.assertEqual(val_rep["errors"], [])
+
+            roster_doc = json.loads((out_pack / "roster_override.json").read_text(encoding="utf-8"))
+            self.assertEqual(roster_doc["teams"][0]["primary_rgb"], {"r": 15, "g": 76, "b": 129})
+            self.assertEqual(roster_doc["teams"][0]["secondary_rgb"], {"r": 255, "g": 255, "b": 255})
+
+            # 4. Sprite & portrait pack health inspector: tile alignment, opaque RGB, corrupt PNG, orphan PNG
+            asset_root = work / "asset_pack_root"
+            (asset_root / "portraits").mkdir(parents=True, exist_ok=True)
+            (asset_root / "sprites").mkdir(parents=True, exist_ok=True)
+            (asset_root / "portraits" / "ok_8x8.png").write_bytes(_make_png(8, 8, color_type=6))
+            (asset_root / "sprites" / "unaligned_7x7.png").write_bytes(_make_png(7, 7, color_type=2))
+            (asset_root / "sprites" / "corrupt.png").write_bytes(b"NOT_A_PNG_FILE")
+            (asset_root / "portraits" / "orphan.png").write_bytes(_make_png(16, 16, color_type=6))
+
+            chars_doc = project.characters.to_dict()
+            chars_doc["characters"][0]["portraits"] = {"neutral": "portraits/ok_8x8.png"}
+            chars_doc["characters"][0]["field_clips"] = {
+                "run": {"frame_ticks": 6, "loop": True, "frames": ["sprites/unaligned_7x7.png", "sprites/corrupt.png"]}
+            }
+            project.characters = studio.CharacterCatalog.from_dict(chars_doc)
+
+            pack_rep = studio.inspect_custom_sprite_portrait_pack(project, asset_root)
+            self.assertFalse(pack_rep["ok"])
+            self.assertGreaterEqual(pack_rep["error_count"], 1)
+            self.assertGreaterEqual(pack_rep["warning_count"], 3)
+            self.assertIn("portraits/orphan.png", pack_rep["orphan_files"])
+            codes = {f["code"] for f in pack_rep["findings"]}
+            self.assertIn("ASSET_CORRUPT_PNG", codes)
+            self.assertIn("TILE_ALIGNMENT_WARN", codes)
+            self.assertIn("OPAQUE_NO_ALPHA_WARN", codes)
+            self.assertIn("ORPHAN_ASSET", codes)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
