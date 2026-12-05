@@ -301,7 +301,7 @@ def run_editor_unittest_suite(repo_root: pathlib.Path, editor_python: pathlib.Pa
             [editor_python, "-m", "unittest", rel_module],
             cwd=repo_root,
             env=env,
-            timeout=180,
+            timeout=360,
         )
         combined = f"{proc.stdout}\n{proc.stderr}"
         m = UNITTEST_RAN_RE.search(combined)

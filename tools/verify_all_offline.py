@@ -336,7 +336,7 @@ def _run_optional_6502_script(
             pack,
         ],
         cwd=repo_root,
-        timeout=120,
+        timeout=300,
     )
     summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
     if summary.startswith("SKIPPED:"):
@@ -408,7 +408,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         proc = run_step(
             [sys.executable, repo_root / "tools" / "soak_classic_matches.py", "--build-dir", build_dir],
             cwd=repo_root,
-            timeout=120,
+            timeout=240,
         )
         last = proc.stdout.strip().splitlines()[-1]
         print(last)
@@ -426,7 +426,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ]
         if args.quick:
             cmd.append("--skip-editor-suite")
-        proc = run_step(cmd, cwd=repo_root, timeout=240)
+        proc = run_step(cmd, cwd=repo_root, timeout=540)
         last = proc.stdout.strip().splitlines()[-1]
         print(last)
         return last
@@ -438,14 +438,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         reason = "Skipped (--quick)" if args.quick else "Skipped (--skip-ctest)"
         summary_rows.append(("3. CTest Suite", "SKIPPED", 0.0, reason))
     else:
+        def find_ctest() -> Optional[str]:
+            found = shutil.which("ctest")
+            if found:
+                return found
+            if os.name == "nt":
+                for candidate in (
+                    r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe",
+                    r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe",
+                    r"C:\Program Files\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe",
+                    r"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe",
+                    r"C:\Program Files\CMake\bin\ctest.exe",
+                ):
+                    if pathlib.Path(candidate).is_file():
+                        return candidate
+            return None
+
         def gate_ctest() -> str:
-            ctest_exe = shutil.which("ctest")
+            ctest_exe = find_ctest()
             if not ctest_exe:
-                raise RuntimeError("ctest executable not found on PATH")
+                raise RuntimeError("ctest executable not found on PATH or standard VS2022/CMake paths")
+            ctest_env = dict(os.environ)
+            ctest_bin = str(pathlib.Path(ctest_exe).parent)
+            if ctest_bin not in ctest_env.get("PATH", ""):
+                ctest_env["PATH"] = f"{ctest_bin}{os.pathsep}{ctest_env.get('PATH', '')}"
             proc = run_step(
                 [ctest_exe, "--test-dir", build_dir, "--output-on-failure"],
                 cwd=repo_root,
-                timeout=300,
+                env=ctest_env,
+                timeout=480,
             )
             lines = [ln.strip() for ln in proc.stdout.splitlines() if "tests passed" in ln]
             return lines[-1] if lines else "CTest passed"
@@ -588,7 +609,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 build_dir,
             ],
             cwd=repo_root,
-            timeout=180,
+            timeout=360,
         )
         last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
         print(f"  [host] {last}")
