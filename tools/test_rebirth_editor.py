@@ -1749,6 +1749,53 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_cross_ref_check_and_draft_snapshot(self):
+        import json
+        try:
+            import classic_creator_studio as studio
+        except ImportError:
+            from tools import classic_creator_studio as studio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "rebirth_xref_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Rebirth XRef", preset_id="classic_mod_kit")
+            tdoc = json.loads((ws / "triggers.json").read_text(encoding="utf-8"))
+            tdoc["rules"].append({
+                "rule_id": "bad_rebirth_rule",
+                "priority": 1,
+                "fire_policy": "once_per_match",
+                "when": {"kind": "match_event", "event": "goal"},
+                "then": [{"kind": "play_cutscene", "scene_id": "missing_rebirth_scene"}],
+            })
+            (ws / "triggers.json").write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            self.assertEqual(window.cross_ref_button.text(), "Cross-Ref Check")
+            self.assertEqual(window.save_draft_button.text(), "Save Draft Snapshot")
+            self.assertEqual(window.restore_draft_button.text(), "Restore Draft Snapshot")
+
+            xref = window.run_cross_reference_check(ws)
+            self.assertFalse(xref["ok"])
+            self.assertIn("DANGLING_TRIGGER_SCENE", window.script_diagnostics.text())
+
+            draft_ws = root / "rebirth_draft_ws"
+            draft_ws.mkdir()
+            window.mod_pack_id.setText("rebirth.draft.snapshot")
+            window.campaign_bracket_stages = list(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+            saved = window.save_draft_snapshot(draft_ws, notes="rebirth wip")
+            self.assertTrue(saved["ok"])
+
+            window.mod_pack_id.setText("wiped.id")
+            window.campaign_bracket_stages = []
+            restored = window.restore_draft_snapshot(draft_ws)
+            self.assertTrue(restored["ok"])
+            self.assertEqual(window.mod_pack_id.text(), "rebirth.draft.snapshot")
+            self.assertEqual(len(window.campaign_bracket_stages), len(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

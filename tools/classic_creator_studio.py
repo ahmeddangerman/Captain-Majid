@@ -10146,6 +10146,13 @@ def audit_and_repair_mod_workspace(mod_dir: str | Path | None = None,
         for bw in brep["warnings"]:
             warnings.append({"code": bw["code"], "source": f"stage:{bw['stage_id']}", "message": bw["message"]})
 
+    # 6. Cross-Layer References (triggers -> scenes/scripts/audio, story choices/BGM, roster moves/stages)
+    cross_ref_report = validate_mod_cross_references(mod_root, project=eff_project)
+    for cf in cross_ref_report["findings"]:
+        bucket = errors if cf["severity"] == "error" else warnings
+        msg = cf["message"] + (f" (Suggestion: {cf['suggestion']})" if cf.get("suggestion") else "")
+        bucket.append({"code": cf["code"], "source": cf["source"], "message": msg})
+
     ok = not errors
     summary = (
         f"Recovery Audit: {'PASS' if ok else 'ISSUES FOUND'} · "
@@ -10168,6 +10175,7 @@ def audit_and_repair_mod_workspace(mod_dir: str | Path | None = None,
         "fix_result": fix_result,
         "dub_readiness": dub_report,
         "asset_health": asset_report,
+        "cross_references": cross_ref_report,
         "summary": summary,
         "formatted_report": "\n".join(lines),
     }
@@ -11342,6 +11350,414 @@ def next_unapproved_arabic_row(
             f"Next Unapproved [{chosen['source']}] {chosen['id']} ({chosen['english']}) · "
             f"{chosen['line_fit']['badge_label']} · {len(candidates)} remaining"
         ),
+    }
+
+
+def validate_mod_cross_references(
+    mod_dir_or_project: StudioProject | str | Path | None = None,
+    *,
+    project: StudioProject | None = None,
+    triggers_doc: dict[str, Any] | None = None,
+    story_doc: dict[str, Any] | None = None,
+    roster_doc: dict[str, Any] | None = None,
+    scripts_doc: dict[str, Any] | None = None,
+    audio_manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate cross-file consistency across triggers, story_pack, roster_override, scripts & audio_manifest."""
+    mod_root: Path | None = None
+    eff_project = project
+    if isinstance(mod_dir_or_project, StudioProject):
+        if eff_project is None:
+            eff_project = mod_dir_or_project
+    elif mod_dir_or_project is not None:
+        mod_root = Path(mod_dir_or_project)
+        _reject_links(mod_root)
+        _require(mod_root.is_dir(), f"Mod directory does not exist: {mod_dir_or_project}")
+
+    findings: list[dict[str, str]] = []
+
+    def _emit(severity: str, code: str, source: str, target: str, message: str, suggestion: str):
+        findings.append({
+            "severity": severity,
+            "code": code,
+            "source": source,
+            "target": target,
+            "message": message,
+            "suggestion": suggestion,
+        })
+
+    def _read_json_if(path: Path | None, label: str) -> dict[str, Any] | None:
+        if path is None or not path.is_file():
+            return None
+        _reject_links(path)
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            _emit("error", "INVALID_CROSS_REF_JSON", label, label, f"Cannot parse {label}: {exc}", f"Fix UTF-8/JSON syntax in {label}.")
+            return None
+        return obj if isinstance(obj, dict) else None
+
+    eff_story = story_doc if story_doc is not None else (
+        _read_json_if(mod_root / "story_pack.json", "story_pack.json") if mod_root else (
+            build_classic_story_pack(eff_project) if eff_project is not None and eff_project.scenes else None
+        )
+    )
+    eff_triggers = triggers_doc if triggers_doc is not None else (
+        _read_json_if(mod_root / "triggers.json", "triggers.json") if mod_root else None
+    )
+    eff_roster = roster_doc if roster_doc is not None else (
+        _read_json_if(mod_root / "roster_override.json", "roster_override.json") if mod_root else None
+    )
+    eff_scripts = scripts_doc if scripts_doc is not None else (
+        _read_json_if(mod_root / "scripts.json", "scripts.json") if mod_root else (
+            eff_project.scripts.to_dict() if eff_project is not None else None
+        )
+    )
+
+    audio_base_dir: Path | None = None
+    eff_audio = audio_manifest
+    if eff_audio is None and mod_root is not None:
+        if (mod_root / "audio_pack" / "audio_manifest.json").is_file():
+            audio_base_dir = mod_root / "audio_pack"
+            eff_audio = _read_json_if(audio_base_dir / "audio_manifest.json", "audio_pack/audio_manifest.json")
+        elif (mod_root / "audio_manifest.json").is_file():
+            audio_base_dir = mod_root
+            eff_audio = _read_json_if(audio_base_dir / "audio_manifest.json", "audio_manifest.json")
+
+    # Build known ID registries
+    valid_scenes: set[str] = set()
+    if isinstance(eff_story, dict):
+        for sc in (eff_story.get("scenes") or ()):
+            if isinstance(sc, dict) and str(sc.get("scene_id", "")).strip():
+                valid_scenes.add(str(sc["scene_id"]).strip())
+    if eff_project is not None and mod_root is None:
+        for sc in eff_project.scenes:
+            sc_id = str(sc.to_dict().get("id", "")).strip()
+            if sc_id:
+                valid_scenes.add(sc_id)
+
+    valid_scripts: set[str] = set()
+    if isinstance(eff_scripts, dict):
+        for sc in (eff_scripts.get("scripts") or ()):
+            if isinstance(sc, dict) and str(sc.get("id", "")).strip():
+                valid_scripts.add(str(sc["id"]).strip())
+
+    standard_audio_cues: set[str] = (
+        {s["cue_id"] for s in CLASSIC_AUDIO_PACK_SLOTS}
+        | set(CLASSIC_AUDIO_CUES)
+        | set(CLASSIC_AUDIO_CUE_ALIASES)
+        | {c[:-4] for c in CLASSIC_AUDIO_CUES if c.endswith("_bgm")}
+    )
+    valid_audio_cues = set(standard_audio_cues)
+    if isinstance(eff_audio, dict) and isinstance(eff_audio.get("track_overrides"), dict):
+        for ck in eff_audio["track_overrides"]:
+            valid_audio_cues.add(str(ck).strip())
+
+    declared_move_ids: set[str] = {str(k) for k in CLASSIC_SPECIAL_MOVE_PREVIEW_PRESETS}
+    declared_move_ids.update(str(i) for i in range(1, 64))
+    if isinstance(eff_roster, dict):
+        for mv in (eff_roster.get("special_moves") or ()):
+            if isinstance(mv, dict) and "move_id" in mv:
+                declared_move_ids.add(str(mv["move_id"]))
+
+    scene_hint = ", ".join(sorted(valid_scenes)[:4]) or "none defined"
+    script_hint = ", ".join(sorted(valid_scripts)[:4]) or "none defined"
+    cue_hint = "home_possession_bgm, halftime_tactics_bgm, referee_whistle_short, keeper_catch"
+
+    # 1. triggers.json -> story_pack.json, scripts.json, audio cues
+    if isinstance(eff_triggers, dict):
+        for ridx, rule in enumerate(eff_triggers.get("rules") or ()):
+            if not isinstance(rule, dict):
+                continue
+            rid = str(rule.get("rule_id") or f"rules[{ridx}]")
+            actions = rule.get("then") if isinstance(rule.get("then"), list) else (
+                rule.get("actions") if isinstance(rule.get("actions"), list) else ()
+            )
+            for aidx, act in enumerate(actions):
+                if not isinstance(act, dict):
+                    continue
+                kind = str(act.get("kind") or "").strip().lower()
+                if kind == "play_cutscene" or act.get("scene_id"):
+                    target_sc = str(act.get("scene_id") or "").strip()
+                    if target_sc and target_sc not in valid_scenes:
+                        _emit(
+                            "error",
+                            "DANGLING_TRIGGER_SCENE",
+                            f"triggers.json/{rid}.then[{aidx}]",
+                            target_sc,
+                            f"Trigger rule '{rid}' points to missing story scene '{target_sc}'",
+                            f"Create scene '{target_sc}' in Scene Builder/story_pack.json or pick an existing scene ({scene_hint}).",
+                        )
+                if kind == "run_script" or act.get("script_id"):
+                    target_scr = str(act.get("script_id") or "").strip()
+                    if target_scr and target_scr not in valid_scripts:
+                        _emit(
+                            "error",
+                            "DANGLING_TRIGGER_SCRIPT",
+                            f"triggers.json/{rid}.then[{aidx}]",
+                            target_scr,
+                            f"Trigger rule '{rid}' points to missing script '{target_scr}'",
+                            f"Add script '{target_scr}' in scripts.json or pick an existing script ({script_hint}).",
+                        )
+                cue_val = str(act.get("cue_id") or act.get("audio_cue") or act.get("bgm_cue") or "").strip()
+                if (kind in ("play_audio", "play_sfx", "play_bgm") or cue_val) and cue_val not in valid_audio_cues:
+                    _emit(
+                        "error",
+                        "UNKNOWN_TRIGGER_AUDIO_CUE",
+                        f"triggers.json/{rid}.then[{aidx}]",
+                        cue_val,
+                        f"Trigger rule '{rid}' references unknown audio cue '{cue_val}'",
+                        f"Use a valid Classic audio cue ({cue_hint}) or add '{cue_val}' to audio_pack/audio_manifest.json.",
+                    )
+
+    # 2. story_pack.json -> choice jumps, entry_scene_id, default_bgm_cue
+    if isinstance(eff_story, dict):
+        story_graph = analyze_story_branch_graph(eff_story)
+        for bt in story_graph.get("broken_targets", ()):
+            _emit(
+                "error",
+                "INVALID_CHOICE_JUMP",
+                f"story_pack.json/{bt.get('scene_id', '')}",
+                str(bt.get("target", "")),
+                f"Story scene '{bt.get('scene_id')}' jumps to missing target scene '{bt.get('target')}'",
+                f"Update next_scene_id to a valid scene ({scene_hint}) or add scene '{bt.get('target')}'.",
+            )
+        entry_sc = str(eff_story.get("entry_scene_id") or "").strip()
+        if entry_sc and valid_scenes and entry_sc not in valid_scenes:
+            _emit(
+                "error",
+                "MISSING_ENTRY_SCENE",
+                "story_pack.json/entry_scene_id",
+                entry_sc,
+                f"Story entry_scene_id '{entry_sc}' does not exist in story scenes",
+                f"Set entry_scene_id to an existing scene ({scene_hint}).",
+            )
+        for sc in (eff_story.get("scenes") or ()):
+            if not isinstance(sc, dict):
+                continue
+            sid = str(sc.get("scene_id") or "")
+            bgm_cue = str(sc.get("default_bgm_cue") or "").strip()
+            if bgm_cue and bgm_cue not in valid_audio_cues:
+                _emit(
+                    "error",
+                    "UNKNOWN_STORY_AUDIO_CUE",
+                    f"story_pack.json/{sid}.default_bgm_cue",
+                    bgm_cue,
+                    f"Scene '{sid}' references unknown default_bgm_cue '{bgm_cue}'",
+                    f"Replace '{bgm_cue}' with a Classic cue ({cue_hint}).",
+                )
+
+    # 3. roster_override.json -> special moves, team captain/ace, stage BGM cues
+    if isinstance(eff_roster, dict):
+        for p_obj in (eff_roster.get("players") or ()):
+            if not isinstance(p_obj, dict):
+                continue
+            aid = p_obj.get("actor_id", "?")
+            for mfield in ("special_move_slot", "special_move_id", "special_move"):
+                if mfield in p_obj and p_obj[mfield] not in (None, "", 0):
+                    mref = str(p_obj[mfield]).strip()
+                    if mref not in declared_move_ids:
+                        _emit(
+                            "error",
+                            "MISSING_SPECIAL_MOVE_REF",
+                            f"roster_override.json/actor_{aid}.{mfield}",
+                            mref,
+                            f"Player actor {aid} references missing special move '{mref}'",
+                            "Use a Classic move ID (1..63) or declare the custom move inside roster_override.json special_moves.",
+                        )
+        for st_obj in (eff_roster.get("stage_overrides") or ()):
+            if not isinstance(st_obj, dict):
+                continue
+            sid = st_obj.get("stage_index", st_obj.get("stage_id", "?"))
+            st_bgm = str(st_obj.get("bgm_track_id") or "").strip()
+            if st_bgm and st_bgm not in valid_audio_cues:
+                _emit(
+                    "error",
+                    "UNKNOWN_STAGE_BGM_CUE",
+                    f"roster_override.json/stage_{sid}.bgm_track_id",
+                    st_bgm,
+                    f"Stage {sid} references unknown BGM cue '{st_bgm}'",
+                    f"Use a valid Classic audio cue ({cue_hint}).",
+                )
+
+    # 4. audio_manifest.json -> CLASSIC_AUDIO_PACK_SLOTS + WAV file existence
+    if isinstance(eff_audio, dict) and isinstance(eff_audio.get("track_overrides"), dict):
+        for cue_id, ov in eff_audio["track_overrides"].items():
+            cid = str(cue_id).strip()
+            if cid not in standard_audio_cues:
+                _emit(
+                    "warning",
+                    "UNKNOWN_AUDIO_MANIFEST_CUE",
+                    f"audio_manifest.json/{cid}",
+                    cid,
+                    f"Audio override cue '{cid}' is outside standard CLASSIC_AUDIO_PACK_SLOTS",
+                    f"Map '{cid}' to a standard slot ({cue_hint}).",
+                )
+            if audio_base_dir is not None and isinstance(ov, dict) and ov.get("path"):
+                wav_rel = str(ov["path"]).strip()
+                try:
+                    wav_target = _safe_pack_member(audio_base_dir.resolve(), wav_rel)
+                    if not wav_target.is_file():
+                        _emit(
+                            "error",
+                            "MISSING_AUDIO_WAV_FILE",
+                            f"audio_manifest.json/{cid}",
+                            wav_rel,
+                            f"Audio cue '{cid}' points to missing WAV file '{wav_rel}'",
+                            f"Place '{wav_rel}' inside audio_pack/ or remove the unused track_overrides entry.",
+                        )
+                except ValidationError as exc:
+                    _emit(
+                        "error",
+                        "UNSAFE_AUDIO_WAV_PATH",
+                        f"audio_manifest.json/{cid}",
+                        wav_rel,
+                        f"Unsafe audio WAV path '{wav_rel}': {exc}",
+                        "Use a plain relative path inside audio_pack/ without '..' or links.",
+                    )
+
+    errors_count = sum(1 for f in findings if f["severity"] == "error")
+    warnings_count = sum(1 for f in findings if f["severity"] == "warning")
+    ok = errors_count == 0
+    summary = (
+        f"Cross-Layer References: {'PASS' if ok else 'ISSUES FOUND'} · "
+        f"{errors_count} error(s), {warnings_count} warning(s)."
+    )
+    lines = [summary]
+    for f in findings:
+        lines.append(f"[{f['severity'].upper()}:{f['code']}] {f['source']} -> {f['message']} | Fix: {f['suggestion']}")
+    return {
+        "ok": ok,
+        "valid": ok,
+        "errors_count": errors_count,
+        "warnings_count": warnings_count,
+        "findings": findings,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def save_studio_draft_snapshot(
+    workspace_dir: str | Path,
+    *,
+    project: StudioProject | None = None,
+    team_lineup: dict[str, Any] | None = None,
+    rules_config: dict[str, Any] | None = None,
+    stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    campaign_bracket: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    shader_preset: str | dict | None = None,
+    audio_routes: dict[str, Any] | None = None,
+    review_rows: list[dict[str, str]] | None = None,
+    source_app: str = "classic_creator_studio",
+    notes: str = "",
+) -> dict[str, Any]:
+    """Explicit opt-in save of unsaved translator/modder draft state into `<workspace>/.studio_backups/draft_session.json`."""
+    ws = Path(workspace_dir)
+    _reject_links(ws)
+    _require(ws.is_dir(), f"Draft workspace directory does not exist: {workspace_dir}")
+
+    bdir = ws / STUDIO_BACKUP_DIR_NAME
+    if bdir.exists():
+        _reject_links(bdir)
+        _require(bdir.is_dir(), f"{bdir} exists and is not a directory")
+    else:
+        bdir.mkdir(parents=True, exist_ok=True)
+    snap_path = bdir / "draft_session.json"
+    _reject_links(snap_path)
+
+    payload = {
+        "schema_version": 1,
+        "kind": "captain_studio_draft_session",
+        "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source_app": str(source_app or "classic_creator_studio"),
+        "project": project.to_dict() if project is not None else None,
+        "team_lineup": copy.deepcopy(team_lineup),
+        "rules_config": copy.deepcopy(rules_config),
+        "stage_overrides": list(stage_overrides) if stage_overrides is not None else None,
+        "campaign_bracket": list(campaign_bracket) if campaign_bracket is not None else None,
+        "shader_preset": copy.deepcopy(shader_preset),
+        "audio_routes": copy.deepcopy(
+            {
+                k: {ak: av for ak, av in v.items() if ak != "wav_bytes"}
+                for k, v in audio_routes.items()
+                if isinstance(v, dict)
+            }
+            if isinstance(audio_routes, dict)
+            else None
+        ),
+        "review_rows": copy.deepcopy(review_rows) if review_rows is not None else None,
+        "notes": str(notes or ""),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    tmp = bdir / f".draft_session.tmp.{os.getpid()}"
+    _reject_links(tmp)
+    try:
+        tmp.write_bytes(raw)
+        tmp.replace(snap_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return {
+        "ok": True,
+        "snapshot_path": str(snap_path),
+        "bytes": len(raw),
+        "saved_utc": payload["saved_utc"],
+        "summary": f"Saved opt-in draft session snapshot ({len(raw)} bytes) to {snap_path.name}.",
+    }
+
+
+def restore_studio_draft_snapshot(workspace_dir: str | Path) -> dict[str, Any]:
+    """Validate and restore an opt-in `<workspace>/.studio_backups/draft_session.json` session cleanly."""
+    ws = Path(workspace_dir)
+    _reject_links(ws)
+    _require(ws.is_dir(), f"Draft workspace directory does not exist: {workspace_dir}")
+    bdir = ws / STUDIO_BACKUP_DIR_NAME
+    _reject_links(bdir)
+    snap_path = bdir / "draft_session.json"
+    _reject_links(snap_path)
+    _require(snap_path.is_file(), f"No draft session snapshot found at {snap_path}")
+
+    doc = strict_json_loads(snap_path.read_bytes(), 8 * 1024 * 1024, 50000, allow_floats=True)
+    _require(isinstance(doc, dict), "Draft snapshot must be a JSON object")
+    _require(doc.get("schema_version") == 1, "Unsupported draft snapshot schema_version")
+    _require(doc.get("kind") == "captain_studio_draft_session", "Invalid draft snapshot kind")
+
+    project_obj = StudioProject.from_dict(doc["project"]) if doc.get("project") is not None else None
+    team_lineup = validate_team_lineup(doc["team_lineup"]) if doc.get("team_lineup") is not None else None
+    rules_config = (
+        normalize_and_clamp_rules_config(doc["rules_config"], strict=False)["rules"]
+        if doc.get("rules_config") is not None
+        else None
+    )
+    stage_overrides = (
+        validate_campaign_stage_overrides(doc["stage_overrides"])
+        if doc.get("stage_overrides") is not None
+        else None
+    )
+    campaign_bracket = (
+        validate_campaign_schedule_graph(doc["campaign_bracket"])["stages"]
+        if isinstance(doc.get("campaign_bracket"), list) and doc["campaign_bracket"]
+        else None
+    )
+    review_rows = doc.get("review_rows")
+    if review_rows is not None:
+        _require(isinstance(review_rows, list), "Draft snapshot review_rows must be a list")
+
+    return {
+        "ok": True,
+        "snapshot_path": str(snap_path),
+        "saved_utc": str(doc.get("saved_utc", "")),
+        "source_app": str(doc.get("source_app", "")),
+        "project": project_obj,
+        "team_lineup": team_lineup,
+        "rules_config": rules_config,
+        "stage_overrides": stage_overrides,
+        "campaign_bracket": campaign_bracket,
+        "shader_preset": doc.get("shader_preset"),
+        "audio_routes": doc.get("audio_routes"),
+        "review_rows": review_rows,
+        "notes": str(doc.get("notes", "")),
+        "summary": f"Restored opt-in draft snapshot ({doc.get('saved_utc', 'unknown')}) from {snap_path.name}.",
     }
 
 
@@ -14273,6 +14689,7 @@ def _qt_types():
             self.host_smoke_button = self.button("Host Smoke Verify", lambda: self.run_host_smoke_verify(), preview_bar)
             self.release_summary_button = self.button("Release Summary (MD)…", lambda: self.generate_release_summary(), preview_bar)
             self.balance_comparator_button = self.button("Balance Pacing Diff", lambda: self.compare_balance_pacing(), preview_bar)
+            self.cross_ref_button = self.button("Cross-Ref Check", lambda: self.run_cross_reference_check(), preview_bar)
             preview_bar.addStretch()
             layout.addLayout(preview_bar)
             self.active_export_profile = None
@@ -14861,6 +15278,25 @@ def _qt_types():
                 rules_config=lineup_tab.rules_config() if lineup_tab is not None else None,
                 team_lineup=lineup_tab.lineup_config() if lineup_tab is not None else None,
                 stage_overrides=lineup_tab.stage_overrides() if lineup_tab is not None else None,
+            )
+            self.report.setPlainText(res["formatted_report"])
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def run_cross_reference_check(self, mod_dir=None):
+            eff_mod = mod_dir or self.last_exported_pack or (
+                self.window.asset_root if (self.window.asset_root / "manifest.json").is_file() else None
+            )
+            routes = self.audio_routes_config()
+            audio_doc = (
+                {"format_version": 1, "pack_name": "Studio Draft", "track_overrides": routes}
+                if routes
+                else None
+            )
+            res = validate_mod_cross_references(
+                eff_mod if (eff_mod and Path(eff_mod).is_dir()) else None,
+                project=self.prepared_project(),
+                audio_manifest=audio_doc,
             )
             self.report.setPlainText(res["formatted_report"])
             self.window.statusBar().showMessage(res["summary"])
@@ -19736,6 +20172,9 @@ def _qt_types():
                                             ("Headless Host Smoke Verify", "", self.run_host_smoke_verify),
                                             ("Generate Mod Release Summary (MD)…", "", self.generate_mod_release_summary),
                                             ("Compare Classic vs Custom Balance Pacing", "", self.compare_mod_balance_pacing),
+                                            ("Validate Cross-Layer References", "", self.run_cross_reference_check),
+                                            ("Save Opt-In Draft Snapshot…", "", self.save_draft_snapshot),
+                                            ("Restore Opt-In Draft Snapshot…", "", self.restore_draft_snapshot),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
@@ -20337,6 +20776,62 @@ def _qt_types():
 
         def compare_mod_balance_pacing(self, mod_dir=None):
             return self.exporter_tab.compare_balance_pacing(mod_dir=mod_dir)
+
+        def run_cross_reference_check(self, mod_dir=None):
+            return self.exporter_tab.run_cross_reference_check(mod_dir=mod_dir)
+
+        def save_draft_snapshot(self, workspace_dir=None, *, notes: str = ""):
+            target = workspace_dir
+            if target is None or isinstance(target, bool):
+                chosen = QFileDialog.getExistingDirectory(self, "Choose workspace folder for opt-in draft snapshot")
+                if not chosen:
+                    return None
+                target = chosen
+            res = save_studio_draft_snapshot(
+                target,
+                project=self.exporter_tab.prepared_project(),
+                team_lineup=self.lineup_tab.lineup_config(),
+                rules_config=self.lineup_tab.rules_config(),
+                stage_overrides=self.lineup_tab.stage_overrides(),
+                campaign_bracket=self.exporter_tab.campaign_bracket_stages or None,
+                shader_preset=self.exporter_tab.shader_preset_combo.currentData() or None,
+                audio_routes=self.exporter_tab.audio_routes_config() or None,
+                review_rows=self.arabic_review_tab.review_widget.rows(),
+                source_app="classic_creator_studio",
+                notes=notes,
+            )
+            self.exporter_tab.report.setPlainText(res["summary"] + f"\nPath: {res['snapshot_path']}")
+            self.statusBar().showMessage(res["summary"])
+            return res
+
+        def restore_draft_snapshot(self, workspace_dir=None):
+            target = workspace_dir
+            if target is None or isinstance(target, bool):
+                chosen = QFileDialog.getExistingDirectory(self, "Choose workspace folder with .studio_backups/draft_session.json")
+                if not chosen:
+                    return None
+                target = chosen
+            restored = restore_studio_draft_snapshot(target)
+            if restored.get("project") is not None:
+                self.load_mod_bundle({
+                    "project": restored["project"],
+                    "team_lineup": restored.get("team_lineup"),
+                    "rules_config": restored.get("rules_config"),
+                    "stage_overrides": restored.get("stage_overrides"),
+                    "campaign_bracket": restored.get("campaign_bracket"),
+                    "shader_preset": restored.get("shader_preset"),
+                    "audio_routes": restored.get("audio_routes"),
+                })
+            if restored.get("review_rows"):
+                rw = self.arabic_review_tab.review_widget
+                rw._rows = [dict(r) for r in restored["review_rows"]]
+                rw._refresh_categories()
+                rw._populate_table()
+                rw._update_status("Restored from draft snapshot")
+                self.arabic_review_tab._refresh_fit_summary()
+            self.exporter_tab.report.setPlainText(restored["summary"] + f"\nPath: {restored['snapshot_path']}")
+            self.statusBar().showMessage(restored["summary"])
+            return restored
 
         def _apply_campaign_bracket_to_window(self, payload: dict[str, Any]):
             self.exporter_tab.campaign_bracket_stages = copy.deepcopy(payload["stages"])

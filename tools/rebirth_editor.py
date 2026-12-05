@@ -445,6 +445,12 @@ class Editor(QMainWindow):
         self.release_summary_button.clicked.connect(lambda: self.generate_release_summary())
         self.balance_comparator_button = QPushButton("Balance Pacing Diff")
         self.balance_comparator_button.clicked.connect(lambda: self.compare_balance_pacing())
+        self.cross_ref_button = QPushButton("Cross-Ref Check")
+        self.cross_ref_button.clicked.connect(lambda: self.run_cross_reference_check())
+        self.save_draft_button = QPushButton("Save Draft Snapshot")
+        self.save_draft_button.clicked.connect(lambda: self.save_draft_snapshot())
+        self.restore_draft_button = QPushButton("Restore Draft Snapshot")
+        self.restore_draft_button.clicked.connect(lambda: self.restore_draft_snapshot())
         mod_actions.addWidget(self.preview_host_combo)
         mod_actions.addWidget(self.preview_lang_combo)
         mod_actions.addWidget(self.preview_scene_combo)
@@ -457,6 +463,9 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.host_smoke_button)
         mod_actions.addWidget(self.release_summary_button)
         mod_actions.addWidget(self.balance_comparator_button)
+        mod_actions.addWidget(self.cross_ref_button)
+        mod_actions.addWidget(self.save_draft_button)
+        mod_actions.addWidget(self.restore_draft_button)
         mod_actions.addStretch()
         mod_actions.addWidget(self.export_mod_button)
         mod_actions.addWidget(self.share_export_button)
@@ -1863,6 +1872,84 @@ class Editor(QMainWindow):
         self.script_diagnostics.setStyleSheet("color: #9e2a2b" if res["alert_count"] > 0 else "color: #16523c")
         self.status.setText(res["summary"])
         return res
+
+    def run_cross_reference_check(self, mod_dir=None):
+        eff_mod = mod_dir or self.last_exported_mod_dir
+        routes, _cues = self.effective_audio_config()
+        audio_doc = (
+            {"format_version": 1, "pack_name": "Rebirth Draft", "track_overrides": routes}
+            if routes
+            else None
+        )
+        res = studio.validate_mod_cross_references(
+            eff_mod if (eff_mod and Path(eff_mod).is_dir()) else None,
+            project=self.build_classic_mod_project(),
+            audio_manifest=audio_doc,
+        )
+        self.script_diagnostics.setText(res["formatted_report"])
+        self.script_diagnostics.setStyleSheet("color: #16523c" if res["ok"] else "color: #9e2a2b")
+        self.status.setText(res["summary"])
+        return res
+
+    def save_draft_snapshot(self, workspace_dir=None, *, notes: str = ""):
+        target = workspace_dir
+        if target is None or isinstance(target, bool):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose workspace folder for opt-in draft snapshot", str(ROOT))
+            if not chosen:
+                return None
+            target = chosen
+        team_lineup, rules_config = self.build_classic_lineup_and_rules()
+        routes, _cues = self.effective_audio_config()
+        res = studio.save_studio_draft_snapshot(
+            target,
+            project=self.build_classic_mod_project(),
+            team_lineup=team_lineup,
+            rules_config=rules_config,
+            stage_overrides=self.build_classic_stage_overrides(),
+            campaign_bracket=self.campaign_bracket_stages or None,
+            shader_preset=self.shader_preset.currentData() or None,
+            audio_routes=routes or None,
+            source_app="rebirth_editor",
+            notes=notes,
+        )
+        self.script_diagnostics.setText(res["summary"])
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(res["summary"])
+        return res
+
+    def restore_draft_snapshot(self, workspace_dir=None):
+        target = workspace_dir
+        if target is None or isinstance(target, bool):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose workspace folder with draft snapshot", str(ROOT))
+            if not chosen:
+                return None
+            target = chosen
+        restored = studio.restore_studio_draft_snapshot(target)
+        project = restored.get("project")
+        if project is not None:
+            mdata = project.manifest.to_dict()
+            self.mod_pack_id.setText(mdata.get("pack_id", "rebirth.classic.mod"))
+            title = mdata.get("title", {})
+            for code in ("en", "ar", "ja"):
+                if title.get(code):
+                    self.prompts[code].setText(title[code])
+            scripts_list = project.scripts.to_dict().get("scripts", [])
+            if scripts_list:
+                self.script_source.setPlainText(scripts_list[0].get("source", ""))
+        if restored.get("team_lineup") is not None:
+            self.team_lineup_override = copy.deepcopy(restored["team_lineup"])
+            self.include_lineup_rules.setChecked(True)
+        if restored.get("rules_config") is not None:
+            self.rules_config_overrides = copy.deepcopy(restored["rules_config"])
+            self.include_lineup_rules.setChecked(True)
+        if restored.get("campaign_bracket") is not None:
+            self.campaign_bracket_stages = copy.deepcopy(restored["campaign_bracket"])
+        if restored.get("audio_routes") is not None:
+            self.audio_routes = copy.deepcopy(restored["audio_routes"])
+        self.script_diagnostics.setText(restored["summary"])
+        self.script_diagnostics.setStyleSheet("color: #16523c")
+        self.status.setText(restored["summary"])
+        return restored
 
     def launch_live_classic_preview(self, *, host=None, language=None, preview_scene=None, dry_run=False, runner=None):
         eff_host = host if isinstance(host, str) and host else (self.preview_host_combo.currentData() or "sdl")

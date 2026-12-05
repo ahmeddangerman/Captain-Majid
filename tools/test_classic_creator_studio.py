@@ -3245,6 +3245,91 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
         self.assertFalse(all_done["found"])
         self.assertEqual(all_done["remaining_count"], 0)
 
+    def test_block77_cross_layer_reference_validator_and_draft_snapshot(self):
+        kit_dir = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+        clean_ref = studio.validate_mod_cross_references(kit_dir)
+        self.assertTrue(clean_ref["ok"], clean_ref["formatted_report"])
+        self.assertEqual(clean_ref["errors_count"], 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "xref_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="XRef Cup", preset_id="classic_mod_kit")
+
+            # Introduce cross-layer dangling trigger, choice jump, audio cue, move & WAV errors
+            tdoc = json.loads((ws / "triggers.json").read_text(encoding="utf-8"))
+            tdoc["rules"].append({
+                "rule_id": "bad_rule",
+                "priority": 10,
+                "fire_policy": "once_per_match",
+                "when": {"kind": "match_event", "event": "goal"},
+                "then": [
+                    {"kind": "play_cutscene", "scene_id": "nonexistent_scene"},
+                    {"kind": "play_audio", "cue_id": "missing_sfx_cue"},
+                ],
+            })
+            (ws / "triggers.json").write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+
+            sdoc = json.loads((ws / "story_pack.json").read_text(encoding="utf-8"))
+            sdoc["scenes"][0]["default_bgm_cue"] = "ghost_bgm_cue"
+            sdoc["scenes"][0]["lines"][0]["choices"][0]["next_scene_id"] = "broken_jump_scene"
+            (ws / "story_pack.json").write_text(json.dumps(sdoc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            rdoc = json.loads((ws / "roster_override.json").read_text(encoding="utf-8"))
+            rdoc["players"][0]["special_move_id"] = "missing_ultra_shot"
+            (ws / "roster_override.json").write_text(json.dumps(rdoc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            adoc = json.loads((ws / "audio_pack" / "audio_manifest.json").read_text(encoding="utf-8"))
+            adoc["track_overrides"]["goal_post_clang"] = {"path": "missing_clang.wav"}
+            (ws / "audio_pack" / "audio_manifest.json").write_text(json.dumps(adoc, indent=2), encoding="utf-8")
+
+            xref = studio.validate_mod_cross_references(ws)
+            self.assertFalse(xref["ok"])
+            codes = {f["code"] for f in xref["findings"]}
+            for expected in (
+                "DANGLING_TRIGGER_SCENE",
+                "UNKNOWN_TRIGGER_AUDIO_CUE",
+                "INVALID_CHOICE_JUMP",
+                "UNKNOWN_STORY_AUDIO_CUE",
+                "MISSING_SPECIAL_MOVE_REF",
+                "MISSING_AUDIO_WAV_FILE",
+            ):
+                self.assertIn(expected, codes)
+            self.assertTrue(all(f["suggestion"] for f in xref["findings"]))
+
+            audit_res = studio.audit_and_repair_mod_workspace(ws, apply_fixes=False)
+            self.assertFalse(audit_res["ok"])
+            self.assertIn("cross_references", audit_res)
+
+            # Opt-in draft session snapshot & restore inside temp dir
+            draft_ws = root / "draft_ws"
+            draft_ws.mkdir()
+            proj = make_project(True)
+            saved = studio.save_studio_draft_snapshot(
+                draft_ws,
+                project=proj,
+                team_lineup=studio.default_team_lineup(),
+                rules_config={"preset": "hard", "halftime_recovery_percent": 75},
+                campaign_bracket=studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES,
+                review_rows=[{"id": "move_tiger_shot", "human_approved_arabic_dub": "تسديدة النمر"}],
+                notes="halfway translation",
+            )
+            self.assertTrue(saved["ok"])
+            snap_file = draft_ws / ".studio_backups" / "draft_session.json"
+            self.assertTrue(snap_file.is_file())
+
+            restored = studio.restore_studio_draft_snapshot(draft_ws)
+            self.assertTrue(restored["ok"])
+            self.assertEqual(restored["rules_config"]["halftime_recovery_percent"], 75)
+            self.assertEqual(len(restored["campaign_bracket"]), len(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
+            self.assertEqual(restored["review_rows"][0]["human_approved_arabic_dub"], "تسديدة النمر")
+            self.assertEqual(restored["notes"], "halfway translation")
+
+            # Corrupt snapshot fails cleanly
+            snap_file.write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(studio.ValidationError):
+                studio.restore_studio_draft_snapshot(draft_ws)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -4781,6 +4866,46 @@ class QtSmokeTests(unittest.TestCase):
             self.assertNotEqual(guided["next_unapproved"]["entry"]["id"], first_id)
             self.assertIsNotNone(guided["export_report"])
             self.assertTrue(studio.inspect_classic_mod_pack(out_dir)["valid"])
+
+    def test_qt_block77_cross_ref_check_and_draft_snapshot_roundtrip(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws = root / "qt_xref_ws"
+            studio.clone_starter_kit_workspace(ws, project_name="Qt XRef", preset_id="classic_mod_kit")
+            tdoc = json.loads((ws / "triggers.json").read_text(encoding="utf-8"))
+            tdoc["rules"].append({
+                "rule_id": "bad_qt_rule",
+                "priority": 5,
+                "fire_policy": "once_per_match",
+                "when": {"kind": "match_event", "event": "kickoff"},
+                "then": [{"kind": "play_cutscene", "scene_id": "missing_qt_scene"}],
+            })
+            (ws / "triggers.json").write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+
+            xref = window.run_cross_reference_check(ws)
+            self.assertFalse(xref["ok"])
+            self.assertIn("DANGLING_TRIGGER_SCENE", window.exporter_tab.report.toPlainText())
+
+            # Opt-in draft snapshot save -> reset -> restore in CreatorStudioWindow
+            draft_ws = root / "qt_draft_ws"
+            draft_ws.mkdir()
+            window.exporter_tab.fields["pack_id"].setText("draft.restore.pack")
+            window.exporter_tab.campaign_bracket_stages = list(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES)
+            first_id = window.arabic_review_tab.review_widget.rows()[0]["id"]
+            window.arabic_review_tab.review_widget.set_row_approval(first_id, "مسودة محفوظة")
+            saved = window.save_draft_snapshot(draft_ws, notes="qt wip")
+            self.assertTrue(saved["ok"])
+
+            window.replace_project(studio.StudioProject.new())
+            window.exporter_tab.campaign_bracket_stages = []
+            window.arabic_review_tab.review_widget.set_row_approval(first_id, "")
+            restored = window.restore_draft_snapshot(draft_ws)
+            self.assertTrue(restored["ok"])
+            self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], "draft.restore.pack")
+            self.assertEqual(len(window.exporter_tab.campaign_bracket_stages), len(studio.CLASSIC_CAMPAIGN_SCHEDULE_TEMPLATES))
+            self.assertEqual(window.arabic_review_tab.review_widget.rows()[0]["human_approved_arabic_dub"], "مسودة محفوظة")
 
 
 if __name__ == "__main__":
