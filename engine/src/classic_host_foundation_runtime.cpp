@@ -1,0 +1,630 @@
+#include "captain/classic_host_foundation_runtime.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstring>
+#include <utility>
+
+namespace captain {
+namespace {
+
+std::uint8_t clamp_u8(float v) noexcept {
+    if (v <= 0.0f) {
+        return 0u;
+    }
+    if (v >= 255.0f) {
+        return 255u;
+    }
+    return static_cast<std::uint8_t>(v + 0.5f);
+}
+
+bool parse_port_u16(std::string_view text, std::uint16_t& out_port) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+    unsigned value = 0u;
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    const auto res = std::from_chars(begin, end, value);
+    if (res.ec != std::errc{} || res.ptr != end || value > 65535u) {
+        return false;
+    }
+    out_port = static_cast<std::uint16_t>(value);
+    return true;
+}
+
+std::string phase_display_name(FieldSessionPhase phase) {
+    switch (phase) {
+        case FieldSessionPhase::field: return "field";
+        case FieldSessionPhase::player_control: return "player_control";
+        case FieldSessionPhase::ball_recovery: return "ball_recovery";
+        case FieldSessionPhase::added_time: return "added_time";
+        case FieldSessionPhase::period_end: return "period_end";
+        case FieldSessionPhase::boundary_restart: return "boundary_restart";
+        case FieldSessionPhase::keeper_interaction: return "keeper_interaction";
+        case FieldSessionPhase::goal_celebration_pending: return "goal_celebration_pending";
+        case FieldSessionPhase::match_result_pending: return "match_result_pending";
+        default: return "phase_" + std::to_string(static_cast<unsigned>(phase));
+    }
+}
+
+bool schema_matches_boss_moment(const std::vector<agy::ScriptVariable>& vars) {
+    const auto expected = agy::boss_moment_script_schema();
+    if (vars.size() != expected.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < expected.size(); ++i) {
+        if (vars[i].name != expected[i].name ||
+            vars[i].type != expected[i].type ||
+            vars[i].minimum != expected[i].minimum ||
+            vars[i].maximum != expected[i].maximum ||
+            vars[i].initial != expected[i].initial ||
+            vars[i].writable != expected[i].writable) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_identity_environment_lighting(const EnvironmentLightingState& env) noexcept {
+    return std::abs(env.ambient_r - 1.0f) <= 0.001f &&
+           std::abs(env.ambient_g - 1.0f) <= 0.001f &&
+           std::abs(env.ambient_b - 1.0f) <= 0.001f &&
+           std::abs(env.ambient_intensity - 1.0f) <= 0.001f &&
+           env.flash_alpha <= 0.001f &&
+           env.vignette_boost <= 0.001f &&
+           env.desaturate <= 0.001f;
+}
+
+bool preset_needs_postprocess(const ClassicShaderPreset& preset) noexcept {
+    return preset.scanline_strength > 0.0f ||
+           preset.mask_strength > 0.0f ||
+           preset.curvature > 0.0f ||
+           preset.bloom_strength > 0.0f ||
+           std::abs(preset.gamma - 2.2f) > 0.001f ||
+           std::abs(preset.saturation - 1.0f) > 0.001f ||
+           std::abs(preset.warmth) > 0.001f ||
+           preset.vignette_strength > 0.0f;
+}
+
+void composite_fx_onto_surface(
+    ClassicRgbaSurface& surface,
+    const ClassicPresentViewport& viewport,
+    const RenderCommandList& cmds,
+    const ClassicShaderPreset& preset) {
+    EnvironmentLightingState env{};
+    std::vector<RenderPointLightPayload> lights;
+    std::vector<RenderParticlePayload> particles;
+    std::vector<RenderBossAuraPayload> auras;
+
+    cmds.for_each([&](const RenderCommand& cmd) {
+        switch (cmd.type) {
+            case RenderCommandType::set_environment_lighting:
+                env = cmd.lighting;
+                break;
+            case RenderCommandType::add_point_light:
+                if (lights.size() < kMaxGpuPointLights) {
+                    lights.push_back(cmd.point_light);
+                }
+                break;
+            case RenderCommandType::draw_particle:
+                particles.push_back(cmd.particle);
+                break;
+            case RenderCommandType::draw_boss_aura:
+                auras.push_back(cmd.boss_aura);
+                break;
+            default:
+                break;
+        }
+    });
+
+    const int vx = viewport.content_width > 0 ? std::max(0, viewport.content_x) : 0;
+    const int vy = viewport.content_height > 0 ? std::max(0, viewport.content_y) : 0;
+    const int vw = viewport.content_width > 0
+        ? std::min(surface.width - vx, viewport.content_width)
+        : surface.width;
+    const int vh = viewport.content_height > 0
+        ? std::min(surface.height - vy, viewport.content_height)
+        : surface.height;
+    if (vw <= 0 || vh <= 0) {
+        return;
+    }
+
+    const float scale_x = viewport.logical_width > 0
+        ? (static_cast<float>(vw) / static_cast<float>(viewport.logical_width))
+        : 1.0f;
+    const float scale_y = viewport.logical_height > 0
+        ? (static_cast<float>(vh) / static_cast<float>(viewport.logical_height))
+        : 1.0f;
+
+    // 1. Boss moment aura concentric highlight rings.
+    for (const RenderBossAuraPayload& aura : auras) {
+        const int cx = vx + static_cast<int>(std::round(aura.x * scale_x));
+        const int cy = vy + static_cast<int>(std::round(aura.y * scale_y));
+        const float pulse = 0.85f + 0.15f * std::sin(aura.phase_sec * aura.pulse_hz * 6.2831853f);
+        const int rad = std::max(4, static_cast<int>(std::round(aura.radius * pulse * scale_x)));
+        ClassicRgbaColor ring = aura.primary;
+        ring.a = clamp_u8(160.0f * std::min(1.0f, aura.intensity));
+        surface.stroke_rect(cx - rad, cy - rad, rad * 2, rad * 2, ring, 1);
+    }
+
+    // 2. 2D ambient tint, radial point lights, desaturate, vignette, and flash.
+    if (!is_identity_environment_lighting(env) || !lights.empty()) {
+        const float inv_w = 1.0f / static_cast<float>(vw);
+        const float inv_h = 1.0f / static_cast<float>(vh);
+        const float amb_r = env.ambient_r * env.ambient_intensity;
+        const float amb_g = env.ambient_g * env.ambient_intensity;
+        const float amb_b = env.ambient_b * env.ambient_intensity;
+
+        for (int y = vy; y < vy + vh; ++y) {
+            const float ny = (static_cast<float>(y - vy) + 0.5f) * inv_h - 0.5f;
+            for (int x = vx; x < vx + vw; ++x) {
+                const ClassicRgbaColor px = surface.get_pixel(x, y);
+                float lr = amb_r;
+                float lg = amb_g;
+                float lb = amb_b;
+
+                for (const RenderPointLightPayload& pl : lights) {
+                    const float lx = static_cast<float>(vx) + pl.x * scale_x;
+                    const float ly = static_cast<float>(vy) + pl.y * scale_y;
+                    const float lrad = pl.radius * scale_x;
+                    if (lrad <= 0.5f || pl.intensity <= 0.0f) {
+                        continue;
+                    }
+                    const float dx = static_cast<float>(x) - lx;
+                    const float dy = static_cast<float>(y) - ly;
+                    const float dist2 = dx * dx + dy * dy;
+                    if (dist2 < lrad * lrad) {
+                        const float falloff = 1.0f - std::sqrt(dist2) / lrad;
+                        const float atten = falloff * falloff * pl.intensity;
+                        lr += pl.r * atten;
+                        lg += pl.g * atten;
+                        lb += pl.b * atten;
+                    }
+                }
+
+                float r = static_cast<float>(px.r) * lr;
+                float g = static_cast<float>(px.g) * lg;
+                float b = static_cast<float>(px.b) * lb;
+
+                if (env.desaturate > 0.001f) {
+                    const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    const float d = std::min(1.0f, env.desaturate);
+                    r = r + (luma - r) * d;
+                    g = g + (luma - g) * d;
+                    b = b + (luma - b) * d;
+                }
+
+                if (env.vignette_boost > 0.001f) {
+                    const float nx = (static_cast<float>(x - vx) + 0.5f) * inv_w - 0.5f;
+                    const float vig = std::max(0.0f, 1.0f - env.vignette_boost * 1.4f * (nx * nx + ny * ny));
+                    r *= vig;
+                    g *= vig;
+                    b *= vig;
+                }
+
+                if (env.flash_alpha > 0.001f) {
+                    const float fa = std::min(1.0f, env.flash_alpha);
+                    r = r * (1.0f - fa) + env.flash_r * 255.0f * fa;
+                    g = g * (1.0f - fa) + env.flash_g * 255.0f * fa;
+                    b = b * (1.0f - fa) + env.flash_b * 255.0f * fa;
+                }
+
+                surface.set_pixel(x, y, ClassicRgbaColor{clamp_u8(r), clamp_u8(g), clamp_u8(b), px.a});
+            }
+        }
+    }
+
+    // 3. Additive / alpha particles.
+    for (const RenderParticlePayload& pt : particles) {
+        const int rad = std::max(1, static_cast<int>(std::round(pt.size_px * 0.5f * scale_x)));
+        const int cx = vx + static_cast<int>(std::round(pt.x * scale_x));
+        const int cy = vy + static_cast<int>(std::round(pt.y * scale_y));
+        const float af = static_cast<float>(pt.color.a) / 255.0f;
+        for (int dy = -rad; dy <= rad; ++dy) {
+            const int py = cy + dy;
+            if (py < vy || py >= vy + vh) {
+                continue;
+            }
+            for (int dx = -rad; dx <= rad; ++dx) {
+                const int px_coord = cx + dx;
+                if (px_coord < vx || px_coord >= vx + vw) {
+                    continue;
+                }
+                if (pt.additive) {
+                    const ClassicRgbaColor dst = surface.get_pixel(px_coord, py);
+                    surface.set_pixel(px_coord, py, ClassicRgbaColor{
+                        clamp_u8(static_cast<float>(dst.r) + static_cast<float>(pt.color.r) * af),
+                        clamp_u8(static_cast<float>(dst.g) + static_cast<float>(pt.color.g) * af),
+                        clamp_u8(static_cast<float>(dst.b) + static_cast<float>(pt.color.b) * af),
+                        dst.a
+                    });
+                } else {
+                    surface.blend_pixel(px_coord, py, pt.color);
+                }
+            }
+        }
+    }
+
+    // 4. Optional software shader post-process pass.
+    if (preset_needs_postprocess(preset)) {
+        const std::vector<std::uint8_t> src_rgba = surface.to_rgba_bytes(false);
+        const std::vector<std::uint8_t> dst_rgba = apply_software_postprocess_rgba(
+            src_rgba, surface.width, surface.height, surface.width, surface.height, preset);
+        const std::size_t pixel_count =
+            static_cast<std::size_t>(surface.width) * static_cast<std::size_t>(surface.height);
+        if (surface.format == ClassicPixelFormat::rgba8888) {
+            std::memcpy(surface.data(), dst_rgba.data(), pixel_count * 4u);
+        } else {
+            for (std::size_t i = 0u; i < pixel_count; ++i) {
+                std::uint8_t* p = surface.data() + i * 4u;
+                p[0] = dst_rgba[i * 4u + 2u];
+                p[1] = dst_rgba[i * 4u + 1u];
+                p[2] = dst_rgba[i * 4u + 0u];
+                p[3] = dst_rgba[i * 4u + 3u];
+            }
+        }
+    }
+}
+
+} // namespace
+
+bool parse_classic_foundation_renderer_mode(
+    std::string_view text,
+    ClassicFoundationRendererMode& out_mode) noexcept {
+    if (text == "sw" || text == "software") {
+        out_mode = ClassicFoundationRendererMode::sw;
+        return true;
+    }
+    if (text == "gl" || text == "opengl" || text == "opengl33") {
+        out_mode = ClassicFoundationRendererMode::gl;
+        return true;
+    }
+    if (text == "auto") {
+        out_mode = ClassicFoundationRendererMode::auto_select;
+        return true;
+    }
+    return false;
+}
+
+std::string_view classic_foundation_renderer_mode_name(
+    ClassicFoundationRendererMode mode) noexcept {
+    switch (mode) {
+        case ClassicFoundationRendererMode::sw: return "sw";
+        case ClassicFoundationRendererMode::gl: return "gl";
+        case ClassicFoundationRendererMode::auto_select: return "auto";
+    }
+    return "sw";
+}
+
+bool parse_classic_foundation_cli_tokens(
+    const std::vector<std::string>& args,
+    ClassicFoundationHostConfig& inout_config,
+    std::string& out_error) {
+    ClassicFoundationHostConfig candidate = inout_config;
+    for (std::size_t i = 0u; i < args.size(); ++i) {
+        const std::string_view tok = args[i];
+        if (tok == "--supervisory-port") {
+            if (i + 1u >= args.size()) {
+                out_error = "Missing value after --supervisory-port";
+                return false;
+            }
+            std::uint16_t port = 0u;
+            if (!parse_port_u16(args[++i], port)) {
+                out_error = "Invalid --supervisory-port value (expected 0..65535)";
+                return false;
+            }
+            candidate.supervisory_port = port;
+        } else if (tok.rfind("--supervisory-port=", 0u) == 0u) {
+            std::uint16_t port = 0u;
+            if (!parse_port_u16(tok.substr(19u), port)) {
+                out_error = "Invalid --supervisory-port value (expected 0..65535)";
+                return false;
+            }
+            candidate.supervisory_port = port;
+        } else if (tok == "--renderer") {
+            if (i + 1u >= args.size()) {
+                out_error = "Missing value after --renderer";
+                return false;
+            }
+            ClassicFoundationRendererMode mode = ClassicFoundationRendererMode::sw;
+            if (!parse_classic_foundation_renderer_mode(args[++i], mode)) {
+                out_error = "Invalid --renderer value (expected sw|gl|auto)";
+                return false;
+            }
+            candidate.renderer_mode = mode;
+        } else if (tok.rfind("--renderer=", 0u) == 0u) {
+            ClassicFoundationRendererMode mode = ClassicFoundationRendererMode::sw;
+            if (!parse_classic_foundation_renderer_mode(tok.substr(11u), mode)) {
+                out_error = "Invalid --renderer value (expected sw|gl|auto)";
+                return false;
+            }
+            candidate.renderer_mode = mode;
+        }
+    }
+    inout_config = candidate;
+    out_error.clear();
+    return true;
+}
+
+bool parse_classic_foundation_cli_args(
+    int argc,
+    const char* const* argv,
+    ClassicFoundationHostConfig& inout_config,
+    std::string& out_error) {
+    std::vector<std::string> tokens;
+    if (argc > 1 && argv != nullptr) {
+        tokens.reserve(static_cast<std::size_t>(argc - 1));
+        for (int i = 1; i < argc; ++i) {
+            tokens.emplace_back(argv[i] != nullptr ? argv[i] : "");
+        }
+    }
+    return parse_classic_foundation_cli_tokens(tokens, inout_config, out_error);
+}
+
+ClassicHostFoundationRuntime::~ClassicHostFoundationRuntime() {
+    shutdown();
+}
+
+bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig& config) {
+    shutdown();
+    if (config.canvas_width <= 0 || config.canvas_height <= 0 ||
+        config.frame_scratch_bytes == 0u || config.match_persistent_bytes == 0u) {
+        return false;
+    }
+
+    config_ = config;
+    persistent_arena_ = MatchPersistentArena(config.match_persistent_bytes);
+    frame_scratch_ = FrameScratchArena(config.frame_scratch_bytes);
+    ecs_.reset();
+    active_shader_ = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    const RenderBackendKind preferred =
+        (config.renderer_mode == ClassicFoundationRendererMode::gl ||
+         config.renderer_mode == ClassicFoundationRendererMode::auto_select)
+            ? RenderBackendKind::opengl_33_core
+            : RenderBackendKind::software_reference;
+
+    backend_ = create_render_backend(preferred);
+    if (!backend_ || !backend_->initialize(config.canvas_width, config.canvas_height, config.pixel_format)) {
+        shutdown();
+        return false;
+    }
+
+    if (config.supervisory_port.has_value()) {
+        supervisory_ = std::make_unique<SupervisoryBridge>(
+            *config.supervisory_port, config.original_rules_locked);
+        if (!supervisory_->start()) {
+            shutdown();
+            return false;
+        }
+    }
+
+    initialized_ = true;
+    frame_active_ = false;
+    last_rebirth_fx_allowed_ = !config.original_rules_locked;
+    return true;
+}
+
+void ClassicHostFoundationRuntime::shutdown() noexcept {
+    if (supervisory_) {
+        supervisory_->stop();
+        supervisory_.reset();
+    }
+    backend_.reset();
+    ecs_.reset();
+    persistent_arena_.reset_match();
+    frame_scratch_.reset();
+    initialized_ = false;
+    frame_active_ = false;
+}
+
+void ClassicHostFoundationRuntime::begin_frame() noexcept {
+    if (!initialized_) {
+        return;
+    }
+    frame_scratch_.begin_frame();
+    frame_active_ = true;
+}
+
+void ClassicHostFoundationRuntime::end_frame(double measured_fps) {
+    if (!initialized_) {
+        return;
+    }
+    if (frame_active_) {
+        frame_scratch_.end_frame();
+        frame_active_ = false;
+    }
+    last_fps_ = measured_fps;
+    if (supervisory_) {
+        supervisory_->update_telemetry(current_telemetry_snapshot());
+    }
+}
+
+bool ClassicHostFoundationRuntime::cache_match_content(const MatchContent& content) noexcept {
+    if (!initialized_) {
+        return false;
+    }
+    return persistent_arena_.build_stage_slice_cache(content) != nullptr;
+}
+
+bool ClassicHostFoundationRuntime::resolve_cached_stage_content(
+    std::uint8_t stage,
+    const MatchContent& template_content,
+    MatchContent& out_content) const {
+    if (!initialized_) {
+        return false;
+    }
+    return persistent_arena_.populate_stage_match_content(stage, template_content, out_content);
+}
+
+void ClassicHostFoundationRuntime::consume_match_step(
+    const MatchRuntimeState& state,
+    const MatchStepResult& step_result,
+    const agy::ScriptHookRegistry* script_registry,
+    bool allow_rebirth_fx,
+    float dt_sec,
+    bool is_boss_stage) {
+    if (!initialized_) {
+        return;
+    }
+    last_rebirth_fx_allowed_ = allow_rebirth_fx && !config_.original_rules_locked;
+    last_phase_id_ = static_cast<std::uint16_t>(state.session.phase);
+    last_phase_name_ = phase_display_name(state.session.phase);
+    last_match_clock_ = state.session.current.clock.remaining;
+    if (state.session.score.has_value()) {
+        last_home_goals_ = state.session.score->left_goals;
+        last_away_goals_ = state.session.score->right_goals;
+    } else {
+        last_home_goals_ = 0u;
+        last_away_goals_ = 0u;
+    }
+
+    ecs_.sync_from_simulation(state, step_result.events, dt_sec, last_rebirth_fx_allowed_);
+
+    if (last_rebirth_fx_allowed_ &&
+        script_registry != nullptr &&
+        schema_matches_boss_moment(script_registry->variables())) {
+        agy::ScriptContext ctx;
+        agy::ScriptError err;
+        if (agy::make_boss_moment_script_context(ctx, err)) {
+            agy::populate_boss_moment_inputs(ctx, state, step_result.events, is_boss_stage);
+            const agy::ScriptRunResult res = script_registry->run(agy::ScriptHook::on_shot_compare, ctx);
+            if (res.ok) {
+                const auto outputs = agy::read_boss_moment_outputs(ctx);
+                const EntityId target_entity =
+                    (state.session.current.field.ball_owner >= 1u &&
+                     state.session.current.field.ball_owner <= 21u)
+                        ? (kFieldPlayerEntityBase +
+                           static_cast<EntityId>(state.session.current.field.ball_owner))
+                        : kBallEntityId;
+                agy::apply_boss_moment_outputs(outputs, ecs_, target_entity, true);
+            }
+        }
+    }
+}
+
+std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
+    if (!initialized_ || !supervisory_) {
+        return 0u;
+    }
+    supervisory_->set_original_rules_locked(config_.original_rules_locked);
+    supervisory_->update_telemetry(current_telemetry_snapshot());
+    supervisory_->poll();
+    const std::vector<SupervisoryCommand> cmds = supervisory_->drain_commands();
+    for (const SupervisoryCommand& cmd : cmds) {
+        apply_supervisory_command(
+            cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked);
+    }
+    return cmds.size();
+}
+
+bool ClassicHostFoundationRuntime::render_fx_and_lighting(
+    ClassicRgbaSurface& target_surface,
+    const ClassicPresentViewport& viewport,
+    const ClassicShaderPreset& preset) {
+    if (!initialized_ || target_surface.empty()) {
+        return false;
+    }
+
+    try {
+        validate_classic_shader_preset(preset);
+    } catch (...) {
+        return false;
+    }
+    active_shader_ = preset;
+
+    const EnvironmentLightingState env = ecs_.active_environment_lighting();
+    const bool has_fx =
+        !is_identity_environment_lighting(env) ||
+        ecs_.point_lights().size() > 0u ||
+        ecs_.particles().size() > 0u ||
+        ecs_.boss_auras().size() > 0u;
+    const bool has_shader = preset_needs_postprocess(preset);
+
+    if (!has_fx && !has_shader && active_backend_kind() == RenderBackendKind::software_reference) {
+        // Zero pixel modification in crisp Software baseline so --render-check matches 100%.
+        return true;
+    }
+
+    if (backend_) {
+        const auto caps = backend_->capabilities();
+        if (backend_->present_surface() == nullptr ||
+            backend_->present_surface()->width != target_surface.width ||
+            backend_->present_surface()->height != target_surface.height) {
+            backend_->resize(target_surface.width, target_surface.height);
+        }
+        if (caps.active_kind == RenderBackendKind::opengl_33_core) {
+            backend_->set_shader_preset(preset);
+        }
+    }
+
+    RenderCommandList cmds(frame_scratch_);
+    populate_render_commands(ecs_, cmds, target_surface.width, target_surface.height);
+    cmds.push_shader_params(preset);
+
+    if (backend_ && backend_->kind() == RenderBackendKind::opengl_33_core) {
+        backend_->execute(cmds);
+    }
+
+    composite_fx_onto_surface(target_surface, viewport, cmds, preset);
+    return true;
+}
+
+void ClassicHostFoundationRuntime::set_original_rules_locked(bool locked) noexcept {
+    config_.original_rules_locked = locked;
+    if (supervisory_) {
+        supervisory_->set_original_rules_locked(locked);
+    }
+}
+
+bool ClassicHostFoundationRuntime::is_supervisory_running() const noexcept {
+    return supervisory_ && supervisory_->is_running();
+}
+
+std::uint16_t ClassicHostFoundationRuntime::supervisory_bound_port() const noexcept {
+    return supervisory_ ? supervisory_->bound_port() : 0u;
+}
+
+RenderBackendKind ClassicHostFoundationRuntime::active_backend_kind() const noexcept {
+    return backend_ ? backend_->kind() : RenderBackendKind::software_reference;
+}
+
+RenderBackendCapabilities ClassicHostFoundationRuntime::backend_capabilities() const {
+    if (!backend_) {
+        return RenderBackendCapabilities{};
+    }
+    return backend_->capabilities();
+}
+
+const MatchStageSliceCache* ClassicHostFoundationRuntime::stage_cache() const noexcept {
+    return persistent_arena_.stage_cache();
+}
+
+SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_snapshot() const {
+    SupervisoryTelemetrySnapshot snap;
+    const FrameScratchTelemetry fs = frame_scratch_.telemetry();
+    snap.frame_index = fs.frame_index;
+    snap.fps = last_fps_;
+    snap.match_phase_id = last_phase_id_;
+    snap.match_phase_name = last_phase_name_;
+    snap.match_clock = last_match_clock_;
+    snap.home_goals = last_home_goals_;
+    snap.away_goals = last_away_goals_;
+    snap.original_rules_locked = config_.original_rules_locked;
+    snap.active_backend = active_backend_kind();
+    snap.active_shader = active_shader_.name;
+    snap.frame_scratch = fs;
+    snap.match_persistent = persistent_arena_.telemetry();
+    const MatchStageSliceCache* cache = persistent_arena_.stage_cache();
+    snap.cached_stage_slices = cache != nullptr ? cache->populated_stage_count : 0u;
+    snap.ecs_transforms = ecs_.transforms().size();
+    snap.ecs_point_lights = ecs_.point_lights().size();
+    snap.ecs_emitters = ecs_.emitters().size();
+    snap.ecs_particles = ecs_.particles().size();
+    snap.ecs_boss_auras = ecs_.boss_auras().size();
+    return snap;
+}
+
+} // namespace captain

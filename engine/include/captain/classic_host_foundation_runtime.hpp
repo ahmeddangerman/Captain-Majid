@@ -1,0 +1,142 @@
+#pragma once
+
+#include "captain/boss_moment_bindings.hpp"
+#include "captain/classic_agy_script_vm.hpp"
+#include "captain/classic_agy_shader_presets.hpp"
+#include "captain/classic_agy_sprite_pack.hpp"
+#include "captain/match_runtime.hpp"
+#include "captain/memory_arena.hpp"
+#include "captain/presentation_ecs.hpp"
+#include "captain/render_backend.hpp"
+#include "captain/supervisory_bridge.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace captain {
+
+enum class ClassicFoundationRendererMode : std::uint8_t {
+    sw = 0,
+    gl = 1,
+    auto_select = 2
+};
+
+bool parse_classic_foundation_renderer_mode(
+    std::string_view text,
+    ClassicFoundationRendererMode& out_mode) noexcept;
+
+std::string_view classic_foundation_renderer_mode_name(
+    ClassicFoundationRendererMode mode) noexcept;
+
+struct ClassicFoundationHostConfig {
+    ClassicFoundationRendererMode renderer_mode = ClassicFoundationRendererMode::sw;
+    std::optional<std::uint16_t> supervisory_port{};
+    bool original_rules_locked = true;
+    int canvas_width = classic_base_width_4_3;
+    int canvas_height = classic_base_height;
+    ClassicPixelFormat pixel_format = ClassicPixelFormat::rgba8888;
+    std::size_t frame_scratch_bytes = kDefaultFrameScratchBytes;
+    std::size_t match_persistent_bytes = kDefaultMatchPersistentBytes;
+};
+
+// Parses `--supervisory-port <0..65535>` and `--renderer sw|gl|auto` while leaving
+// unrelated host CLI flags untouched. Atomic on validation error.
+bool parse_classic_foundation_cli_tokens(
+    const std::vector<std::string>& args,
+    ClassicFoundationHostConfig& inout_config,
+    std::string& out_error);
+
+bool parse_classic_foundation_cli_args(
+    int argc,
+    const char* const* argv,
+    ClassicFoundationHostConfig& inout_config,
+    std::string& out_error);
+
+// Unified additive host adapter connecting Wave 1 Arenas, SoA Presentation ECS,
+// Software/GL33 Render Backends, Supervisory JSON-RPC Bridge, and Rebirth
+// Boss-Moment Script VM bindings without mutating Classic simulation state.
+class ClassicHostFoundationRuntime {
+public:
+    ClassicHostFoundationRuntime() = default;
+    ~ClassicHostFoundationRuntime();
+
+    ClassicHostFoundationRuntime(const ClassicHostFoundationRuntime&) = delete;
+    ClassicHostFoundationRuntime& operator=(const ClassicHostFoundationRuntime&) = delete;
+
+    bool initialize(const ClassicFoundationHostConfig& config);
+    void shutdown() noexcept;
+
+    void begin_frame() noexcept;
+    void end_frame(double measured_fps = 60.0);
+
+    bool cache_match_content(const MatchContent& content) noexcept;
+    bool resolve_cached_stage_content(
+        std::uint8_t stage,
+        const MatchContent& template_content,
+        MatchContent& out_content) const;
+
+    // Strictly read-only consumer of MatchRuntimeState and MatchStepResult.
+    void consume_match_step(
+        const MatchRuntimeState& state,
+        const MatchStepResult& step_result,
+        const agy::ScriptHookRegistry* script_registry,
+        bool allow_rebirth_fx,
+        float dt_sec,
+        bool is_boss_stage = false);
+
+    // Polls localhost JSON-RPC supervisory bridge and applies allowed presentation
+    // commands (locked out when original_rules_locked is true). Returns drained count.
+    std::size_t poll_supervisory();
+
+    // Applies active presentation FX/lighting/particles/shader onto target_surface.
+    // Preserves target_surface byte-for-byte when in crisp Software mode with no active FX.
+    bool render_fx_and_lighting(
+        ClassicRgbaSurface& target_surface,
+        const ClassicPresentViewport& viewport,
+        const ClassicShaderPreset& preset);
+
+    void set_original_rules_locked(bool locked) noexcept;
+    bool original_rules_locked() const noexcept { return config_.original_rules_locked; }
+
+    bool is_initialized() const noexcept { return initialized_; }
+    bool is_supervisory_running() const noexcept;
+    std::uint16_t supervisory_bound_port() const noexcept;
+
+    RenderBackendKind active_backend_kind() const noexcept;
+    RenderBackendCapabilities backend_capabilities() const;
+
+    const MatchStageSliceCache* stage_cache() const noexcept;
+    const FrameScratchArena& frame_scratch() const noexcept { return frame_scratch_; }
+    const MatchPersistentArena& persistent_arena() const noexcept { return persistent_arena_; }
+    const PresentationEcsWorld& ecs() const noexcept { return ecs_; }
+    PresentationEcsWorld& ecs() noexcept { return ecs_; }
+    const ClassicShaderPreset& active_shader() const noexcept { return active_shader_; }
+    SupervisoryBridge* supervisory_bridge() noexcept { return supervisory_.get(); }
+    SupervisoryTelemetrySnapshot current_telemetry_snapshot() const;
+
+private:
+    ClassicFoundationHostConfig config_{};
+    MatchPersistentArena persistent_arena_{kDefaultMatchPersistentBytes};
+    FrameScratchArena frame_scratch_{kDefaultFrameScratchBytes};
+    PresentationEcsWorld ecs_{};
+    std::unique_ptr<IRenderBackend> backend_{};
+    std::unique_ptr<SupervisoryBridge> supervisory_{};
+    ClassicShaderPreset active_shader_{};
+
+    bool initialized_ = false;
+    bool frame_active_ = false;
+    bool last_rebirth_fx_allowed_ = false;
+    double last_fps_ = 60.0;
+    std::uint16_t last_phase_id_ = 0u;
+    std::string last_phase_name_{"field"};
+    std::uint16_t last_match_clock_ = 0u;
+    std::uint8_t last_home_goals_ = 0u;
+    std::uint8_t last_away_goals_ = 0u;
+};
+
+} // namespace captain
