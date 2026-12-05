@@ -3,8 +3,72 @@
 #include <cassert>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
+
+namespace {
+void test_lifecycle_client_isolation_and_held_keys() {
+ using namespace captain;
+ // 1. Live lifecycle matches clear held/pressed buttons on non-interactive field-encounter numeric phases
+ //    (e.g. holding Right across control_ready -> field_attack_prepared), while !lifecycle preserves legacy test behavior.
+ auto live=std::make_unique<MatchRuntimeState>();
+ live->last_sequence=41;live->mode=MatchTimingMode::provisional_demo;
+ live->session.lifecycle=ClassicMatchLifecycleContext{};
+ for(const auto phase : {FieldSessionPhase::field_defense_menu, FieldSessionPhase::field_attack_prepared,
+     FieldSessionPhase::field_contact_ready, FieldSessionPhase::field_contact_prepared,
+     FieldSessionPhase::field_contact_compared, FieldSessionPhase::field_prefix_done,
+     FieldSessionPhase::field_dispatch_ready, FieldSessionPhase::field_ball_recovery,
+     FieldSessionPhase::field_action_handoff, FieldSessionPhase::shot_approach_ready,
+     FieldSessionPhase::shot_flight_pending, FieldSessionPhase::ball_advance_ready}) {
+  live->session.phase=phase;
+  const auto cleaned=client_input(*live,1,128,true);
+  if(cleaned.kind!=MatchInputKind::tick || cleaned.held || cleaned.pressed || cleaned.sequence!=42)
+   throw std::runtime_error("Lifecycle non-interactive field numeric phase leaked held/pressed buttons");
+ }
+ // 2. Live lifecycle matches bypass legacy coordinate/clock/ball_owner checks (lines 351-393),
+ //    while !lifecycle retains exact historical playback behavior.
+ auto legacy_coord=std::make_unique<MatchRuntimeState>();
+ legacy_coord->last_sequence=41;legacy_coord->mode=MatchTimingMode::provisional_demo;
+ legacy_coord->session.phase=FieldSessionPhase::keeper_area_defense_initial;
+ legacy_coord->session.current.field.side=11;
+ legacy_coord->session.current.field.ball_owner=21;
+ legacy_coord->session.current.field.ball_x=68;
+ legacy_coord->session.current.field.ball_y=148;
+ legacy_coord->session.current.clock.remaining=129;
+ if(client_input(*legacy_coord,0,0,false).kind!=MatchInputKind::presentation_complete)
+  throw std::runtime_error("Legacy !lifecycle keeper_area_defense_initial lost acknowledgement");
+ legacy_coord->session.lifecycle=ClassicMatchLifecycleContext{};
+ if(client_input(*legacy_coord,0,0,true).kind!=MatchInputKind::tick)
+  throw std::runtime_error("Lifecycle session hit legacy keeper_area_defense_initial coordinate whitelist");
+
+ auto ret_shot=std::make_unique<MatchRuntimeState>();
+ ret_shot->last_sequence=41;ret_shot->mode=MatchTimingMode::provisional_demo;
+ ret_shot->session.phase=FieldSessionPhase::ordinary_return_shot_prepared;
+ ret_shot->session.current.field.ball_owner=1;
+ ret_shot->session.current.field.ball_x=116;
+ ret_shot->session.current.field.ball_y=100;
+ if(client_input(*ret_shot,0,0,false).kind!=MatchInputKind::presentation_complete)
+  throw std::runtime_error("Legacy !lifecycle ordinary_return_shot_prepared lost acknowledgement");
+ ret_shot->session.lifecycle=ClassicMatchLifecycleContext{};
+ if(client_input(*ret_shot,0,0,true).kind!=MatchInputKind::tick)
+  throw std::runtime_error("Lifecycle session hit legacy ordinary_return_shot_prepared coordinate whitelist");
+
+ auto area_prep=std::make_unique<MatchRuntimeState>();
+ area_prep->last_sequence=41;area_prep->mode=MatchTimingMode::provisional_demo;
+ area_prep->session.phase=FieldSessionPhase::keeper_area_attack_prepared;
+ area_prep->session.current.field.side=11;
+ area_prep->session.action=ActionContext{};area_prep->session.action->menu_route=1;
+ if(client_input(*area_prep,0,0,false).kind!=MatchInputKind::presentation_complete)
+  throw std::runtime_error("Legacy !lifecycle unopposed keeper_area_attack_prepared lost acknowledgement");
+ area_prep->session.lifecycle=ClassicMatchLifecycleContext{};
+ area_prep->session.keeper_area=KeeperAreaContext{255};
+ area_prep->session.special_move_context=SpecialMoveSessionContext{};
+ area_prep->session.area_ai_target=PhaseSessionState::AreaAiTarget{};
+ if(client_input(*area_prep,0,0,true).kind!=MatchInputKind::tick)
+  throw std::runtime_error("Lifecycle keeper_area_attack_prepared falsely emitted presentation_complete");
+}
+}
 
 int main() {
  using namespace captain;
@@ -623,6 +687,7 @@ int main() {
      throw std::runtime_error("Lifecycle period_end or sub-module *_period_end did not emit neutral tick");
    }
   }
+  test_lifecycle_client_isolation_and_held_keys();
  }catch(const std::exception& error) {
   std::fputs(error.what(),stderr);std::fputc('\n',stderr);return 1;
  }
