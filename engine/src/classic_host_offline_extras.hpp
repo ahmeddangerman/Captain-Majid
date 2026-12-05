@@ -1814,6 +1814,53 @@ struct ClassicActionMenuCardView {
     std::vector<ClassicActionOptionRow> options{};
 };
 
+struct ClassicPenaltyShootoutView {
+    bool active = false;
+    bool right_to_left = false;
+    bool sudden_death = false;
+    bool home_kicking = true;
+    std::uint8_t round_number = 1u;
+    std::uint8_t selected_direction = 2u; // 0=Left, 1=Center, 2=Right
+    std::uint8_t home_scored = 0u;
+    std::uint8_t away_scored = 0u;
+    std::uint8_t kicker_slot = 10u;
+    std::uint8_t keeper_slot = 11u;
+    std::uint8_t accuracy_pct = 74u;
+    std::uint8_t keeper_read_pct = 48u;
+    bool display_left_is_kicker = true;
+    std::wstring title{};
+    std::wstring round_badge{};
+    std::wstring score_line{};
+    std::wstring left_team_tag{};
+    std::wstring right_team_tag{};
+    std::wstring kicker_badge{};
+    std::wstring keeper_badge{};
+    std::wstring kicker_name{};
+    std::wstring keeper_name{};
+    std::wstring kicker_stats_line{};
+    std::wstring keeper_stats_line{};
+    std::wstring display_left_badge{};
+    std::wstring display_right_badge{};
+    std::wstring display_left_name{};
+    std::wstring display_right_name{};
+    std::wstring display_left_stats{};
+    std::wstring display_right_stats{};
+    std::wstring direction_heading{};
+    std::array<std::wstring, 3> direction_labels{};
+    std::wstring pressure_banner{};
+    std::wstring controls_hint{};
+    ClassicStoryPortraitSlotView kicker_portrait{};
+    ClassicStoryPortraitSlotView keeper_portrait{};
+    ClassicStoryPortraitSlotView display_left_portrait{};
+    ClassicStoryPortraitSlotView display_right_portrait{};
+    std::array<ClassicPkPipKind, 5> home_pips_logical{};
+    std::array<ClassicPkPipKind, 5> away_pips_logical{};
+    std::array<ClassicPkPipKind, 5> display_left_pips{};
+    std::array<ClassicPkPipKind, 5> display_right_pips{};
+    std::array<wchar_t, 5> display_left_marks{L'-', L'-', L'-', L'-', L'-'};
+    std::array<wchar_t, 5> display_right_marks{L'-', L'-', L'-', L'-', L'-'};
+};
+
 class ClassicHostOfflineExtras {
 public:
     static constexpr std::size_t kMaxHighlightFrames = 90u;
@@ -2817,6 +2864,9 @@ public:
 
     bool preview_action_menu() const noexcept { return preview_action_menu_; }
     void set_preview_action_menu(bool enabled) noexcept { preview_action_menu_ = enabled; }
+
+    bool preview_pk_shootout() const noexcept { return preview_pk_shootout_; }
+    void set_preview_pk_shootout(bool enabled) noexcept { preview_pk_shootout_ = enabled; }
 
     ClassicSpecialMoveBannerView build_special_move_banner(
         const MatchRuntimeState& state,
@@ -3923,6 +3973,13 @@ public:
         ClassicLanguage lang,
         const ClassicNameBankOverride* name_overrides = nullptr) const;
 
+    ClassicPenaltyShootoutView build_penalty_shootout_view(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        ClassicLanguage lang,
+        const ClassicNameBankOverride* name_overrides = nullptr,
+        const MatchContent* content = nullptr) const;
+
     static std::wstring_view set_piece_kind_label(ClassicSetPieceKind kind, ClassicLanguage lang) noexcept {
         switch (kind) {
         case ClassicSetPieceKind::corner_kick:
@@ -4367,6 +4424,7 @@ private:
     bool preview_lineup_ = false;
     bool lineup_scouting_open_ = false;
     bool preview_action_menu_ = false;
+    bool preview_pk_shootout_ = false;
     std::uint8_t wing_focus_ = 0u;
     bool offside_trap_ = false;
     ClassicGoalAtmosphereFx goal_fx_{};
@@ -6229,6 +6287,280 @@ inline ClassicActionMenuCardView ClassicHostOfflineExtras::build_action_menu_car
         out.guts_meter_label = L"Guts Cost " + cost_s + L"  \u00B7  Remaining " + rem_s + L" / " + cur_s;
         out.guts_status_badge = out.selected_affordable ? L"READY" : L"LOW GUTS";
         break;
+    }
+    return out;
+}
+
+inline ClassicPenaltyShootoutView ClassicHostOfflineExtras::build_penalty_shootout_view(
+    const MatchRuntimeState& state,
+    const ClassicMatchFlowState& flow,
+    ClassicLanguage lang,
+    const ClassicNameBankOverride* name_overrides,
+    const MatchContent* content) const {
+    ClassicPenaltyShootoutView out{};
+    const auto& session = state.session;
+    const bool live_pk =
+        session.phase == FieldSessionPhase::penalty_shootout_pending ||
+        flow.stage == ClassicMatchFlowStage::penalties ||
+        session.original_penalty.has_value();
+    if (!preview_pk_shootout_ && !live_pk) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+
+    const auto& field = session.current.field;
+    const std::uint8_t stage0 = (session.experience && session.experience->opponent_stage < 34u)
+        ? session.experience->opponent_stage
+        : std::uint8_t{0u};
+    const std::uint8_t away_team_id =
+        static_cast<std::uint8_t>((static_cast<unsigned>(stage0) + 3u) % classic_team_kit_count);
+
+    bool home_kicking = true;
+    if (session.original_penalty && session.original_penalty->first_side619) {
+        home_kicking = (*session.original_penalty->first_side619 < 11u);
+    } else if (flow.penalties) {
+        home_kicking = (flow.penalties->tally.current_side < 11u);
+    }
+    out.home_kicking = home_kicking;
+
+    std::uint8_t kicker_slot = home_kicking ? std::uint8_t{10u} : std::uint8_t{20u};
+    if (session.original_penalty) {
+        const std::uint8_t kidx = session.original_penalty->count430
+            ? static_cast<std::uint8_t>(*session.original_penalty->count430 % 5u)
+            : std::uint8_t{0u};
+        const std::uint8_t order_idx = static_cast<std::uint8_t>((home_kicking ? 0u : 5u) + kidx);
+        const std::uint8_t cand = session.original_penalty->order431[order_idx];
+        if (cand < 22u && (session.original_penalty->order_known_mask & (1u << order_idx)) != 0u) {
+            kicker_slot = cand;
+        }
+    } else if (field.ball_owner < 22u && field.ball_owner != 0u && field.ball_owner != 11u &&
+               ((home_kicking && field.ball_owner < 11u) || (!home_kicking && field.ball_owner >= 11u))) {
+        kicker_slot = field.ball_owner;
+    }
+    const std::uint8_t keeper_slot = home_kicking ? std::uint8_t{11u} : std::uint8_t{0u};
+    out.kicker_slot = kicker_slot;
+    out.keeper_slot = keeper_slot;
+
+    std::uint8_t dir = 2u; // Right corner aim by default in preview
+    if (session.original_penalty && session.original_penalty->cursor624) {
+        dir = static_cast<std::uint8_t>(*session.original_penalty->cursor624 % 3u);
+    } else if (session.action) {
+        dir = static_cast<std::uint8_t>(session.action->cursor % 3u);
+    }
+    out.selected_direction = dir;
+
+    if (flow.penalties) {
+        std::size_t hi = 0u, ai = 0u;
+        for (const auto& rec : flow.penalties->history) {
+            const auto pip = rec.goal_scored ? ClassicPkPipKind::scored : ClassicPkPipKind::missed;
+            if (rec.kicking_side < 11u) {
+                if (hi < 5u) {
+                    out.home_pips_logical[hi++] = pip;
+                }
+            } else {
+                if (ai < 5u) {
+                    out.away_pips_logical[ai++] = pip;
+                }
+            }
+        }
+        out.home_scored = flow.penalties->tally.home_scored;
+        out.away_scored = flow.penalties->tally.away_scored;
+        const std::uint8_t rounds_done = std::min(flow.penalties->tally.home_taken, flow.penalties->tally.away_taken);
+        out.round_number = static_cast<std::uint8_t>(rounds_done + 1u);
+        out.sudden_death = (out.round_number > 5u) ||
+                           (flow.penalties->tally.home_taken >= 5u && flow.penalties->tally.away_taken >= 5u);
+    } else if (session.original_penalty) {
+        out.home_scored = session.original_penalty->goals610[0];
+        out.away_scored = session.original_penalty->goals610[1];
+        for (std::size_t i = 0u; i < 5u && i < out.home_scored; ++i) {
+            out.home_pips_logical[i] = ClassicPkPipKind::scored;
+        }
+        for (std::size_t i = 0u; i < 5u && i < out.away_scored; ++i) {
+            out.away_pips_logical[i] = ClassicPkPipKind::scored;
+        }
+        out.sudden_death =
+            (session.original_penalty->stage == ClassicOriginalPenaltyStage::sudden_death_presentation) ||
+            (out.home_scored >= 5u && out.away_scored >= 5u);
+        const std::uint8_t max_g = std::max(out.home_scored, out.away_scored);
+        out.round_number = out.sudden_death
+            ? static_cast<std::uint8_t>(std::max<unsigned>(6u, unsigned(max_g) + 1u))
+            : static_cast<std::uint8_t>(std::clamp<unsigned>(unsigned(max_g) + 1u, 1u, 5u));
+    } else {
+        // Preview Round 4/5 dramatic 2 : 2 standoff
+        out.home_pips_logical = {
+            ClassicPkPipKind::scored, ClassicPkPipKind::missed,
+            ClassicPkPipKind::scored, ClassicPkPipKind::pending, ClassicPkPipKind::pending};
+        out.away_pips_logical = {
+            ClassicPkPipKind::scored, ClassicPkPipKind::missed,
+            ClassicPkPipKind::scored, ClassicPkPipKind::pending, ClassicPkPipKind::pending};
+        out.home_scored = 2u;
+        out.away_scored = 2u;
+        out.round_number = 4u;
+        out.sudden_death = false;
+    }
+
+    const auto rtl_wrap = [&](const std::wstring& s) -> std::wstring {
+        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    };
+    const auto num_str = [&](unsigned v) -> std::wstring {
+        return rtl_wrap(std::to_wstring(v));
+    };
+    const auto shirt_num_of = [](std::uint8_t slot) -> unsigned {
+        if (slot == 0u || slot == 11u) {
+            return 1u;
+        }
+        return slot < 11u ? unsigned(slot) : unsigned(slot - 10u);
+    };
+
+    const auto& kicker = field.roster[kicker_slot < 22u ? kicker_slot : 10u];
+    const auto& keeper = field.roster[keeper_slot < 22u ? keeper_slot : 11u];
+    const ShotContent* shot_ptr = (content && content->data) ? &(*content->data) : nullptr;
+    const auto kicker_metrics = classic_resolve_player_compare_metrics(
+        kicker_slot, kicker.type, 0u, 0u, kicker.level, kicker.stamina, false, shot_ptr);
+    const auto keeper_metrics = classic_resolve_player_compare_metrics(
+        keeper_slot, keeper.type, 0u, 0u, keeper.level, keeper.stamina, true, shot_ptr);
+
+    const unsigned kick_val = std::max<unsigned>(1u, kicker_metrics[0]);
+    const unsigned keep_val = std::max<unsigned>(1u, keeper_metrics[3]);
+    out.accuracy_pct = static_cast<std::uint8_t>(std::clamp<unsigned>(
+        56u + (kick_val * 28u) / std::max<unsigned>(1u, kick_val + keep_val), 52u, 94u));
+    out.keeper_read_pct = static_cast<std::uint8_t>(std::clamp<unsigned>(
+        34u + (keep_val * 32u) / std::max<unsigned>(1u, kick_val + keep_val), 28u, 78u));
+
+    out.kicker_name = (kicker.type != 0u)
+        ? classic_player_type_name(kicker.type, lang, name_overrides)
+        : classic_player_slot_text(kicker_slot, lang);
+    out.keeper_name = (keeper.type != 0u)
+        ? classic_player_type_name(keeper.type, lang, name_overrides)
+        : classic_player_slot_text(keeper_slot, lang);
+
+    const std::wstring h_tag = std::wstring(extras_pick(lang, L"HOME", L"\u0641\u0631\u064A\u0642\u0643", L"\u81EA"));
+    const std::wstring a_tag = std::wstring(extras_pick(lang, L"AWAY", L"\u0627\u0644\u062E\u0635\u0645", L"\u6575"));
+    out.left_team_tag = rtl ? a_tag : h_tag;
+    out.right_team_tag = rtl ? h_tag : a_tag;
+
+    const auto pip_mark = [](ClassicPkPipKind p) noexcept -> wchar_t {
+        switch (p) {
+        case ClassicPkPipKind::scored: return L'O';
+        case ClassicPkPipKind::missed: return L'X';
+        case ClassicPkPipKind::pending:
+        default: return L'-';
+        }
+    };
+    for (std::size_t i = 0u; i < 5u; ++i) {
+        if (rtl) {
+            out.display_left_pips[i] = out.away_pips_logical[4u - i];
+            out.display_right_pips[i] = out.home_pips_logical[4u - i];
+        } else {
+            out.display_left_pips[i] = out.home_pips_logical[i];
+            out.display_right_pips[i] = out.away_pips_logical[i];
+        }
+        out.display_left_marks[i] = pip_mark(out.display_left_pips[i]);
+        out.display_right_marks[i] = pip_mark(out.display_right_pips[i]);
+    }
+
+    const unsigned k_num = shirt_num_of(kicker_slot);
+    const unsigned g_num = shirt_num_of(keeper_slot);
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        out.title = L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D  \u00B7  \u0627\u0644\u0645\u0633\u062F\u062F \u0645\u0642\u0627\u0628\u0644 \u0627\u0644\u062D\u0627\u0631\u0633";
+        out.round_badge = out.sudden_death
+            ? (L"\u0627\u0644\u062D\u0633\u0645 \u0627\u0644\u0645\u0628\u0627\u0634\u0631  \u00B7  \u0627\u0644\u062C\u0648\u0644\u0629 " + num_str(out.round_number))
+            : (L"\u0627\u0644\u062C\u0648\u0644\u0629 " + rtl_wrap(std::to_wstring(out.round_number) + L"/5"));
+        out.score_line = L"\u062A\u0631\u062C\u064A\u062D " + rtl_wrap(std::to_wstring(out.away_scored) + L" : " + std::to_wstring(out.home_scored));
+        out.kicker_badge = L"\u0627\u0644\u0645\u0633\u062F\u062F \u00B7 " + num_str(k_num);
+        out.keeper_badge = L"\u0627\u0644\u062D\u0627\u0631\u0633 \u00B7 " + num_str(g_num);
+        out.kicker_stats_line = L"\u0645." + num_str(kicker.level) + L"  \u00B7  \u0627\u0644\u062A\u0633\u062F\u064A\u062F " + num_str(kick_val);
+        out.keeper_stats_line = L"\u0645." + num_str(keeper.level) + L"  \u00B7  \u0627\u0644\u062A\u0635\u062F\u064A " + num_str(keep_val);
+        out.direction_heading = home_kicking
+            ? L"\u0627\u062E\u062A\u0631 \u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u062A\u0633\u062F\u064A\u062F"
+            : L"\u0627\u062E\u062A\u0631 \u062C\u0647\u0629 \u0627\u0644\u062A\u0635\u062F\u064A";
+        out.direction_labels = {L"\u064A\u0633\u0627\u0631", L"\u0648\u0633\u0637", L"\u064A\u0645\u064A\u0646"};
+        out.pressure_banner = L"\u062F\u0642\u0629 \u0627\u0644\u062A\u0633\u062F\u064A\u062F " + rtl_wrap(std::to_wstring(out.accuracy_pct) + L"%") +
+                              L"  \u00B7  \u062A\u0648\u0642\u0639 \u0627\u0644\u062D\u0627\u0631\u0633 " + rtl_wrap(std::to_wstring(out.keeper_read_pct) + L"%") +
+                              L"  \u00B7  " + (out.sudden_death ? L"\u0631\u0643\u0644\u0629 \u062D\u0627\u0633\u0645\u0629!" : L"\u0636\u063A\u0637 \u0639\u0627\u0644\u064D");
+        out.controls_hint = L"\u064A\u0633\u0627\u0631/\u064A\u0645\u064A\u0646 \u0644\u0644\u062A\u0635\u0648\u064A\u0628  \u00B7  " +
+                            rtl_wrap(L"Z/Enter") + L" \u0644\u0644\u062A\u0646\u0641\u064A\u0630";
+        break;
+    case ClassicLanguage::japanese:
+        out.title = L"PK\u6226  \u00B7  \u30AD\u30C3\u30AB\u30FC vs \u30AD\u30FC\u30D1\u30FC";
+        out.round_badge = out.sudden_death
+            ? (L"\u30B5\u30C9\u30F3\u30C7\u30B9  \u00B7  \u7B2C" + std::to_wstring(out.round_number) + L"\u56DE")
+            : (L"\u7B2C" + std::to_wstring(out.round_number) + L"/5\u56DE");
+        out.score_line = L"PK\u6226 " + std::to_wstring(out.home_scored) + L" : " + std::to_wstring(out.away_scored);
+        out.kicker_badge = L"#" + std::to_wstring(k_num) + L" \u30AD\u30C3\u30AB\u30FC";
+        out.keeper_badge = L"\u30AD\u30FC\u30D1\u30FC #" + std::to_wstring(g_num);
+        out.kicker_stats_line = L"\u30EC\u30D9\u30EB" + std::to_wstring(kicker.level) + L"  \u00B7  \u30AD\u30C3\u30AF " + std::to_wstring(kick_val);
+        out.keeper_stats_line = L"\u30EC\u30D9\u30EB" + std::to_wstring(keeper.level) + L"  \u00B7  \u5B88\u5099 " + std::to_wstring(keep_val);
+        out.direction_heading = home_kicking
+            ? L"\u30B7\u30E5\u30FC\u30C8\u65B9\u5411\u3092\u9078\u629E"
+            : L"\u30BB\u30FC\u30D6\u65B9\u5411\u3092\u9078\u629E";
+        out.direction_labels = {L"\u5DE6", L"\u4E2D\u592E", L"\u53F3"};
+        out.pressure_banner = L"\u30AD\u30C3\u30AF\u7CBE\u5EA6 " + std::to_wstring(out.accuracy_pct) + L"%  \u00B7  GK\u8AAD\u307F " +
+                              std::to_wstring(out.keeper_read_pct) + L"%  \u00B7  " +
+                              (out.sudden_death ? L"\u6C7A\u7740\u306E\u4E00\u8E74\uFF01" : L"\u7DCA\u5F35\u306E\u77AC\u9593");
+        out.controls_hint = L"\u5DE6\u53F3 \u65B9\u5411\u9078\u629E  \u00B7  Z/Enter \u6C7A\u5B9A  \u00B7  5\u672C\u5236 / \u30B5\u30C9\u30F3\u30C7\u30B9";
+        break;
+    case ClassicLanguage::english:
+    default:
+        out.title = L"PENALTY SHOOTOUT  \u00B7  KICKER VS KEEPER";
+        out.round_badge = out.sudden_death
+            ? (L"SUDDEN DEATH  \u00B7  R" + std::to_wstring(out.round_number))
+            : (L"ROUND " + std::to_wstring(out.round_number) + L"/5");
+        out.score_line = L"PK " + std::to_wstring(out.home_scored) + L" : " + std::to_wstring(out.away_scored);
+        out.kicker_badge = L"#" + std::to_wstring(k_num) + L" KICKER";
+        out.keeper_badge = L"RIVAL KEEPER #" + std::to_wstring(g_num);
+        out.kicker_stats_line = L"Lv" + std::to_wstring(kicker.level) + L"  \u00B7  Kick " + std::to_wstring(kick_val);
+        out.keeper_stats_line = L"Lv" + std::to_wstring(keeper.level) + L"  \u00B7  Save " + std::to_wstring(keep_val);
+        out.direction_heading = home_kicking ? L"AIM SHOT DIRECTION" : L"KEEPER DIVE DIRECTION";
+        out.direction_labels = {L"LEFT", L"CENTER", L"RIGHT"};
+        out.pressure_banner = L"Kick Accuracy " + std::to_wstring(out.accuracy_pct) + L"%  \u00B7  Keeper Read " +
+                              std::to_wstring(out.keeper_read_pct) + L"%  \u00B7  " +
+                              (out.sudden_death ? L"DECISIVE KICK!" : L"HIGH PRESSURE");
+        out.controls_hint = L"Left/Right Aim  \u00B7  Z/Enter Shoot or Dive  \u00B7  First to 5 / Sudden Death";
+        break;
+    }
+
+    const auto make_port = [&](std::uint8_t slot, std::uint8_t type, bool is_kicker) {
+        ClassicStoryPortraitSlotView p{};
+        std::uint8_t aid = type;
+        if (aid == 0u) {
+            aid = static_cast<std::uint8_t>(shirt_num_of(slot));
+        }
+        p.visible = true;
+        p.active = is_kicker;
+        p.actor_id = aid;
+        p.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(aid));
+        p.expression = is_kicker ? "determined" : "focused";
+        p.team_id = (slot < 11u) ? std::uint8_t{0u} : away_team_id;
+        p.away_kit = (slot >= 11u);
+        p.mirror_horizontal = is_kicker ? rtl : !rtl;
+        return p;
+    };
+    out.kicker_portrait = make_port(kicker_slot, kicker.type, true);
+    out.keeper_portrait = make_port(keeper_slot, keeper.type, false);
+    out.display_left_is_kicker = !rtl;
+    if (rtl) {
+        out.display_left_badge = out.keeper_badge;
+        out.display_right_badge = out.kicker_badge;
+        out.display_left_name = out.keeper_name;
+        out.display_right_name = out.kicker_name;
+        out.display_left_stats = out.keeper_stats_line;
+        out.display_right_stats = out.kicker_stats_line;
+        out.display_left_portrait = out.keeper_portrait;
+        out.display_right_portrait = out.kicker_portrait;
+    } else {
+        out.display_left_badge = out.kicker_badge;
+        out.display_right_badge = out.keeper_badge;
+        out.display_left_name = out.kicker_name;
+        out.display_right_name = out.keeper_name;
+        out.display_left_stats = out.kicker_stats_line;
+        out.display_right_stats = out.keeper_stats_line;
+        out.display_left_portrait = out.kicker_portrait;
+        out.display_right_portrait = out.keeper_portrait;
     }
     return out;
 }

@@ -2687,6 +2687,82 @@ void test_block66_action_menu_clash_card() {
         captain::ClassicActionMenuKind::attack, 2u, captain::ClassicLanguage::japanese));
 }
 
+void test_block68_penalty_shootout_card() {
+    ++g_groups;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::MatchRuntimeState st{};
+    captain::ClassicMatchFlowState flow{};
+    for (std::uint8_t s = 0u; s < 22u; ++s) {
+        st.session.current.field.roster[s].type = static_cast<std::uint8_t>((s % 20u) + 1u);
+        st.session.current.field.roster[s].level = 4u;
+        st.session.current.field.roster[s].stamina = 640u;
+    }
+
+    // 1. Inactive in regular open-field state without --preview-pk-shootout.
+    const auto idle = extras.build_penalty_shootout_view(
+        st, flow, captain::ClassicLanguage::english);
+    CHECK(!idle.active);
+
+    // 2. Live penalties flow state (Round 4/5, 2 : 1, Home kicking).
+    flow.stage = captain::ClassicMatchFlowStage::penalties;
+    flow.penalties.emplace();
+    flow.penalties->tally.current_side = 0u;
+    flow.penalties->tally.home_taken = 3u;
+    flow.penalties->tally.away_taken = 3u;
+    flow.penalties->tally.home_scored = 2u;
+    flow.penalties->tally.away_scored = 1u;
+    constexpr auto dir_c = captain::ClassicPenaltyDirection::center;
+    flow.penalties->history = {
+        {0u, 10u, 11u, dir_c, dir_c, true}, {11u, 20u, 0u, dir_c, dir_c, true},
+        {0u, 9u, 11u, dir_c, dir_c, false}, {11u, 19u, 0u, dir_c, dir_c, false},
+        {0u, 8u, 11u, dir_c, dir_c, true}, {11u, 18u, 0u, dir_c, dir_c, false},
+    };
+    st.session.original_penalty.emplace();
+    st.session.original_penalty->cursor624 = std::uint8_t{0u}; // Left aim
+
+    const auto en_live = extras.build_penalty_shootout_view(
+        st, flow, captain::ClassicLanguage::english);
+    CHECK(en_live.active && !en_live.right_to_left && !en_live.sudden_death);
+    CHECK(en_live.round_number == 4u && en_live.round_badge == L"ROUND 4/5");
+    CHECK(en_live.home_scored == 2u && en_live.away_scored == 1u);
+    CHECK(en_live.selected_direction == 0u && en_live.direction_labels[0] == L"LEFT");
+    CHECK(en_live.display_left_marks[0] == L'O' && en_live.display_left_marks[1] == L'X' && en_live.display_left_marks[2] == L'O');
+    CHECK(en_live.display_right_marks[0] == L'O' && en_live.display_right_marks[1] == L'X' && en_live.display_right_marks[2] == L'X');
+
+    // 3. Sudden Death transition (Round 6+, 5 : 5).
+    flow.penalties->tally.home_taken = 5u;
+    flow.penalties->tally.away_taken = 5u;
+    flow.penalties->tally.home_scored = 5u;
+    flow.penalties->tally.away_scored = 5u;
+    st.session.original_penalty->stage = captain::ClassicOriginalPenaltyStage::sudden_death_presentation;
+    const auto sd_en = extras.build_penalty_shootout_view(
+        st, flow, captain::ClassicLanguage::english);
+    CHECK(sd_en.active && sd_en.sudden_death && sd_en.round_number == 6u);
+    CHECK(sd_en.round_badge == L"SUDDEN DEATH  \u00B7  R6");
+
+    // 4. --preview-pk-shootout + Arabic RTL mirrored scorecard/portraits + Japanese.
+    flow.stage = captain::ClassicMatchFlowStage::playing;
+    flow.penalties.reset();
+    st.session.original_penalty.reset();
+    extras.set_preview_pk_shootout(true);
+    CHECK(extras.preview_pk_shootout());
+
+    const auto ar = extras.build_penalty_shootout_view(
+        st, flow, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left && !ar.display_left_is_kicker);
+    CHECK(ar.display_left_badge == ar.keeper_badge && ar.display_right_badge == ar.kicker_badge);
+    CHECK(ar.display_left_portrait.actor_id == ar.keeper_portrait.actor_id);
+    CHECK(ar.display_right_portrait.actor_id == ar.kicker_portrait.actor_id);
+    CHECK(ar.display_left_marks[4] == L'O' && ar.display_right_marks[4] == L'O');
+    CHECK(ar.direction_labels[0] == L"\u064A\u0633\u0627\u0631" && ar.direction_labels[2] == L"\u064A\u0645\u064A\u0646");
+
+    const auto ja = extras.build_penalty_shootout_view(
+        st, flow, captain::ClassicLanguage::japanese);
+    CHECK(ja.active && !ja.right_to_left && ja.round_badge == L"\u7B2C4/5\u56DE");
+    CHECK(ja.direction_labels[0] == L"\u5DE6" && ja.direction_labels[1] == L"\u4E2D\u592E" && ja.direction_labels[2] == L"\u53F3");
+}
+
 } // namespace
 
 int main() {
@@ -2725,6 +2801,7 @@ int main() {
         test_block62_tactics_formation_and_strategy_card();
         test_block64_lineup_scouting_overlay();
         test_block66_action_menu_clash_card();
+        test_block68_penalty_shootout_card();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
