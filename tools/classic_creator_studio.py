@@ -7081,6 +7081,340 @@ def create_mod_kit_from_template(preset_id: str,
     }
 
 
+def evaluate_mod_preflight_checklist(project: StudioProject | None = None,
+                                     *,
+                                     mod_dir: str | Path | None = None,
+                                     baseline_dir: str | Path | None = None,
+                                     asset_root: str | Path | None = None,
+                                     team_lineup: dict[str, Any] | None = None,
+                                     rules_config: dict[str, Any] | str | None = None,
+                                     stage_overrides: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+                                     dub_template_rows=None,
+                                     review_rows=None) -> dict[str, Any]:
+    """Run all 8 modder preflight checks (PASS/WARN/FAIL) with jump targets and optional baseline diff."""
+    pack_dir = Path(mod_dir) if mod_dir is not None else None
+    if pack_dir is not None:
+        _reject_links(pack_dir)
+    eff_root = Path(asset_root) if asset_root is not None else (pack_dir if pack_dir is not None else Path("."))
+
+    eff_project = project
+    if eff_project is None and pack_dir is not None and pack_dir.is_dir():
+        if (pack_dir / "creator_project.json").is_file():
+            try:
+                eff_project = load_project(pack_dir / "creator_project.json")
+            except ValidationError:
+                eff_project = None
+        if eff_project is None and (pack_dir / "manifest.json").is_file():
+            try:
+                eff_project = import_classic_mod_bundle(pack_dir)["project"]
+            except (ValidationError, OSError):
+                eff_project = None
+
+    checks: list[dict[str, Any]] = []
+
+    def add_check(cid: str, title: str, status: str, detail: str, tab_target: str, *, jump_item_id: str = ""):
+        checks.append({
+            "id": cid,
+            "index": len(checks) + 1,
+            "title": title,
+            "status": status,
+            "detail": detail,
+            "tab_target": tab_target,
+            "jump_item_id": jump_item_id,
+        })
+
+    # 1. Manifest & Schema
+    validator_report = None
+    if pack_dir is not None and pack_dir.is_dir():
+        validator_report = inspect_classic_mod_pack(pack_dir)
+        if validator_report["valid"]:
+            add_check("manifest_schema", "1. Manifest & Schema", "PASS", validator_report["summary"], "Mod Pack Exporter")
+        else:
+            first_err = validator_report["errors"][0] if validator_report["errors"] else {"message": "Validation failed"}
+            add_check("manifest_schema", "1. Manifest & Schema", "FAIL",
+                      f"{len(validator_report['errors'])} error(s): {first_err.get('path', '.')}: {first_err.get('message', '')}",
+                      "Mod Pack Exporter")
+    elif eff_project is not None:
+        try:
+            eff_project.validate()
+            safety = validate_project_files(eff_project, eff_root)
+            if safety.passed:
+                add_check("manifest_schema", "1. Manifest & Schema", "PASS",
+                          f"Schema & paths valid ({eff_project.manifest.to_dict()['pack_id']})", "Mod Pack Exporter")
+            else:
+                v0 = safety.violations[0]
+                add_check("manifest_schema", "1. Manifest & Schema", "FAIL",
+                          f"{len(safety.violations)} path safety error(s): {v0.path}: {v0.reason}", "Mod Pack Exporter")
+        except (ValidationError, OSError) as exc:
+            add_check("manifest_schema", "1. Manifest & Schema", "FAIL", str(exc), "Mod Pack Exporter")
+    else:
+        add_check("manifest_schema", "1. Manifest & Schema", "WARN", "No project or mod directory provided", "Mod Pack Exporter")
+
+    # 2. UTF-8-BOM Arabic CSV Integrity & 3. Dub Readiness
+    dub_path = (
+        pack_dir / "arabic_dub_template.csv"
+        if pack_dir is not None and (pack_dir / "arabic_dub_template.csv").is_file()
+        else None
+    )
+    rev_path = (
+        pack_dir / "arabic_moves_and_ui_review.csv"
+        if pack_dir is not None and (pack_dir / "arabic_moves_and_ui_review.csv").is_file()
+        else None
+    )
+    dub_report = analyze_arabic_dub_readiness(
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+        dub_template_path=dub_path if dub_template_rows is None else None,
+        review_csv_path=rev_path if review_rows is None else None,
+        require_files=(pack_dir is not None and (dub_path is not None or rev_path is not None)),
+    )
+    csv_errors = [d for d in dub_report["diagnostics"] if d["severity"] == "error"]
+    if csv_errors:
+        add_check("arabic_csv_integrity", "2. UTF-8-BOM Arabic CSV Integrity", "FAIL",
+                  f"{len(csv_errors)} CSV error(s): {csv_errors[0]['source']}: {csv_errors[0]['message']}",
+                  "Arabic Dub Review")
+    else:
+        add_check("arabic_csv_integrity", "2. UTF-8-BOM Arabic CSV Integrity", "PASS",
+                  f"UTF-8-BOM headers & rows clean ({dub_report['totals']['total']} row(s))",
+                  "Arabic Dub Review")
+
+    if csv_errors:
+        add_check("dub_readiness", "3. Dub Readiness & Approved Overrides", "FAIL",
+                  dub_report["summary"], "Arabic Dub Review")
+    elif dub_report["totals"]["approved_custom"] == 0 or dub_report["warning_count"] > 0:
+        add_check("dub_readiness", "3. Dub Readiness & Approved Overrides", "WARN",
+                  dub_report["summary"], "Arabic Dub Review")
+    else:
+        add_check("dub_readiness", "3. Dub Readiness & Approved Overrides", "PASS",
+                  dub_report["summary"], "Arabic Dub Review")
+
+    # 4. Trilingual EN/AR/JA Completeness
+    trilingual = analyze_trilingual_completeness(
+        eff_project,
+        mod_dir=pack_dir,
+        dub_template_path=dub_path if dub_template_rows is None else None,
+        review_csv_path=rev_path if review_rows is None else None,
+        dub_template_rows=dub_template_rows,
+        review_rows=review_rows,
+        team_lineup=team_lineup,
+        stage_overrides=stage_overrides,
+    )
+    if trilingual["totals"]["gap_count"] == 0:
+        add_check("trilingual_completeness", "4. Trilingual EN/AR/JA Completeness", "PASS",
+                  trilingual["summary"], "Mod Pack Exporter")
+    else:
+        first_gap = trilingual["gaps"][0]
+        all_zero_lang = any(
+            trilingual["totals"]["total"] > 0 and trilingual["totals"]["percents"][l] == 0.0
+            for l in LANGUAGES
+        )
+        add_check("trilingual_completeness", "4. Trilingual EN/AR/JA Completeness",
+                  "FAIL" if all_zero_lang else "WARN",
+                  trilingual["summary"],
+                  first_gap["tab_target"],
+                  jump_item_id=first_gap["item_id"])
+
+    # 5. Portrait / Sprite Asset Health
+    asset_health = None
+    if eff_project is not None:
+        asset_health = analyze_mod_asset_health(eff_project, eff_root)
+        if asset_health["error_count"] > 0:
+            f0 = next(f for f in asset_health["findings"] if f["severity"] == "error")
+            add_check("asset_health", "5. Portrait/Sprite Asset Health", "FAIL",
+                      asset_health["summary"] + f" ({f0['code']}: {f0['message']})",
+                      f0.get("tab_hint", "Character Asset Manager"))
+        elif sum(1 for f in asset_health["findings"] if f["severity"] == "warning") > 0:
+            add_check("asset_health", "5. Portrait/Sprite Asset Health", "WARN",
+                      asset_health["summary"], "Character Asset Manager")
+        else:
+            add_check("asset_health", "5. Portrait/Sprite Asset Health", "PASS",
+                      asset_health["summary"], "Character Asset Manager")
+    else:
+        add_check("asset_health", "5. Portrait/Sprite Asset Health", "PASS",
+                  "No custom portrait/sprite asset project attached", "Character Asset Manager")
+
+    # 6. Audio Pack WAV Integrity
+    audio_validation = None
+    has_audio_pack = (
+        pack_dir is not None
+        and ((pack_dir / "audio_pack" / "audio_manifest.json").is_file() or (pack_dir / "audio_manifest.json").is_file())
+    )
+    if has_audio_pack and pack_dir is not None:
+        audio_validation = validate_audio_pack_files(pack_dir)
+        if audio_validation["valid"]:
+            add_check("audio_pack", "6. Audio Pack WAV Integrity", "PASS",
+                      f"Verified {audio_validation['track_count']} PCM WAV track(s) in '{audio_validation['pack_name']}'",
+                      "Audio Pack")
+        else:
+            e0 = audio_validation["errors"][0]
+            add_check("audio_pack", "6. Audio Pack WAV Integrity", "FAIL",
+                      f"{len(audio_validation['errors'])} audio error(s): {e0['path']}: {e0['message']}",
+                      "Audio Pack")
+    else:
+        add_check("audio_pack", "6. Audio Pack WAV Integrity", "PASS",
+                  "Using Classic built-in mixer defaults (no audio_pack/ overrides)", "Audio Pack")
+
+    # 7. Starting-XI Lineup Uniqueness & GK Check
+    lineup_errors: list[str] = []
+    if team_lineup is not None:
+        try:
+            validated_lu = validate_team_lineup(team_lineup)
+            if len(set(validated_lu["starting_actor_ids"])) != 11 or validated_lu["starting_actor_ids"][0] <= 0:
+                lineup_errors.append("Starting XI must have 11 unique actor IDs with GK in slot 0")
+        except ValidationError as exc:
+            lineup_errors.append(str(exc))
+    roster_file = (pack_dir / "roster_override.json") if (pack_dir is not None and (pack_dir / "roster_override.json").is_file()) else (
+        (eff_root / "roster_override.json") if (eff_root / "roster_override.json").is_file() else None
+    )
+    if roster_file is not None:
+        try:
+            _reject_links(roster_file)
+            rdoc = json.loads(roster_file.read_text(encoding="utf-8"))
+            for t_idx, raw_team in enumerate(rdoc.get("teams") or []):
+                try:
+                    validate_team_lineup(raw_team)
+                except ValidationError as exc:
+                    lineup_errors.append(f"roster_override.json teams[{t_idx}]: {exc}")
+        except (ValidationError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+            lineup_errors.append(f"Invalid roster_override.json: {exc}")
+    if lineup_errors:
+        add_check("lineup_gk", "7. Starting-XI Lineup Uniqueness & GK Check", "FAIL",
+                  "; ".join(lineup_errors), "Team Lineup & Tactics")
+    else:
+        add_check("lineup_gk", "7. Starting-XI Lineup Uniqueness & GK Check", "PASS",
+                  "Lineup 11-player uniqueness & GK slot valid", "Team Lineup & Tactics")
+
+    # 8. Story Branch Reachability
+    story_source: Any = (
+        (pack_dir / "story_pack.json")
+        if pack_dir is not None and (pack_dir / "story_pack.json").is_file()
+        else (eff_project if eff_project is not None else {"scenes": []})
+    )
+    story_graph = analyze_story_branch_graph(story_source)
+    if story_graph["errors"] > 0:
+        first_sf = next(f for f in story_graph["findings"] if f["severity"] == "error")
+        add_check("story_graph", "8. Story Branch Reachability", "FAIL",
+                  story_graph["summary"], "Scene Builder", jump_item_id=first_sf.get("scene_id", ""))
+    elif story_graph["warnings"] > 0:
+        first_sf = story_graph["findings"][0]
+        add_check("story_graph", "8. Story Branch Reachability", "WARN",
+                  story_graph["summary"], "Scene Builder", jump_item_id=first_sf.get("scene_id", ""))
+    else:
+        add_check("story_graph", "8. Story Branch Reachability", "PASS",
+                  story_graph["summary"], "Scene Builder", jump_item_id=story_graph.get("entry_scene_id", ""))
+
+    baseline_diff = None
+    if baseline_dir is not None and pack_dir is not None and pack_dir.is_dir():
+        baseline_diff = summarize_mod_changes_vs_baseline(pack_dir, baseline_dir)
+
+    pass_count = sum(1 for c in checks if c["status"] == "PASS")
+    warn_count = sum(1 for c in checks if c["status"] == "WARN")
+    fail_count = sum(1 for c in checks if c["status"] == "FAIL")
+    overall_status = "FAIL" if fail_count > 0 else ("WARN" if warn_count > 0 else "PASS")
+    summary = (
+        f"Modder Preflight [{overall_status}]: {pass_count}/8 PASS, {warn_count} WARN, {fail_count} FAIL."
+    )
+    return {
+        "ok": fail_count == 0,
+        "ready": fail_count == 0,
+        "overall_status": overall_status,
+        "pass_count": pass_count,
+        "warn_count": warn_count,
+        "fail_count": fail_count,
+        "checks": checks,
+        "summary": summary,
+        "validator_report": validator_report,
+        "dub_readiness": dub_report,
+        "trilingual": trilingual,
+        "asset_health": asset_health,
+        "audio_validation": audio_validation,
+        "story_graph": story_graph,
+        "baseline_diff": baseline_diff,
+    }
+
+
+def clone_starter_kit_workspace(dest_dir: str | Path,
+                                *,
+                                project_name: str | None = None,
+                                preset_id: str = "classic_arabic_dub_kit",
+                                repo_root: str | Path | None = None) -> dict[str, Any]:
+    """Clone a starter mod kit into a new isolated workspace directory without mutating `examples/classic_mod_kit`."""
+    dest = Path(dest_dir)
+    _reject_links(dest)
+    _require(not dest.exists(), f"Workspace folder already exists; choose a fresh folder: {dest}")
+    _require(dest.parent.is_dir(), f"Workspace parent directory does not exist: {dest.parent}")
+
+    root_repo = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    eff_preset = (preset_id or "classic_arabic_dub_kit").strip()
+    if eff_preset in ("classic_mod_kit", "examples_starter_kit", "examples"):
+        src_kit = root_repo / "examples" / "classic_mod_kit"
+        _reject_links(src_kit)
+        _require(src_kit.is_dir(), f"Starter kit folder not found: {src_kit}")
+        dest.mkdir(parents=True, exist_ok=True)
+        for item in sorted(src_kit.rglob("*")):
+            if _is_shareable_excluded(item.relative_to(src_kit).parts):
+                continue
+            rel = item.relative_to(src_kit)
+            out_path = dest / rel
+            if item.is_dir():
+                out_path.mkdir(parents=True, exist_ok=True)
+            elif item.is_file():
+                _reject_links(item)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(item.read_bytes())
+        result_meta: dict[str, Any] = {
+            "preset_id": eff_preset,
+            "label": "Classic Starter Kit (examples/classic_mod_kit)",
+            "dest_dir": str(dest),
+            "dub_template_csv": str(dest / "arabic_dub_template.csv"),
+            "review_csv": str(dest / "arabic_moves_and_ui_review.csv"),
+        }
+    else:
+        created = create_mod_kit_from_template(eff_preset, dest)
+        result_meta = {
+            "preset_id": created["preset_id"],
+            "label": created["label"],
+            "dest_dir": created["dest_dir"],
+            "dub_template_csv": created["dub_template_csv"],
+            "review_csv": created["review_csv"],
+        }
+
+    clean_name = str(project_name or "").strip()
+    if clean_name:
+        slug = re.sub(r"[^a-z0-9]+", "_", clean_name.lower()).strip("_") or "workspace"
+        new_pack_id = f"studio.workspace.{slug}"[:60]
+        for fname in ("manifest.json", "mod_manifest.json", "creator_project.json"):
+            fpath = dest / fname
+            if fpath.is_file():
+                doc = json.loads(fpath.read_text(encoding="utf-8"))
+                target_manifest = doc.get("manifest") if fname == "creator_project.json" else doc
+                if isinstance(target_manifest, dict):
+                    target_manifest["pack_id"] = new_pack_id
+                    if isinstance(target_manifest.get("title"), dict):
+                        target_manifest["title"]["en"] = clean_name
+                fpath.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    validator = _import_tool_sibling("classic_mod_validator")
+    validator_report = validator.validate_pack(dest)
+    _require(
+        validator_report["valid"],
+        "Cloned starter workspace failed validation: "
+        + "; ".join(e.get("message", "") for e in validator_report.get("errors", [])),
+    )
+    bundle = import_classic_mod_bundle(dest)
+    preflight = evaluate_mod_preflight_checklist(bundle["project"], mod_dir=dest, asset_root=dest)
+    return {
+        "ok": True,
+        "project_name": clean_name or bundle["project"].manifest.to_dict()["title"]["en"],
+        "pack_id": bundle["project"].manifest.to_dict()["pack_id"],
+        "validator_report": validator_report,
+        "preflight": preflight,
+        "readiness": preflight["dub_readiness"],
+        "bundle": bundle,
+        **result_meta,
+    }
+
+
 _SHARE_EXCLUDED_DIR_NAMES = frozenset({".studio_backups", "__pycache__", ".git", ".venv"})
 _SHARE_EXCLUDED_FILE_NAMES = frozenset({"thumbs.db", ".ds_store", "desktop.ini"})
 
@@ -10049,6 +10383,8 @@ def _qt_types():
             self.button("Check project safety", self.check_safety, buttons)
             self.lint_localization_button = self.button("Lint AR RTL & Text", self.lint_localization, buttons)
             self.self_audit_button = self.button("Run Studio Self-Audit", self.run_self_audit, buttons)
+            self.preflight_button = self.button("Preflight Checklist…", self.open_preflight_dashboard, buttons)
+            self.clone_workspace_button = self.button("Clone Starter Kit…", self.clone_starter_workspace, buttons)
             self.export_audit_report_button = self.button("Export Audit Report…", self.export_audit_report, buttons)
             self.inspect_pack_button = self.button("Inspect Exported Pack…", self.inspect_exported_pack, buttons)
             self.diff_baseline_button = self.button("Compare vs Baseline Pack…", self.compare_vs_baseline, buttons)
@@ -10484,6 +10820,14 @@ def _qt_types():
                 return res
 
             return self.run(do_export, refresh=False)
+
+        def open_preflight_dashboard(self, mod_dir=None, *, show: bool = True):
+            return self.window.open_preflight_dashboard(mod_dir=mod_dir, show=show)
+
+        def clone_starter_workspace(self, dest_dir=None, *, project_name=None, preset_id: str = "classic_arabic_dub_kit", dry_run: bool = False):
+            return self.window.clone_starter_workspace(
+                dest_dir=dest_dir, project_name=project_name, preset_id=preset_id, dry_run=dry_run
+            )
 
         def export_classic_mod(self):
             def action():
@@ -13420,6 +13764,237 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class ModPreflightWidget(QWidget):
+        """Live 8-check Modder Preflight Checklist Dashboard with Fix/Jump, Markdown export, and Starter Cloner."""
+
+        fixRequested = Signal(dict)
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     *,
+                     mod_dir: str | Path | None = None,
+                     baseline_dir: str | Path | None = None,
+                     asset_root: str | Path | None = None,
+                     team_lineup=None,
+                     rules_config=None,
+                     stage_overrides=None,
+                     review_rows=None,
+                     on_fix_check=None,
+                     on_clone_workspace=None,
+                     parent=None):
+            super().__init__(parent)
+            self._project = project
+            self._mod_dir = Path(mod_dir) if mod_dir is not None else None
+            self._baseline_dir = Path(baseline_dir) if baseline_dir is not None else None
+            self._asset_root = Path(asset_root) if asset_root is not None else None
+            self._team_lineup = team_lineup
+            self._rules_config = rules_config
+            self._stage_overrides = stage_overrides
+            self._review_rows = review_rows
+            self._on_fix_check = on_fix_check
+            self._on_clone_workspace = on_clone_workspace
+            self.analysis: dict[str, Any] | None = None
+            self.last_markdown_report: dict[str, Any] | None = None
+            self.last_fixed_check: dict[str, Any] | None = None
+
+            layout = QVBoxLayout(self)
+            top = QHBoxLayout()
+            self.summary_label = QLabel("Modder Preflight Checklist")
+            self.summary_label.setWordWrap(True)
+            self.summary_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
+            top.addWidget(self.summary_label, 1)
+            self.refresh_button = QPushButton("Refresh Preflight")
+            self.refresh_button.clicked.connect(lambda: self.refresh_preflight())
+            top.addWidget(self.refresh_button)
+            layout.addLayout(top)
+
+            self.checklist_table = QTableWidget(0, 4)
+            self.checklist_table.setHorizontalHeaderLabels(["Preflight Check", "Status", "Detail", "Fix Tab"])
+            self.checklist_table.setColumnWidth(0, 240)
+            self.checklist_table.setColumnWidth(1, 80)
+            self.checklist_table.setColumnWidth(2, 415)
+            self.checklist_table.setColumnWidth(3, 170)
+            self.checklist_table.itemDoubleClicked.connect(lambda item: self.fix_selected(item.row()))
+            layout.addWidget(self.checklist_table, 1)
+
+            btn_row = QHBoxLayout()
+            self.fix_button = QPushButton("Fix / Jump…")
+            self.fix_button.clicked.connect(lambda: self.fix_selected())
+            self.export_md_button = QPushButton("Export Preflight Markdown…")
+            self.export_md_button.clicked.connect(lambda: self.export_preflight_markdown())
+            self.clone_button = QPushButton("Clone Starter Kit to Workspace…")
+            self.clone_button.clicked.connect(lambda: self._trigger_clone())
+            for btn in (self.fix_button, self.export_md_button, self.clone_button):
+                btn_row.addWidget(btn)
+            btn_row.addStretch()
+            layout.addLayout(btn_row)
+
+            self.status_label = QLabel("Double-click any row or click Fix / Jump… to open the target Studio editor.")
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            self.refresh_preflight()
+
+        @staticmethod
+        def _status_colors(status: str) -> tuple[str, str]:
+            if status == "FAIL":
+                return "#6b2329", "#ffd8dc"
+            if status == "WARN":
+                return "#664917", "#ffe8b3"
+            return "#1d4f3d", "#d4f7e8"
+
+        def refresh_preflight(self,
+                              project: StudioProject | None = None,
+                              *,
+                              mod_dir: str | Path | None = None,
+                              baseline_dir: str | Path | None = None,
+                              asset_root: str | Path | None = None,
+                              team_lineup=None,
+                              rules_config=None,
+                              stage_overrides=None,
+                              review_rows=None) -> dict[str, Any]:
+            if project is not None:
+                self._project = project
+            if mod_dir is not None:
+                self._mod_dir = Path(mod_dir)
+            if baseline_dir is not None:
+                self._baseline_dir = Path(baseline_dir)
+            if asset_root is not None:
+                self._asset_root = Path(asset_root)
+            if team_lineup is not None:
+                self._team_lineup = team_lineup
+            if rules_config is not None:
+                self._rules_config = rules_config
+            if stage_overrides is not None:
+                self._stage_overrides = stage_overrides
+            if review_rows is not None:
+                self._review_rows = review_rows
+
+            report = evaluate_mod_preflight_checklist(
+                self._project,
+                mod_dir=self._mod_dir,
+                baseline_dir=self._baseline_dir,
+                asset_root=self._asset_root,
+                team_lineup=self._team_lineup,
+                rules_config=self._rules_config,
+                stage_overrides=self._stage_overrides,
+                review_rows=self._review_rows,
+            )
+            self.analysis = report
+            bg, fg = self._status_colors(report["overall_status"])
+            self.summary_label.setStyleSheet(f"padding: 6px; border: 1px solid {fg}; background: {bg}; color: {fg};")
+            self.summary_label.setText(report["summary"])
+
+            checks = report["checks"]
+            self.checklist_table.setRowCount(len(checks))
+            for ridx, chk in enumerate(checks):
+                vals = (chk["title"], chk["status"], chk["detail"], chk["tab_target"])
+                c_bg, c_fg = self._status_colors(chk["status"])
+                for cidx, text in enumerate(vals):
+                    item = QTableWidgetItem(text)
+                    if cidx == 0:
+                        item.setData(Qt.UserRole, chk["id"])
+                    if cidx == 1:
+                        item.setBackground(QColor(c_bg))
+                        item.setForeground(QColor(c_fg))
+                    self.checklist_table.setItem(ridx, cidx, item)
+            if checks:
+                self.checklist_table.selectRow(0)
+            return report
+
+        def fix_selected(self, row_index: int | None = None) -> dict[str, Any] | None:
+            checks = (self.analysis or {}).get("checks", [])
+            if not checks:
+                return None
+            ridx = row_index if row_index is not None else max(0, self.checklist_table.currentRow())
+            if not (0 <= ridx < len(checks)):
+                return None
+            chk = copy.deepcopy(checks[ridx])
+            self.checklist_table.selectRow(ridx)
+            self.last_fixed_check = chk
+            self.status_label.setText(f"Jump -> {chk['tab_target']} ({chk['title']})")
+            self.fixRequested.emit(chk)
+            if callable(self._on_fix_check):
+                self._on_fix_check(chk)
+            return chk
+
+        def fix_check(self, check_id: str) -> dict[str, Any] | None:
+            checks = (self.analysis or {}).get("checks", [])
+            for idx, chk in enumerate(checks):
+                if chk["id"] == check_id:
+                    return self.fix_selected(idx)
+            return None
+
+        def export_preflight_markdown(self, out_md_path: str | Path | None = None, *, mod_dir: str | Path | None = None) -> dict[str, Any] | None:
+            eff_dir = Path(mod_dir) if mod_dir is not None else self._mod_dir
+            if eff_dir is None or not eff_dir.is_dir():
+                chosen = QFileDialog.getExistingDirectory(self, "Choose Classic Mod Pack folder to audit")
+                if not chosen:
+                    return None
+                eff_dir = Path(chosen)
+            eff_out = out_md_path
+            if eff_out is None and mod_dir is None:
+                default_md = str(eff_dir.with_name(f"{eff_dir.name}_AUDIT_REPORT.md"))
+                chosen_md, _ = QFileDialog.getSaveFileName(
+                    self, "Export Preflight Markdown Report", default_md, "Markdown (*.md)"
+                )
+                if not chosen_md:
+                    return None
+                eff_out = chosen_md
+            res = export_studio_audit_report(
+                eff_dir,
+                eff_out,
+                project=self._project,
+                asset_root=self._asset_root or eff_dir,
+                review_rows=self._review_rows,
+            )
+            self.last_markdown_report = res
+            self.status_label.setText(f"Exported Preflight Markdown -> {res['report_path']}")
+            return res
+
+        def _trigger_clone(self):
+            if callable(self._on_clone_workspace):
+                return self._on_clone_workspace()
+            return None
+
+    class ModPreflightDialog(QDialog):
+        """Dialog wrapping ModPreflightWidget cleanly for Studio & Rebirth Editor."""
+
+        def __init__(self,
+                     project: StudioProject | None = None,
+                     *,
+                     mod_dir: str | Path | None = None,
+                     baseline_dir: str | Path | None = None,
+                     asset_root: str | Path | None = None,
+                     team_lineup=None,
+                     rules_config=None,
+                     stage_overrides=None,
+                     review_rows=None,
+                     on_fix_check=None,
+                     on_clone_workspace=None,
+                     parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Modder Preflight Checklist Dashboard")
+            self.resize(980, 580)
+            layout = QVBoxLayout(self)
+            self.preflight_widget = ModPreflightWidget(
+                project,
+                mod_dir=mod_dir,
+                baseline_dir=baseline_dir,
+                asset_root=asset_root,
+                team_lineup=team_lineup,
+                rules_config=rules_config,
+                stage_overrides=stage_overrides,
+                review_rows=review_rows,
+                on_fix_check=on_fix_check,
+                on_clone_workspace=on_clone_workspace,
+                parent=self,
+            )
+            layout.addWidget(self.preflight_widget, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
             super().__init__()
@@ -13460,6 +14035,8 @@ def _qt_types():
                                             ("Formation / Starting-XI Swap…", "", self.open_formation_editor),
                                             ("Special-Move Balance Tuner…", "", self.open_move_balance_tuner),
                                             ("Trilingual Heatmap…", "", self.open_trilingual_heatmap),
+                                            ("Modder Preflight Checklist…", "", self.open_preflight_dashboard),
+                                            ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Restore File Backup…", "", self.restore_backup_for_file),
                                             ("Save", "Ctrl+S", self.save), ("Save As…", "Ctrl+Shift+S", self.save_as)):
@@ -13667,6 +14244,101 @@ def _qt_types():
         def export_audit_report(self, mod_dir=None, out_path=None):
             return self.exporter_tab.export_audit_report(mod_dir=mod_dir, out_path=out_path)
 
+        def _jump_from_preflight(self, chk: dict[str, Any]):
+            tab_target = chk.get("tab_target", "")
+            item_id = str(chk.get("jump_item_id", "") or "")
+            if tab_target == "Scene Builder":
+                self.tabs.setCurrentWidget(self.scene_tab)
+                if item_id:
+                    self.scene_tab.select_scene_by_id(item_id)
+            elif tab_target == "Character Asset Manager":
+                self.tabs.setCurrentWidget(self.character_tab)
+                if item_id:
+                    self.character_tab.select_character_by_id(item_id)
+            elif tab_target == "Arabic Dub Review":
+                self.tabs.setCurrentWidget(self.arabic_review_tab)
+                if item_id:
+                    self.arabic_review_tab.review_widget.select_row(item_id)
+            elif tab_target == "Audio Pack":
+                self.tabs.setCurrentWidget(self.audio_pack_tab)
+            elif tab_target == "Team Lineup & Tactics":
+                self.tabs.setCurrentWidget(self.lineup_tab)
+            else:
+                self.tabs.setCurrentWidget(self.exporter_tab)
+
+        def open_preflight_dashboard(self, mod_dir=None, *, show: bool = True):
+            eff_dir = mod_dir or self.exporter_tab.last_exported_pack or (
+                self.asset_root if (self.asset_root / "manifest.json").is_file() else None
+            )
+            eff_review = self.arabic_review_tab.review_widget.rows()
+            lineup = self.lineup_tab.lineup_config()
+            rules = self.lineup_tab.rules_config()
+            stages = self.lineup_tab.stage_overrides()
+            if getattr(self, "_preflight_dialog", None) is None:
+                self._preflight_dialog = ModPreflightDialog(
+                    self.controller.project,
+                    mod_dir=eff_dir,
+                    asset_root=self.asset_root,
+                    team_lineup=lineup,
+                    rules_config=rules,
+                    stage_overrides=stages,
+                    review_rows=eff_review,
+                    on_fix_check=self._jump_from_preflight,
+                    on_clone_workspace=self.clone_starter_workspace,
+                    parent=self,
+                )
+            else:
+                self._preflight_dialog.preflight_widget.refresh_preflight(
+                    self.controller.project,
+                    mod_dir=eff_dir,
+                    asset_root=self.asset_root,
+                    team_lineup=lineup,
+                    rules_config=rules,
+                    stage_overrides=stages,
+                    review_rows=eff_review,
+                )
+            if show:
+                self._preflight_dialog.show()
+                self._preflight_dialog.raise_()
+            return self._preflight_dialog
+
+        def clone_starter_workspace(self,
+                                    dest_dir=None,
+                                    *,
+                                    project_name: str | None = None,
+                                    preset_id: str = "classic_arabic_dub_kit",
+                                    dry_run: bool = False):
+            target = dest_dir
+            if target is None or isinstance(target, bool):
+                chosen = QFileDialog.getExistingDirectory(self, "Choose empty parent folder for Starter Workspace")
+                if not chosen:
+                    return None
+                target = str(Path(chosen) / "classic_mod_workspace")
+            name = project_name
+            if name is None and not dry_run and (dest_dir is None or isinstance(dest_dir, bool)):
+                entered, ok = QInputDialog.getText(self, "Clone Starter Kit", "Workspace mod title (EN):", text="My Classic Mod")
+                if not ok:
+                    return None
+                name = entered
+            res = clone_starter_kit_workspace(target, project_name=name, preset_id=preset_id)
+            self.load_mod_bundle(res["bundle"])
+            self.asset_root = Path(res["dest_dir"]).resolve()
+            self.saved_asset_root = self.asset_root
+            self.exporter_tab.asset_root_field.setText(res["dest_dir"])
+            self.exporter_tab.output_field.setText(res["dest_dir"])
+            self.exporter_tab.last_exported_pack = Path(res["dest_dir"])
+            if Path(res["review_csv"]).is_file():
+                self.arabic_review_tab.review_widget.load_csv(res["review_csv"])
+            if getattr(self, "_preflight_dialog", None) is not None:
+                self._preflight_dialog.preflight_widget.refresh_preflight(
+                    res["bundle"]["project"],
+                    mod_dir=res["dest_dir"],
+                    asset_root=res["dest_dir"],
+                    review_rows=self.arabic_review_tab.review_widget.rows(),
+                )
+            self.statusBar().showMessage(f"Cloned starter workspace -> {res['dest_dir']}")
+            return res
+
         def restore_backup_for_file(self, target_path=None, backup_path=None):
             if target_path is None or isinstance(target_path, bool):
                 chosen, _ = QFileDialog.getOpenFileName(
@@ -13833,6 +14505,8 @@ def _qt_types():
                  "TrilingualHeatmapDialog": TrilingualHeatmapDialog,
                  "SpecialMoveBalanceWidget": SpecialMoveBalanceWidget,
                  "SpecialMoveBalanceDialog": SpecialMoveBalanceDialog,
+                 "ModPreflightWidget": ModPreflightWidget,
+                 "ModPreflightDialog": ModPreflightDialog,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,

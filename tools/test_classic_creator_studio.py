@@ -2428,6 +2428,59 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
             rep2 = studio.export_studio_audit_report(pack_dir, out_md)
             self.assertIsNotNone(rep2["backup_path"])
 
+    def test_block55_preflight_checklist_8_checks_and_starter_workspace_cloner(self):
+        import classic_mod_validator as validator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            # 1. Clone starter workspace (both preset & examples/classic_mod_kit) cleanly without touching repo examples
+            ws1 = root / "ws_arabic_dub"
+            cloned1 = studio.clone_starter_kit_workspace(ws1, project_name="Ramadan Cup Mod")
+            self.assertTrue(cloned1["ok"])
+            self.assertEqual(cloned1["pack_id"], "studio.workspace.ramadan_cup_mod")
+            self.assertTrue(validator.validate_pack(ws1)["valid"])
+            pre1 = cloned1["preflight"]
+            self.assertEqual(len(pre1["checks"]), 8)
+            self.assertTrue(pre1["ready"], pre1["checks"])
+            self.assertEqual(pre1["fail_count"], 0)
+            self.assertEqual(
+                [c["id"] for c in pre1["checks"]],
+                [
+                    "manifest_schema",
+                    "arabic_csv_integrity",
+                    "dub_readiness",
+                    "trilingual_completeness",
+                    "asset_health",
+                    "audio_pack",
+                    "lineup_gk",
+                    "story_graph",
+                ],
+            )
+
+            ws2 = root / "ws_examples_clone"
+            cloned2 = studio.clone_starter_kit_workspace(ws2, project_name="Starter Clone", preset_id="classic_mod_kit")
+            self.assertTrue(cloned2["ok"])
+            self.assertTrue(validator.validate_pack(ws2)["valid"])
+            self.assertEqual(cloned2["preflight"]["fail_count"], 0)
+
+            # 2. Clone custom_cutscene_story_kit (has PNG portraits + WAV audio) and inject corruptions -> preflight FAILs!
+            ws3 = root / "ws_cutscene"
+            studio.clone_starter_kit_workspace(ws3, project_name="Cutscene Mod", preset_id="custom_cutscene_story_kit")
+            png_target = next((ws3 / "assets").rglob("*.png"))
+            png_target.write_bytes(b"CORRUPT_PNG")
+            wav_target = next((ws3 / "audio_pack").glob("*.wav"))
+            wav_target.write_bytes(b"BAD_WAV")
+            bad_lu = studio.default_team_lineup()
+            bad_lu["starting_actor_ids"][1] = bad_lu["starting_actor_ids"][0]
+            pre_fail = studio.evaluate_mod_preflight_checklist(mod_dir=ws3, team_lineup=bad_lu)
+            self.assertFalse(pre_fail["ready"])
+            self.assertEqual(pre_fail["overall_status"], "FAIL")
+            statuses = {c["id"]: c["status"] for c in pre_fail["checks"]}
+            self.assertEqual(statuses["asset_health"], "FAIL")
+            self.assertEqual(statuses["audio_pack"], "FAIL")
+            self.assertEqual(statuses["lineup_gk"], "FAIL")
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -3562,6 +3615,37 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue(rep["ok"])
             self.assertTrue(out_md.is_file())
             self.assertIn("AUDIT REPORT EXPORTED", window.exporter_tab.report.toPlainText())
+
+    def test_qt_block55_preflight_dashboard_fix_jump_markdown_and_clone(self):
+        window = self.window
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ws_dir = root / "qt_starter_ws"
+            cloned = window.clone_starter_workspace(ws_dir, project_name="Studio Workspace Cup", dry_run=True)
+            self.assertTrue(cloned["ok"])
+            self.assertEqual(window.controller.project.manifest.to_dict()["pack_id"], "studio.workspace.studio_workspace_cup")
+
+            dlg = window.open_preflight_dashboard(ws_dir, show=False)
+            pw = dlg.preflight_widget
+            self.assertEqual(pw.checklist_table.rowCount(), 8)
+            self.assertTrue(pw.analysis["ready"])
+
+            # One-click Fix / Jump switches cleanly to the right Studio tabs!
+            window.tabs.setCurrentWidget(window.exporter_tab)
+            pw.fix_check("audio_pack")
+            self.assertEqual(window.tabs.currentWidget(), window.audio_pack_tab)
+
+            pw.fix_check("lineup_gk")
+            self.assertEqual(window.tabs.currentWidget(), window.lineup_tab)
+
+            pw.fix_check("story_graph")
+            self.assertEqual(window.tabs.currentWidget(), window.scene_tab)
+
+            out_md = root / "preflight_report.md"
+            md_res = pw.export_preflight_markdown(out_md, mod_dir=ws_dir)
+            self.assertIsNotNone(md_res)
+            self.assertTrue(out_md.is_file())
+            self.assertIn("# Classic Mod Audit Report", out_md.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

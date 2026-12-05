@@ -363,6 +363,10 @@ class Editor(QMainWindow):
         self.move_balance_button.clicked.connect(lambda: self.open_move_balance_tuner())
         self.export_audit_report_button = QPushButton("Export Audit Report…")
         self.export_audit_report_button.clicked.connect(lambda: self.export_audit_report())
+        self.preflight_button = QPushButton("Preflight Checklist…")
+        self.preflight_button.clicked.connect(lambda: self.open_preflight_dashboard())
+        self.clone_workspace_button = QPushButton("Clone Starter Kit…")
+        self.clone_workspace_button.clicked.connect(lambda: self.clone_starter_workspace())
         self.mod_diff_summary_button = QPushButton("Mod Diff Summary…")
         self.mod_diff_summary_button.clicked.connect(lambda: self.open_mod_diff_summary())
         self.share_export_button = QPushButton("Shareable Export…")
@@ -388,6 +392,8 @@ class Editor(QMainWindow):
         mod_actions.addWidget(self.trilingual_heatmap_button)
         mod_actions.addWidget(self.move_balance_button)
         mod_actions.addWidget(self.export_audit_report_button)
+        mod_actions.addWidget(self.preflight_button)
+        mod_actions.addWidget(self.clone_workspace_button)
         mod_actions.addWidget(self.dry_run_difficulty)
         mod_actions.addWidget(self.dry_run_script_button)
         mod_actions.addStretch()
@@ -405,6 +411,7 @@ class Editor(QMainWindow):
         self.formation_swap_dialog = None
         self.trilingual_heatmap_dialog = None
         self.move_balance_dialog = None
+        self.preflight_dialog = None
         self.team_lineup_override = None
 
         self.section(form_layout, "Character Portrait Palette, Shader & Special Move")
@@ -1338,6 +1345,72 @@ class Editor(QMainWindow):
             review_rows=eff_review,
         )
         self.status.setText(f"Exported Mod Audit Report -> {res['report_path']} (overall_valid={res['overall_valid']}).")
+        return res
+
+    def _jump_from_preflight(self, chk: dict):
+        tab_target = chk.get("tab_target", "")
+        item_id = str(chk.get("jump_item_id", "") or "")
+        if tab_target == "Arabic Dub Review":
+            widget = self.ensure_arabic_moves_review_widget()
+            if item_id:
+                widget.select_row(item_id)
+        elif tab_target == "Audio Pack":
+            self.open_audio_pack_editor(show=False)
+        self.status.setText(f"Preflight jump -> {tab_target} ({chk.get('title', '')})")
+
+    def open_preflight_dashboard(self, mod_dir=None, *, show=True):
+        qt_types = studio._qt_types()
+        eff_dir = mod_dir or self.last_exported_mod_dir
+        project = self.build_classic_mod_project()
+        team_lineup, rules = self.build_classic_lineup_and_rules()
+        stages = self.build_classic_stage_overrides()
+        eff_review = self.arabic_review_widget.rows() if self.arabic_review_widget is not None else None
+        if self.preflight_dialog is None:
+            self.preflight_dialog = qt_types["ModPreflightDialog"](
+                project,
+                mod_dir=eff_dir,
+                asset_root=ROOT,
+                team_lineup=team_lineup,
+                rules_config=rules,
+                stage_overrides=stages,
+                review_rows=eff_review,
+                on_fix_check=self._jump_from_preflight,
+                on_clone_workspace=self.clone_starter_workspace,
+                parent=self,
+            )
+        else:
+            self.preflight_dialog.preflight_widget.refresh_preflight(
+                project,
+                mod_dir=eff_dir,
+                asset_root=ROOT,
+                team_lineup=team_lineup,
+                rules_config=rules,
+                stage_overrides=stages,
+                review_rows=eff_review,
+            )
+        if show:
+            self.preflight_dialog.exec()
+        return self.preflight_dialog
+
+    def clone_starter_workspace(self, dest_dir=None, *, project_name=None, preset_id="classic_arabic_dub_kit", dry_run=False):
+        target = dest_dir
+        if target is None or isinstance(target, bool):
+            chosen = QFileDialog.getExistingDirectory(self, "Choose empty parent folder for Starter Workspace")
+            if not chosen:
+                return None
+            target = str(Path(chosen) / "classic_mod_workspace")
+        res = studio.clone_starter_kit_workspace(target, project_name=project_name, preset_id=preset_id, repo_root=ROOT)
+        self.last_exported_mod_dir = Path(res["dest_dir"])
+        self.import_classic_mod(res["dest_dir"])
+        if self.arabic_review_widget is not None and Path(res["review_csv"]).is_file():
+            self.arabic_review_widget.load_csv(res["review_csv"])
+        if self.preflight_dialog is not None:
+            self.preflight_dialog.preflight_widget.refresh_preflight(
+                res["bundle"]["project"],
+                mod_dir=res["dest_dir"],
+                asset_root=res["dest_dir"],
+            )
+        self.status.setText(f"Cloned starter workspace -> {res['dest_dir']} ({res['preflight']['summary']})")
         return res
 
     def open_classic_mod_wizard(self, output_dir=None, *, launch=False, dry_run=False, runner=None):

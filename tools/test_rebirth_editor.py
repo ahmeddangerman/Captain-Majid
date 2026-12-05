@@ -1385,6 +1385,31 @@ time.sleep(10)
             window.setWindowModified(False)
             window.close()
 
+    def test_rebirth_editor_preflight_checklist_and_starter_workspace_clone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Editor(root / "captain-match-window.exe", recording_dir=root)
+            ws_dir = root / "rebirth_starter_ws"
+            cloned = window.clone_starter_workspace(ws_dir, project_name="Rebirth Workspace Cup", dry_run=True)
+            self.assertTrue(cloned["ok"])
+            self.assertEqual(window.mod_pack_id.text(), "studio.workspace.rebirth_workspace_cup")
+
+            dlg = window.open_preflight_dashboard(ws_dir, show=False)
+            pw = dlg.preflight_widget
+            self.assertEqual(pw.checklist_table.rowCount(), 8)
+            self.assertTrue(pw.analysis["ready"])
+
+            pw.fix_check("audio_pack")
+            self.assertIsNotNone(window.audio_pack_widget)
+
+            out_md = root / "rebirth_preflight.md"
+            md_res = pw.export_preflight_markdown(out_md, mod_dir=ws_dir)
+            self.assertTrue(md_res["ok"])
+            self.assertTrue(out_md.is_file())
+
+            window.setWindowModified(False)
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
