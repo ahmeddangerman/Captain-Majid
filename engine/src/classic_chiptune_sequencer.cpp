@@ -123,7 +123,7 @@ inline constexpr std::uint8_t C4 = 60u, Cs4 = 61u, D4 = 62u, Ds4 = 63u, E4 = 64u
 inline constexpr std::uint8_t Fs4 = 66u, G4 = 67u, Gs4 = 68u, A4 = 69u, As4 = 70u, B4 = 71u;
 inline constexpr std::uint8_t C5 = 72u, Cs5 = 73u, D5 = 74u, Ds5 = 75u, E5 = 76u, F5 = 77u;
 inline constexpr std::uint8_t Fs5 = 78u, G5 = 79u, Gs5 = 80u, A5 = 81u, As5 = 82u, B5 = 83u;
-inline constexpr std::uint8_t C6 = 84u, Cs6 = 85u, D6 = 86u;
+inline constexpr std::uint8_t C6 = 84u, Cs6 = 85u, D6 = 86u, Ds6 = 87u, E6 = 88u;
 } // namespace notes
 
 constexpr std::array<ChiptuneStep, 64> make_pattern(
@@ -1205,6 +1205,124 @@ const SfxCueSpec& sfx_spec_for(ClassicChiptuneSfxCue cue) noexcept {
     return kSfxSpecs[0u];
 }
 
+// ============================================================================
+// 6 Match-Moment Polyphonic Chiptune Musical Stingers (RODATA constexpr)
+// ============================================================================
+
+constexpr std::array<ChiptuneStep, 16> make_stinger_pattern(
+    const std::array<std::uint8_t, 16>& p1,
+    ChiptunePulseDuty d1,
+    std::uint8_t v1,
+    const std::array<std::uint8_t, 16>& p2,
+    ChiptunePulseDuty d2,
+    std::uint8_t v2,
+    const std::array<std::uint8_t, 16>& tri,
+    const std::array<ChiptuneDrumKind, 16>& drm) noexcept {
+    std::array<ChiptuneStep, 16> out{};
+    for (std::size_t i = 0u; i < 16u; ++i) {
+        out[i] = ChiptuneStep{p1[i], d1, v1, p2[i], d2, v2, tri[i], drm[i]};
+    }
+    return out;
+}
+
+inline constexpr auto kStingerGoalSting = make_stinger_pattern(
+    {G4, B4, D5, G5, Fs5, G5, A5, B5, D6, T_, B5, G5, B5, T_, T_, R_},
+    D50, 14u,
+    {D4, G4, B4, D5, D5, E5, Fs5, G5, B5, T_, G5, D5, G5, T_, T_, R_},
+    D25, 11u,
+    {G2, G2, D3, G3, D3, E3, Fs3, G3, G3, D3, B2, G2, G3, T_, T_, R_},
+    {CR, HC, SN, HC, CR, HC, SN, CR, CR, HC, SN, SN, CR, HC, D0, D0});
+
+inline constexpr auto kStingerWhistleBreak = make_stinger_pattern(
+    {E5, G5, B5, R_, E5, B5, E6, T_, B5, T_, R_, R_, R_, R_, R_, R_},
+    D50, 13u,
+    {B4, E5, G5, R_, B4, G5, B5, T_, G5, T_, R_, R_, R_, R_, R_, R_},
+    D25, 10u,
+    {E3, R_, B2, R_, E3, B2, E3, T_, B2, T_, R_, R_, R_, R_, R_, R_},
+    {SN, HC, SN, D0, CR, SN, SN, HC, CR, D0, D0, D0, D0, D0, D0, D0});
+
+inline constexpr auto kStingerLevelUpJingle = make_stinger_pattern(
+    {C5, E5, G5, C6, G5, A5, B5, C6, T_, T_, G5, C6, T_, T_, R_, R_},
+    D25, 13u,
+    {G4, C5, E5, G5, E5, F5, G5, E5, T_, T_, E5, G5, T_, T_, R_, R_},
+    D50, 10u,
+    {C3, R_, G2, C3, E3, F3, G3, C3, T_, G2, C3, G3, T_, T_, R_, R_},
+    {RM, D0, HC, SN, HC, RM, SN, CR, HC, D0, SN, CR, D0, D0, D0, D0});
+
+inline constexpr auto kStingerStageClearChime = make_stinger_pattern(
+    {D5, Fs5, A5, D6, Cs6, D6, B5, A5, G5, A5, B5, Cs6, D6, T_, T_, R_},
+    D50, 14u,
+    {A4, D5, Fs5, A5, A5, B5, G5, Fs5, E5, Fs5, G5, A5, Fs5, T_, T_, R_},
+    D25, 11u,
+    {D3, R_, A2, D3, A2, B2, G2, D3, E3, Fs3, G3, A3, D3, T_, T_, R_},
+    {CR, HC, SN, HC, CR, HC, SN, HC, KK, HC, SN, SN, CR, HC, D0, D0});
+
+inline constexpr auto kStingerPasswordValidChime = make_stinger_pattern(
+    {E5, Gs5, B5, E6, B5, E6, T_, T_, R_, R_, R_, R_, R_, R_, R_, R_},
+    D25, 12u,
+    {B4, E5, Gs5, B5, Gs5, B5, T_, T_, R_, R_, R_, R_, R_, R_, R_, R_},
+    D12, 9u,
+    {E3, R_, B2, E3, B2, E3, T_, T_, R_, R_, R_, R_, R_, R_, R_, R_},
+    {RM, D0, HC, SN, HC, CR, D0, D0, D0, D0, D0, D0, D0, D0, D0, D0});
+
+inline constexpr auto kStingerRivalIntroSting = make_stinger_pattern(
+    {Fs4, A4, Cs5, Fs5, F5, E5, Ds5, D5, Cs5, Fs5, A5, Cs6, Fs5, T_, R_, R_},
+    D12, 14u,
+    {Cs4, Fs4, A4, Cs5, C5, B4, As4, A4, Gs4, Cs5, Fs5, A5, Cs5, T_, R_, R_},
+    D75, 11u,
+    {Fs2, Fs3, Cs3, Fs2, F2, E2, Ds2, D2, Cs3, Fs2, Cs3, Fs3, Fs2, T_, R_, R_},
+    {CR, SN, MB, SN, CR, SN, MB, SN, SN, SN, CR, MB, CR, D0, D0, D0});
+
+struct StingerSpec {
+    ClassicChiptuneStinger stinger;
+    std::string_view id;
+    std::uint32_t samples_per_step_44100;
+    std::uint16_t step_count;
+    std::uint16_t duck_target_q12;
+    std::uint32_t restore_release_ms;
+    const ChiptuneStep* steps;
+};
+
+inline constexpr std::array<StingerSpec, kClassicChiptuneStingerCount> kStingerSpecs = {{
+    {ClassicChiptuneStinger::goal_sting,           "goal_sting",           3087u, 15u, 1024u, 260u, kStingerGoalSting.data()},
+    {ClassicChiptuneStinger::whistle_break,        "whistle_break",        2940u, 10u, 1433u, 220u, kStingerWhistleBreak.data()},
+    {ClassicChiptuneStinger::level_up_jingle,      "level_up_jingle",      3087u, 14u, 1228u, 240u, kStingerLevelUpJingle.data()},
+    {ClassicChiptuneStinger::stage_clear_chime,    "stage_clear_chime",    3307u, 15u, 1024u, 280u, kStingerStageClearChime.data()},
+    {ClassicChiptuneStinger::password_valid_chime, "password_valid_chime", 2646u,  8u, 1638u, 180u, kStingerPasswordValidChime.data()},
+    {ClassicChiptuneStinger::rival_intro_sting,    "rival_intro_sting",    2940u, 14u, 1024u, 240u, kStingerRivalIntroSting.data()}
+}};
+
+inline constexpr std::array<ClassicChiptuneStinger, kClassicChiptuneStingerCount> kAllStingers = {{
+    ClassicChiptuneStinger::goal_sting,
+    ClassicChiptuneStinger::whistle_break,
+    ClassicChiptuneStinger::level_up_jingle,
+    ClassicChiptuneStinger::stage_clear_chime,
+    ClassicChiptuneStinger::password_valid_chime,
+    ClassicChiptuneStinger::rival_intro_sting
+}};
+
+const StingerSpec& stinger_spec_for(ClassicChiptuneStinger stinger) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(stinger);
+    if (idx < kStingerSpecs.size()) {
+        return kStingerSpecs[idx];
+    }
+    return kStingerSpecs[0u];
+}
+
+void trigger_stinger_step(
+    detail::StingerVoiceState& st,
+    const StingerSpec& spec,
+    std::uint32_t sample_rate) noexcept {
+    if (spec.steps == nullptr || st.step_index >= spec.step_count) {
+        return;
+    }
+    const ChiptuneStep& step = spec.steps[st.step_index];
+    trigger_pulse(st.p1, step.p1_note, step.p1_duty, step.p1_vol, 36u, 5u, 2u, sample_rate);
+    trigger_pulse(st.p2, step.p2_note, step.p2_duty, step.p2_vol, 48u, 3u, 0u, sample_rate);
+    trigger_triangle(st.tri, step.tri_note, sample_rate);
+    trigger_drum(st.noise, step.drum);
+}
+
 void apply_sfx_frame(
     detail::SfxVoiceSlot& slot,
     const SfxFrame& fr,
@@ -1320,13 +1438,55 @@ ChiptuneSfxDuckProfile chiptune_sfx_duck_profile(ClassicChiptuneSfxCue cue) noex
     return sfx_spec_for(cue).duck;
 }
 
+std::string_view classic_chiptune_stinger_id(ClassicChiptuneStinger stinger) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(stinger);
+    if (idx < kStingerSpecs.size()) {
+        return kStingerSpecs[idx].id;
+    }
+    return "unknown";
+}
+
+std::optional<ClassicChiptuneStinger> parse_classic_chiptune_stinger(std::string_view id) noexcept {
+    for (const auto& spec : kStingerSpecs) {
+        if (spec.id == id) {
+            return spec.stinger;
+        }
+    }
+    return std::nullopt;
+}
+
+const std::array<ClassicChiptuneStinger, kClassicChiptuneStingerCount>& all_classic_chiptune_stingers() noexcept {
+    return kAllStingers;
+}
+
 bool should_use_custom_pack_bgm(const CustomPackBgmOverrideMetadata& metadata) noexcept {
-    if (!metadata.pack_loaded || !metadata.pack_enabled ||
-        !metadata.theme_has_override || !metadata.allow_custom_bgm_overrides) {
+    if (!metadata.pack_loaded || !metadata.pack_enabled || !metadata.allow_custom_bgm_overrides) {
         return false;
     }
-    return metadata.override_format == ClassicBgmSourceFormat::custom_wav ||
-           metadata.override_format == ClassicBgmSourceFormat::custom_ogg;
+    if (metadata.override_format != ClassicBgmSourceFormat::custom_wav &&
+        metadata.override_format != ClassicBgmSourceFormat::custom_ogg) {
+        return false;
+    }
+    if (metadata.custom_pack_track_mask != 0u) {
+        return (metadata.custom_pack_track_mask & kClassicChiptuneAllThemesMask) != 0u;
+    }
+    return metadata.theme_has_override;
+}
+
+bool should_use_custom_pack_bgm(
+    ClassicChiptuneTheme theme,
+    const CustomPackBgmOverrideMetadata& metadata) noexcept {
+    if (!metadata.pack_loaded || !metadata.pack_enabled || !metadata.allow_custom_bgm_overrides) {
+        return false;
+    }
+    if (metadata.override_format != ClassicBgmSourceFormat::custom_wav &&
+        metadata.override_format != ClassicBgmSourceFormat::custom_ogg) {
+        return false;
+    }
+    if (metadata.custom_pack_track_mask != 0u) {
+        return (metadata.custom_pack_track_mask & classic_chiptune_theme_mask_bit(theme)) != 0u;
+    }
+    return metadata.theme_has_override;
 }
 
 bool should_use_custom_pack_bgm(
@@ -1344,10 +1504,10 @@ bool should_use_custom_pack_bgm(
 }
 
 BgmSourceResolution resolve_bgm_playback_source(
-    ClassicChiptuneTheme /*theme*/,
+    ClassicChiptuneTheme theme,
     const CustomPackBgmOverrideMetadata& metadata) noexcept {
     BgmSourceResolution out{};
-    if (!should_use_custom_pack_bgm(metadata)) {
+    if (!should_use_custom_pack_bgm(theme, metadata)) {
         out.use_custom_pack = false;
         out.source = BgmPlaybackSource::builtin_chiptune_sequencer;
         out.effective_priority = 0;
@@ -1675,6 +1835,7 @@ void ClassicChiptuneSequencer::reset() noexcept {
     active_deck_ = detail::SequencerDeck{};
     fading_deck_ = detail::SequencerDeck{};
     stop_all_sfx();
+    stinger_ = detail::StingerVoiceState{};
     crowd_ = detail::CrowdEnvelopeState{};
     sfx_trigger_seq_ = 0u;
     crossfade_pos_samples_ = 0u;
@@ -1693,6 +1854,12 @@ void ClassicChiptuneSequencer::reset() noexcept {
     duck_hold_remaining_ = 0u;
     duck_release_pos_ = 0u;
     duck_release_total_ = 0u;
+    paused_ = false;
+    pause_gain_q12_ = kClassicChiptuneUnityQ12;
+    pause_fade_start_q12_ = kClassicChiptuneUnityQ12;
+    pause_fade_target_q12_ = kClassicChiptuneUnityQ12;
+    pause_fade_pos_ = 0u;
+    pause_fade_total_ = 0u;
     channel_mute_mask_ = 0u;
     channel_solo_mask_ = 0u;
 }
@@ -1932,8 +2099,51 @@ void ClassicChiptuneSequencer::set_custom_pack_override_metadata(
     custom_pack_meta_ = metadata;
 }
 
+void ClassicChiptuneSequencer::set_custom_pack_track_mask(std::uint32_t mask) noexcept {
+    custom_pack_meta_.custom_pack_track_mask = mask & kClassicChiptuneAllThemesMask;
+}
+
+void ClassicChiptuneSequencer::set_theme_custom_pack_override(
+    ClassicChiptuneTheme theme,
+    bool overridden) noexcept {
+    const std::uint32_t bit = classic_chiptune_theme_mask_bit(theme);
+    if (overridden) {
+        custom_pack_meta_.custom_pack_track_mask |= bit;
+    } else {
+        custom_pack_meta_.custom_pack_track_mask &= ~bit;
+    }
+}
+
+bool ClassicChiptuneSequencer::is_theme_overridden_by_custom_pack(
+    ClassicChiptuneTheme theme) const noexcept {
+    return should_use_custom_pack_bgm(theme, custom_pack_meta_);
+}
+
 bool ClassicChiptuneSequencer::is_overridden_by_custom_pack() const noexcept {
+    if (active_deck_.active) {
+        return should_use_custom_pack_bgm(active_deck_.theme, custom_pack_meta_);
+    }
     return should_use_custom_pack_bgm(custom_pack_meta_);
+}
+
+void ClassicChiptuneSequencer::set_paused_with_fade(bool paused, std::uint32_t fade_ms) noexcept {
+    paused_ = paused;
+    const std::uint16_t target = paused ? 0u : kClassicChiptuneUnityQ12;
+    if (fade_ms == 0u) {
+        pause_gain_q12_ = target;
+        pause_fade_start_q12_ = target;
+        pause_fade_target_q12_ = target;
+        pause_fade_pos_ = 0u;
+        pause_fade_total_ = 0u;
+        return;
+    }
+    const std::uint32_t clamped_ms = std::min<std::uint32_t>(fade_ms, 5000u);
+    const std::uint64_t fade_samples =
+        (static_cast<std::uint64_t>(clamped_ms) * static_cast<std::uint64_t>(sample_rate_)) / 1000ULL;
+    pause_fade_start_q12_ = pause_gain_q12_;
+    pause_fade_target_q12_ = target;
+    pause_fade_pos_ = 0u;
+    pause_fade_total_ = static_cast<std::uint32_t>(std::max<std::uint64_t>(1ULL, fade_samples));
 }
 
 ChiptuneThemeInfo ClassicChiptuneSequencer::theme_info(ClassicChiptuneTheme theme) const noexcept {
@@ -2134,6 +2344,55 @@ std::int32_t ClassicChiptuneSequencer::step_crowd_sample() noexcept {
     return static_cast<std::int32_t>(shaped);
 }
 
+std::uint16_t ClassicChiptuneSequencer::step_pause_fade_sample() noexcept {
+    if (pause_fade_total_ > 0u && pause_fade_pos_ < pause_fade_total_) {
+        ++pause_fade_pos_;
+        const std::int32_t start = static_cast<std::int32_t>(pause_fade_start_q12_);
+        const std::int32_t target = static_cast<std::int32_t>(pause_fade_target_q12_);
+        const std::int64_t delta = static_cast<std::int64_t>(target - start);
+        const std::int32_t next_q12 = static_cast<std::int32_t>(
+            start + (delta * static_cast<std::int64_t>(pause_fade_pos_)) /
+                        static_cast<std::int64_t>(pause_fade_total_));
+        pause_gain_q12_ = static_cast<std::uint16_t>(
+            std::clamp<std::int32_t>(next_q12, 0, kClassicChiptuneUnityQ12));
+        if (pause_fade_pos_ >= pause_fade_total_) {
+            pause_gain_q12_ = pause_fade_target_q12_;
+            pause_fade_pos_ = 0u;
+            pause_fade_total_ = 0u;
+        }
+    }
+    return pause_gain_q12_;
+}
+
+std::int32_t ClassicChiptuneSequencer::step_bgm_mixed_sample() noexcept {
+    const bool fully_paused = paused_ && !is_pause_fading() && (pause_gain_q12_ == 0u);
+    if (fully_paused) {
+        return 0;
+    }
+    const std::int32_t active_sample = active_deck_.active ? step_deck_sample(active_deck_) : 0;
+    std::int32_t bgm_sample = active_sample;
+
+    if (crossfade_total_samples_ > 0u && crossfade_pos_samples_ < crossfade_total_samples_) {
+        const std::int32_t fade_sample = fading_deck_.active ? step_deck_sample(fading_deck_) : 0;
+        const std::uint32_t pos = crossfade_pos_samples_;
+        const std::uint32_t total = crossfade_total_samples_;
+        const std::uint16_t gain_in = active_deck_.active ? equal_power_gain_q12(pos, total) : 0u;
+        const std::uint16_t gain_out = fading_deck_.active ? equal_power_gain_q12(total - pos, total) : 0u;
+
+        bgm_sample = static_cast<std::int32_t>(
+            (static_cast<std::int64_t>(active_sample) * static_cast<std::int64_t>(gain_in) +
+             static_cast<std::int64_t>(fade_sample) * static_cast<std::int64_t>(gain_out)) >> 12);
+
+        ++crossfade_pos_samples_;
+        if (crossfade_pos_samples_ >= crossfade_total_samples_) {
+            fading_deck_ = detail::SequencerDeck{};
+            crossfade_pos_samples_ = 0u;
+            crossfade_total_samples_ = 0u;
+        }
+    }
+    return bgm_sample;
+}
+
 void ClassicChiptuneSequencer::render_pcm_frames(
     std::int16_t* mono_pcm_out,
     std::size_t frame_count) noexcept {
@@ -2141,45 +2400,26 @@ void ClassicChiptuneSequencer::render_pcm_frames(
         return;
     }
 
-    const bool yield_to_external = yield_to_custom_pack_ && should_use_custom_pack_bgm(custom_pack_meta_);
-
     for (std::size_t i = 0u; i < frame_count; ++i) {
         step_tempo_ramp_sample();
         const std::uint16_t env_duck_q12 = step_duck_envelope_sample();
+        const std::uint16_t pause_q12 = step_pause_fade_sample();
         const std::int32_t eff_duck_q12 = static_cast<std::int32_t>(
             (static_cast<std::uint32_t>(duck_q12_) * static_cast<std::uint32_t>(env_duck_q12)) >> 12u);
 
-        const std::int32_t active_sample = active_deck_.active ? step_deck_sample(active_deck_) : 0;
-        std::int32_t mixed_sample = active_sample;
-
-        if (crossfade_total_samples_ > 0u && crossfade_pos_samples_ < crossfade_total_samples_) {
-            const std::int32_t fade_sample = fading_deck_.active ? step_deck_sample(fading_deck_) : 0;
-            const std::uint32_t pos = crossfade_pos_samples_;
-            const std::uint32_t total = crossfade_total_samples_;
-            const std::uint16_t gain_in = active_deck_.active ? equal_power_gain_q12(pos, total) : 0u;
-            const std::uint16_t gain_out = fading_deck_.active ? equal_power_gain_q12(total - pos, total) : 0u;
-
-            mixed_sample = static_cast<std::int32_t>(
-                (static_cast<std::int64_t>(active_sample) * static_cast<std::int64_t>(gain_in) +
-                 static_cast<std::int64_t>(fade_sample) * static_cast<std::int64_t>(gain_out)) >> 12);
-
-            ++crossfade_pos_samples_;
-            if (crossfade_pos_samples_ >= crossfade_total_samples_) {
-                fading_deck_ = detail::SequencerDeck{};
-                crossfade_pos_samples_ = 0u;
-                crossfade_total_samples_ = 0u;
-            }
-        }
-
+        const std::int32_t mixed_sample = step_bgm_mixed_sample();
+        const bool yield_to_external = yield_to_custom_pack_ && is_overridden_by_custom_pack();
         if (yield_to_external) {
             mono_pcm_out[i] = 0;
             continue;
         }
 
-        const std::int64_t scaled =
+        const std::int64_t ducked_and_paused =
             (static_cast<std::int64_t>(mixed_sample) *
              static_cast<std::int64_t>(eff_duck_q12) *
-             static_cast<std::int64_t>(master_gain_q12_)) >> 24;
+             static_cast<std::int64_t>(pause_q12)) >> 24;
+        const std::int64_t scaled =
+            (ducked_and_paused * static_cast<std::int64_t>(master_gain_q12_)) >> 12;
 
         mono_pcm_out[i] = soft_limit_and_clamp_pcm_i16(static_cast<std::int32_t>(scaled));
     }
@@ -2291,6 +2531,72 @@ std::int32_t ClassicChiptuneSequencer::step_sfx_voice_sample(detail::SfxVoiceSlo
         (static_cast<std::int64_t>(raw) * static_cast<std::int64_t>(slot.gain_q12)) >> 12);
 }
 
+void ClassicChiptuneSequencer::trigger_stinger(
+    ClassicChiptuneStinger stinger,
+    std::uint16_t gain_q12,
+    bool auto_duck) noexcept {
+    const StingerSpec& spec = stinger_spec_for(stinger);
+    stinger_ = detail::StingerVoiceState{};
+    stinger_.active = (spec.steps != nullptr && spec.step_count > 0u);
+    stinger_.stinger = spec.stinger;
+    stinger_.step_index = 0u;
+    stinger_.step_count = spec.step_count;
+    stinger_.sample_in_step = 0u;
+    stinger_.samples_per_step = scaled_samples_per_step(spec.samples_per_step_44100, sample_rate_);
+    stinger_.gain_q12 = std::min<std::uint16_t>(gain_q12, kClassicChiptuneUnityQ12);
+    stinger_.noise.lfsr = 1u;
+
+    if (stinger_.active) {
+        trigger_stinger_step(stinger_, spec, sample_rate_);
+        if (auto_duck && spec.duck_target_q12 < kClassicChiptuneUnityQ12) {
+            const std::uint64_t total_samples =
+                static_cast<std::uint64_t>(stinger_.step_count) *
+                static_cast<std::uint64_t>(stinger_.samples_per_step);
+            const std::uint32_t hold_ms = static_cast<std::uint32_t>(
+                (total_samples * 1000ULL) / static_cast<std::uint64_t>(sample_rate_));
+            trigger_duck_envelope(spec.duck_target_q12, hold_ms, spec.restore_release_ms);
+        }
+    }
+}
+
+void ClassicChiptuneSequencer::stop_stinger() noexcept {
+    stinger_ = detail::StingerVoiceState{};
+}
+
+std::int32_t ClassicChiptuneSequencer::step_stinger_sample() noexcept {
+    if (!stinger_.active || stinger_.step_count == 0u || stinger_.samples_per_step == 0u) {
+        return 0;
+    }
+    const StingerSpec& spec = stinger_spec_for(stinger_.stinger);
+    if (stinger_.sample_in_step >= stinger_.samples_per_step) {
+        stinger_.sample_in_step = 0u;
+        ++stinger_.step_index;
+        if (stinger_.step_index >= stinger_.step_count || spec.steps == nullptr) {
+            stinger_.active = false;
+            return 0;
+        }
+        trigger_stinger_step(stinger_, spec, sample_rate_);
+    }
+
+    stinger_.tick_accum += 240u;
+    while (stinger_.tick_accum >= sample_rate_) {
+        stinger_.tick_accum -= sample_rate_;
+        tick_pulse_240hz(stinger_.p1, sample_rate_);
+        tick_pulse_240hz(stinger_.p2, sample_rate_);
+        tick_noise_240hz(stinger_.noise);
+    }
+
+    const std::int32_t raw =
+        step_pulse_sample(stinger_.p1) +
+        step_pulse_sample(stinger_.p2) +
+        step_triangle_sample(stinger_.tri) +
+        step_noise_sample(stinger_.noise, sample_rate_);
+
+    ++stinger_.sample_in_step;
+    return static_cast<std::int32_t>(
+        (static_cast<std::int64_t>(raw) * static_cast<std::int64_t>(stinger_.gain_q12)) >> 12);
+}
+
 void ClassicChiptuneSequencer::render_bgm_and_sfx_pcm_frames(
     std::int16_t* mono_pcm_out,
     std::size_t frame_count) noexcept {
@@ -2298,35 +2604,15 @@ void ClassicChiptuneSequencer::render_bgm_and_sfx_pcm_frames(
         return;
     }
 
-    const bool yield_to_external = yield_to_custom_pack_ && should_use_custom_pack_bgm(custom_pack_meta_);
-
     for (std::size_t i = 0u; i < frame_count; ++i) {
         step_tempo_ramp_sample();
         const std::uint16_t env_duck_q12 = step_duck_envelope_sample();
+        const std::uint16_t pause_q12 = step_pause_fade_sample();
         const std::int32_t eff_duck_q12 = static_cast<std::int32_t>(
             (static_cast<std::uint32_t>(duck_q12_) * static_cast<std::uint32_t>(env_duck_q12)) >> 12u);
 
-        const std::int32_t active_sample = active_deck_.active ? step_deck_sample(active_deck_) : 0;
-        std::int32_t bgm_sample = active_sample;
-
-        if (crossfade_total_samples_ > 0u && crossfade_pos_samples_ < crossfade_total_samples_) {
-            const std::int32_t fade_sample = fading_deck_.active ? step_deck_sample(fading_deck_) : 0;
-            const std::uint32_t pos = crossfade_pos_samples_;
-            const std::uint32_t total = crossfade_total_samples_;
-            const std::uint16_t gain_in = active_deck_.active ? equal_power_gain_q12(pos, total) : 0u;
-            const std::uint16_t gain_out = fading_deck_.active ? equal_power_gain_q12(total - pos, total) : 0u;
-
-            bgm_sample = static_cast<std::int32_t>(
-                (static_cast<std::int64_t>(active_sample) * static_cast<std::int64_t>(gain_in) +
-                 static_cast<std::int64_t>(fade_sample) * static_cast<std::int64_t>(gain_out)) >> 12);
-
-            ++crossfade_pos_samples_;
-            if (crossfade_pos_samples_ >= crossfade_total_samples_) {
-                fading_deck_ = detail::SequencerDeck{};
-                crossfade_pos_samples_ = 0u;
-                crossfade_total_samples_ = 0u;
-            }
-        }
+        const std::int32_t bgm_sample = step_bgm_mixed_sample();
+        const bool yield_to_external = yield_to_custom_pack_ && is_overridden_by_custom_pack();
 
         std::int32_t sfx_sum = 0;
         for (auto& slot : sfx_voices_) {
@@ -2334,17 +2620,21 @@ void ClassicChiptuneSequencer::render_bgm_and_sfx_pcm_frames(
                 sfx_sum += step_sfx_voice_sample(slot);
             }
         }
+        const std::int32_t stinger_sample = stinger_.active ? step_stinger_sample() : 0;
 
         const std::int64_t bgm_ducked = yield_to_external
             ? 0
-            : ((static_cast<std::int64_t>(bgm_sample) * static_cast<std::int64_t>(eff_duck_q12)) >> 12);
+            : ((static_cast<std::int64_t>(bgm_sample) *
+                static_cast<std::int64_t>(eff_duck_q12) *
+                static_cast<std::int64_t>(pause_q12)) >> 24);
         const std::int64_t sfx_scaled =
             (static_cast<std::int64_t>(sfx_sum) * static_cast<std::int64_t>(sfx_gain_q12_)) >> 12;
         const std::int32_t crowd_raw = step_crowd_sample();
         const std::int64_t crowd_scaled =
             (static_cast<std::int64_t>(crowd_raw) * static_cast<std::int64_t>(crowd_gain_q12_)) >> 12;
         const std::int64_t master_scaled =
-            ((bgm_ducked + sfx_scaled + crowd_scaled) * static_cast<std::int64_t>(master_gain_q12_)) >> 12;
+            ((bgm_ducked + sfx_scaled + static_cast<std::int64_t>(stinger_sample) + crowd_scaled) *
+             static_cast<std::int64_t>(master_gain_q12_)) >> 12;
 
         mono_pcm_out[i] = soft_limit_and_clamp_pcm_i16(static_cast<std::int32_t>(master_scaled));
     }

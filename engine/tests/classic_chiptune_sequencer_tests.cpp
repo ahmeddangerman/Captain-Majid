@@ -1099,6 +1099,280 @@ void test_12_themes_5sec_soak_dc_and_digests() {
     std::cout << "[soak_5s_max_abs_dc_mean]=" << max_abs_dc_mean << " (bound<=64)\n";
 }
 
+void test_6_match_stingers_and_bgm_duck_restore() {
+    static_assert(sizeof(ClassicChiptuneSequencer) <= 2048u,
+                  "ClassicChiptuneSequencer must remain compact for Win32/analyze stack safety");
+    static_assert(kClassicChiptuneStingerCount == 6u, "Expected 6 match stingers");
+
+    const std::array<std::string_view, 6> expected_ids = {{
+        "goal_sting",
+        "whistle_break",
+        "level_up_jingle",
+        "stage_clear_chime",
+        "password_valid_chime",
+        "rival_intro_sting"
+    }};
+
+    const auto& stingers = all_classic_chiptune_stingers();
+    CHECK(stingers.size() == 6u);
+    for (std::size_t i = 0u; i < stingers.size(); ++i) {
+        CHECK(static_cast<std::size_t>(stingers[i]) == i);
+        CHECK(classic_chiptune_stinger_id(stingers[i]) == expected_ids[i]);
+        const auto parsed = parse_classic_chiptune_stinger(expected_ids[i]);
+        CHECK(parsed.has_value());
+        CHECK(*parsed == stingers[i]);
+    }
+    CHECK(!parse_classic_chiptune_stinger("nonexistent_stinger").has_value());
+
+    // Render each stinger standalone -> distinct digests, healthy RMS, |pcm| <= 32767, allocs == 0.
+    constexpr std::size_t kStingerFrames = 66150u; // 1.5s covers all stingers
+    std::vector<std::int16_t> pcm(kStingerFrames, 0);
+    std::set<std::uint64_t> digests;
+    for (const ClassicChiptuneStinger stinger : stingers) {
+        std::fill(pcm.begin(), pcm.end(), std::int16_t{0});
+        std::size_t active_samples = 0u;
+        std::size_t allocs = 0u;
+        {
+            ZeroAllocGuard guard;
+            ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+            seq.trigger_stinger(stinger, kClassicChiptuneUnityQ12, false);
+            CHECK(seq.is_stinger_active());
+            CHECK(seq.current_stinger() == stinger);
+            while (active_samples < kStingerFrames) {
+                const std::size_t chunk = std::min<std::size_t>(512u, kStingerFrames - active_samples);
+                const bool was_active = seq.is_stinger_active();
+                seq.render_bgm_and_sfx_pcm_frames(pcm.data() + active_samples, chunk);
+                if (was_active) {
+                    active_samples += chunk;
+                } else {
+                    break;
+                }
+            }
+            CHECK(!seq.is_stinger_active());
+            allocs = guard.count();
+        }
+        CHECK(allocs == 0u);
+        CHECK(active_samples > 10000u);
+        CHECK(compute_max_abs_pcm(pcm.data(), active_samples) <= 32767);
+        CHECK(compute_pcm_rms(pcm.data(), active_samples) >= 0.04);
+        CHECK(digests.insert(fnv1a_64_pcm(pcm.data(), kStingerFrames)).second);
+    }
+    CHECK(digests.size() == 6u);
+
+    // Stinger over active BGM: ducks BGM cleanly and smoothly restores volume/phase after finish.
+    std::vector<std::int16_t> mix_buf(44100u, 0);
+    std::size_t mix_allocs = 0u;
+    std::uint16_t ducked_q12 = 4096u;
+    std::uint16_t restored_q12 = 0u;
+    std::uint64_t rendered_before = 0u;
+    std::uint64_t rendered_after = 0u;
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        seq.play_theme(ClassicChiptuneTheme::sao_paulo_match);
+        seq.render_bgm_and_sfx_pcm_frames(mix_buf.data(), 4410u);
+        rendered_before = seq.samples_rendered();
+
+        seq.trigger_stinger(ClassicChiptuneStinger::goal_sting);
+        CHECK(seq.is_stinger_active());
+        ducked_q12 = seq.effective_duck_factor_q12();
+
+        // Render 1.8s (covers ~1.05s stinger + 0.26s release)
+        seq.render_bgm_and_sfx_pcm_frames(mix_buf.data(), 44100u);
+        seq.render_bgm_and_sfx_pcm_frames(mix_buf.data(), 35280u);
+        CHECK(!seq.is_stinger_active());
+        restored_q12 = seq.effective_duck_factor_q12();
+        rendered_after = seq.samples_rendered();
+        mix_allocs = guard.count();
+    }
+    CHECK(mix_allocs == 0u);
+    CHECK(ducked_q12 <= 1024u);
+    CHECK(restored_q12 == kClassicChiptuneUnityQ12);
+    CHECK(rendered_after == rendered_before + 44100u + 35280u); // BGM phase kept advancing continuously
+}
+
+void test_custom_pack_track_mask_and_pause_fade() {
+    // 1. Per-theme custom_pack_track_mask selective override
+    CustomPackBgmOverrideMetadata meta{};
+    meta.pack_loaded = true;
+    meta.pack_enabled = true;
+    meta.allow_custom_bgm_overrides = true;
+    meta.override_format = ClassicBgmSourceFormat::custom_ogg;
+    meta.pack_priority = 300;
+    meta.custom_pack_track_mask =
+        classic_chiptune_theme_mask_bit(ClassicChiptuneTheme::title_theme) |
+        classic_chiptune_theme_mask_bit(ClassicChiptuneTheme::brazil_final_match);
+
+    CHECK(should_use_custom_pack_bgm(ClassicChiptuneTheme::title_theme, meta));
+    CHECK(should_use_custom_pack_bgm(ClassicChiptuneTheme::brazil_final_match, meta));
+    CHECK(!should_use_custom_pack_bgm(ClassicChiptuneTheme::sao_paulo_match, meta));
+    CHECK(!should_use_custom_pack_bgm(ClassicChiptuneTheme::japan_youth_match, meta));
+
+    const auto res_title = resolve_bgm_playback_source(ClassicChiptuneTheme::title_theme, meta);
+    CHECK(res_title.use_custom_pack);
+    CHECK(res_title.source == BgmPlaybackSource::custom_pack_ogg);
+    CHECK(res_title.effective_priority == 300);
+
+    const auto res_sp = resolve_bgm_playback_source(ClassicChiptuneTheme::sao_paulo_match, meta);
+    CHECK(!res_sp.use_custom_pack);
+    CHECK(res_sp.source == BgmPlaybackSource::builtin_chiptune_sequencer);
+
+    std::vector<std::int16_t> buf(2205u, 0);
+    std::size_t allocs = 0u;
+    std::uint64_t paused_samples_start = 0u;
+    std::uint64_t paused_samples_end = 0u;
+    std::uint16_t paused_step_start = 0u;
+    std::uint16_t paused_step_end = 0u;
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        seq.set_custom_pack_override_metadata(meta);
+        seq.set_yield_to_custom_pack(true);
+
+        // Overridden theme yields silence; non-overridden theme renders built-in chiptune.
+        seq.play_theme(ClassicChiptuneTheme::title_theme);
+        CHECK(seq.is_overridden_by_custom_pack());
+        seq.render_pcm_frames(buf.data(), 512u);
+        CHECK(compute_max_abs_pcm(buf.data(), 512u) == 0);
+
+        seq.play_theme(ClassicChiptuneTheme::sao_paulo_match);
+        CHECK(!seq.is_overridden_by_custom_pack());
+        seq.render_pcm_frames(buf.data(), 512u);
+        CHECK(compute_max_abs_pcm(buf.data(), 512u) > 0);
+
+        // Toggle override mask dynamically with 0 allocs
+        seq.set_theme_custom_pack_override(ClassicChiptuneTheme::sao_paulo_match, true);
+        CHECK(seq.is_theme_overridden_by_custom_pack(ClassicChiptuneTheme::sao_paulo_match));
+        seq.set_theme_custom_pack_override(ClassicChiptuneTheme::sao_paulo_match, false);
+        CHECK(!seq.is_theme_overridden_by_custom_pack(ClassicChiptuneTheme::sao_paulo_match));
+
+        // 2. Smooth pause-with-fade envelope (50 ms = 2205 frames at 44100 Hz)
+        seq.set_paused_with_fade(true, 50u);
+        CHECK(seq.is_paused());
+        CHECK(seq.is_pause_fading());
+        seq.render_pcm_frames(buf.data(), 1100u); // mid-fade
+        CHECK(seq.is_pause_fading());
+        CHECK(seq.pause_gain_q12() > 0u && seq.pause_gain_q12() < kClassicChiptuneUnityQ12);
+
+        seq.render_pcm_frames(buf.data(), 1105u); // fade completes
+        CHECK(!seq.is_pause_fading());
+        CHECK(seq.pause_gain_q12() == 0u);
+
+        // While paused, BGM step & sample cursor freeze cleanly and output is silent.
+        paused_samples_start = seq.samples_rendered();
+        paused_step_start = seq.current_step_index();
+        seq.render_pcm_frames(buf.data(), 1024u);
+        CHECK(compute_max_abs_pcm(buf.data(), 1024u) == 0);
+        paused_samples_end = seq.samples_rendered();
+        paused_step_end = seq.current_step_index();
+
+        // Resume with 50 ms fade-in
+        seq.set_paused_with_fade(false, 50u);
+        CHECK(!seq.is_paused());
+        CHECK(seq.is_pause_fading());
+        seq.render_pcm_frames(buf.data(), 2205u);
+        CHECK(!seq.is_pause_fading());
+        CHECK(seq.pause_gain_q12() == kClassicChiptuneUnityQ12);
+        CHECK(seq.samples_rendered() == paused_samples_end + 2205u);
+
+        allocs = guard.count();
+    }
+    CHECK(allocs == 0u);
+    CHECK(paused_samples_start == paused_samples_end);
+    CHECK(paused_step_start == paused_step_end);
+}
+
+void test_combined_12_theme_6_stinger_16_sfx_crowd_soak() {
+    constexpr std::size_t kChunk = 1024u;
+    std::vector<std::int16_t> chunk(kChunk, 0);
+    std::uint64_t soak_digest = 0xCBF29CE484222325ULL;
+    std::int32_t peak_abs = 0;
+    double sum_sq = 0.0;
+    std::size_t total_frames = 0u;
+    std::size_t allocs = 0u;
+
+    const auto& themes = all_classic_chiptune_themes();
+    const auto& stingers = all_classic_chiptune_stingers();
+    const auto& sfx_cues = all_classic_chiptune_sfx_cues();
+    const std::array<ClassicCrowdEnvelopeKind, 5> crowd_modes = {{
+        ClassicCrowdEnvelopeKind::idle_murmur,
+        ClassicCrowdEnvelopeKind::kickoff_buzz,
+        ClassicCrowdEnvelopeKind::near_shot_gasp,
+        ClassicCrowdEnvelopeKind::goal_swell,
+        ClassicCrowdEnvelopeKind::penalty_tension
+    }};
+
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        seq.set_crowd_gain_percent(45u);
+        seq.play_theme(themes[0u]);
+
+        for (std::size_t cycle = 0u; cycle < 24u; ++cycle) {
+            const ClassicChiptuneTheme th = themes[cycle % themes.size()];
+            seq.crossfade_to(th, 80u);
+            seq.set_crowd_envelope(crowd_modes[cycle % crowd_modes.size()], 900u);
+            if ((cycle % 4u) == 0u) {
+                seq.trigger_stinger(stingers[(cycle / 4u) % stingers.size()]);
+            }
+            seq.trigger_sfx(sfx_cues[cycle % sfx_cues.size()]);
+            seq.trigger_sfx(sfx_cues[(cycle * 3u + 5u) % sfx_cues.size()]);
+            if (cycle == 12u) {
+                seq.trigger_urgency_ramp(8192u, 4710u);
+            }
+            if (cycle == 18u) {
+                seq.set_paused_with_fade(true, 20u);
+                seq.render_bgm_and_sfx_pcm_frames(chunk.data(), kChunk);
+                for (std::size_t i = 0u; i < kChunk; ++i) {
+                    const std::int16_t s = chunk[i];
+                    const std::int32_t a = (s < 0) ? -static_cast<std::int32_t>(s) : static_cast<std::int32_t>(s);
+                    if (a > peak_abs) peak_abs = a;
+                    const double v = static_cast<double>(s) / 32768.0;
+                    sum_sq += v * v;
+                    const std::uint16_t u = static_cast<std::uint16_t>(s);
+                    soak_digest ^= static_cast<std::uint8_t>(u & 0xFFu);
+                    soak_digest *= 0x100000001B3ULL;
+                    soak_digest ^= static_cast<std::uint8_t>((u >> 8u) & 0xFFu);
+                    soak_digest *= 0x100000001B3ULL;
+                }
+                total_frames += kChunk;
+                seq.set_paused_with_fade(false, 20u);
+            }
+
+            // Render 8 chunks (~185 ms) per cycle -> total ~4.6s covering all 12 themes, 6 stingers, 16 SFX, 5 crowd modes
+            for (std::size_t b = 0u; b < 8u; ++b) {
+                seq.render_bgm_and_sfx_pcm_frames(chunk.data(), kChunk);
+                for (std::size_t i = 0u; i < kChunk; ++i) {
+                    const std::int16_t s = chunk[i];
+                    const std::int32_t a = (s < 0) ? -static_cast<std::int32_t>(s) : static_cast<std::int32_t>(s);
+                    if (a > peak_abs) peak_abs = a;
+                    const double v = static_cast<double>(s) / 32768.0;
+                    sum_sq += v * v;
+                    const std::uint16_t u = static_cast<std::uint16_t>(s);
+                    soak_digest ^= static_cast<std::uint8_t>(u & 0xFFu);
+                    soak_digest *= 0x100000001B3ULL;
+                    soak_digest ^= static_cast<std::uint8_t>((u >> 8u) & 0xFFu);
+                    soak_digest *= 0x100000001B3ULL;
+                }
+                total_frames += kChunk;
+            }
+        }
+        allocs = guard.count();
+    }
+
+    CHECK(allocs == 0u);
+    CHECK(total_frames == (24u * 8u + 1u) * kChunk);
+    CHECK(peak_abs > 5000);
+    CHECK(peak_abs <= 32767);
+    const double rms = std::sqrt(sum_sq / static_cast<double>(total_frames));
+    CHECK(rms >= 0.08);
+    CHECK(rms <= 0.75);
+
+    std::cout << "[combined_soak_digest]=0x"
+              << std::hex << std::uppercase << std::setw(16) << std::setfill('0') << soak_digest
+              << std::dec << " frames=" << total_frames << " peak=" << peak_abs << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -1117,6 +1391,9 @@ int main() {
         test_ambient_crowd_envelopes_and_zero_alloc();
         test_urgency_tempo_ramp_and_wav_header();
         test_12_themes_5sec_soak_dc_and_digests();
+        test_6_match_stingers_and_bgm_duck_restore();
+        test_custom_pack_track_mask_and_pause_fade();
+        test_combined_12_theme_6_stinger_16_sfx_crowd_soak();
         std::cout << "classic_chiptune_sequencer_tests: PASS ("
                   << g_assertions << " assertions, allocs=0 in render paths)\n";
         return 0;

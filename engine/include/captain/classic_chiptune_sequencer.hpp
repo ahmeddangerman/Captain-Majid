@@ -39,6 +39,13 @@ std::optional<ClassicChiptuneTheme> parse_classic_chiptune_theme(std::string_vie
 // Returns the ordered array of all 12 built-in themes.
 const std::array<ClassicChiptuneTheme, kClassicChiptuneThemeCount>& all_classic_chiptune_themes() noexcept;
 
+constexpr std::uint32_t classic_chiptune_theme_mask_bit(ClassicChiptuneTheme theme) noexcept {
+    const std::uint32_t idx = static_cast<std::uint32_t>(theme);
+    return (idx < kClassicChiptuneThemeCount) ? (1u << idx) : 0u;
+}
+
+inline constexpr std::uint32_t kClassicChiptuneAllThemesMask = (1u << kClassicChiptuneThemeCount) - 1u;
+
 // NES APU pulse wave duty cycle modes.
 enum class ChiptunePulseDuty : std::uint8_t {
     duty_12_5 = 0u,
@@ -73,6 +80,7 @@ struct CustomPackBgmOverrideMetadata {
     bool allow_custom_bgm_overrides = true;
     ClassicBgmSourceFormat override_format = ClassicBgmSourceFormat::builtin_chiptune;
     std::int32_t pack_priority = 0;
+    std::uint32_t custom_pack_track_mask = 0u; // Optional per-theme override bitmask (1u << theme)
 };
 
 enum class BgmPlaybackSource : std::uint8_t {
@@ -89,6 +97,9 @@ struct BgmSourceResolution {
 
 // Returns true when an external mod WAV/OGG pack should take precedence over the built-in chiptune.
 bool should_use_custom_pack_bgm(const CustomPackBgmOverrideMetadata& metadata) noexcept;
+bool should_use_custom_pack_bgm(
+    ClassicChiptuneTheme theme,
+    const CustomPackBgmOverrideMetadata& metadata) noexcept;
 bool should_use_custom_pack_bgm(
     bool custom_pack_loaded,
     bool theme_has_override,
@@ -240,6 +251,22 @@ ChiptuneSfxDuckProfile chiptune_sfx_duck_profile(ClassicChiptuneSfxCue cue) noex
 // Deterministic JSON manifest listing all 12 themes, 16 SFX cues, channel layout, and 34-stage arc mappings.
 std::string export_chiptune_manifest_json(std::uint32_t sample_rate = kClassicChiptuneSampleRate);
 
+// 6 brief match-moment polyphonic chiptune musical stingers that duck BGM and restore cleanly.
+enum class ClassicChiptuneStinger : std::uint8_t {
+    goal_sting = 0u,
+    whistle_break = 1u,
+    level_up_jingle = 2u,
+    stage_clear_chime = 3u,
+    password_valid_chime = 4u,
+    rival_intro_sting = 5u
+};
+
+inline constexpr std::size_t kClassicChiptuneStingerCount = 6u;
+
+std::string_view classic_chiptune_stinger_id(ClassicChiptuneStinger stinger) noexcept;
+std::optional<ClassicChiptuneStinger> parse_classic_chiptune_stinger(std::string_view id) noexcept;
+const std::array<ClassicChiptuneStinger, kClassicChiptuneStingerCount>& all_classic_chiptune_stingers() noexcept;
+
 // Ambient stadium crowd envelope archetypes synthesized from band-limited LFSR noise + swell curve.
 enum class ClassicCrowdEnvelopeKind : std::uint8_t {
     off = 0u,
@@ -346,6 +373,21 @@ struct CrowdEnvelopeState {
     std::uint16_t env_gain_q12 = 0u;
 };
 
+struct StingerVoiceState {
+    bool active = false;
+    ClassicChiptuneStinger stinger = ClassicChiptuneStinger::goal_sting;
+    std::uint16_t step_index = 0u;
+    std::uint16_t step_count = 0u;
+    std::uint32_t sample_in_step = 0u;
+    std::uint32_t samples_per_step = 0u;
+    std::uint32_t tick_accum = 0u;
+    std::uint16_t gain_q12 = kClassicChiptuneUnityQ12;
+    PulseChannelState p1{};
+    PulseChannelState p2{};
+    TriangleChannelState tri{};
+    NoiseChannelState noise{};
+};
+
 } // namespace detail
 
 // Pure C++17 deterministic 4-channel NES-style chiptune sequencer (2x Pulse + Triangle + LFSR Noise).
@@ -424,12 +466,24 @@ public:
     // Zero-alloc voice & sequencer telemetry snapshot.
     ChiptuneVoiceTelemetrySnapshot voice_telemetry() const noexcept;
 
-    // Custom pack override-priority metadata integration.
+    // Custom pack override-priority metadata integration (including per-theme bitmask).
     void set_custom_pack_override_metadata(const CustomPackBgmOverrideMetadata& metadata) noexcept;
     const CustomPackBgmOverrideMetadata& custom_pack_override_metadata() const noexcept { return custom_pack_meta_; }
+    void set_custom_pack_track_mask(std::uint32_t mask) noexcept;
+    std::uint32_t custom_pack_track_mask() const noexcept { return custom_pack_meta_.custom_pack_track_mask; }
+    void set_theme_custom_pack_override(ClassicChiptuneTheme theme, bool overridden) noexcept;
+    bool is_theme_overridden_by_custom_pack(ClassicChiptuneTheme theme) const noexcept;
     bool is_overridden_by_custom_pack() const noexcept;
     void set_yield_to_custom_pack(bool yield) noexcept { yield_to_custom_pack_ = yield; }
     bool yields_to_custom_pack() const noexcept { return yield_to_custom_pack_; }
+
+    // Smooth pause-with-fade envelope freezing BGM phase cleanly once faded out.
+    void set_paused_with_fade(bool paused, std::uint32_t fade_ms = 60u) noexcept;
+    bool is_paused() const noexcept { return paused_; }
+    bool is_pause_fading() const noexcept {
+        return pause_fade_total_ > 0u && pause_fade_pos_ < pause_fade_total_;
+    }
+    std::uint16_t pause_gain_q12() const noexcept { return pause_gain_q12_; }
 
     // Playback state inspection.
     bool is_playing() const noexcept { return active_deck_.active || fading_deck_.active; }
@@ -457,21 +511,34 @@ public:
     void set_sfx_gain(float gain) noexcept;
     std::uint16_t sfx_gain_q12() const noexcept { return sfx_gain_q12_; }
 
-    // Hot combined render path: mixes active 4-channel BGM (with Q12 ducking) and up to 8
-    // simultaneous SFX voices at `sample_rate_` with zero heap allocations and strict |pcm| <= 32767.
+    // Hot combined render path: mixes active 4-channel BGM (with Q12 ducking), up to 8
+    // simultaneous SFX voices, match-moment musical stinger, and crowd envelope.
     void render_bgm_and_sfx_pcm_frames(std::int16_t* mono_pcm_out, std::size_t frame_count) noexcept;
+
+    // 6 brief match-moment polyphonic musical stingers (duck BGM cleanly & restore on finish).
+    void trigger_stinger(
+        ClassicChiptuneStinger stinger,
+        std::uint16_t gain_q12 = kClassicChiptuneUnityQ12,
+        bool auto_duck = true) noexcept;
+    void stop_stinger() noexcept;
+    bool is_stinger_active() const noexcept { return stinger_.active; }
+    ClassicChiptuneStinger current_stinger() const noexcept { return stinger_.stinger; }
 
 private:
     std::int32_t step_deck_sample(detail::SequencerDeck& deck) noexcept;
     std::int32_t step_sfx_voice_sample(detail::SfxVoiceSlot& slot) noexcept;
+    std::int32_t step_stinger_sample() noexcept;
     std::int32_t step_crowd_sample() noexcept;
+    std::int32_t step_bgm_mixed_sample() noexcept;
     void step_tempo_ramp_sample() noexcept;
+    std::uint16_t step_pause_fade_sample() noexcept;
     std::uint16_t step_duck_envelope_sample() noexcept;
 
     std::uint32_t sample_rate_ = kClassicChiptuneSampleRate;
     detail::SequencerDeck active_deck_{};
     detail::SequencerDeck fading_deck_{};
     std::array<detail::SfxVoiceSlot, kClassicChiptuneMaxSfxPolyphony> sfx_voices_{};
+    detail::StingerVoiceState stinger_{};
     detail::CrowdEnvelopeState crowd_{};
     std::uint32_t sfx_trigger_seq_ = 0u;
     std::uint32_t crossfade_pos_samples_ = 0u;
@@ -491,6 +558,13 @@ private:
     std::uint32_t duck_hold_remaining_ = 0u;
     std::uint32_t duck_release_pos_ = 0u;
     std::uint32_t duck_release_total_ = 0u;
+
+    bool paused_ = false;
+    std::uint16_t pause_gain_q12_ = kClassicChiptuneUnityQ12;
+    std::uint16_t pause_fade_start_q12_ = kClassicChiptuneUnityQ12;
+    std::uint16_t pause_fade_target_q12_ = kClassicChiptuneUnityQ12;
+    std::uint32_t pause_fade_pos_ = 0u;
+    std::uint32_t pause_fade_total_ = 0u;
 
     std::uint8_t channel_mute_mask_ = 0u;
     std::uint8_t channel_solo_mask_ = 0u;
