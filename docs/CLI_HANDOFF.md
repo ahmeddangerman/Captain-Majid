@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 11C–14B / 39-Gate Verified Swarm Checkpoint (`90f17d9`..`e75597e`)
+
+Advanced all 4 `/swarm` tracks cleanly on branch `work` through `e75597e`:
+- **Vanilla Classic Core (`10d935b`)**: Added `check_keeper_rebound_and_cross_stage_original.py` (`26:$8661`/`$8BE5`/`$861C->$8BDF`, `01:$B02E`/`$A611`, `CMJPWD01` 34/34 stages, `14/14` C++ suites, `0` `C6262`, `16.12M`-step 4-seed soak with `0` stops/`0` stalls).
+- **Classic Hosts & UX (`467a91d`, `c9524b2`, `7f6a089`)**: Shipped `16:9` side-rail Stage Scout & Legend cards, Halftime/Period Stats banner, and Pre-Match Kickoff Weather Card across EN/AR(RTL)/JA on SDL2 (`[GPU_GL33_PASS]`) & Win32 (`6/6` `sw` Original `--render-check` parity); user then approved redirecting Track 2 to build the *Captain Tsubasa II* split-screen cinematic PoC.
+- **C++17 Engine Foundations (`d2d0e40`, `465178a`, `08d4624`, `e75597e`)**: Added `MatchStageCacheTelemetry <= 64B`, `HotReloadStatus::poll_count`/`reload_count`, POD render payload `static_assert`s, `30.6k` full-stack soak, 60Hz `ShaderUniformMorphState` (`0..300`), and `AmbientLightRigPreset` + scene `ambient_rig`/`shader_morph` schema & `diff_fx_scene` flags (`allocs=0` in `/MD` & `/MDd`).
+- **Creator Studio & QA (`9d14545`)**: Wired **Gates 38–39** (`check_keeper_clearance_and_flow_original.py`, `check_ai_strategy_and_half_end_original.py`), surfaced `scratch_high_water_pct`/`match_arena_peak_bytes`, `rule_diagnostics`, and read-only `diff_fx_scene` UI (`window.tabs.count() == 7`), and verified live Win32/SDL2 supervisory E2E (`24/24` self-tests).
+- **Full Milestone Verification (`e75597e`)**: Release **`221/221` PASS**, Debug **`221/221` PASS (`120.78s`)**, `verify_all_offline.py --skip-ctest` **`38/38` non-CTest gates (`39/39` total gates) PASS (`1457.70s`)**, portable bundle `..\Captain-Majid-analysis\portable-release-20261206-sprint12` **`valid=True files=33 errors=0`**. Unmeasured overall progress; next: cherry-pick audited `8bd106c`, `a809cc8`, `d6c147b`, and monitor active Sprint 7B / 8D / 14D / CT2 Cinematic PoC Wave 1. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-06 - Sprint 11–13 / 37-Gate Verified Swarm Checkpoint (`0a5ae45`..`989b4fd`)
 
 Advanced all 4 `/swarm` tracks cleanly on branch `work` through `989b4fd`:
