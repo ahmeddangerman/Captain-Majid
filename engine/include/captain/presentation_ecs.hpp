@@ -216,6 +216,23 @@ struct ShaderUniformTuning {
 };
 
 inline constexpr std::uint32_t kMaxShaderUniformMorphFrames = 300u;
+inline constexpr std::uint32_t kMaxHd2dCameraMorphFrames = kMaxShaderUniformMorphFrames;
+
+struct Hd2dCameraMorphState {
+    bool active = false;
+    std::uint16_t morph_frames_total = 0u;
+    std::uint16_t morph_frames_remaining = 0u;
+    RenderPerspectiveCameraSpec start_camera{};
+    RenderPerspectiveCameraSpec target_camera{};
+    float tick_accum_sec = 0.0f;
+};
+
+struct Hd2dCameraMorphSummary {
+    bool active = false;
+    std::uint16_t remaining_frames = 0u;
+    std::uint16_t total_frames = 0u;
+    float progress_pct = 0.0f;
+};
 
 struct ShaderUniformMorphState {
     bool active = false;
@@ -705,6 +722,7 @@ struct PresentationEcsEntitySummary {
     ShaderUniformMorphSummary shader_morph{};
     AmbientLightRigPreset ambient_rig{};
     RenderPerspectiveCameraSpec hd2d_camera{};
+    Hd2dCameraMorphSummary hd2d_camera_morph{};
     std::uint64_t fx_scene_digest = 0u;
     float camera_zoom = 1.0f;
     std::uint8_t weather_preset_id = 0u;
@@ -813,8 +831,17 @@ public:
     void clear_camera_override() noexcept;
     const CameraDirectorOverride& camera_override() const noexcept { return camera_override_; }
     void set_hd2d_camera(const RenderPerspectiveCameraSpec& spec, bool allow_rebirth_fx) noexcept;
-    void reset_hd2d_camera() noexcept { hd2d_camera_ = RenderPerspectiveCameraSpec{}; }
+    void set_hd2d_camera(
+        const RenderPerspectiveCameraSpec& spec,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames) noexcept;
+    void reset_hd2d_camera() noexcept {
+        hd2d_camera_ = RenderPerspectiveCameraSpec{};
+        hd2d_camera_morph_ = Hd2dCameraMorphState{};
+    }
     const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
+    const Hd2dCameraMorphState& hd2d_camera_morph() const noexcept { return hd2d_camera_morph_; }
+    Hd2dCameraMorphSummary hd2d_camera_morph_summary() const noexcept;
     void set_render_layers(const RenderLayerMask& mask, bool allow_rebirth_fx) noexcept;
     void reset_render_layers() noexcept { render_layers_ = RenderLayerMask{}; }
     void reset_goalpost_sweep() noexcept {
@@ -945,6 +972,7 @@ private:
     ParticleEmitterProfileTable particle_emitter_profiles_{};
     CameraDirectorOverride camera_override_{};
     RenderPerspectiveCameraSpec hd2d_camera_{};
+    Hd2dCameraMorphState hd2d_camera_morph_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
     ShaderUniformMorphState shader_morph_{};
@@ -1006,5 +1034,11 @@ static_assert(std::is_trivially_copyable<LightingSchedule>::value && sizeof(Ligh
 static_assert(std::is_trivially_copyable<RenderPerspectiveCameraSpec>::value &&
                   sizeof(RenderPerspectiveCameraSpec) <= 48u,
     "RenderPerspectiveCameraSpec must remain trivially copyable and <= 48B");
+static_assert(std::is_trivially_copyable<Hd2dCameraMorphState>::value &&
+                  sizeof(Hd2dCameraMorphState) <= 128u,
+    "Hd2dCameraMorphState must remain trivially copyable and <= 128B");
+static_assert(std::is_trivially_copyable<Hd2dCameraMorphSummary>::value &&
+                  sizeof(Hd2dCameraMorphSummary) <= 16u,
+    "Hd2dCameraMorphSummary must remain trivially copyable and <= 16B");
 
 } // namespace captain

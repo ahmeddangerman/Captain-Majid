@@ -1599,6 +1599,122 @@ void test_sprint15_wave_b_rule_and_zone_hd2d_camera_overrides() {
     }
 }
 
+void test_sprint15_wave_c_hd2d_camera_morph_rules_and_zones() {
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "  {\"id\":\"shot_morph\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":50,\"hd2d_morph_frames\":20,\"hd2d_camera\":{\"pitch_tilt_deg\":32.0,\"fov_deg\":38.0,\"camera_height\":240.0,\"dof_focal_distance\":200.0,\"dof_strength\":0.80,\"horizon_fog_density\":0.60,\"ground_shadow_strength\":0.40}},"
+        "  {\"id\":\"whistle_morph_flat\",\"event_kind\":\"halftime_or_fulltime_whistle\",\"archetype\":\"night_championship\",\"cooldown_frames\":0,\"priority\":40,\"hd2d_camera\":{\"active\":false,\"morph_frames\":10}}"
+        "],"
+        "\"pitch_zones\":["
+        "  {\"id\":\"box_morph_zone\",\"min_x\":176,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"cooldown_frames\":0,\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"pitch_tilt_deg\":20.0,\"horizon_fog_density\":0.40,\"ground_shadow_strength\":0.60,\"morph_frames\":12}}"
+        "],"
+        "\"hd2d_camera\":{\"pitch_tilt_deg\":12.0,\"dof_strength\":0.20,\"horizon_fog_density\":0.20,\"ground_shadow_strength\":0.20,\"morph_frames\":8}"
+        "}";
+
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto sched = std::make_unique<LightingSchedule>();
+    auto emitters = std::make_unique<ParticleEmitterProfileTable>();
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto sum = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(
+              pack_json, *rules, rcount, sched.get(), emitters.get(), zones.get(), sum.get(), err) &&
+          err.empty() &&
+          rcount == 2u &&
+          (*rules)[0].hd2d_morph_frames == 20u &&
+          (*rules)[1].hd2d_morph_frames == 10u &&
+          zones->zones[0].hd2d_morph_frames == 12u &&
+          sum->hd2d_camera_morph_frames == 8u,
+        "Sprint 15 C parses hd2d_morph_frames and nested hd2d_camera.morph_frames cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    (void)disp->set_rules(rules->data(), rcount);
+    disp->set_pitch_zones(*zones);
+
+    // 1. Original lockout skips HD-2D camera morph cleanly.
+    SimPresentationEvent shot{};
+    shot.kind = SimPresentationEventKind::special_shot_launch;
+    shot.actor_id = 10u;
+    shot.intensity = 1.1f;
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, false) == 0u &&
+          disp->evaluate_pitch_zones(200u, 120u, 1u, *ecs, kBallEntityId, false) == 0u &&
+          !ecs->hd2d_camera_morph().active &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Sprint 15 C Classic Original lockout prevents HD-2D camera morph");
+
+    // 2. Smoothstep morph check over 20 frames (t=0.25 -> smoothstep=0.15625, exact settle at tick 20).
+    check(disp->evaluate_events(&shot, 1u, 10u, *ecs, kBallEntityId, true) == 1u &&
+          ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph_summary().total_frames == 20u &&
+          ecs->hd2d_camera_morph_summary().remaining_frames == 20u,
+        "Sprint 15 C rule triggers 20-frame HD-2D smoothstep morph");
+    for (int f = 0; f < 5; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const float expected_pitch_t5 = 32.0f * (0.25f * 0.25f * (3.0f - 2.0f * 0.25f));
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph_summary().remaining_frames == 15u &&
+          std::abs(ecs->hd2d_camera().pitch_tilt_deg - expected_pitch_t5) < 1e-4f &&
+          std::abs(ecs->hd2d_camera_morph_summary().progress_pct - 25.0f) < 1e-3f,
+        "Sprint 15 C quarter-way morph follows exact smoothstep envelope");
+    for (int f = 0; f < 15; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph_summary().remaining_frames == 0u &&
+          std::abs(ecs->hd2d_camera_morph_summary().progress_pct - 100.0f) < 1e-3f &&
+          ecs->hd2d_camera().pitch_tilt_deg == 32.0f &&
+          ecs->hd2d_camera().horizon_fog_density == 0.60f &&
+          ecs->hd2d_camera().ground_shadow_strength == 0.40f,
+        "Sprint 15 C 20-frame HD-2D morph settles bit-identically onto target rig");
+
+    // 3. Zone nested morph_frames (12 ticks) + serialization round-trip mid-morph.
+    check(disp->evaluate_pitch_zones(200u, 120u, 30u, *ecs, kBallEntityId, true) == 1u &&
+          ecs->hd2d_camera_morph_summary().total_frames == 12u,
+        "Sprint 15 C zone nested hd2d_camera.morph_frames triggers 12-frame morph");
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::string ser1 = serialize_boss_event_pack_json(*disp, *ecs);
+    auto rules2 = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount2 = 0u;
+    auto zones2 = std::make_unique<PitchTriggerZoneTable>();
+    auto sum2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string err2;
+    check(parse_boss_event_rules_json(
+              ser1, *rules2, rcount2, sched.get(), emitters.get(), zones2.get(), sum2.get(), err2) &&
+          err2.empty() &&
+          (*rules2)[0].hd2d_morph_frames == 20u &&
+          zones2->zones[0].hd2d_morph_frames == 12u &&
+          sum2->has_hd2d_camera_morph &&
+          sum2->hd2d_camera_morph.active &&
+          sum2->hd2d_camera_morph.remaining_frames == 6u &&
+          sum2->hd2d_camera_morph.total_frames == 12u,
+        "Sprint 15 C serialize/parse round-trips hd2d_morph_frames and mid-morph hd2d_camera_morph");
+
+    // 4. Atomic rejection on invalid morph_frames & conflicting rule hd2d_morph_frames vs nested morph_frames.
+    const char* bad_morphs[] = {
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_morph_frames\":301}]}",
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_morph_frames\":2.5}]}",
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_morph_frames\":10,\"hd2d_camera\":{\"pitch_tilt_deg\":20.0,\"morph_frames\":15}}]}",
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"z\",\"min_x\":0,\"max_x\":50,\"min_y\":0,\"max_y\":50,\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"pitch_tilt_deg\":20.0,\"morph_frames\":-1}}]}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera_morph\":{\"total_frames\":400}}"
+    };
+    for (const char* bad : bad_morphs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(
+                  bad, *rules2, rcount2, sched.get(), emitters.get(), zones2.get(), sum2.get(), berr) &&
+              !berr.empty() &&
+              rcount2 == 2u &&
+              sum2->hd2d_camera_morph.remaining_frames == 6u,
+            "Sprint 15 C rejects invalid hd2d_camera morph payloads atomically");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1622,6 +1738,7 @@ int main() {
         test_sprint14_wave_c_rule_zone_ambient_rig_morph_and_preemption();
         test_sprint15_wave_a_hd2d_camera_scene_parse_serialize_roundtrip();
         test_sprint15_wave_b_rule_and_zone_hd2d_camera_overrides();
+        test_sprint15_wave_c_hd2d_camera_morph_rules_and_zones();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

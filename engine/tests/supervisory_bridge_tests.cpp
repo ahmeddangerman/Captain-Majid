@@ -4360,6 +4360,153 @@ void test_sprint15_wave_b_hd2d_fog_shadow_and_zone_camera_rpc() {
     bridge.stop();
 }
 
+void test_sprint15_wave_c_hd2d_camera_morph_rpc_and_diff() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->reset();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 15 C backend initializes");
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    check(bridge.start(), "Sprint 15 C bridge starts");
+
+    // 1. Validation & Classic Original lockout for morph_frames.
+    for (const char* bad_req : {
+             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":20.0,\"morph_frames\":-1}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":20.0,\"morph_frames\":301}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":20.0,\"morph_frames\":2.5}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":20.0,\"morph_frames\":\"fast\"}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"z\",\"min_x\":0,\"max_x\":50,\"min_y\":0,\"max_y\":50,\"archetype\":\"overdrive_aura\",\"hd2d_morph_frames\":305}}"
+         }) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(bad_req));
+        check(p_bad.ok &&
+              p_bad.root.find("error") != nullptr &&
+              p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+            "Sprint 15 C invalid morph_frames bounds/type return -32602");
+    }
+
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":24.0,\"morph_frames\":20}}"));
+    check(p_lock.ok &&
+          p_lock.root.find("error") != nullptr &&
+          p_lock.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 15 C Classic Original lockout rejects set_hd2d_camera morph with -32001");
+    bridge.set_original_rules_locked(false);
+
+    // 2. dry_run=true returns morph_frames without mutating ECS or starting morph.
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"pitch_tilt_deg\":24.0,\"horizon_fog_density\":0.5,\"morph_frames\":20}}"));
+    check(p_dry.ok &&
+          p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          p_dry.root.find("result")->find("morph_frames")->int_value == 20 &&
+          !ecs->hd2d_camera_morph().active &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Sprint 15 C dry_run validates set_hd2d_camera morph_frames atomically");
+
+    // 3. Live 20-frame morph via RPC -> step 10 frames -> telemetry, entity summary, export, diff parity.
+    const ClassicJsonParseResult p_live = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":24.0,\"fov_deg\":40.0,\"camera_height\":220.0,"
+        "\"dof_focal_distance\":190.0,\"dof_strength\":0.6,\"horizon_fog_density\":0.5,\"ground_shadow_strength\":0.4,\"morph_frames\":20}}"));
+    check(p_live.ok &&
+          p_live.root.find("result")->find("accepted")->bool_value == true &&
+          p_live.root.find("result")->find("morph_frames")->int_value == 20,
+        "Sprint 15 C live set_hd2d_camera with morph_frames=20 accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 C apply_supervisory_command starts hd2d_camera morph");
+    }
+    for (int f = 0; f < 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+
+    SupervisoryTelemetrySnapshot snap{};
+    snap.original_rules_locked = false;
+    snap.hd2d_camera = ecs->hd2d_camera();
+    snap.hd2d_camera_morph = ecs->hd2d_camera_morph_summary();
+    bridge.update_telemetry(snap);
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* tel_morph =
+        (p_tel.ok && p_tel.root.find("result") != nullptr)
+            ? p_tel.root.find("result")->find("hd2d_camera_morph")
+            : nullptr;
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonValue* sum_morph =
+        (p_sum.ok && p_sum.root.find("result") != nullptr)
+            ? p_sum.root.find("result")->find("hd2d_camera_morph")
+            : nullptr;
+    check(tel_morph != nullptr &&
+          tel_morph->find("active")->bool_value == true &&
+          tel_morph->find("remaining_frames")->int_value == 10 &&
+          tel_morph->find("total_frames")->int_value == 20 &&
+          std::abs(tel_morph->find("progress_pct")->number_value - 50.0) < 1e-2 &&
+          sum_morph != nullptr &&
+          sum_morph->find("active")->bool_value == true &&
+          sum_morph->find("remaining_frames")->int_value == 10,
+        "Sprint 15 C get_telemetry and get_ecs_entity_summary expose mid-morph hd2d_camera_morph state");
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* r_exp = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    check(r_exp != nullptr &&
+          r_exp->find("hd2d_camera_morph")->find("active")->bool_value == true &&
+          r_exp->find("hd2d_camera_morph")->find("remaining_frames")->int_value == 10,
+        "Sprint 15 C export_fx_scene_json exposes hd2d_camera_morph");
+
+    const std::string exp_json =
+        (r_exp != nullptr && r_exp->find("json") != nullptr)
+            ? r_exp->find("json")->string_value
+            : std::string{};
+    const ClassicJsonParseResult p_diff_eq = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(exp_json) + "}}"));
+    check(p_diff_eq.ok &&
+          p_diff_eq.root.find("result")->find("hd2d_camera_morph_changed")->bool_value == false,
+        "Sprint 15 C diff_fx_scene matches exported mid-morph scene with hd2d_camera_morph_changed=false");
+
+    const std::string settled_cand =
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"pitch_tilt_deg\":24.0,\"fov_deg\":40.0,"
+        "\"camera_height\":220.0,\"dof_focal_distance\":190.0,\"dof_strength\":0.6,\"horizon_fog_density\":0.5,\"ground_shadow_strength\":0.4}}";
+    const ClassicJsonParseResult p_diff_ch = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(settled_cand) + "}}"));
+    check(p_diff_ch.ok &&
+          p_diff_ch.root.find("result")->find("hd2d_camera_morph_changed")->bool_value == true,
+        "Sprint 15 C diff_fx_scene flags hd2d_camera_morph_changed=true against non-morphing candidate");
+
+    // 4. Finish morph -> exact target settle, then reset_fx_scene clears morph state cleanly.
+    for (int f = 0; f < 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera().pitch_tilt_deg == 24.0f &&
+          std::abs(ecs->hd2d_camera().horizon_fog_density - 0.5f) < 1e-4f,
+        "Sprint 15 C remaining 10 ticks settle HD-2D camera bit-identically");
+
+    (void)bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"reset_fx_scene\",\"params\":{}}");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 C reset_fx_scene applied");
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph().morph_frames_total == 0u &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Sprint 15 C reset_fx_scene clears hd2d_camera and hd2d_camera_morph");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4404,6 +4551,7 @@ int main() {
         test_sprint14_wave_d_hd2d_camera_rpc_and_telemetry();
         test_sprint15_wave_a_hd2d_camera_scene_export_import_diff_roundtrip();
         test_sprint15_wave_b_hd2d_fog_shadow_and_zone_camera_rpc();
+        test_sprint15_wave_c_hd2d_camera_morph_rpc_and_diff();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

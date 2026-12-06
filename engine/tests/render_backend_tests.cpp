@@ -1203,6 +1203,27 @@ void test_real_hardware_gpu_opengl33_if_available() {
             const std::vector<std::uint8_t> px_restored = render_hd2d_scene(nullptr);
             check(px_restored == px_unflagged,
                 "real GPU restoring unflagged 2D recovers byte-identical 2D pixels");
+
+            // Sprint 15 Wave C: live GPU pixel mid-morph vs settled parity across 12 60Hz smoothstep ticks.
+            auto morph_ecs = std::make_unique<PresentationEcsWorld>();
+            const RenderPerspectiveCameraSpec gpu_target{28.0f, 40.0f, 220.0f, 190.0f, 0.70f, 0.60f, 0.50f};
+            morph_ecs->set_hd2d_camera(gpu_target, true, 12u);
+            for (int f = 0; f < 6; ++f) {
+                morph_ecs->step_presentation(1.0f / 60.0f);
+            }
+            const RenderPerspectiveCameraSpec mid_cam = morph_ecs->hd2d_camera();
+            const std::vector<std::uint8_t> px_mid_morph = render_hd2d_scene(&mid_cam);
+            for (int f = 0; f < 6; ++f) {
+                morph_ecs->step_presentation(1.0f / 60.0f);
+            }
+            const RenderPerspectiveCameraSpec settled_cam = morph_ecs->hd2d_camera();
+            const std::vector<std::uint8_t> px_settled_morph = render_hd2d_scene(&settled_cam);
+            const std::vector<std::uint8_t> px_direct_target = render_hd2d_scene(&gpu_target);
+            check(morph_ecs->hd2d_camera_morph().active == false &&
+                  px_mid_morph != px_unflagged &&
+                  px_mid_morph != px_direct_target &&
+                  px_settled_morph == px_direct_target,
+                "real GPU HD-2D 12-frame smoothstep morph renders distinct mid-morph pixels and settles bit-identically");
         }
 
         // Wave C Real GPU verification: SimPresentationEventBus -> PresentationEcsWorld -> OpenGl33RenderBackend!

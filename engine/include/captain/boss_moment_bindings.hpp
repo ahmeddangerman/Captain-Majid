@@ -597,12 +597,16 @@ struct BossEventRule {
     std::array<char, 32> required_zone{};
     std::int16_t priority = 0;
     std::uint16_t morph_frames = 0u;
+    std::uint16_t hd2d_morph_frames = 0u;
     bool has_ambient_rig = false;
     AmbientLightRigPresetId ambient_rig_override = AmbientLightRigPresetId::daylight;
     bool has_shader_uniforms = false;
     ShaderUniformTuning shader_uniforms{};
     bool has_hd2d_camera = false;
     RenderPerspectiveCameraSpec hd2d_camera{};
+    std::uint32_t hd2d_camera_morph_frames = 0u;
+    bool has_hd2d_camera_morph = false;
+    Hd2dCameraMorphSummary hd2d_camera_morph{};
 };
 
 struct PitchTriggerZone {
@@ -613,6 +617,7 @@ struct PitchTriggerZone {
     RenderPerspectiveCameraSpec hd2d_camera{};
     std::int16_t priority = 0;
     std::uint16_t morph_frames = 0u;
+    std::uint16_t hd2d_morph_frames = 0u;
     std::uint8_t min_x = 0u;
     std::uint8_t max_x = 255u;
     std::uint8_t min_y = 0u;
@@ -941,6 +946,7 @@ public:
                         rule.shader_uniforms,
                         rule.has_hd2d_camera,
                         rule.hd2d_camera,
+                        rule.hd2d_morph_frames,
                         ecs,
                         target_entity,
                         out_banner)) {
@@ -1040,6 +1046,7 @@ public:
                     zone.shader_uniforms,
                     zone.has_hd2d_camera,
                     zone.hd2d_camera,
+                    zone.hd2d_morph_frames,
                     ecs,
                     target_entity,
                     out_banner)) {
@@ -1132,6 +1139,7 @@ private:
         const ShaderUniformTuning& shader_uniforms,
         bool has_hd2d_camera,
         const RenderPerspectiveCameraSpec& hd2d_camera,
+        std::uint16_t hd2d_morph_frames,
         PresentationEcsWorld& ecs,
         EntityId target_entity,
         BossMomentBannerText* out_banner) noexcept {
@@ -1175,7 +1183,7 @@ private:
             ++shader_morph_triggers_;
         }
         if (has_hd2d_camera) {
-            ecs.set_hd2d_camera(hd2d_camera, true);
+            ecs.set_hd2d_camera(hd2d_camera, true, static_cast<std::uint32_t>(hd2d_morph_frames));
             ++hd2d_camera_triggers_;
         }
         if (out_banner != nullptr) {
@@ -1337,6 +1345,9 @@ struct BossEventPackSceneSummary {
     ShaderUniformMorphSummary shader_morph{};
     bool has_hd2d_camera = false;
     RenderPerspectiveCameraSpec hd2d_camera{};
+    std::uint32_t hd2d_camera_morph_frames = 0u;
+    bool has_hd2d_camera_morph = false;
+    Hd2dCameraMorphSummary hd2d_camera_morph{};
 };
 
 namespace scene_detail {
@@ -1491,17 +1502,91 @@ inline bool parse_scene_camera_director(
     return true;
 }
 
+inline bool parse_morph_frames_u16(
+    const ClassicJsonValue& fv,
+    std::uint16_t& dst,
+    std::string& out_error,
+    const char* context,
+    const char* field_name) {
+    std::uint64_t u = 0u;
+    if (fv.type != ClassicJsonType::number) {
+        out_error = std::string(context) + " " + field_name + " must be integer in 0..300";
+        return false;
+    }
+    if (fv.is_unsigned_integer) {
+        u = fv.uint_value;
+    } else if (fv.is_integer && fv.int_value >= 0) {
+        u = static_cast<std::uint64_t>(fv.int_value);
+    } else {
+        out_error = std::string(context) + " " + field_name + " must be integer in 0..300";
+        return false;
+    }
+    if (u > static_cast<std::uint64_t>(kMaxShaderUniformMorphFrames)) {
+        out_error = std::string(context) + " " + field_name + " out of range (0..300)";
+        return false;
+    }
+    dst = static_cast<std::uint16_t>(u);
+    return true;
+}
+
+inline bool parse_morph_summary_fields(
+    const ClassicJsonValue& val,
+    bool& out_active,
+    std::uint16_t& out_remaining_frames,
+    std::uint16_t& out_total_frames,
+    float& out_progress_pct,
+    std::string& out_error,
+    const char* label) {
+    if (val.type != ClassicJsonType::object) {
+        out_error = std::string("boss_events.json ") + label + " must be an object";
+        return false;
+    }
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "active" &&
+            kv.first != "remaining_frames" &&
+            kv.first != "total_frames" &&
+            kv.first != "progress_pct") {
+            out_error = std::string("Unknown field in boss_events.json ") + label + ": " + kv.first;
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* av = val.find("active")) {
+        if (av->type != ClassicJsonType::boolean) {
+            out_error = std::string("boss_events.json ") + label + " active must be a boolean";
+            return false;
+        }
+        out_active = av->bool_value;
+    }
+    const std::string ctx = std::string("boss_events.json ") + label;
+    if (const ClassicJsonValue* rf = val.find("remaining_frames")) {
+        if (!parse_morph_frames_u16(*rf, out_remaining_frames, out_error, ctx.c_str(), "remaining_frames")) {
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* tf = val.find("total_frames")) {
+        if (!parse_morph_frames_u16(*tf, out_total_frames, out_error, ctx.c_str(), "total_frames")) {
+            return false;
+        }
+    }
+    return read_scene_float_opt(val, "progress_pct", 0.0f, 100.0f, out_progress_pct, out_error, ctx.c_str());
+}
+
 inline bool parse_hd2d_camera_object(
     const ClassicJsonValue& val,
     RenderPerspectiveCameraSpec& out_cam,
     std::string& out_error,
-    const char* context) {
+    const char* context,
+    std::uint16_t* out_opt_morph_frames = nullptr,
+    bool* out_has_nested_morph_frames = nullptr) {
     if (val.type != ClassicJsonType::object) {
         out_error = std::string(context) + " hd2d_camera must be an object";
         return false;
     }
     bool any_field = false;
     for (const auto& kv : val.object_value) {
+        if (kv.first == "morph_frames") {
+            continue;
+        }
         if (kv.first != "active" &&
             kv.first != "pitch_tilt_deg" &&
             kv.first != "fov_deg" &&
@@ -1518,6 +1603,24 @@ inline bool parse_hd2d_camera_object(
     if (!any_field) {
         out_error = std::string(context) + " hd2d_camera requires at least one camera field";
         return false;
+    }
+    if (out_has_nested_morph_frames != nullptr) {
+        *out_has_nested_morph_frames = false;
+    }
+    if (const ClassicJsonValue* mf = val.find("morph_frames")) {
+        if (out_opt_morph_frames == nullptr) {
+            out_error = std::string("Unknown field in ") + context + " hd2d_camera: morph_frames";
+            return false;
+        }
+        std::uint16_t parsed_mf = 0u;
+        const std::string hd_ctx = std::string(context) + " hd2d_camera";
+        if (!parse_morph_frames_u16(*mf, parsed_mf, out_error, hd_ctx.c_str(), "morph_frames")) {
+            return false;
+        }
+        *out_opt_morph_frames = parsed_mf;
+        if (out_has_nested_morph_frames != nullptr) {
+            *out_has_nested_morph_frames = true;
+        }
     }
     bool has_active_flag = false;
     bool active_flag = true;
@@ -1554,11 +1657,13 @@ inline bool parse_scene_hd2d_camera(
     BossEventPackSceneSummary& out_summary,
     std::string& out_error) {
     RenderPerspectiveCameraSpec cam{};
-    if (!parse_hd2d_camera_object(val, cam, out_error, "boss_events.json")) {
+    std::uint16_t mf = 0u;
+    if (!parse_hd2d_camera_object(val, cam, out_error, "boss_events.json", &mf)) {
         return false;
     }
     out_summary.has_hd2d_camera = true;
     out_summary.hd2d_camera = cam;
+    out_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(mf);
     return true;
 }
 
@@ -1760,6 +1865,7 @@ inline bool parse_trigger_morph_and_rig_fields(
     bool& out_has_rig,
     AmbientLightRigPresetId& out_rig,
     std::uint16_t& out_morph_frames,
+    std::uint16_t& out_hd2d_morph_frames,
     bool& out_has_uniforms,
     ShaderUniformTuning& out_uniforms,
     bool& out_has_hd2d_camera,
@@ -1777,24 +1883,18 @@ inline bool parse_trigger_morph_and_rig_fields(
         }
     }
     if (const ClassicJsonValue* mf = obj.find("morph_frames")) {
-        std::uint64_t u = 0u;
-        if (mf->type != ClassicJsonType::number) {
-            out_error = std::string(context) + " morph_frames must be integer in 0..300";
+        if (!parse_morph_frames_u16(*mf, out_morph_frames, out_error, context, "morph_frames")) {
             return false;
         }
-        if (mf->is_unsigned_integer) {
-            u = mf->uint_value;
-        } else if (mf->is_integer && mf->int_value >= 0) {
-            u = static_cast<std::uint64_t>(mf->int_value);
-        } else {
-            out_error = std::string(context) + " morph_frames must be integer in 0..300";
+    }
+    bool has_top_hd2d_mf = false;
+    std::uint16_t top_hd2d_mf = 0u;
+    if (const ClassicJsonValue* hmf = obj.find("hd2d_morph_frames")) {
+        if (!parse_morph_frames_u16(*hmf, top_hd2d_mf, out_error, context, "hd2d_morph_frames")) {
             return false;
         }
-        if (u > static_cast<std::uint64_t>(kMaxShaderUniformMorphFrames)) {
-            out_error = std::string(context) + " morph_frames out of range (0..300)";
-            return false;
-        }
-        out_morph_frames = static_cast<std::uint16_t>(u);
+        out_hd2d_morph_frames = top_hd2d_mf;
+        has_top_hd2d_mf = true;
     }
     if (const ClassicJsonValue* su = obj.find("shader_uniforms")) {
         if (su->type != ClassicJsonType::null_value) {
@@ -1830,8 +1930,19 @@ inline bool parse_trigger_morph_and_rig_fields(
     }
     if (const ClassicJsonValue* hd2d = obj.find("hd2d_camera")) {
         if (hd2d->type != ClassicJsonType::null_value) {
-            if (!parse_hd2d_camera_object(*hd2d, out_hd2d_camera, out_error, context)) {
+            std::uint16_t nested_mf = 0u;
+            bool has_nested_mf = false;
+            if (!parse_hd2d_camera_object(
+                    *hd2d, out_hd2d_camera, out_error, context, &nested_mf, &has_nested_mf)) {
                 return false;
+            }
+            if (has_nested_mf) {
+                if (has_top_hd2d_mf && top_hd2d_mf != nested_mf) {
+                    out_error = std::string(context) +
+                        " conflicting hd2d_morph_frames and hd2d_camera.morph_frames values";
+                    return false;
+                }
+                out_hd2d_morph_frames = nested_mf;
             }
             out_has_hd2d_camera = true;
         }
@@ -1884,7 +1995,8 @@ inline bool parse_boss_event_rules_json(
             kv.first != "shader_uniforms" &&
             kv.first != "ambient_rig" &&
             kv.first != "shader_morph" &&
-            kv.first != "hd2d_camera") {
+            kv.first != "hd2d_camera" &&
+            kv.first != "hd2d_camera_morph") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -2032,57 +2144,32 @@ inline bool parse_boss_event_rules_json(
     }
     if (const ClassicJsonValue* sm_val = parsed.root.find("shader_morph")) {
         if (sm_val->type != ClassicJsonType::null_value) {
-            if (sm_val->type != ClassicJsonType::object) {
-                out_error = "boss_events.json shader_morph must be an object";
-                return false;
-            }
-            for (const auto& kv : sm_val->object_value) {
-                if (kv.first != "active" &&
-                    kv.first != "remaining_frames" &&
-                    kv.first != "total_frames" &&
-                    kv.first != "progress_pct") {
-                    out_error = "Unknown field in boss_events.json shader_morph: " + kv.first;
-                    return false;
-                }
-            }
-            if (const ClassicJsonValue* av = sm_val->find("active")) {
-                if (av->type != ClassicJsonType::boolean) {
-                    out_error = "boss_events.json shader_morph active must be a boolean";
-                    return false;
-                }
-                staged_summary.shader_morph.active = av->bool_value;
-            }
-            auto read_mf_u16 = [&](const char* k, std::uint16_t& dst) -> bool {
-                const ClassicJsonValue* fv = sm_val->find(k);
-                if (fv == nullptr) {
-                    return true;
-                }
-                std::uint64_t u = 0u;
-                if (fv->type != ClassicJsonType::number) {
-                    out_error = std::string("boss_events.json shader_morph ") + k + " must be integer in 0..300";
-                    return false;
-                }
-                if (fv->is_unsigned_integer) {
-                    u = fv->uint_value;
-                } else if (fv->is_integer && fv->int_value >= 0) {
-                    u = static_cast<std::uint64_t>(fv->int_value);
-                } else {
-                    out_error = std::string("boss_events.json shader_morph ") + k + " must be integer in 0..300";
-                    return false;
-                }
-                if (u > static_cast<std::uint64_t>(kMaxShaderUniformMorphFrames)) {
-                    out_error = std::string("boss_events.json shader_morph ") + k + " out of range (0..300)";
-                    return false;
-                }
-                dst = static_cast<std::uint16_t>(u);
-                return true;
-            };
-            if (!read_mf_u16("remaining_frames", staged_summary.shader_morph.remaining_frames) ||
-                !read_mf_u16("total_frames", staged_summary.shader_morph.total_frames) ||
-                !scene_detail::read_scene_float_opt(*sm_val, "progress_pct", 0.0f, 100.0f, staged_summary.shader_morph.progress_pct, out_error, "boss_events.json shader_morph")) {
+            if (!scene_detail::parse_morph_summary_fields(
+                    *sm_val,
+                    staged_summary.shader_morph.active,
+                    staged_summary.shader_morph.remaining_frames,
+                    staged_summary.shader_morph.total_frames,
+                    staged_summary.shader_morph.progress_pct,
+                    out_error,
+                    "shader_morph")) {
                 return false;
             }
             staged_summary.has_shader_morph = true;
+        }
+    }
+    if (const ClassicJsonValue* hm_val = parsed.root.find("hd2d_camera_morph")) {
+        if (hm_val->type != ClassicJsonType::null_value) {
+            if (!scene_detail::parse_morph_summary_fields(
+                    *hm_val,
+                    staged_summary.hd2d_camera_morph.active,
+                    staged_summary.hd2d_camera_morph.remaining_frames,
+                    staged_summary.hd2d_camera_morph.total_frames,
+                    staged_summary.hd2d_camera_morph.progress_pct,
+                    out_error,
+                    "hd2d_camera_morph")) {
+                return false;
+            }
+            staged_summary.has_hd2d_camera_morph = true;
         }
     }
     if (const ClassicJsonValue* w_val = parsed.root.find("weather")) {
@@ -2319,6 +2406,7 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "priority" &&
                 kv.first != "ambient_rig" &&
                 kv.first != "morph_frames" &&
+                kv.first != "hd2d_morph_frames" &&
                 kv.first != "shader_uniforms" &&
                 kv.first != "hd2d_camera") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
@@ -2493,6 +2581,7 @@ inline bool parse_boss_event_rules_json(
                 r.has_ambient_rig,
                 r.ambient_rig_override,
                 r.morph_frames,
+                r.hd2d_morph_frames,
                 r.has_shader_uniforms,
                 r.shader_uniforms,
                 r.has_hd2d_camera,
@@ -2608,6 +2697,7 @@ inline bool parse_boss_event_rules_json(
                     kv.first != "priority" &&
                     kv.first != "ambient_rig" &&
                     kv.first != "morph_frames" &&
+                    kv.first != "hd2d_morph_frames" &&
                     kv.first != "shader_uniforms" &&
                     kv.first != "hd2d_camera") {
                     out_error = "Unknown field in boss_events.json pitch_zones: " + kv.first;
@@ -2720,6 +2810,7 @@ inline bool parse_boss_event_rules_json(
                     z.has_ambient_rig,
                     z.ambient_rig_override,
                     z.morph_frames,
+                    z.hd2d_morph_frames,
                     z.has_shader_uniforms,
                     z.shader_uniforms,
                     z.has_hd2d_camera,
@@ -2869,6 +2960,22 @@ inline void append_hd2d_camera_json(
         ",\"ground_shadow_strength\":" + format_boss_pack_float(hc.ground_shadow_strength) + "}";
 }
 
+inline void append_morph_summary_json(
+    std::string& out,
+    const char* key,
+    bool active,
+    std::uint16_t remaining_frames,
+    std::uint16_t total_frames,
+    float progress_pct) {
+    out += ",\"";
+    out += key;
+    out += "\":{\"active\":";
+    out += (active ? "true" : "false");
+    out += ",\"remaining_frames\":" + std::to_string(remaining_frames);
+    out += ",\"total_frames\":" + std::to_string(total_frames);
+    out += ",\"progress_pct\":" + format_boss_pack_float(progress_pct) + "}";
+}
+
 } // namespace detail
 
 // Serializes the live BossEventRuleDispatcher + optional LightingSchedule,
@@ -2884,7 +2991,8 @@ inline std::string serialize_boss_event_pack_json(
     const ShaderUniformTuning* shader_uniforms = nullptr,
     const AmbientLightRigPreset* ambient_rig = nullptr,
     const ShaderUniformMorphSummary* shader_morph = nullptr,
-    const RenderPerspectiveCameraSpec* hd2d_camera = nullptr) {
+    const RenderPerspectiveCameraSpec* hd2d_camera = nullptr,
+    const Hd2dCameraMorphSummary* hd2d_camera_morph = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -2952,6 +3060,9 @@ inline std::string serialize_boss_event_pack_json(
         }
         if (r.has_hd2d_camera) {
             detail::append_hd2d_camera_json(out, r.hd2d_camera);
+        }
+        if (r.hd2d_morph_frames > 0u) {
+            out += ",\"hd2d_morph_frames\":" + std::to_string(r.hd2d_morph_frames);
         }
         out += ",\"enabled\":" + std::string(r.enabled ? "true" : "false");
         out += "}";
@@ -3046,6 +3157,9 @@ inline std::string serialize_boss_event_pack_json(
         if (z.has_hd2d_camera) {
             detail::append_hd2d_camera_json(out, z.hd2d_camera);
         }
+        if (z.hd2d_morph_frames > 0u) {
+            out += ",\"hd2d_morph_frames\":" + std::to_string(z.hd2d_morph_frames);
+        }
         out += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
         out += "}";
     }
@@ -3088,14 +3202,25 @@ inline std::string serialize_boss_event_pack_json(
             ",\"vignette_boost\":" + detail::format_boss_pack_float(ambient_rig->vignette_boost) + "}";
     }
     if (shader_morph != nullptr) {
-        out += ",\"shader_morph\":{\"active\":" +
-            std::string(shader_morph->active ? "true" : "false") +
-            ",\"remaining_frames\":" + std::to_string(shader_morph->remaining_frames) +
-            ",\"total_frames\":" + std::to_string(shader_morph->total_frames) +
-            ",\"progress_pct\":" + detail::format_boss_pack_float(shader_morph->progress_pct) + "}";
+        detail::append_morph_summary_json(
+            out,
+            "shader_morph",
+            shader_morph->active,
+            shader_morph->remaining_frames,
+            shader_morph->total_frames,
+            shader_morph->progress_pct);
     }
     if (hd2d_camera != nullptr) {
         detail::append_hd2d_camera_json(out, *hd2d_camera);
+    }
+    if (hd2d_camera_morph != nullptr) {
+        detail::append_morph_summary_json(
+            out,
+            "hd2d_camera_morph",
+            hd2d_camera_morph->active,
+            hd2d_camera_morph->remaining_frames,
+            hd2d_camera_morph->total_frames,
+            hd2d_camera_morph->progress_pct);
     }
 
     out.push_back('}');
@@ -3113,6 +3238,7 @@ inline std::string serialize_boss_event_pack_json(
     const AmbientLightRigPreset& rig = ecs.ambient_light_rig();
     const ShaderUniformMorphSummary morph = ecs.shader_morph_summary();
     const RenderPerspectiveCameraSpec& hd2d = ecs.hd2d_camera();
+    const Hd2dCameraMorphSummary hd2d_morph = ecs.hd2d_camera_morph_summary();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
@@ -3122,7 +3248,8 @@ inline std::string serialize_boss_event_pack_json(
         &tuning,
         &rig,
         &morph,
-        &hd2d);
+        &hd2d,
+        &hd2d_morph);
 }
 
 } // namespace captain::agy

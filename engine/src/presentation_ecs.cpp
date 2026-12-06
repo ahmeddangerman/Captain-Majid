@@ -1433,6 +1433,7 @@ void PresentationEcsWorld::reset() noexcept {
     particle_emitter_profiles_ = ParticleEmitterProfileTable{};
     camera_override_ = CameraDirectorOverride{};
     hd2d_camera_ = RenderPerspectiveCameraSpec{};
+    hd2d_camera_morph_ = Hd2dCameraMorphState{};
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
     shader_morph_ = ShaderUniformMorphState{};
@@ -1677,6 +1678,8 @@ void PresentationEcsWorld::sync_from_simulation(
         weather_cross_fade_ = WeatherCrossFadeState{};
         shader_tuning_ = ShaderUniformTuning{};
         shader_morph_ = ShaderUniformMorphState{};
+        hd2d_camera_ = RenderPerspectiveCameraSpec{};
+        hd2d_camera_morph_ = Hd2dCameraMorphState{};
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
         target_ambient_rig_ = active_ambient_rig_;
@@ -2434,6 +2437,62 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
         }
     }
 
+    // 5e. Advance fixed-step 60Hz HD-2D camera smoothstep morph interpolation (0 heap allocs).
+    if (hd2d_camera_morph_.active) {
+        constexpr float kFixedStep60HzSec = 1.0f / 60.0f;
+        constexpr float kTickEps = 1e-5f;
+        hd2d_camera_morph_.tick_accum_sec += dt_sec;
+        while (hd2d_camera_morph_.active &&
+               (hd2d_camera_morph_.tick_accum_sec + kTickEps) >= kFixedStep60HzSec) {
+            hd2d_camera_morph_.tick_accum_sec =
+                std::max(0.0f, hd2d_camera_morph_.tick_accum_sec - kFixedStep60HzSec);
+            if (hd2d_camera_morph_.tick_accum_sec < 1e-6f) {
+                hd2d_camera_morph_.tick_accum_sec = 0.0f;
+            }
+            if (hd2d_camera_morph_.morph_frames_remaining <= 1u ||
+                hd2d_camera_morph_.morph_frames_total == 0u) {
+                hd2d_camera_morph_.morph_frames_remaining = 0u;
+                hd2d_camera_ = hd2d_camera_morph_.target_camera;
+                hd2d_camera_morph_.active = false;
+                hd2d_camera_morph_.tick_accum_sec = 0.0f;
+                break;
+            }
+            --hd2d_camera_morph_.morph_frames_remaining;
+            const std::uint32_t completed =
+                static_cast<std::uint32_t>(hd2d_camera_morph_.morph_frames_total) -
+                static_cast<std::uint32_t>(hd2d_camera_morph_.morph_frames_remaining);
+            const float t = static_cast<float>(completed) /
+                            static_cast<float>(hd2d_camera_morph_.morph_frames_total);
+            const float s = t * t * (3.0f - 2.0f * t);
+            auto lerp_cam = [s](float a, float b) noexcept {
+                return a + (b - a) * s;
+            };
+            RenderPerspectiveCameraSpec cur{};
+            cur.pitch_tilt_deg = lerp_cam(
+                hd2d_camera_morph_.start_camera.pitch_tilt_deg,
+                hd2d_camera_morph_.target_camera.pitch_tilt_deg);
+            cur.fov_deg = lerp_cam(
+                hd2d_camera_morph_.start_camera.fov_deg,
+                hd2d_camera_morph_.target_camera.fov_deg);
+            cur.camera_height = lerp_cam(
+                hd2d_camera_morph_.start_camera.camera_height,
+                hd2d_camera_morph_.target_camera.camera_height);
+            cur.dof_focal_distance = lerp_cam(
+                hd2d_camera_morph_.start_camera.dof_focal_distance,
+                hd2d_camera_morph_.target_camera.dof_focal_distance);
+            cur.dof_strength = lerp_cam(
+                hd2d_camera_morph_.start_camera.dof_strength,
+                hd2d_camera_morph_.target_camera.dof_strength);
+            cur.horizon_fog_density = lerp_cam(
+                hd2d_camera_morph_.start_camera.horizon_fog_density,
+                hd2d_camera_morph_.target_camera.horizon_fog_density);
+            cur.ground_shadow_strength = lerp_cam(
+                hd2d_camera_morph_.start_camera.ground_shadow_strength,
+                hd2d_camera_morph_.target_camera.ground_shadow_strength);
+            hd2d_camera_ = sanitize_render_perspective_camera(cur);
+        }
+    }
+
     // 6. Advance BossMomentAura phase and decay intensity.
     for (std::size_t i = 0u; i < boss_auras_.size(); ++i) {
         if (boss_auras_.active[i] == 0u) {
@@ -2864,10 +2923,52 @@ void PresentationEcsWorld::clear_camera_override() noexcept {
 void PresentationEcsWorld::set_hd2d_camera(
     const RenderPerspectiveCameraSpec& spec,
     bool allow_rebirth_fx) noexcept {
+    set_hd2d_camera(spec, allow_rebirth_fx, 0u);
+}
+
+void PresentationEcsWorld::set_hd2d_camera(
+    const RenderPerspectiveCameraSpec& spec,
+    bool allow_rebirth_fx,
+    std::uint32_t morph_frames) noexcept {
     if (!allow_rebirth_fx) {
         return;
     }
-    hd2d_camera_ = sanitize_render_perspective_camera(spec);
+    const RenderPerspectiveCameraSpec clean = sanitize_render_perspective_camera(spec);
+    const std::uint32_t clamped_frames = std::min(morph_frames, kMaxHd2dCameraMorphFrames);
+    if (clamped_frames == 0u) {
+        hd2d_camera_ = clean;
+        hd2d_camera_morph_ = Hd2dCameraMorphState{};
+        return;
+    }
+    hd2d_camera_morph_.active = true;
+    hd2d_camera_morph_.morph_frames_total = static_cast<std::uint16_t>(clamped_frames);
+    hd2d_camera_morph_.morph_frames_remaining = static_cast<std::uint16_t>(clamped_frames);
+    hd2d_camera_morph_.start_camera = hd2d_camera_;
+    hd2d_camera_morph_.target_camera = clean;
+    hd2d_camera_morph_.tick_accum_sec = 0.0f;
+}
+
+Hd2dCameraMorphSummary PresentationEcsWorld::hd2d_camera_morph_summary() const noexcept {
+    Hd2dCameraMorphSummary out{};
+    out.active = hd2d_camera_morph_.active;
+    out.remaining_frames = hd2d_camera_morph_.morph_frames_remaining;
+    out.total_frames = hd2d_camera_morph_.morph_frames_total;
+    if (hd2d_camera_morph_.morph_frames_total == 0u) {
+        out.progress_pct = 0.0f;
+    } else if (!hd2d_camera_morph_.active) {
+        out.progress_pct = 100.0f;
+    } else {
+        const std::uint32_t done =
+            static_cast<std::uint32_t>(hd2d_camera_morph_.morph_frames_total) -
+            static_cast<std::uint32_t>(
+                std::min(hd2d_camera_morph_.morph_frames_remaining, hd2d_camera_morph_.morph_frames_total));
+        out.progress_pct = std::clamp(
+            (static_cast<float>(done) * 100.0f) /
+                static_cast<float>(hd2d_camera_morph_.morph_frames_total),
+            0.0f,
+            100.0f);
+    }
+    return out;
 }
 
 float PresentationEcsWorld::camera_shake_x() const noexcept {
@@ -3426,6 +3527,7 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
     s.shader_morph = shader_morph_summary();
     s.ambient_rig = active_ambient_rig_;
     s.hd2d_camera = hd2d_camera_;
+    s.hd2d_camera_morph = hd2d_camera_morph_summary();
     s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
     s.camera_zoom = camera_zoom_bias();
     s.weather_preset_id = static_cast<std::uint8_t>(weather_.kind);
