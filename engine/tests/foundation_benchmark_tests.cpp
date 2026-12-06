@@ -2047,6 +2047,16 @@ void test_sprint10_wave_d_30k_stress_benchmark() {
         check(rt->ecs().weather_state().kind == StadiumWeatherKind::night_championship,
             "Sprint 10 Wave D completes weather crossfade #2 to night_championship");
 
+        // 3b. Bounded live shader uniform tuning + Replay FX window query before 30k zero-alloc loop.
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":205,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":0.9,\"vignette_strength\":0.4,\"grade_warmth\":0.2}}")
+                  .find("\"accepted\":true") != std::string::npos,
+            "Sprint 10/11 benchmark applies live bounded shader_uniforms");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 10/11 benchmark executes set_shader_uniforms cleanly");
+        }
+
         // 4. Warmup + 30,000-frame zero-alloc stress loop across Release & Debug.
         auto st = std::make_unique<MatchRuntimeState>();
         MatchStepResult step{};

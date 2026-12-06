@@ -743,12 +743,18 @@ void OpenGl33RenderBackend::refresh_postprocess_uniform_locations() noexcept {
         u_ball_uv_loc_ = -1;
         u_camera_shake_loc_ = -1;
         u_boss_intensity_loc_ = -1;
+        u_bloom_boost_loc_ = -1;
+        u_vignette_strength_loc_ = -1;
+        u_grade_warmth_loc_ = -1;
         return;
     }
     u_time_sec_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_time_sec");
     u_ball_uv_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_ball_uv");
     u_camera_shake_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_camera_shake");
     u_boss_intensity_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_boss_intensity");
+    u_bloom_boost_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_bloom_boost");
+    u_vignette_strength_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_vignette_strength");
+    u_grade_warmth_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_grade_warmth");
 }
 
 RenderBackendKind OpenGl33RenderBackend::kind() const noexcept {
@@ -1125,6 +1131,15 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         }
         if (u_boss_intensity_loc_ >= 0) {
             gl_.glUniform1f(u_boss_intensity_loc_, custom_uniforms.boss_intensity);
+        }
+        if (u_bloom_boost_loc_ >= 0) {
+            gl_.glUniform1f(u_bloom_boost_loc_, custom_uniforms.bloom_boost);
+        }
+        if (u_vignette_strength_loc_ >= 0) {
+            gl_.glUniform1f(u_vignette_strength_loc_, custom_uniforms.vignette_strength);
+        }
+        if (u_grade_warmth_loc_ >= 0) {
+            gl_.glUniform1f(u_grade_warmth_loc_, custom_uniforms.grade_warmth);
         }
     }
     gl_.glDrawArrays(kGlTriangles, 0, 6);

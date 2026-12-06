@@ -111,6 +111,16 @@ public:
     bool trigger_weather_effect(
         StadiumWeatherKind kind,
         float intensity = 1.0f);
+    bool set_shader_tuning(const ShaderUniformTuning& tuning) noexcept {
+        if (!initialized_ || config_.original_rules_locked) {
+            return false;
+        }
+        ecs_.set_shader_tuning(tuning, true);
+        return true;
+    }
+    ShaderUniformTuning shader_tuning() const noexcept {
+        return config_.original_rules_locked ? ShaderUniformTuning{} : ecs_.shader_tuning();
+    }
     bool trigger_audio_cutin_pulse(
         float intensity,
         SimTeamSide team_side = SimTeamSide::unknown,

@@ -2414,6 +2414,168 @@ void test_universal_dry_run_spot_light_weather_and_emitter_parity() {
     bridge.stop();
 }
 
+void test_replay_fx_window_filtering_and_set_shader_uniforms() {
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs k1{};
+    k1.step_sequence = 40u;
+    k1.period_progress_pct = 25.0f;
+    k1.weather_kind_id = 1u; // stadium_rain
+    k1.ball_x = 90.0f;
+    ReplayFxObserveInputs k2 = k1;
+    k2.step_sequence = 75u;
+    k2.weather_kind_id = 1u;
+    k2.boss_moment_triggered = true;
+    k2.boss_archetype_id = 0u; // overdrive_aura
+    k2.ball_x = 180.0f;
+    ReplayFxObserveInputs k3 = k1;
+    k3.step_sequence = 110u;
+    k3.weather_kind_id = 4u; // stadium_snow
+    k3.custom_glsl_active = true;
+    k3.custom_glsl_revision = 1u;
+    k3.ball_x = 212.0f;
+    check(rec->record_if_triggered(k1, true) &&
+          rec->record_if_triggered(k2, true) &&
+          rec->record_if_triggered(k3, true),
+        "seed 3 keyframes for Replay FX window filtering");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for Sprint 11 Wave A checks");
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    bridge.set_replay_fx_recorder(rec.get());
+
+    // 1. export_replay_fx range & kind filtering allowed read-only in Original mode; invalid ranges reject -32602.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":801,\"method\":\"export_replay_fx\",\"params\":{\"min_frame\":100,\"max_frame\":50}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":802,\"method\":\"export_replay_fx\",\"params\":{\"min_frame\":-5}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":803,\"method\":\"export_replay_fx\",\"params\":{\"kind\":\"bogus\"}}")
+              .find("-32602") != std::string::npos,
+        "export_replay_fx rejects inverted/negative ranges and invalid kind with -32602");
+
+    const std::string win_resp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":804,\"method\":\"export_replay_fx\",\"params\":{\"min_frame\":50,\"max_frame\":110,\"kind\":\"boss_moment\"}}");
+    const ClassicJsonParseResult w_outer = parse_classic_json(win_resp);
+    const ClassicJsonValue* w_res = w_outer.ok ? w_outer.root.find("result") : nullptr;
+    const ClassicJsonValue* w_json = w_res != nullptr ? w_res->find("json") : nullptr;
+    const ClassicJsonParseResult w_inner =
+        (w_json != nullptr && w_json->type == ClassicJsonType::string)
+            ? parse_classic_json(w_json->string_value)
+            : ClassicJsonParseResult{};
+    const ClassicJsonValue* w_kfs = w_inner.ok ? w_inner.root.find("keyframes") : nullptr;
+    check(w_outer.ok && w_res != nullptr &&
+          w_res->find("keyframe_count") != nullptr &&
+          w_res->find("keyframe_count")->int_value == 1 &&
+          w_kfs != nullptr && w_kfs->array_value.size() == 1u &&
+          w_kfs->array_value[0].find("sequence") != nullptr &&
+          w_kfs->array_value[0].find("sequence")->int_value == 75,
+        "export_replay_fx filters cleanly by min_frame/max_frame/kind read-only in Original mode");
+
+    // 2. set_shader_uniforms locks out with -32001 in Classic Original (including dry_run).
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":805,\"method\":\"set_shader_uniforms\",\"params\":{\"dry_run\":true,\"bloom_boost\":1.2}}")
+              .find("-32001") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":806,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.2}}")
+              .find("-32001") != std::string::npos,
+        "set_shader_uniforms locks out cleanly with -32001 in Classic Original mode");
+
+    // 3. Rebirth mode: dry_run atomic preview & validation, digest invariance, live apply & round-trip export/import.
+    bridge.set_original_rules_locked(false);
+    const std::string pre_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":807,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const std::string base_dig =
+        parse_classic_json(pre_sum).root.find("result")->find("fx_scene_digest")->string_value;
+
+    const std::string su_dry = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":808,\"method\":\"set_shader_uniforms\",\"params\":{\"dry_run\":true,\"bloom_boost\":1.25,\"vignette_strength\":0.55,\"grade_warmth\":-0.35}}");
+    check(su_dry.find("\"ok\":true") != std::string::npos &&
+          su_dry.find("\"dry_run\":true") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          ecs->shader_tuning().bloom_boost == 0.0f &&
+          bridge.process_json_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":809,\"method\":\"get_ecs_entity_summary\",\"params\":{}}")
+              .find("\"fx_scene_digest\":\"" + base_dig + "\"") != std::string::npos,
+        "set_shader_uniforms dry_run validates bounds cleanly without mutating tuning or fx_scene_digest");
+
+    // Reject out-of-range / NaN / empty / unknown keys cleanly.
+    const char* bad_su[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":810,\"method\":\"set_shader_uniforms\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":811,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":2.5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":812,\"method\":\"set_shader_uniforms\",\"params\":{\"vignette_strength\":-0.1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":813,\"method\":\"set_shader_uniforms\",\"params\":{\"grade_warmth\":1.5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":814,\"method\":\"set_shader_uniforms\",\"params\":{\"dry_run\":true,\"unknown\":1}}"
+    };
+    for (const char* bad : bad_su) {
+        check(bridge.process_json_rpc_line(bad).find("-32602") != std::string::npos,
+            "invalid set_shader_uniforms rejects atomically with -32602");
+    }
+
+    // Apply bounded tuning + verify telemetry, entity summary, digest shift, and export/import round-trip!
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":815,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.25,\"vignette_strength\":0.55,\"grade_warmth\":-0.35}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "set_shader_uniforms accepts valid bounded parameters");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "apply_supervisory_command applies set_shader_uniforms cleanly");
+    }
+
+    const std::string live_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":816,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const std::string live_dig =
+        parse_classic_json(live_sum).root.find("result")->find("fx_scene_digest")->string_value;
+    check(live_dig != base_dig &&
+          live_sum.find("\"bloom_boost\":1.2500") != std::string::npos &&
+          live_sum.find("\"vignette_strength\":0.5500") != std::string::npos &&
+          live_sum.find("\"grade_warmth\":-0.3500") != std::string::npos,
+        "get_ecs_entity_summary exposes live shader_uniforms and updated fx_scene_digest");
+
+    const std::string exp_scene = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":817,\"method\":\"export_fx_scene\",\"params\":{}}");
+    const ClassicJsonParseResult exp_parsed = parse_classic_json(exp_scene);
+    const std::string scene_json_payload =
+        exp_parsed.root.find("result")->find("json")->string_value;
+    check(scene_json_payload.find("\"shader_uniforms\":") != std::string::npos,
+        "export_fx_scene serializes active shader_uniforms cleanly");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":818,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "reset_fx_scene succeeds before import_fx_scene round-trip");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "reset_fx_scene zeroes shader_tuning cleanly");
+    }
+    check(ecs->shader_tuning().bloom_boost == 0.0f &&
+          bridge.process_json_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":819,\"method\":\"get_ecs_entity_summary\",\"params\":{}}")
+              .find("\"fx_scene_digest\":\"" + base_dig + "\"") != std::string::npos,
+        "reset_fx_scene restores baseline shader_tuning and fx_scene_digest");
+
+    const std::string imp_resp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":820,\"method\":\"import_fx_scene\",\"params\":{\"json\":" +
+        escape_rpc_string(scene_json_payload) + "}}");
+    check(imp_resp.find("\"accepted\":true") != std::string::npos,
+        "import_fx_scene accepts exported scene containing shader_uniforms");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "apply_supervisory_command restores shader_uniforms from imported scene");
+    }
+    check(std::abs(ecs->shader_tuning().bloom_boost - 1.25f) < 0.001f &&
+          std::abs(ecs->shader_tuning().vignette_strength - 0.55f) < 0.001f &&
+          std::abs(ecs->shader_tuning().grade_warmth + 0.35f) < 0.001f,
+        "export_fx_scene <-> import_fx_scene round-trips bounded shader_uniforms accurately");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -2441,6 +2603,7 @@ int main() {
         test_end_to_end_sprint9_showcase_workflow();
         test_trigger_emitter_overrides_and_enriched_entity_summary();
         test_universal_dry_run_spot_light_weather_and_emitter_parity();
+        test_replay_fx_window_filtering_and_set_shader_uniforms();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

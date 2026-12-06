@@ -220,7 +220,10 @@ std::string serialize_replay_fx_keyframes_json_filtered(
     const MatchReplayFxRecorder& recorder,
     std::optional<std::uint64_t> since_sequence,
     std::size_t limit = kReplayFxKeyframeCapacity,
-    std::size_t* out_returned_count = nullptr);
+    std::size_t* out_returned_count = nullptr,
+    std::optional<std::uint64_t> min_frame = std::nullopt,
+    std::optional<std::uint64_t> max_frame = std::nullopt,
+    std::optional<std::uint8_t> kind_reason_mask = std::nullopt);
 
 static_assert(std::is_trivially_copyable<SimPresentationEvent>::value && sizeof(SimPresentationEvent) <= 64u,
     "SimPresentationEvent must remain trivially copyable and <= 64B");

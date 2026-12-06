@@ -732,6 +732,23 @@ void test_emitter_intensity_scaling_and_defaults() {
           std::abs(em_boost.spawn_rate_hz - 25.0f) < 0.001f &&
           em_boost.speed_max > em_def.speed_max,
         "make_particle_emitter_from_profile preserves defaults and scales rate/speed with intensity");
+
+    // Bounded ShaderUniformTuning clamping, Original lockout, digest impact, and reset.
+    const std::uint64_t d_before = ecs->compute_fx_scene_digest();
+    ecs->set_shader_tuning(ShaderUniformTuning{1.4f, 0.6f, -0.4f}, false);
+    check(ecs->compute_fx_scene_digest() == d_before &&
+          ecs->shader_tuning().bloom_boost == 0.0f,
+        "set_shader_tuning is strictly ignored when allow_rebirth_fx == false");
+    ecs->set_shader_tuning(ShaderUniformTuning{99.0f, 5.0f, -9.0f}, true);
+    check(std::abs(ecs->shader_tuning().bloom_boost - 2.0f) < 0.001f &&
+          std::abs(ecs->shader_tuning().vignette_strength - 1.0f) < 0.001f &&
+          std::abs(ecs->shader_tuning().grade_warmth + 1.0f) < 0.001f &&
+          ecs->compute_fx_scene_digest() != d_before &&
+          std::abs(ecs->entity_summary().shader_tuning.bloom_boost - 2.0f) < 0.001f,
+        "set_shader_tuning clamps bounds, updates fx_scene_digest, and surfaces via entity_summary");
+    ecs->reset_shader_tuning();
+    check(ecs->compute_fx_scene_digest() == d_before,
+        "reset_shader_tuning restores baseline fx_scene_digest");
 }
 
 } // namespace

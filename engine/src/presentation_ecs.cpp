@@ -1234,6 +1234,7 @@ void PresentationEcsWorld::reset() noexcept {
     particle_emitter_profiles_ = ParticleEmitterProfileTable{};
     camera_override_ = CameraDirectorOverride{};
     render_layers_ = RenderLayerMask{};
+    shader_tuning_ = ShaderUniformTuning{};
     last_lighting_schedule_progress_pct_ = 0.0f;
     goalpost_sweep_remaining_sec_ = 0.0f;
     goalpost_sweep_phase_sec_ = 0.0f;
@@ -2629,6 +2630,7 @@ std::uint64_t splitmix64_mix(std::uint64_t x) noexcept {
 std::uint64_t compute_fx_scene_digest_from_fields(
     const StadiumWeatherState& weather,
     const RenderLayerMask& render_layers,
+    const ShaderUniformTuning& shader_tuning,
     std::string_view custom_shader_id,
     std::uint64_t custom_shader_hash,
     const CameraDirectorOverride& camera_override,
@@ -2650,6 +2652,11 @@ std::uint64_t compute_fx_scene_digest_from_fields(
         (render_layers.weather ? 8u : 0u) |
         (render_layers.custom_shader ? 16u : 0u);
     fnv1a_byte(h, layer_bits);
+
+    // Bounded live shader uniform tuning
+    fnv1a_q1000(h, shader_tuning.bloom_boost);
+    fnv1a_q1000(h, shader_tuning.vignette_strength);
+    fnv1a_q1000(h, shader_tuning.grade_warmth);
 
     // Custom shader identifier & hash (zero-alloc)
     fnv1a_u32(h, static_cast<std::uint32_t>(custom_shader_id.size()));
@@ -2673,10 +2680,28 @@ std::uint64_t compute_fx_scene_digest_from_fields(
 
 } // namespace
 
+void PresentationEcsWorld::set_shader_tuning(
+    const ShaderUniformTuning& tuning,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    shader_tuning_.bloom_boost = std::isfinite(tuning.bloom_boost)
+        ? std::clamp(tuning.bloom_boost, 0.0f, 2.0f)
+        : 0.0f;
+    shader_tuning_.vignette_strength = std::isfinite(tuning.vignette_strength)
+        ? std::clamp(tuning.vignette_strength, 0.0f, 1.0f)
+        : 0.0f;
+    shader_tuning_.grade_warmth = std::isfinite(tuning.grade_warmth)
+        ? std::clamp(tuning.grade_warmth, -1.0f, 1.0f)
+        : 0.0f;
+}
+
 std::uint64_t PresentationEcsWorld::baseline_fx_scene_digest() noexcept {
     return compute_fx_scene_digest_from_fields(
         StadiumWeatherState{},
         RenderLayerMask{},
+        ShaderUniformTuning{},
         {},
         0u,
         CameraDirectorOverride{},
@@ -2728,6 +2753,7 @@ std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
     return compute_fx_scene_digest_from_fields(
         weather_,
         render_layers_,
+        shader_tuning_,
         custom_shader_id,
         custom_shader_hash,
         camera_override_,
@@ -2793,6 +2819,7 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
         0.0,
         100.0);
     s.render_layers = render_layers_;
+    s.shader_tuning = shader_tuning_;
     s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
     s.camera_zoom = camera_zoom_bias();
     s.weather_preset_id = static_cast<std::uint8_t>(weather_.kind);

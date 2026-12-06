@@ -155,6 +155,7 @@ struct SupervisoryTelemetrySnapshot {
     double weather_blend_pct = 0.0;
     double tension_scalar = 1.0;
     RenderLayerMask render_layers{};
+    ShaderUniformTuning shader_tuning{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -193,7 +194,8 @@ enum class SupervisoryCommandKind : std::uint8_t {
     clear_pitch_zones = 17,
     import_fx_scene = 18,
     set_render_layers = 19,
-    reset_profiler_metrics = 20
+    reset_profiler_metrics = 20,
+    set_shader_uniforms = 21
 };
 
 struct SupervisorySceneImportPayload {
@@ -281,6 +283,7 @@ struct SupervisoryCommand {
     agy::PitchTriggerZone pitch_zone{};
     std::shared_ptr<const SupervisorySceneImportPayload> scene_import{};
     RenderLayerMask render_layers{};
+    ShaderUniformTuning shader_tuning{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.

@@ -387,6 +387,18 @@ void test_serialize_replay_fx_keyframes_json_determinism() {
           p_kfs->array_value[0].find("sequence") != nullptr &&
           p_kfs->array_value[0].find("sequence")->int_value == 55,
         "serialize_replay_fx_keyframes_json_filtered pages strictly after since_sequence honoring limit=1");
+
+    // Frame range [min_frame, max_frame] and reason kind filtering.
+    std::size_t win_cnt = 0u;
+    const std::string windowed = serialize_replay_fx_keyframes_json_filtered(
+        *rec, std::nullopt, kReplayFxKeyframeCapacity, &win_cnt, 70ull, 80ull, kReplayFxReasonWeatherChange);
+    const ClassicJsonParseResult p_win = parse_classic_json(windowed);
+    const ClassicJsonValue* w_kfs = p_win.ok ? p_win.root.find("keyframes") : nullptr;
+    check(win_cnt == 1u && p_win.ok &&
+          w_kfs != nullptr && w_kfs->array_value.size() == 1u &&
+          w_kfs->array_value[0].find("sequence") != nullptr &&
+          w_kfs->array_value[0].find("sequence")->int_value == 80,
+        "serialize_replay_fx_keyframes_json_filtered honors min_frame, max_frame, and kind reason bitmask");
 }
 
 } // namespace

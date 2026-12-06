@@ -342,6 +342,9 @@ void populate_render_commands(
     const float boss_intensity = layers.custom_shader
         ? std::max(0.0f, std::min(1.0f, std::max(max_aura_intensity * 0.5f, env.flash_alpha)))
         : 0.0f;
+    const ShaderUniformTuning tuning = layers.custom_shader
+        ? ecs.shader_tuning()
+        : ShaderUniformTuning{};
     out_commands.push_custom_uniforms(RenderCustomUniformsPayload{
         static_cast<float>(ecs.sync_count()) / 60.0f,
         ball_u,
@@ -349,6 +352,9 @@ void populate_render_commands(
         cam.shake_x,
         cam.shake_y,
         boss_intensity,
+        tuning.bloom_boost,
+        tuning.vignette_strength,
+        tuning.grade_warmth,
         layers.custom_shader
     });
 

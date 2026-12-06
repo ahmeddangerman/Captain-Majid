@@ -145,6 +145,9 @@ struct RenderCustomUniformsPayload {
     float camera_shake_x = 0.0f;
     float camera_shake_y = 0.0f;
     float boss_intensity = 0.0f;
+    float bloom_boost = 0.0f;
+    float vignette_strength = 0.0f;
+    float grade_warmth = 0.0f;
     bool custom_shader_enabled = true;
 };
 
@@ -455,6 +458,9 @@ private:
     int u_ball_uv_loc_ = -1;
     int u_camera_shake_loc_ = -1;
     int u_boss_intensity_loc_ = -1;
+    int u_bloom_boost_loc_ = -1;
+    int u_vignette_strength_loc_ = -1;
+    int u_grade_warmth_loc_ = -1;
 
     std::uint64_t compiled_shader_count_ = 0u;
     std::uint64_t lighting_pass_count_ = 0u;

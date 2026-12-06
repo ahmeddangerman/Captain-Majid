@@ -431,10 +431,31 @@ void verify_gl33_live_showcase_shader_swaps(
 
     auto swap_ecs = std::make_unique<PresentationEcsWorld>();
     (void)swap_ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 0.85f, true);
+    swap_ecs->set_shader_tuning(ShaderUniformTuning{0.85f, 0.45f, 0.30f}, true);
     swap_ecs->transforms().upsert(kBallEntityId, Transform2D{212.0f, 120.0f, 1.0f, 1.0f, 0.0f, 20u});
     swap_ecs->step_presentation(1.0f / 60.0f);
 
-    const std::string* shaders[4] = {&bloom_glsl, &scan_glsl, &golden_glsl, &bloom_glsl};
+    const std::string tuned_custom_glsl =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uTexture;\n"
+        "uniform float u_time_sec;\n"
+        "uniform vec2 u_ball_uv;\n"
+        "uniform vec2 u_camera_shake;\n"
+        "uniform float u_boss_intensity;\n"
+        "uniform float u_bloom_boost;\n"
+        "uniform float u_vignette_strength;\n"
+        "uniform float u_grade_warmth;\n"
+        "void main() {\n"
+        "    vec4 base = texture(uTexture, clamp(vTexCoord + u_camera_shake * 0.001, 0.0, 1.0));\n"
+        "    vec3 tuned = base.rgb * (1.0 + 0.1 * u_bloom_boost) + vec3(0.05 * u_grade_warmth, 0.0, -0.05 * u_grade_warmth);\n"
+        "    tuned *= (1.0 - 0.15 * u_vignette_strength);\n"
+        "    FragColor = vec4(clamp(tuned, 0.0, 1.0), base.a);\n"
+        "}\n";
+
+    const std::string* shaders[5] = {
+        &bloom_glsl, &scan_glsl, &golden_glsl, &tuned_custom_glsl, &bloom_glsl};
     for (const std::string* src : shaders) {
         std::string glsl_err;
         check(gpu.set_custom_fragment_shader(*src, glsl_err) &&

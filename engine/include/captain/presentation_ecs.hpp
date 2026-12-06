@@ -150,6 +150,12 @@ struct RenderLayerMask {
     }
 };
 
+struct ShaderUniformTuning {
+    float bloom_boost = 0.0f;       // [0.0, 2.0]
+    float vignette_strength = 0.0f; // [0.0, 1.0]
+    float grade_warmth = 0.0f;      // [-1.0, 1.0]
+};
+
 bool parse_render_layer_preset(
     std::string_view preset_name,
     RenderLayerMask& out_mask) noexcept;
@@ -552,6 +558,7 @@ struct PresentationEcsEntitySummary {
     double point_light_occupancy_pct = 0.0;
     double spot_light_occupancy_pct = 0.0;
     RenderLayerMask render_layers{};
+    ShaderUniformTuning shader_tuning{};
     std::uint64_t fx_scene_digest = 0u;
     float camera_zoom = 1.0f;
     std::uint8_t weather_preset_id = 0u;
@@ -715,6 +722,9 @@ public:
     void update_peak_counters() noexcept;
     void add_dispatched_events(std::uint64_t count) noexcept { total_events_dispatched_ += count; }
     void reset_peak_counters() noexcept;
+    void set_shader_tuning(const ShaderUniformTuning& tuning, bool allow_rebirth_fx) noexcept;
+    void reset_shader_tuning() noexcept { shader_tuning_ = ShaderUniformTuning{}; }
+    const ShaderUniformTuning& shader_tuning() const noexcept { return shader_tuning_; }
     static std::uint64_t baseline_fx_scene_digest() noexcept;
     std::uint64_t compute_fx_scene_digest(
         std::string_view custom_shader_id = {},
@@ -741,6 +751,7 @@ private:
     ParticleEmitterProfileTable particle_emitter_profiles_{};
     CameraDirectorOverride camera_override_{};
     RenderLayerMask render_layers_{};
+    ShaderUniformTuning shader_tuning_{};
     float last_lighting_schedule_progress_pct_ = 0.0f;
     float goalpost_sweep_remaining_sec_ = 0.0f;
     float goalpost_sweep_phase_sec_ = 0.0f;
@@ -768,6 +779,8 @@ static_assert(std::is_trivially_copyable<SpotLight2D>::value && sizeof(SpotLight
     "SpotLight2D must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<RenderLayerMask>::value && sizeof(RenderLayerMask) <= 8u,
     "RenderLayerMask must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<ShaderUniformTuning>::value && sizeof(ShaderUniformTuning) <= 16u,
+    "ShaderUniformTuning must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PresentationPoolCaps>::value && sizeof(PresentationPoolCaps) <= 64u,
     "PresentationPoolCaps must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PresentationEcsBudgetMetrics>::value && sizeof(PresentationEcsBudgetMetrics) <= 96u,

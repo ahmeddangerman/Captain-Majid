@@ -1171,6 +1171,8 @@ struct BossEventPackSceneSummary {
     std::string custom_shader_name{};
     std::string custom_shader_source{};
     std::uint64_t custom_shader_source_hash = 0u;
+    bool has_shader_uniforms = false;
+    ShaderUniformTuning shader_uniforms{};
 };
 
 namespace scene_detail {
@@ -1559,7 +1561,8 @@ inline bool parse_boss_event_rules_json(
             kv.first != "render_layers" &&
             kv.first != "camera_director" &&
             kv.first != "lights" &&
-            kv.first != "custom_shader") {
+            kv.first != "custom_shader" &&
+            kv.first != "shader_uniforms") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -1588,6 +1591,45 @@ inline bool parse_boss_event_rules_json(
         if (cs_val->type != ClassicJsonType::null_value &&
             !scene_detail::parse_scene_custom_shader(*cs_val, staged_summary, out_error)) {
             return false;
+        }
+    }
+    if (const ClassicJsonValue* su_val = parsed.root.find("shader_uniforms")) {
+        if (su_val->type != ClassicJsonType::null_value) {
+            if (su_val->type != ClassicJsonType::object) {
+                out_error = "boss_events.json shader_uniforms must be an object";
+                return false;
+            }
+            for (const auto& kv : su_val->object_value) {
+                if (kv.first != "bloom_boost" &&
+                    kv.first != "vignette_strength" &&
+                    kv.first != "grade_warmth") {
+                    out_error = "Unknown field in boss_events.json shader_uniforms: " + kv.first;
+                    return false;
+                }
+                if (kv.second.type != ClassicJsonType::number || !std::isfinite(kv.second.number_value)) {
+                    out_error = "boss_events.json shader_uniforms fields must be finite numbers";
+                    return false;
+                }
+            }
+            auto read_su = [&](const char* key, float min_v, float max_v, float& dst) -> bool {
+                const ClassicJsonValue* fv = su_val->find(key);
+                if (fv == nullptr) {
+                    return true;
+                }
+                if (fv->number_value < static_cast<double>(min_v) ||
+                    fv->number_value > static_cast<double>(max_v)) {
+                    out_error = std::string("boss_events.json shader_uniforms ") + key + " out of range";
+                    return false;
+                }
+                dst = static_cast<float>(fv->number_value);
+                return true;
+            };
+            if (!read_su("bloom_boost", 0.0f, 2.0f, staged_summary.shader_uniforms.bloom_boost) ||
+                !read_su("vignette_strength", 0.0f, 1.0f, staged_summary.shader_uniforms.vignette_strength) ||
+                !read_su("grade_warmth", -1.0f, 1.0f, staged_summary.shader_uniforms.grade_warmth)) {
+                return false;
+            }
+            staged_summary.has_shader_uniforms = true;
         }
     }
     if (const ClassicJsonValue* w_val = parsed.root.find("weather")) {
@@ -2314,7 +2356,8 @@ inline std::string serialize_boss_event_pack_json(
     const LightingSchedule* schedule = nullptr,
     const ParticleEmitterProfileTable* emitter_profiles_override = nullptr,
     const StadiumWeatherState* weather = nullptr,
-    const EnvironmentLightingState* environment = nullptr) {
+    const EnvironmentLightingState* environment = nullptr,
+    const ShaderUniformTuning* shader_uniforms = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -2455,6 +2498,14 @@ inline std::string serialize_boss_event_pack_json(
             ",\"chromatic_pulse\":" + detail::format_boss_pack_float(environment->chromatic_pulse) +
             ",\"contrast_boost\":" + detail::format_boss_pack_float(environment->contrast_boost) + "}";
     }
+    if (shader_uniforms != nullptr) {
+        out += ",\"shader_uniforms\":{\"bloom_boost\":" +
+            detail::format_boss_pack_float(shader_uniforms->bloom_boost) +
+            ",\"vignette_strength\":" +
+            detail::format_boss_pack_float(shader_uniforms->vignette_strength) +
+            ",\"grade_warmth\":" +
+            detail::format_boss_pack_float(shader_uniforms->grade_warmth) + "}";
+    }
 
     out.push_back('}');
     return out;
@@ -2467,12 +2518,14 @@ inline std::string serialize_boss_event_pack_json(
     const ParticleEmitterProfileTable& ecs_emitters = ecs.particle_emitter_profiles();
     const StadiumWeatherState& weather = ecs.weather_state();
     const EnvironmentLightingState env = ecs.active_environment_lighting();
+    const ShaderUniformTuning& tuning = ecs.shader_tuning();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
         &ecs_emitters,
         &weather,
-        &env);
+        &env,
+        &tuning);
 }
 
 } // namespace captain::agy

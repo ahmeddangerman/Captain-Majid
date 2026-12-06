@@ -1361,6 +1361,7 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.weather_blend_pct = config_.original_rules_locked ? 0.0 : static_cast<double>(ecs_.weather_blend_pct());
     snap.tension_scalar = config_.original_rules_locked ? 1.0 : static_cast<double>(ecs_.tension_scalar());
     snap.render_layers = config_.original_rules_locked ? RenderLayerMask{} : ecs_.render_layers();
+    snap.shader_tuning = config_.original_rules_locked ? ShaderUniformTuning{} : ecs_.shader_tuning();
     return snap;
 }
 

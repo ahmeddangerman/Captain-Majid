@@ -717,7 +717,10 @@ std::string serialize_replay_fx_keyframes_json_filtered(
     const MatchReplayFxRecorder& recorder,
     std::optional<std::uint64_t> since_sequence,
     std::size_t limit,
-    std::size_t* out_returned_count) {
+    std::size_t* out_returned_count,
+    std::optional<std::uint64_t> min_frame,
+    std::optional<std::uint64_t> max_frame,
+    std::optional<std::uint8_t> kind_reason_mask) {
     const std::size_t cap = recorder.keyframe_count();
     std::vector<ReplayFxKeyframe> kfs(cap);
     const std::size_t avail = (cap > 0u)
@@ -729,6 +732,16 @@ std::string serialize_replay_fx_keyframes_json_filtered(
     std::size_t selected_count = 0u;
     for (std::size_t i = 0u; i < avail && selected_count < capped_limit; ++i) {
         if (since_sequence.has_value() && kfs[i].step_sequence <= *since_sequence) {
+            continue;
+        }
+        if (min_frame.has_value() && kfs[i].step_sequence < *min_frame) {
+            continue;
+        }
+        if (max_frame.has_value() && kfs[i].step_sequence > *max_frame) {
+            continue;
+        }
+        if (kind_reason_mask.has_value() &&
+            (kfs[i].reason_mask & *kind_reason_mask) == 0u) {
             continue;
         }
         selected_indices[selected_count++] = i;
