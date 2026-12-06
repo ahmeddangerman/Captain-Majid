@@ -15836,6 +15836,7 @@ class LiveEngineSupervisorClient:
         *,
         path: str | Path | None = None,
         source: str | None = None,
+        shader_name: str | None = None,
         timeout: float = 2.0,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
@@ -15843,10 +15844,23 @@ class LiveEngineSupervisorClient:
             params["path"] = str(Path(path))
         if source is not None and str(source).strip():
             params["source"] = str(source)
+        if shader_name is not None and str(shader_name).strip():
+            params["shader_name"] = str(shader_name).strip()
         return self.call("set_custom_shader", params, timeout=timeout)
 
     def clear_custom_shader(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("clear_custom_shader", {}, timeout=timeout)
+
+    def list_mod_shaders(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("list_mod_shaders", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
+    def reset_profiler_metrics(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("reset_profiler_metrics", {}, timeout=timeout)
 
     def get_event_trace(
         self,
@@ -24534,6 +24548,19 @@ def _qt_types():
             glsl_row.addWidget(self.clear_custom_shader_button)
             ctrl_layout.addLayout(glsl_row)
 
+            mod_shader_row = QHBoxLayout()
+            self.mod_shader_combo = QComboBox()
+            self.mod_shader_combo.addItem("(no mod shaders)", "")
+            self.apply_mod_shader_button = QPushButton("Apply Mod Shader")
+            self.apply_mod_shader_button.clicked.connect(lambda: self.apply_selected_mod_shader())
+            self.reset_profiler_button = QPushButton("Reset Profiler")
+            self.reset_profiler_button.clicked.connect(lambda: self.reset_profiler_metrics())
+            mod_shader_row.addWidget(QLabel("Mod Shader Catalog"))
+            mod_shader_row.addWidget(self.mod_shader_combo, 1)
+            mod_shader_row.addWidget(self.apply_mod_shader_button)
+            mod_shader_row.addWidget(self.reset_profiler_button)
+            ctrl_layout.addLayout(mod_shader_row)
+
             boss_row = QHBoxLayout()
             self.boss_archetype_combo = QComboBox()
             for arch in SUPERVISORY_BOSS_ARCHETYPES:
@@ -25098,14 +25125,19 @@ def _qt_types():
             self._apply_script_hooks_label(sh, weather_blend_pct=self._last_weather_blend_pct)
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
+                prof_src = snap.get("profiler") if isinstance(snap.get("profiler"), dict) else {}
                 p99_val = prof_summary.get("p99_frame_us")
                 b60_val = prof_summary.get("within_60hz_budget_pct")
+                min_raw = prof_src.get("min_frame_us")
+                max_raw = prof_src.get("max_frame_us")
                 p99_txt = f"{float(p99_val):.0f}us" if isinstance(p99_val, (int, float)) else "-"
                 b60_txt = f"{float(b60_val):.1f}%" if isinstance(b60_val, (int, float)) else "-"
+                min_txt = f"{int(min_raw)}us" if isinstance(min_raw, (int, float)) and not isinstance(min_raw, bool) else "-"
+                max_txt = f"{int(max_raw)}us" if isinstance(max_raw, (int, float)) and not isinstance(max_raw, bool) else "-"
                 self.profiler_label.setText(
                     f"Profiler: {prof_summary['latest_frame_total_us']:.0f}us "
                     f"(avg {prof_summary['avg_frame_us']:.0f}us | p95 {prof_summary['p95_frame_us']:.0f}us | "
-                    f"P99 {p99_txt} | 60Hz {b60_txt}) | "
+                    f"P99 {p99_txt} | 60Hz {b60_txt} | min {min_txt} | max {max_txt}) | "
                     f"sim {prof_summary['sim_us']:.0f} | ecs {prof_summary['ecs_us']:.0f} | "
                     f"render {prof_summary['render_us']:.0f} | audio {prof_summary['audio_us']:.0f}us"
                 )
@@ -25148,9 +25180,16 @@ def _qt_types():
             p99_txt = f"{int(p99_raw)}us" if isinstance(p99_raw, (int, float)) and not isinstance(p99_raw, bool) else "-"
             b60_txt = f"{float(b60_raw):.1f}%" if isinstance(b60_raw, (int, float)) and not isinstance(b60_raw, bool) else "-"
             tension_txt = f"{float(tension_raw):.2f}x" if isinstance(tension_raw, (int, float)) and not isinstance(tension_raw, bool) else "-"
+            if all(k in ab and isinstance(ab.get(k), (int, float)) and not isinstance(ab.get(k), bool) for k in ("peak_lights", "peak_particles", "peak_shockwaves", "peak_auras")):
+                peaks_txt = (
+                    f"{int(ab['peak_lights'])}/{int(ab['peak_particles'])}/"
+                    f"{int(ab['peak_shockwaves'])}/{int(ab['peak_auras'])}"
+                )
+            else:
+                peaks_txt = "-"
             self.health_summary_label.setText(
                 f"Health: {budget_txt} | P99={p99_txt} | 60Hz={b60_txt} | Tension={tension_txt} | "
-                f"Scratch {fs_peak}/{fs_cap} B | Persist {mp_used}/{mp_cap} B | "
+                f"Peaks(L/P/S/A)={peaks_txt} | Scratch {fs_peak}/{fs_cap} B | Persist {mp_used}/{mp_cap} B | "
                 f"Rollbacks={rollbacks} | ReplayFX={self._last_replay_kf_count}"
             )
 
@@ -25361,12 +25400,30 @@ def _qt_types():
                 f"PitchZones: count={len(valid_zones)} [{', '.join(summary_items)}{more}]"
             )
 
+        def _update_mod_shaders_deck(self, shaders_res: dict[str, Any] | None) -> None:
+            current_name = str(self.mod_shader_combo.currentData() or "")
+            raw = (shaders_res or {}).get("shaders") if isinstance(shaders_res, dict) else []
+            entries = [dict(s) for s in (raw or []) if isinstance(s, dict) and s.get("name") and s.get("valid", True)]
+            self.mod_shader_combo.clear()
+            if not entries:
+                self.mod_shader_combo.addItem("(no mod shaders)", "")
+                self.apply_mod_shader_button.setEnabled(False)
+                return
+            for s in entries:
+                sname = str(s["name"])
+                self.mod_shader_combo.addItem(sname, sname)
+            idx = self.mod_shader_combo.findData(current_name)
+            if idx >= 0:
+                self.mod_shader_combo.setCurrentIndex(idx)
+            self.apply_mod_shader_button.setEnabled(self.controls_group.isEnabled())
+
         def refresh_scene_inspector(self, *, force_manifest: bool = False) -> dict[str, Any]:
             if not self.client.connected:
                 self.ecs_inspector_label.setText("ECS Scene & Manifest: not connected")
                 self.shader_uniforms_label.setText("Uniforms & Emitters: not connected")
                 self.pitch_zones_label.setText("PitchZones: not connected")
                 self._update_emitter_deck(None)
+                self._update_mod_shaders_deck(None)
                 return {}
             try:
                 if force_manifest or self._manifest_cache is None:
@@ -25378,6 +25435,7 @@ def _qt_types():
                 self._last_shader_uniforms = self.client.get_active_shader_uniforms() or None
                 emitter_res = self.client.list_emitter_profiles()
                 zones_res = self.client.list_pitch_zones()
+                shaders_res = self.client.list_mod_shaders()
             except Exception as exc:
                 self.last_error_text = str(exc)
                 self.ecs_inspector_label.setText(f"ECS Scene error: {exc}")
@@ -25386,6 +25444,7 @@ def _qt_types():
             self._update_shader_uniforms_label()
             self._update_emitter_deck(emitter_res)
             self._update_pitch_zones_label(zones_res)
+            self._update_mod_shaders_deck(shaders_res)
             self._update_health_summary_label()
             return {
                 "manifest": self._manifest_cache or {},
@@ -25394,6 +25453,7 @@ def _qt_types():
                 "shader_uniforms": self._last_shader_uniforms or {},
                 "emitter_profiles": list(self._emitter_profiles),
                 "pitch_zones": list(self._pitch_zones),
+                "mod_shaders": (shaders_res or {}).get("shaders") if isinstance(shaders_res, dict) else [],
             }
 
         def refresh_telemetry(self) -> dict[str, Any] | None:
@@ -25575,6 +25635,25 @@ def _qt_types():
 
         def clear_custom_shader(self) -> dict[str, Any] | None:
             res = self._run_mutation("clear_custom_shader", self.client.clear_custom_shader)
+            if res is not None:
+                self.refresh_telemetry()
+            return res
+
+        def apply_selected_mod_shader(self, shader_name: str | None = None) -> dict[str, Any] | None:
+            eff_name = str(shader_name or self.mod_shader_combo.currentData() or "").strip()
+            if not eff_name:
+                self.status_label.setText("set_custom_shader: no mod shader selected")
+                return None
+            res = self._run_mutation(
+                "set_custom_shader",
+                lambda: self.client.set_custom_shader(shader_name=eff_name),
+            )
+            if res is not None:
+                self.refresh_telemetry()
+            return res
+
+        def reset_profiler_metrics(self) -> dict[str, Any] | None:
+            res = self._run_mutation("reset_profiler_metrics", self.client.reset_profiler_metrics)
             if res is not None:
                 self.refresh_telemetry()
             return res

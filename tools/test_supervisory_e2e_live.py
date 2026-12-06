@@ -443,6 +443,32 @@ def verify_live_host(
             raise AssertionError(f"{exe_path.name} missing export_replay_fx_json RPC in Original mode")
         else:
             results["export_replay_fx_original_allowed"] = False
+
+        ms_orig = client.list_mod_shaders()
+        if ms_orig:
+            if not isinstance(ms_orig.get("shaders"), list):
+                raise AssertionError(f"Original list_mod_shaders invalid schema: {ms_orig}")
+            results["list_mod_shaders_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing list_mod_shaders RPC in Original mode")
+        else:
+            results["list_mod_shaders_original_allowed"] = False
+
+        for lock_fn_name, lock_fn in (
+            ("reset_profiler_original_lockout", lambda: client.reset_profiler_metrics()),
+            ("shader_name_original_lockout", lambda: client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")),
+        ):
+            locked_ok = True
+            try:
+                lock_fn()
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    locked_ok = False
+                elif not exc.is_original_locked_out:
+                    raise AssertionError(f"Expected -32001 lockout for {lock_fn_name}, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} failed to reject {lock_fn_name} in Original mode")
+            results[lock_fn_name] = locked_ok
     finally:
         if client is not None:
             client.disconnect()
@@ -1005,6 +1031,44 @@ def verify_live_host(
             results["render_layers_supported"] = True
             results["render_layer_presets_supported"] = True
             results["export_replay_fx_supported"] = True
+
+            # Sprint 7 Wave A + Sprint 6 Wave C: list_mod_shaders, atomic shader_name swap, peak ECS + reset_profiler_metrics
+            ms_sc = client_sc.list_mod_shaders()
+            ms_names = [str(s.get("name") or "") for s in (ms_sc.get("shaders") or []) if isinstance(s, dict) and s.get("valid")]
+            if not ms_sc.get("mod_pack_active") or "night_stadium_bloom" not in ms_names or "retro_scanlines_vignette" not in ms_names:
+                raise AssertionError(f"{exe_path.name} list_mod_shaders missing showcase shaders: {ms_sc}")
+            try:
+                client_sc.set_custom_shader(shader_name="../escape_shader.glsl")
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} traversal shader_name expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted traversal shader_name")
+            swap_res = client_sc.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")
+            if not swap_res.get("accepted") or not swap_res.get("validation_ok"):
+                raise AssertionError(f"{exe_path.name} shader_name swap failed: {swap_res}")
+
+            snap_peaks = client_sc.get_telemetry()
+            prof_peaks = snap_peaks.get("profiler") or {}
+            arena_peaks = snap_peaks.get("arena_telemetry") or {}
+            for pk in ("min_frame_us", "max_frame_us"):
+                if pk not in prof_peaks:
+                    raise AssertionError(f"{exe_path.name} profiler missing {pk}: {prof_peaks}")
+            for ak in ("peak_lights", "peak_particles", "peak_shockwaves", "peak_auras", "total_events_dispatched"):
+                if ak not in arena_peaks:
+                    raise AssertionError(f"{exe_path.name} arena_telemetry missing {ak}: {arena_peaks}")
+
+            rst_prof = client_sc.reset_profiler_metrics()
+            if not rst_prof.get("accepted") or not rst_prof.get("reset"):
+                raise AssertionError(f"{exe_path.name} reset_profiler_metrics rejected: {rst_prof}")
+            snap_after_rst = client_sc.get_telemetry()
+            arena_after_rst = snap_after_rst.get("arena_telemetry") or {}
+            for ak in ("peak_lights", "peak_particles", "peak_shockwaves", "peak_auras"):
+                if int(arena_after_rst.get(ak, -1)) != 0:
+                    raise AssertionError(f"{exe_path.name} reset_profiler_metrics did not reset {ak}: {arena_after_rst}")
+            results["mod_shaders_supported"] = True
+            results["mod_shaders_count"] = len(ms_names)
+            results["reset_profiler_metrics_supported"] = True
             results["showcase_direct_auto_attach"] = True
             results["showcase_direct_rules_loaded"] = rules_sc
             results["showcase_direct_emitters"] = len(em_profs_sc)
@@ -1570,6 +1634,37 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
                 client.set_render_layers(preset="bogus_preset")
             self.assertEqual(bad_ctx.exception.code, -32602)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint5_wave_d_mod_shaders_swap_and_reset_profiler_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            ms = client.list_mod_shaders()
+            names = [s["name"] for s in ms["shaders"]]
+            self.assertEqual(names, ["night_stadium_bloom", "retro_scanlines_vignette"])
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_custom_shader(shader_name="../bad.glsl")
+            self.assertEqual(bad_ctx.exception.code, -32602)
+            sw_res = client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")
+            self.assertTrue(sw_res["accepted"])
+            rst = client.reset_profiler_metrics()
+            self.assertTrue(rst["accepted"])
+            snap = client.get_telemetry()
+            self.assertEqual(snap["arena_telemetry"]["peak_lights"], 0)
+            self.assertEqual(snap["profiler"]["min_frame_us"], 0)
         finally:
             client.disconnect()
             srv.close()

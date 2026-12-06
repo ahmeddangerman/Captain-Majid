@@ -4198,6 +4198,16 @@ class _MockSupervisoryRpcServer:
             },
         ]
         self.received_requests: list[dict] = []
+        self.mod_shaders = [
+            {"name": "night_stadium_bloom", "path": "shaders/night_stadium_bloom.glsl", "valid": True, "error": ""},
+            {"name": "retro_scanlines_vignette", "path": "shaders/retro_scanlines_vignette.glsl", "valid": True, "error": ""},
+        ]
+        self.peak_lights = 4
+        self.peak_particles = 48
+        self.peak_shockwaves = 2
+        self.peak_auras = 1
+        self.total_events_dispatched = 12
+        self.profiler_reset_active = False
         self.render_layers = {
             "lights": True,
             "particles": True,
@@ -4271,8 +4281,10 @@ class _MockSupervisoryRpcServer:
                 "p95_frame_us": base,
             }
             if self.include_wave_d:
-                snap["profiler"]["p99_frame_us"] = int(base + 320.0)
-                snap["profiler"]["within_60hz_budget_pct"] = 99.4
+                snap["profiler"]["p99_frame_us"] = 0 if self.profiler_reset_active else int(base + 320.0)
+                snap["profiler"]["within_60hz_budget_pct"] = 100.0 if self.profiler_reset_active else 99.4
+                snap["profiler"]["min_frame_us"] = 0 if self.profiler_reset_active else 4100
+                snap["profiler"]["max_frame_us"] = 0 if self.profiler_reset_active else int(base + 350.0)
         if self.include_hot_reload:
             snap["hot_reload"] = {
                 "attached": True,
@@ -4289,6 +4301,11 @@ class _MockSupervisoryRpcServer:
                 "match_arena_capacity_bytes": 1048576,
                 "overflow_count": 0,
                 "frame_budget_overrun_count": 0,
+                "peak_lights": 0 if self.original_rules_locked else self.peak_lights,
+                "peak_particles": 0 if self.original_rules_locked else self.peak_particles,
+                "peak_shockwaves": 0 if self.original_rules_locked else self.peak_shockwaves,
+                "peak_auras": 0 if self.original_rules_locked else self.peak_auras,
+                "total_events_dispatched": 0 if self.original_rules_locked else self.total_events_dispatched,
             }
             snap["custom_shader"] = {
                 "active": self.custom_shader_active,
@@ -4582,6 +4599,19 @@ class _MockSupervisoryRpcServer:
                                     "keyframe_count": len(kfs),
                                     "json": payload,
                                 }}
+                        elif method == "list_mod_shaders":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif isinstance(params, dict) and params:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                    "code": -32602,
+                                    "message": "list_mod_shaders does not accept parameters",
+                                }}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "mod_pack_active": True,
+                                    "shaders": list(self.mod_shaders),
+                                }}
                         elif method == "import_fx_scene_json":
                             if not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
@@ -4672,13 +4702,14 @@ class _MockSupervisoryRpcServer:
                             "set_pitch_zone",
                             "clear_pitch_zones",
                             "set_render_layers",
+                            "reset_profiler_metrics",
                         ):
                             if self.original_rules_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
-                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers") and not self.supports_sprint3_wave_b:
+                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers", "reset_profiler_metrics") and not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                             elif method == "set_pitch_zone":
                                 zid = str(params.get("id") or "")
@@ -4804,15 +4835,55 @@ class _MockSupervisoryRpcServer:
                                                 "render_layers": dict(self.render_layers),
                                             }}
                             elif method == "set_custom_shader":
-                                cpath = str(params.get("path") or "<inline>")
-                                self.custom_shader_active = True
-                                self.custom_shader_path = cpath
-                                self.custom_shader_last_error = ""
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                    "accepted": True,
-                                    "validation_ok": True,
-                                    "path": cpath,
-                                }}
+                                if "shader_name" in params:
+                                    sname = str(params.get("shader_name") or "")
+                                    stem = sname[:-5] if len(sname) > 5 and sname.endswith(".glsl") else sname
+                                    bad_name = (not stem) or ("/" in sname) or ("\\" in sname) or (".." in sname)
+                                    match = None if bad_name else next(
+                                        (s for s in self.mod_shaders if s["name"] == stem and s.get("valid", True)),
+                                        None,
+                                    )
+                                    if match is None:
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                            "code": -32602,
+                                            "message": f"Invalid mod shader_name: {sname}",
+                                        }}
+                                    else:
+                                        self.custom_shader_active = True
+                                        self.custom_shader_path = str(match["path"])
+                                        self.custom_shader_last_error = ""
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "accepted": True,
+                                            "validation_ok": True,
+                                            "path": self.custom_shader_path,
+                                        }}
+                                else:
+                                    cpath = str(params.get("path") or "<inline>")
+                                    self.custom_shader_active = True
+                                    self.custom_shader_path = cpath
+                                    self.custom_shader_last_error = ""
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                        "accepted": True,
+                                        "validation_ok": True,
+                                        "path": cpath,
+                                    }}
+                            elif method == "reset_profiler_metrics":
+                                if isinstance(params, dict) and params:
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                        "code": -32602,
+                                        "message": "reset_profiler_metrics does not accept parameters",
+                                    }}
+                                else:
+                                    self.peak_lights = 0
+                                    self.peak_particles = 0
+                                    self.peak_shockwaves = 0
+                                    self.peak_auras = 0
+                                    self.total_events_dispatched = 0
+                                    self.profiler_reset_active = True
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                        "accepted": True,
+                                        "reset": True,
+                                    }}
                             elif method == "clear_custom_shader":
                                 self.custom_shader_active = False
                                 self.custom_shader_path = ""
@@ -5560,6 +5631,71 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             )
             p_full = client.set_render_layers(preset="full")["render_layers"]
             self.assertTrue(all(p_full.values()))
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint5_wave_d_list_mod_shaders_atomic_swap_and_reset_profiler(self):
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.list_mod_shaders(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv_orig.port)
+            ms_orig = client.list_mod_shaders()
+            self.assertEqual(
+                [s["name"] for s in ms_orig["shaders"]],
+                ["night_stadium_bloom", "retro_scanlines_vignette"],
+            )
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_rst:
+                client.reset_profiler_metrics()
+            self.assertTrue(lock_rst.exception.is_original_locked_out)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_sh:
+                client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")
+            self.assertTrue(lock_sh.exception.is_original_locked_out)
+        finally:
+            client.disconnect()
+            srv_orig.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            self.assertTrue(client.set_custom_shader(shader_name="night_stadium_bloom.glsl")["accepted"])
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_sh:
+                client.set_custom_shader(shader_name="../outside.glsl")
+            self.assertEqual(bad_sh.exception.code, -32602)
+            self.assertEqual(client.get_telemetry()["custom_shader"]["path"], "shaders/night_stadium_bloom.glsl")
+
+            sw = client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")
+            self.assertTrue(sw["accepted"])
+            self.assertEqual(client.get_telemetry()["custom_shader"]["path"], "shaders/retro_scanlines_vignette.glsl")
+
+            rst = client.reset_profiler_metrics()
+            self.assertTrue(rst["accepted"])
+            snap = client.get_telemetry()
+            self.assertEqual(snap["arena_telemetry"]["peak_lights"], 0)
+            self.assertEqual(snap["arena_telemetry"]["peak_particles"], 0)
+            self.assertEqual(snap["profiler"]["min_frame_us"], 0)
         finally:
             client.disconnect()
             srv.close()
@@ -8604,6 +8740,92 @@ class QtSmokeTests(unittest.TestCase):
             finally:
                 sw.disconnect_client()
                 srv.close()
+
+    def test_qt_sprint5_wave_d_mod_shader_catalog_reset_profiler_and_peaks(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host fallback -> min/max and Peaks '-' cleanly
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("Peaks(L/P/S/A)=-", sw.health_summary_label.text())
+            self.assertIn("min - | max -", sw.profiler_label.text())
+            self.assertFalse(sw.apply_mod_shader_button.isEnabled())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Original mode lockout -> reset_profiler_metrics rejects (-32001) & controls remain disabled
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(sw.controls_group.isEnabled())
+            self.assertIsNone(sw.reset_profiler_metrics())
+            self.assertIn("-32001", sw.status_label.text())
+        finally:
+            sw.disconnect_client()
+            srv_orig.close()
+
+        # Rebirth host -> Mod Shader Catalog combo populated, swap works, peaks/min/max shown, Reset Profiler clears
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertTrue(sw.apply_mod_shader_button.isEnabled())
+            self.assertTrue(sw.reset_profiler_button.isEnabled())
+            self.assertEqual(
+                [sw.mod_shader_combo.itemData(i) for i in range(sw.mod_shader_combo.count())],
+                ["night_stadium_bloom", "retro_scanlines_vignette"],
+            )
+            self.assertIn("Peaks(L/P/S/A)=4/48/2/1", sw.health_summary_label.text())
+            self.assertIn("min 4100us | max ", sw.profiler_label.text())
+
+            sw.mod_shader_combo.setCurrentIndex(sw.mod_shader_combo.findData("retro_scanlines_vignette"))
+            sw.apply_mod_shader_button.click()
+            self.app.processEvents()
+            self.assertIn("retro_scanlines_vignette.glsl", sw.custom_shader_label.text())
+
+            sw.reset_profiler_button.click()
+            self.app.processEvents()
+            self.assertIn("Peaks(L/P/S/A)=0/0/0/0", sw.health_summary_label.text())
+            self.assertIn("min 0us | max 0us", sw.profiler_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
 
 
 if __name__ == "__main__":
