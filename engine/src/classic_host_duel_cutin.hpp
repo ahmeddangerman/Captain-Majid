@@ -1912,7 +1912,11 @@ struct ClassicPerfHudView {
     bool right_to_left = false;
     bool is_gl33 = false;
     bool duck_active = false;
+    bool tension_active = false;
     int bgm_duck_pct = 100;
+    std::uint64_t p99_frame_us = 0u;
+    double within_60hz_budget_pct = 100.0;
+    float tension_scalar = 1.0f;
     std::wstring backend_badge{};
     std::wstring metrics_line{};
     std::wstring context_badge{};
@@ -1925,7 +1929,7 @@ inline ClassicCutInRect compute_classic_perf_hud_rect(
     int pitch_h,
     bool rtl,
     bool avoid_bottom_modal = false) noexcept {
-    const int pill_w = std::min(376, std::max(236, (pitch_w * 54) / 100));
+    const int pill_w = std::min(436, std::max(248, (pitch_w * 64) / 100));
     const int pill_h = avoid_bottom_modal ? 22 : 24;
     const int margin = 8;
     // Place opposite the minimap radar (radar sits bottom-right in LTR, bottom-left in RTL).
@@ -1992,11 +1996,41 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
     out.is_gl33 = is_gl33;
     out.bgm_duck_pct = std::clamp(bgm_duck_pct, 0, 100);
     out.duck_active = (out.bgm_duck_pct < 98);
+    out.p99_frame_us = prof.p99_frame_us;
+    out.within_60hz_budget_pct = prof.within_60hz_budget_pct;
+    out.tension_scalar = foundation.original_rules_locked() ? 1.0f : foundation.tension_scalar();
+    out.tension_active = (!foundation.original_rules_locked() && out.tension_scalar > 1.005f);
     out.backend_badge = is_gl33
         ? std::wstring(classic_cutin_pick(language, L"GL 3.3", L"\u0645\u0633\u0631\u0651\u0639 GL 3.3", L"GL 3.3\u63CF\u753B"))
         : std::wstring(classic_cutin_pick(language, L"SW", L"\u0628\u0631\u0645\u062C\u064A SW", L"\u30BD\u30D5\u30C8SW"));
     out.metrics_line =
         classic_cutin_rtl_num(fps_val, rtl) + L" FPS \u00B7 " + ms_wrapped + L"ms";
+    if (prof.sample_count > 0u && prof.p99_frame_us > 0u) {
+        const std::uint64_t p99_tenths = std::max<std::uint64_t>(1u, (prof.p99_frame_us + 50u) / 100u);
+        const std::wstring p99_str = std::to_wstring(p99_tenths / 10u) + L"." + std::to_wstring(p99_tenths % 10u);
+        const std::wstring p99_wrapped = rtl
+            ? (std::wstring(1u, L'\u200e') + p99_str + std::wstring(1u, L'\u200e'))
+            : p99_str;
+        out.metrics_line += L" \u00B7 P99 " + p99_wrapped + L"ms";
+        if (prof.within_60hz_budget_pct < 99.5) {
+            const unsigned budget_pct = static_cast<unsigned>(
+                std::clamp(static_cast<int>(std::lround(prof.within_60hz_budget_pct)), 0, 100));
+            out.metrics_line += L" (" + classic_cutin_rtl_num(budget_pct, rtl) + L"%)";
+        }
+    }
+    if (out.tension_active) {
+        const unsigned t_hun = static_cast<unsigned>(
+            std::clamp(static_cast<int>(std::lround(out.tension_scalar * 100.0f)), 100, 999));
+        const unsigned t_dec = t_hun % 100u;
+        const std::wstring t_str = std::to_wstring(t_hun / 100u) + L"." +
+            (t_dec < 10u ? L"0" : L"") + std::to_wstring(t_dec);
+        const std::wstring t_wrapped = rtl
+            ? (std::wstring(1u, L'\u200e') + t_str + L"x" + std::wstring(1u, L'\u200e'))
+            : (t_str + L"x");
+        out.metrics_line += L" \u00B7 " +
+            std::wstring(classic_cutin_pick(language, L"Tension ", L"\u062A\u0648\u062A\u0631 ", L"\u7DCA\u5F35 ")) +
+            t_wrapped;
+    }
     if (out.duck_active) {
         out.metrics_line += L" \u00B7 " +
             std::wstring(classic_cutin_pick(language, L"Duck ", L"\u062E\u0641\u0636 ", L"\u30C0\u30C3\u30AF")) +

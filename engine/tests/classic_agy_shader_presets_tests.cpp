@@ -5677,9 +5677,67 @@ void test_sprint5_wave_a_kit_tactics_links_and_contrast() {
                 CHECK(lk.from_index < 11u && lk.to_index < 11u);
                 if (lk.spine_link) ++spine_cnt;
             }
-            CHECK(spine_cnt == 3u);
+    CHECK(spine_cnt == 3u);
         }
     }
+}
+
+void test_sprint5_wave_b_p99_tension_perf_hud_and_modal_layer() {
+    ++g_groups;
+
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 960;
+    cfg.canvas_height = 720;
+    CHECK(rt.initialize(cfg));
+
+    // 1. Sample count == 0 graceful fallback omits P99 and inactive Tension.
+    const auto idle_ph = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::english, true);
+    CHECK(idle_ph.active && idle_ph.p99_frame_us == 0u);
+    CHECK(idle_ph.metrics_line.find(L"P99") == std::wstring::npos);
+    CHECK(!idle_ph.tension_active && idle_ph.tension_scalar == 1.0f);
+
+    // 2. Populated profiler samples + clutch simulation state surface P99 + budget + Tension X.XXx.
+    rt.begin_frame();
+    rt.record_render_us(12000u);
+    rt.end_frame(60.0);
+    rt.begin_frame();
+    rt.record_render_us(22000u);
+    rt.end_frame(45.0);
+
+    captain::MatchRuntimeState st{};
+    st.session.score = captain::MatchScoreContext{1u, 1u, 0u};
+    st.session.current.clock.remaining = 25u;
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.roster[10].stamina = 120u;
+    std::vector<captain::MatchEvent> evs{};
+    rt.ecs().sync_from_simulation(st, evs, 0.016f, true);
+    CHECK(rt.tension_scalar() > 1.01f);
+
+    const auto en = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::english, true);
+    const auto ar = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::arabic, true);
+    const auto ja = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::japanese, true);
+    CHECK(en.p99_frame_us >= 22000u && en.within_60hz_budget_pct < 99.5);
+    CHECK(en.tension_active && en.tension_scalar > 1.01f);
+    CHECK(en.metrics_line.find(L"P99 ") != std::wstring::npos);
+    CHECK(en.metrics_line.find(L"Tension ") != std::wstring::npos);
+    CHECK(en.metrics_line.find(L'%') != std::wstring::npos);
+    CHECK(ar.metrics_line.find(L"P99 ") != std::wstring::npos);
+    CHECK(ar.metrics_line.find(L'\u200e') != std::wstring::npos);
+    CHECK(ar.metrics_line.find(L"\u062A\u0648\u062A\u0631 ") != std::wstring::npos);
+    CHECK(ja.metrics_line.find(L"\u7DCA\u5F35 ") != std::wstring::npos);
+
+    const auto r640 = captain::compute_classic_perf_hud_rect(26, 144, 600, 360, false);
+    CHECK(r640.w >= 248 && r640.right() < 626 - 186);
+
+    // 3. Classic Original strictly locks out Tension escalation and indicator.
+    rt.set_original_rules_locked(true);
+    rt.ecs().sync_from_simulation(st, evs, 0.016f, false);
+    const auto orig = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::english, true);
+    CHECK(!orig.tension_active && orig.tension_scalar == 1.0f);
+    CHECK(orig.metrics_line.find(L"Tension") == std::wstring::npos);
+    rt.shutdown();
 }
 
 } // namespace
@@ -5752,6 +5810,7 @@ int main() {
         test_sprint4_wave_c_balanced_lighting_wireframes_and_hud_badge();
         test_sprint4_wave_d_pitch_clip_and_weather_zone_telemetry();
         test_sprint5_wave_a_kit_tactics_links_and_contrast();
+        test_sprint5_wave_b_p99_tension_perf_hud_and_modal_layer();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

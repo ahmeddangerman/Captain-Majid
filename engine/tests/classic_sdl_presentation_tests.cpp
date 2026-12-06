@@ -1949,6 +1949,74 @@ void check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(
     require(any_pixel_color(surface,26,300,600,489,gold),
             "Sprint 5 Wave A XP card missing gold frame/tip");
 }
+
+void check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 5 Wave B");
+
+    // 1. Active pitch particles/point-lights never draw on top of F12 modal surface.
+    Options wb_opts=options;
+    wb_opts.difficulty="story";
+    wb_opts.mod_pack=kit_dir;
+    auto m=std::make_unique<Match>();
+    load(*m,wb_opts);
+    trigger_classic_foundation_boss_moment_preview(m->foundation,m->state,nullptr,true,true);
+    trigger_classic_foundation_goal_showcase_preview(m->foundation,m->state,nullptr,true,true);
+    m->extras.mutable_stats_drawer().open();
+    present(renderer,960,*m,false,{},false);
+    // Check interior F12 modal gap across the pitch center (below row 5, above PLAYER COMPARISON) has 0 bright FX/particle/light bleed:
+    const auto shk=compute_classic_foundation_camera_shake(m->foundation,m->extras.render_check_active());
+    const int fx_bx=26+shk.offset_x+16;
+    const int fx_gap_y=144+shk.offset_y+10+165;
+    for(int px=fx_bx+40;px<=fx_bx+250;px+=2) {
+        const SDL_Color c=pixel(surface,px,fx_gap_y);
+        require(c.r<75 && c.g<75 && c.b<75,
+                "Sprint 5 Wave B pitch FX particle/light bled on top of F12 modal background");
+    }
+
+    // 2. Live GL 3.3 Core pass with Arabic RTL Tactics + P99 & Tension Perf HUD.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wb_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::arabic;
+        gm->state.session.score=MatchScoreContext{1u,1u,0u};
+        gm->state.session.current.clock.remaining=25u;
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.current.field.roster[10].stamina=120u;
+        std::vector<MatchEvent> evs{};
+        gm->foundation.ecs().sync_from_simulation(gm->state,evs,0.016f,true);
+        gm->foundation.begin_frame();
+        gm->foundation.record_render_us(12500u);
+        gm->foundation.end_frame(60.0);
+        gm->foundation.begin_frame();
+        gm->foundation.record_render_us(19200u);
+        gm->foundation.end_frame(52.0);
+        const auto ph=build_classic_perf_hud_view(gm->foundation,ClassicLanguage::arabic,true);
+        require(ph.p99_frame_us>=19200u && ph.tension_active && ph.tension_scalar>1.01f,
+                "Sprint 5 Wave B expected live P99 and Tension telemetry on Perf HUD");
+        gm->perf_hud_visible=true;
+        gm->extras.set_preview_tactics(true);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 5 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B modal Z-order + P99/Tension Perf HUD active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 5 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2037,6 +2105,7 @@ int main(int argc,char** argv) {
         check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(renderer.get(),surface.get(),options);
         check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(renderer.get(),surface.get(),options);
         check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(renderer.get(),surface.get(),options);
+        check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

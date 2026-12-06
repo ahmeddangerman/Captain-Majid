@@ -3238,11 +3238,16 @@ void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeSt
   : ht.coach_hint;
  label(dc,hint,box_x+16,body_y,box_w-32,36,14,RGB(197,220,206),false,wrapped,true);
 }
-void render(HDC dc,const App& app) {
- if(app.practice_setup){render_practice_setup(dc,app);return;}
+enum class ClassicWin32RenderLayer : std::uint8_t {
+ all = 0,
+ world_only = 1,
+ ui_and_modals_only = 2
+};
+void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
+ if(app.practice_setup){if(layer!=ClassicWin32RenderLayer::ui_and_modals_only)render_practice_setup(dc,app);return;}
  if(app.practice || app.playback){
-  render_practice(dc,app);
-  render_pass_notice(dc,app,app.practice_language);
+  if(layer!=ClassicWin32RenderLayer::ui_and_modals_only)render_practice(dc,app);
+  if(layer!=ClassicWin32RenderLayer::world_only)render_pass_notice(dc,app,app.practice_language);
   return;
  }
  using Banner=ClassicBannerKind;
@@ -3278,6 +3283,7 @@ void render(HDC dc,const App& app) {
  const auto controlled=open_play_player(state);
  const auto phase_banner=classic_phase_banner(state);
  const auto lifecycle_text=classic_lifecycle_text(state.session,language);
+ if(layer!=ClassicWin32RenderLayer::ui_and_modals_only) {
  fill(dc,0,0,width,height,RGB(232,238,226));
  fill(dc,0,0,width,118,ink);
  label(dc,chrome.game_title,title_x,20,440,45,34,paper,true,aligned);
@@ -3396,8 +3402,15 @@ void render(HDC dc,const App& app) {
   render_classic_pitch_zone_wireframes(dc,app,language,pitch_left);
   render_classic_radar_minimap(dc,app,state,language,pitch_left);
   render_classic_boss_carrier_halo_and_ticker(dc,app,state,language,pitch_left);
-  render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
   if(saved_pitch_dc!=0)RestoreDC(dc,saved_pitch_dc);
+ }
+ }
+ if(layer==ClassicWin32RenderLayer::world_only)return;
+ {
+  const int saved_banner_dc=SaveDC(dc);
+  IntersectClipRect(dc,pitch_left,pitch_y,pitch_left+pitch_w,pitch_y+pitch_h);
+  render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
+  if(saved_banner_dc!=0)RestoreDC(dc,saved_banner_dc);
  }
  if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
@@ -4923,6 +4936,9 @@ void render(HDC dc,const App& app) {
  }
  render_pass_notice(dc,app,classic_pass_notice_language(language));
 }
+void render(HDC dc,const App& app) {
+ render_layers(dc,app,ClassicWin32RenderLayer::all);
+}
 void render_practice_setup(HDC dc,const App& app) {
  const auto& setup=*app.practice_setup;
  const auto view=practice_setup_text(setup);
@@ -5080,12 +5096,13 @@ void render_check(const App& app,const std::filesystem::path& destination) {
   fill(dc,0,0,frame.width,frame.height,RGB(0,0,0));
   SetViewportOrgEx(dc,ox,oy,nullptr);
  }
- render(dc,app);
- SetViewportOrgEx(dc,0,0,nullptr);
- GdiFlush();
- if(!app.practice && !app.playback && app.foundation.is_initialized() &&
+ const bool apply_fx=!app.practice && !app.playback && app.foundation.is_initialized() &&
     (classic_foundation_has_active_fx(app.foundation) ||
-     app.foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+     app.foundation.active_backend_kind()!=RenderBackendKind::software_reference);
+ if(apply_fx) {
+  render_layers(dc,app,ClassicWin32RenderLayer::world_only);
+  SetViewportOrgEx(dc,0,0,nullptr);
+  GdiFlush();
   const int pleft=pitch_x+(is_classic_rtl(app.classic_language) ? rtl_pitch_shift : 0);
   auto fx_surface=ClassicRgbaSurface::wrap_external(
    pixels,frame.width,frame.height,frame.width*4,ClassicPixelFormat::bgra8888);
@@ -5093,6 +5110,16 @@ void render_check(const App& app,const std::filesystem::path& destination) {
   (void)render_classic_fx_clipped_to_pitch(
    app.foundation,fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),
    ClassicCutInRect{ox+pleft,oy+pitch_y,pitch_w,pitch_h});
+  if(app.aspect || sx!=0 || sy!=0) {
+   SetViewportOrgEx(dc,ox,oy,nullptr);
+  }
+  render_layers(dc,app,ClassicWin32RenderLayer::ui_and_modals_only);
+  SetViewportOrgEx(dc,0,0,nullptr);
+  GdiFlush();
+ } else {
+  render_layers(dc,app,ClassicWin32RenderLayer::all);
+  SetViewportOrgEx(dc,0,0,nullptr);
+  GdiFlush();
  }
  if(!app.practice && !app.playback && flash_a>0u) {
   apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(pixels),frame.width,frame.height,flash_a);
@@ -6869,21 +6896,14 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     const int org_x=(w-view_w)/2+sx;
     const int org_y=(h-view_h)/2+sy;
     SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,org_x,org_y,nullptr);
-    render(memory,*app);
-    POINT banner_pixels[2]{};
-    bool have_banner=false;
-    if(update_kind!=ERROR && update_kind!=NULLREGION) {
-     const auto banner=classic_placeholder_banner(app->classic_language);
-     banner_pixels[0]={banner.left,banner.top};
-     banner_pixels[1]={banner.right,banner.bottom};
-     have_banner=LPtoDP(memory,banner_pixels,2) && banner_pixels[0].x<banner_pixels[1].x && banner_pixels[0].y<banner_pixels[1].y;
-    }
-    SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
-    GdiFlush();
-    if(!app->practice && !app->playback && app->foundation.is_initialized() &&
+    const bool apply_fx=!app->practice && !app->practice_setup && !app->playback && app->foundation.is_initialized() &&
        app->backbuffer_cache.back_bits &&
        (classic_foundation_has_active_fx(app->foundation) ||
-        app->foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+        app->foundation.active_backend_kind()!=RenderBackendKind::software_reference);
+    if(apply_fx) {
+     render_layers(memory,*app,ClassicWin32RenderLayer::world_only);
+     SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
+     GdiFlush();
      const int pleft=pitch_x+(is_classic_rtl(app->classic_language) ? rtl_pitch_shift : 0);
      auto fx_surface=ClassicRgbaSurface::wrap_external(
       app->backbuffer_cache.back_bits,w,h,w*4,ClassicPixelFormat::bgra8888);
@@ -6897,7 +6917,22 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       std::max(1,static_cast<int>(std::lround(static_cast<double>(pitch_h)*sc_y)))};
      (void)render_classic_fx_clipped_to_pitch(
       app->foundation,fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),pitch_clip);
+     SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);
+     SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,org_x,org_y,nullptr);
+     render_layers(memory,*app,ClassicWin32RenderLayer::ui_and_modals_only);
+    } else {
+     render_layers(memory,*app,ClassicWin32RenderLayer::all);
     }
+    POINT banner_pixels[2]{};
+    bool have_banner=false;
+    if(update_kind!=ERROR && update_kind!=NULLREGION) {
+     const auto banner=classic_placeholder_banner(app->classic_language);
+     banner_pixels[0]={banner.left,banner.top};
+     banner_pixels[1]={banner.right,banner.bottom};
+     have_banner=LPtoDP(memory,banner_pixels,2) && banner_pixels[0].x<banner_pixels[1].x && banner_pixels[0].y<banner_pixels[1].y;
+    }
+    SetMapMode(memory,MM_TEXT);SetViewportOrgEx(memory,0,0,nullptr);
+    GdiFlush();
     if(!app->practice && !app->playback && flash_a>0u && app->backbuffer_cache.back_bits) {
      apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(app->backbuffer_cache.back_bits),w,h,flash_a);
     }

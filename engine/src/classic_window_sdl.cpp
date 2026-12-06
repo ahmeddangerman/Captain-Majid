@@ -2069,8 +2069,14 @@ struct ClassicSdlRenderCache {
     }
 };
 
+enum class ClassicSdlDrawLayer : std::uint8_t {
+    all = 0,
+    world_only = 1,
+    ui_and_modals_only = 2
+};
+
 void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const std::string& message,bool recording,
-          ClassicSdlRenderCache& cache) {
+          ClassicSdlRenderCache& cache,ClassicSdlDrawLayer layer=ClassicSdlDrawLayer::all) {
     const auto& state=(match.extras.replay_theater().active() && match.extras.replay_theater().displayed_state())
         ? *match.extras.replay_theater().displayed_state()
         : match.view_state();
@@ -2095,6 +2101,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     auto px=[&](int x){return pitch.x+(x-48)*pitch.w/160;};
     auto py=[&](int y){return pitch.y+(y-80)*pitch.h/96;};
     const int side=rtl ? margin : (pitch.x+pitch.w+gutter);
+    if(layer!=ClassicSdlDrawLayer::ui_and_modals_only) {
     SDL_SetRenderDrawColor(renderer,230,236,224,255);
     SDL_RenderClear(renderer);
     fill(renderer,0,0,width,110,ink);
@@ -2453,6 +2460,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
     }
     SDL_RenderSetClipRect(renderer,nullptr);
+    }
+    if(layer==ClassicSdlDrawLayer::world_only)return;
     const auto lifecycle=classic_lifecycle_text(session,match.language);
     if(is_placeholder_presentation_pending(session)) {
         // Explicitly provisional, matching the native Windows client banner.
@@ -5411,7 +5420,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,ph.backend_badge,ph.is_gl33 ? "GL 3.3" : "SW",
                              bx+2,r.y+4,bw-4,r.h-8,9,ph.is_gl33 ? SDL_Color{190,255,212,255} : gold,true,rtl,true,false);
             cache.draw_label(renderer,ph.metrics_line,ascii_text(ph.metrics_line),
-                             mx,r.y+(ph.duck_active ? 2 : 4),mw,r.h-(ph.duck_active ? 8 : 8),10,paper,true,rtl,false,false);
+                             mx,r.y+(ph.duck_active ? 2 : 4),mw,r.h-(ph.duck_active ? 8 : 8),10,paper,true,rtl,true,false);
             if(ph.duck_active && mw>=32) {
                 const int bar_w=mw-4;
                 const int fill_w=std::max(2,(bar_w*ph.bgm_duck_pct)/100);
@@ -5552,10 +5561,11 @@ struct ClassicSdlGlContext {
 void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std::string& message,bool recording,
              ClassicSdlRenderCache& cache,const ClassicSdlGlContext* gl_ctx=nullptr) {
     match.presented_placeholder.reset();
-    draw(renderer,width,match,paused,message,recording,cache);
-    if(match.foundation.is_initialized() &&
-       (classic_foundation_has_active_fx(match.foundation) ||
-        match.foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+    const bool apply_fx=match.foundation.is_initialized() &&
+        (classic_foundation_has_active_fx(match.foundation) ||
+         match.foundation.active_backend_kind()!=RenderBackendKind::software_reference);
+    if(apply_fx) {
+        draw(renderer,width,match,paused,message,recording,cache,ClassicSdlDrawLayer::world_only);
         if(gl_ctx && gl_ctx->active()) {
             (void)gl_ctx->make_current();
         }
@@ -5576,6 +5586,9 @@ void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std
                 }
             }
         }
+        draw(renderer,width,match,paused,message,recording,cache,ClassicSdlDrawLayer::ui_and_modals_only);
+    } else {
+        draw(renderer,width,match,paused,message,recording,cache,ClassicSdlDrawLayer::all);
     }
     apply_sdl_shader_overlay(renderer,width,height,match.extras);
     SDL_RenderPresent(renderer);
@@ -5609,12 +5622,12 @@ void render_check(const Options& options,Match& match) {
     SdlPtr<SDL_Renderer,SDL_DestroyRenderer> renderer(SDL_CreateSoftwareRenderer(surface.get()),SDL_DestroyRenderer);
     if(!renderer)throw std::runtime_error(SDL_GetError());
     ClassicSdlRenderCache cache{};
-    draw(renderer.get(),options.width,match,true,{},false,cache);
-    cache.reset();
-    SDL_RenderPresent(renderer.get());
-    if(match.foundation.is_initialized() &&
-       (classic_foundation_has_active_fx(match.foundation) ||
-        match.foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+    const bool apply_fx=match.foundation.is_initialized() &&
+        (classic_foundation_has_active_fx(match.foundation) ||
+         match.foundation.active_backend_kind()!=RenderBackendKind::software_reference);
+    if(apply_fx) {
+        draw(renderer.get(),options.width,match,true,{},false,cache,ClassicSdlDrawLayer::world_only);
+        SDL_RenderPresent(renderer.get());
         if(gl_ctx.active())(void)gl_ctx.make_current();
         if(SDL_MUSTLOCK(surface.get()))SDL_LockSurface(surface.get());
         auto fx_surface=ClassicRgbaSurface::wrap_external(
@@ -5625,6 +5638,13 @@ void render_check(const Options& options,Match& match) {
             match.foundation,fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),
             ClassicCutInRect{base_pitch.x,base_pitch.y,base_pitch.w,base_pitch.h});
         if(SDL_MUSTLOCK(surface.get()))SDL_UnlockSurface(surface.get());
+        draw(renderer.get(),options.width,match,true,{},false,cache,ClassicSdlDrawLayer::ui_and_modals_only);
+        cache.reset();
+        SDL_RenderPresent(renderer.get());
+    } else {
+        draw(renderer.get(),options.width,match,true,{},false,cache,ClassicSdlDrawLayer::all);
+        cache.reset();
+        SDL_RenderPresent(renderer.get());
     }
     if(gl_ctx.active()) {
         (void)gl_ctx.make_current();
