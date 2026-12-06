@@ -4113,6 +4113,94 @@ void check_sprint11_wave_d_period_stats_and_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint12_wave_a_kickoff_and_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    const char* argv_k[]={
+        "captain-classic-sdl",
+        "pack",
+        "--resume","save",
+        "--preview-kickoff",
+        "--preview-weather","fog_derby",
+        "--lang","ar"
+    };
+    const Options parsed=parse(static_cast<int>(std::size(argv_k)),const_cast<char**>(argv_k));
+    require(parsed.kickoff_preview && parsed.weather_preset_preview &&
+            *parsed.weather_preset_preview=="fog_derby" &&
+            parsed.language==ClassicLanguage::arabic,
+            "Sprint 12 Wave A failed to parse --preview-kickoff --preview-weather fog_derby");
+
+    Options k_opts=options;
+    k_opts.difficulty="story";
+    k_opts.mod_pack=kit_dir;
+    k_opts.kickoff_preview=true;
+    k_opts.weather_preview=StadiumWeatherKind::dusk_floodlights;
+    k_opts.weather_preset_preview=std::string("fog_derby");
+
+    // 1. AR(RTL) Top/Bottom Split Kickoff Intro Card + Radar Suppression + Settings Suppression.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,k_opts);
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        // AR pitch x=359, y=144, w=575, h=345 -> kx=373, kw=547, right=920 -> right 3px gold strips x=916..919.
+        require(any_pixel_color(surface,915,155,920,202,gold),
+                "Sprint 12 Wave A AR Kickoff top strip missing right 3px gold edge");
+        require(any_pixel_color(surface,915,444,920,478,gold),
+                "Sprint 12 Wave A AR Kickoff bottom strip missing right 3px gold edge");
+        // Emerald+gold Kickoff prompt pill on bottom-left RTL (x=383..529, y=449..473).
+        require(any_pixel_color(surface,383,449,529,473,SDL_Color{24,78,62,255}),
+                "Sprint 12 Wave A AR Kickoff missing RTL prompt pill");
+        // Minimap radar suppressed.
+        require(!any_pixel_color(surface,369,479,385,484,SDL_Color{216,232,224,255}),
+                "Sprint 12 Wave A failed to suppress minimap radar on Kickoff intro");
+        // Settings modal cleanly suppresses Kickoff strips.
+        m->extras.mutable_settings_card().open();
+        present(renderer,960,*m,false,{},false);
+        require(!any_pixel_color(surface,383,449,529,473,SDL_Color{24,78,62,255}),
+                "Sprint 12 Wave A leaked Kickoff bottom strip while Settings modal is open");
+    }
+
+    // 2. Live OpenGL 3.3 Core Showcase EN Top/Bottom Split Kickoff Intro Card.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=k_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.language=ClassicLanguage::english;
+        gl_opts.weather_preview=StadiumWeatherKind::stadium_rain;
+        gl_opts.weather_preset_preview=std::string("stadium_rain");
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // EN pitch x=26, y=144, w=575, h=345 -> kx=40, kw=547 -> left 3px gold strips x=41..43.
+        require(any_pixel_color(surface,40,155,45,202,gold),
+                "Sprint 12 Wave A GL33 EN Kickoff top strip missing left 3px gold edge");
+        require(any_pixel_color(surface,40,444,45,478,gold),
+                "Sprint 12 Wave A GL33 EN Kickoff bottom strip missing left 3px gold edge");
+        // Emerald+gold Kickoff prompt pill on bottom-right EN (x=431..577, y=449..473).
+        require(any_pixel_color(surface,431,449,577,473,SDL_Color{24,78,62,255}),
+                "Sprint 12 Wave A GL33 EN Kickoff missing prompt pill");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 12 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 12 Pre-Match Kickoff & Stadium Weather Card active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -4228,6 +4316,7 @@ int main(int argc,char** argv) {
         check_sprint11_wave_b_codex_drawer_and_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_c_side_rail_and_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_d_period_stats_and_gl33(renderer.get(),surface.get(),options);
+        check_sprint12_wave_a_kickoff_and_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

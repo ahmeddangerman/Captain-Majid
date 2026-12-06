@@ -405,7 +405,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool preview_kickoff=false;std::string preview_weather_id{};bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -4123,7 +4123,7 @@ void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeSt
 
  if(pview.show_extras) {
   constexpr int fgap=8;
-  const int fy=box_y+box_h-30,fw=box_w-28,fh=22;
+  const int fy=box_y+box_h-32,fw=box_w-28,fh=22;
   const int pw=(fw-fgap*2)/3;
   for(std::size_t col=0u;col<3u;++col) {
    const auto& fp=pview.footer_pills[col];
@@ -4374,6 +4374,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      !app.extras.settings_card().active() &&
      !app.extras.keybind_help().active() &&
      !app.extras.preview_period_banner() &&
+     !app.preview_kickoff &&
      !is_classic_result_overlay_active(app,state)) {
    render_classic_radar_minimap(dc,app,state,language,pitch_left);
   }
@@ -4941,6 +4942,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
            !app.extras.keybind_help().active() && !app.extras.stats_drawer().active() &&
            !app.extras.settings_card().active() && !app.extras.mod_browser().active() &&
            !app.extras.save_browser().active() && !app.extras.frontend_active() &&
+           !app.preview_kickoff &&
            !app.extras.campaign_loop().intro_active()){
   const int pause_x=pitch_left+(pitch_w-520)/2;
   const bool legacy_pause_render_check=
@@ -6517,7 +6519,99 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     label(dc,row.right_val_text,crx,ry,c_col,18,13,paper,true,centered,true);
    }
   }
-  label(dc,snap.controls_hint,bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered);
+  label(dc,snap.controls_hint,bx+18,by+bh-30,bw-36,20,12,RGB(187,212,198),false,centered);
+ }
+ bool kickoff_decor_active=false;
+ {
+  const bool modal_blocks_kickoff=
+   app.story.active() || app.extras.frontend_active() || is_classic_tactics_active(app) ||
+   app.duel_cutin.active() || app.extras.preview_period_banner() ||
+   app.extras.preview_pk_shootout() || app.extras.campaign_loop().intro_active() ||
+   app.extras.save_browser().active() || app.extras.replay_theater().active() ||
+   app.extras.keybind_help().active() || app.extras.stats_drawer().active() ||
+   app.extras.settings_card().active() || app.extras.mod_browser().active() ||
+   is_classic_result_overlay_active(app,state);
+  const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+  const bool pre_kickoff_auto=
+   (state.session.phase==FieldSessionPhase::kickoff_control_pending ||
+    state.session.phase==FieldSessionPhase::goal_kickoff_pending) &&
+   !app.extras.render_check_active() && rebirth_fx;
+  ClassicKickoffDecorInput kin{};
+  kin.active=app.preview_kickoff || pre_kickoff_auto;
+  kin.suppressed_by_modal=modal_blocks_kickoff;
+  kin.suppress_on_original_render_check=
+   app.extras.render_check_active() &&
+   app.extras.difficulty().id==agy::DifficultyProfileId::original &&
+   !app.preview_kickoff;
+  kin.stage0=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
+  kin.home_formation=field.teams[0].formation;
+  kin.away_formation=field.teams[1].formation;
+  kin.difficulty_id=app.extras.difficulty().id;
+  kin.difficulty_label=app.extras.difficulty_badge(language);
+  kin.shader_label=app.extras.shader_label(language);
+  kin.weather_kind=app.foundation.is_initialized()
+   ? app.foundation.ecs().weather_state().kind
+   : StadiumWeatherKind::clear;
+  kin.weather_preset_id=app.preview_weather_id;
+  kin.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+  kin.language=language;
+  const auto kview=build_classic_kickoff_decor_view(kin);
+  kickoff_decor_active=kview.active;
+  if(kview.active) {
+   const int kx=pitch_left+18,kw=pitch_w-36;
+   const int top_y=pitch_y+10,top_h=64;
+   const COLORREF wacc=RGB(kview.weather_accent_color.r,kview.weather_accent_color.g,kview.weather_accent_color.b);
+   fill(dc,kx,top_y,kw,top_h,ink);
+   outline(dc,kx,top_y,kw,top_h,gold,2);
+   fill(dc,kview.active_edge_on_right ? (kx+kw-5) : (kx+2),top_y+3,3,top_h-6,gold);
+
+   constexpr int sc_w=172,wp_w=186;
+   const int sc_x=rtl ? (kx+kw-10-sc_w) : (kx+10);
+   const int wp_x=rtl ? (kx+10) : (kx+kw-10-wp_w);
+   const int kt_x=rtl ? (wp_x+wp_w+8) : (sc_x+sc_w+8);
+   const int kt_w=std::max(120,kw-20-sc_w-wp_w-16);
+   fill(dc,sc_x,top_y+6,sc_w,22,RGB(20,52,72));
+   outline(dc,sc_x,top_y+6,sc_w,22,RGB(96,178,214),1);
+   label(dc,kview.stage_cup_badge,sc_x+4,top_y+8,sc_w-8,18,11,RGB(188,236,252),true,centered,true);
+   label(dc,kview.kickoff_title,kt_x,top_y+5,kt_w,24,15,gold,true,centered,true);
+   fill(dc,wp_x,top_y+6,wp_w,22,RGB(18,46,62));
+   outline(dc,wp_x,top_y+6,wp_w,22,wacc,1);
+   label(dc,kview.weather_pill,wp_x+4,top_y+8,wp_w-8,18,11,wacc,true,centered,true);
+
+   auto draw_ko_kit=[&](int x_k,int y_k,const ClassicTeamKit& kit) {
+    fill(dc,x_k,y_k,12,15,RGB(kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b));
+    fill(dc,x_k+12,y_k,7,15,RGB(kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b));
+    outline(dc,x_k,y_k,19,15,paper,1);
+   };
+   draw_ko_kit(kx+14,top_y+37,kview.display_left_kit);
+   draw_ko_kit(kx+kw-33,top_y+37,kview.display_right_kit);
+   constexpr int gk_w=120;
+   const int gk_x=rtl ? (kx+44) : (kx+kw-44-gk_w);
+   const int fm_x=rtl ? (gk_x+gk_w+10) : (kx+44);
+   const int fm_w=std::max(120,kw-88-gk_w-10);
+   label(dc,kview.formation_line,fm_x,top_y+35,fm_w,20,14,paper,true,centered,true);
+   fill(dc,gk_x,top_y+35,gk_w,20,RGB(20,68,54));
+   outline(dc,gk_x,top_y+35,gk_w,20,RGB(96,214,152),1);
+   label(dc,kview.gk_badge,gk_x+4,top_y+37,gk_w-8,16,11,RGB(192,250,214),true,centered,true);
+
+   const int bot_y=pitch_y+pitch_h-56,bot_h=46;
+   fill(dc,kx,bot_y,kw,bot_h,ink);
+   outline(dc,kx,bot_y,kw,bot_h,gold,2);
+   fill(dc,kview.active_edge_on_right ? (kx+kw-5) : (kx+2),bot_y+3,3,bot_h-6,gold);
+   constexpr int sh_w=190,pr_w=190;
+   const int sh_x=rtl ? (kx+kw-12-sh_w) : (kx+12);
+   const int pr_x=rtl ? (kx+12) : (kx+kw-12-pr_w);
+   const int bh_x=rtl ? (pr_x+pr_w+10) : (sh_x+sh_w+10);
+   const int bh_w=std::max(100,kw-24-sh_w-pr_w-20);
+   fill(dc,sh_x,bot_y+10,sh_w,26,RGB(20,46,66));
+   outline(dc,sh_x,bot_y+10,sh_w,26,RGB(96,178,214),1);
+   label(dc,kview.shader_chip,sh_x+4,bot_y+13,sh_w-8,20,11,RGB(188,236,252),true,centered,true);
+   label(dc,kview.bottom_controls_hint,bh_x,bot_y+13,bh_w,20,12,paper,false,centered,true);
+   fill(dc,pr_x,bot_y+9,pr_w,28,RGB(24,78,62));
+   outline(dc,pr_x,bot_y+9,pr_w,28,gold,1);
+   fill(dc,kview.active_edge_on_right ? (pr_x+pr_w-3) : pr_x,bot_y+9,3,28,gold);
+   label(dc,kview.prompt_pill,pr_x+4,bot_y+13,pr_w-8,20,12,gold,true,centered,true);
+  }
  }
  if(app.extras.settings_card().active())render_classic_settings_card_overlay(dc,app,language,pitch_left);
  if(app.mod_hook_banner && app.mod_hook_banner->has_notification && app.mod_banner_ticks>0u &&
@@ -6593,7 +6687,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    ? classic_player_type_name(cp.type,language,app.mod_manager.name_overrides(language))
    : std::wstring{};
   const auto cv=build_classic_live_hud_carrier_view(app.sprite_renderer,cin,language);
-  if(cv.active) {
+  if(cv.active && !kickoff_decor_active) {
    const bool perf_bottom=app.perf_hud_visible && app.foundation.is_initialized() &&
     !should_nudge_classic_perf_hud_above_pitch(false,false,false,false,false,app.extras.goal_fx().active(),app.debug_overlay);
    const auto cr=compute_classic_live_hud_carrier_rect(pitch_left,pitch_y,pitch_w,pitch_h,cv.right_to_left,perf_bottom);
@@ -6636,7 +6730,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   const auto tv=build_classic_live_hud_toast_view(
    wk,bm_chk.active,bm_chk.title_line,shd_on,app.extras.shader_label(language),language);
   if(tv.active && !app.duel_cutin.active() &&
-     !app.extras.duel_overlay().build_snapshot(state,language).active) {
+     !app.extras.duel_overlay().build_snapshot(state,language).active && !kickoff_decor_active) {
    const auto tr=compute_classic_live_hud_toast_rect(
     pitch_left,pitch_y,pitch_w,tv.right_to_left,et_chk.active,bm_chk.active,
     halo_chk.active && !halo_chk.ticker_text.empty());
@@ -9276,6 +9370,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-pause-menu" && !launch_pause_menu_preview)launch_pause_menu_preview=true;
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--preview-result-xp" && !launch_result_xp_preview)launch_result_xp_preview=true;
+   else if(option==L"--preview-kickoff" && !app->preview_kickoff)app->preview_kickoff=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--preview-boss-moment" && !app->foundation_boss_preview)app->foundation_boss_preview=true;
    else if(option==L"--preview-perf-hud" && !launch_perf_hud_preview)launch_perf_hud_preview=true;
@@ -9283,8 +9378,15 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-weather" && i<argc && !app->foundation_weather_preview) {
     const auto w_utf8=narrow_ascii(argv[i++]);
     StadiumWeatherKind wk=StadiumWeatherKind::clear;
-    if(!parse_stadium_weather_kind(w_utf8,wk))throw std::invalid_argument("Invalid --preview-weather value");
-    app->foundation_weather_preview=wk;
+    if(w_utf8=="fog_derby") {
+     app->foundation_weather_preview=StadiumWeatherKind::dusk_floodlights;
+     app->preview_weather_id=w_utf8;
+    } else if(!parse_stadium_weather_kind(w_utf8,wk)) {
+     throw std::invalid_argument("Invalid --preview-weather value");
+    } else {
+     app->foundation_weather_preview=wk;
+     app->preview_weather_id=w_utf8;
+    }
    }
    else if(option==L"--supervisory-port" || option.rfind(L"--supervisory-port=",0)==0u) {
     std::vector<std::string> ftoks{narrow_ascii(option.c_str())};

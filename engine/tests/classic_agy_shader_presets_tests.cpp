@@ -7070,6 +7070,65 @@ void test_sprint11_wave_d_period_banner_decor() {
     CHECK(ja_ft.footer_pills[0].primary && ja_ft.footer_pills[0].label == L"\u7D9A\u3051\u308B");
 }
 
+void test_sprint12_wave_a_kickoff_decor() {
+    captain::ClassicKickoffDecorInput sup{};
+    sup.active = true;
+    sup.suppressed_by_modal = true;
+    CHECK(!captain::build_classic_kickoff_decor_view(sup).active);
+
+    captain::ClassicKickoffDecorInput orig{};
+    orig.active = true;
+    orig.suppress_on_original_render_check = true;
+    CHECK(!captain::build_classic_kickoff_decor_view(orig).active);
+
+    captain::ClassicKickoffDecorInput in{};
+    in.active = true;
+    in.stage0 = 14u;
+    in.home_formation = 0u;
+    in.away_formation = 2u;
+    in.difficulty_id = captain::agy::DifficultyProfileId::story;
+    in.difficulty_label = L"Story";
+    in.shader_label = L"Bloom";
+    in.weather_preset_id = "fog_derby";
+    in.language = captain::ClassicLanguage::english;
+    const auto en = captain::build_classic_kickoff_decor_view(in);
+    CHECK(en.active && en.is_fog_derby && !en.right_to_left && !en.active_edge_on_right);
+    CHECK(en.active_edge_thickness_px == 3u && en.weather_pill == L"Fog Derby");
+    CHECK(en.formation_line == L"4-4-2 \u25B6 3-5-2" && en.gk_badge == L"GK 78/99");
+    CHECK(en.prompt_pill == L"Kickoff [Z/Enter]");
+
+    in.language = captain::ClassicLanguage::arabic;
+    const auto ar = captain::build_classic_kickoff_decor_view(in);
+    CHECK(ar.active && ar.is_fog_derby && ar.right_to_left && ar.active_edge_on_right);
+    CHECK(ar.weather_pill == L"\u0636\u0628\u0627\u0628 \u0627\u0644\u062F\u064A\u0631\u0628\u064A");
+    CHECK(ar.stage_cup_badge.find(L"\u202A15/34\u202C") != std::wstring::npos);
+    CHECK(ar.gk_badge.find(L"\u202A78/99\u202C") != std::wstring::npos);
+    CHECK(ar.prompt_pill.find(L"\u202A[Z/Enter]\u202C") != std::wstring::npos);
+    CHECK(ar.display_left_kit.jersey_primary.r == ar.away_kit.jersey_primary.r &&
+          ar.display_right_kit.jersey_primary.r == ar.home_kit.jersey_primary.r);
+
+    in.language = captain::ClassicLanguage::japanese;
+    const auto ja_fog = captain::build_classic_kickoff_decor_view(in);
+    CHECK(!ja_fog.right_to_left && ja_fog.weather_pill == L"\u6FC3\u9727\u30C0\u30FC\u30D3\u30FC");
+    CHECK(ja_fog.prompt_pill == L"\u8A66\u5408\u958B\u59CB [Z/Enter]");
+
+    in.weather_preset_id.clear();
+    in.language = captain::ClassicLanguage::english;
+    for (const auto wk : {
+        captain::StadiumWeatherKind::clear,
+        captain::StadiumWeatherKind::stadium_rain,
+        captain::StadiumWeatherKind::dusk_floodlights,
+        captain::StadiumWeatherKind::golden_overdrive,
+        captain::StadiumWeatherKind::stadium_snow,
+        captain::StadiumWeatherKind::dusk_sunset,
+        captain::StadiumWeatherKind::night_championship
+    }) {
+        in.weather_kind = wk;
+        const auto wv = captain::build_classic_kickoff_decor_view(in);
+        CHECK(!wv.weather_pill.empty() && !wv.is_fog_derby);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -7167,6 +7226,7 @@ int main() {
         test_sprint11_wave_b_codex_decor();
         test_sprint11_wave_c_widescreen_side_rail_decor();
         test_sprint11_wave_d_period_banner_decor();
+        test_sprint12_wave_a_kickoff_decor();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
