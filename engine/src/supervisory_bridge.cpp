@@ -249,7 +249,26 @@ std::string serialize_hot_reload_status(
     out += ",\"rollback_count\":" + std::to_string(hr.rollback_count);
     out += ",\"dry_run_passed_count\":" + std::to_string(passed);
     out += ",\"dry_run_rejected_count\":" + std::to_string(rejected);
+    out += ",\"poll_count\":" + std::to_string(hr.poll_count);
+    out += ",\"reload_count\":" + std::to_string(hr.reload_count);
     out += ",\"last_error\":" + json_escape(hr.last_error);
+    out += "}";
+    return out;
+}
+
+std::string serialize_stage_cache_telemetry(const MatchStageCacheTelemetry& sc) {
+    std::string out = "{";
+    out += "\"populated_stage_count\":" + std::to_string(sc.populated_stage_count);
+    out += ",\"cache_hits\":" + std::to_string(sc.cache_hits);
+    out += ",\"cache_misses\":" + std::to_string(sc.cache_misses);
+    out += ",\"stage_switches\":" + std::to_string(sc.stage_switches);
+    out += ",\"has_active_stage\":" + std::string(sc.has_active_stage ? "true" : "false");
+    out += ",\"active_stage_id\":";
+    if (sc.has_active_stage) {
+        out += std::to_string(static_cast<unsigned>(sc.active_stage_id));
+    } else {
+        out += "null";
+    }
     out += "}";
     return out;
 }
@@ -438,6 +457,7 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
     snap += ",\"rule_diagnostics\":" +
         serialize_rule_diagnostics_telemetry(s.script_hooks, original_rules_locked);
+    snap += ",\"stage_cache\":" + serialize_stage_cache_telemetry(s.stage_cache);
     snap += ",\"weather_blend_pct\":" + format_double(original_rules_locked ? 0.0 : s.weather_blend_pct);
     snap += ",\"tension_scalar\":" + format_double(original_rules_locked ? 1.0 : s.tension_scalar);
     const RenderLayerMask rl = original_rules_locked ? RenderLayerMask{} : s.render_layers;
@@ -788,7 +808,11 @@ std::string format_get_ecs_entity_summary_result(
     bool original_rules_locked,
     const SupervisoryCustomShaderStatus& custom_shader,
     const agy::BossEventRuleDispatcher* external_dispatcher,
-    const agy::BossScriptHooksTelemetry& latest_script_hooks) {
+    const agy::BossScriptHooksTelemetry& latest_script_hooks,
+    const HotReloadWatcher* external_watcher,
+    const SupervisoryHotReloadStatus& latest_hot_reload,
+    const MatchPersistentArena* external_persistent,
+    const MatchStageCacheTelemetry& latest_stage_cache) {
     PresentationEcsEntitySummary summary{};
     std::array<char, 17> digest_hex{};
     if (!original_rules_locked && external_ecs != nullptr) {
@@ -919,6 +943,23 @@ std::string format_get_ecs_entity_summary_result(
     res += ",\"script_hooks\":" + serialize_script_hooks_telemetry(sh_summary);
     res += ",\"rule_diagnostics\":" +
         serialize_rule_diagnostics_telemetry(sh_summary, original_rules_locked);
+    const MatchStageCacheTelemetry sc_summary =
+        (external_persistent != nullptr) ? external_persistent->stage_cache_telemetry() : latest_stage_cache;
+    res += ",\"stage_cache\":" + serialize_stage_cache_telemetry(sc_summary);
+    SupervisoryHotReloadStatus hr_summary = latest_hot_reload;
+    if (external_watcher != nullptr) {
+        const HotReloadStatus st = external_watcher->status();
+        hr_summary.attached = st.attached;
+        hr_summary.pack_id = st.pack_id;
+        hr_summary.generation = st.generation;
+        hr_summary.rollback_count = st.rollback_count;
+        hr_summary.dry_run_passed_count = st.dry_run_passed_count;
+        hr_summary.dry_run_rejected_count = st.dry_run_rejected_count;
+        hr_summary.poll_count = st.poll_count;
+        hr_summary.reload_count = st.reload_count;
+        hr_summary.last_error = st.last_error;
+    }
+    res += ",\"hot_reload\":" + serialize_hot_reload_status(hr_summary);
     res += "}";
     return res;
 }
@@ -2120,6 +2161,7 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.match_persistent = match_persistent.telemetry();
     const MatchStageSliceCache* cache = match_persistent.stage_cache();
     snap.cached_stage_slices = cache != nullptr ? cache->populated_stage_count : 0u;
+    snap.stage_cache = match_persistent.stage_cache_telemetry();
     snap.ecs_transforms = ecs.transforms().size();
     snap.ecs_point_lights = ecs.point_lights().size();
     snap.ecs_spot_lights = ecs.spot_lights().size();
@@ -2788,6 +2830,7 @@ struct SupervisoryBridge::Impl {
     const MatchReplayFxRecorder* external_replay_fx_ = nullptr;
     const PresentationEcsWorld* external_ecs_ = nullptr;
     const agy::BossEventRuleDispatcher* external_boss_dispatcher_ = nullptr;
+    const MatchPersistentArena* external_persistent_arena_ = nullptr;
     std::array<SimPresentationEvent, kSimEventRingCapacity> trace_scratch_{};
     std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity> replay_scratch_{};
     std::uint64_t bridge_dry_run_passed_count_ = 0u;
@@ -3233,7 +3276,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             original_rules_locked,
             latest_telemetry.custom_shader,
             external_boss_dispatcher_,
-            latest_telemetry.script_hooks);
+            latest_telemetry.script_hooks,
+            external_watcher_,
+            latest_telemetry.hot_reload,
+            external_persistent_arena_,
+            latest_telemetry.stage_cache);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -4329,6 +4376,15 @@ void SupervisoryBridge::set_boss_event_dispatcher(
 
 const agy::BossEventRuleDispatcher* SupervisoryBridge::boss_event_dispatcher() const noexcept {
     return impl_->external_boss_dispatcher_;
+}
+
+void SupervisoryBridge::set_match_persistent_arena(
+    const MatchPersistentArena* persistent) noexcept {
+    impl_->external_persistent_arena_ = persistent;
+}
+
+const MatchPersistentArena* SupervisoryBridge::match_persistent_arena() const noexcept {
+    return impl_->external_persistent_arena_;
 }
 
 void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& snapshot) {

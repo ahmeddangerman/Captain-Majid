@@ -133,6 +133,8 @@ struct HotReloadStatus {
     std::uint64_t rollback_count = 0u;
     std::uint64_t dry_run_passed_count = 0u;
     std::uint64_t dry_run_rejected_count = 0u;
+    std::uint64_t poll_count = 0u;
+    std::uint64_t reload_count = 0u;
     std::uint64_t last_batch_hash = 0u;
     std::string last_error{};
     std::size_t tracked_file_count = 0u;
@@ -190,6 +192,8 @@ public:
     std::uint64_t rollback_count() const noexcept { return rollback_count_; }
     std::uint64_t dry_run_passed_count() const noexcept { return dry_run_passed_count_; }
     std::uint64_t dry_run_rejected_count() const noexcept { return dry_run_rejected_count_; }
+    std::uint64_t poll_count() const noexcept { return poll_count_; }
+    std::uint64_t reload_count() const noexcept { return reload_count_; }
     const std::filesystem::path& pack_root() const noexcept { return pack_root_; }
     const std::string& last_error() const noexcept { return last_error_; }
     std::shared_ptr<const ValidatedModPackSnapshot> active_snapshot() const noexcept {
@@ -218,6 +222,8 @@ private:
     std::uint64_t rollback_count_ = 0u;
     mutable std::uint64_t dry_run_passed_count_ = 0u;
     mutable std::uint64_t dry_run_rejected_count_ = 0u;
+    std::uint64_t poll_count_ = 0u;
+    std::uint64_t reload_count_ = 0u;
     std::string last_error_{};
 
     bool pending_dirty_ = false;

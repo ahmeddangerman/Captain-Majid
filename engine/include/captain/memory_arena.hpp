@@ -198,12 +198,22 @@ struct MatchStageSliceCache {
     bool has_result_routes = false;
 };
 
+struct MatchStageCacheTelemetry {
+    std::size_t populated_stage_count = 0u;
+    std::uint64_t cache_hits = 0u;
+    std::uint64_t cache_misses = 0u;
+    std::uint64_t stage_switches = 0u;
+    bool has_active_stage = false;
+    std::uint8_t active_stage_id = 0u;
+};
+
 class MatchPersistentArena {
 public:
     explicit MatchPersistentArena(std::size_t capacity_bytes = kDefaultMatchPersistentBytes);
 
     void reset_match() noexcept;
     void reset_peak_telemetry() noexcept;
+    void reset_stage_cache_telemetry() noexcept;
 
     void* allocate(std::size_t size_bytes, std::size_t alignment = kCacheLineBytes) noexcept {
         return arena_.allocate(size_bytes, alignment);
@@ -228,11 +238,17 @@ public:
         MatchContent& out_content) const;
 
     ArenaTelemetry telemetry() const noexcept { return arena_.telemetry(); }
+    MatchStageCacheTelemetry stage_cache_telemetry() const noexcept;
     const LinearArena& raw_arena() const noexcept { return arena_; }
 
 private:
     LinearArena arena_;
     MatchStageSliceCache* cached_slices_ = nullptr;
+    mutable std::uint64_t cache_hits_ = 0u;
+    mutable std::uint64_t cache_misses_ = 0u;
+    mutable std::uint64_t stage_switches_ = 0u;
+    mutable bool has_active_stage_ = false;
+    mutable std::uint8_t active_stage_id_ = 0u;
 };
 
 inline constexpr std::uint64_t kFrameBudget60HzUs = 16667u;
@@ -276,5 +292,8 @@ static_assert(std::is_trivially_copyable<ArenaBudgetSnapshot>::value,
     "ArenaBudgetSnapshot must remain trivially copyable");
 static_assert(sizeof(ArenaBudgetSnapshot) <= 128u,
     "ArenaBudgetSnapshot footprint bound");
+static_assert(std::is_trivially_copyable<MatchStageCacheTelemetry>::value &&
+                  sizeof(MatchStageCacheTelemetry) <= 64u,
+    "MatchStageCacheTelemetry must remain compact and trivially copyable");
 
 } // namespace captain

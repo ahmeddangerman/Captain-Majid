@@ -824,6 +824,46 @@ void test_multi_pack_hot_swap_and_atomic_boss_scene_rollback() {
         "valid reload_now switches root cleanly to pack_b and clears error");
 }
 
+void test_hot_reload_watcher_poll_and_reload_counters() {
+    TempModDir pack_a("cnt_a");
+    TempModDir pack_b("cnt_b");
+    populate_full_mod_pack(pack_a.path);
+    populate_full_mod_pack(pack_b.path);
+    write_text_file(pack_b.path / "shader_preset.json", make_valid_shader_json("0.55"));
+
+    HotReloadWatcher w;
+    std::string err;
+    check(w.attach(pack_a.path, err, 1000u, false) && err.empty(),
+        "watcher attaches for poll_count and reload_count verification");
+    check(w.poll_count() == 0u && w.reload_count() == 0u && w.generation() == 1u,
+        "attach initializes poll_count=0, reload_count=0, generation=1");
+
+    HotReloadResult res{};
+    check(w.poll_if_due(1300u, 250u, false, false, &res) && !res.reloaded &&
+          w.poll_count() == 1u && w.reload_count() == 0u,
+        "due filesystem poll increments poll_count=1 without incrementing reload_count");
+    check(!w.poll_if_due(1400u, 250u, false, false, &res) &&
+          w.poll_count() == 1u,
+        "skipped intra-interval poll keeps poll_count unchanged");
+
+    write_text_file(pack_a.path / "shader_preset.json", make_valid_shader_json("0.42"));
+    check(w.poll_if_due(1600u, 250u, false, false, &res) && res.debouncing &&
+          w.poll_count() == 2u && w.reload_count() == 0u,
+        "change detection increments poll_count=2 during debounce");
+    check(w.poll_if_due(1800u, 250u, false, false, &res) && res.reloaded &&
+          w.poll_count() == 3u && w.reload_count() == 1u && w.generation() == 2u,
+        "debounced reload increments reload_count=1 and generation=2");
+
+    const HotReloadResult sw = w.reload_now(pack_b.path, false, false, 1900u);
+    check(sw.ok && sw.reloaded && w.reload_count() == 2u && w.poll_count() == 3u &&
+          w.status().reload_count == 2u && w.status().poll_count == 3u,
+        "reload_now pack switch increments reload_count=2 cleanly in HotReloadStatus");
+
+    w.detach();
+    check(w.poll_count() == 0u && w.reload_count() == 0u,
+        "detach zeroes poll_count and reload_count");
+}
+
 } // namespace
 
 int main() {
@@ -838,6 +878,7 @@ int main() {
         test_poll_if_due_interval_gating_and_debounce();
         test_validate_pack_dry_run_non_mutating();
         test_multi_pack_hot_swap_and_atomic_boss_scene_rollback();
+        test_hot_reload_watcher_poll_and_reload_counters();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -494,6 +494,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
         supervisory_->set_replay_fx_recorder(replay_fx_recorder_.get());
         supervisory_->set_presentation_ecs(&ecs_);
         supervisory_->set_boss_event_dispatcher(&boss_event_dispatcher_);
+        supervisory_->set_match_persistent_arena(&persistent_arena_);
         if (!supervisory_->start()) {
             shutdown();
             return false;
@@ -535,6 +536,7 @@ void ClassicHostFoundationRuntime::shutdown() noexcept {
         supervisory_->set_replay_fx_recorder(nullptr);
         supervisory_->set_presentation_ecs(nullptr);
         supervisory_->set_boss_event_dispatcher(nullptr);
+        supervisory_->set_match_persistent_arena(nullptr);
         supervisory_->stop();
         supervisory_.reset();
     }
@@ -1375,6 +1377,7 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.match_persistent = persistent_arena_.telemetry();
     const MatchStageSliceCache* cache = persistent_arena_.stage_cache();
     snap.cached_stage_slices = cache != nullptr ? cache->populated_stage_count : 0u;
+    snap.stage_cache = persistent_arena_.stage_cache_telemetry();
     snap.ecs_transforms = ecs_.transforms().size();
     snap.ecs_point_lights = ecs_.point_lights().size();
     snap.ecs_spot_lights = ecs_.spot_lights().size();
@@ -1415,6 +1418,8 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.hot_reload.rollback_count = hr_status.rollback_count;
     snap.hot_reload.dry_run_passed_count = hr_status.dry_run_passed_count;
     snap.hot_reload.dry_run_rejected_count = hr_status.dry_run_rejected_count;
+    snap.hot_reload.poll_count = hr_status.poll_count;
+    snap.hot_reload.reload_count = hr_status.reload_count;
     snap.hot_reload.last_error = hr_status.last_error;
     snap.custom_shader = custom_shader_status_;
     snap.recent_sim_events = sim_event_bus_.summary();

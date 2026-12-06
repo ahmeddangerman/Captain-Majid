@@ -273,10 +273,32 @@ MatchPersistentArena::MatchPersistentArena(std::size_t capacity_bytes)
 void MatchPersistentArena::reset_match() noexcept {
     arena_.reset();
     cached_slices_ = nullptr;
+    has_active_stage_ = false;
+    active_stage_id_ = 0u;
 }
 
 void MatchPersistentArena::reset_peak_telemetry() noexcept {
     arena_.reset_peak_telemetry();
+}
+
+void MatchPersistentArena::reset_stage_cache_telemetry() noexcept {
+    cache_hits_ = 0u;
+    cache_misses_ = 0u;
+    stage_switches_ = 0u;
+    has_active_stage_ = false;
+    active_stage_id_ = 0u;
+}
+
+MatchStageCacheTelemetry MatchPersistentArena::stage_cache_telemetry() const noexcept {
+    MatchStageCacheTelemetry out{};
+    out.populated_stage_count =
+        cached_slices_ != nullptr ? cached_slices_->populated_stage_count : 0u;
+    out.cache_hits = cache_hits_;
+    out.cache_misses = cache_misses_;
+    out.stage_switches = stage_switches_;
+    out.has_active_stage = has_active_stage_;
+    out.active_stage_id = active_stage_id_;
+    return out;
 }
 
 const MatchStageSliceCache* MatchPersistentArena::build_stage_slice_cache(
@@ -331,7 +353,14 @@ const MatchStageSliceCache* MatchPersistentArena::build_stage_slice_cache(
 
 const MatchStageSliceEntry* MatchPersistentArena::find_stage_slice(std::uint8_t stage) const noexcept {
     if (cached_slices_ == nullptr || stage >= kMatchStageSliceCount) {
+        ++cache_misses_;
         return nullptr;
+    }
+    ++cache_hits_;
+    if (!has_active_stage_ || active_stage_id_ != stage) {
+        ++stage_switches_;
+        has_active_stage_ = true;
+        active_stage_id_ = stage;
     }
     return &cached_slices_->stages[stage];
 }
@@ -341,6 +370,7 @@ bool MatchPersistentArena::populate_stage_match_content(
     const MatchContent& template_content,
     MatchContent& out_content) const {
     if (stage >= kMatchStageSliceCount || !template_content.data.has_value()) {
+        ++cache_misses_;
         return false;
     }
     const MatchStageSliceEntry* entry = find_stage_slice(stage);

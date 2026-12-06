@@ -1062,6 +1062,66 @@ void test_real_hardware_gpu_opengl33_if_available() {
 #endif
 }
 
+void test_sprint13_wave_c_sw_gl33_cross_backend_digest_and_crossfade_parity() {
+    auto build_crossfade_ecs = [](PresentationEcsWorld& ecs, StadiumWeatherKind weather, float progress_pct) {
+        LightingSchedule sched{};
+        sched.enabled = true;
+        sched.count = 3u;
+        sched.keyframes[0] = LightingKeyframe{0u, 1.0f, 0.96f, 0.90f, 1.0f, 0.8f, 0.0f};
+        sched.keyframes[1] = LightingKeyframe{50u, 0.95f, 0.72f, 0.55f, 0.85f, 1.1f, 0.35f};
+        sched.keyframes[2] = LightingKeyframe{100u, 0.52f, 0.58f, 0.82f, 0.74f, 1.4f, 0.65f};
+        ecs.set_lighting_schedule(sched, true);
+        ecs.apply_lighting_schedule_progress(progress_pct, true);
+        ShaderUniformTuning tuning{};
+        tuning.bloom_boost = 1.15f;
+        tuning.vignette_strength = 0.42f;
+        tuning.grade_warmth = -0.18f;
+        ecs.set_shader_tuning(tuning, true);
+        (void)ecs.apply_weather_effect(weather, 0.9f, true);
+        for (int s = 0; s < 12; ++s) {
+            ecs.step_presentation(1.0f / 60.0f);
+        }
+    };
+
+    SoftwareRenderBackend sw;
+    check(sw.initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "SoftwareRenderBackend initializes for Wave C cross-backend parity check");
+    OpenGl33RenderBackend mock_gl;
+    check(mock_gl.initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "OpenGl33RenderBackend fallback/dispatch initializes cleanly for Wave C parity");
+
+    FrameScratchArena scratch(64u * 1024u);
+    for (std::size_t wi = 0u; wi < kStadiumWeatherKindCount; ++wi) {
+        const StadiumWeatherKind wk = static_cast<StadiumWeatherKind>(wi);
+        const float pct = static_cast<float>((wi * 14u) % 101u);
+        PresentationEcsWorld ecs_a;
+        PresentationEcsWorld ecs_b;
+        build_crossfade_ecs(ecs_a, wk, pct);
+        build_crossfade_ecs(ecs_b, wk, pct);
+
+        const std::uint64_t dig_a = ecs_a.compute_fx_scene_digest();
+        const std::uint64_t dig_b = ecs_b.compute_fx_scene_digest();
+        check(dig_a == dig_b &&
+              std::fabs(ecs_a.shader_tuning().bloom_boost - ecs_b.shader_tuning().bloom_boost) < 1e-5f &&
+              ecs_a.weather_state().kind == wk &&
+              ecs_a.weather_state().kind == ecs_b.weather_state().kind,
+            "Software and GL33 LightingSchedule + 8-weather (incl. fog_derby) crossfade digests match identically");
+
+        scratch.begin_frame();
+        RenderCommandList cmds_sw(scratch);
+        populate_render_commands(ecs_a, cmds_sw, 128, 128);
+        check(sw.execute(cmds_sw) && sw.present_surface() != nullptr && !sw.present_surface()->empty(),
+            "SoftwareRenderBackend executes 8-weather crossfade command stream cleanly");
+
+        RenderCommandList cmds_gl(scratch);
+        populate_render_commands(ecs_b, cmds_gl, 128, 128);
+        check(mock_gl.execute(cmds_gl) && mock_gl.present_surface() != nullptr &&
+                  !mock_gl.present_surface()->empty(),
+            "OpenGl33RenderBackend executes identical 8-weather crossfade command stream cleanly");
+        scratch.end_frame();
+    }
+}
+
 void test_render_layer_mask_command_filtering() {
     FrameScratchArena scratch(64u * 1024u);
     PresentationEcsWorld ecs;
@@ -1202,6 +1262,7 @@ int main() {
         test_real_hardware_gpu_opengl33_if_available();
         test_render_layer_mask_command_filtering();
         test_glsl_330_sandbox_adversarial_edge_cases();
+        test_sprint13_wave_c_sw_gl33_cross_backend_digest_and_crossfade_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

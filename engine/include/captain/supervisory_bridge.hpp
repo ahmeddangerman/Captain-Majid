@@ -113,6 +113,8 @@ struct SupervisoryHotReloadStatus {
     std::uint64_t rollback_count = 0u;
     std::uint64_t dry_run_passed_count = 0u;
     std::uint64_t dry_run_rejected_count = 0u;
+    std::uint64_t poll_count = 0u;
+    std::uint64_t reload_count = 0u;
     std::string last_error{};
 };
 
@@ -139,6 +141,7 @@ struct SupervisoryTelemetrySnapshot {
     FrameScratchTelemetry frame_scratch{};
     ArenaTelemetry match_persistent{};
     std::size_t cached_stage_slices = 0u;
+    MatchStageCacheTelemetry stage_cache{};
     std::size_t ecs_transforms = 0u;
     std::size_t ecs_point_lights = 0u;
     std::size_t ecs_spot_lights = 0u;
@@ -337,6 +340,9 @@ public:
 
     void set_boss_event_dispatcher(const agy::BossEventRuleDispatcher* dispatcher) noexcept;
     const agy::BossEventRuleDispatcher* boss_event_dispatcher() const noexcept;
+
+    void set_match_persistent_arena(const MatchPersistentArena* persistent) noexcept;
+    const MatchPersistentArena* match_persistent_arena() const noexcept;
 
     void update_telemetry(const SupervisoryTelemetrySnapshot& snapshot);
     SupervisoryCustomShaderStatus custom_shader_status() const;

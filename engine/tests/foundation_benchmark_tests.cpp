@@ -3793,6 +3793,162 @@ void test_sprint13_wave_b_30k_preemption_and_arena_snapshot_reset_benchmark() {
               << "\n";
 }
 
+void test_sprint13_wave_c_30k_stage_cache_lighting_uniforms_fog_derby_benchmark() {
+    struct Sprint13COutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t cache_hits = 0u;
+        std::uint64_t stage_switches = 0u;
+        std::uint64_t poll_count = 0u;
+        std::array<char, 17> digest_hex{};
+    };
+
+    std::filesystem::path showcase_path;
+    for (const auto& cand : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_path = cand;
+            break;
+        }
+    }
+    check(!showcase_path.empty(), "examples/rebirth_showcase_kit found for Sprint 13 C benchmark");
+
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{
+            static_cast<std::uint8_t>(s + 1u),
+            static_cast<std::uint8_t>(s * 3u)
+        };
+    }
+    content->data->classic_fixtures = catalog;
+
+    auto run_s13c_30k = [&]() -> Sprint13COutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.hot_reload_poll_interval_ms = 1000000u;
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 13 C runtime initializes");
+        check(rt->cache_match_content(*content), "Sprint 13 C 34-stage MatchStageSliceCache builds cleanly");
+        std::string attach_err;
+        check(rt->attach_mod_pack(showcase_path, attach_err, 1000u) && attach_err.empty(),
+            "Sprint 13 C attaches showcase kit at t=1000ms");
+
+        LightingSchedule sched{};
+        sched.enabled = true;
+        sched.count = 3u;
+        sched.keyframes[0] = LightingKeyframe{0u, 1.0f, 0.95f, 0.88f, 1.0f, 0.8f, 0.0f};
+        sched.keyframes[1] = LightingKeyframe{50u, 0.85f, 0.72f, 0.62f, 0.90f, 1.1f, 0.4f};
+        sched.keyframes[2] = LightingKeyframe{100u, 0.55f, 0.60f, 0.78f, 0.75f, 1.4f, 0.7f};
+        rt->ecs().set_lighting_schedule(sched, true);
+
+        // Pre-construct POD supervisory command outside 0-alloc measurement window (avoids Debug STL container proxy allocs).
+        SupervisoryCommand su_cmd{};
+        su_cmd.kind = SupervisoryCommandKind::set_shader_uniforms;
+        ClassicShaderPreset dummy_shader = rt->active_shader();
+
+        auto cur_st = std::make_unique<MatchRuntimeState>();
+        cur_st->session.phase = FieldSessionPhase::field;
+        cur_st->session.current.clock.remaining = 120u;
+        MatchStepResult step{};
+
+        // Warmup 60 frames covering stage cache lookups, fog_derby + night_championship floodlights/particles,
+        // LightingSchedule, set_shader_uniforms, and watcher skip.
+        ParticleEmitter2D pre_p{};
+        pre_p.lifetime_sec = 1.0f;
+        pre_p.size_px = 2.0f;
+        pre_p.additive = true;
+        rt->ecs().spawn_particle_burst(128.0f, 120.0f, 1024u, pre_p);
+        for (std::uint64_t w = 1u; w <= 60u; ++w) {
+            cur_st->last_sequence = w;
+            (void)rt->persistent_arena().find_stage_slice(static_cast<std::uint8_t>(w % kMatchStageSliceCount));
+            const StadiumWeatherKind wk =
+                ((w % 2u) == 0u) ? StadiumWeatherKind::fog_derby : StadiumWeatherKind::night_championship;
+            (void)rt->ecs().apply_weather_effect(wk, 0.85f, true);
+            rt->ecs().apply_lighting_schedule_progress(static_cast<float>(w % 101u), true);
+            su_cmd.shader_tuning.bloom_boost = 0.5f + 0.01f * static_cast<float>(w % 50u);
+            su_cmd.shader_tuning.vignette_strength = 0.25f;
+            su_cmd.shader_tuning.grade_warmth = -0.10f;
+            (void)apply_supervisory_command(su_cmd, rt->ecs(), nullptr, dummy_shader, false);
+            rt->begin_frame();
+            rt->tick(1100u + (w % 100u));
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        rt->persistent_arena().reset_stage_cache_telemetry();
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            cur_st->last_sequence = 100u + f;
+            (void)rt->persistent_arena().find_stage_slice(
+                static_cast<std::uint8_t>(f % kMatchStageSliceCount));
+            if ((f % 300u) == 0u) {
+                const StadiumWeatherKind wk =
+                    ((f / 300u) % 2u == 0u)
+                        ? StadiumWeatherKind::fog_derby
+                        : StadiumWeatherKind::night_championship;
+                (void)rt->ecs().apply_weather_effect(wk, 0.85f, true);
+            }
+            rt->ecs().apply_lighting_schedule_progress(static_cast<float>(f % 101u), true);
+            su_cmd.shader_tuning.bloom_boost = 0.4f + 0.01f * static_cast<float>(f % 100u);
+            su_cmd.shader_tuning.vignette_strength = 0.35f;
+            su_cmd.shader_tuning.grade_warmth = 0.05f;
+            (void)apply_supervisory_command(su_cmd, rt->ecs(), nullptr, dummy_shader, false);
+
+            rt->begin_frame();
+            rt->tick(1200u + (f % 1000u));
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint13COutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.cache_hits = snap.stage_cache.cache_hits;
+        out.stage_switches = snap.stage_cache.stage_switches;
+        out.poll_count = snap.hot_reload.poll_count;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint13COutcome c1 = run_s13c_30k();
+    const Sprint13COutcome c2 = run_s13c_30k();
+    check(c1.allocs == 0u && c2.allocs == 0u,
+        "Sprint 13 Wave C 30k StageCache + LightingSchedule + set_shader_uniforms + fog_derby loop performs strictly 0 heap allocations");
+    check(c1.cache_hits == 30000u && c1.stage_switches == 30000u &&
+          c1.cache_hits == c2.cache_hits &&
+          c1.stage_switches == c2.stage_switches &&
+          c1.poll_count == c2.poll_count &&
+          c1.digest_hex == c2.digest_hex,
+        "Sprint 13 Wave C 30k loop produces bit-identical stage cache telemetry, poll_count, and fx_scene_digest");
+
+    std::cout << "[BENCH_SPRINT13_C_30K] run1_us=" << c1.elapsed_us
+              << " run2_us=" << c2.elapsed_us
+              << " allocs=" << c1.allocs
+              << " cache_hits=" << c1.cache_hits
+              << " stage_switches=" << c1.stage_switches
+              << " poll_count=" << c1.poll_count
+              << " digest=" << c1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -3818,6 +3974,7 @@ int main() {
         test_sprint12_wave_d_full_match_30k_end_to_end_signoff_benchmark();
         test_sprint13_wave_a_30k_arena_high_water_and_scene_diff_benchmark();
         test_sprint13_wave_b_30k_preemption_and_arena_snapshot_reset_benchmark();
+        test_sprint13_wave_c_30k_stage_cache_lighting_uniforms_fog_derby_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

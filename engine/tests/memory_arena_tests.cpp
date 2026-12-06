@@ -280,6 +280,61 @@ void test_match_arena_peak_and_scratch_high_water_reset() {
         "reset_match + reset_peak_telemetry zeroes persistent arena peak cleanly");
 }
 
+void test_stage_cache_telemetry_hits_misses_and_switches() {
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{static_cast<std::uint8_t>(s + 1u)};
+    }
+    content->data->classic_fixtures = catalog;
+
+    MatchPersistentArena persistent(256u * 1024u);
+    check(persistent.build_stage_slice_cache(*content) != nullptr,
+        "stage cache builds cleanly for telemetry tracking");
+    const MatchStageCacheTelemetry init_t = persistent.stage_cache_telemetry();
+    check(init_t.populated_stage_count == kMatchStageSliceCount &&
+          init_t.cache_hits == 0u &&
+          init_t.cache_misses == 0u &&
+          init_t.stage_switches == 0u &&
+          !init_t.has_active_stage,
+        "initial stage_cache_telemetry starts at zero hits/misses/switches");
+
+    check(persistent.find_stage_slice(17u) != nullptr,
+        "first stage 17 slice cache lookup succeeds");
+    check(persistent.find_stage_slice(17u) != nullptr &&
+          persistent.find_stage_slice(3u) != nullptr &&
+          persistent.find_stage_slice(99u) == nullptr,
+        "stage cache repeat hit, stage 3 switch, and out-of-range miss execute cleanly");
+    const MatchStageCacheTelemetry mid_t = persistent.stage_cache_telemetry();
+    check(mid_t.cache_hits == 3u &&
+          mid_t.cache_misses == 1u &&
+          mid_t.stage_switches == 2u &&
+          mid_t.has_active_stage &&
+          mid_t.active_stage_id == 3u,
+        "stage_cache_telemetry counts exact hits, misses, and distinct stage switches");
+
+    auto out = std::make_unique<MatchContent>();
+    check(persistent.populate_stage_match_content(5u, *content, *out),
+        "populate_stage_match_content records stage switch cleanly");
+    const MatchStageCacheTelemetry pop_t = persistent.stage_cache_telemetry();
+    check(pop_t.cache_hits == 4u &&
+          pop_t.stage_switches == 3u &&
+          pop_t.active_stage_id == 5u,
+        "populate_stage_match_content updates active_stage_id and hit/switch counters");
+
+    persistent.reset_match();
+    check(persistent.stage_cache_telemetry().populated_stage_count == 0u &&
+          !persistent.stage_cache_telemetry().has_active_stage &&
+          persistent.stage_cache_telemetry().cache_hits == 4u,
+        "reset_match clears active stage while preserving cumulative hit telemetry until reset_stage_cache_telemetry");
+
+    persistent.reset_stage_cache_telemetry();
+    const MatchStageCacheTelemetry clr_t = persistent.stage_cache_telemetry();
+    check(clr_t.cache_hits == 0u && clr_t.cache_misses == 0u && clr_t.stage_switches == 0u,
+        "reset_stage_cache_telemetry zeroes all stage cache counters cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -290,5 +345,6 @@ int main() {
     test_50_cycle_arena_reset_budget_stability();
     test_pod_footprint_and_win32_stack_bounds();
     test_match_arena_peak_and_scratch_high_water_reset();
+    test_stage_cache_telemetry_hits_misses_and_switches();
     return g_checks > 0u ? 0 : 1;
 }

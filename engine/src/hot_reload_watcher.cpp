@@ -908,6 +908,8 @@ bool HotReloadWatcher::attach(
     attached_target_ = path_or_dir;
     last_good_ = std::move(candidate);
     ++generation_;
+    poll_count_ = 0u;
+    reload_count_ = 0u;
     last_error_.clear();
     pending_dirty_ = false;
     pending_batch_hash_ = 0u;
@@ -928,6 +930,8 @@ void HotReloadWatcher::detach() noexcept {
     rollback_count_ = 0u;
     dry_run_passed_count_ = 0u;
     dry_run_rejected_count_ = 0u;
+    poll_count_ = 0u;
+    reload_count_ = 0u;
     last_error_.clear();
     pending_dirty_ = false;
     pending_batch_hash_ = 0u;
@@ -959,6 +963,7 @@ HotReloadResult HotReloadWatcher::poll_internal(
 
     last_poll_ms_ = now_ms;
     has_last_poll_ms_ = true;
+    ++poll_count_;
 
     result.generation = generation_;
     result.pack_id = last_good_->manifest.pack_id;
@@ -1069,6 +1074,7 @@ HotReloadResult HotReloadWatcher::poll_internal(
     // Atomic commit: swap in validated snapshot and clear failed-batch marker.
     last_good_ = std::move(candidate);
     ++generation_;
+    ++reload_count_;
     last_error_.clear();
     has_failed_batch_ = false;
     last_failed_batch_hash_ = 0u;
@@ -1206,6 +1212,7 @@ HotReloadResult HotReloadWatcher::reload_now(
     attached_target_ = *path_override;
     last_good_ = std::move(candidate);
     ++generation_;
+    ++reload_count_;
     last_error_.clear();
     pending_dirty_ = false;
     pending_batch_hash_ = 0u;
@@ -1318,6 +1325,8 @@ HotReloadStatus HotReloadWatcher::status() const {
     st.rollback_count = rollback_count_;
     st.dry_run_passed_count = dry_run_passed_count_;
     st.dry_run_rejected_count = dry_run_rejected_count_;
+    st.poll_count = poll_count_;
+    st.reload_count = reload_count_;
     st.last_error = last_error_;
     if (last_good_) {
         st.pack_id = last_good_->manifest.pack_id;

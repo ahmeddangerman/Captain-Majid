@@ -3489,6 +3489,107 @@ void test_sprint13_wave_b_rule_preemption_telemetry_exposure() {
     bridge.stop();
 }
 
+void test_sprint13_wave_c_stage_cache_and_hot_reload_telemetry_exposure() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch;
+    MatchPersistentArena persistent(256u * 1024u);
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{static_cast<std::uint8_t>(s + 1u)};
+    }
+    content->data->classic_fixtures = catalog;
+    check(persistent.build_stage_slice_cache(*content) != nullptr &&
+          persistent.find_stage_slice(4u) != nullptr &&
+          persistent.find_stage_slice(12u) != nullptr &&
+          persistent.find_stage_slice(99u) == nullptr,
+        "persistent arena records 2 hits, 1 miss, and 2 stage switches");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    std::filesystem::path showcase_path;
+    for (const auto& cand : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_path = cand;
+            break;
+        }
+    }
+    check(!showcase_path.empty(), "examples/rebirth_showcase_kit found for Wave C bridge test");
+    HotReloadWatcher watcher;
+    std::string err;
+    check(watcher.attach(showcase_path, err, 0u, false) && err.empty(),
+        "HotReloadWatcher attaches showcase kit");
+    (void)watcher.poll(500u, true, false); // 1 poll + 1 forced reload
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_hot_reload_watcher(&watcher);
+    bridge.set_match_persistent_arena(&persistent);
+
+    const HotReloadStatus hst = watcher.status();
+    SupervisoryHotReloadStatus sh_hr{};
+    sh_hr.attached = hst.attached;
+    sh_hr.pack_id = hst.pack_id;
+    sh_hr.generation = hst.generation;
+    sh_hr.rollback_count = hst.rollback_count;
+    sh_hr.dry_run_passed_count = hst.dry_run_passed_count;
+    sh_hr.dry_run_rejected_count = hst.dry_run_rejected_count;
+    sh_hr.poll_count = hst.poll_count;
+    sh_hr.reload_count = hst.reload_count;
+    sh_hr.last_error = hst.last_error;
+    bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, false,
+        nullptr, &sh_hr));
+
+    auto verify_wavec = [](const ClassicJsonValue* res) -> bool {
+        if (res == nullptr) {
+            return false;
+        }
+        const ClassicJsonValue* sc = res->find("stage_cache");
+        const ClassicJsonValue* hr = res->find("hot_reload");
+        if (sc == nullptr || hr == nullptr) {
+            return false;
+        }
+        return sc->find("populated_stage_count")->int_value == static_cast<int>(kMatchStageSliceCount) &&
+               sc->find("cache_hits")->int_value == 2 &&
+               sc->find("cache_misses")->int_value == 1 &&
+               sc->find("stage_switches")->int_value == 2 &&
+               sc->find("has_active_stage")->bool_value == true &&
+               sc->find("active_stage_id")->int_value == 12 &&
+               hr->find("attached")->bool_value == true &&
+               hr->find("poll_count")->int_value == 1 &&
+               hr->find("reload_count")->int_value == 1;
+    };
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}"));
+    check(verify_wavec(p_tel.ok ? p_tel.root.find("result") : nullptr),
+        "get_telemetry exposes stage_cache and hot_reload poll/reload diagnostics accurately");
+
+    const ClassicJsonParseResult p_ecs = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(verify_wavec(p_ecs.ok ? p_ecs.root.find("result") : nullptr),
+        "get_ecs_entity_summary exposes stage_cache and hot_reload poll/reload diagnostics accurately");
+
+    // Classic Original mode keeps read-only stage_cache and hot_reload introspection safe and non-mutating.
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_orig = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(verify_wavec(p_orig.ok ? p_orig.root.find("result") : nullptr) &&
+          p_orig.root.find("result")->find("original_rules_locked")->bool_value == true,
+        "get_ecs_entity_summary preserves safe read-only stage_cache and hot_reload diagnostics in Classic Original mode");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3525,6 +3626,7 @@ int main() {
         test_sprint12_wave_d_all_22_mutation_rpcs_dry_run_matrix();
         test_sprint13_wave_a_arena_high_water_and_diff_fx_scene_rpc();
         test_sprint13_wave_b_rule_preemption_telemetry_exposure();
+        test_sprint13_wave_c_stage_cache_and_hot_reload_telemetry_exposure();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
