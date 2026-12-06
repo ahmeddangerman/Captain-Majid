@@ -2696,6 +2696,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_keeper_clearance_and_flow_original.py",
             "check_ai_strategy_and_half_end_original.py",
             "check_keeper_rebound_and_cross_stage_original.py",
+            "check_postmatch_and_special_encounters_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
