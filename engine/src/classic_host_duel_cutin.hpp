@@ -6636,4 +6636,197 @@ inline ClassicCodexDecorView build_classic_codex_decor_view(
     return out;
 }
 
+struct ClassicWidescreenControlLegendRow {
+    std::wstring keycap{};
+    std::wstring action{};
+    bool highlight{false};
+};
+
+struct ClassicWidescreenDecorInput {
+    bool widescreen{false};
+    bool rebirth_enhanced{false};
+    bool open_play{false};
+    bool frontend_active{false};
+    bool suppress_mini_panels{false};
+    std::uint8_t stage0{0u};
+    agy::DifficultyProfileId difficulty_id{agy::DifficultyProfileId::original};
+    std::wstring difficulty_label{};
+    std::wstring shader_label{};
+    StadiumWeatherKind weather_kind{StadiumWeatherKind::clear};
+    std::wstring context_note{};
+    const ClassicSpritePackRenderer* sprite_pack{nullptr};
+    ClassicLanguage language{ClassicLanguage::english};
+};
+
+struct ClassicWidescreenDecorView {
+    bool active{false};
+    bool widescreen{false};
+    bool right_to_left{false};
+    bool active_edge_on_right{false};
+    std::uint8_t active_edge_thickness_px{3u};
+    bool open_play{false};
+    bool suppress_mini_panels{false};
+    std::uint8_t stage_one_based{1u};
+    std::uint8_t cup_index{0u};
+    std::uint8_t keeper_rating{64u};
+    ClassicRgbaColor accent_color{242u, 202u, 82u, 255u};
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit rival_kit{};
+    ClassicTeamKit display_left_kit{};
+    ClassicTeamKit display_right_kit{};
+    std::wstring stage_scout_header{};
+    std::wstring stage_pill{};
+    std::wstring keeper_scout_badge{};
+    std::wstring difficulty_pill{};
+    std::wstring fx_env_chip{};
+    std::wstring context_pill{};
+    std::wstring legend_header{};
+    std::wstring aspect_chip{};
+    std::array<ClassicWidescreenControlLegendRow, 5> legend_rows{};
+};
+
+inline ClassicWidescreenDecorView build_classic_widescreen_decor_view(
+    const ClassicWidescreenDecorInput& input) {
+    ClassicWidescreenDecorView out{};
+    const ClassicLanguage lang = input.language;
+    const bool rtl = is_classic_rtl(lang);
+    const std::uint8_t stg0 = std::min<std::uint8_t>(input.stage0, 33u);
+    const std::uint8_t cup_idx = classic_stage_competition_tier(stg0);
+
+    out.active = input.rebirth_enhanced && !input.suppress_mini_panels;
+    out.widescreen = input.widescreen;
+    out.right_to_left = rtl;
+    out.active_edge_on_right = rtl;
+    out.active_edge_thickness_px = 3u;
+    out.open_play = input.open_play;
+    out.suppress_mini_panels = input.suppress_mini_panels;
+    out.stage_one_based = static_cast<std::uint8_t>(stg0 + 1u);
+    out.cup_index = cup_idx;
+    out.keeper_rating = static_cast<std::uint8_t>(std::min<unsigned>(99u, 64u + stg0));
+    out.accent_color = input.open_play
+        ? ClassicRgbaColor{96u, 214u, 255u, 255u}
+        : ClassicRgbaColor{242u, 202u, 82u, 255u};
+
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(stg0) + 3u) % classic_team_kit_count);
+    out.home_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(0u, false)
+        : default_team_kit(0u, false);
+    out.rival_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(away_id, away_id == 0u)
+        : default_team_kit(away_id, away_id == 0u);
+    out.display_left_kit = rtl ? out.rival_kit : out.home_kit;
+    out.display_right_kit = rtl ? out.home_kit : out.rival_kit;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    const std::array<std::wstring, 5> cup_names{{
+        std::wstring(classic_cutin_pick(lang, L"Rio Cup", L"\u0643\u0623\u0633 \u0631\u064A\u0648", L"\u30EA\u30AA")),
+        std::wstring(classic_cutin_pick(lang, L"High School", L"\u0627\u0644\u0645\u062F\u0627\u0631\u0633", L"\u9AD8\u6821")),
+        std::wstring(classic_cutin_pick(lang, L"National", L"\u0627\u0644\u0648\u0637\u0646\u064A\u0629", L"\u5168\u56FD")),
+        std::wstring(classic_cutin_pick(lang, L"Europe", L"\u0623\u0648\u0631\u0648\u0628\u0627", L"\u6B27\u5DDE")),
+        std::wstring(classic_cutin_pick(lang, L"World Cup", L"\u0627\u0644\u0639\u0627\u0644\u0645", L"\u4E16\u754C")),
+    }};
+
+    out.stage_scout_header = std::wstring(classic_cutin_pick(
+        lang, L"STAGE SCOUT", L"\u0643\u0634\u0627\u0641 \u0627\u0644\u0645\u0631\u062D\u0644\u0629", L"\u30B9\u30C6\u30FC\u30B8\u60C5\u5831"));
+    out.stage_pill = wrap_bidi(L"S" + std::to_wstring(out.stage_one_based)) + L" \u00B7 " + cup_names[cup_idx];
+    out.keeper_scout_badge = std::wstring(classic_cutin_pick(
+        lang, L"GK ", L"\u0627\u0644\u062D\u0627\u0631\u0633 ", L"GK ")) +
+        wrap_bidi(std::to_wstring(out.keeper_rating) + L"/99");
+
+    out.difficulty_pill = input.difficulty_label.empty()
+        ? std::wstring(classic_cutin_pick(lang, L"Story", L"\u0627\u0644\u0642\u0635\u0629", L"\u30B9\u30C8\u30FC\u30EA\u30FC"))
+        : input.difficulty_label;
+
+    std::wstring weather_lbl{};
+    switch (input.weather_kind) {
+    case StadiumWeatherKind::stadium_rain:
+        weather_lbl = std::wstring(classic_cutin_pick(lang, L"Rain", L"\u0645\u0637\u0631", L"\u96E8"));
+        break;
+    case StadiumWeatherKind::dusk_floodlights:
+    case StadiumWeatherKind::night_championship:
+        weather_lbl = std::wstring(classic_cutin_pick(lang, L"Night", L"\u0644\u064A\u0644\u064A", L"\u30CA\u30A4\u30BF\u30FC"));
+        break;
+    case StadiumWeatherKind::dusk_sunset:
+        weather_lbl = std::wstring(classic_cutin_pick(lang, L"Sunset", L"\u063A\u0631\u0648\u0628", L"\u5915\u66AE\u308C"));
+        break;
+    case StadiumWeatherKind::stadium_snow:
+        weather_lbl = std::wstring(classic_cutin_pick(lang, L"Snow", L"\u062B\u0644\u062C", L"\u96EA"));
+        break;
+    case StadiumWeatherKind::golden_overdrive:
+        weather_lbl = std::wstring(classic_cutin_pick(lang, L"Overdrive", L"\u0630\u0647\u0628\u064A", L"\u30AA\u30FC\u30D0\u30FC"));
+        break;
+    case StadiumWeatherKind::clear:
+    default:
+        weather_lbl = std::wstring(classic_cutin_pick(lang, L"Clear", L"\u0635\u0627\u0641\u064A", L"\u5FEB\u6674"));
+        break;
+    }
+    const std::wstring shd = input.shader_label.empty()
+        ? std::wstring(classic_cutin_pick(lang, L"Crisp", L"\u0628\u0643\u0633\u0644", L"\u30C9\u30C3\u30C8"))
+        : input.shader_label;
+    out.fx_env_chip = shd + L" \u00B7 " + weather_lbl;
+
+    if (!input.context_note.empty()) {
+        out.context_pill = input.context_note;
+    } else if (input.frontend_active) {
+        out.context_pill = std::wstring(classic_cutin_pick(
+            lang, L"Tab: Rival Codex  \u00B7  [ / ]: Stage", L"\u202ATab\u202C: \u0633\u062C\u0644 \u0627\u0644\u062E\u0635\u0645 \u00B7 \u0627\u0644\u0645\u0631\u062D\u0644\u0629", L"Tab: \u540D\u9451 \u00B7 [ / ]: \u30B9\u30C6\u30FC\u30B8"));
+    } else if (input.open_play) {
+        out.context_pill = std::wstring(classic_cutin_pick(
+            lang, L"Live Pitch  \u00B7  T: Tactics  \u00B7  F6: Shader", L"\u0645\u0628\u0627\u0631\u0627\u0629 \u062C\u0627\u0631\u064A\u0629 \u00B7 \u202AT\u202C \u0627\u0644\u062E\u0637\u0637", L"\u8A66\u5408\u4E2D \u00B7 T: \u4F5C\u6226 \u00B7 F6: \u63CF\u753B"));
+    } else {
+        out.context_pill = std::wstring(classic_cutin_pick(
+            lang, L"Duel / Pause Ready  \u00B7  F1: Controls", L"\u062C\u0627\u0647\u0632 \u0644\u0644\u0645\u0648\u0627\u062C\u0647\u0629 \u00B7 \u202AF1\u202C \u0627\u0644\u062A\u062D\u0643\u0645", L"\u5F85\u6A5F\u4E2D \u00B7 F1: \u64CD\u4F5C\u78BA\u8A8D"));
+    }
+
+    const auto base_legend = build_classic_widescreen_legend_card_view(
+        input.widescreen, input.open_play, lang);
+    out.legend_header = base_legend.header_label;
+    out.aspect_chip = base_legend.aspect_chip;
+
+    auto mk_row = [&](std::wstring key, std::wstring act, bool hi) {
+        ClassicWidescreenControlLegendRow r{};
+        r.keycap = wrap_bidi(key);
+        r.action = std::move(act);
+        r.highlight = hi;
+        return r;
+    };
+
+    if (input.open_play) {
+        out.legend_rows = {{
+            mk_row(std::wstring(classic_cutin_pick(lang, L"Arrows", L"\u0627\u0644\u0623\u0633\u0647\u0645", L"\u77E2\u5370")),
+                   std::wstring(classic_cutin_pick(lang, L"Move / Aim", L"\u062A\u062D\u0631\u064A\u0643 \u0648\u062A\u0648\u062C\u064A\u0647", L"\u79FB\u52D5\u30FB\u72D9\u3044")), false),
+            mk_row(L"Z",
+                   std::wstring(classic_cutin_pick(lang, L"Pass / Select", L"\u062A\u0645\u0631\u064A\u0631 / \u0627\u062E\u062A\u064A\u0627\u0631", L"\u30D1\u30B9\u30FB\u6C7A\u5B9A")), true),
+            mk_row(L"X",
+                   std::wstring(classic_cutin_pick(lang, L"Shoot / Menu", L"\u062A\u0633\u062F\u064A\u062F / \u0642\u0627\u0626\u0645\u0629", L"\u30B7\u30E5\u30FC\u30C8\u30FB\u30E1\u30CB\u30E5\u30FC")), false),
+            mk_row(L"C / A",
+                   std::wstring(classic_cutin_pick(lang, L"Special Move", L"\u0636\u0631\u0628\u0629 \u062E\u0627\u0635\u0629", L"\u5FC5\u6BBA\u6280")), true),
+            mk_row(L"Space / F1",
+                   std::wstring(classic_cutin_pick(lang, L"Pause / Help", L"\u0625\u064A\u0642\u0627\u0641 / \u062A\u062D\u0643\u0645", L"\u4E00\u6642\u505C\u6B62\u30FB\u64CD\u4F5C")), false),
+        }};
+    } else {
+        out.legend_rows = {{
+            mk_row(std::wstring(classic_cutin_pick(lang, L"Arrows", L"\u0627\u0644\u0623\u0633\u0647\u0645", L"\u77E2\u5370")),
+                   std::wstring(classic_cutin_pick(lang, L"Navigate Menu", L"\u062A\u0646\u0642\u0644 \u0628\u0627\u0644\u0642\u0627\u0626\u0645\u0629", L"\u9805\u76EE\u79FB\u52D5")), false),
+            mk_row(L"Z / Enter",
+                   std::wstring(classic_cutin_pick(lang, L"Confirm Choice", L"\u062A\u0623\u0643\u064A\u062F \u0627\u0644\u0627\u062E\u062A\u064A\u0627\u0631", L"\u6C7A\u5B9A\u30FB\u9032\u3080")), true),
+            mk_row(L"X / Esc",
+                   std::wstring(classic_cutin_pick(lang, L"Back / Cancel", L"\u0631\u062C\u0648\u0639 / \u0625\u0644\u063A\u0627\u0621", L"\u623B\u308B\u30FB\u30AD\u30E3\u30F3\u30BB\u30EB")), false),
+            mk_row(L"Tab",
+                   std::wstring(classic_cutin_pick(lang, L"Rival Codex", L"\u0633\u062C\u0644 \u0627\u0644\u062E\u0635\u0645", L"\u5BFE\u6226\u540D\u9451")), true),
+            mk_row(L"F2 / F6",
+                   std::wstring(classic_cutin_pick(lang, L"Language / Shader", L"\u0627\u0644\u0644\u063A\u0629 / \u0627\u0644\u0645\u0638\u0647\u0631", L"\u8A00\u8A9E\u30FB\u63CF\u753B\u5207\u66FF")), false),
+        }};
+    }
+
+    return out;
+}
+
 } // namespace captain

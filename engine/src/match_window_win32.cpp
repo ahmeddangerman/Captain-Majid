@@ -4601,6 +4601,80 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    label(dc,chrome.confirm_each_choice_hint,panel_x,511,280,50,16,ink,false,wrapped);
   }
  }
+ const bool modal_suppresses_rail=
+  app.extras.settings_card().active() ||
+  app.extras.keybind_help().active() ||
+  app.extras.save_browser().active() ||
+  app.extras.replay_theater().active() ||
+  app.extras.mod_browser().active();
+ ClassicWidescreenDecorInput wdec_in{};
+ wdec_in.widescreen=app.aspect && *app.aspect==MatchDisplayAspect::wide;
+ wdec_in.rebirth_enhanced=(app.extras.difficulty().id!=agy::DifficultyProfileId::original) || app.mod_manager.has_mod();
+ wdec_in.open_play=open_play_player(state).has_value() && !app.extras.frontend_active();
+ wdec_in.frontend_active=app.extras.frontend_active();
+ wdec_in.suppress_mini_panels=modal_suppresses_rail;
+ wdec_in.stage0=app.extras.frontend_active()
+  ? app.extras.selected_campaign_stage()
+  : (app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0});
+ wdec_in.difficulty_id=app.extras.difficulty().id;
+ wdec_in.difficulty_label=app.extras.difficulty_badge(language);
+ wdec_in.shader_label=app.extras.shader_label(language);
+ wdec_in.weather_kind=app.foundation.is_initialized()
+  ? app.foundation.ecs().weather_state().kind
+  : StadiumWeatherKind::clear;
+ wdec_in.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+ wdec_in.language=language;
+ const auto wdec=build_classic_widescreen_decor_view(wdec_in);
+ if(wdec.active && !is_classic_tactics_active(app) && !sbv.active &&
+    !build_classic_set_piece_selector_view(state,language,app.preview_restart_kind).active &&
+    !lifecycle_text && !restart_tactics && !restart_options && !editor_options &&
+    !controlled && !app.classic_playback &&
+    !(state.session.special_move_context && state.session.special_move_context->menu) &&
+    !(state.session.phase>=FieldSessionPhase::human_action_menu &&
+      state.session.phase<=FieldSessionPhase::field_contact_pending)) {
+  constexpr int qy=354,qh=162,sb_w=285;
+  const COLORREF qacc=RGB(wdec.accent_color.r,wdec.accent_color.g,wdec.accent_color.b);
+  fill(dc,panel_x,qy,sb_w,qh,RGB(16,38,52));
+  outline(dc,panel_x,qy,sb_w,qh,RGB(72,118,144),1);
+  const int qew=static_cast<int>(wdec.active_edge_thickness_px);
+  const int qex=wdec.active_edge_on_right ? (panel_x+sb_w-1-qew) : (panel_x+1);
+  fill(dc,qex,qy+3,qew,qh-6,qacc);
+
+  constexpr int stg_w=118;
+  const int sp_x=rtl ? (panel_x+8) : (panel_x+sb_w-8-stg_w);
+  const int sh_x=rtl ? (sp_x+stg_w+6) : (panel_x+10);
+  const int sh_w=std::max(72,sb_w-stg_w-24);
+  label(dc,wdec.stage_scout_header,sh_x,qy+6,sh_w,18,11,qacc,true,aligned,true);
+  fill(dc,sp_x,qy+5,stg_w,20,RGB(52,46,20));
+  outline(dc,sp_x,qy+5,stg_w,20,gold,1);
+  label(dc,wdec.stage_pill,sp_x+3,qy+7,stg_w-6,16,10,gold,true,centered,true);
+  fill(dc,panel_x+8,qy+30,sb_w-16,1,RGB(56,94,116));
+
+  auto draw_rail_kit=[&](int kx,int ky,const ClassicTeamKit& kit) {
+   fill(dc,kx,ky,11,14,RGB(kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b));
+   fill(dc,kx+11,ky,6,14,RGB(kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b));
+   outline(dc,kx,ky,17,14,paper,1);
+  };
+  draw_rail_kit(panel_x+10,qy+40,wdec.display_left_kit);
+  draw_rail_kit(panel_x+sb_w-27,qy+40,wdec.display_right_kit);
+  fill(dc,panel_x+35,qy+37,sb_w-70,22,RGB(20,68,54));
+  outline(dc,panel_x+35,qy+37,sb_w-70,22,RGB(96,214,152),1);
+  label(dc,wdec.keeper_scout_badge,panel_x+39,qy+40,sb_w-78,16,11,RGB(192,250,214),true,centered,true);
+
+  const int pgap=6,pw=(sb_w-20-pgap)/2;
+  const int df_x=rtl ? (panel_x+10+pw+pgap) : (panel_x+10);
+  const int fx_x=rtl ? (panel_x+10) : (panel_x+10+pw+pgap);
+  fill(dc,df_x,qy+67,pw,22,RGB(48,42,18));
+  outline(dc,df_x,qy+67,pw,22,gold,1);
+  label(dc,wdec.difficulty_pill,df_x+3,qy+70,pw-6,16,10,gold,true,centered,true);
+  fill(dc,fx_x,qy+67,pw,22,RGB(20,46,66));
+  outline(dc,fx_x,qy+67,pw,22,RGB(96,178,214),1);
+  label(dc,wdec.fx_env_chip,fx_x+3,qy+70,pw-6,16,10,RGB(188,236,252),true,centered,true);
+
+  fill(dc,panel_x+10,qy+97,sb_w-20,54,RGB(12,28,40));
+  outline(dc,panel_x+10,qy+97,sb_w-20,54,RGB(52,88,108),1);
+  label(dc,wdec.context_pill,panel_x+14,qy+104,sb_w-28,40,11,paper,false,centered,true);
+ }
  if(!app.password_ui.active) {
   const bool preview_ht_briefing=app.extras.preview_period_banner() && app.extras.preview_match_stats();
   const bool in_halftime_interval=preview_ht_briefing || app.classic_flow.stage==ClassicMatchFlowStage::interval ||
@@ -4664,23 +4738,25 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    label(dc,pbanner.continue_hint,wlay.hint_rect.x,wlay.hint_rect.y,wlay.hint_rect.w,wlay.hint_rect.h,13,gold,true,centered,true);
   }
  }
- if(app.extras.difficulty().id!=agy::DifficultyProfileId::original) {
-  const bool wide_mode=app.aspect && *app.aspect==MatchDisplayAspect::wide;
-  const auto lview=build_classic_widescreen_legend_card_view(wide_mode,open_play_player(state).has_value(),language);
-  const COLORREF lacc=RGB(lview.accent_color.r,lview.accent_color.g,lview.accent_color.b);
+ if(app.extras.difficulty().id!=agy::DifficultyProfileId::original && !modal_suppresses_rail) {
+  const COLORREF lacc=RGB(wdec.accent_color.r,wdec.accent_color.g,wdec.accent_color.b);
   fill(dc,pitch_left,652,800,28,RGB(16,38,52));
   outline(dc,pitch_left,652,800,28,RGB(72,118,144),1);
-  const int lew=static_cast<int>(lview.active_edge_thickness_px);
-  const int lex=lview.active_edge_on_right ? (pitch_left+800-1-lew) : (pitch_left+1);
+  const int lew=static_cast<int>(wdec.active_edge_thickness_px);
+  const int lex=wdec.active_edge_on_right ? (pitch_left+800-1-lew) : (pitch_left+1);
   fill(dc,lex,654,lew,24,lacc);
   constexpr int chip_w=104;
   const int chip_x=rtl ? (pitch_left+8) : (pitch_left+800-chip_w-8);
   const int txt_x=rtl ? (chip_x+chip_w+8) : (pitch_left+10);
   fill(dc,chip_x,656,chip_w,20,RGB(22,56,74));
   outline(dc,chip_x,656,chip_w,20,lacc,1);
-  label(dc,lview.aspect_chip,chip_x+3,658,chip_w-6,16,11,gold,true,DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0),true);
-  label(dc,chrome.legend_line,txt_x,656,800-chip_w-26,22,15,paper,false,aligned,true);
- } else {
+  label(dc,wdec.aspect_chip,chip_x+3,658,chip_w-6,16,11,gold,true,DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0),true);
+  const std::wstring row_summary=
+   wdec.legend_rows[0].keycap+L" "+wdec.legend_rows[0].action+L"   |   "+
+   wdec.legend_rows[1].keycap+L" "+wdec.legend_rows[1].action+L"   |   "+
+   wdec.legend_rows[3].keycap+L" "+wdec.legend_rows[3].action;
+  label(dc,row_summary,txt_x,656,800-chip_w-26,22,14,paper,false,aligned,true);
+ } else if(app.extras.difficulty().id==agy::DifficultyProfileId::original) {
   label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
  }
  label(dc,chrome.placeholder_Subline,pitch_left,688,780,24,16,RGB(71,94,82),false,aligned);
@@ -4741,7 +4817,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   }
  }
  if(app.recording)label(dc,chrome.checkpoint_hint,panel_x,627,290,28,17,ink,false,aligned);
- if(!app.classic_playback && !is_classic_tactics_active(app) && !app.paused)render_classic_stamina_card(dc,app,state,language,panel_x);
+ if(!app.classic_playback && !is_classic_tactics_active(app) && !app.paused && !modal_suppresses_rail && !app.extras.frontend_active())render_classic_stamina_card(dc,app,state,language,panel_x);
  if(app.classic_playback) {
   const auto& replay=*app.classic_playback;
   const auto status_banner=state.last_sequence==replay.last_sequence() ? Banner::replay_ended :

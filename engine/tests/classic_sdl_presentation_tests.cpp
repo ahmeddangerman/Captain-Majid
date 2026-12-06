@@ -3935,6 +3935,99 @@ void check_sprint11_wave_b_codex_drawer_and_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint11_wave_c_side_rail_and_gl33(
+    SDL_Renderer* /*renderer43*/,SDL_Surface* /*surface43*/,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    SdlPtr<SDL_Surface,SDL_FreeSurface> wide_surf(
+        SDL_CreateRGBSurfaceWithFormat(0,1280,height,32,SDL_PIXELFORMAT_ARGB8888),SDL_FreeSurface);
+    require(static_cast<bool>(wide_surf),SDL_GetError());
+    SdlPtr<SDL_Renderer,SDL_DestroyRenderer> wide_ren(
+        SDL_CreateSoftwareRenderer(wide_surf.get()),SDL_DestroyRenderer);
+    require(static_cast<bool>(wide_ren),SDL_GetError());
+
+    Options wc_opts=options;
+    wc_opts.width=1280;
+    wc_opts.difficulty="story";
+    wc_opts.mod_pack=kit_dir;
+
+    // 1. AR(RTL) 16:9 Side Rail Stage Scout card + Legend rows + clean modal suppression when Settings is open.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wc_opts);
+        m->language=ClassicLanguage::arabic;
+        present(wide_ren.get(),1280,*m,false,{},false);
+        const auto ar_geo=compute_classic_widescreen_stage_geometry(1280,true,true);
+        // Stage Quick-Scout card right 3px accent strip in AR left sidebar (x=384..389, y=228..320).
+        require(any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+ar_geo.sidebar_w-5,228,
+                                ar_geo.sidebar_x+ar_geo.sidebar_w,320,SDL_Color{96,214,255,255}) ||
+                any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+ar_geo.sidebar_w-5,228,
+                                ar_geo.sidebar_x+ar_geo.sidebar_w,320,SDL_Color{242,202,82,255}),
+                "Sprint 11 Wave C AR 16:9 Stage Scout card missing right 3px accent strip");
+        // GK Scout emerald pill inside Stage Quick-Scout card.
+        require(any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+36,220,
+                                ar_geo.sidebar_x+ar_geo.sidebar_w-36,290,SDL_Color{20,68,54,255}),
+                "Sprint 11 Wave C AR 16:9 Stage Scout card missing GK Scout badge");
+        // Structured Legend rows keycap pill on RTL right side.
+        require(any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+ar_geo.sidebar_w-90,525,
+                                ar_geo.sidebar_x+ar_geo.sidebar_w-10,632,gold),
+                "Sprint 11 Wave C AR 16:9 Legend Card missing structured highlighted keycap");
+
+        // Opening Settings Card must suppress both Quick-Scout and Legend mini-panels cleanly.
+        m->extras.mutable_settings_card().open();
+        present(wide_ren.get(),1280,*m,false,{},false);
+        require(!any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+36,220,
+                                 ar_geo.sidebar_x+ar_geo.sidebar_w-36,290,SDL_Color{20,68,54,255}),
+                "Sprint 11 Wave C failed to suppress Stage Scout card while Settings modal is open");
+        require(!any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+10,510,
+                                 ar_geo.sidebar_x+ar_geo.sidebar_w-10,625,SDL_Color{16,38,52,255}),
+                "Sprint 11 Wave C failed to suppress Legend card while Settings modal is open");
+    }
+
+    // 2. Live OpenGL 3.3 Core 16:9 Showcase EN Side Rail + Weather/Shader telemetry.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wc_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.language=ClassicLanguage::english;
+        gl_opts.weather_preview=StadiumWeatherKind::stadium_rain;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(wide_ren.get(),1280,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        const auto en_geo=compute_classic_widescreen_stage_geometry(1280,false,true);
+        // EN Stage Quick-Scout left 3px accent strip at sidebar_x+1..4.
+        require(any_pixel_color(wide_surf.get(),en_geo.sidebar_x+1,228,
+                                en_geo.sidebar_x+5,320,SDL_Color{96,214,255,255}) ||
+                any_pixel_color(wide_surf.get(),en_geo.sidebar_x+1,228,
+                                en_geo.sidebar_x+5,320,SDL_Color{242,202,82,255}),
+                "Sprint 11 Wave C GL33 EN 16:9 Stage Scout card missing left 3px accent strip");
+        require(any_pixel_color(wide_surf.get(),en_geo.sidebar_x+36,220,
+                                en_geo.sidebar_x+en_geo.sidebar_w-36,290,SDL_Color{20,68,54,255}),
+                "Sprint 11 Wave C GL33 EN 16:9 Stage Scout card missing GK Scout badge");
+        // Structured Legend rows keycap pills on EN left side of Legend card (row 5 extends down to y=628).
+        require(any_pixel_color(wide_surf.get(),en_geo.sidebar_x+10,600,
+                                en_geo.sidebar_x+90,636,SDL_Color{88,154,186,255}),
+                "Sprint 11 Wave C GL33 EN 16:9 Legend Card missing 5th structured keycap row");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 11 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 11 16:9 Side-Rail Stage Scout & Legend Telemetry active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -4048,6 +4141,7 @@ int main(int argc,char** argv) {
         check_sprint10_wave_d_settings_and_controls_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_a_campaign_bracket_and_radar_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_b_codex_drawer_and_gl33(renderer.get(),surface.get(),options);
+        check_sprint11_wave_c_side_rail_and_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

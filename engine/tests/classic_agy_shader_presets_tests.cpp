@@ -6962,6 +6962,62 @@ void test_sprint11_wave_b_codex_decor() {
     CHECK(ja.footer_pills[3].label == L"\u540D\u9451\u3092\u9589\u3058\u308B" && ja.footer_pills[3].primary);
 }
 
+void test_sprint11_wave_c_widescreen_side_rail_decor() {
+    captain::ClassicWidescreenDecorInput orig{};
+    orig.widescreen = true;
+    orig.rebirth_enhanced = false;
+    orig.open_play = true;
+    CHECK(!captain::build_classic_widescreen_decor_view(orig).active);
+
+    captain::ClassicWidescreenDecorInput modal_in{};
+    modal_in.widescreen = true;
+    modal_in.rebirth_enhanced = true;
+    modal_in.suppress_mini_panels = true;
+    const auto suppressed = captain::build_classic_widescreen_decor_view(modal_in);
+    CHECK(!suppressed.active && suppressed.suppress_mini_panels);
+
+    captain::ClassicWidescreenDecorInput in{};
+    in.widescreen = true;
+    in.rebirth_enhanced = true;
+    in.open_play = true;
+    in.stage0 = 14u;
+    in.difficulty_id = captain::agy::DifficultyProfileId::story;
+    in.difficulty_label = L"Story";
+    in.shader_label = L"Bloom";
+    in.weather_kind = captain::StadiumWeatherKind::stadium_rain;
+    in.language = captain::ClassicLanguage::english;
+    const auto en = captain::build_classic_widescreen_decor_view(in);
+    CHECK(en.active && en.widescreen && !en.right_to_left && !en.active_edge_on_right);
+    CHECK(en.active_edge_thickness_px == 3u);
+    CHECK(en.accent_color.r == 96u && en.accent_color.g == 214u && en.accent_color.b == 255u);
+    CHECK(en.stage_pill == L"S15 \u00B7 National");
+    CHECK(en.keeper_scout_badge == L"GK 78/99");
+    CHECK(en.fx_env_chip == L"Bloom \u00B7 Rain");
+    CHECK(en.legend_rows[1].highlight && en.legend_rows[1].keycap == L"Z");
+
+    in.open_play = false;
+    in.frontend_active = true;
+    in.weather_kind = captain::StadiumWeatherKind::night_championship;
+    in.language = captain::ClassicLanguage::arabic;
+    const auto ar = captain::build_classic_widescreen_decor_view(in);
+    CHECK(ar.active && ar.right_to_left && ar.active_edge_on_right && ar.active_edge_thickness_px == 3u);
+    CHECK(ar.accent_color.r == 242u && ar.accent_color.g == 202u && ar.accent_color.b == 82u);
+    CHECK(ar.stage_pill.find(L"\u202AS15\u202C") != std::wstring::npos);
+    CHECK(ar.keeper_scout_badge.find(L"\u202A78/99\u202C") != std::wstring::npos);
+    CHECK(ar.display_left_kit.jersey_primary.r == ar.rival_kit.jersey_primary.r &&
+          ar.display_right_kit.jersey_primary.r == ar.home_kit.jersey_primary.r);
+    CHECK(ar.legend_rows[3].highlight && ar.legend_rows[3].keycap == L"\u202ATab\u202C");
+
+    in.open_play = true;
+    in.frontend_active = false;
+    in.stage0 = 27u;
+    in.language = captain::ClassicLanguage::japanese;
+    const auto ja = captain::build_classic_widescreen_decor_view(in);
+    CHECK(ja.active && !ja.right_to_left && ja.cup_index == 4u);
+    CHECK(ja.legend_header == L"\u64CD\u4F5C\u30AC\u30A4\u30C9");
+    CHECK(ja.legend_rows[3].action == L"\u5FC5\u6BBA\u6280");
+}
+
 } // namespace
 
 int main() {
@@ -7057,6 +7113,7 @@ int main() {
         test_sprint10_wave_d_settings_and_controls_decor();
         test_sprint11_wave_a_campaign_bracket_decor();
         test_sprint11_wave_b_codex_decor();
+        test_sprint11_wave_c_widescreen_side_rail_decor();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

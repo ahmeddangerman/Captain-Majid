@@ -2683,6 +2683,30 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     } else {
         cache.draw_label(renderer,effective_panel_title,effective_panel_ascii,side,148,sidebar_width,38,22,ink,true,rtl,false,true);
     }
+    const bool modal_suppresses_rail=
+        match.extras.settings_card().active() ||
+        match.extras.keybind_help().active() ||
+        match.extras.save_browser().active() ||
+        match.extras.replay_theater().active() ||
+        match.extras.mod_browser().active();
+    ClassicWidescreenDecorInput wdec_in{};
+    wdec_in.widescreen=sgeo.widescreen;
+    wdec_in.rebirth_enhanced=rebirth_fx || match.mod_manager.has_mod();
+    wdec_in.open_play=open_play_player(state).has_value() && !match.extras.frontend_active();
+    wdec_in.frontend_active=match.extras.frontend_active();
+    wdec_in.suppress_mini_panels=modal_suppresses_rail;
+    wdec_in.stage0=match.extras.frontend_active()
+        ? match.extras.selected_campaign_stage()
+        : (match.flow.original.stage<34u ? match.flow.original.stage : std::uint8_t{0});
+    wdec_in.difficulty_id=match.extras.difficulty().id;
+    wdec_in.difficulty_label=match.extras.difficulty_badge(match.language);
+    wdec_in.shader_label=match.extras.shader_label(match.language);
+    wdec_in.weather_kind=match.foundation.is_initialized()
+        ? match.foundation.ecs().weather_state().kind
+        : StadiumWeatherKind::clear;
+    wdec_in.sprite_pack=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
+    wdec_in.language=match.language;
+    const auto wdec=build_classic_widescreen_decor_view(wdec_in);
     if(sbv.active) {
         const int ctx_y=186,ctx_h=24;
         const SDL_Color ctx_bd=(sbv.mode==ClassicActionSidebarMode::special_move_picker)
@@ -2769,6 +2793,57 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const std::string ascii_line=i<panel.ascii_lines.size() ? panel.ascii_lines[i] : "";
             cache.draw_label(renderer,panel.lines[i],ascii_line,side,192+static_cast<int>(i)*24,sidebar_width,24,16,ink,false,rtl,false,false);
         }
+    }
+    if(wdec.active && !tactics_active(match) && !sbv.active && !spsv_sb.active && !match.playback &&
+       panel.lines.size()<=2u) {
+        const int qy=std::max(194,192+static_cast<int>(panel.lines.size())*24+8),qh=132;
+        const SDL_Color qacc{wdec.accent_color.r,wdec.accent_color.g,wdec.accent_color.b,255};
+        fill(renderer,side,qy,sidebar_width,qh,SDL_Color{16,38,52,255});
+        outline(renderer,{side,qy,sidebar_width,qh},SDL_Color{72,118,144,255});
+        const int qew=static_cast<int>(wdec.active_edge_thickness_px);
+        const int qex=wdec.active_edge_on_right ? (side+sidebar_width-1-qew) : (side+1);
+        fill(renderer,qex,qy+3,qew,qh-6,qacc);
+
+        constexpr int stg_w=124;
+        const int sp_x=rtl ? (side+8) : (side+sidebar_width-8-stg_w);
+        const int sh_x=rtl ? (sp_x+stg_w+6) : (side+10);
+        const int sh_w=std::max(80,sidebar_width-stg_w-24);
+        cache.draw_label(renderer,wdec.stage_scout_header,ascii_text(wdec.stage_scout_header),
+                         sh_x,qy+5,sh_w,17,10,qacc,true,rtl,false,false);
+        fill(renderer,sp_x,qy+4,stg_w,18,SDL_Color{52,46,20,255});
+        outline(renderer,{sp_x,qy+4,stg_w,18},gold);
+        cache.draw_label(renderer,wdec.stage_pill,ascii_text(wdec.stage_pill),
+                         sp_x+3,qy+5,stg_w-6,16,9,gold,true,rtl,true,false);
+        fill(renderer,side+8,qy+25,sidebar_width-16,1,SDL_Color{56,94,116,255});
+
+        auto draw_rail_kit=[&](int kx,int ky,const ClassicTeamKit& kit) {
+            fill(renderer,kx,ky,10,13,SDL_Color{kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b,255});
+            fill(renderer,kx+10,ky,6,13,SDL_Color{kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b,255});
+            outline(renderer,{kx,ky,16,13},paper);
+        };
+        draw_rail_kit(side+10,qy+33,wdec.display_left_kit);
+        draw_rail_kit(side+sidebar_width-26,qy+33,wdec.display_right_kit);
+        fill(renderer,side+34,qy+30,sidebar_width-68,20,SDL_Color{20,68,54,255});
+        outline(renderer,{side+34,qy+30,sidebar_width-68,20},SDL_Color{96,214,152,255});
+        cache.draw_label(renderer,wdec.keeper_scout_badge,ascii_text(wdec.keeper_scout_badge),
+                         side+38,qy+32,sidebar_width-76,16,10,SDL_Color{192,250,214,255},true,rtl,true,false);
+
+        const int pgap=6,pw=(sidebar_width-20-pgap)/2;
+        const int df_x=rtl ? (side+10+pw+pgap) : (side+10);
+        const int fx_x=rtl ? (side+10) : (side+10+pw+pgap);
+        fill(renderer,df_x,qy+57,pw,20,SDL_Color{48,42,18,255});
+        outline(renderer,{df_x,qy+57,pw,20},gold);
+        cache.draw_label(renderer,wdec.difficulty_pill,ascii_text(wdec.difficulty_pill),
+                         df_x+3,qy+59,pw-6,16,9,gold,true,rtl,true,false);
+        fill(renderer,fx_x,qy+57,pw,20,SDL_Color{20,46,66,255});
+        outline(renderer,{fx_x,qy+57,pw,20},SDL_Color{96,178,214,255});
+        cache.draw_label(renderer,wdec.fx_env_chip,ascii_text(wdec.fx_env_chip),
+                         fx_x+3,qy+59,pw-6,16,9,SDL_Color{188,236,252,255},true,rtl,true,false);
+
+        fill(renderer,side+10,qy+84,sidebar_width-20,38,SDL_Color{12,28,40,255});
+        outline(renderer,{side+10,qy+84,sidebar_width-20,38},SDL_Color{52,88,108,255});
+        cache.draw_label(renderer,wdec.context_pill,ascii_text(wdec.context_pill),
+                         side+14,qy+88,sidebar_width-28,30,9,paper,false,rtl,true,true);
     }
     if(tactics_active(match)) {
         const int my=std::max(336,192+static_cast<int>(panel.lines.size())*24+10);
@@ -2858,7 +2933,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             }
         }
     }
-    if((!paused || match.extras.preview_low_guts()) && !match.playback && !tactics_active(match)) {
+    if((!paused || match.extras.preview_low_guts()) && !match.playback && !tactics_active(match) &&
+       !modal_suppresses_rail && !match.extras.frontend_active()) {
         const auto pid=field.ball_owner<22u ? field.ball_owner : (field.side<22u ? field.side : std::uint8_t{0});
         const auto& p=field.roster[pid];
         const auto sd=match.extras.stamina_display(p.stamina,match.language);
@@ -2927,31 +3003,44 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
         return;
     }
-    if(!panel_suppresses_open_controls(match)) {
+    if(!panel_suppresses_open_controls(match) && !modal_suppresses_rail) {
         const auto help=open_play_player(state) ? chrome.open_play_controls : chrome.menu_controls;
         if(rebirth_fx) {
-            const auto lview=build_classic_widescreen_legend_card_view(
-                sgeo.widescreen,open_play_player(state).has_value(),match.language);
-            const int ly=498,lh=sgeo.widescreen ? 112 : 108;
-            const SDL_Color lacc{lview.accent_color.r,lview.accent_color.g,lview.accent_color.b,255};
+            const int ly=498,lh=(sgeo.widescreen && !recording) ? 140 : 112;
+            const SDL_Color lacc{wdec.accent_color.r,wdec.accent_color.g,wdec.accent_color.b,255};
             fill(renderer,side,ly,sidebar_width,lh,SDL_Color{16,38,52,255});
             outline(renderer,{side,ly,sidebar_width,lh},SDL_Color{72,118,144,255});
-            const int lew=static_cast<int>(lview.active_edge_thickness_px);
-            const int lex=lview.active_edge_on_right ? (side+sidebar_width-1-lew) : (side+1);
+            const int lew=static_cast<int>(wdec.active_edge_thickness_px);
+            const int lex=wdec.active_edge_on_right ? (side+sidebar_width-1-lew) : (side+1);
             fill(renderer,lex,ly+3,lew,lh-6,lacc);
             constexpr int chip_w=92;
             const int chip_x=rtl ? (side+8) : (side+sidebar_width-chip_w-8);
             const int hdr_x=rtl ? (chip_x+chip_w+6) : (side+10);
             const int hdr_w=std::max(80,sidebar_width-chip_w-24);
-            cache.draw_label(renderer,lview.header_label,ascii_text(lview.header_label),
+            cache.draw_label(renderer,wdec.legend_header,ascii_text(wdec.legend_header),
                              hdr_x,ly+4,hdr_w,16,10,lacc,true,rtl,false,false);
             fill(renderer,chip_x,ly+3,chip_w,17,SDL_Color{22,56,74,255});
             outline(renderer,{chip_x,ly+3,chip_w,17},lacc);
-            cache.draw_label(renderer,lview.aspect_chip,ascii_text(lview.aspect_chip),
+            cache.draw_label(renderer,wdec.aspect_chip,ascii_text(wdec.aspect_chip),
                              chip_x+2,ly+4,chip_w-4,15,9,gold,true,rtl,true,false);
             fill(renderer,side+8,ly+23,sidebar_width-16,1,SDL_Color{56,94,116,255});
-            cache.draw_label(renderer,help,"Arrows move/choose | X menu | Z confirm | Space pause | F2 lang",
-                             side+10,ly+27,sidebar_width-20,lh-31,13,paper,false,rtl,false,true);
+            const std::size_t row_cap=(lh>=136) ? 5u : 4u;
+            const int row_h=(lh>=136) ? 21 : 20;
+            constexpr int kw=76;
+            for(std::size_t ri=0u;ri<row_cap;++ri) {
+                const auto& r=wdec.legend_rows[ri];
+                const int ry=ly+27+static_cast<int>(ri)*row_h;
+                const int kx=rtl ? (side+sidebar_width-10-kw) : (side+10);
+                const int ax=rtl ? (side+10) : (kx+kw+8);
+                const int aw=std::max(80,sidebar_width-20-kw-8);
+                fill(renderer,kx,ry+1,kw,row_h-4,r.highlight ? SDL_Color{54,48,22,255} : SDL_Color{24,52,70,255});
+                outline(renderer,{kx,ry+1,kw,row_h-4},r.highlight ? gold : SDL_Color{88,154,186,255});
+                cache.draw_label(renderer,r.keycap,ascii_text(r.keycap),
+                                 kx+2,ry+2,kw-4,row_h-6,8,r.highlight ? gold : SDL_Color{216,242,255,255},
+                                 true,false,true,false);
+                cache.draw_label(renderer,r.action,ascii_text(r.action),
+                                 ax,ry+2,aw,row_h-6,10,r.highlight ? gold : paper,r.highlight,rtl,false,false);
+            }
         } else {
             cache.draw_label(renderer,help,"Arrows move/choose | X menu | Z confirm | Space pause | F2 lang",
                              side,496,sidebar_width,110,15,ink,false,rtl,false,true);
