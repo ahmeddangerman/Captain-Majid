@@ -2142,11 +2142,13 @@ std::string handle_export_replay_fx_rpc(
                 kind_mask = kReplayFxReasonCustomGlslReload;
             } else if (kind_val->string_value == "major_sim_event") {
                 kind_mask = kReplayFxReasonMajorSimEvent;
+            } else if (kind_val->string_value == "hd2d_camera_change") {
+                kind_mask = kReplayFxReasonHd2dCameraChange;
             } else if (kind_val->string_value != "all") {
                 return make_jsonrpc_error(
                     id_val,
                     kJsonRpcInvalidParams,
-                    "Unsupported kind (expected all|weather_change|boss_moment|custom_glsl_reload|major_sim_event)");
+                    "Unsupported kind (expected all|weather_change|boss_moment|custom_glsl_reload|major_sim_event|hd2d_camera_change)");
             }
         }
     }
@@ -3621,6 +3623,15 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             frames_json += ",\"ball_x\":" + format_double(kf.ball_x);
             frames_json += ",\"ball_y\":" + format_double(kf.ball_y);
             frames_json += ",\"custom_glsl_active\":" + std::string(kf.custom_glsl_active ? "true" : "false");
+            const std::string_view kf_hd2d_preset = kf.hd2d_preset_custom
+                ? std::string_view("custom")
+                : ((kf.hd2d_preset_id < kHd2dCameraPresetCount)
+                       ? hd2d_camera_preset_name(static_cast<Hd2dCameraPresetId>(kf.hd2d_preset_id))
+                       : std::string_view("classic_flat"));
+            frames_json += ",\"hd2d_camera_preset\":" + json_escape(kf_hd2d_preset);
+            frames_json += ",\"hd2d_pitch_tilt_deg\":" + format_double(kf.hd2d_pitch_tilt_deg);
+            frames_json += ",\"hd2d_dof_strength\":" + format_double(kf.hd2d_dof_strength);
+            frames_json += ",\"hd2d_ground_shadow_strength\":" + format_double(kf.hd2d_ground_shadow_strength);
             frames_json += ",\"reasons\":[";
             bool first_reason = true;
             auto append_reason = [&](std::uint8_t flag, std::string_view label) {
@@ -3636,6 +3647,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             append_reason(kReplayFxReasonBossMoment, "boss_moment");
             append_reason(kReplayFxReasonCustomGlslReload, "custom_glsl_reload");
             append_reason(kReplayFxReasonMajorSimEvent, "major_sim_event");
+            append_reason(kReplayFxReasonHd2dCameraChange, "hd2d_camera_change");
             frames_json += "]}";
             ++returned_count;
         }

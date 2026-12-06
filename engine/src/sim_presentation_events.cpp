@@ -629,6 +629,11 @@ void MatchReplayFxRecorder::reset() noexcept {
     prev_weather_kind_id_ = 0u;
     prev_custom_glsl_active_ = false;
     prev_custom_glsl_revision_ = 0u;
+    prev_hd2d_preset_id_ = 0u;
+    prev_hd2d_preset_custom_ = false;
+    prev_hd2d_pitch_tilt_deg_ = 0.0f;
+    prev_hd2d_dof_strength_ = 0.0f;
+    prev_hd2d_ground_shadow_strength_ = 0.0f;
 }
 
 bool MatchReplayFxRecorder::record_if_triggered(
@@ -638,6 +643,16 @@ bool MatchReplayFxRecorder::record_if_triggered(
         return false;
     }
 
+    const float safe_tilt = std::isfinite(inputs.hd2d_pitch_tilt_deg)
+        ? std::clamp(inputs.hd2d_pitch_tilt_deg, kHd2dMinPitchTiltDeg, kHd2dMaxPitchTiltDeg)
+        : 0.0f;
+    const float safe_dof = std::isfinite(inputs.hd2d_dof_strength)
+        ? std::clamp(inputs.hd2d_dof_strength, kHd2dMinDofStrength, kHd2dMaxDofStrength)
+        : 0.0f;
+    const float safe_shadow = std::isfinite(inputs.hd2d_ground_shadow_strength)
+        ? std::clamp(inputs.hd2d_ground_shadow_strength, kHd2dMinGroundShadowStrength, kHd2dMaxGroundShadowStrength)
+        : 0.0f;
+
     std::uint8_t reason = 0u;
     if (!initialized_) {
         if (inputs.weather_kind_id != 0u) {
@@ -646,6 +661,10 @@ bool MatchReplayFxRecorder::record_if_triggered(
         if (inputs.custom_glsl_active || inputs.custom_glsl_revision != 0u) {
             reason |= kReplayFxReasonCustomGlslReload;
         }
+        if (inputs.hd2d_preset_id != 0u || inputs.hd2d_preset_custom ||
+            safe_tilt > 0.0001f || safe_dof > 0.0001f || safe_shadow > 0.0001f) {
+            reason |= kReplayFxReasonHd2dCameraChange;
+        }
     } else {
         if (inputs.weather_kind_id != prev_weather_kind_id_) {
             reason |= kReplayFxReasonWeatherChange;
@@ -653,6 +672,13 @@ bool MatchReplayFxRecorder::record_if_triggered(
         if (inputs.custom_glsl_revision != prev_custom_glsl_revision_ ||
             inputs.custom_glsl_active != prev_custom_glsl_active_) {
             reason |= kReplayFxReasonCustomGlslReload;
+        }
+        if (inputs.hd2d_preset_id != prev_hd2d_preset_id_ ||
+            inputs.hd2d_preset_custom != prev_hd2d_preset_custom_ ||
+            std::abs(safe_tilt - prev_hd2d_pitch_tilt_deg_) > 0.01f ||
+            std::abs(safe_dof - prev_hd2d_dof_strength_) > 0.005f ||
+            std::abs(safe_shadow - prev_hd2d_ground_shadow_strength_) > 0.005f) {
+            reason |= kReplayFxReasonHd2dCameraChange;
         }
     }
     if (inputs.boss_moment_triggered) {
@@ -666,6 +692,11 @@ bool MatchReplayFxRecorder::record_if_triggered(
     prev_weather_kind_id_ = inputs.weather_kind_id;
     prev_custom_glsl_active_ = inputs.custom_glsl_active;
     prev_custom_glsl_revision_ = inputs.custom_glsl_revision;
+    prev_hd2d_preset_id_ = inputs.hd2d_preset_id;
+    prev_hd2d_preset_custom_ = inputs.hd2d_preset_custom;
+    prev_hd2d_pitch_tilt_deg_ = safe_tilt;
+    prev_hd2d_dof_strength_ = safe_dof;
+    prev_hd2d_ground_shadow_strength_ = safe_shadow;
 
     if (reason == 0u) {
         return false;
@@ -678,11 +709,16 @@ bool MatchReplayFxRecorder::record_if_triggered(
     kf.camera_trauma = clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f);
     kf.ball_x = std::isfinite(inputs.ball_x) ? inputs.ball_x : 128.0f;
     kf.ball_y = std::isfinite(inputs.ball_y) ? inputs.ball_y : 120.0f;
+    kf.hd2d_pitch_tilt_deg = safe_tilt;
+    kf.hd2d_dof_strength = safe_dof;
+    kf.hd2d_ground_shadow_strength = safe_shadow;
     kf.weather_kind_id = inputs.weather_kind_id;
     kf.boss_archetype_id =
         inputs.boss_moment_triggered ? inputs.boss_archetype_id : kReplayFxBossArchetypeNone;
     kf.reason_mask = reason;
     kf.custom_glsl_active = inputs.custom_glsl_active;
+    kf.hd2d_preset_id = inputs.hd2d_preset_id;
+    kf.hd2d_preset_custom = inputs.hd2d_preset_custom;
 
     const std::size_t write_idx = (ring_head_ + ring_count_) % kReplayFxKeyframeCapacity;
     ring_[write_idx] = kf;
@@ -785,6 +821,16 @@ std::string serialize_replay_fx_keyframes_json_filtered(
         out += ",\"ball_x\":" + fmt_float(kf.ball_x);
         out += ",\"ball_y\":" + fmt_float(kf.ball_y);
         out += ",\"custom_glsl_active\":" + std::string(kf.custom_glsl_active ? "true" : "false");
+        const std::string_view hd2d_preset_lbl = kf.hd2d_preset_custom
+            ? std::string_view("custom")
+            : ((kf.hd2d_preset_id < kHd2dCameraPresetCount)
+                   ? hd2d_camera_preset_name(static_cast<Hd2dCameraPresetId>(kf.hd2d_preset_id))
+                   : std::string_view("classic_flat"));
+        out += ",\"hd2d_camera_preset\":\"";
+        out.append(hd2d_preset_lbl.data(), hd2d_preset_lbl.size());
+        out += "\",\"hd2d_pitch_tilt_deg\":" + fmt_float(kf.hd2d_pitch_tilt_deg);
+        out += ",\"hd2d_dof_strength\":" + fmt_float(kf.hd2d_dof_strength);
+        out += ",\"hd2d_ground_shadow_strength\":" + fmt_float(kf.hd2d_ground_shadow_strength);
         out += ",\"reasons\":[";
         bool first_reason = true;
         const auto append_reason = [&](std::uint8_t flag, std::string_view label) {
@@ -802,6 +848,7 @@ std::string serialize_replay_fx_keyframes_json_filtered(
         append_reason(kReplayFxReasonBossMoment, "boss_moment");
         append_reason(kReplayFxReasonCustomGlslReload, "custom_glsl_reload");
         append_reason(kReplayFxReasonMajorSimEvent, "major_sim_event");
+        append_reason(kReplayFxReasonHd2dCameraChange, "hd2d_camera_change");
         out += "]}";
     }
     out += "]}";

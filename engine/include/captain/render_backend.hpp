@@ -163,6 +163,15 @@ struct RenderBillboardShadowSpec {
     std::uint16_t sort_layer = 0u;
 };
 
+struct RenderHorizonFogColor {
+    float r = 0.76f;
+    float g = 0.84f;
+    float b = 0.94f;
+};
+
+RenderHorizonFogColor compute_hd2d_horizon_fog_color(
+    const EnvironmentLightingState& env) noexcept;
+
 RenderBillboardShadowSpec compute_hd2d_billboard_shadow(
     const RenderSpriteQuadPayload& quad,
     std::uint16_t sort_layer,

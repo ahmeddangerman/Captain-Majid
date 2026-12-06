@@ -860,7 +860,8 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                     true,
                     static_cast<std::uint8_t>(cmd.boss_moment.archetype),
                     false);
-            } else if (cmd.kind == SupervisoryCommandKind::trigger_weather) {
+            } else if (cmd.kind == SupervisoryCommandKind::trigger_weather ||
+                       cmd.kind == SupervisoryCommandKind::set_hd2d_camera) {
                 record_replay_fx_state(
                     last_replay_step_sequence_,
                     last_replay_progress_pct_,
@@ -1181,6 +1182,12 @@ void ClassicHostFoundationRuntime::record_replay_fx_state(
         inputs.ball_x = ball_tx->x;
         inputs.ball_y = ball_tx->y;
     }
+    const RenderPerspectiveCameraSpec& hd2d = ecs_.hd2d_camera();
+    inputs.hd2d_preset_id = static_cast<std::uint8_t>(ecs_.hd2d_camera_preset());
+    inputs.hd2d_preset_custom = ecs_.hd2d_camera_preset_is_custom();
+    inputs.hd2d_pitch_tilt_deg = hd2d.pitch_tilt_deg;
+    inputs.hd2d_dof_strength = hd2d.dof_strength;
+    inputs.hd2d_ground_shadow_strength = hd2d.ground_shadow_strength;
     (void)replay_fx_recorder_->record_if_triggered(inputs, !config_.original_rules_locked);
 }
 

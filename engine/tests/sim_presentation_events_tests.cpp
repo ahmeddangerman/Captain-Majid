@@ -491,6 +491,74 @@ void test_incremental_replay_fx_cursor_concatenation_and_range_parity() {
         "kind-filtered cursor pagination isolates boss_moment and custom_glsl_reload losslessly");
 }
 
+void test_sprint16_wave_c_hd2d_replay_keyframes_and_lockout() {
+    static_assert(std::is_trivially_copyable<ReplayFxKeyframe>::value,
+        "ReplayFxKeyframe must remain trivially copyable POD");
+    static_assert(sizeof(ReplayFxKeyframe) <= 64u,
+        "ReplayFxKeyframe must stay <= 64 bytes");
+
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 10u;
+    in.hd2d_preset_id = 1u; // hd2d_diorama
+    in.hd2d_preset_custom = false;
+    in.hd2d_pitch_tilt_deg = 22.0f;
+    in.hd2d_dof_strength = 0.45f;
+    in.hd2d_ground_shadow_strength = 0.72f;
+
+    // Classic Original (!allow_rebirth_fx) strictly bypasses HD-2D keyframe recording.
+    check(!rec->record_if_triggered(in, false) && rec->keyframe_count() == 0u,
+        "Sprint 16 C Classic Original strictly skips HD-2D replay keyframe recording");
+
+    // Quiet classic_flat baseline produces zero keyframes.
+    ReplayFxObserveInputs flat_in{};
+    flat_in.step_sequence = 11u;
+    check(!rec->record_if_triggered(flat_in, true) && rec->keyframe_count() == 0u,
+        "Sprint 16 C quiet classic_flat baseline records 0 keyframes");
+
+    // Transition to hd2d_diorama emits kReplayFxReasonHd2dCameraChange cleanly.
+    in.step_sequence = 20u;
+    check(rec->record_if_triggered(in, true) && rec->keyframe_count() == 1u,
+        "Sprint 16 C HD-2D preset transition records keyframe");
+    ReplayFxKeyframe kf1{};
+    check(rec->copy_keyframes(&kf1, 1u) == 1u &&
+          (kf1.reason_mask & kReplayFxReasonHd2dCameraChange) != 0u &&
+          kf1.hd2d_preset_id == 1u &&
+          !kf1.hd2d_preset_custom &&
+          std::abs(kf1.hd2d_pitch_tilt_deg - 22.0f) < 0.001f &&
+          std::abs(kf1.hd2d_dof_strength - 0.45f) < 0.001f &&
+          std::abs(kf1.hd2d_ground_shadow_strength - 0.72f) < 0.001f,
+        "Sprint 16 C ReplayFxKeyframe captures HD-2D preset, tilt, DoF, and shadow strength");
+
+    // Unchanged HD-2D frame must not duplicate keyframe.
+    in.step_sequence = 21u;
+    check(!rec->record_if_triggered(in, true) && rec->keyframe_count() == 1u,
+        "Sprint 16 C unchanged HD-2D state suppresses duplicate keyframe");
+
+    // Custom HD-2D tilt/DoF/shadow tweak triggers another keyframe marked custom.
+    in.step_sequence = 30u;
+    in.hd2d_preset_custom = true;
+    in.hd2d_pitch_tilt_deg = 26.5f;
+    in.hd2d_dof_strength = 0.60f;
+    in.hd2d_ground_shadow_strength = 0.88f;
+    check(rec->record_if_triggered(in, true) && rec->keyframe_count() == 2u,
+        "Sprint 16 C custom HD-2D camera tweak records second keyframe");
+
+    std::size_t filtered_count = 0u;
+    const std::string json = serialize_replay_fx_keyframes_json_filtered(
+        *rec, std::nullopt, kReplayFxKeyframeCapacity, &filtered_count,
+        std::nullopt, std::nullopt, kReplayFxReasonHd2dCameraChange);
+    const ClassicJsonParseResult parsed = parse_classic_json(json);
+    const ClassicJsonValue* arr = parsed.ok ? parsed.root.find("keyframes") : nullptr;
+    check(parsed.ok && filtered_count == 2u && arr != nullptr && arr->array_value.size() == 2u &&
+          arr->array_value[0].find("hd2d_camera_preset")->string_value == "hd2d_diorama" &&
+          arr->array_value[1].find("hd2d_camera_preset")->string_value == "custom" &&
+          std::abs(arr->array_value[1].find("hd2d_pitch_tilt_deg")->number_value - 26.5) < 0.01 &&
+          std::abs(arr->array_value[1].find("hd2d_dof_strength")->number_value - 0.60) < 0.01 &&
+          std::abs(arr->array_value[1].find("hd2d_ground_shadow_strength")->number_value - 0.88) < 0.01,
+        "Sprint 16 C filtered replay JSON serializes HD-2D preset and custom telemetry accurately");
+}
+
 } // namespace
 
 int main() {
@@ -501,6 +569,7 @@ int main() {
         test_match_replay_fx_recorder_ring_triggers_and_original_lock();
         test_serialize_replay_fx_keyframes_json_determinism();
         test_incremental_replay_fx_cursor_concatenation_and_range_parity();
+        test_sprint16_wave_c_hd2d_replay_keyframes_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

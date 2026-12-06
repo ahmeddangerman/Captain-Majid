@@ -4891,6 +4891,108 @@ void test_sprint16_wave_b_zone_presets_shadow_count_and_diff() {
     bridge.stop();
 }
 
+void test_sprint16_wave_c_hd2d_replay_keyframes_rpc_and_lockout() {
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_replay_fx_recorder(rec.get());
+
+    // Record classic_flat quiet baseline (0 keyframes) -> hd2d_diorama -> custom HD-2D tweak.
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 10u;
+    check(!rec->record_if_triggered(in, true),
+        "Sprint 16 C quiet baseline emits 0 keyframes");
+
+    in.step_sequence = 25u;
+    in.hd2d_preset_id = static_cast<std::uint8_t>(Hd2dCameraPresetId::hd2d_diorama);
+    in.hd2d_preset_custom = false;
+    in.hd2d_pitch_tilt_deg = 22.0f;
+    in.hd2d_dof_strength = 0.45f;
+    in.hd2d_ground_shadow_strength = 0.72f;
+    check(rec->record_if_triggered(in, true),
+        "Sprint 16 C hd2d_diorama transition records keyframe");
+
+    in.step_sequence = 40u;
+    in.weather_kind_id = 4u; // weather change without HD-2D change
+    check(rec->record_if_triggered(in, true),
+        "Sprint 16 C weather-only transition records non-HD2D keyframe");
+
+    in.step_sequence = 55u;
+    in.hd2d_preset_custom = true;
+    in.hd2d_pitch_tilt_deg = 30.0f;
+    in.hd2d_dof_strength = 0.70f;
+    in.hd2d_ground_shadow_strength = 0.90f;
+    check(rec->record_if_triggered(in, true),
+        "Sprint 16 C custom HD-2D camera transition records second HD-2D keyframe");
+
+    // 1. export_replay_fx_json with kind="hd2d_camera_change" isolates HD-2D transitions cleanly.
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_replay_fx_json\","
+        "\"params\":{\"kind\":\"hd2d_camera_change\"}}"));
+    const ClassicJsonValue* res_exp = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    check(res_exp != nullptr &&
+          res_exp->find("keyframe_count")->int_value == 2 &&
+          res_exp->find("total_buffered")->int_value == 3,
+        "Sprint 16 C export_replay_fx_json filters kind=hd2d_camera_change to 2 of 3 keyframes");
+
+    const ClassicJsonParseResult p_inner = parse_classic_json(res_exp->find("json")->string_value);
+    const ClassicJsonValue* arr_exp = p_inner.ok ? p_inner.root.find("keyframes") : nullptr;
+    check(arr_exp != nullptr && arr_exp->array_value.size() == 2u &&
+          arr_exp->array_value[0].find("sequence")->int_value == 25 &&
+          arr_exp->array_value[0].find("hd2d_camera_preset")->string_value == "hd2d_diorama" &&
+          arr_exp->array_value[1].find("sequence")->int_value == 55 &&
+          arr_exp->array_value[1].find("hd2d_camera_preset")->string_value == "custom" &&
+          std::abs(arr_exp->array_value[1].find("hd2d_pitch_tilt_deg")->number_value - 30.0) < 0.01 &&
+          std::abs(arr_exp->array_value[1].find("hd2d_dof_strength")->number_value - 0.70) < 0.01 &&
+          std::abs(arr_exp->array_value[1].find("hd2d_ground_shadow_strength")->number_value - 0.90) < 0.01,
+        "Sprint 16 C export_replay_fx_json serializes HD-2D preset, tilt, DoF, and shadow strength");
+
+    // 2. get_replay_fx_keyframes exposes identical HD-2D metadata + hd2d_camera_change reason.
+    const ClassicJsonParseResult p_get = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}"));
+    const ClassicJsonValue* res_get = p_get.ok ? p_get.root.find("result") : nullptr;
+    const ClassicJsonValue* arr_get = res_get != nullptr ? res_get->find("keyframes") : nullptr;
+    bool saw_hd2d_reason = false;
+    if (arr_get != nullptr && arr_get->array_value.size() == 3u) {
+        const ClassicJsonValue* reasons = arr_get->array_value[0].find("reasons");
+        if (reasons != nullptr) {
+            for (const auto& r : reasons->array_value) {
+                if (r.string_value == "hd2d_camera_change") {
+                    saw_hd2d_reason = true;
+                }
+            }
+        }
+    }
+    check(saw_hd2d_reason &&
+          arr_get != nullptr &&
+          arr_get->array_value[2].find("hd2d_camera_preset")->string_value == "custom",
+        "Sprint 16 C get_replay_fx_keyframes exposes hd2d_camera_change reason and preset fields");
+
+    // 3. Invalid filter kind returns -32602; Classic Original locks out set_hd2d_camera with -32001 & skips recording.
+    const ClassicJsonParseResult p_bad_kind = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"export_replay_fx_json\","
+        "\"params\":{\"kind\":\"nonexistent_kind\"}}"));
+    check(p_bad_kind.ok && p_bad_kind.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+        "Sprint 16 C export_replay_fx_json rejects invalid kind with -32602");
+
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock_cam = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"hd2d_diorama\"}}"));
+    ReplayFxObserveInputs locked_in{};
+    locked_in.step_sequence = 99u;
+    locked_in.hd2d_preset_id = static_cast<std::uint8_t>(Hd2dCameraPresetId::hd2d_night_rain);
+    locked_in.hd2d_pitch_tilt_deg = 25.0f;
+    check(p_lock_cam.ok &&
+          p_lock_cam.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut &&
+          !rec->record_if_triggered(locked_in, false) &&
+          rec->keyframe_count() == 3u,
+        "Sprint 16 C Classic Original locks set_hd2d_camera (-32001) and prevents HD-2D replay recording");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4939,6 +5041,7 @@ int main() {
         test_sprint15_wave_d_presets_and_event_trace_parity();
         test_sprint16_wave_a_preset_persistence_and_atomic_rollback();
         test_sprint16_wave_b_zone_presets_shadow_count_and_diff();
+        test_sprint16_wave_c_hd2d_replay_keyframes_rpc_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

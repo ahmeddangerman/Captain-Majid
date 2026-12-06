@@ -335,6 +335,7 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform float uHd2dDofFocalDistance = 180.0;\n"
             "uniform float uHd2dDofStrength = 0.0;\n"
             "uniform float uHd2dHorizonFogDensity = 0.0;\n"
+            "uniform vec3 uHd2dHorizonFogColor = vec3(0.76, 0.84, 0.94);\n"
             "uniform float uHd2dGroundShadowStrength = 0.0;\n\n" +
                 emit_hd2d_ground_shadow_shader_chunk());
     }
@@ -385,7 +386,7 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "    }\n"
             "    if (uHd2dHorizonFogDensity > 0.0001) {\n"
             "        float fogWeight = smoothstep(0.25, 1.0, uv.y) * clamp(uHd2dHorizonFogDensity, 0.0, 1.0) * 0.55;\n"
-            "        col = mix(col, vec3(0.76, 0.84, 0.94), fogWeight);\n"
+            "        col = mix(col, clamp(uHd2dHorizonFogColor, 0.0, 1.0), fogWeight);\n"
             "    }\n");
     }
     return src;
@@ -1254,6 +1255,13 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     set_opt_f("uHd2dDofFocalDistance", perspective_cam.dof_focal_distance);
     set_opt_f("uHd2dDofStrength", perspective_cam.dof_strength);
     set_opt_f("uHd2dHorizonFogDensity", perspective_cam.horizon_fog_density);
+    if (gl_.glGetUniformLocation && gl_.glUniform3f) {
+        const int fog_col_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dHorizonFogColor");
+        if (fog_col_loc >= 0) {
+            const RenderHorizonFogColor fog_rgb = compute_hd2d_horizon_fog_color(env);
+            gl_.glUniform3f(fog_col_loc, fog_rgb.r, fog_rgb.g, fog_rgb.b);
+        }
+    }
     set_opt_f("uHd2dGroundShadowStrength", perspective_cam.ground_shadow_strength);
     if (gl_.glGetUniformLocation && gl_.glUniform1i) {
         const int shadow_cnt_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dShadowCount");

@@ -6110,6 +6110,301 @@ void test_sprint16_wave_b_presets_shadows_bloom_30k() {
               << "\n";
 }
 
+void test_sprint16_wave_c_replay_keyframes_and_fog_tint_30k() {
+    struct Sprint16COutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t hd2d_kf_total = 0u;
+        std::uint64_t fog_checksum = 0u;
+        std::uint64_t shadow_total = 0u;
+        std::array<char, 17> digest_hex{};
+        bool rpc_and_fog_ok = false;
+    };
+
+    auto run_s16c_30k = [&]() -> Sprint16COutcome {
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        check(rt->initialize(cfg), "Sprint 16 C runtime initializes cleanly");
+
+        auto sw_be = std::make_unique<SoftwareRenderBackend>();
+        check(sw_be->initialize(128, 128, ClassicPixelFormat::rgba8888),
+            "Sprint 16 C SW backend initializes cleanly");
+
+        for (EntityId pid = 1u; pid <= 12u; ++pid) {
+            const float px = 24.0f + static_cast<float>((pid * 17u) % 200u);
+            const float py = 36.0f + static_cast<float>((pid * 29u) % 168u);
+            rt->ecs().transforms().upsert(pid, Transform2D{px, py, 1.0f, 1.0f, 0.0f, 2u});
+            rt->ecs().sprites().upsert(pid, SpriteQuad{
+                pid, 12.0f, 14.0f, 6.0f, 7.0f, 0xFFE0A040u, static_cast<std::uint8_t>(pid & 1u), false, false, true});
+        }
+        rt->ecs().transforms().upsert(kBallEntityId, Transform2D{128.0f, 120.0f, 1.0f, 1.0f, 0.0f, 3u});
+        rt->ecs().sprites().upsert(kBallEntityId, SpriteQuad{
+            99u, 8.0f, 8.0f, 4.0f, 4.0f, 0xFFFFFFFFu, 0u, false, false, true});
+
+        const std::string pack = R"({
+            "schema_version": 1,
+            "hd2d_camera_preset": "hd2d_diorama",
+            "ambient_rig": "daylight",
+            "rules": [
+                {
+                    "id": "s16c_duel",
+                    "event_kind": "special_shot_launch",
+                    "cooldown_frames": 18,
+                    "priority": 40,
+                    "archetype": "overdrive_aura",
+                    "ambient_rig": "sunset_amber",
+                    "morph_frames": 8,
+                    "hd2d_camera_preset": "hd2d_duel_closeup",
+                    "hd2d_morph_frames": 8
+                },
+                {
+                    "id": "s16c_whistle",
+                    "event_kind": "halftime_or_fulltime_whistle",
+                    "cooldown_frames": 18,
+                    "priority": 20,
+                    "archetype": "floodlight_surge",
+                    "ambient_rig": "floodlight_night",
+                    "morph_frames": 8,
+                    "hd2d_camera_preset": "hd2d_diorama",
+                    "hd2d_morph_frames": 8
+                }
+            ],
+            "pitch_zones": [
+                {
+                    "id": "s16c_overcast_zone",
+                    "min_x": 160,
+                    "max_x": 255,
+                    "min_y": 24,
+                    "max_y": 216,
+                    "cooldown_frames": 12,
+                    "archetype": "stadium_rain",
+                    "ambient_rig": "overcast_fog",
+                    "morph_frames": 6,
+                    "hd2d_camera_preset": "hd2d_night_rain",
+                    "hd2d_morph_frames": 6
+                }
+            ]
+        })";
+        auto rules = std::make_unique<std::array<agy::BossEventRule, agy::kMaxBossEventRules>>();
+        std::size_t rcount = 0u;
+        auto zones = std::make_unique<agy::PitchTriggerZoneTable>();
+        std::string perr;
+        check(agy::parse_boss_event_rules_json(pack, *rules, rcount, nullptr, nullptr, zones.get(), nullptr, perr),
+            "Sprint 16 C rule/zone rig+HD2D pack parses cleanly");
+        (void)rt->boss_event_dispatcher().set_rules(rules->data(), rcount);
+        rt->boss_event_dispatcher().set_pitch_zones(*zones);
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+
+        std::array<RenderBillboardShadowSpec, kMaxGpuBillboardShadows> shadows{};
+        std::size_t shadow_cnt = 0u;
+
+        // Warmup all 4 (last_sequence % 4) spotlight/aura slots, rules, and zones.
+        for (std::uint64_t w = 1u; w <= 240u; ++w) {
+            st->last_sequence = w;
+            const std::uint64_t slot = (w - 1u) % 60u;
+            const bool fire_shot = (w <= 120u) ? ((w % 2u) == 0u) : ((w % 2u) == 1u);
+            if (fire_shot && slot < 20u) {
+                st->session.phase = FieldSessionPhase::shot_flight_pending;
+                st->session.special_move_context = sm;
+            } else {
+                st->session.phase = FieldSessionPhase::field;
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (slot >= 20u && slot < 40u) ? 200u : 80u;
+            st->session.current.field.ball_y = 110u;
+            if (slot == 45u || slot == 46u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((w / 60u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 128, 128);
+            (void)sw_be->execute_base_geometry_sorted_hd2d(
+                cmds, rt->ecs().hd2d_camera(), shadows.data(), shadows.size(), shadow_cnt, true);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.special_move_context.reset();
+        rt->boss_event_dispatcher().reset();
+
+        std::uint64_t shadow_total = 0u;
+        std::uint64_t fog_checksum = 14695981039346656037ull;
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30600u; ++f) {
+            st->last_sequence = 400u + f;
+            const std::uint64_t slot = (f - 1u) % 60u;
+            if (slot == 0u) {
+                st->session.phase = FieldSessionPhase::shot_flight_pending;
+                st->session.special_move_context = sm;
+            } else {
+                st->session.phase = FieldSessionPhase::field;
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (slot == 25u) ? 200u : 80u;
+            st->session.current.field.ball_y = 110u;
+            if (slot == 45u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((f / 60u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 128, 128);
+            (void)sw_be->execute_base_geometry_sorted_hd2d(
+                cmds, rt->ecs().hd2d_camera(), shadows.data(), shadows.size(), shadow_cnt, true);
+            shadow_total += shadow_cnt;
+            const RenderHorizonFogColor fog = compute_hd2d_horizon_fog_color(rt->ecs().active_environment_lighting());
+            const std::uint64_t q =
+                (static_cast<std::uint64_t>(std::lround(fog.r * 1000.0f)) << 32u) ^
+                (static_cast<std::uint64_t>(std::lround(fog.g * 1000.0f)) << 16u) ^
+                static_cast<std::uint64_t>(std::lround(fog.b * 1000.0f));
+            fog_checksum = (fog_checksum ^ q) * 1099511628211ull;
+
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        // Post-soak: verify export_replay_fx_json HD-2D keyframe filtering, rendered SW fog tint,
+        // and SupervisoryCommand set_hd2d_camera -> poll_supervisory_commands -> replay_fx_recorder integration.
+        auto bridge = std::make_unique<SupervisoryBridge>(static_cast<std::uint16_t>(0u), false);
+        bridge->set_presentation_ecs(&rt->ecs());
+        bridge->set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge->set_replay_fx_recorder(&rt->replay_fx_recorder());
+
+        const ClassicJsonParseResult p_exp = parse_classic_json(bridge->process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_replay_fx_json\","
+            "\"params\":{\"kind\":\"hd2d_camera_change\",\"limit\":16}}"));
+        const ClassicJsonValue* exp_res = p_exp.ok ? p_exp.root.find("result") : nullptr;
+        const ClassicJsonParseResult p_inner =
+            (exp_res != nullptr && exp_res->find("json") != nullptr)
+                ? parse_classic_json(exp_res->find("json")->string_value)
+                : ClassicJsonParseResult{};
+        const ClassicJsonValue* kf_arr = p_inner.ok ? p_inner.root.find("keyframes") : nullptr;
+
+        auto render_sw_rig_top = [&](AmbientLightRigPresetId rig_id) {
+            const AmbientLightRigPreset rig = make_ambient_light_rig_preset(rig_id);
+            EnvironmentLightingState env{};
+            env.ambient_r = rig.ambient_r;
+            env.ambient_g = rig.ambient_g;
+            env.ambient_b = rig.ambient_b;
+            env.ambient_intensity = rig.ambient_intensity;
+            env.desaturate = rig.desaturate;
+            RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+            cam.dof_strength = 0.0f;
+            cam.ground_shadow_strength = 0.0f;
+            cam.horizon_fog_density = 0.55f;
+            rt->begin_frame();
+            RenderCommandList c(rt->frame_scratch());
+            c.push_clear(ClassicRgbaColor{60u, 110u, 60u, 255u});
+            c.push_environment_lighting(env);
+            c.push_perspective_camera(cam);
+            check(sw_be->execute(c) && sw_be->present_surface() != nullptr,
+                "Sprint 16 C post-soak SW rig fog renders");
+            const ClassicRgbaColor top_px = sw_be->present_surface()->get_pixel(64, 4);
+            rt->end_frame(60.0);
+            return top_px;
+        };
+        const ClassicRgbaColor px_sunset = render_sw_rig_top(AmbientLightRigPresetId::sunset_amber);
+        const ClassicRgbaColor px_night = render_sw_rig_top(AmbientLightRigPresetId::floodlight_night);
+
+        bool rpc_cmd_recorded = false;
+        {
+            auto rt_rpc = std::make_unique<ClassicHostFoundationRuntime>();
+            ClassicFoundationHostConfig cfg_rpc{};
+            cfg_rpc.renderer_mode = ClassicFoundationRendererMode::sw;
+            cfg_rpc.original_rules_locked = false;
+            cfg_rpc.supervisory_port = static_cast<std::uint16_t>(0u);
+            check(rt_rpc->initialize(cfg_rpc) && rt_rpc->supervisory_bridge() != nullptr,
+                "Sprint 16 C runtime with supervisory bridge initializes");
+            const std::string rpc_rsp = rt_rpc->supervisory_bridge()->process_json_rpc_line(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\","
+                "\"params\":{\"preset\":\"hd2d_broadcast\"}}");
+            check(rpc_rsp.find("\"accepted\":true") != std::string::npos,
+                "Sprint 16 C set_hd2d_camera command queued");
+            auto st_rpc = std::make_unique<MatchRuntimeState>();
+            st_rpc->last_sequence = 7u;
+            st_rpc->session.phase = FieldSessionPhase::field;
+            MatchStepResult step_rpc{};
+            rt_rpc->begin_frame();
+            (void)rt_rpc->poll_supervisory();
+            rt_rpc->consume_match_step(*st_rpc, step_rpc, nullptr, true, 1.0f / 60.0f, false);
+            rt_rpc->end_frame(60.0);
+            rpc_cmd_recorded = rt_rpc->replay_fx_recorder().keyframe_count() >= 1u &&
+                rt_rpc->ecs().hd2d_camera_preset() == Hd2dCameraPresetId::hd2d_broadcast;
+            rt_rpc->shutdown();
+        }
+
+        const agy::BossScriptHooksTelemetry hook_tel = rt->boss_event_dispatcher().telemetry();
+        auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
+            *st, rt->frame_scratch(), rt->persistent_arena(), rt->ecs(), sw_be.get(),
+            rt->active_shader(), 60.0, false,
+            nullptr, nullptr, nullptr, nullptr, &hook_tel));
+
+        Sprint16COutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.hd2d_kf_total = rt->replay_fx_recorder().total_recorded();
+        out.fog_checksum = fog_checksum;
+        out.shadow_total = shadow_total;
+        out.digest_hex = snap->arena_telemetry.fx_scene_digest;
+        out.rpc_and_fog_ok =
+            kf_arr != nullptr && !kf_arr->array_value.empty() &&
+            kf_arr->array_value[0].find("hd2d_camera_preset") != nullptr &&
+            px_sunset.r > px_sunset.b &&
+            px_night.b > px_night.r &&
+            rpc_cmd_recorded;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint16COutcome c1 = run_s16c_30k();
+    const Sprint16COutcome c2 = run_s16c_30k();
+    check(c1.allocs == 0u && c2.allocs == 0u,
+        "Sprint 16 Wave C 30.6k soak executes strictly 0 heap allocations");
+    check(c1.rpc_and_fog_ok && c2.rpc_and_fog_ok &&
+          c1.hd2d_kf_total > 0u &&
+          c1.hd2d_kf_total == c2.hd2d_kf_total &&
+          c1.fog_checksum == c2.fog_checksum &&
+          c1.shadow_total > 0u &&
+          c1.shadow_total == c2.shadow_total &&
+          c1.digest_hex == c2.digest_hex,
+        "Sprint 16 Wave C 30.6k soak yields bit-identical HD-2D keyframes, fog checksum, shadows, and digest");
+
+    std::cout << "[BENCH_SPRINT16_C_30K] run1_us=" << c1.elapsed_us
+              << " run2_us=" << c2.elapsed_us
+              << " allocs=" << c1.allocs
+              << " hd2d_kf=" << c1.hd2d_kf_total
+              << " fog_hash=" << std::hex << c1.fog_checksum << std::dec
+              << " shadows=" << c1.shadow_total
+              << " digest=" << c1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -6147,6 +6442,7 @@ int main() {
         test_sprint15_wave_d_full_stack_30k();
         test_sprint16_wave_a_preset_and_shadow_30k();
         test_sprint16_wave_b_presets_shadows_bloom_30k();
+        test_sprint16_wave_c_replay_keyframes_and_fog_tint_30k();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

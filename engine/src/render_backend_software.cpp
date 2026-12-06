@@ -213,6 +213,27 @@ void insertion_sort_hd2d_sprites(
 
 } // namespace
 
+RenderHorizonFogColor compute_hd2d_horizon_fog_color(
+    const EnvironmentLightingState& env) noexcept {
+    auto clamp01_f = [](float v) noexcept -> float {
+        return std::isfinite(v) ? std::max(0.0f, std::min(1.0f, v)) : 0.0f;
+    };
+    const float ar = std::isfinite(env.ambient_r) ? std::max(0.0f, std::min(1.5f, env.ambient_r)) : 1.0f;
+    const float ag = std::isfinite(env.ambient_g) ? std::max(0.0f, std::min(1.5f, env.ambient_g)) : 1.0f;
+    const float ab = std::isfinite(env.ambient_b) ? std::max(0.0f, std::min(1.5f, env.ambient_b)) : 1.0f;
+    float r = clamp01_f(0.76f * ar);
+    float g = clamp01_f(0.84f * ag);
+    float b = clamp01_f(0.94f * ab);
+    if (env.desaturate > 0.001f && std::isfinite(env.desaturate)) {
+        const float d = clamp01_f(env.desaturate) * 0.65f;
+        const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        r = r + (luma - r) * d;
+        g = g + (luma - g) * d;
+        b = b + (luma - b) * d;
+    }
+    return RenderHorizonFogColor{clamp01_f(r), clamp01_f(g), clamp01_f(b)};
+}
+
 RenderBillboardShadowSpec compute_hd2d_billboard_shadow(
     const RenderSpriteQuadPayload& quad,
     std::uint16_t sort_layer,
@@ -652,6 +673,7 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
     std::size_t particle_count,
     float cam_x,
     float cam_y) {
+    const bool need_horizon_fog = last_perspective_camera_.horizon_fog_density > 0.0001f;
     const bool need_env_pass =
         std::abs(env.ambient_r - 1.0f) > 0.001f ||
         std::abs(env.ambient_g - 1.0f) > 0.001f ||
@@ -662,6 +684,7 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
         env.desaturate > 0.001f ||
         env.chromatic_pulse > 0.001f ||
         env.contrast_boost > 0.001f ||
+        need_horizon_fog ||
         light_count > 0u ||
         spot_light_count > 0u;
 
@@ -671,6 +694,10 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
         const float amb_r = env.ambient_r * env.ambient_intensity;
         const float amb_g = env.ambient_g * env.ambient_intensity;
         const float amb_b = env.ambient_b * env.ambient_intensity;
+        const RenderHorizonFogColor fog_rgb = compute_hd2d_horizon_fog_color(env);
+        const float fog_density = need_horizon_fog
+            ? std::max(0.0f, std::min(1.0f, last_perspective_camera_.horizon_fog_density))
+            : 0.0f;
         const bool do_chromatic =
             env.chromatic_pulse > 0.001f &&
             width_ > 4 &&
@@ -678,6 +705,10 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
 
         for (int y = 0; y < height_; ++y) {
             const float ny = (static_cast<float>(y) + 0.5f) * inv_h - 0.5f;
+            const float uv_y_top = 1.0f - (static_cast<float>(y) + 0.5f) * inv_h;
+            const float fog_t = std::max(0.0f, std::min(1.0f, (uv_y_top - 0.25f) / 0.75f));
+            const float fog_smooth = fog_t * fog_t * (3.0f - 2.0f * fog_t);
+            const float fog_w = need_horizon_fog ? (fog_smooth * fog_density * 0.55f) : 0.0f;
             if (do_chromatic) {
                 for (int sx = 0; sx < width_; ++sx) {
                     lighting_row_scratch_[static_cast<std::size_t>(sx)] = surface_.get_pixel(sx, y);
@@ -785,6 +816,12 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
                     r = r * (1.0f - fa) + env.flash_r * 255.0f * fa;
                     g = g * (1.0f - fa) + env.flash_g * 255.0f * fa;
                     b = b * (1.0f - fa) + env.flash_b * 255.0f * fa;
+                }
+
+                if (fog_w > 0.0001f) {
+                    r = r * (1.0f - fog_w) + (fog_rgb.r * 255.0f) * fog_w;
+                    g = g * (1.0f - fog_w) + (fog_rgb.g * 255.0f) * fog_w;
+                    b = b * (1.0f - fog_w) + (fog_rgb.b * 255.0f) * fog_w;
                 }
 
                 surface_.set_pixel(x, y, ClassicRgbaColor{clamp_u8(r), clamp_u8(g), clamp_u8(b), px.a});

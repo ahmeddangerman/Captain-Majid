@@ -1418,6 +1418,65 @@ void test_real_hardware_gpu_opengl33_if_available() {
                   gpu.last_hd2d_shadow_count() == 0u &&
                   gpu.present_surface()->pixels == px_flat,
                 "real GPU restores crt_scanlines + classic_flat with 0 shadows and byte-identical pixels");
+
+            // Sprint 16 Wave C: Live GL 3.3 Core HD-2D horizon fog ambient-rig tint + zero-cost bypass.
+            check(gpu.set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel)),
+                "real GPU switches back to crisp_pixel for Sprint 16 Wave C fog test");
+            auto render_horizon_fog_rig = [&](AmbientLightRigPresetId rig_id, float fog_density) -> ClassicRgbaColor {
+                const AmbientLightRigPreset rig = make_ambient_light_rig_preset(rig_id);
+                EnvironmentLightingState env{};
+                env.ambient_r = rig.ambient_r;
+                env.ambient_g = rig.ambient_g;
+                env.ambient_b = rig.ambient_b;
+                env.ambient_intensity = rig.ambient_intensity;
+                env.desaturate = rig.desaturate;
+
+                RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+                cam.dof_strength = 0.0f;
+                cam.ground_shadow_strength = 0.0f;
+                cam.horizon_fog_density = fog_density;
+
+                scratch.begin_frame();
+                RenderCommandList cmds_fog(scratch);
+                cmds_fog.push_clear(ClassicRgbaColor{60u, 110u, 60u, 255u});
+                cmds_fog.push_environment_lighting(env);
+                cmds_fog.push_perspective_camera(cam);
+                check(gpu.execute(cmds_fog) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                    "real GPU executes Sprint 16 C HD-2D horizon fog rig frame cleanly");
+                return gpu.present_surface()->get_pixel(64, 4);
+            };
+
+            const ClassicRgbaColor px_fog_day = render_horizon_fog_rig(AmbientLightRigPresetId::daylight, 0.55f);
+            const ClassicRgbaColor px_fog_night = render_horizon_fog_rig(AmbientLightRigPresetId::floodlight_night, 0.55f);
+            const ClassicRgbaColor px_fog_sunset = render_horizon_fog_rig(AmbientLightRigPresetId::sunset_amber, 0.55f);
+            const ClassicRgbaColor px_fog_overcast = render_horizon_fog_rig(AmbientLightRigPresetId::overcast_fog, 0.55f);
+            const ClassicRgbaColor px_fog_zero = render_horizon_fog_rig(AmbientLightRigPresetId::sunset_amber, 0.0f);
+            const ClassicRgbaColor px_fog_flat_clear = [&]() {
+                EnvironmentLightingState env{};
+                const AmbientLightRigPreset rig = make_ambient_light_rig_preset(AmbientLightRigPresetId::sunset_amber);
+                env.ambient_r = rig.ambient_r;
+                env.ambient_g = rig.ambient_g;
+                env.ambient_b = rig.ambient_b;
+                env.ambient_intensity = rig.ambient_intensity;
+                env.desaturate = rig.desaturate;
+                scratch.begin_frame();
+                RenderCommandList cmds_clear(scratch);
+                cmds_clear.push_clear(ClassicRgbaColor{60u, 110u, 60u, 255u});
+                cmds_clear.push_environment_lighting(env);
+                check(gpu.execute(cmds_clear) && gpu.last_gl_error() == 0u,
+                    "real GPU executes classic_flat baseline for Sprint 16 C fog bypass check");
+                return gpu.present_surface()->get_pixel(64, 4);
+            }();
+            check(px_fog_day.b > px_fog_day.r &&
+                  px_fog_night.b > px_fog_night.r &&
+                  px_fog_night.r < px_fog_day.r &&
+                  px_fog_sunset.r > px_fog_sunset.b &&
+                  px_fog_sunset.r > px_fog_night.r &&
+                  std::abs(static_cast<int>(px_fog_overcast.r) - static_cast<int>(px_fog_overcast.b)) < 35 &&
+                  px_fog_zero.r == px_fog_flat_clear.r &&
+                  px_fog_zero.g == px_fog_flat_clear.g &&
+                  px_fog_zero.b == px_fog_flat_clear.b,
+                "real GPU modulates HD-2D horizon fog from ambient rig (night/sunset/overcast) and bypasses at zero density");
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -1862,6 +1921,82 @@ void test_sprint16_wave_b_shadow_count_and_shader_coexistence() {
     scratch.end_frame();
 }
 
+void test_sprint16_wave_c_horizon_fog_ambient_rig_tint() {
+    auto make_env_for_rig = [](AmbientLightRigPresetId id) {
+        const AmbientLightRigPreset rig = make_ambient_light_rig_preset(id);
+        EnvironmentLightingState env{};
+        env.ambient_r = rig.ambient_r;
+        env.ambient_g = rig.ambient_g;
+        env.ambient_b = rig.ambient_b;
+        env.ambient_intensity = rig.ambient_intensity;
+        env.desaturate = rig.desaturate;
+        return env;
+    };
+
+    const RenderHorizonFogColor c_day = compute_hd2d_horizon_fog_color(make_env_for_rig(AmbientLightRigPresetId::daylight));
+    const RenderHorizonFogColor c_night = compute_hd2d_horizon_fog_color(make_env_for_rig(AmbientLightRigPresetId::floodlight_night));
+    const RenderHorizonFogColor c_sunset = compute_hd2d_horizon_fog_color(make_env_for_rig(AmbientLightRigPresetId::sunset_amber));
+    const RenderHorizonFogColor c_overcast = compute_hd2d_horizon_fog_color(make_env_for_rig(AmbientLightRigPresetId::overcast_fog));
+    check(std::abs(c_day.r - 0.76f) < 0.001f &&
+          std::abs(c_day.g - 0.84f) < 0.001f &&
+          std::abs(c_day.b - 0.94f) < 0.001f &&
+          c_night.b > c_night.r &&
+          c_night.r < c_day.r &&
+          c_sunset.r > c_sunset.b &&
+          c_overcast.r < c_day.r &&
+          c_overcast.b < c_day.b &&
+          std::abs(c_overcast.r - c_overcast.g) < 0.12f &&
+          std::abs(c_overcast.b - c_overcast.g) < 0.12f,
+        "compute_hd2d_horizon_fog_color derives accurate daylight/night/sunset/overcast fog tints");
+
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 16 C SW and GL33 fallback backends initialize cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    auto eval_top_row = [&](IRenderBackend& be, AmbientLightRigPresetId rig_id, float fog_density, bool push_cam) {
+        const EnvironmentLightingState env = make_env_for_rig(rig_id);
+        RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+        cam.dof_strength = 0.0f;
+        cam.ground_shadow_strength = 0.0f;
+        cam.horizon_fog_density = fog_density;
+
+        scratch.begin_frame();
+        RenderCommandList cmds(scratch);
+        cmds.push_clear(ClassicRgbaColor{60u, 110u, 60u, 255u});
+        cmds.push_environment_lighting(env);
+        if (push_cam) {
+            cmds.push_perspective_camera(cam);
+        }
+        check(be.execute(cmds) && be.present_surface() != nullptr,
+            "Sprint 16 C backend horizon fog frame executes");
+        const std::vector<std::uint8_t> px = be.present_surface()->pixels;
+        scratch.end_frame();
+        return std::pair<ClassicRgbaColor, std::vector<std::uint8_t>>{
+            be.present_surface()->get_pixel(64, 4), px};
+    };
+
+    for (IRenderBackend* be : {static_cast<IRenderBackend*>(sw.get()), static_cast<IRenderBackend*>(gl_fallback.get())}) {
+        const auto [px_day, buf_day] = eval_top_row(*be, AmbientLightRigPresetId::daylight, 0.55f, true);
+        const auto [px_night, buf_night] = eval_top_row(*be, AmbientLightRigPresetId::floodlight_night, 0.55f, true);
+        const auto [px_sunset, buf_sunset] = eval_top_row(*be, AmbientLightRigPresetId::sunset_amber, 0.55f, true);
+        const auto [px_zero, buf_zero] = eval_top_row(*be, AmbientLightRigPresetId::sunset_amber, 0.0f, true);
+        const auto [px_flat, buf_flat] = eval_top_row(*be, AmbientLightRigPresetId::sunset_amber, 0.0f, false);
+        (void)px_day;
+        (void)buf_day;
+        (void)buf_night;
+        (void)buf_sunset;
+        (void)px_zero;
+        (void)px_flat;
+        check(px_night.b > px_night.r &&
+              px_sunset.r > px_sunset.b &&
+              buf_zero == buf_flat,
+            "Sprint 16 C SW and GL33 fallback render rig-tinted horizon fog and preserve bit-exact 2D zero-fog parity");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1876,6 +2011,7 @@ int main() {
         test_sprint14_wave_d_hd2d_camera_command_2d_identity_and_gl33_parity();
         test_sprint16_wave_a_billboard_shadow_and_y_depth_order();
         test_sprint16_wave_b_shadow_count_and_shader_coexistence();
+        test_sprint16_wave_c_horizon_fog_ambient_rig_tint();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

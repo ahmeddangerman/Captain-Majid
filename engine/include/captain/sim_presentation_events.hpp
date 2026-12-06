@@ -146,6 +146,7 @@ inline constexpr std::uint8_t kReplayFxReasonWeatherChange = 1u << 0u;
 inline constexpr std::uint8_t kReplayFxReasonBossMoment = 1u << 1u;
 inline constexpr std::uint8_t kReplayFxReasonCustomGlslReload = 1u << 2u;
 inline constexpr std::uint8_t kReplayFxReasonMajorSimEvent = 1u << 3u;
+inline constexpr std::uint8_t kReplayFxReasonHd2dCameraChange = 1u << 4u;
 
 inline constexpr std::uint8_t kReplayFxBossArchetypeNone = 0xFFu;
 
@@ -158,10 +159,15 @@ struct ReplayFxKeyframe {
     float camera_trauma = 0.0f;
     float ball_x = 128.0f;
     float ball_y = 120.0f;
+    float hd2d_pitch_tilt_deg = 0.0f;
+    float hd2d_dof_strength = 0.0f;
+    float hd2d_ground_shadow_strength = 0.0f;
     std::uint8_t weather_kind_id = 0u;
     std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
     std::uint8_t reason_mask = 0u;
     bool custom_glsl_active = false;
+    std::uint8_t hd2d_preset_id = 0u;
+    bool hd2d_preset_custom = false;
 };
 
 struct ReplayFxObserveInputs {
@@ -177,6 +183,11 @@ struct ReplayFxObserveInputs {
     float camera_trauma = 0.0f;
     float ball_x = 128.0f;
     float ball_y = 120.0f;
+    std::uint8_t hd2d_preset_id = 0u;
+    bool hd2d_preset_custom = false;
+    float hd2d_pitch_tilt_deg = 0.0f;
+    float hd2d_dof_strength = 0.0f;
+    float hd2d_ground_shadow_strength = 0.0f;
 };
 
 // Fixed-capacity (128-slot), heap-allocation-free presentation keyframe recorder
@@ -211,6 +222,11 @@ private:
     std::uint8_t prev_weather_kind_id_ = 0u;
     bool prev_custom_glsl_active_ = false;
     std::uint32_t prev_custom_glsl_revision_ = 0u;
+    std::uint8_t prev_hd2d_preset_id_ = 0u;
+    bool prev_hd2d_preset_custom_ = false;
+    float prev_hd2d_pitch_tilt_deg_ = 0.0f;
+    float prev_hd2d_dof_strength_ = 0.0f;
+    float prev_hd2d_ground_shadow_strength_ = 0.0f;
 };
 
 std::string serialize_replay_fx_keyframes_json(
