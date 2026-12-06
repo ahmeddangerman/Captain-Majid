@@ -114,6 +114,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--goal-foul-batch") {
         return captain::research::run_foul_and_clock_pack_batch("goalfoul", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--prepared-keeper-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("preparedkeeper", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--stunned-keeper-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("stunnedkeeper", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--capture-clearance-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("captureclearance", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--special-selection-batch") {
         return captain::research::run_special_selection_batch(argv[2]);
     }

@@ -22,8 +22,10 @@
 #include "captain/contact_prelude.hpp"
 #include "captain/kickoff_formation.hpp"
 #include "captain/boundary_restart_content.hpp"
+#include "captain/capture_clearance.hpp"
 #include "captain/foul_wall_session.hpp"
 #include "captain/goal_foul_session.hpp"
+#include "captain/prepared_keeper.hpp"
 #include "captain/shot_content.hpp"
 
 #include <array>
@@ -1010,6 +1012,102 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
                 } else {
                     return 1;
                 }
+            } catch (const std::invalid_argument&) {
+                std::cout << "reject\n";
+            }
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "preparedkeeper") {
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 15> v{};
+            std::string token;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                const std::uint32_t max_val = (i == 2u || i == 9u) ? 65535u : 255u;
+                if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return 1;
+            }
+            if (stream >> token) return 1;
+            try {
+                const auto side = static_cast<std::uint8_t>(v[0]);
+                const auto keeper_id = static_cast<std::uint8_t>(side ^ 11u);
+                captain::PreparedKeeperInput in{};
+                in.player = {keeper_id, static_cast<std::uint8_t>(v[1]),
+                    static_cast<std::uint8_t>(v[2] & 255u), static_cast<std::uint8_t>(v[2] >> 8u),
+                    static_cast<std::uint8_t>(v[3])};
+                in.side = side;
+                in.defense_action = static_cast<std::uint8_t>(v[4]);
+                in.defense_subtype = static_cast<std::uint8_t>(v[5]);
+                in.attack_action = static_cast<std::uint8_t>(v[6]);
+                in.attack_subtype = static_cast<std::uint8_t>(v[7]);
+                in.incoming_energy_carry = v[8] != 0u;
+                in.comparison.incoming_power = static_cast<std::uint16_t>(v[9]);
+                in.comparison.roll = {0u, static_cast<std::uint8_t>(v[10]), static_cast<std::uint8_t>(v[11]),
+                    content->keeper_range, content->keeper_offset, false, false, 3u, keeper_id, in.defense_subtype};
+                in.comparison.critical_threshold = 243u;
+                in.comparison.stored_timer = static_cast<std::uint8_t>(v[12]);
+                in.comparison.elapsed = static_cast<std::uint8_t>(v[13]);
+                in.comparison.stored_penalty = static_cast<std::uint8_t>(v[14]);
+                in.comparison.thresholds = content->keeper_thresholds;
+
+                const auto res = captain::prepare_goalkeeper(in, content->goalkeepers, content->keeper);
+                std::cout << static_cast<unsigned>(res.profile.profile_id) << ' '
+                          << static_cast<unsigned>(res.preparation.skill_selector) << ' '
+                          << static_cast<unsigned>(res.preparation.base_strength) << ' '
+                          << static_cast<unsigned>(res.preparation.stamina_cost) << ' '
+                          << static_cast<unsigned>(res.energy.stamina) << ' '
+                          << (res.energy.weakened ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(res.comparison.base) << ' '
+                          << static_cast<unsigned>(res.comparison.strength) << ' '
+                          << static_cast<unsigned>(res.comparison.score) << ' '
+                          << static_cast<unsigned>(res.comparison.result_code) << ' '
+                          << static_cast<unsigned>(res.comparison.subtype) << ' '
+                          << (res.comparison.special ? 1u : 0u) << '\n';
+            } catch (const std::invalid_argument&) {
+                std::cout << "reject\n";
+            }
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "stunnedkeeper") {
+        if (!content->stunned_keeper_thresholds || !content->direct_keeper_flow ||
+            !content->direct_keeper_flow->dribble_result_thresholds) return 2;
+        const auto stunned_th = (*content->stunned_keeper_thresholds)[0];
+        const auto& dth = *content->direct_keeper_flow->dribble_result_thresholds;
+        const std::array<std::uint8_t, 4> direct_cuts{dth[0], dth[1], dth[2], 0u};
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 1> v{};
+            if (!read_fields(stream, v)) return 1;
+            const auto r1 = static_cast<std::uint8_t>(v[0]);
+            const unsigned stunned_res = r1 < stunned_th ? 1u : 0u;
+            const unsigned direct_res = captain::classify_score(r1, direct_cuts);
+            std::cout << stunned_res << ' ' << direct_res << '\n';
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "captureclearance") {
+        if (!content->capture_clearance) return 2;
+        auto field = std::make_unique<captain::FieldPhaseState>();
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 4> v{};
+            if (!read_fields(stream, v)) return 1;
+            *field = captain::FieldPhaseState{};
+            field->side = static_cast<std::uint8_t>(v[0]);
+            field->ball_x = static_cast<std::uint8_t>(v[1]);
+            field->ball_y = static_cast<std::uint8_t>(v[2]);
+            field->random_first = static_cast<std::uint8_t>(v[3]);
+            try {
+                captain::apply_capture_clearance_placement(*field, *content->capture_clearance);
+                std::cout << static_cast<unsigned>(field->side) << ' '
+                          << static_cast<unsigned>(field->ball_x) << ' '
+                          << static_cast<unsigned>(field->ball_y) << ' '
+                          << static_cast<unsigned>(field->ball_cell) << ' '
+                          << static_cast<unsigned>(content->capture_clearance->distance_adjustment) << '\n';
             } catch (const std::invalid_argument&) {
                 std::cout << "reject\n";
             }

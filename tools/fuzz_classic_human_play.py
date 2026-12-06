@@ -2693,6 +2693,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_shot_and_duel_timings_original.py",
             "check_restarts_and_formations_original.py",
             "check_cards_clock_and_conditions_original.py",
+            "check_keeper_clearance_and_flow_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
