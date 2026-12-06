@@ -4238,6 +4238,14 @@ class _MockSupervisoryRpcServer:
             "shadow_softness": 0.0,
             "ambient_contrast": 1.0,
         }
+        self.sprite_rim = {
+            "intensity": 0.0,
+            "thickness_px": 1.5,
+            "r": 1.0,
+            "g": 0.92,
+            "b": 0.72,
+            "angle_deg": 45.0,
+        }
         self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
         self.replay_fx_hd2d_kfs: list[dict] = []
         self.ambient_rig_transitions = 2
@@ -4276,6 +4284,7 @@ class _MockSupervisoryRpcServer:
                 "cam": [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
                 "ambient_rig": self._current_ambient_rig()["id"],
                 "hd2d": self.hd2d_camera,
+                "sprite_rim": self.sprite_rim,
                 "hd2d_preset": self._current_hd2d_preset_label(),
             },
             sort_keys=True,
@@ -4483,6 +4492,11 @@ class _MockSupervisoryRpcServer:
             )
             snap["hd2d_camera_preset"] = self._current_hd2d_preset_label()
             snap["hd2d_shadow_count"] = self._current_hd2d_shadow_count()
+            snap["sprite_rim"] = (
+                {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
+                if self.original_rules_locked
+                else dict(self.sprite_rim)
+            )
             snap["hd2d_camera_morph"] = (
                 {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                 if self.original_rules_locked
@@ -4786,6 +4800,11 @@ class _MockSupervisoryRpcServer:
                                         ),
                                         "hd2d_camera_preset": self._current_hd2d_preset_label(),
                                         "hd2d_shadow_count": self._current_hd2d_shadow_count(),
+                                        "sprite_rim": (
+                                            {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
+                                            if self.original_rules_locked
+                                            else dict(self.sprite_rim)
+                                        ),
                                         "hd2d_camera_morph": (
                                             {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                             if self.original_rules_locked
@@ -4953,6 +4972,11 @@ class _MockSupervisoryRpcServer:
                                     else dict(self.hd2d_camera_morph)
                                 )
                                 cur_hd2d_preset = self._current_hd2d_preset_label()
+                                cur_rim = (
+                                    {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
+                                    if self.original_rules_locked
+                                    else dict(self.sprite_rim)
+                                )
                                 payload = json.dumps({
                                     "schema_version": 1,
                                     "rules": [],
@@ -4967,6 +4991,7 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera": cur_hd2d,
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
+                                    "sprite_rim": cur_rim,
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                     "schema_version": 1,
@@ -4977,6 +5002,7 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera": cur_hd2d,
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
+                                    "sprite_rim": cur_rim,
                                     "json": payload,
                                 }}
                         elif method in ("export_replay_fx_json", "export_replay_fx"):
@@ -5163,6 +5189,17 @@ class _MockSupervisoryRpcServer:
                                         self.hd2d_camera = next_imp_hd
                                     elif imp_preset_hd is not None:
                                         self.hd2d_camera = imp_preset_hd
+                                    if isinstance(doc.get("sprite_rim"), dict):
+                                        self.sprite_rim = {
+                                            "intensity": float(doc["sprite_rim"].get("intensity", 0.0)),
+                                            "thickness_px": float(doc["sprite_rim"].get("thickness_px", 1.5)),
+                                            "r": float(doc["sprite_rim"].get("r", 1.0)),
+                                            "g": float(doc["sprite_rim"].get("g", 0.92)),
+                                            "b": float(doc["sprite_rim"].get("b", 0.72)),
+                                            "angle_deg": float(doc["sprite_rim"].get("angle_deg", 45.0)),
+                                        }
+                                    else:
+                                        self.sprite_rim = {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
                                     resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                         "accepted": True,
                                         "rules_count": len(doc.get("rules") or []),
@@ -5373,6 +5410,18 @@ class _MockSupervisoryRpcServer:
                                             conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                                             continue
                                         live_d = self._fx_scene_digest()
+                                        live_rim = {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0} if self.original_rules_locked else dict(self.sprite_rim)
+                                        cand_rim = dict(live_rim)
+                                        if "sprite_rim" in doc_sc and isinstance(doc_sc["sprite_rim"], dict):
+                                            sr_sc = doc_sc["sprite_rim"]
+                                            cand_rim = {
+                                                "intensity": float(sr_sc.get("intensity", 0.0)),
+                                                "thickness_px": float(sr_sc.get("thickness_px", 1.5)),
+                                                "r": float(sr_sc.get("r", 1.0)),
+                                                "g": float(sr_sc.get("g", 0.92)),
+                                                "b": float(sr_sc.get("b", 0.72)),
+                                                "angle_deg": float(sr_sc.get("angle_deg", 45.0)),
+                                            }
                                         cand_mat = json.dumps({
                                             "weather": cand_weather,
                                             "render_layers": cand_rl,
@@ -5382,6 +5431,7 @@ class _MockSupervisoryRpcServer:
                                             "cam": [False, 1.0, 0.0, 0.0] if self.original_rules_locked else [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
                                             "ambient_rig": cand_rig["id"],
                                             "hd2d": cand_hd2d,
+                                            "sprite_rim": cand_rim,
                                             "hd2d_morph": cand_hd2d_morph,
                                             "zones": cand_zones,
                                             "rules": cand_rules,
@@ -5411,7 +5461,11 @@ class _MockSupervisoryRpcServer:
                                             or int(cand_hd2d_morph["remaining_frames"]) != int(live_hd2d_morph["remaining_frames"])
                                             or int(cand_hd2d_morph["total_frames"]) != int(live_hd2d_morph["total_frames"])
                                         )
-                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch
+                                        sprite_rim_ch = any(
+                                            abs(float(cand_rim[k]) - float(live_rim[k])) > 1e-4
+                                            for k in ("intensity", "thickness_px", "r", "g", "b", "angle_deg")
+                                        )
+                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch
                                         cand_d = live_d if not any_ch else hashlib.sha1(cand_mat.encode("utf-8")).hexdigest()[:16]
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "schema_version": 1,
@@ -5435,6 +5489,7 @@ class _MockSupervisoryRpcServer:
                                             "hd2d_camera_changed": hd2d_ch,
                                             "hd2d_camera_preset_changed": hd2d_preset_ch,
                                             "hd2d_camera_morph_changed": hd2d_morph_ch,
+                                            "sprite_rim_changed": sprite_rim_ch,
                                         }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
@@ -5787,16 +5842,17 @@ class _MockSupervisoryRpcServer:
                                         "shadow_softness": (0.0, 1.0),
                                         "ambient_contrast": (0.5, 1.5),
                                     }
-                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames", "preset"})
-                                    provided_hd = [k for k in (set(hd_bounds.keys()) | {"preset"}) if k in params]
+                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames", "preset", "sprite_rim"})
+                                    provided_hd = [k for k in (set(hd_bounds.keys()) | {"preset", "sprite_rim"}) if k in params]
                                     hd_err = ""
                                     if unknown_hd:
                                         hd_err = f"Unknown set_hd2d_camera parameter: {sorted(unknown_hd)[0]}"
                                     elif not provided_hd:
-                                        hd_err = "set_hd2d_camera requires preset or at least one camera parameter"
+                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, or at least one camera parameter"
                                     has_hd_preset = False
                                     preset_str = "classic_flat"
                                     next_hd = dict(self.hd2d_camera)
+                                    next_rim = dict(self.sprite_rim)
                                     if not hd_err and "preset" in params:
                                         pv = params["preset"]
                                         if not isinstance(pv, str) or pv not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
@@ -5814,6 +5870,28 @@ class _MockSupervisoryRpcServer:
                                                     hd_err = "Invalid set_hd2d_camera parameters"
                                                     break
                                                 next_hd[k] = float(v)
+                                    if not hd_err and "sprite_rim" in params:
+                                        rv = params["sprite_rim"]
+                                        rim_b = {
+                                            "intensity": (0.0, 1.0),
+                                            "thickness_px": (0.5, 4.0),
+                                            "r": (0.0, 1.0),
+                                            "g": (0.0, 1.0),
+                                            "b": (0.0, 1.0),
+                                            "angle_deg": (0.0, 360.0),
+                                        }
+                                        if not isinstance(rv, dict) or not rv:
+                                            hd_err = "Invalid set_hd2d_camera sprite_rim (expected non-empty object)"
+                                        elif set(rv.keys()) - set(rim_b.keys()):
+                                            hd_err = f"Unknown sprite_rim parameter: {sorted(set(rv.keys()) - set(rim_b.keys()))[0]}"
+                                        else:
+                                            for rk, (rlo, rhi) in rim_b.items():
+                                                if rk in rv:
+                                                    val = rv[rk]
+                                                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or not (rlo <= float(val) <= rhi):
+                                                        hd_err = f"Invalid sprite_rim parameter {rk}"
+                                                        break
+                                                    next_rim[rk] = float(val)
                                     eff_hd2d_morph = 0
                                     if not hd_err and "morph_frames" in params:
                                         mf_hd = params["morph_frames"]
@@ -5839,12 +5917,14 @@ class _MockSupervisoryRpcServer:
                                                 "accepted": False,
                                                 "dry_run": True,
                                                 "hd2d_camera": next_hd,
+                                                "sprite_rim": next_rim,
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
                                                 dr_res["preset"] = preset_str
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": dr_res}
                                         else:
+                                            self.sprite_rim = next_rim
                                             if eff_hd2d_morph == 0:
                                                 self.hd2d_camera = next_hd
                                                 self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
@@ -5858,6 +5938,7 @@ class _MockSupervisoryRpcServer:
                                             ok_res = {
                                                 "accepted": True,
                                                 "hd2d_camera": next_hd,
+                                                "sprite_rim": next_rim,
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
@@ -5922,6 +6003,14 @@ class _MockSupervisoryRpcServer:
                                         "ground_shadow_strength": 0.0,
                                         "shadow_softness": 0.0,
                                         "ambient_contrast": 1.0,
+                                    }
+                                    self.sprite_rim = {
+                                        "intensity": 0.0,
+                                        "thickness_px": 1.5,
+                                        "r": 1.0,
+                                        "g": 0.92,
+                                        "b": 0.72,
+                                        "angle_deg": 45.0,
                                     }
                                     self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                     self.ambient_rig_override = None
@@ -12093,6 +12182,93 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
+            srv_orig.close()
+            srv.close()
+
+    def test_qt_sprint10_wave_d_sprite_rim_look_and_reset_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            self.assertAlmostEqual(sw.rim_intensity_spin.value(), 0.0, places=2)
+            self.assertAlmostEqual(sw.rim_thickness_spin.value(), 1.5, places=2)
+            self.assertAlmostEqual(sw.rim_angle_spin.value(), 45.0, places=1)
+
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                sw.client.set_hd2d_camera(
+                    sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "r": 1.0, "g": 0.85, "b": 0.40, "angle_deg": 120.0},
+                    dry_run=True,
+                )
+            self.assertEqual(lock_ctx.exception.code, -32001)
+            sw.disconnect_client()
+
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            sw.rim_intensity_spin.setValue(0.65)
+            sw.rim_thickness_spin.setValue(2.5)
+            sw.rim_angle_spin.setValue(120.0)
+            sw.rim_r_spin.setValue(1.0)
+            sw.rim_g_spin.setValue(0.85)
+            sw.rim_b_spin.setValue(0.40)
+            res = sw.apply_hd2d_camera(morph_frames=0)
+            self.assertIsNotNone(res)
+            self.assertAlmostEqual(srv.sprite_rim["intensity"], 0.65, places=2)
+            self.assertAlmostEqual(srv.sprite_rim["thickness_px"], 2.5, places=2)
+            self.assertAlmostEqual(srv.sprite_rim["angle_deg"], 120.0, places=1)
+            self.assertIn("rim=0.65(px=2.5@120deg)", sw.hd2d_camera_label.text())
+            self.assertIn("rim=0.65@120", sw.ecs_inspector_label.text())
+            self.assertIn("sprite_rim:", sw.ecs_inspector_label.toolTip())
+
+            look = sw.current_hd2d_look_payload()
+            self.assertAlmostEqual(look["sprite_rim"]["intensity"], 0.65, places=2)
+            self.assertAlmostEqual(look["sprite_rim"]["angle_deg"], 120.0, places=1)
+
+            bad_rim = sw.import_hd2d_look_json('{"schema_version": 1, "sprite_rim": {"thickness_px": 9.0}}')
+            self.assertFalse(bad_rim["ok"])
+            self.assertEqual(bad_rim.get("code"), -32602)
+            self.assertAlmostEqual(sw.rim_thickness_spin.value(), 2.5, places=2)
+            self.assertAlmostEqual(srv.sprite_rim["thickness_px"], 2.5, places=2)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                lp = Path(tmp) / "look_17b_rim.json"
+                sw.save_hd2d_look_json_to_path(lp)
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                self.assertAlmostEqual(sw.rim_intensity_spin.value(), 0.0, places=2)
+                self.assertAlmostEqual(srv.sprite_rim["intensity"], 0.0, places=2)
+                imp = sw.import_hd2d_look_json(lp)
+                self.assertTrue(imp["ok"])
+                self.assertAlmostEqual(srv.sprite_rim["intensity"], 0.65, places=2)
+                self.assertAlmostEqual(srv.sprite_rim["thickness_px"], 2.5, places=2)
+                self.assertAlmostEqual(srv.sprite_rim["angle_deg"], 120.0, places=1)
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertAlmostEqual(sw.rim_intensity_spin.value(), 0.0, places=2)
             srv_orig.close()
             srv.close()
 

@@ -16225,6 +16225,7 @@ class LiveEngineSupervisorClient:
         ground_shadow_strength: float | None = None,
         shadow_softness: float | None = None,
         ambient_contrast: float | None = None,
+        sprite_rim: dict[str, Any] | None = None,
         morph_frames: int | None = None,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16245,6 +16246,8 @@ class LiveEngineSupervisorClient:
         ):
             if v is not None:
                 params[k] = float(v)
+        if sprite_rim is not None:
+            params["sprite_rim"] = dict(sprite_rim)
         if morph_frames is not None:
             params["morph_frames"] = int(morph_frames)
         return self._call_mutation_rpc("set_hd2d_camera", params, dry_run=dry_run, timeout=timeout)
@@ -25363,6 +25366,18 @@ def _qt_types():
             self.hd2d_shadow_softness_spin.setToolTip("HD-2D ground shadow softness penumbra (0..1)")
             self.hd2d_ambient_contrast_spin = self._make_float_spin(0.5, 1.5, 1.0, 0.02)
             self.hd2d_ambient_contrast_spin.setToolTip("HD-2D ambient sprite/pitch contrast (0.5..1.5)")
+            self.rim_intensity_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            self.rim_intensity_spin.setToolTip("Sprite rim-light intensity (0..1; 0 = off)")
+            self.rim_thickness_spin = self._make_float_spin(0.5, 4.0, 1.5, 0.1)
+            self.rim_thickness_spin.setToolTip("Sprite rim-light thickness in pixels (0.5..4.0)")
+            self.rim_angle_spin = self._make_float_spin(0.0, 360.0, 45.0, 15.0)
+            self.rim_angle_spin.setToolTip("Sprite rim-light direction angle in degrees (0..360)")
+            self.rim_r_spin = self._make_float_spin(0.0, 1.0, 1.0, 0.05)
+            self.rim_r_spin.setToolTip("Sprite rim-light red channel (0..1)")
+            self.rim_g_spin = self._make_float_spin(0.0, 1.0, 0.92, 0.05)
+            self.rim_g_spin.setToolTip("Sprite rim-light green channel (0..1)")
+            self.rim_b_spin = self._make_float_spin(0.0, 1.0, 0.72, 0.05)
+            self.rim_b_spin.setToolTip("Sprite rim-light blue channel (0..1)")
             self.hd2d_morph_frames_spin = QSpinBox()
             self.hd2d_morph_frames_spin.setRange(0, 300)
             self.hd2d_morph_frames_spin.setValue(0)
@@ -25398,14 +25413,22 @@ def _qt_types():
             cam_grid.addWidget(QLabel("Soft / Contrast"), 6, 0)
             cam_grid.addWidget(self.hd2d_shadow_softness_spin, 6, 1)
             cam_grid.addWidget(self.hd2d_ambient_contrast_spin, 6, 2)
-            cam_grid.addWidget(QLabel("HD2D Preset"), 7, 0)
-            cam_grid.addWidget(self.hd2d_preset_combo, 7, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Rim Int/Px/Deg"), 7, 0)
+            cam_grid.addWidget(self.rim_intensity_spin, 7, 1)
+            cam_grid.addWidget(self.rim_thickness_spin, 7, 2)
+            cam_grid.addWidget(self.rim_angle_spin, 7, 3)
+            cam_grid.addWidget(QLabel("Rim RGB"), 8, 0)
+            cam_grid.addWidget(self.rim_r_spin, 8, 1)
+            cam_grid.addWidget(self.rim_g_spin, 8, 2)
+            cam_grid.addWidget(self.rim_b_spin, 8, 3)
+            cam_grid.addWidget(QLabel("HD2D Preset"), 9, 0)
+            cam_grid.addWidget(self.hd2d_preset_combo, 9, 1, 1, 3)
             cam_look_row = QHBoxLayout()
             cam_look_row.addWidget(self.copy_hd2d_look_button)
             cam_look_row.addWidget(self.save_hd2d_look_button)
             cam_look_row.addWidget(self.import_hd2d_look_button)
-            cam_grid.addWidget(QLabel("Look Preset JSON"), 8, 0)
-            cam_grid.addLayout(cam_look_row, 8, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Look Preset JSON"), 10, 0)
+            cam_grid.addLayout(cam_look_row, 10, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -25840,6 +25863,7 @@ def _qt_types():
             self.health_summary_label.setToolTip("")
             self._set_camera_inputs(1.0, 0.0, 0.0)
             self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
+            self._set_sprite_rim_inputs(None)
             self.hd2d_morph_frames_spin.setValue(0)
             self.zone_attach_hd2d_check.setChecked(False)
             self.zone_hd2d_preset_combo.setCurrentIndex(0)
@@ -26008,6 +26032,7 @@ def _qt_types():
                 snap.get("hd2d_camera_morph") if isinstance(snap.get("hd2d_camera_morph"), dict) else None,
                 snap.get("hd2d_camera_preset") if isinstance(snap.get("hd2d_camera_preset"), str) else None,
                 snap.get("hd2d_shadow_count") if isinstance(snap.get("hd2d_shadow_count"), (int, float)) and not isinstance(snap.get("hd2d_shadow_count"), bool) else None,
+                snap.get("sprite_rim") if isinstance(snap.get("sprite_rim"), dict) else None,
             )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
@@ -26261,6 +26286,43 @@ def _qt_types():
                 and abs(self.hd2d_ground_shadow_spin.value() - float(spec["ground_shadow_strength"])) <= 1e-3
                 and abs(self.hd2d_shadow_softness_spin.value() - float(spec.get("shadow_softness", 0.0))) <= 1e-3
                 and abs(self.hd2d_ambient_contrast_spin.value() - float(spec.get("ambient_contrast", 1.0))) <= 1e-3
+            )
+
+        def _set_sprite_rim_inputs(self, rim: dict[str, Any] | None) -> None:
+            src = rim if isinstance(rim, dict) else {}
+            vals = (
+                (self.rim_intensity_spin, float(src.get("intensity", 0.0) or 0.0)),
+                (self.rim_thickness_spin, float(src.get("thickness_px", 1.5) or 1.5)),
+                (self.rim_angle_spin, float(src.get("angle_deg", 45.0) or 45.0)),
+                (self.rim_r_spin, float(src.get("r", 1.0) if "r" in src else 1.0)),
+                (self.rim_g_spin, float(src.get("g", 0.92) if "g" in src else 0.92)),
+                (self.rim_b_spin, float(src.get("b", 0.72) if "b" in src else 0.72)),
+            )
+            for spin, val in vals:
+                spin.blockSignals(True)
+                try:
+                    spin.setValue(val)
+                finally:
+                    spin.blockSignals(False)
+
+        def _sprite_rim_from_spins(self) -> dict[str, float]:
+            return {
+                "intensity": round(float(self.rim_intensity_spin.value()), 4),
+                "thickness_px": round(float(self.rim_thickness_spin.value()), 4),
+                "r": round(float(self.rim_r_spin.value()), 4),
+                "g": round(float(self.rim_g_spin.value()), 4),
+                "b": round(float(self.rim_b_spin.value()), 4),
+                "angle_deg": round(float(self.rim_angle_spin.value()), 4),
+            }
+
+        def _sprite_rim_spins_are_default(self) -> bool:
+            return (
+                abs(self.rim_intensity_spin.value() - 0.0) <= 1e-4
+                and abs(self.rim_thickness_spin.value() - 1.5) <= 1e-3
+                and abs(self.rim_angle_spin.value() - 45.0) <= 1e-2
+                and abs(self.rim_r_spin.value() - 1.0) <= 1e-3
+                and abs(self.rim_g_spin.value() - 0.92) <= 1e-3
+                and abs(self.rim_b_spin.value() - 0.72) <= 1e-3
             )
 
         def _on_zoom_slider_changed(self, value: int) -> None:
@@ -26522,6 +26584,16 @@ def _qt_types():
                 )
             )
             hd2d_shadow_src = int(hd2d_shadow_raw) if hd2d_shadow_raw is not None else None
+            rim_src = (
+                ecs_sum.get("sprite_rim")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("sprite_rim"), dict)
+                else (
+                    self._last_telemetry_snap.get("sprite_rim")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("sprite_rim"), dict)
+                    else None
+                )
+            )
             if hd2d_src is not None:
                 hd_active = bool(hd2d_src.get("active", False))
                 hd_preset_seg = (
@@ -26535,15 +26607,22 @@ def _qt_types():
                     if ("shadow_softness" in hd2d_src or "ambient_contrast" in hd2d_src)
                     else ""
                 )
+                hd_rim_seg = (
+                    f" rim={float(rim_src.get('intensity', 0.0) or 0.0):.2f}@{float(rim_src.get('angle_deg', 45.0) or 45.0):.0f}"
+                    if isinstance(rim_src, dict)
+                    else ""
+                )
                 parts.append(
                     f"HD2D: active={'true' if hd_active else 'false'}"
                     f" tilt={float(hd2d_src.get('pitch_tilt_deg', 0.0) or 0.0):.1f}"
                     f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
                     f" fog={float(hd2d_src.get('horizon_fog_density', 0.0) or 0.0):.2f}"
                     f" shadow={float(hd2d_src.get('ground_shadow_strength', 0.0) or 0.0):.2f}"
-                    f"{hd_lookdev_seg}{hd_preset_seg}{hd_shadow_seg}"
+                    f"{hd_lookdev_seg}{hd_rim_seg}{hd_preset_seg}{hd_shadow_seg}"
                 )
                 tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
+            if isinstance(rim_src, dict):
+                tooltip_parts.append(f"sprite_rim: {json.dumps(rim_src, sort_keys=True)}")
             if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
                 tooltip_parts.append(f"hd2d_camera_preset: {hd2d_preset_src.strip()}")
             if hd2d_shadow_src is not None:
@@ -26571,9 +26650,9 @@ def _qt_types():
                 tooltip_parts.append(
                     f"replay_hd2d_changes: {hd_chg} | latest_replay_hd2d: {json.dumps(latest_r, sort_keys=True)}"
                 )
-            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None:
-                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src)
-            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None:
+            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None:
+                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src, rim_src)
+            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None:
                 exp_tips: list[str] = []
                 if isinstance(ar_src, dict):
                     exp_tips.append(f"ambient_rig={ar_src.get('id', 'daylight')}")
@@ -26586,6 +26665,8 @@ def _qt_types():
                     exp_tips.append(f"hd2d_camera_preset={hd2d_preset_src.strip()}")
                 if hd2d_shadow_src is not None:
                     exp_tips.append(f"Shadows={hd2d_shadow_src}")
+                if isinstance(rim_src, dict):
+                    exp_tips.append(f"rim={float(rim_src.get('intensity', 0.0) or 0.0):.2f}@{float(rim_src.get('angle_deg', 45.0) or 45.0):.0f}")
                 if isinstance(hd2d_morph_src, dict):
                     exp_tips.append(
                         f"hd2d_camera_morph=active:{bool(hd2d_morph_src.get('active', False))}"
@@ -26639,6 +26720,7 @@ def _qt_types():
             hd_morph: dict[str, Any] | None = None,
             hd_preset: str | None = None,
             hd_shadow_count: int | None = None,
+            sprite_rim: dict[str, Any] | None = None,
         ) -> None:
             preset_suffix = (
                 f" | preset={hd_preset.strip()}"
@@ -26650,6 +26732,13 @@ def _qt_types():
                 if isinstance(hd_shadow_count, (int, float)) and not isinstance(hd_shadow_count, bool)
                 else ""
             )
+            rim_suffix = (
+                f" | rim={float(sprite_rim.get('intensity', 0.0) or 0.0):.2f}"
+                f"(px={float(sprite_rim.get('thickness_px', 1.5) or 1.5):.1f}"
+                f"@{float(sprite_rim.get('angle_deg', 45.0) or 45.0):.0f}deg)"
+                if isinstance(sprite_rim, dict)
+                else ""
+            )
             if not isinstance(hd, dict):
                 if isinstance(hd_morph, dict):
                     m_active = bool(hd_morph.get("active", False))
@@ -26657,11 +26746,11 @@ def _qt_types():
                     m_tot = int(hd_morph.get("total_frames", 0) or 0)
                     m_pct = float(hd_morph.get("progress_pct", 0.0) or 0.0)
                     self.hd2d_camera_label.setText(
-                        f"HD2D Camera: -{preset_suffix} | morph=active:{'true' if m_active else 'false'} "
+                        f"HD2D Camera: -{rim_suffix}{preset_suffix} | morph=active:{'true' if m_active else 'false'} "
                         f"{m_rem}/{m_tot} ({m_pct:.1f}%){shadow_suffix}"
                     )
                 else:
-                    self.hd2d_camera_label.setText(f"HD2D Camera: - (legacy telemetry){shadow_suffix}")
+                    self.hd2d_camera_label.setText(f"HD2D Camera: - (legacy telemetry){rim_suffix}{shadow_suffix}")
                 return
             active = bool(hd.get("active", False))
             tilt = float(hd.get("pitch_tilt_deg", 0.0) or 0.0)
@@ -26691,7 +26780,7 @@ def _qt_types():
                 f"HD2D Camera: active={'true' if active else 'false'} | "
                 f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
                 f"dof_dist={dist:.0f} | dof={strength:.2f} | fog={fog:.2f} | shadow={shadow:.2f}"
-                f"{lookdev_suffix}{preset_suffix}{morph_suffix}{shadow_suffix}"
+                f"{lookdev_suffix}{rim_suffix}{preset_suffix}{morph_suffix}{shadow_suffix}"
             )
 
         def _update_shader_uniforms_label(self) -> None:
@@ -27462,11 +27551,13 @@ def _qt_types():
             ground_shadow_strength: float | None = None,
             shadow_softness: float | None = None,
             ambient_contrast: float | None = None,
+            sprite_rim: dict[str, Any] | None = None,
             morph_frames: int | None = None,
             dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             eff_morph = self.hd2d_morph_frames_spin.value() if morph_frames is None else int(morph_frames)
+            eff_rim: dict[str, Any] | None = dict(sprite_rim) if isinstance(sprite_rim, dict) else None
             if preset is not None:
                 eff_preset = str(preset).strip() or None
                 eff_tilt = float(pitch_tilt_deg) if pitch_tilt_deg is not None else None
@@ -27516,6 +27607,8 @@ def _qt_types():
                     eff_shd = self.hd2d_ground_shadow_spin.value() if ground_shadow_strength is None else float(ground_shadow_strength)
                     eff_soft = self.hd2d_shadow_softness_spin.value() if shadow_softness is None else float(shadow_softness)
                     eff_con = self.hd2d_ambient_contrast_spin.value() if ambient_contrast is None else float(ambient_contrast)
+                if eff_rim is None and not self._sprite_rim_spins_are_default():
+                    eff_rim = self._sprite_rim_from_spins()
             res = self._run_mutation(
                 "set_hd2d_camera",
                 lambda: self.client.set_hd2d_camera(
@@ -27529,6 +27622,7 @@ def _qt_types():
                     ground_shadow_strength=eff_shd,
                     shadow_softness=eff_soft,
                     ambient_contrast=eff_con,
+                    sprite_rim=eff_rim,
                     morph_frames=eff_morph if (eff_morph != 0 or morph_frames is not None) else None,
                     dry_run=True if eff_dry else None,
                 ),
@@ -27599,6 +27693,7 @@ def _qt_types():
                 "ground_shadow_strength": round(float(self.hd2d_ground_shadow_spin.value()), 4),
                 "shadow_softness": round(float(self.hd2d_shadow_softness_spin.value()), 4),
                 "ambient_contrast": round(float(self.hd2d_ambient_contrast_spin.value()), 4),
+                "sprite_rim": self._sprite_rim_from_spins(),
                 "morph_frames": int(self.hd2d_morph_frames_spin.value()),
             }
 
@@ -27649,7 +27744,7 @@ def _qt_types():
                 "shadow_softness": (0.0, 1.0),
                 "ambient_contrast": (0.5, 1.5),
             }
-            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames"}
+            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim"}
             unknown = sorted(set(raw_obj.keys()) - allowed_keys)
             if unknown:
                 return None, f"Unknown HD-2D Look JSON key(s): {', '.join(unknown)}"
@@ -27679,8 +27774,41 @@ def _qt_types():
                         return None, f"HD-2D Look JSON '{k}'={fval} out of bounds ({lo}..{hi})"
                     parsed[k] = fval
                     has_numeric = True
-            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS):
+            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS) and "sprite_rim" not in raw_obj:
                 return None, "HD-2D Look JSON requires a named preset or camera parameter fields"
+            rim_bounds: dict[str, tuple[float, float]] = {
+                "intensity": (0.0, 1.0),
+                "thickness_px": (0.5, 4.0),
+                "r": (0.0, 1.0),
+                "g": (0.0, 1.0),
+                "b": (0.0, 1.0),
+                "angle_deg": (0.0, 360.0),
+            }
+            rim_parsed: dict[str, float] = {
+                "intensity": 0.0,
+                "thickness_px": 1.5,
+                "r": 1.0,
+                "g": 0.92,
+                "b": 0.72,
+                "angle_deg": 45.0,
+            }
+            if "sprite_rim" in raw_obj and raw_obj["sprite_rim"] is not None:
+                rv = raw_obj["sprite_rim"]
+                if not isinstance(rv, dict) or not rv:
+                    return None, "HD-2D Look JSON 'sprite_rim' must be a non-empty object"
+                bad_rim = sorted(set(rv.keys()) - set(rim_bounds.keys()))
+                if bad_rim:
+                    return None, f"Unknown HD-2D Look JSON sprite_rim key(s): {', '.join(bad_rim)}"
+                for rk, (rlo, rhi) in rim_bounds.items():
+                    if rk in rv:
+                        rval = rv[rk]
+                        if isinstance(rval, bool) or not isinstance(rval, (int, float)) or not math.isfinite(float(rval)):
+                            return None, f"HD-2D Look JSON sprite_rim '{rk}' must be a finite number"
+                        fr = float(rval)
+                        if not (rlo <= fr <= rhi):
+                            return None, f"HD-2D Look JSON sprite_rim '{rk}'={fr} out of bounds ({rlo}..{rhi})"
+                        rim_parsed[rk] = fr
+            parsed["sprite_rim"] = rim_parsed
             mf = raw_obj.get("morph_frames", 0)
             if isinstance(mf, bool) or not isinstance(mf, int) or not (0 <= mf <= 300):
                 return None, "HD-2D Look JSON 'morph_frames' must be an integer in 0..300"
@@ -27740,6 +27868,7 @@ def _qt_types():
                 ground_shadow_strength=float(parsed["ground_shadow_strength"]),
                 shadow_softness=float(parsed["shadow_softness"]),
                 ambient_contrast=float(parsed["ambient_contrast"]),
+                sprite_rim=dict(parsed["sprite_rim"]),
                 morph_frames=int(parsed["morph_frames"]),
                 dry_run=eff_dry,
             )
@@ -27766,6 +27895,7 @@ def _qt_types():
                     spin.setValue(float(parsed[key]))
                 finally:
                     spin.blockSignals(False)
+            self._set_sprite_rim_inputs(parsed["sprite_rim"])
             self.hd2d_morph_frames_spin.setValue(int(parsed["morph_frames"]))
             self.status_label.setText(
                 f"Imported HD-2D Look JSON (preset={parsed['preset']}, tilt={parsed['pitch_tilt_deg']:.1f}, morph={parsed['morph_frames']}f)"
@@ -28034,6 +28164,7 @@ def _qt_types():
                     "hd2d_camera_changed",
                     "hd2d_camera_preset_changed",
                     "hd2d_camera_morph_changed",
+                    "sprite_rim_changed",
                 )
                 if bool(res.get(k, False))
             ]
@@ -28233,6 +28364,7 @@ def _qt_types():
                 self.last_boss_banner = None
                 self._set_camera_inputs(1.0, 0.0, 0.0)
                 self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
+                self._set_sprite_rim_inputs(None)
                 self.hd2d_morph_frames_spin.setValue(0)
                 self.zone_attach_hd2d_check.setChecked(False)
                 self.zone_hd2d_preset_combo.setCurrentIndex(0)

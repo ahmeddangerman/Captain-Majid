@@ -484,6 +484,7 @@ def verify_live_host(
             ("hd2d_camera_preset_dry_run_original_lockout", lambda: client.set_hd2d_camera(preset="hd2d_diorama", dry_run=True)),
             ("hd2d_camera_morph_original_lockout", lambda: client.set_hd2d_camera(pitch_tilt_deg=20.0, horizon_fog_density=0.35, morph_frames=45)),
             ("hd2d_camera_morph_dry_run_original_lockout", lambda: client.set_hd2d_camera(pitch_tilt_deg=20.0, horizon_fog_density=0.35, morph_frames=45, dry_run=True)),
+            ("sprite_rim_original_lockout", lambda: client.set_hd2d_camera(sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "r": 1.0, "g": 0.85, "b": 0.40, "angle_deg": 120.0}, dry_run=True)),
             ("pitch_zone_hd2d_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, dry_run=True)),
             ("pitch_zone_hd2d_preset_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_preset_zone", 60, 120, 60, 140, hd2d_camera_preset="hd2d_diorama", dry_run=True)),
             ("pitch_zone_hd2d_morph_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_morph_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, hd2d_morph_frames=30, dry_run=True)),
@@ -2056,6 +2057,91 @@ def verify_live_host(
             if abs(float(tel_17a_rst.get("shadow_softness", -1.0))) > 0.01 or abs(float(tel_17a_rst.get("ambient_contrast", -1.0)) - 1.0) > 0.01:
                 raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore default 0.0 / 1.0 lookdev: {tel_17a_rst}")
             results["sprint10_wave_c_verified"] = True
+
+            # Sprint 10 Wave D (17B + 14D): sprite_rim RPC/telemetry/diff/reset + --sprite-pack-self-check JSON parity
+            for bad_rim_name, bad_rim_payload in (
+                ("rim_intensity_over_max", {"intensity": 1.5}),
+                ("rim_thickness_under_min", {"thickness_px": 0.2}),
+                ("rim_unknown_key", {"unknown_rim_key": 0.5}),
+            ):
+                try:
+                    client_sc.set_hd2d_camera(sprite_rim=bad_rim_payload, dry_run=True)
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_rim_name} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_rim_name}")
+
+            rim_dr = client_sc.set_hd2d_camera(
+                sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "r": 1.0, "g": 0.85, "b": 0.40, "angle_deg": 120.0},
+                dry_run=True,
+            )
+            if not rim_dr.get("dry_run") or abs(float((client_sc.get_telemetry().get("sprite_rim") or {}).get("intensity", -1.0))) > 0.01:
+                raise AssertionError(f"{exe_path.name} dry_run sprite_rim mutated telemetry: {rim_dr}")
+
+            rim_live = client_sc.set_hd2d_camera(
+                sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "r": 1.0, "g": 0.85, "b": 0.40, "angle_deg": 120.0},
+            )
+            if not rim_live.get("accepted"):
+                raise AssertionError(f"{exe_path.name} live sprite_rim apply failed: {rim_live}")
+            time.sleep(0.05)
+            tel_rim = client_sc.get_telemetry().get("sprite_rim") or {}
+            sum_rim = client_sc.get_ecs_entity_summary().get("sprite_rim") or {}
+            if (
+                abs(float(tel_rim.get("intensity", -1.0)) - 0.65) > 0.01
+                or abs(float(tel_rim.get("thickness_px", -1.0)) - 2.5) > 0.01
+                or abs(float(tel_rim.get("angle_deg", -1.0)) - 120.0) > 0.1
+                or abs(float(sum_rim.get("intensity", -1.0)) - 0.65) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} Sprint 17B sprite_rim telemetry/summary mismatch: tel={tel_rim} sum={sum_rim}")
+
+            exp_17b = client_sc.export_fx_scene_json()
+            if not client_sc.diff_fx_scene(exp_17b["json"]).get("digest_match"):
+                raise AssertionError(f"{exe_path.name} Sprint 17B export->diff roundtrip mismatch")
+            cand_17b = json.loads(str(exp_17b.get("json") or "{}"))
+            cand_17b.setdefault("sprite_rim", {})["intensity"] = 0.25
+            if not client_sc.diff_fx_scene(json.dumps(cand_17b)).get("sprite_rim_changed"):
+                raise AssertionError(f"{exe_path.name} Sprint 17B diff_fx_scene did not detect sprite_rim_changed")
+
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            tel_rim_rst = client_sc.get_telemetry().get("sprite_rim") or {}
+            if abs(float(tel_rim_rst.get("intensity", -1.0))) > 0.01:
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore sprite_rim.intensity=0.0: {tel_rim_rst}")
+
+            sc_proc = subprocess.run(
+                [
+                    str(exe_path),
+                    str(pack_path),
+                    "--resume",
+                    str(save_path),
+                    "--mod-pack",
+                    str(showcase_dir),
+                    "--no-audio",
+                    "--sprite-pack-self-check",
+                ],
+                cwd=build_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if sc_proc.returncode != 0:
+                raise AssertionError(f"{exe_path.name} --sprite-pack-self-check failed ({sc_proc.returncode}): {sc_proc.stderr}")
+            sc_doc = json.loads(sc_proc.stdout.strip().splitlines()[-1])
+            for req_top_key in ("frames_progressed", "bgra_rgba_roundtrip_exact", "frame_hashes_rgba", "frame_hashes_bgra", "character_assets"):
+                if req_top_key not in sc_doc:
+                    raise AssertionError(f"{exe_path.name} --sprite-pack-self-check missing '{req_top_key}': {sc_doc}")
+            if not sc_doc.get("frames_progressed") or not sc_doc.get("bgra_rgba_roundtrip_exact"):
+                raise AssertionError(f"{exe_path.name} --sprite-pack-self-check pixel check failed: {sc_doc}")
+            sc_assets = sc_doc.get("character_assets")
+            if not isinstance(sc_assets, dict):
+                raise AssertionError(f"{exe_path.name} --sprite-pack-self-check character_assets not dict: {sc_doc}")
+            for req_sc_key in ("companion_profile_count", "actor_clip_count", "portrait_clip_count", "unresolved_character_asset_count", "loaded_sprite_count", "reload_fail_count"):
+                if req_sc_key not in sc_assets:
+                    raise AssertionError(f"{exe_path.name} --sprite-pack-self-check character_assets missing '{req_sc_key}': {sc_doc}")
+            results["sprite_pack_self_check_json"] = sc_proc.stdout.strip().splitlines()[-1]
+            results["sprint10_wave_d_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2129,6 +2215,12 @@ def run_supervisory_e2e(
                     probe_wave2_rpc=probe_wave2_rpc,
                 )
             )
+        sc_jsons = [str(r.pop("sprite_pack_self_check_json", "") or "") for r in live_results]
+        if len([s for s in sc_jsons if s]) == 2:
+            if sc_jsons[0] != sc_jsons[1]:
+                raise AssertionError(f"Cross-host --sprite-pack-self-check parity mismatch:\n{sc_jsons[0]}\nvs\n{sc_jsons[1]}")
+            for r in live_results:
+                r["sprite_pack_self_check_parity"] = True
 
     return {
         "ok": True,
@@ -2519,6 +2611,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_keeper_catch_crit_and_fatigue_decay_original.py",
             "check_shot_block_rebound_and_ai_counter_original.py",
             "check_one_two_interceptions_and_halftime_flow_original.py",
+            "check_campaign_password_edges_and_late_whistle_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -3584,6 +3677,62 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertTrue(live["accepted"])
             self.assertAlmostEqual(float(client.get_telemetry()["hd2d_camera"]["shadow_softness"]), 0.45, places=2)
             self.assertAlmostEqual(float(client.get_ecs_entity_summary()["hd2d_camera"]["ambient_contrast"]), 1.22, places=2)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint10_wave_d_sprite_rim_and_look_json_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                c_orig.set_hd2d_camera(
+                    sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0},
+                    dry_run=True,
+                )
+            self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_hd2d_camera(sprite_rim={"intensity": 1.5}, dry_run=True)
+            self.assertEqual(bad_ctx.exception.code, -32602)
+
+            live = client.set_hd2d_camera(
+                sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "r": 1.0, "g": 0.85, "b": 0.40, "angle_deg": 120.0}
+            )
+            self.assertTrue(live["accepted"])
+            self.assertAlmostEqual(float(client.get_telemetry()["sprite_rim"]["intensity"]), 0.65, places=2)
+            self.assertAlmostEqual(float(client.get_ecs_entity_summary()["sprite_rim"]["angle_deg"]), 120.0, places=1)
+
+            exp = client.export_fx_scene_json()
+            cand = json.loads(exp["json"])
+            cand["sprite_rim"]["intensity"] = 0.25
+            d_res = client.diff_fx_scene(json.dumps(cand))
+            self.assertFalse(d_res["digest_match"])
+            self.assertTrue(d_res["sprite_rim_changed"])
         finally:
             client.disconnect()
             srv.close()
