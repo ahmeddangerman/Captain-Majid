@@ -2572,4 +2572,151 @@ void PresentationEcsWorld::reset_peak_counters() noexcept {
     total_events_dispatched_ = 0u;
 }
 
+namespace {
+
+inline constexpr std::uint64_t kFnv1a64Offset = 14695981039346656037ULL;
+inline constexpr std::uint64_t kFnv1a64Prime = 1099511628211ULL;
+
+void fnv1a_byte(std::uint64_t& h, std::uint8_t b) noexcept {
+    h ^= static_cast<std::uint64_t>(b);
+    h *= kFnv1a64Prime;
+}
+
+void fnv1a_u32(std::uint64_t& h, std::uint32_t v) noexcept {
+    for (int shift = 0; shift < 32; shift += 8) {
+        fnv1a_byte(h, static_cast<std::uint8_t>((v >> shift) & 0xFFu));
+    }
+}
+
+void fnv1a_u64(std::uint64_t& h, std::uint64_t v) noexcept {
+    for (int shift = 0; shift < 64; shift += 8) {
+        fnv1a_byte(h, static_cast<std::uint8_t>((v >> shift) & 0xFFu));
+    }
+}
+
+void fnv1a_q1000(std::uint64_t& h, float v) noexcept {
+    const double clamped = std::isfinite(v)
+        ? std::clamp(static_cast<double>(v), -100000.0, 100000.0)
+        : 0.0;
+    const std::int64_t q = static_cast<std::int64_t>(std::llround(clamped * 1000.0));
+    fnv1a_u64(h, static_cast<std::uint64_t>(q));
+}
+
+std::uint64_t splitmix64_mix(std::uint64_t x) noexcept {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+std::uint64_t compute_fx_scene_digest_from_fields(
+    const StadiumWeatherState& weather,
+    const RenderLayerMask& render_layers,
+    std::string_view custom_shader_id,
+    std::uint64_t custom_shader_hash,
+    const CameraDirectorOverride& camera_override,
+    std::uint32_t active_spot_count,
+    std::uint64_t spot_xor_mix,
+    std::uint64_t spot_sum_mix) noexcept {
+    std::uint64_t h = kFnv1a64Offset;
+    fnv1a_byte(h, 1u); // digest schema version
+
+    // Weather preset + intensity
+    fnv1a_byte(h, static_cast<std::uint8_t>(weather.kind));
+    fnv1a_q1000(h, weather.intensity);
+
+    // Render layer mask
+    const std::uint8_t layer_bits =
+        (render_layers.lights ? 1u : 0u) |
+        (render_layers.particles ? 2u : 0u) |
+        (render_layers.shockwaves ? 4u : 0u) |
+        (render_layers.weather ? 8u : 0u) |
+        (render_layers.custom_shader ? 16u : 0u);
+    fnv1a_byte(h, layer_bits);
+
+    // Custom shader identifier & hash (zero-alloc)
+    fnv1a_u32(h, static_cast<std::uint32_t>(custom_shader_id.size()));
+    for (const unsigned char ch : custom_shader_id) {
+        fnv1a_byte(h, ch);
+    }
+    fnv1a_u64(h, custom_shader_hash);
+
+    // Camera director override
+    fnv1a_byte(h, camera_override.active ? 1u : 0u);
+    fnv1a_q1000(h, camera_override.active ? camera_override.zoom : 1.0f);
+    fnv1a_q1000(h, camera_override.active ? camera_override.pan_x : 0.0f);
+    fnv1a_q1000(h, camera_override.active ? camera_override.pan_y : 0.0f);
+
+    // Order-independent active SpotLight2D digest
+    fnv1a_u32(h, active_spot_count);
+    fnv1a_u64(h, spot_xor_mix);
+    fnv1a_u64(h, spot_sum_mix);
+    return h;
+}
+
+} // namespace
+
+std::uint64_t PresentationEcsWorld::baseline_fx_scene_digest() noexcept {
+    return compute_fx_scene_digest_from_fields(
+        StadiumWeatherState{},
+        RenderLayerMask{},
+        {},
+        0u,
+        CameraDirectorOverride{},
+        0u,
+        0u,
+        0u);
+}
+
+std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
+    std::string_view custom_shader_id,
+    std::uint64_t custom_shader_hash) const noexcept {
+    std::uint32_t active_spot_count = 0u;
+    std::uint64_t spot_xor_mix = 0u;
+    std::uint64_t spot_sum_mix = 0u;
+
+    const std::size_t n = spot_lights_.entities.size();
+    for (std::size_t i = 0u; i < n; ++i) {
+        if (spot_lights_.active[i] == 0u) {
+            continue;
+        }
+        ++active_spot_count;
+        const EntityId entity = spot_lights_.entities[i];
+        float tx = 0.0f;
+        float ty = 0.0f;
+        if (const auto t_idx = transforms_.find_index(entity)) {
+            tx = transforms_.x[*t_idx];
+            ty = transforms_.y[*t_idx];
+        }
+        std::uint64_t lh = kFnv1a64Offset;
+        fnv1a_u32(lh, entity);
+        fnv1a_q1000(lh, tx);
+        fnv1a_q1000(lh, ty);
+        fnv1a_q1000(lh, spot_lights_.offset_x[i]);
+        fnv1a_q1000(lh, spot_lights_.offset_y[i]);
+        fnv1a_q1000(lh, spot_lights_.direction_rad[i]);
+        fnv1a_q1000(lh, spot_lights_.cone_half_angle_rad[i]);
+        fnv1a_q1000(lh, spot_lights_.softness[i]);
+        fnv1a_q1000(lh, spot_lights_.range[i]);
+        fnv1a_q1000(lh, spot_lights_.intensity[i]);
+        fnv1a_q1000(lh, spot_lights_.r[i]);
+        fnv1a_q1000(lh, spot_lights_.g[i]);
+        fnv1a_q1000(lh, spot_lights_.b[i]);
+        fnv1a_byte(lh, spot_lights_.attached_player_id[i]);
+        const std::uint64_t mixed = splitmix64_mix(lh);
+        spot_xor_mix ^= mixed;
+        spot_sum_mix += mixed;
+    }
+
+    return compute_fx_scene_digest_from_fields(
+        weather_,
+        render_layers_,
+        custom_shader_id,
+        custom_shader_hash,
+        camera_override_,
+        active_spot_count,
+        spot_xor_mix,
+        spot_sum_mix);
+}
+
 } // namespace captain

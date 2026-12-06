@@ -1,6 +1,7 @@
 #include "captain/presentation_ecs.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -631,6 +632,45 @@ void test_peak_entity_counters_and_reset() {
         "reset_peak_counters zeroes all ECS peak metrics and event totals cleanly");
 }
 
+void test_fx_scene_digest_determinism() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t d_base = PresentationEcsWorld::baseline_fx_scene_digest();
+    const std::uint64_t d0 = ecs->compute_fx_scene_digest();
+    check(d0 == d_base, "fresh PresentationEcsWorld matches baseline_fx_scene_digest()");
+
+    std::array<char, 17> hex{};
+    format_fx_scene_digest_hex(d0, hex);
+    check(std::strlen(hex.data()) == 16u, "format_fx_scene_digest_hex outputs 16-char hex digest");
+
+    check(ecs->apply_weather_effect(StadiumWeatherKind::stadium_rain, 0.75f, true),
+        "weather mutation applies cleanly");
+    const std::uint64_t d_weather = ecs->compute_fx_scene_digest();
+    check(d_weather != d0, "fx_scene_digest changes when weather preset changes");
+
+    ecs->set_render_layers(RenderLayerMask{true, false, true, true, true}, true);
+    const std::uint64_t d_layers = ecs->compute_fx_scene_digest();
+    check(d_layers != d_weather, "fx_scene_digest changes when RenderLayerMask changes");
+
+    const std::uint64_t d_shader = ecs->compute_fx_scene_digest("shaders/night_stadium_bloom.glsl", 0x1234ULL);
+    check(d_shader != d_layers, "fx_scene_digest changes when active custom shader changes");
+
+    ecs->transforms().upsert(kDynamicFxEntityBase, Transform2D{120.0f, 90.0f, 1.0f, 1.0f, 0.0f, 5u});
+    ecs->spot_lights().upsert(
+        kDynamicFxEntityBase,
+        SpotLight2D{0.0f, 0.0f, 0.5f, 0.4f, 0.25f, 140.0f, 1.3f, 1.0f, 0.9f, 0.6f, true});
+    const std::uint64_t d_spot = ecs->compute_fx_scene_digest("shaders/night_stadium_bloom.glsl", 0x1234ULL);
+    check(d_spot != d_shader, "fx_scene_digest changes when active SpotLight2D parameters change");
+
+    ecs->set_camera_override(1.20f, 12.0f, -8.0f, true);
+    const std::uint64_t d_cam = ecs->compute_fx_scene_digest("shaders/night_stadium_bloom.glsl", 0x1234ULL);
+    check(d_cam != d_spot, "fx_scene_digest changes when camera director override changes");
+
+    // Rain particle drift ticks must keep fx_scene_digest invariant.
+    ecs->step_presentation(1.0f / 60.0f);
+    check(ecs->compute_fx_scene_digest("shaders/night_stadium_bloom.glsl", 0x1234ULL) == d_cam,
+        "steady frame stepping keeps fx_scene_digest deterministic");
+}
+
 } // namespace
 
 int main() {
@@ -645,6 +685,7 @@ int main() {
         test_audio_cutin_pulse_hook();
         test_render_layer_mask_isolation_and_original_lockout();
         test_peak_entity_counters_and_reset();
+        test_fx_scene_digest_determinism();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

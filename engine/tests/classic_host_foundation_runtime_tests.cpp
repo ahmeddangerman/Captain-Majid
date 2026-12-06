@@ -666,6 +666,23 @@ void test_runtime_conditional_rule_and_render_layers_reset() {
           after_reset.arena_telemetry.peak_lights == 0u &&
           after_reset.arena_telemetry.total_events_dispatched == 0u,
         "runtime reset_profiler_metrics clears rolling profiler window and ECS peak counters");
+
+    const std::string base_dig = after_reset.arena_telemetry.fx_scene_digest.data();
+    check(base_dig.size() == 16u, "runtime telemetry exposes 16-hex fx_scene_digest");
+    const std::string scene_rpc =
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"weather\\\":{\\\"kind\\\":\\\"night_championship\\\",\\\"intensity\\\":0.9},"
+        "\\\"render_layers\\\":\\\"lights_only\\\",\\\"camera_director\\\":{\\\"active\\\":true,\\\"zoom\\\":1.15,\\\"pan_x\\\":4.0,\\\"pan_y\\\":-2.0},"
+        "\\\"custom_shader\\\":{\\\"active\\\":true,\\\"source\\\":\\\"#version 330 core\\\\nin vec2 vTexCoord; out vec4 FragColor;\\\\nuniform sampler2D uTexture;\\\\nvoid main() { FragColor = texture(uTexture, vTexCoord); }\\\"}}\"}}";
+    check(rt->supervisory_bridge()->process_json_rpc_line(scene_rpc).find("\"accepted\":true") != std::string::npos,
+        "runtime import_fx_scene_json accepts combined weather/layers/camera/shader payload");
+    (void)rt->poll_supervisory();
+    const SupervisoryTelemetrySnapshot after_scene = rt->current_telemetry_snapshot();
+    check(after_scene.custom_shader.active &&
+          !after_scene.render_layers.weather &&
+          rt->ecs().has_camera_override() &&
+          std::string_view(after_scene.arena_telemetry.fx_scene_digest.data()) != base_dig,
+        "runtime poll_supervisory updates custom shader, render_layers, camera, and fx_scene_digest atomically");
     rt->shutdown();
 }
 

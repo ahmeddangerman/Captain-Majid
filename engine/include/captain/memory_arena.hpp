@@ -247,6 +247,9 @@ struct ArenaBudgetSnapshot {
     std::size_t peak_shockwaves = 0u;
     std::size_t peak_auras = 0u;
     std::uint64_t total_events_dispatched = 0u;
+    std::array<char, 17> fx_scene_digest{
+        '0', '0', '0', '0', '0', '0', '0', '0',
+        '0', '0', '0', '0', '0', '0', '0', '0', '\0'};
 };
 
 ArenaBudgetSnapshot make_arena_budget_snapshot(

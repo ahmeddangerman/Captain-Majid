@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
@@ -1044,13 +1045,396 @@ inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t&
     return false;
 }
 
+inline constexpr std::size_t kMaxSceneImportLights = 24u;
+
+struct BossEventPackSceneLight {
+    EntityId entity_id = 0u;
+    bool is_spot = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float offset_x = 0.0f;
+    float offset_y = 0.0f;
+    float direction_rad = 1.5707963f;
+    float cone_half_angle_rad = 0.5235988f;
+    float softness = 0.35f;
+    float range_or_radius = 48.0f;
+    float intensity = 1.0f;
+    float r = 1.0f;
+    float g = 0.96f;
+    float b = 0.90f;
+    bool active = true;
+    std::uint8_t attached_player_id = kUnboundAttachedPlayerId;
+};
+
 struct BossEventPackSceneSummary {
     bool has_weather = false;
     StadiumWeatherKind weather_kind = StadiumWeatherKind::clear;
     float weather_intensity = 0.0f;
     bool has_environment = false;
     EnvironmentLightingState environment{};
+    bool has_render_layers = false;
+    RenderLayerMask render_layers{};
+    bool has_camera_director = false;
+    bool camera_director_active = false;
+    float camera_zoom = 1.0f;
+    float camera_pan_x = 0.0f;
+    float camera_pan_y = 0.0f;
+    bool has_lights = false;
+    std::vector<BossEventPackSceneLight> lights{};
+    bool has_custom_shader = false;
+    bool custom_shader_active = false;
+    std::string custom_shader_path{};
+    std::string custom_shader_name{};
+    std::string custom_shader_source{};
+    std::uint64_t custom_shader_source_hash = 0u;
 };
+
+namespace scene_detail {
+
+inline bool contains_scene_control_chars(std::string_view s) noexcept {
+    for (const unsigned char ch : s) {
+        if (ch < 0x20u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool has_scene_parent_traversal(std::string_view p) noexcept {
+    std::size_t i = 0u;
+    while (i < p.size()) {
+        while (i < p.size() && (p[i] == '/' || p[i] == '\\')) {
+            ++i;
+        }
+        const std::size_t start = i;
+        while (i < p.size() && p[i] != '/' && p[i] != '\\') {
+            ++i;
+        }
+        if (p.substr(start, i - start) == "..") {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool read_scene_float_opt(
+    const ClassicJsonValue& obj,
+    const char* key,
+    float min_v,
+    float max_v,
+    float& dst,
+    std::string& out_error,
+    const char* context) {
+    const ClassicJsonValue* v = obj.find(key);
+    if (v == nullptr) {
+        return true;
+    }
+    if (v->type != ClassicJsonType::number ||
+        !std::isfinite(v->number_value) ||
+        v->number_value < static_cast<double>(min_v) ||
+        v->number_value > static_cast<double>(max_v)) {
+        out_error = std::string(context) + " invalid number for '" + key + "'";
+        return false;
+    }
+    dst = static_cast<float>(v->number_value);
+    return true;
+}
+
+inline bool parse_scene_render_layers(
+    const ClassicJsonValue& val,
+    BossEventPackSceneSummary& out_summary,
+    std::string& out_error) {
+    RenderLayerMask mask{};
+    if (val.type == ClassicJsonType::string) {
+        if (!parse_render_layer_preset(val.string_value, mask)) {
+            out_error = "boss_events.json unknown render_layers preset: " + val.string_value;
+            return false;
+        }
+        out_summary.has_render_layers = true;
+        out_summary.render_layers = mask;
+        return true;
+    }
+    if (val.type != ClassicJsonType::object) {
+        out_error = "boss_events.json render_layers must be a preset string or object";
+        return false;
+    }
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "preset" &&
+            kv.first != "lights" &&
+            kv.first != "particles" &&
+            kv.first != "shockwaves" &&
+            kv.first != "weather" &&
+            kv.first != "custom_shader") {
+            out_error = "Unknown field in boss_events.json render_layers: " + kv.first;
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* preset_val = val.find("preset")) {
+        if (preset_val->type != ClassicJsonType::string ||
+            !parse_render_layer_preset(preset_val->string_value, mask)) {
+            out_error = "boss_events.json render_layers invalid 'preset'";
+            return false;
+        }
+    }
+    auto read_layer_bool = [&](const char* key, bool& dst) -> bool {
+        const ClassicJsonValue* bv = val.find(key);
+        if (bv == nullptr) {
+            return true;
+        }
+        if (bv->type != ClassicJsonType::boolean) {
+            out_error = std::string("boss_events.json render_layers '") + key + "' must be boolean";
+            return false;
+        }
+        dst = bv->bool_value;
+        return true;
+    };
+    if (!read_layer_bool("lights", mask.lights) ||
+        !read_layer_bool("particles", mask.particles) ||
+        !read_layer_bool("shockwaves", mask.shockwaves) ||
+        !read_layer_bool("weather", mask.weather) ||
+        !read_layer_bool("custom_shader", mask.custom_shader)) {
+        return false;
+    }
+    out_summary.has_render_layers = true;
+    out_summary.render_layers = mask;
+    return true;
+}
+
+inline bool parse_scene_camera_director(
+    const ClassicJsonValue& val,
+    BossEventPackSceneSummary& out_summary,
+    std::string& out_error) {
+    if (val.type != ClassicJsonType::object) {
+        out_error = "boss_events.json camera_director must be an object";
+        return false;
+    }
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "active" &&
+            kv.first != "zoom" &&
+            kv.first != "pan_x" &&
+            kv.first != "pan_y") {
+            out_error = "Unknown field in boss_events.json camera_director: " + kv.first;
+            return false;
+        }
+    }
+    bool active = true;
+    if (const ClassicJsonValue* act_val = val.find("active")) {
+        if (act_val->type != ClassicJsonType::boolean) {
+            out_error = "boss_events.json camera_director active must be a boolean";
+            return false;
+        }
+        active = act_val->bool_value;
+    }
+    float zoom = 1.0f;
+    float pan_x = 0.0f;
+    float pan_y = 0.0f;
+    if (!read_scene_float_opt(val, "zoom", 0.85f, 1.50f, zoom, out_error, "boss_events.json camera_director") ||
+        !read_scene_float_opt(val, "pan_x", -64.0f, 64.0f, pan_x, out_error, "boss_events.json camera_director") ||
+        !read_scene_float_opt(val, "pan_y", -64.0f, 64.0f, pan_y, out_error, "boss_events.json camera_director")) {
+        return false;
+    }
+    out_summary.has_camera_director = true;
+    out_summary.camera_director_active = active;
+    out_summary.camera_zoom = zoom;
+    out_summary.camera_pan_x = pan_x;
+    out_summary.camera_pan_y = pan_y;
+    return true;
+}
+
+inline bool parse_scene_lights(
+    const ClassicJsonValue& val,
+    BossEventPackSceneSummary& out_summary,
+    std::string& out_error) {
+    if (val.type != ClassicJsonType::array) {
+        out_error = "boss_events.json lights must be an array";
+        return false;
+    }
+    if (val.array_value.size() > kMaxSceneImportLights) {
+        out_error = "boss_events.json lights exceeds kMaxSceneImportLights (24) limit";
+        return false;
+    }
+    std::vector<BossEventPackSceneLight> staged;
+    staged.reserve(val.array_value.size());
+    std::size_t point_count = 0u;
+    std::size_t spot_count = 0u;
+    for (std::size_t idx = 0u; idx < val.array_value.size(); ++idx) {
+        const ClassicJsonValue& obj = val.array_value[idx];
+        if (obj.type != ClassicJsonType::object) {
+            out_error = "boss_events.json lights entry must be an object";
+            return false;
+        }
+        for (const auto& kv : obj.object_value) {
+            if (kv.first != "kind" &&
+                kv.first != "entity_id" &&
+                kv.first != "x" &&
+                kv.first != "y" &&
+                kv.first != "offset_x" &&
+                kv.first != "offset_y" &&
+                kv.first != "r" &&
+                kv.first != "g" &&
+                kv.first != "b" &&
+                kv.first != "intensity" &&
+                kv.first != "radius" &&
+                kv.first != "range" &&
+                kv.first != "direction_rad" &&
+                kv.first != "cone_half_angle_rad" &&
+                kv.first != "softness" &&
+                kv.first != "active" &&
+                kv.first != "attached_player_id") {
+                out_error = "Unknown field in boss_events.json lights: " + kv.first;
+                return false;
+            }
+        }
+        BossEventPackSceneLight light{};
+        light.entity_id = kDynamicFxEntityBase + static_cast<EntityId>(idx);
+        if (const ClassicJsonValue* kv_kind = obj.find("kind")) {
+            if (kv_kind->type != ClassicJsonType::string ||
+                (kv_kind->string_value != "point" && kv_kind->string_value != "spot")) {
+                out_error = "boss_events.json lights kind must be 'point' or 'spot'";
+                return false;
+            }
+            light.is_spot = (kv_kind->string_value == "spot");
+        }
+        if (light.is_spot) {
+            light.range_or_radius = 160.0f;
+            ++spot_count;
+            if (spot_count > 16u) {
+                out_error = "boss_events.json spot lights exceed 16 limit";
+                return false;
+            }
+        } else {
+            light.range_or_radius = 48.0f;
+            light.g = 0.90f;
+            light.b = 0.70f;
+            ++point_count;
+            if (point_count > 16u) {
+                out_error = "boss_events.json point lights exceed 16 limit";
+                return false;
+            }
+        }
+        if (const ClassicJsonValue* eid = obj.find("entity_id")) {
+            if (eid->type != ClassicJsonType::number || !eid->is_integer ||
+                eid->int_value < 1 || eid->int_value > 0x7FFFFFFFLL) {
+                out_error = "boss_events.json lights entity_id must be integer 1..0x7FFFFFFF";
+                return false;
+            }
+            light.entity_id = static_cast<EntityId>(eid->int_value);
+        }
+        if (!read_scene_float_opt(obj, "x", -4096.0f, 4096.0f, light.x, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "y", -4096.0f, 4096.0f, light.y, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "offset_x", -512.0f, 512.0f, light.offset_x, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "offset_y", -512.0f, 512.0f, light.offset_y, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "r", 0.0f, 4.0f, light.r, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "g", 0.0f, 4.0f, light.g, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "b", 0.0f, 4.0f, light.b, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "intensity", 0.0f, 8.0f, light.intensity, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "direction_rad", -6.2831853f, 6.2831853f, light.direction_rad, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "cone_half_angle_rad", 0.02f, 1.55f, light.cone_half_angle_rad, out_error, "boss_events.json lights") ||
+            !read_scene_float_opt(obj, "softness", 0.0f, 1.0f, light.softness, out_error, "boss_events.json lights")) {
+            return false;
+        }
+        if (obj.find("radius") != nullptr &&
+            !read_scene_float_opt(obj, "radius", 1.0f, 1024.0f, light.range_or_radius, out_error, "boss_events.json lights")) {
+            return false;
+        }
+        if (obj.find("range") != nullptr &&
+            !read_scene_float_opt(obj, "range", 1.0f, 2048.0f, light.range_or_radius, out_error, "boss_events.json lights")) {
+            return false;
+        }
+        if (const ClassicJsonValue* act_val = obj.find("active")) {
+            if (act_val->type != ClassicJsonType::boolean) {
+                out_error = "boss_events.json lights active must be a boolean";
+                return false;
+            }
+            light.active = act_val->bool_value;
+        }
+        if (const ClassicJsonValue* pid_val = obj.find("attached_player_id")) {
+            if (pid_val->type != ClassicJsonType::number || !pid_val->is_integer ||
+                !((pid_val->int_value >= 0 && pid_val->int_value <= 21) ||
+                  pid_val->int_value == static_cast<std::int64_t>(kUnboundAttachedPlayerId))) {
+                out_error = "boss_events.json lights attached_player_id must be 0..21 or 255";
+                return false;
+            }
+            light.attached_player_id = static_cast<std::uint8_t>(pid_val->int_value);
+        }
+        staged.push_back(light);
+    }
+    out_summary.has_lights = true;
+    out_summary.lights = std::move(staged);
+    return true;
+}
+
+inline bool parse_scene_custom_shader(
+    const ClassicJsonValue& val,
+    BossEventPackSceneSummary& out_summary,
+    std::string& out_error) {
+    if (val.type != ClassicJsonType::object) {
+        out_error = "boss_events.json custom_shader must be an object";
+        return false;
+    }
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "active" &&
+            kv.first != "source" &&
+            kv.first != "path" &&
+            kv.first != "shader_name") {
+            out_error = "Unknown field in boss_events.json custom_shader: " + kv.first;
+            return false;
+        }
+    }
+    bool active = true;
+    if (const ClassicJsonValue* act = val.find("active")) {
+        if (act->type != ClassicJsonType::boolean) {
+            out_error = "boss_events.json custom_shader active must be a boolean";
+            return false;
+        }
+        active = act->bool_value;
+    }
+    std::string path;
+    if (const ClassicJsonValue* p = val.find("path")) {
+        if (p->type != ClassicJsonType::string ||
+            p->string_value.empty() ||
+            p->string_value.size() > 512u ||
+            contains_scene_control_chars(p->string_value) ||
+            has_scene_parent_traversal(p->string_value)) {
+            out_error = "boss_events.json custom_shader invalid path";
+            return false;
+        }
+        path = p->string_value;
+    }
+    std::string shader_name;
+    if (const ClassicJsonValue* nm = val.find("shader_name")) {
+        if (nm->type != ClassicJsonType::string ||
+            nm->string_value.empty() ||
+            nm->string_value.size() > 128u ||
+            contains_scene_control_chars(nm->string_value)) {
+            out_error = "boss_events.json custom_shader invalid shader_name";
+            return false;
+        }
+        shader_name = nm->string_value;
+    }
+    std::string source;
+    if (const ClassicJsonValue* src = val.find("source")) {
+        if (src->type != ClassicJsonType::string ||
+            src->string_value.empty() ||
+            src->string_value.size() > 65536u) {
+            out_error = "boss_events.json custom_shader source must be string of 1..65536 bytes";
+            return false;
+        }
+        source = src->string_value;
+    }
+    if (active && source.empty() && path.empty() && shader_name.empty()) {
+        out_error = "boss_events.json active custom_shader requires source, path, or shader_name";
+        return false;
+    }
+    out_summary.has_custom_shader = true;
+    out_summary.custom_shader_active = active;
+    out_summary.custom_shader_path = std::move(path);
+    out_summary.custom_shader_name = std::move(shader_name);
+    out_summary.custom_shader_source = std::move(source);
+    return true;
+}
+
+} // namespace scene_detail
 
 // Atomically parses and validates a boss_events.json manifest into a fixed-capacity
 // array/dispatcher (max kMaxBossEventRules = 16), optional lighting_schedule (<= 8),
@@ -1087,13 +1471,41 @@ inline bool parse_boss_event_rules_json(
             kv.first != "particle_emitters" &&
             kv.first != "pitch_zones" &&
             kv.first != "weather" &&
-            kv.first != "environment") {
+            kv.first != "environment" &&
+            kv.first != "render_layers" &&
+            kv.first != "camera_director" &&
+            kv.first != "lights" &&
+            kv.first != "custom_shader") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
     }
 
     BossEventPackSceneSummary staged_summary{};
+    if (const ClassicJsonValue* rl_val = parsed.root.find("render_layers")) {
+        if (rl_val->type != ClassicJsonType::null_value &&
+            !scene_detail::parse_scene_render_layers(*rl_val, staged_summary, out_error)) {
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* cd_val = parsed.root.find("camera_director")) {
+        if (cd_val->type != ClassicJsonType::null_value &&
+            !scene_detail::parse_scene_camera_director(*cd_val, staged_summary, out_error)) {
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* l_val = parsed.root.find("lights")) {
+        if (l_val->type != ClassicJsonType::null_value &&
+            !scene_detail::parse_scene_lights(*l_val, staged_summary, out_error)) {
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* cs_val = parsed.root.find("custom_shader")) {
+        if (cs_val->type != ClassicJsonType::null_value &&
+            !scene_detail::parse_scene_custom_shader(*cs_val, staged_summary, out_error)) {
+            return false;
+        }
+    }
     if (const ClassicJsonValue* w_val = parsed.root.find("weather")) {
         if (w_val->type != ClassicJsonType::null_value) {
             if (w_val->type != ClassicJsonType::object) {
@@ -1115,6 +1527,7 @@ inline bool parse_boss_event_rules_json(
             staged_summary.weather_intensity = 1.0f;
             if (const ClassicJsonValue* wi = w_val->find("intensity")) {
                 if (wi->type != ClassicJsonType::number ||
+                    !std::isfinite(wi->number_value) ||
                     wi->number_value < 0.0 || wi->number_value > 1.0) {
                     out_error = "boss_events.json weather intensity must be number in 0.0..1.0";
                     return false;
@@ -1155,6 +1568,7 @@ inline bool parse_boss_event_rules_json(
                     return true;
                 }
                 if (fv->type != ClassicJsonType::number ||
+                    !std::isfinite(fv->number_value) ||
                     fv->number_value < static_cast<double>(min_v) ||
                     fv->number_value > static_cast<double>(max_v)) {
                     out_error = std::string("boss_events.json environment invalid range for ") + key;
@@ -1235,6 +1649,7 @@ inline bool parse_boss_event_rules_json(
                     return true;
                 }
                 if (fv->type != ClassicJsonType::number ||
+                    !std::isfinite(fv->number_value) ||
                     fv->number_value < static_cast<double>(min_v) ||
                     fv->number_value > static_cast<double>(max_v)) {
                     out_error = std::string("particle_emitters invalid range for ") + key;
@@ -1517,6 +1932,7 @@ inline bool parse_boss_event_rules_json(
                     return true;
                 }
                 if (fv->type != ClassicJsonType::number ||
+                    !std::isfinite(fv->number_value) ||
                     fv->number_value < static_cast<double>(min_v) ||
                     fv->number_value > static_cast<double>(max_v)) {
                     out_error = std::string("lighting_schedule invalid field range: ") + key;

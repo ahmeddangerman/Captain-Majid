@@ -119,6 +119,7 @@ struct SupervisoryCustomShaderStatus {
     std::uint64_t rollback_count = 0u;
     bool validation_ok = true;
     std::string last_error{};
+    std::uint64_t source_hash = 0u;
 };
 
 struct SupervisoryTelemetrySnapshot {
@@ -219,6 +220,7 @@ struct SupervisoryCameraOverrideCommand {
 struct SupervisoryCustomShaderCommand {
     std::string source{};
     std::string path{};
+    std::uint64_t source_hash = 0u;
 };
 
 struct SupervisorySpotLightCommand {

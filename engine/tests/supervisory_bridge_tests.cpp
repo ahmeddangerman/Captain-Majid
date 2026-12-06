@@ -1582,6 +1582,98 @@ void test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders() {
     bridge.stop();
 }
 
+void test_fx_scene_digest_atomic_import_rollback_and_manifest_presets() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset active_shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for Sprint 7 Wave B checks");
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+
+    // 1. Manifest exposes available_weather_presets & available_render_layer_presets in Original mode.
+    const std::string manifest = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":200,\"method\":\"get_foundation_manifest\",\"params\":{}}");
+    check(manifest.find("\"available_weather_presets\":[\"clear\"") != std::string::npos &&
+          manifest.find("\"night_championship\"") != std::string::npos &&
+          manifest.find("\"available_render_layer_presets\":[\"full\",\"lights_only\",\"clean_fx\",\"particles_only\"]") != std::string::npos,
+        "get_foundation_manifest exposes available_weather_presets and available_render_layer_presets read-only");
+
+    // 2. Classic Original keeps fx_scene_digest locked at neutral baseline even if Rebirth fields vary.
+    const std::string orig_telem = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":201,\"method\":\"get_telemetry\",\"params\":{}}");
+    const std::string orig_exp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":202,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const std::size_t dig_pos = orig_exp.find("\"fx_scene_digest\":\"");
+    check(dig_pos != std::string::npos, "export_fx_scene_json includes fx_scene_digest string");
+    const std::string base_digest = orig_exp.substr(dig_pos + 19u, 16u);
+    check(orig_telem.find("\"fx_scene_digest\":\"" + base_digest + "\"") != std::string::npos,
+        "get_telemetry arena_telemetry.fx_scene_digest matches export_fx_scene_json baseline");
+
+    // 3. Rebirth atomic import_fx_scene_json + rollback preservation across invalid fields.
+    bridge.set_original_rules_locked(false);
+    const std::string valid_scene =
+        std::string("{\"jsonrpc\":\"2.0\",\"id\":203,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":") +
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"weather\\\":{\\\"kind\\\":\\\"stadium_rain\\\",\\\"intensity\\\":0.8},"
+        "\\\"render_layers\\\":{\\\"lights\\\":true,\\\"particles\\\":true,\\\"shockwaves\\\":false,\\\"weather\\\":true,\\\"custom_shader\\\":true},"
+        "\\\"camera_director\\\":{\\\"active\\\":true,\\\"zoom\\\":1.22,\\\"pan_x\\\":8.0,\\\"pan_y\\\":-4.0},"
+        "\\\"lights\\\":[{\\\"kind\\\":\\\"spot\\\",\\\"entity_id\\\":1011,\\\"x\\\":96.0,\\\"y\\\":110.0,\\\"intensity\\\":1.4}],"
+        "\\\"custom_shader\\\":{\\\"active\\\":true,\\\"source\\\":\\\"" +
+        std::string("#version 330 core\\\\nin vec2 vTexCoord; out vec4 FragColor;\\\\nuniform sampler2D uTexture;\\\\nvoid main() { FragColor = texture(uTexture, vTexCoord); }") +
+        "\\\"}}\"}}";
+    const std::string ok_imp = bridge.process_json_rpc_line(valid_scene);
+    check(ok_imp.find("\"accepted\":true") != std::string::npos &&
+          ok_imp.find("\"lights_count\":1") != std::string::npos,
+        "import_fx_scene_json accepts complete Rebirth scene payload");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), active_shader, false, dispatcher.get()),
+            "apply_supervisory_command applies atomic import_fx_scene");
+    }
+
+    check(ecs->weather_state().kind == StadiumWeatherKind::stadium_rain &&
+          !ecs->render_layers().shockwaves &&
+          ecs->has_camera_override() &&
+          ecs->spot_lights().size() == 1u &&
+          bridge.custom_shader_status().active,
+        "import_fx_scene installs weather, render_layers, camera_director, lights, and custom_shader atomically");
+
+    const std::string exp_active = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":204,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const std::size_t act_pos = exp_active.find("\"fx_scene_digest\":\"");
+    check(act_pos != std::string::npos, "active export_fx_scene_json exposes fx_scene_digest");
+    const std::string active_digest = exp_active.substr(act_pos + 19u, 16u);
+    check(active_digest != base_digest,
+        "fx_scene_digest reflects active weather, lights, camera, layers, and custom shader");
+
+    // Malformed payloads for each section must return -32602 and preserve every prior FX state atomically!
+    const char* bad_import_rpcs[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":210,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"weather\\\":{\\\"kind\\\":\\\"storm_bad\\\",\\\"intensity\\\":0.5}}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":211,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"lights\\\":[{\\\"kind\\\":\\\"spot\\\",\\\"intensity\\\":99.0}]}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":212,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"camera_director\\\":{\\\"zoom\\\":5.0}}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":213,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"render_layers\\\":\\\"bad_preset\\\"}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":214,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"custom_shader\\\":{\\\"active\\\":true,\\\"source\\\":\\\"#version 330 core\\\\ntexture2D(uTexture, vTexCoord);\\\"}}\"}}"
+    };
+    for (const char* bad_rpc : bad_import_rpcs) {
+        const std::string r = bridge.process_json_rpc_line(bad_rpc);
+        check(r.find("-32602") != std::string::npos,
+            "malformed import_fx_scene_json field rejects atomically with -32602");
+    }
+    check(bridge.drain_commands().empty(),
+        "rejected import_fx_scene_json enqueues zero supervisory commands");
+    check(ecs->weather_state().kind == StadiumWeatherKind::stadium_rain &&
+          !ecs->render_layers().shockwaves &&
+          ecs->has_camera_override() &&
+          ecs->spot_lights().size() == 1u &&
+          bridge.custom_shader_status().active &&
+          bridge.process_json_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":215,\"method\":\"export_fx_scene_json\",\"params\":{}}")
+              .find("\"fx_scene_digest\":\"" + active_digest + "\"") != std::string::npos,
+        "rejected import_fx_scene_json leaves weather, layers, camera, lights, shader, and fx_scene_digest byte-identical");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1603,6 +1695,7 @@ int main() {
         test_set_render_layers_rpc_telemetry_and_reset_fx_scene();
         test_export_replay_fx_json_rpc();
         test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders();
+        test_fx_scene_digest_atomic_import_rollback_and_manifest_presets();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

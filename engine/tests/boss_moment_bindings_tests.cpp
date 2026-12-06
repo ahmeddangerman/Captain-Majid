@@ -613,6 +613,58 @@ void test_conditional_match_state_predicates_and_roundtrip() {
         "serialize/parse round-trip preserves conditional rule id and predicates");
 }
 
+void test_scene_extended_lights_camera_layers_shader_validation() {
+    auto rules_ptr = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    auto& rules = *rules_ptr;
+    std::size_t rule_count = 0u;
+    BossEventPackSceneSummary summary{};
+    std::string err;
+
+    const char* valid_scene =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":[],"
+        "\"render_layers\":{\"preset\":\"lights_only\",\"particles\":true},"
+        "\"camera_director\":{\"active\":true,\"zoom\":1.18,\"pan_x\":10.0,\"pan_y\":-6.0},"
+        "\"lights\":[{\"kind\":\"spot\",\"entity_id\":1005,\"x\":128.0,\"y\":120.0,\"range\":150.0,\"intensity\":1.5}],"
+        "\"custom_shader\":{\"active\":true,\"shader_name\":\"night_stadium_bloom\"}"
+        "}";
+    check(parse_boss_event_rules_json(
+              valid_scene, rules, rule_count, nullptr, nullptr, nullptr, &summary, err) &&
+          err.empty() &&
+          summary.has_render_layers &&
+          summary.render_layers.lights &&
+          summary.render_layers.particles &&
+          !summary.render_layers.weather &&
+          summary.has_camera_director &&
+          summary.camera_director_active &&
+          summary.has_lights &&
+          summary.lights.size() == 1u &&
+          summary.lights[0].is_spot &&
+          summary.has_custom_shader &&
+          summary.custom_shader_active &&
+          summary.custom_shader_name == "night_stadium_bloom",
+        "parse_boss_event_rules_json validates extended render_layers, camera_director, lights, and custom_shader");
+
+    const BossEventPackSceneSummary sentinel = summary;
+    const char* bad_inputs[] = {
+        "{\"schema_version\":1,\"lights\":[{\"kind\":\"spot\",\"intensity\":999.0}]}",
+        "{\"schema_version\":1,\"camera_director\":{\"zoom\":4.0}}",
+        "{\"schema_version\":1,\"render_layers\":\"unknown_layer_preset\"}",
+        "{\"schema_version\":1,\"custom_shader\":{\"active\":true,\"path\":\"../evil.glsl\"}}"
+    };
+    for (const char* bad : bad_inputs) {
+        std::string bad_err;
+        check(!parse_boss_event_rules_json(
+                  bad, rules, rule_count, nullptr, nullptr, nullptr, &summary, bad_err) &&
+              !bad_err.empty() &&
+              summary.camera_zoom == sentinel.camera_zoom &&
+              summary.lights.size() == sentinel.lights.size() &&
+              summary.custom_shader_name == sentinel.custom_shader_name,
+            "invalid extended scene fields reject cleanly without mutating output summary");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -624,6 +676,7 @@ int main() {
         test_pitch_trigger_zones_parsing_and_evaluation();
         test_serialize_boss_event_pack_json_roundtrip();
         test_conditional_match_state_predicates_and_roundtrip();
+        test_scene_extended_lights_camera_layers_shader_validation();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

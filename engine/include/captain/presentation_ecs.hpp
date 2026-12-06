@@ -3,8 +3,10 @@
 #include "captain/match_runtime.hpp"
 #include "captain/sim_presentation_events.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -149,6 +151,13 @@ struct RenderLayerMask {
 bool parse_render_layer_preset(
     std::string_view preset_name,
     RenderLayerMask& out_mask) noexcept;
+
+inline void format_fx_scene_digest_hex(
+    std::uint64_t digest,
+    std::array<char, 17>& out) noexcept {
+    std::snprintf(out.data(), out.size(), "%016llx", static_cast<unsigned long long>(digest));
+    out.back() = '\0';
+}
 
 struct BossMomentAura {
     bool active = false;
@@ -653,6 +662,10 @@ public:
     void update_peak_counters() noexcept;
     void add_dispatched_events(std::uint64_t count) noexcept { total_events_dispatched_ += count; }
     void reset_peak_counters() noexcept;
+    static std::uint64_t baseline_fx_scene_digest() noexcept;
+    std::uint64_t compute_fx_scene_digest(
+        std::string_view custom_shader_id = {},
+        std::uint64_t custom_shader_hash = 0u) const noexcept;
 
 private:
     std::uint32_t next_visual_rand() noexcept;

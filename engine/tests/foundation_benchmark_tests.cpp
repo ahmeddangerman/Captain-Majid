@@ -972,6 +972,7 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
         std::uint64_t total_events_dispatched = 0u;
         std::size_t total_commands = 0u;
         std::string replay_fx_json{};
+        std::array<char, 17> final_fx_scene_digest{};
     };
 
     const auto run_20k_soak = [&]() -> SoakDigest {
@@ -1102,7 +1103,11 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
             digest.total_commands += cmds.command_count();
 
             scratch->end_frame();
-            const ArenaBudgetSnapshot ab = make_arena_budget_snapshot(*scratch, *persistent, 0u);
+            ArenaBudgetSnapshot ab = make_arena_budget_snapshot(*scratch, *persistent, 0u);
+            format_fx_scene_digest_hex(
+                ecs->compute_fx_scene_digest("shaders/night_stadium_bloom.glsl", 0x9999ULL),
+                ab.fx_scene_digest);
+            digest.final_fx_scene_digest = ab.fx_scene_digest;
             if (ab.overflow_count != 0u || ab.scratch_peak_bytes > ab.scratch_capacity_bytes) {
                 g_track_thread_heap_allocs = false;
                 throw std::runtime_error("Arena budget violated during 20,000-frame soak");
@@ -1145,8 +1150,9 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
           run1.peak_auras == run2.peak_auras &&
           run1.total_events_dispatched == run2.total_events_dispatched &&
           run1.total_commands == run2.total_commands &&
-          run1.replay_fx_json == run2.replay_fx_json,
-        "20,000-frame soak reproduces bit-identical triggers, peaks, commands, and replay_fx JSON across two independent runs");
+          run1.replay_fx_json == run2.replay_fx_json &&
+          run1.final_fx_scene_digest == run2.final_fx_scene_digest,
+        "20,000-frame soak reproduces bit-identical triggers, peaks, commands, fx_scene_digest, and replay_fx JSON across two independent runs");
 }
 
 } // namespace

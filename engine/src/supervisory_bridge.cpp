@@ -202,6 +202,15 @@ std::string serialize_profiler_telemetry(const FrameProfilerSnapshot& p) {
     return out;
 }
 
+std::uint64_t fnv1a_64_bytes(std::string_view s) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char ch : s) {
+        h ^= static_cast<std::uint64_t>(ch);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 std::string serialize_arena_budget_snapshot(const ArenaBudgetSnapshot& b) {
     std::string out = "{";
     out += "\"scratch_peak_bytes\":" + std::to_string(b.scratch_peak_bytes);
@@ -215,6 +224,7 @@ std::string serialize_arena_budget_snapshot(const ArenaBudgetSnapshot& b) {
     out += ",\"peak_shockwaves\":" + std::to_string(b.peak_shockwaves);
     out += ",\"peak_auras\":" + std::to_string(b.peak_auras);
     out += ",\"total_events_dispatched\":" + std::to_string(b.total_events_dispatched);
+    out += ",\"fx_scene_digest\":" + json_escape(std::string_view(b.fx_scene_digest.data()));
     out += "}";
     return out;
 }
@@ -605,6 +615,9 @@ __declspec(noinline)
 std::string handle_import_fx_scene_json_rpc(
     const ClassicJsonValue* id_val,
     const ClassicJsonValue& params,
+    const HotReloadWatcher* external_watcher,
+    SupervisoryCustomShaderStatus& custom_status,
+    RenderLayerMask& latest_render_layers,
     std::vector<SupervisoryCommand>& pending_commands) {
     for (const auto& kv : params.object_value) {
         if (kv.first != "json") {
@@ -637,6 +650,89 @@ std::string handle_import_fx_scene_json_rpc(
             kJsonRpcInvalidParams,
             parse_err.empty() ? "Invalid boss_events JSON payload" : parse_err);
     }
+
+    if (payload->summary.has_custom_shader && payload->summary.custom_shader_active) {
+        auto& summary = payload->summary;
+        if (summary.custom_shader_source.empty() && !summary.custom_shader_name.empty()) {
+            if (external_watcher == nullptr || !external_watcher->is_attached()) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    "No active mod pack attached for scene custom_shader shader_name lookup");
+            }
+            std::string lookup_err;
+            if (!load_validated_mod_shader_by_name(
+                    external_watcher->pack_root(),
+                    summary.custom_shader_name,
+                    summary.custom_shader_path,
+                    summary.custom_shader_source,
+                    lookup_err)) {
+                return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, lookup_err);
+            }
+        }
+        if (summary.custom_shader_source.empty()) {
+            if (summary.custom_shader_path.empty()) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    "scene custom_shader requires source, path, or shader_name");
+            }
+            std::error_code fs_ec;
+            const std::filesystem::path fs_path(summary.custom_shader_path);
+            if (!std::filesystem::is_regular_file(fs_path, fs_ec)) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    "Scene custom shader file does not exist: " + summary.custom_shader_path);
+            }
+            const auto sz = std::filesystem::file_size(fs_path, fs_ec);
+            if (fs_ec || sz == 0u || sz > 65536u) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    "Scene custom shader file size must be 1..65536 bytes");
+            }
+            std::ifstream in(fs_path, std::ios::binary);
+            if (!in.is_open()) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    "Failed to open scene custom shader file: " + summary.custom_shader_path);
+            }
+            summary.custom_shader_source.assign(
+                (std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+        }
+        std::string sandbox_err;
+        if (!validate_sandboxed_glsl_330_fragment_shader(
+                summary.custom_shader_source, sandbox_err)) {
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, sandbox_err);
+        }
+        if (summary.custom_shader_path.empty()) {
+            summary.custom_shader_path = "<inline>";
+        }
+        summary.custom_shader_source_hash = fnv1a_64_bytes(summary.custom_shader_source);
+    }
+
+    if (payload->summary.has_custom_shader) {
+        if (payload->summary.custom_shader_active) {
+            custom_status.active = true;
+            custom_status.path = payload->summary.custom_shader_path;
+            custom_status.source_hash = payload->summary.custom_shader_source_hash;
+            custom_status.validation_ok = true;
+            custom_status.last_error.clear();
+        } else {
+            custom_status.active = false;
+            custom_status.path.clear();
+            custom_status.source_hash = 0u;
+            custom_status.validation_ok = true;
+            custom_status.last_error.clear();
+        }
+    }
+    if (payload->summary.has_render_layers) {
+        latest_render_layers = payload->summary.render_layers;
+    }
+
     SupervisoryCommand cmd;
     cmd.kind = SupervisoryCommandKind::import_fx_scene;
     cmd.scene_import = payload;
@@ -650,6 +746,7 @@ std::string handle_import_fx_scene_json_rpc(
     res += ",\"pitch_zones_count\":" + std::to_string(payload->pitch_zones.count);
     res += ",\"emitters_count\":" + std::to_string(payload->particle_emitters.count);
     res += ",\"keyframes_count\":" + std::to_string(payload->lighting_schedule.count);
+    res += ",\"lights_count\":" + std::to_string(payload->summary.lights.size());
     res += "}";
     return make_jsonrpc_result(id_val, res);
 }
@@ -769,8 +866,10 @@ std::string handle_set_custom_shader_rpc(
         return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, sandbox_err);
     }
     const std::string display_path = shader_path.empty() ? std::string("<inline>") : shader_path;
+    const std::uint64_t src_hash = fnv1a_64_bytes(shader_source);
     custom_status.active = true;
     custom_status.path = display_path;
+    custom_status.source_hash = src_hash;
     custom_status.validation_ok = true;
     custom_status.last_error.clear();
 
@@ -778,6 +877,7 @@ std::string handle_set_custom_shader_rpc(
     cmd.kind = SupervisoryCommandKind::set_custom_shader;
     cmd.custom_shader.source = std::move(shader_source);
     cmd.custom_shader.path = display_path;
+    cmd.custom_shader.source_hash = src_hash;
     pending_commands.push_back(std::move(cmd));
     return id_val != nullptr
         ? make_jsonrpc_result(
@@ -988,6 +1088,16 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.arena_telemetry.peak_auras = original_rules_locked ? 0u : ecs_metrics.peak_auras;
     snap.arena_telemetry.total_events_dispatched =
         original_rules_locked ? 0u : ecs_metrics.total_events_dispatched;
+    const std::uint64_t scene_digest = original_rules_locked
+        ? PresentationEcsWorld::baseline_fx_scene_digest()
+        : ecs.compute_fx_scene_digest(
+              (custom_shader != nullptr && custom_shader->active)
+                  ? std::string_view(custom_shader->path)
+                  : std::string_view{},
+              (custom_shader != nullptr && custom_shader->active)
+                  ? custom_shader->source_hash
+                  : 0u);
+    format_fx_scene_digest_hex(scene_digest, snap.arena_telemetry.fx_scene_digest);
     if (hot_reload != nullptr) {
         snap.hot_reload = *hot_reload;
     }
@@ -1205,6 +1315,25 @@ bool apply_supervisory_command(
                 return false;
             }
             const auto& imp = *cmd.scene_import;
+            if (imp.summary.has_custom_shader) {
+                if (imp.summary.custom_shader_active) {
+                    std::string sandbox_err;
+                    if (!validate_sandboxed_glsl_330_fragment_shader(
+                            imp.summary.custom_shader_source, sandbox_err)) {
+                        return false;
+                    }
+                    if (backend != nullptr && backend->kind() == RenderBackendKind::opengl_33_core) {
+                        std::string gl_err;
+                        if (!backend->set_custom_fragment_shader(
+                                imp.summary.custom_shader_source, gl_err)) {
+                            return false;
+                        }
+                    }
+                } else if (backend != nullptr) {
+                    backend->clear_custom_fragment_shader();
+                    (void)backend->set_shader_preset(active_shader);
+                }
+            }
             (void)boss_dispatcher->set_rules(imp.rules.data(), imp.rule_count);
             boss_dispatcher->set_emitter_profiles(imp.particle_emitters);
             boss_dispatcher->set_pitch_zones(imp.pitch_zones);
@@ -1219,6 +1348,57 @@ bool apply_supervisory_command(
                     ecs.cancel_weather_cross_fade();
                 }
                 ecs.environment_lights().upsert(kEnvironmentEntityId, imp.summary.environment);
+            }
+            if (imp.summary.has_render_layers) {
+                ecs.set_render_layers(imp.summary.render_layers, true);
+            }
+            if (imp.summary.has_camera_director) {
+                if (imp.summary.camera_director_active) {
+                    ecs.set_camera_override(
+                        imp.summary.camera_zoom,
+                        imp.summary.camera_pan_x,
+                        imp.summary.camera_pan_y,
+                        true);
+                } else {
+                    ecs.clear_camera_override();
+                }
+            }
+            if (imp.summary.has_lights) {
+                ecs.point_lights().clear();
+                ecs.spot_lights().clear();
+                for (const auto& l : imp.summary.lights) {
+                    ecs.transforms().upsert(l.entity_id, Transform2D{
+                        l.x, l.y, 1.0f, 1.0f, 0.0f, 5u
+                    });
+                    if (l.is_spot) {
+                        SpotLight2D sp{};
+                        sp.offset_x = l.offset_x;
+                        sp.offset_y = l.offset_y;
+                        sp.direction_rad = l.direction_rad;
+                        sp.cone_half_angle_rad = l.cone_half_angle_rad;
+                        sp.softness = l.softness;
+                        sp.range = l.range_or_radius;
+                        sp.intensity = l.intensity;
+                        sp.r = l.r;
+                        sp.g = l.g;
+                        sp.b = l.b;
+                        sp.active = l.active;
+                        sp.attached_player_id = l.attached_player_id;
+                        ecs.spot_lights().upsert(l.entity_id, sp);
+                    } else {
+                        PointLight2D pt{};
+                        pt.offset_x = l.offset_x;
+                        pt.offset_y = l.offset_y;
+                        pt.radius = l.range_or_radius;
+                        pt.intensity = l.intensity;
+                        pt.r = l.r;
+                        pt.g = l.g;
+                        pt.b = l.b;
+                        pt.active = l.active;
+                        pt.attached_player_id = l.attached_player_id;
+                        ecs.point_lights().upsert(l.entity_id, pt);
+                    }
+                }
             }
             return true;
         }
@@ -1414,7 +1594,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             if (w > 0u) res.push_back(',');
             res += json_escape(stadium_weather_kind_name(static_cast<StadiumWeatherKind>(w)));
         }
-        res += "],\"supported_archetypes\":[";
+        res += "],\"available_weather_presets\":[";
+        for (std::size_t w = 0u; w < 7u; ++w) {
+            if (w > 0u) res.push_back(',');
+            res += json_escape(stadium_weather_kind_name(static_cast<StadiumWeatherKind>(w)));
+        }
+        res += "],\"available_render_layer_presets\":[\"full\",\"lights_only\",\"clean_fx\",\"particles_only\"]";
+        res += ",\"supported_archetypes\":[";
         for (std::size_t a = 0u; a < 7u; ++a) {
             if (a > 0u) res.push_back(',');
             res += json_escape(agy::boss_moment_archetype_name(static_cast<agy::BossMomentArchetype>(a)));
@@ -1757,10 +1943,24 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             return agy::serialize_boss_event_pack_json(disp, nullptr, nullptr, &w, &env);
         };
         const std::string exported = build_export();
+        std::array<char, 17> digest_hex{};
+        const std::uint64_t digest_val =
+            (!original_rules_locked && external_ecs_ != nullptr)
+                ? external_ecs_->compute_fx_scene_digest(
+                      latest_telemetry.custom_shader.active
+                          ? std::string_view(latest_telemetry.custom_shader.path)
+                          : std::string_view{},
+                      latest_telemetry.custom_shader.active
+                          ? latest_telemetry.custom_shader.source_hash
+                          : 0u)
+                : PresentationEcsWorld::baseline_fx_scene_digest();
+        format_fx_scene_digest_hex(digest_val, digest_hex);
         std::string res = "{\"schema_version\":1,\"dispatcher_attached\":";
         res += (external_boss_dispatcher_ != nullptr ? "true" : "false");
         res += ",\"ecs_attached\":";
         res += (external_ecs_ != nullptr ? "true" : "false");
+        res += ",\"fx_scene_digest\":";
+        res += json_escape(std::string_view(digest_hex.data()));
         res += ",\"json\":";
         res += json_escape(exported);
         res += "}";
@@ -2069,6 +2269,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     if (method == "clear_custom_shader") {
         latest_telemetry.custom_shader.active = false;
         latest_telemetry.custom_shader.path.clear();
+        latest_telemetry.custom_shader.source_hash = 0u;
         latest_telemetry.custom_shader.validation_ok = true;
         latest_telemetry.custom_shader.last_error.clear();
 
@@ -2171,6 +2372,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         }
         latest_telemetry.custom_shader.active = false;
         latest_telemetry.custom_shader.path.clear();
+        latest_telemetry.custom_shader.source_hash = 0u;
         latest_telemetry.custom_shader.validation_ok = true;
         latest_telemetry.custom_shader.last_error.clear();
         latest_telemetry.render_layers = RenderLayerMask{};
@@ -2383,7 +2585,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "import_fx_scene_json") {
-        return handle_import_fx_scene_json_rpc(id_val, *params, pending_commands);
+        return handle_import_fx_scene_json_rpc(
+            id_val,
+            *params,
+            external_watcher_,
+            latest_telemetry.custom_shader,
+            latest_telemetry.render_layers,
+            pending_commands);
     }
 
     if (method == "reset_profiler_metrics") {
@@ -2415,6 +2623,9 @@ SupervisoryBridge::SupervisoryBridge(std::uint16_t port, bool original_rules_loc
     impl_->requested_port = port;
     impl_->original_rules_locked = original_rules_locked;
     impl_->latest_telemetry.original_rules_locked = original_rules_locked;
+    format_fx_scene_digest_hex(
+        PresentationEcsWorld::baseline_fx_scene_digest(),
+        impl_->latest_telemetry.arena_telemetry.fx_scene_digest);
 }
 
 SupervisoryBridge::~SupervisoryBridge() {

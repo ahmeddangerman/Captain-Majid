@@ -773,6 +773,7 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                     if (backend_->set_custom_fragment_shader(cmd.custom_shader.source, shader_err)) {
                         custom_shader_status_.active = true;
                         custom_shader_status_.path = cmd.custom_shader.path;
+                        custom_shader_status_.source_hash = cmd.custom_shader.source_hash;
                         custom_shader_status_.validation_ok = true;
                         custom_shader_status_.last_error.clear();
                         ++custom_glsl_revision_;
@@ -799,6 +800,7 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                 }
                 custom_shader_status_.active = false;
                 custom_shader_status_.path.clear();
+                custom_shader_status_.source_hash = 0u;
                 custom_shader_status_.validation_ok = true;
                 custom_shader_status_.last_error.clear();
                 ++custom_glsl_revision_;
@@ -833,10 +835,34 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                     false);
             } else if (cmd.kind == SupervisoryCommandKind::reset_profiler_metrics) {
                 profiler_.reset();
+            } else if (cmd.kind == SupervisoryCommandKind::import_fx_scene) {
+                if (cmd.scene_import && cmd.scene_import->summary.has_custom_shader) {
+                    if (cmd.scene_import->summary.custom_shader_active) {
+                        custom_shader_status_.active = true;
+                        custom_shader_status_.path = cmd.scene_import->summary.custom_shader_path;
+                        custom_shader_status_.source_hash = cmd.scene_import->summary.custom_shader_source_hash;
+                        custom_shader_status_.validation_ok = true;
+                        custom_shader_status_.last_error.clear();
+                    } else {
+                        custom_shader_status_.active = false;
+                        custom_shader_status_.path.clear();
+                        custom_shader_status_.source_hash = 0u;
+                        custom_shader_status_.validation_ok = true;
+                        custom_shader_status_.last_error.clear();
+                    }
+                    ++custom_glsl_revision_;
+                }
+                record_replay_fx_state(
+                    last_replay_step_sequence_,
+                    last_replay_progress_pct_,
+                    false,
+                    kReplayFxBossArchetypeNone,
+                    false);
             } else if (cmd.kind == SupervisoryCommandKind::reset_fx_scene) {
                 const bool had_custom = custom_shader_status_.active;
                 custom_shader_status_.active = false;
                 custom_shader_status_.path.clear();
+                custom_shader_status_.source_hash = 0u;
                 custom_shader_status_.validation_ok = true;
                 custom_shader_status_.last_error.clear();
                 active_boss_banner_.reset();
@@ -1223,6 +1249,16 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.arena_telemetry.peak_auras = config_.original_rules_locked ? 0u : ecs_metrics.peak_auras;
     snap.arena_telemetry.total_events_dispatched =
         config_.original_rules_locked ? 0u : ecs_metrics.total_events_dispatched;
+    const std::uint64_t scene_digest = config_.original_rules_locked
+        ? PresentationEcsWorld::baseline_fx_scene_digest()
+        : ecs_.compute_fx_scene_digest(
+              custom_shader_status_.active
+                  ? std::string_view(custom_shader_status_.path)
+                  : std::string_view{},
+              custom_shader_status_.active
+                  ? custom_shader_status_.source_hash
+                  : 0u);
+    format_fx_scene_digest_hex(scene_digest, snap.arena_telemetry.fx_scene_digest);
     const HotReloadStatus hr_status = hot_reload_watcher_.status();
     snap.hot_reload.attached = hr_status.attached;
     snap.hot_reload.pack_id = hr_status.pack_id;
