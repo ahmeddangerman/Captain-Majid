@@ -426,6 +426,23 @@ def verify_live_host(
         else:
             raise AssertionError(f"{exe_path.name} failed to reject set_render_layers in Original mode")
         results["render_layers_original_lockout"] = rl_orig_locked
+        try:
+            client.set_render_layers(preset="lights_only")
+        except studio.SupervisoryRpcError as exc:
+            if not (exc.code == -32601 and not probe_wave2_rpc) and not exc.is_original_locked_out:
+                raise AssertionError(f"Expected -32001 lockout for set_render_layers(preset), got {exc}") from exc
+        else:
+            raise AssertionError(f"{exe_path.name} failed to reject set_render_layers(preset) in Original mode")
+        rfx_orig = client.export_replay_fx_json()
+        if rfx_orig:
+            parsed_rfx_orig = json.loads(str(rfx_orig.get("json") or "{}"))
+            if rfx_orig.get("schema_version") != 1 or parsed_rfx_orig.get("schema_version") != 1 or not isinstance(parsed_rfx_orig.get("keyframes"), list):
+                raise AssertionError(f"Original export_replay_fx_json invalid schema: {rfx_orig}")
+            results["export_replay_fx_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing export_replay_fx_json RPC in Original mode")
+        else:
+            results["export_replay_fx_original_allowed"] = False
     finally:
         if client is not None:
             client.disconnect()
@@ -962,7 +979,32 @@ def verify_live_host(
             expected_all_true = {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True}
             if snap_rl_reset.get("render_layers") != expected_all_true:
                 raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore render_layers: {snap_rl_reset}")
+            # set_render_layers preset modes + -32602 invalid preset + export_replay_fx_json
+            try:
+                client_sc.set_render_layers(preset="unknown_preset_999")
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} invalid render layer preset expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted invalid render layer preset")
+            for pname, pexpect in (
+                ("lights_only", {"lights": True, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False}),
+                ("clean_fx", {"lights": False, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False}),
+                ("particles_only", {"lights": False, "particles": True, "shockwaves": False, "weather": False, "custom_shader": False}),
+                ("full", expected_all_true),
+            ):
+                pres_res = client_sc.set_render_layers(preset=pname)
+                if pres_res.get("render_layers") != pexpect:
+                    raise AssertionError(f"{exe_path.name} set_render_layers(preset={pname}) mismatch: {pres_res}")
+            rfx_sc = client_sc.export_replay_fx_json()
+            if not rfx_sc or not rfx_sc.get("recorder_attached"):
+                raise AssertionError(f"{exe_path.name} export_replay_fx_json missing recorder_attached: {rfx_sc}")
+            rfx_doc_sc = json.loads(str(rfx_sc.get("json") or "{}"))
+            if rfx_doc_sc.get("schema_version") != 1 or not isinstance(rfx_doc_sc.get("keyframes"), list):
+                raise AssertionError(f"{exe_path.name} export_replay_fx_json invalid JSON payload: {rfx_doc_sc}")
             results["render_layers_supported"] = True
+            results["render_layer_presets_supported"] = True
+            results["export_replay_fx_supported"] = True
             results["showcase_direct_auto_attach"] = True
             results["showcase_direct_rules_loaded"] = rules_sc
             results["showcase_direct_emitters"] = len(em_profs_sc)
@@ -1497,6 +1539,37 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertEqual(bad_ctx.exception.code, -32602)
             client.reset_fx_scene()
             self.assertTrue(all(client.get_telemetry()["render_layers"].values()))
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint5_wave_c_export_replay_fx_and_render_layer_preset_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            rfx = client.export_replay_fx_json()
+            self.assertEqual(rfx["schema_version"], 1)
+            self.assertEqual(rfx["keyframe_count"], 4)
+            doc = json.loads(rfx["json"])
+            self.assertEqual(len(doc["keyframes"]), 4)
+            res = client.set_render_layers(preset="lights_only")
+            self.assertEqual(
+                res["render_layers"],
+                {"lights": True, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False},
+            )
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_render_layers(preset="bogus_preset")
+            self.assertEqual(bad_ctx.exception.code, -32602)
         finally:
             client.disconnect()
             srv.close()

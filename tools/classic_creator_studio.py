@@ -16006,9 +16006,18 @@ class LiveEngineSupervisorClient:
     def import_fx_scene_json(self, json_text: str, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("import_fx_scene_json", {"json": str(json_text)}, timeout=timeout)
 
+    def export_replay_fx_json(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("export_replay_fx_json", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
     def set_render_layers(
         self,
         *,
+        preset: str | None = None,
         lights: bool | None = None,
         particles: bool | None = None,
         shockwaves: bool | None = None,
@@ -16017,6 +16026,8 @@ class LiveEngineSupervisorClient:
         timeout: float = 1.5,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
+        if preset is not None:
+            params["preset"] = str(preset)
         for key, val in (
             ("lights", lights),
             ("particles", particles),
@@ -24626,7 +24637,8 @@ def _qt_types():
             ctrl_layout.addWidget(zones_box)
 
             layers_box = QGroupBox("Debug Render Layer Mask (Rebirth)")
-            layers_row = QHBoxLayout(layers_box)
+            layers_vbox = QVBoxLayout(layers_box)
+            layers_row = QHBoxLayout()
             self.layer_lights_check = QCheckBox("Lights")
             self.layer_particles_check = QCheckBox("Particles")
             self.layer_shockwaves_check = QCheckBox("Shockwaves")
@@ -24644,6 +24656,22 @@ def _qt_types():
                 chk.toggled.connect(lambda _checked, k=layer_key: self._on_render_layer_toggled(k))
                 layers_row.addWidget(chk)
             layers_row.addStretch(1)
+            layers_vbox.addLayout(layers_row)
+
+            layers_preset_row = QHBoxLayout()
+            layers_preset_row.addWidget(QLabel("Layer Preset"))
+            self.render_layer_preset_combo = QComboBox()
+            for pname in ("full", "lights_only", "clean_fx", "particles_only"):
+                self.render_layer_preset_combo.addItem(pname, pname)
+            self.apply_layer_preset_button = QPushButton("Apply Layer Preset")
+            self.apply_layer_preset_button.clicked.connect(lambda: self.apply_render_layer_preset())
+            self.export_replay_fx_button = QPushButton("Export Replay FX JSON...")
+            self.export_replay_fx_button.clicked.connect(self._on_export_replay_fx_clicked)
+            layers_preset_row.addWidget(self.render_layer_preset_combo)
+            layers_preset_row.addWidget(self.apply_layer_preset_button)
+            layers_preset_row.addWidget(self.export_replay_fx_button)
+            layers_preset_row.addStretch(1)
+            layers_vbox.addLayout(layers_preset_row)
             ctrl_layout.addWidget(layers_box)
 
             root.addWidget(self.controls_group)
@@ -25723,12 +25751,104 @@ def _qt_types():
 
         def _set_render_layer_inputs(self, layers: dict[str, Any] | None) -> None:
             src = layers if isinstance(layers, dict) else {}
+            state: dict[str, bool] = {}
             for key, chk in self.render_layer_checks.items():
+                val = bool(src.get(key, True))
+                state[key] = val
                 chk.blockSignals(True)
                 try:
-                    chk.setChecked(bool(src.get(key, True)))
+                    chk.setChecked(val)
                 finally:
                     chk.blockSignals(False)
+            if hasattr(self, "render_layer_preset_combo"):
+                matched = None
+                if all(state.values()):
+                    matched = "full"
+                elif state.get("lights") and not any(v for k, v in state.items() if k != "lights"):
+                    matched = "lights_only"
+                elif state.get("particles") and not any(v for k, v in state.items() if k != "particles"):
+                    matched = "particles_only"
+                elif not any(state.values()):
+                    matched = "clean_fx"
+                if matched is not None:
+                    idx = self.render_layer_preset_combo.findData(matched)
+                    if idx >= 0:
+                        self.render_layer_preset_combo.blockSignals(True)
+                        try:
+                            self.render_layer_preset_combo.setCurrentIndex(idx)
+                        finally:
+                            self.render_layer_preset_combo.blockSignals(False)
+
+        def apply_render_layer_preset(self, preset: str | None = None) -> dict[str, Any] | None:
+            eff_preset = str(preset or self.render_layer_preset_combo.currentData() or "full")
+            res = self._run_mutation(
+                "set_render_layers",
+                lambda: self.client.set_render_layers(preset=eff_preset),
+            )
+            if res is not None:
+                if isinstance(res.get("render_layers"), dict):
+                    self._set_render_layer_inputs(res["render_layers"])
+                self.refresh_telemetry()
+            else:
+                prev_layers = (
+                    self._last_telemetry_snap.get("render_layers")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    else None
+                )
+                self._set_render_layer_inputs(prev_layers if isinstance(prev_layers, dict) else None)
+            return res
+
+        def export_replay_fx_to_path(self, path: str | Path) -> dict[str, Any]:
+            if not self.client.connected:
+                msg = "Export Replay FX JSON: not connected"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            try:
+                res = self.client.export_replay_fx_json()
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Export Replay FX JSON failed: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc)}
+            raw_json = res.get("json") if isinstance(res, dict) else None
+            if not isinstance(raw_json, str) or not raw_json.strip():
+                msg = "Export Replay FX JSON: host returned empty payload (legacy host?)"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            try:
+                parsed = json.loads(raw_json)
+            except Exception as exc:
+                msg = f"Export Replay FX JSON invalid JSON payload: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc)}
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("keyframes"), list):
+                msg = "Export Replay FX JSON: expected JSON object with keyframes array"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            out_path = Path(path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(raw_json, encoding="utf-8")
+            kf_count = int(res.get("keyframe_count", parsed.get("keyframe_count", len(parsed["keyframes"]))) or 0)
+            self.status_label.setText(
+                f"Exported replay FX JSON -> {out_path.name} (keyframes={kf_count}, {len(raw_json)} B)"
+            )
+            return {
+                "ok": True,
+                "path": str(out_path),
+                "bytes": len(raw_json),
+                "keyframe_count": kf_count,
+                "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),
+            }
+
+        def _on_export_replay_fx_clicked(self) -> None:
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export Replay FX Timeline JSON",
+                "replay_fx_timeline.json",
+                "JSON Files (*.json)",
+            )
+            if chosen:
+                self.export_replay_fx_to_path(chosen)
 
         def apply_render_layers(
             self,

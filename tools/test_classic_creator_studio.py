@@ -4547,6 +4547,41 @@ class _MockSupervisoryRpcServer:
                                     "ecs_attached": True,
                                     "json": payload,
                                 }}
+                        elif method == "export_replay_fx_json":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif isinstance(params, dict) and params:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                    "code": -32602,
+                                    "message": "export_replay_fx_json does not accept parameters",
+                                }}
+                            else:
+                                kfs = [
+                                    {
+                                        "sequence": (i + 1) * 10,
+                                        "period_progress_pct": 12.5 * (i + 1),
+                                        "weather": "stadium_snow" if i >= 2 else "clear",
+                                        "boss_archetype": "overdrive_aura" if (i % 2 == 0) else "none",
+                                        "wind_x": 18.0 if i >= 2 else 0.0,
+                                        "camera_trauma": 0.45 if (i % 2 == 0) else 0.0,
+                                        "ball_x": 128.0 + 6.0 * i,
+                                        "ball_y": 112.0,
+                                        "custom_glsl_active": bool(i >= 1),
+                                        "reasons": ["boss_moment"] if (i % 2 == 0) else ["weather_change"],
+                                    }
+                                    for i in range(4)
+                                ]
+                                payload = json.dumps({
+                                    "schema_version": 1,
+                                    "keyframe_count": len(kfs),
+                                    "keyframes": kfs,
+                                })
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "schema_version": 1,
+                                    "recorder_attached": True,
+                                    "keyframe_count": len(kfs),
+                                    "json": payload,
+                                }}
                         elif method == "import_fx_scene_json":
                             if not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
@@ -4727,26 +4762,43 @@ class _MockSupervisoryRpcServer:
                                 if not self.supports_sprint3_wave_b:
                                     resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                                 else:
-                                    allowed_keys = ("lights", "particles", "shockwaves", "weather", "custom_shader")
+                                    allowed_keys = ("preset", "lights", "particles", "shockwaves", "weather", "custom_shader")
+                                    preset_masks = {
+                                        "full": {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True},
+                                        "lights_only": {"lights": True, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False},
+                                        "clean_fx": {"lights": False, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False},
+                                        "particles_only": {"lights": False, "particles": True, "shockwaves": False, "weather": False, "custom_shader": False},
+                                    }
                                     if not isinstance(params, dict) or not params:
                                         resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                             "code": -32602,
-                                            "message": "set_render_layers requires at least one layer boolean",
+                                            "message": "set_render_layers requires preset or at least one layer boolean",
                                         }}
                                     else:
                                         bad_err = ""
-                                        for pk, pv in params.items():
+                                        next_rl = dict(self.render_layers)
+                                        for pk in params:
                                             if pk not in allowed_keys:
                                                 bad_err = f"Unknown set_render_layers parameter: {pk}"
                                                 break
-                                            if not isinstance(pv, bool):
-                                                bad_err = f"set_render_layers {pk} must be a boolean"
-                                                break
+                                        if not bad_err and "preset" in params:
+                                            pv_preset = params["preset"]
+                                            if not isinstance(pv_preset, str) or pv_preset not in preset_masks:
+                                                bad_err = "Invalid set_render_layers preset (expected full, lights_only, clean_fx, particles_only)"
+                                            else:
+                                                next_rl = dict(preset_masks[pv_preset])
+                                        if not bad_err:
+                                            for pk, pv in params.items():
+                                                if pk == "preset":
+                                                    continue
+                                                if not isinstance(pv, bool):
+                                                    bad_err = f"set_render_layers {pk} must be a boolean"
+                                                    break
+                                                next_rl[pk] = pv
                                         if bad_err:
                                             resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": bad_err}}
                                         else:
-                                            for pk, pv in params.items():
-                                                self.render_layers[pk] = pv
+                                            self.render_layers = next_rl
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                                 "accepted": True,
                                                 "render_layers": dict(self.render_layers),
@@ -5440,6 +5492,74 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
                 snap_after["render_layers"],
                 {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True},
             )
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint5_wave_c_export_replay_fx_json_and_render_layer_presets(self):
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.export_replay_fx_json(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv_orig.port)
+            exp = client.export_replay_fx_json()
+            self.assertEqual(exp["schema_version"], 1)
+            self.assertEqual(exp["keyframe_count"], 4)
+            doc = json.loads(exp["json"])
+            self.assertEqual(doc["keyframe_count"], 4)
+            self.assertEqual(len(doc["keyframes"]), 4)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                client.set_render_layers(preset="lights_only")
+            self.assertTrue(lock_ctx.exception.is_original_locked_out)
+        finally:
+            client.disconnect()
+            srv_orig.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_render_layers(preset="invalid_layer_preset")
+            self.assertEqual(bad_ctx.exception.code, -32602)
+
+            p_lights = client.set_render_layers(preset="lights_only")["render_layers"]
+            self.assertEqual(
+                p_lights,
+                {"lights": True, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False},
+            )
+            p_clean_weather = client.set_render_layers(preset="clean_fx", weather=True)["render_layers"]
+            self.assertEqual(
+                p_clean_weather,
+                {"lights": False, "particles": False, "shockwaves": False, "weather": True, "custom_shader": False},
+            )
+            p_particles = client.set_render_layers(preset="particles_only")["render_layers"]
+            self.assertEqual(
+                p_particles,
+                {"lights": False, "particles": True, "shockwaves": False, "weather": False, "custom_shader": False},
+            )
+            p_full = client.set_render_layers(preset="full")["render_layers"]
+            self.assertTrue(all(p_full.values()))
         finally:
             client.disconnect()
             srv.close()
@@ -8413,6 +8533,77 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             srv.close()
+
+    def test_qt_sprint5_wave_c_replay_fx_export_and_layer_preset_selector(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_out = Path(tmp) / "legacy_replay_fx.json"
+            srv_legacy = _MockSupervisoryRpcServer(
+                original_rules_locked=True,
+                include_profiler=False,
+                include_hot_reload=False,
+                include_wave_d=False,
+                supports_event_trace=False,
+                supports_sprint3_wave_b=False,
+            )
+            try:
+                sw.host_edit.setText("127.0.0.1")
+                sw.port_spin.setValue(srv_legacy.port)
+                sw.connect_client()
+                self.app.processEvents()
+                res_bad = sw.export_replay_fx_to_path(legacy_out)
+                self.assertFalse(res_bad["ok"])
+                self.assertFalse(legacy_out.exists())
+            finally:
+                sw.disconnect_client()
+                srv_legacy.close()
+
+            modern_out = Path(tmp) / "replay_fx_timeline.json"
+            srv = _MockSupervisoryRpcServer(
+                original_rules_locked=False,
+                include_profiler=True,
+                include_hot_reload=True,
+                include_wave_d=True,
+                supports_event_trace=True,
+                supports_sprint3_wave_b=True,
+            )
+            try:
+                sw.host_edit.setText("127.0.0.1")
+                sw.port_spin.setValue(srv.port)
+                sw.connect_client()
+                self.app.processEvents()
+                self.assertTrue(sw.apply_layer_preset_button.isEnabled())
+                self.assertTrue(sw.export_replay_fx_button.isEnabled())
+
+                sw.render_layer_preset_combo.setCurrentIndex(sw.render_layer_preset_combo.findData("lights_only"))
+                sw.apply_layer_preset_button.click()
+                self.app.processEvents()
+                self.assertTrue(sw.layer_lights_check.isChecked())
+                self.assertFalse(sw.layer_particles_check.isChecked())
+                self.assertFalse(sw.layer_custom_shader_check.isChecked())
+                self.assertFalse(srv.render_layers["particles"])
+
+                exp_res = sw.export_replay_fx_to_path(modern_out)
+                self.assertTrue(exp_res["ok"])
+                self.assertEqual(exp_res["keyframe_count"], 4)
+                self.assertIn("keyframes=4", sw.status_label.text())
+                doc = json.loads(modern_out.read_text(encoding="utf-8"))
+                self.assertEqual(doc["schema_version"], 1)
+                self.assertEqual(len(doc["keyframes"]), 4)
+
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                self.assertEqual(sw.render_layer_preset_combo.currentData(), "full")
+                self.assertTrue(all(chk.isChecked() for chk in sw.render_layer_checks.values()))
+                self.assertEqual(window.tabs.count(), 7)
+            finally:
+                sw.disconnect_client()
+                srv.close()
 
 
 if __name__ == "__main__":
