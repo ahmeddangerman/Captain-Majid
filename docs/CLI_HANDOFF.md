@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 11–13 / 37-Gate Verified Swarm Checkpoint (`0a5ae45`..`989b4fd`)
+
+Advanced all 4 `/swarm` tracks cleanly on branch `work` through `989b4fd`:
+- **Vanilla Classic Core (`f210665`, `51078df`, `9491f70`, `19e5bbe`)**: Fixed `weakened` foul-wall propagation; shipped `check_restarts_and_formations_original.py`, `check_cards_clock_and_conditions_original.py`, `check_keeper_clearance_and_flow_original.py` (`16.12M`-step 4-seed soak, `0` stops/`0` stalls), and `check_ai_strategy_and_half_end_original.py` (`34`-stage AI/HT-ET/Misugi, `14/14` C++ suites).
+- **Classic Hosts & UX (`7df9a00`, `70f7058`, `74e2457`, `2ff5863`, `0ab003f`)**: Shipped Duel Clash/Keeper Reaction overlays, `16:9` widescreen layout + Legend/portrait mat, Settings Audio/F1 Quick-Controls modals, Campaign Road-to-World-Cup Bracket, Rival/Keeper Codex drawer, and modal radar suppression across EN/AR(RTL)/JA (`6/6` `sw` Original `--render-check` parity; `[GPU_GL33_PASS]`).
+- **C++17 Engine Foundations (`3ad2a91`, `5ee2e44`, `91b7127`, `ef361b4`, `0487ad2`)**: Normalized lighting schedules, added `fog_derby` (`8` weather presets), prioritized pitch zones/rules with sticky `current_period_bucket_` re-arm, universal `dry_run: true`, `match_arena_peak_bytes`/`scratch_high_water_pct` in compact POD `ArenaBudgetSnapshot <= 128B`, read-only `diff_fx_scene` RPC, and `rule_diagnostics` (`allocs=0` in `/MD` & `/MDd`).
+- **Creator Studio & QA (`9900791`, `989b4fd`)**: Wired **Gates 34–37** (`check_movement_and_intercept_original.py`, `check_shot_and_duel_timings_original.py`, `check_restarts_and_formations_original.py`, `check_cards_clock_and_conditions_original.py`), surfaced `pool_eviction_count`, exposed `fog_derby` + `zone_priority_spin` + universal `dry_run: true` (`window.tabs.count() == 7`), and verified live Win32/SDL2 supervisory E2E (`23/23` self-tests PASS).
+- **Full Milestone Verification (`989b4fd`)**: Release **`221/221` PASS**, Debug **`221/221` PASS (`133.27s`)**, `verify_all_offline.py --skip-ctest` **`36/36` non-CTest gates (`37/37` total gates) PASS (`1312.19s`)**, portable bundle `..\Captain-Majid-analysis\portable-release-20261206-sprint11` **`valid=True files=33 errors=0`**. Unmeasured overall progress; next: cherry-pick audited `b3c4d5e`, `138c572`, `daa33bc`, `05b929e`, `d2bff3d` and keep rolling incoming Wave 6D/8B/12A/14A deliverables. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-06 - Sprint 8–12 / 33-Gate Verified Swarm Checkpoint (`803c05d`..`a5d46bc`)
 
 Advanced all 4 `/swarm` tracks cleanly on branch `work` through `a5d46bc`:
