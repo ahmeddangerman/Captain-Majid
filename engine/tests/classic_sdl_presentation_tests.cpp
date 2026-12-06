@@ -2251,6 +2251,74 @@ void check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(
         gl_ctx.reset();
     }
 }
+
+void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave B");
+
+    Options wb_opts=options;
+    wb_opts.difficulty="story";
+    wb_opts.mod_pack=kit_dir;
+
+    // 1. Arabic RTL Halftime Whistle Card renders stamina balance bar + 3-pill Shots/Passes/Stamina strip.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wb_opts);
+        m->language=ClassicLanguage::arabic;
+        m->extras.set_preview_period_banner(true);
+        m->stats.teams[0].shots=5u;
+        m->stats.teams[1].shots=2u;
+        m->stats.teams[0].passes_completed=11u;
+        m->stats.teams[1].passes_completed=7u;
+        present(renderer,960,*m,false,{},false);
+        const auto wlay=compute_classic_whistle_banner_layout(359,144,575,true);
+        const SDL_Color sbar=pixel(surface,wlay.stamina_bar_rect.x+10,wlay.stamina_bar_rect.y+2);
+        require(sbar.r>80 || sbar.b>80,
+                "Sprint 6 Wave B expected Whistle Card team stamina balance bar");
+        const SDL_Color strip_bd=pixel(surface,wlay.stats_strip_rect.x+2,wlay.stats_strip_rect.y);
+        require(strip_bd.b>100,
+                "Sprint 6 Wave B expected Whistle Card Shots/Passes/Stamina pill border");
+    }
+
+    // 2. Boss Moment + Carrier Halo vertical separation + GL 3.3 Core showcase pass.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wb_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+        trigger_classic_foundation_boss_moment_preview(gm->foundation,gm->state,nullptr,true,true);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const int ty=compute_classic_carrier_halo_ticker_y(144,345,22,false,true,64);
+        require(ty>=144+80,"Sprint 6 Wave B Carrier Halo ticker must sit >=80px below pitch top when Boss Banner is active");
+        const auto shk=compute_classic_foundation_camera_shake(gm->foundation,false);
+        const int py_shk=144+shk.offset_y;
+        // Verify pitch gap at py_shk+70 (off halfway line x=160, between Boss Banner bottom and Carrier Halo top)
+        // has zero banner border, and Carrier Halo top border sits cleanly at py_shk+82.
+        const SDL_Color gap_c=pixel(surface,160+shk.offset_x,py_shk+70);
+        require(gap_c.r<80 && gap_c.b<80,
+                "Sprint 6 Wave B expected clean pitch gap between Boss Banner and Carrier Halo ticker");
+        const SDL_Color halo_bd=pixel(surface,220+shk.offset_x,py_shk+82);
+        require(halo_bd.g>150,
+                "Sprint 6 Wave B expected Carrier Halo ticker top border at y=pitch_y+82");
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 6 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 6 Boss toast spacing, Whistle stats & Result active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2343,6 +2411,7 @@ int main(int argc,char** argv) {
         check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(renderer.get(),surface.get(),options);
         check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(renderer.get(),surface.get(),options);
         check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(renderer.get(),surface.get(),options);
+        check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

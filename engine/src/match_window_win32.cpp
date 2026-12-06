@@ -1685,7 +1685,26 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  const auto header=ending
   ? classic_pick(language,L"CAMPAIGN COMPLETE",L"اكتملت البطولة",L"大会クリア！")
   : classic_pick(language,L"FULL-TIME RESULT SUMMARY",L"ملخص نتيجة المباراة",L"試合結果サマリー");
- label(dc,header,box_x+20,box_y+(glog.active ? 8 : 10),box_w-40,glog.active ? 26 : 32,glog.active ? 20 : 22,gold,true,centered);
+ const auto res_out=build_classic_result_outcome_view(
+  home_goals,away_goals,ending,
+  flow.summary && flow.summary->decided_by_penalties,
+  flow.summary && flow.summary->penalties ? flow.summary->penalties->home_scored : 0u,
+  flow.summary && flow.summary->penalties ? flow.summary->penalties->away_scored : 0u,
+  language);
+ constexpr int res_badge_w=154;
+ const int r_ob_x=rtl ? (box_x+20) : (box_x+box_w-20-res_badge_w);
+ const int r_ct_x=rtl ? (box_x+box_w-20-res_badge_w) : (box_x+20);
+ const int r_ttl_x=box_x+20+res_badge_w+10;
+ const int r_ttl_w=std::max(160,box_w-40-(res_badge_w+10)*2);
+ label(dc,header,r_ttl_x,box_y+(glog.active ? 8 : 10),r_ttl_w,glog.active ? 26 : 32,glog.active ? 19 : 21,gold,true,centered,true);
+ const COLORREF ob_bg=res_out.home_win ? RGB(22,82,56) : (res_out.away_win ? RGB(96,28,34) : RGB(28,54,72));
+ const COLORREF ob_bd=res_out.campaign_complete ? gold : (res_out.home_win ? RGB(96,224,158) : (res_out.away_win ? RGB(236,112,104) : RGB(128,188,214)));
+ fill(dc,r_ob_x,box_y+10,res_badge_w,22,ob_bg);
+ outline(dc,r_ob_x,box_y+10,res_badge_w,22,ob_bd,1);
+ label(dc,res_out.outcome_badge,r_ob_x+4,box_y+12,res_badge_w-8,18,11,res_out.campaign_complete ? gold : paper,true,centered,true);
+ fill(dc,r_ct_x,box_y+10,res_badge_w,22,RGB(22,48,66));
+ outline(dc,r_ct_x,box_y+10,res_badge_w,22,gold,1);
+ label(dc,res_out.cta_badge,r_ct_x+4,box_y+12,res_badge_w-8,18,11,gold,true,centered,true);
 
  std::wstring outcome_line=classic_score_text(home_goals,away_goals,language);
  if(flow.summary) {
@@ -1699,7 +1718,15 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   else
    outcome_line+=std::wstring(classic_pick(language,L"  -  Draw",L"  -  تعادل",L"  -  引き分け"));
  }
- label(dc,outcome_line,box_x+20,box_y+(glog.active ? 35 : 44),box_w-40,glog.active ? 24 : 28,glog.active ? 16 : 18,paper,true,centered);
+ label(dc,outcome_line,box_x+20,box_y+(glog.active ? 35 : 40),box_w-40,22,glog.active ? 15 : 17,paper,true,centered,true);
+ {
+  const int sbar_w=std::min(340,box_w-80),sbar_h=5;
+  const int sbar_x=box_x+(box_w-sbar_w)/2,sbar_y=box_y+(glog.active ? 56 : 64);
+  const int lw=(sbar_w*static_cast<int>(res_out.display_left_score_pct))/100;
+  fill(dc,sbar_x,sbar_y,lw,sbar_h,rtl ? away : home);
+  fill(dc,sbar_x+lw,sbar_y,sbar_w-lw,sbar_h,rtl ? home : away);
+  fill(dc,sbar_x+sbar_w/2-1,sbar_y-1,2,sbar_h+2,gold);
+ }
 
  if(glog.active) {
   render_classic_goal_log_strip(dc,glog,box_x+24,box_y+62,box_w-48,26);
@@ -2910,7 +2937,8 @@ void render_classic_boss_carrier_halo_and_ticker(
                       app.extras.build_period_banner(state,app.classic_flow,language).active;
   const int tw=std::min(520,pitch_w-40),th=24;
   const int tx=pitch_left+(pitch_w-tw)/2;
-  const int ty=top_busy ? (pitch_y+pitch_h-th-68) : (has_boss_banner ? (pitch_y+66) : (pitch_y+10));
+  const int ty=compute_classic_carrier_halo_ticker_y(
+   pitch_y,pitch_h,th,top_busy,has_boss_banner,68);
   const COLORREF tbg=halo.goal_mode ? RGB(56,24,36) : RGB(22,18,46);
   const COLORREF tbd=halo.goal_mode ? gold : RGB(96,214,255);
   fill(dc,tx,ty,tw,th,tbg);
@@ -3674,8 +3702,35 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    label(dc,wbadge,wlay.whistle_pill.x+4,wlay.whistle_pill.y+3,wlay.whistle_pill.w-8,wlay.whistle_pill.h-6,11,paper,true,centered,true);
    fill(dc,wlay.score_plaque.x,wlay.score_plaque.y,wlay.score_plaque.w,wlay.score_plaque.h,RGB(18,44,60));
    outline(dc,wlay.score_plaque.x,wlay.score_plaque.y,wlay.score_plaque.w,wlay.score_plaque.h,acc_col,1);
-   label(dc,pbanner.score_line,wlay.score_plaque.x+4,wlay.score_plaque.y+4,wlay.score_plaque.w-8,wlay.score_plaque.h-8,20,paper,true,centered,true);
-   label(dc,pbanner.detail_line,wlay.detail_rect.x,wlay.detail_rect.y,wlay.detail_rect.w,wlay.detail_rect.h,14,RGB(187,212,198),false,centered,true);
+   label(dc,pbanner.score_line,wlay.score_plaque.x+4,wlay.score_plaque.y+4,wlay.score_plaque.w-8,wlay.score_plaque.h-8,19,paper,true,centered,true);
+
+   const std::uint8_t wh_hg=state.session.score ? state.session.score->left_goals : app.classic_flow.home_goals;
+   const std::uint8_t wh_ag=state.session.score ? state.session.score->right_goals : app.classic_flow.away_goals;
+   const auto wstrip=build_classic_whistle_stats_strip(
+    state,wh_hg,wh_ag,
+    app.classic_stats.teams[0].shots,app.classic_stats.teams[1].shots,
+    app.classic_stats.teams[0].passes_completed,app.classic_stats.teams[1].passes_completed,
+    language);
+   {
+    const int lw=(wlay.stamina_bar_rect.w*static_cast<int>(wstrip.display_left_stamina_pct))/100;
+    fill(dc,wlay.stamina_bar_rect.x,wlay.stamina_bar_rect.y,lw,wlay.stamina_bar_rect.h,rtl ? away : home);
+    fill(dc,wlay.stamina_bar_rect.x+lw,wlay.stamina_bar_rect.y,wlay.stamina_bar_rect.w-lw,wlay.stamina_bar_rect.h,rtl ? home : away);
+    fill(dc,wlay.stamina_bar_rect.x+wlay.stamina_bar_rect.w/2-1,wlay.stamina_bar_rect.y-1,2,wlay.stamina_bar_rect.h+2,gold);
+   }
+   label(dc,pbanner.detail_line,wlay.detail_rect.x,wlay.detail_rect.y,wlay.detail_rect.w,wlay.detail_rect.h,13,RGB(187,212,198),false,centered,true);
+   {
+    constexpr int gap_p=8;
+    const int pw_s=(wlay.stats_strip_rect.w-gap_p*2)/3;
+    const std::array<std::wstring,3> pills{wstrip.shots_pill,wstrip.passes_pill,wstrip.stamina_pill};
+    for(std::size_t pi=0u;pi<3u;++pi) {
+     const std::size_t draw_idx=rtl ? (2u-pi) : pi;
+     const int px_p=wlay.stats_strip_rect.x+static_cast<int>(pi)*(pw_s+gap_p);
+     fill(dc,px_p,wlay.stats_strip_rect.y,pw_s,wlay.stats_strip_rect.h,RGB(18,44,60));
+     outline(dc,px_p,wlay.stats_strip_rect.y,pw_s,wlay.stats_strip_rect.h,RGB(82,136,162),1);
+     label(dc,pills[draw_idx],px_p+6,wlay.stats_strip_rect.y+5,pw_s-12,wlay.stats_strip_rect.h-10,12,
+           draw_idx==2u ? RGB(188,242,214) : paper,true,centered,true);
+    }
+   }
    label(dc,pbanner.continue_hint,wlay.hint_rect.x,wlay.hint_rect.y,wlay.hint_rect.w,wlay.hint_rect.h,13,gold,true,centered,true);
   }
  }

@@ -5918,6 +5918,52 @@ void test_sprint6_wave_a_f3_render_layer_mask_and_clutch_boss() {
     rt.shutdown();
 }
 
+void test_sprint6_wave_b_toast_separation_whistle_stats_and_result_badges() {
+    ++g_groups;
+
+    // 1. Carrier Halo vertical separation (+16px over legacy +66 -> +82 = 20px gap below BOSS MOMENT bottom +62).
+    const int y_boss = captain::compute_classic_carrier_halo_ticker_y(144, 345, 22, false, true, 64);
+    const int y_solo = captain::compute_classic_carrier_halo_ticker_y(144, 345, 22, false, false, 64);
+    const int y_busy = captain::compute_classic_carrier_halo_ticker_y(144, 345, 22, true, true, 64);
+    CHECK(y_boss == 144 + 82);
+    CHECK(y_boss >= 144 + 62 + 16);
+    CHECK(y_solo == 144 + 10);
+    CHECK(y_busy > 144 + 200);
+
+    // 2. Expanded Whistle Banner layout + Shots/Passes/Stamina strip across EN/AR(RTL)/JA.
+    captain::MatchRuntimeState st{};
+    for (std::size_t i = 0u; i < 11u; ++i) {
+        st.session.current.field.roster[i].stamina = 760u;
+        st.session.current.field.roster[11u + i].stamina = 620u;
+    }
+    for (const bool rtl : {false, true}) {
+        const auto wl = captain::compute_classic_whistle_banner_layout(26, 144, 575, rtl);
+        CHECK(wl.card.contains(wl.stamina_bar_rect));
+        CHECK(wl.card.contains(wl.stats_strip_rect));
+        CHECK(!wl.score_plaque.overlaps(wl.stamina_bar_rect));
+        CHECK(!wl.detail_rect.overlaps(wl.stats_strip_rect));
+        CHECK(!wl.stats_strip_rect.overlaps(wl.hint_rect));
+    }
+    const auto ws_en = captain::build_classic_whistle_stats_strip(st, 2u, 1u, 5u, 2u, 14u, 9u, captain::ClassicLanguage::english);
+    const auto ws_ar = captain::build_classic_whistle_stats_strip(st, 2u, 1u, 5u, 2u, 14u, 9u, captain::ClassicLanguage::arabic);
+    const auto ws_ja = captain::build_classic_whistle_stats_strip(st, 2u, 1u, 5u, 2u, 14u, 9u, captain::ClassicLanguage::japanese);
+    CHECK(ws_en.home_avg_stamina == 760u && ws_en.away_avg_stamina == 620u);
+    CHECK(ws_en.display_left_stamina_pct > 50u && ws_ar.display_left_stamina_pct < 50u);
+    CHECK(ws_en.shots_pill.find(L"5 : 2") != std::wstring::npos);
+    CHECK(ws_ar.shots_pill.find(L"\u202A2 : 5\u202C") != std::wstring::npos);
+    CHECK(ws_ja.passes_pill.find(L"14 : 9") != std::wstring::npos);
+
+    // 3. Result Outcome + Trophy + CTA badges across EN/AR/JA.
+    const auto r_win = captain::build_classic_result_outcome_view(2u, 1u, false, false, 0u, 0u, captain::ClassicLanguage::english);
+    const auto r_pk_ar = captain::build_classic_result_outcome_view(1u, 1u, false, true, 5u, 4u, captain::ClassicLanguage::arabic);
+    const auto r_trophy = captain::build_classic_result_outcome_view(3u, 0u, true, false, 0u, 0u, captain::ClassicLanguage::japanese);
+    CHECK(r_win.home_win && !r_win.away_win && r_win.display_left_score_pct > 50u);
+    CHECK(r_win.outcome_badge == L"HOME VICTORY" && r_win.cta_badge == L"ADVANCE STAGE");
+    CHECK(r_pk_ar.home_win && r_pk_ar.right_to_left && r_pk_ar.display_left_score_pct == 50u);
+    CHECK(r_pk_ar.outcome_badge.find(L"\u0627\u0644\u062A\u0631\u062C\u064A\u062D") != std::wstring::npos);
+    CHECK(r_trophy.campaign_complete && r_trophy.outcome_badge == L"\u5927\u4F1A\u512A\u52DD");
+}
+
 } // namespace
 
 int main() {
@@ -5992,6 +6038,7 @@ int main() {
         test_sprint5_wave_c_cutin_audio_pulse_and_tactics_stats_nudge();
         test_sprint5_wave_d_audio_mixer_decor_and_save_browser_header_stats();
         test_sprint6_wave_a_f3_render_layer_mask_and_clutch_boss();
+        test_sprint6_wave_b_toast_separation_whistle_stats_and_result_badges();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

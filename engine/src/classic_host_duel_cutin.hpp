@@ -2433,7 +2433,9 @@ struct ClassicWhistleBannerLayout {
     ClassicCutInRect title_rect{};
     ClassicCutInRect whistle_pill{};
     ClassicCutInRect score_plaque{};
+    ClassicCutInRect stamina_bar_rect{};
     ClassicCutInRect detail_rect{};
+    ClassicCutInRect stats_strip_rect{};
     ClassicCutInRect hint_rect{};
 };
 
@@ -2443,7 +2445,7 @@ inline ClassicWhistleBannerLayout compute_classic_whistle_banner_layout(
     int pitch_w,
     bool rtl) noexcept {
     ClassicWhistleBannerLayout out{};
-    out.card = ClassicCutInRect{pitch_x + 24, pitch_y + 14, std::max(320, pitch_w - 48), 140};
+    out.card = ClassicCutInRect{pitch_x + 24, pitch_y + 14, std::max(320, pitch_w - 48), 182};
     out.accent_stripe = ClassicCutInRect{out.card.x + 6, out.card.y + 6, out.card.w - 12, 4};
     constexpr int pill_w = 138;
     constexpr int pad = 12;
@@ -2463,17 +2465,28 @@ inline ClassicWhistleBannerLayout compute_classic_whistle_banner_layout(
         out.card.x + (out.card.w - plaque_w) / 2,
         out.card.y + 44,
         plaque_w,
-        30};
+        28};
+    const int bar_w = std::min(280, out.card.w - 40);
+    out.stamina_bar_rect = ClassicCutInRect{
+        out.card.x + (out.card.w - bar_w) / 2,
+        out.card.y + 77,
+        bar_w,
+        6};
     out.detail_rect = ClassicCutInRect{
         out.card.x + 16,
-        out.card.y + 80,
-        out.card.w - 32,
-        22};
-    out.hint_rect = ClassicCutInRect{
-        out.card.x + 16,
-        out.card.y + 106,
+        out.card.y + 89,
         out.card.w - 32,
         20};
+    out.stats_strip_rect = ClassicCutInRect{
+        out.card.x + 16,
+        out.card.y + 114,
+        out.card.w - 32,
+        28};
+    out.hint_rect = ClassicCutInRect{
+        out.card.x + 16,
+        out.card.y + 150,
+        out.card.w - 32,
+        22};
     return out;
 }
 
@@ -3124,6 +3137,160 @@ inline std::uint8_t classic_save_slot_campaign_progress_pct(
     }
     const unsigned stg1 = static_cast<unsigned>(std::min<std::uint8_t>(match_stage, 33u)) + 1u;
     return static_cast<std::uint8_t>(std::min<unsigned>(100u, (stg1 * 100u) / 34u));
+}
+
+inline int compute_classic_carrier_halo_ticker_y(
+    int pitch_y,
+    int pitch_h,
+    int ticker_h,
+    bool top_busy,
+    bool has_boss_banner,
+    int bottom_margin = 64) noexcept {
+    if (top_busy) {
+        return pitch_y + pitch_h - ticker_h - bottom_margin;
+    }
+    // BOSS MOMENT banner sits at pitch_y + 10 (height 52 -> bottom pitch_y + 62);
+    // pitch_y + 82 guarantees a clean 20px vertical gap (+16px over legacy +66).
+    return has_boss_banner ? (pitch_y + 82) : (pitch_y + 10);
+}
+
+struct ClassicWhistleStatsStripView {
+    bool right_to_left = false;
+    std::uint8_t display_left_stamina_pct = 50u;
+    std::uint8_t display_left_score_pct = 50u;
+    std::uint16_t home_avg_stamina = 0u;
+    std::uint16_t away_avg_stamina = 0u;
+    std::wstring shots_pill{};
+    std::wstring passes_pill{};
+    std::wstring stamina_pill{};
+};
+
+inline void compute_classic_team_avg_stamina(
+    const MatchRuntimeState& state,
+    std::uint16_t& out_home_avg,
+    std::uint16_t& out_away_avg) noexcept {
+    std::uint32_t h_sum = 0u, a_sum = 0u;
+    for (std::size_t i = 0u; i < 11u; ++i) {
+        h_sum += state.session.current.field.roster[i].stamina;
+        a_sum += state.session.current.field.roster[11u + i].stamina;
+    }
+    out_home_avg = static_cast<std::uint16_t>(h_sum / 11u);
+    out_away_avg = static_cast<std::uint16_t>(a_sum / 11u);
+}
+
+inline ClassicWhistleStatsStripView build_classic_whistle_stats_strip(
+    const MatchRuntimeState& state,
+    std::uint8_t home_goals,
+    std::uint8_t away_goals,
+    std::uint16_t home_shots,
+    std::uint16_t away_shots,
+    std::uint16_t home_passes_ok,
+    std::uint16_t away_passes_ok,
+    ClassicLanguage lang) {
+    ClassicWhistleStatsStripView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    compute_classic_team_avg_stamina(state, out.home_avg_stamina, out.away_avg_stamina);
+
+    const std::uint32_t stam_total =
+        static_cast<std::uint32_t>(out.home_avg_stamina) +
+        static_cast<std::uint32_t>(out.away_avg_stamina);
+    const std::uint8_t home_stam_pct = stam_total > 0u
+        ? static_cast<std::uint8_t>(std::clamp<std::uint32_t>(
+              (static_cast<std::uint32_t>(out.home_avg_stamina) * 100u + stam_total / 2u) / stam_total, 15u, 85u))
+        : 50u;
+    const std::uint32_t score_total =
+        static_cast<std::uint32_t>(home_goals) + static_cast<std::uint32_t>(away_goals);
+    const std::uint8_t home_score_pct = score_total > 0u
+        ? static_cast<std::uint8_t>(std::clamp<std::uint32_t>(
+              (static_cast<std::uint32_t>(home_goals) * 100u + score_total / 2u) / score_total, 15u, 85u))
+        : 50u;
+
+    out.display_left_stamina_pct = rtl ? static_cast<std::uint8_t>(100u - home_stam_pct) : home_stam_pct;
+    out.display_left_score_pct = rtl ? static_cast<std::uint8_t>(100u - home_score_pct) : home_score_pct;
+
+    const auto fmt_pair = [rtl](std::uint64_t lval, std::uint64_t rval) -> std::wstring {
+        const std::wstring raw = std::to_wstring(rtl ? rval : lval) + L" : " + std::to_wstring(rtl ? lval : rval);
+        return rtl ? (L"\u202A" + raw + L"\u202C") : raw;
+    };
+    out.shots_pill = std::wstring(classic_cutin_pick(
+        lang, L"Shots ", L"\u062A\u0633\u062F\u064A\u062F ", L"\u30B7\u30E5\u30FC\u30C8 ")) +
+        fmt_pair(home_shots, away_shots);
+    out.passes_pill = std::wstring(classic_cutin_pick(
+        lang, L"Passes ", L"\u062A\u0645\u0631\u064A\u0631 ", L"\u30D1\u30B9 ")) +
+        fmt_pair(home_passes_ok, away_passes_ok);
+    out.stamina_pill = std::wstring(classic_cutin_pick(
+        lang, L"Stamina ", L"\u0644\u064A\u0627\u0642\u0629 ", L"\u30AC\u30C3\u30C4 ")) +
+        fmt_pair(out.home_avg_stamina, out.away_avg_stamina);
+    return out;
+}
+
+struct ClassicResultOutcomeView {
+    bool right_to_left = false;
+    bool home_win = false;
+    bool away_win = false;
+    bool campaign_complete = false;
+    std::uint8_t display_left_score_pct = 50u;
+    std::wstring outcome_badge{};
+    std::wstring cta_badge{};
+};
+
+inline ClassicResultOutcomeView build_classic_result_outcome_view(
+    std::uint8_t home_goals,
+    std::uint8_t away_goals,
+    bool campaign_complete,
+    bool decided_by_pk,
+    std::uint8_t pk_home,
+    std::uint8_t pk_away,
+    ClassicLanguage lang) {
+    ClassicResultOutcomeView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.campaign_complete = campaign_complete;
+
+    if (decided_by_pk) {
+        out.home_win = (pk_home > pk_away);
+        out.away_win = (pk_away > pk_home);
+    } else {
+        out.home_win = (home_goals > away_goals);
+        out.away_win = (away_goals > home_goals);
+    }
+
+    const std::uint32_t total = static_cast<std::uint32_t>(home_goals) + static_cast<std::uint32_t>(away_goals);
+    const std::uint8_t home_pct = total > 0u
+        ? static_cast<std::uint8_t>(std::clamp<std::uint32_t>(
+              (static_cast<std::uint32_t>(home_goals) * 100u + total / 2u) / total, 15u, 85u))
+        : 50u;
+    out.display_left_score_pct = rtl ? static_cast<std::uint8_t>(100u - home_pct) : home_pct;
+
+    if (campaign_complete && out.home_win) {
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang, L"CHAMPION TROPHY", L"\u0643\u0623\u0633 \u0627\u0644\u0628\u0637\u0648\u0644\u0629", L"\u5927\u4F1A\u512A\u52DD"));
+    } else if (out.home_win) {
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang,
+            decided_by_pk ? L"PK VICTORY" : L"HOME VICTORY",
+            decided_by_pk ? L"\u0641\u0648\u0632 \u0628\u0627\u0644\u062A\u0631\u062C\u064A\u062D" : L"\u0641\u0648\u0632 \u0641\u0631\u064A\u0642\u0643",
+            decided_by_pk ? L"PK\u52DD\u5229" : L"\u52DD\u5229"));
+    } else if (out.away_win) {
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang, L"RIVAL WIN", L"\u0641\u0648\u0632 \u0627\u0644\u062E\u0635\u0645", L"\u6557\u6226"));
+    } else {
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang, L"DRAW", L"\u062A\u0639\u0627\u062F\u0644", L"\u5F15\u304D\u5206\u3051"));
+    }
+
+    if (campaign_complete) {
+        out.cta_badge = std::wstring(classic_cutin_pick(
+            lang, L"FINALE COMPLETE", L"\u062E\u062A\u0627\u0645 \u0627\u0644\u0628\u0637\u0648\u0644\u0629", L"\u30A8\u30F3\u30C7\u30A3\u30F3\u30B0"));
+    } else if (out.home_win) {
+        out.cta_badge = std::wstring(classic_cutin_pick(
+            lang, L"ADVANCE STAGE", L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629", L"\u6B21\u30B9\u30C6\u30FC\u30B8\u3078"));
+    } else {
+        out.cta_badge = std::wstring(classic_cutin_pick(
+            lang, L"REMATCH READY", L"\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u518D\u6226\u6E96\u5099"));
+    }
+    return out;
 }
 
 } // namespace captain
