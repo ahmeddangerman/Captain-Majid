@@ -159,6 +159,8 @@ struct SupervisoryTelemetrySnapshot {
     double tension_scalar = 1.0;
     RenderLayerMask render_layers{};
     ShaderUniformTuning shader_tuning{};
+    ShaderUniformMorphSummary shader_morph{};
+    AmbientLightRigPreset ambient_rig{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -287,6 +289,7 @@ struct SupervisoryCommand {
     std::shared_ptr<const SupervisorySceneImportPayload> scene_import{};
     RenderLayerMask render_layers{};
     ShaderUniformTuning shader_tuning{};
+    std::uint32_t shader_morph_frames = 0u;
 };
 
 // Applies validated BossEventPackSceneSummary overrides (weather, environment,

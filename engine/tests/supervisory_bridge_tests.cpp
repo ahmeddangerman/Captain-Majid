@@ -3706,6 +3706,132 @@ void test_sprint13_wave_d_combined_telemetry_and_diff_symmetry() {
     bridge.stop();
 }
 
+void test_sprint14_wave_a_shader_morph_rpc_bounds_and_telemetry() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(256, 240, ClassicPixelFormat::rgba8888),
+        "Wave A bridge test software backend initializes");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(0u, true);
+    bridge.set_presentation_ecs(ecs.get());
+
+    // 1. Original lockout (-32001) for morphing + neutral shader_morph/ambient_rig telemetry.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.2,\"morph_frames\":30}}")
+              .find("-32001") != std::string::npos,
+        "Wave A set_shader_uniforms with morph_frames locks out cleanly with -32001 in Original mode");
+    {
+        const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}"));
+        const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+        const ClassicJsonValue* rt = p_tel.ok ? p_tel.root.find("result") : nullptr;
+        const ClassicJsonValue* rs = p_sum.ok ? p_sum.root.find("result") : nullptr;
+        const ClassicJsonValue* tm = (rt != nullptr) ? rt->find("shader_morph") : nullptr;
+        const ClassicJsonValue* sm = (rs != nullptr) ? rs->find("shader_morph") : nullptr;
+        const ClassicJsonValue* ar = (rs != nullptr) ? rs->find("ambient_rig") : nullptr;
+        check(tm != nullptr && tm->find("active") != nullptr && !tm->find("active")->bool_value &&
+              tm->find("total_frames") != nullptr && tm->find("total_frames")->int_value == 0 &&
+              sm != nullptr && sm->find("remaining_frames") != nullptr && sm->find("remaining_frames")->int_value == 0 &&
+              ar != nullptr && ar->find("id") != nullptr && ar->find("id")->string_value == "daylight",
+            "Wave A Original mode exposes neutral shader_morph and daylight ambient_rig read-only");
+    }
+
+    // 2. Rebirth validation: bad morph_frames, bad dry_run, morph_frames-only -> -32602, dry_run non-mutating.
+    bridge.set_original_rules_locked(false);
+    const char* bad_morph[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.0,\"morph_frames\":-1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.0,\"morph_frames\":301}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.0,\"morph_frames\":12.5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.0,\"morph_frames\":\"12\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.0,\"morph_frames\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"set_shader_uniforms\",\"params\":{\"morph_frames\":30}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"set_shader_uniforms\",\"params\":{\"dry_run\":\"yes\",\"bloom_boost\":1.0,\"morph_frames\":30}}"
+    };
+    for (const char* req : bad_morph) {
+        check(bridge.process_json_rpc_line(req).find("-32602") != std::string::npos,
+            "Wave A invalid set_shader_uniforms morph_frames/dry_run rejects atomically with -32602");
+    }
+    check(bridge.drain_commands().empty() && !ecs->shader_morph().active,
+        "rejected morph_frames requests enqueue no commands");
+
+    const std::string dry_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"set_shader_uniforms\",\"params\":{\"dry_run\":true,\"bloom_boost\":1.5,\"vignette_strength\":0.6,\"grade_warmth\":-0.2,\"morph_frames\":20}}");
+    check(dry_ok.find("\"dry_run\":true") != std::string::npos &&
+          dry_ok.find("\"morph_frames\":20") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          !ecs->shader_morph().active,
+        "Wave A set_shader_uniforms dry_run validates morph_frames without mutating ECS");
+
+    // 3. Live 20-frame morph + weather crossfade ambient_rig + telemetry mid-morph & settle + reset.
+    const std::string live_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.5,\"vignette_strength\":0.6,\"grade_warmth\":-0.2,\"morph_frames\":20}}");
+    check(live_ok.find("\"accepted\":true") != std::string::npos &&
+          live_ok.find("\"morph_frames\":20") != std::string::npos,
+        "Wave A live set_shader_uniforms accepts morph_frames=20");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"trigger_weather\",\"params\":{\"weather\":\"dusk_sunset\",\"intensity\":1.0}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "Wave A trigger_weather dusk_sunset accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false),
+            "apply_supervisory_command executes morph + weather");
+    }
+
+    for (int f = 0; f < 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    {
+        const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"get_telemetry\",\"params\":{}}"));
+        const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+        const ClassicJsonValue* rt = p_tel.ok ? p_tel.root.find("result") : nullptr;
+        const ClassicJsonValue* rs = p_sum.ok ? p_sum.root.find("result") : nullptr;
+        const ClassicJsonValue* tm = (rt != nullptr) ? rt->find("shader_morph") : nullptr;
+        const ClassicJsonValue* sm = (rs != nullptr) ? rs->find("shader_morph") : nullptr;
+        check(tm != nullptr && sm != nullptr &&
+              tm->find("active") != nullptr && tm->find("active")->bool_value &&
+              tm->find("remaining_frames") != nullptr && tm->find("remaining_frames")->int_value == 10 &&
+              tm->find("total_frames") != nullptr && tm->find("total_frames")->int_value == 20 &&
+              tm->find("progress_pct") != nullptr && std::abs(tm->find("progress_pct")->number_value - 50.0) < 0.1 &&
+              sm->find("remaining_frames") != nullptr && sm->find("remaining_frames")->int_value == 10,
+            "Wave A get_telemetry and get_ecs_entity_summary report live 50% shader_morph progress");
+    }
+
+    for (int f = 0; f < 25; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    {
+        const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+        const ClassicJsonValue* rs = p_sum.ok ? p_sum.root.find("result") : nullptr;
+        const ClassicJsonValue* sm = (rs != nullptr) ? rs->find("shader_morph") : nullptr;
+        const ClassicJsonValue* ar = (rs != nullptr) ? rs->find("ambient_rig") : nullptr;
+        check(sm != nullptr && ar != nullptr &&
+              sm->find("active") != nullptr && !sm->find("active")->bool_value &&
+              sm->find("remaining_frames") != nullptr && sm->find("remaining_frames")->int_value == 0 &&
+              sm->find("progress_pct") != nullptr && std::abs(sm->find("progress_pct")->number_value - 100.0) < 0.1 &&
+              ar->find("id") != nullptr && ar->find("id")->string_value == "sunset_amber",
+            "Wave A post-settle summary exposes 100% completed shader_morph and sunset_amber ambient_rig");
+    }
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "Wave A reset_fx_scene succeeds");
+    for (const auto& cmd : bridge.drain_commands()) {
+        (void)apply_supervisory_command(cmd, *ecs, backend.get(), shader, false);
+    }
+    check(!ecs->shader_morph().active &&
+          ecs->shader_morph_summary().total_frames == 0u &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::daylight,
+        "Wave A reset_fx_scene restores neutral shader_morph and daylight ambient_rig");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3744,6 +3870,7 @@ int main() {
         test_sprint13_wave_b_rule_preemption_telemetry_exposure();
         test_sprint13_wave_c_stage_cache_and_hot_reload_telemetry_exposure();
         test_sprint13_wave_d_combined_telemetry_and_diff_symmetry();
+        test_sprint14_wave_a_shader_morph_rpc_bounds_and_telemetry();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

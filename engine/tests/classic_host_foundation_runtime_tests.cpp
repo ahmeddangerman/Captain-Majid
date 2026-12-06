@@ -1204,6 +1204,68 @@ void test_sprint13_wave_d_runtime_full_stack_lifecycle() {
     rt->shutdown();
 }
 
+void test_sprint14_wave_a_runtime_shader_morph_and_ambient_rig() {
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "Wave A runtime initializes cleanly");
+
+    const ShaderUniformTuning target{1.35f, 0.70f, 0.45f};
+    check(rt->set_shader_tuning(target, 30u),
+        "runtime set_shader_tuning accepts 30-frame morph in Rebirth mode");
+    check(rt->trigger_weather_effect(StadiumWeatherKind::dusk_sunset, 1.0f),
+        "runtime trigger_weather_effect dusk_sunset succeeds");
+
+    auto state = std::make_unique<MatchRuntimeState>();
+    state->session.phase = FieldSessionPhase::field;
+    MatchStepResult step{};
+    for (int f = 0; f < 15; ++f) {
+        state->last_sequence = static_cast<std::uint64_t>(f + 1);
+        rt->begin_frame();
+        rt->consume_match_step(*state, step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    }
+    const ShaderUniformMorphSummary mid = rt->shader_morph_summary();
+    check(mid.active && mid.remaining_frames == 15u && mid.total_frames == 30u &&
+          std::abs(mid.progress_pct - 50.0f) < 1e-3f,
+        "runtime 60Hz loop tracks 50% shader morph at frame 15");
+
+    for (int f = 0; f < 20; ++f) {
+        state->last_sequence = static_cast<std::uint64_t>(f + 20);
+        rt->begin_frame();
+        rt->consume_match_step(*state, step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    }
+    check(!rt->shader_morph_summary().active &&
+          rt->shader_tuning().bloom_boost == target.bloom_boost &&
+          rt->shader_tuning().vignette_strength == target.vignette_strength &&
+          rt->shader_tuning().grade_warmth == target.grade_warmth &&
+          rt->ambient_light_rig().id == AmbientLightRigPresetId::sunset_amber,
+        "runtime settles shader uniforms bit-identically and reaches sunset_amber ambient_rig");
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    const ClassicJsonValue* r_morph = (r_tel != nullptr) ? r_tel->find("shader_morph") : nullptr;
+    const ClassicJsonValue* r_rig = (r_tel != nullptr) ? r_tel->find("ambient_rig") : nullptr;
+    const ClassicJsonValue* r_rig_id = (r_rig != nullptr) ? r_rig->find("id") : nullptr;
+    const ClassicJsonValue* r_prog = (r_morph != nullptr) ? r_morph->find("progress_pct") : nullptr;
+    check(r_rig_id != nullptr && r_rig_id->string_value == "sunset_amber" &&
+          r_prog != nullptr && std::abs(r_prog->number_value - 100.0) < 0.1,
+        "runtime get_telemetry exposes settled shader_morph and ambient_rig");
+
+    rt->set_original_rules_locked(true);
+    check(!rt->set_shader_tuning(ShaderUniformTuning{1.0f, 0.5f, 0.0f}, 10u) &&
+          !rt->shader_morph_summary().active &&
+          rt->ambient_light_rig().id == AmbientLightRigPresetId::daylight,
+        "runtime Original rules lock suppresses shader morph and ambient light rig");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1220,6 +1282,7 @@ int main() {
         test_runtime_arena_high_water_telemetry_and_profiler_reset();
         test_runtime_period_bucket_sticky_rearm_1h_ht_2h_et1_et2_pk();
         test_sprint13_wave_d_runtime_full_stack_lifecycle();
+        test_sprint14_wave_a_runtime_shader_morph_and_ambient_rig();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

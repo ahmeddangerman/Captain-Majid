@@ -417,12 +417,47 @@ std::string_view backend_kind_name(RenderBackendKind kind) noexcept {
     return kind == RenderBackendKind::opengl_33_core ? "opengl_33_core" : "software_reference";
 }
 
+std::string serialize_shader_morph_summary(
+    const ShaderUniformMorphSummary& morph,
+    bool original_rules_locked) {
+    const ShaderUniformMorphSummary m =
+        original_rules_locked ? ShaderUniformMorphSummary{} : morph;
+    std::string out = "{\"active\":";
+    out += (m.active ? "true" : "false");
+    out += ",\"remaining_frames\":" + std::to_string(m.remaining_frames);
+    out += ",\"total_frames\":" + std::to_string(m.total_frames);
+    out += ",\"progress_pct\":" + format_double(m.progress_pct);
+    out += "}";
+    return out;
+}
+
+std::string serialize_ambient_light_rig_preset(
+    const AmbientLightRigPreset& rig,
+    bool original_rules_locked) {
+    const AmbientLightRigPreset r = original_rules_locked
+        ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+        : rig;
+    std::string out = "{\"id\":";
+    out += json_escape(ambient_light_rig_preset_name(r.id));
+    out += ",\"floodlight_count\":" + std::to_string(static_cast<unsigned>(r.floodlight_count));
+    out += ",\"ambient_r\":" + format_double(r.ambient_r);
+    out += ",\"ambient_g\":" + format_double(r.ambient_g);
+    out += ",\"ambient_b\":" + format_double(r.ambient_b);
+    out += ",\"ambient_intensity\":" + format_double(r.ambient_intensity);
+    out += ",\"floodlight_scalar\":" + format_double(r.floodlight_scalar);
+    out += ",\"desaturate\":" + format_double(r.desaturate);
+    out += ",\"vignette_boost\":" + format_double(r.vignette_boost);
+    out += "}";
+    return out;
+}
+
 std::string serialize_telemetry_snapshot_json(
     const SupervisoryTelemetrySnapshot& s,
     bool original_rules_locked,
     std::uint64_t passed_override = 0u,
     std::uint64_t rejected_override = 0u,
-    bool use_dry_run_overrides = false) {
+    bool use_dry_run_overrides = false,
+    const PresentationEcsWorld* external_ecs = nullptr) {
     std::string snap = "{";
     snap += "\"frame_index\":" + std::to_string(s.frame_index);
     snap += ",\"fps\":" + format_double(s.fps);
@@ -472,11 +507,21 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"custom_shader\":";
     snap += (rl.custom_shader ? "true" : "false");
     snap += "}";
-    const ShaderUniformTuning st = original_rules_locked ? ShaderUniformTuning{} : s.shader_tuning;
+    const ShaderUniformTuning st = original_rules_locked
+        ? ShaderUniformTuning{}
+        : ((external_ecs != nullptr) ? external_ecs->shader_tuning() : s.shader_tuning);
     snap += ",\"shader_uniforms\":{\"bloom_boost\":" + format_double(st.bloom_boost);
     snap += ",\"vignette_strength\":" + format_double(st.vignette_strength);
     snap += ",\"grade_warmth\":" + format_double(st.grade_warmth);
     snap += "}";
+    const ShaderUniformMorphSummary sm = original_rules_locked
+        ? ShaderUniformMorphSummary{}
+        : ((external_ecs != nullptr) ? external_ecs->shader_morph_summary() : s.shader_morph);
+    snap += ",\"shader_morph\":" + serialize_shader_morph_summary(sm, original_rules_locked);
+    const AmbientLightRigPreset ar = original_rules_locked
+        ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+        : ((external_ecs != nullptr) ? external_ecs->ambient_light_rig() : s.ambient_rig);
+    snap += ",\"ambient_rig\":" + serialize_ambient_light_rig_preset(ar, original_rules_locked);
     snap += "}";
     return snap;
 }
@@ -812,7 +857,9 @@ std::string format_get_ecs_entity_summary_result(
     const HotReloadWatcher* external_watcher,
     const SupervisoryHotReloadStatus& latest_hot_reload,
     const MatchPersistentArena* external_persistent,
-    const MatchStageCacheTelemetry& latest_stage_cache) {
+    const MatchStageCacheTelemetry& latest_stage_cache,
+    const ShaderUniformMorphSummary& latest_shader_morph,
+    const AmbientLightRigPreset& latest_ambient_rig) {
     PresentationEcsEntitySummary summary{};
     std::array<char, 17> digest_hex{};
     if (!original_rules_locked && external_ecs != nullptr) {
@@ -937,6 +984,14 @@ std::string format_get_ecs_entity_summary_result(
     res += ",\"vignette_strength\":" + format_double(summary.shader_tuning.vignette_strength);
     res += ",\"grade_warmth\":" + format_double(summary.shader_tuning.grade_warmth);
     res += "}";
+    const ShaderUniformMorphSummary morph_summary = original_rules_locked
+        ? ShaderUniformMorphSummary{}
+        : ((external_ecs != nullptr) ? external_ecs->shader_morph_summary() : latest_shader_morph);
+    res += ",\"shader_morph\":" + serialize_shader_morph_summary(morph_summary, original_rules_locked);
+    const AmbientLightRigPreset rig_summary = original_rules_locked
+        ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+        : ((external_ecs != nullptr) ? external_ecs->ambient_light_rig() : latest_ambient_rig);
+    res += ",\"ambient_rig\":" + serialize_ambient_light_rig_preset(rig_summary, original_rules_locked);
     const agy::BossScriptHooksTelemetry sh_summary = original_rules_locked
         ? agy::BossScriptHooksTelemetry{}
         : ((external_dispatcher != nullptr) ? external_dispatcher->telemetry() : latest_script_hooks);
@@ -1745,6 +1800,7 @@ std::string handle_set_shader_uniforms_rpc(
     const PresentationEcsWorld* external_ecs,
     std::vector<SupervisoryCommand>& pending_commands,
     ShaderUniformTuning& latest_shader_tuning,
+    ShaderUniformMorphSummary& latest_shader_morph,
     std::uint64_t& dry_run_passed_count,
     std::uint64_t& dry_run_rejected_count) {
     bool dry_run = false;
@@ -1766,7 +1822,7 @@ std::string handle_set_shader_uniforms_rpc(
             kv.first == "vignette_strength" ||
             kv.first == "grade_warmth") {
             has_tuning_key = true;
-        } else if (kv.first != "dry_run") {
+        } else if (kv.first != "dry_run" && kv.first != "morph_frames") {
             return fail_su("Unknown set_shader_uniforms parameter: " + kv.first);
         }
     }
@@ -1784,6 +1840,13 @@ std::string handle_set_shader_uniforms_rpc(
             "Invalid set_shader_uniforms value (expected finite bloom_boost [0..2], vignette_strength [0..1], grade_warmth [-1..1])");
     }
 
+    std::uint64_t morph_frames_u64 = 0u;
+    if (!read_u64_opt(params, "morph_frames", 0u, kMaxShaderUniformMorphFrames, morph_frames_u64)) {
+        return fail_su(
+            "Invalid set_shader_uniforms morph_frames (expected integer in 0..300)");
+    }
+    const std::uint32_t morph_frames = static_cast<std::uint32_t>(morph_frames_u64);
+
     if (dry_run) {
         ++dry_run_passed_count;
         if (id_val == nullptr) {
@@ -1793,14 +1856,24 @@ std::string handle_set_shader_uniforms_rpc(
         res += ",\"bloom_boost\":" + format_double(next.bloom_boost);
         res += ",\"vignette_strength\":" + format_double(next.vignette_strength);
         res += ",\"grade_warmth\":" + format_double(next.grade_warmth);
+        res += ",\"morph_frames\":" + std::to_string(morph_frames);
         res += "}";
         return make_jsonrpc_result(id_val, res);
     }
 
-    latest_shader_tuning = next;
+    if (morph_frames == 0u) {
+        latest_shader_tuning = next;
+        latest_shader_morph = ShaderUniformMorphSummary{};
+    } else {
+        latest_shader_morph.active = true;
+        latest_shader_morph.remaining_frames = static_cast<std::uint16_t>(morph_frames);
+        latest_shader_morph.total_frames = static_cast<std::uint16_t>(morph_frames);
+        latest_shader_morph.progress_pct = 0.0f;
+    }
     SupervisoryCommand cmd;
     cmd.kind = SupervisoryCommandKind::set_shader_uniforms;
     cmd.shader_tuning = next;
+    cmd.shader_morph_frames = morph_frames;
     pending_commands.push_back(std::move(cmd));
 
     if (id_val == nullptr) {
@@ -1810,6 +1883,7 @@ std::string handle_set_shader_uniforms_rpc(
     res += ",\"bloom_boost\":" + format_double(next.bloom_boost);
     res += ",\"vignette_strength\":" + format_double(next.vignette_strength);
     res += ",\"grade_warmth\":" + format_double(next.grade_warmth);
+    res += ",\"morph_frames\":" + std::to_string(morph_frames);
     res += "}";
     return make_jsonrpc_result(id_val, res);
 }
@@ -2213,6 +2287,12 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.tension_scalar = original_rules_locked ? 1.0 : static_cast<double>(ecs.tension_scalar());
     snap.render_layers = original_rules_locked ? RenderLayerMask{} : ecs.render_layers();
     snap.shader_tuning = original_rules_locked ? ShaderUniformTuning{} : ecs.shader_tuning();
+    snap.shader_morph = original_rules_locked
+        ? ShaderUniformMorphSummary{}
+        : ecs.shader_morph_summary();
+    snap.ambient_rig = original_rules_locked
+        ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+        : ecs.ambient_light_rig();
     return snap;
 }
 
@@ -2694,6 +2774,7 @@ bool apply_supervisory_command(
             ecs.shockwave_rings().clear();
             (void)ecs.apply_weather_effect(StadiumWeatherKind::clear, 0.0f, true);
             ecs.cancel_weather_cross_fade();
+            ecs.reset_ambient_light_rig();
             ecs.clear_camera_override();
             ecs.reset_render_layers();
             ecs.reset_shader_tuning();
@@ -2723,7 +2804,7 @@ bool apply_supervisory_command(
             ecs.set_render_layers(cmd.render_layers, true);
             return true;
         case SupervisoryCommandKind::set_shader_uniforms:
-            ecs.set_shader_tuning(cmd.shader_tuning, true);
+            ecs.set_shader_tuning(cmd.shader_tuning, true, cmd.shader_morph_frames);
             return true;
         case SupervisoryCommandKind::reset_profiler_metrics:
             ecs.reset_peak_counters();
@@ -2916,7 +2997,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         const std::uint64_t rejected =
             (w != nullptr ? w->dry_run_rejected_count() : 0u) + bridge_dry_run_rejected_count_;
         const std::string res = serialize_telemetry_snapshot_json(
-            latest_telemetry, original_rules_locked, passed, rejected, true);
+            latest_telemetry, original_rules_locked, passed, rejected, true, external_ecs_);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -3280,7 +3361,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             external_watcher_,
             latest_telemetry.hot_reload,
             external_persistent_arena_,
-            latest_telemetry.stage_cache);
+            latest_telemetry.stage_cache,
+            latest_telemetry.shader_morph,
+            latest_telemetry.ambient_rig);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -3995,6 +4078,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.custom_shader.last_error.clear();
         latest_telemetry.render_layers = RenderLayerMask{};
         latest_telemetry.shader_tuning = ShaderUniformTuning{};
+        latest_telemetry.shader_morph = ShaderUniformMorphSummary{};
+        latest_telemetry.ambient_rig = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
 
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::reset_fx_scene;
@@ -4022,6 +4107,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             external_ecs_,
             pending_commands,
             latest_telemetry.shader_tuning,
+            latest_telemetry.shader_morph,
             bridge_dry_run_passed_count_,
             bridge_dry_run_rejected_count_);
     }
@@ -4398,7 +4484,8 @@ SupervisoryCustomShaderStatus SupervisoryBridge::custom_shader_status() const {
 
 std::string SupervisoryBridge::serialize_telemetry_json(
     const SupervisoryTelemetrySnapshot& s) const {
-    return serialize_telemetry_snapshot_json(s, impl_->original_rules_locked);
+    return serialize_telemetry_snapshot_json(
+        s, impl_->original_rules_locked, 0u, 0u, false, impl_->external_ecs_);
 }
 
 std::string SupervisoryBridge::process_json_rpc_line(std::string_view line) {

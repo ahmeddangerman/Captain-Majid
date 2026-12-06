@@ -4209,6 +4209,132 @@ void test_sprint13_wave_d_full_stack_30k_soak() {
               << "\n";
 }
 
+void test_sprint14_wave_a_shader_morph_ambient_rig_30k() {
+    struct Sprint14AOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t morph_cycles = 0u;
+        std::uint64_t settled_checks = 0u;
+        std::uint64_t rig_transitions = 0u;
+        std::array<char, 17> digest_hex{};
+    };
+
+    auto run_s14a_30k = []() -> Sprint14AOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 14 A runtime initializes cleanly");
+
+        auto cur_st = std::make_unique<MatchRuntimeState>();
+        cur_st->session.phase = FieldSessionPhase::field;
+        cur_st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+
+        // Warmup all 8 weather presets (including 4 floodlight slots), particles, and morph pools.
+        for (std::uint64_t w = 1u; w <= 60u; ++w) {
+            cur_st->last_sequence = w;
+            if (w <= kStadiumWeatherKindCount) {
+                check(rt->trigger_weather_effect(
+                          static_cast<StadiumWeatherKind>(w - 1u), 0.90f),
+                    "Sprint 14 A warmup weather preset activates");
+            }
+            if (w == 1u) {
+                check(rt->set_shader_tuning(ShaderUniformTuning{1.0f, 0.5f, 0.25f}, 30u),
+                    "Sprint 14 A warmup morph activates");
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        std::uint64_t morph_cycles = 0u;
+        std::uint64_t settled_checks = 0u;
+        std::uint64_t rig_transitions = 0u;
+        ShaderUniformTuning active_target{};
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            cur_st->last_sequence = 100u + f;
+            const std::uint64_t slot = (f - 1u) % 100u;
+            if (slot == 0u) {
+                const std::uint64_t cyc = (f - 1u) / 100u;
+                const float frac = static_cast<float>(cyc % 5u) * 0.25f;
+                active_target = ShaderUniformTuning{
+                    0.40f + frac * 1.40f,
+                    0.15f + frac * 0.70f,
+                    -0.60f + frac * 1.20f
+                };
+                const std::uint32_t dur = (cyc % 3u == 0u) ? 60u : 80u;
+                (void)rt->set_shader_tuning(active_target, dur);
+                ++morph_cycles;
+
+                const StadiumWeatherKind wk =
+                    static_cast<StadiumWeatherKind>(cyc % kStadiumWeatherKindCount);
+                (void)rt->trigger_weather_effect(wk, 0.90f);
+                ++rig_transitions;
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+
+            if (slot == 90u) {
+                const ShaderUniformTuning live_u = rt->shader_tuning();
+                check(!rt->shader_morph_summary().active &&
+                      live_u.bloom_boost == active_target.bloom_boost &&
+                      live_u.vignette_strength == active_target.vignette_strength &&
+                      live_u.grade_warmth == active_target.grade_warmth,
+                    "Sprint 14 A 30k morph settles bit-identically with zero float drift");
+                ++settled_checks;
+            }
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint14AOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.morph_cycles = morph_cycles;
+        out.settled_checks = settled_checks;
+        out.rig_transitions = rig_transitions;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint14AOutcome o1 = run_s14a_30k();
+    const Sprint14AOutcome o2 = run_s14a_30k();
+    check(o1.allocs == 0u && o2.allocs == 0u,
+        "Sprint 14 Wave A 30k shader morph + ambient rig soak executes strictly 0 heap allocations");
+    check(o1.morph_cycles == 300u &&
+          o1.settled_checks == 300u &&
+          o1.rig_transitions == 300u &&
+          o1.morph_cycles == o2.morph_cycles &&
+          o1.settled_checks == o2.settled_checks &&
+          o1.rig_transitions == o2.rig_transitions &&
+          o1.digest_hex == o2.digest_hex,
+        "Sprint 14 Wave A 30k soak produces bit-identical deterministic settle counts and fx_scene_digest");
+
+    std::cout << "[BENCH_SPRINT14_A_30K] run1_us=" << o1.elapsed_us
+              << " run2_us=" << o2.elapsed_us
+              << " allocs=" << o1.allocs
+              << " settled_checks=" << o1.settled_checks
+              << " rig_transitions=" << o1.rig_transitions
+              << " digest=" << o1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -4236,6 +4362,7 @@ int main() {
         test_sprint13_wave_b_30k_preemption_and_arena_snapshot_reset_benchmark();
         test_sprint13_wave_c_30k_stage_cache_lighting_uniforms_fog_derby_benchmark();
         test_sprint13_wave_d_full_stack_30k_soak();
+        test_sprint14_wave_a_shader_morph_ambient_rig_30k();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

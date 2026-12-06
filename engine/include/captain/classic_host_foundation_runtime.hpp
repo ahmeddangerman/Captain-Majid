@@ -111,15 +111,27 @@ public:
     bool trigger_weather_effect(
         StadiumWeatherKind kind,
         float intensity = 1.0f);
-    bool set_shader_tuning(const ShaderUniformTuning& tuning) noexcept {
+    bool set_shader_tuning(
+        const ShaderUniformTuning& tuning,
+        std::uint32_t morph_frames = 0u) noexcept {
         if (!initialized_ || config_.original_rules_locked) {
             return false;
         }
-        ecs_.set_shader_tuning(tuning, true);
+        ecs_.set_shader_tuning(tuning, true, morph_frames);
         return true;
     }
     ShaderUniformTuning shader_tuning() const noexcept {
         return config_.original_rules_locked ? ShaderUniformTuning{} : ecs_.shader_tuning();
+    }
+    ShaderUniformMorphSummary shader_morph_summary() const noexcept {
+        return (!initialized_ || config_.original_rules_locked)
+            ? ShaderUniformMorphSummary{}
+            : ecs_.shader_morph_summary();
+    }
+    AmbientLightRigPreset ambient_light_rig() const noexcept {
+        return (!initialized_ || config_.original_rules_locked)
+            ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+            : ecs_.ambient_light_rig();
     }
     bool trigger_audio_cutin_pulse(
         float intensity,

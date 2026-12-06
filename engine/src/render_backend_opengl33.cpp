@@ -1002,6 +1002,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         custom_uniforms.camera_shake_x = cam_x;
         custom_uniforms.camera_shake_y = cam_y;
     }
+    last_custom_uniforms_ = custom_uniforms;
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);

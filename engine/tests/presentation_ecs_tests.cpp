@@ -929,6 +929,105 @@ void test_sprint12_wave_b_lighting_schedule_and_overlapping_crossfades() {
         "dusk_floodlights resets leaked desaturate to 0 cleanly");
 }
 
+void test_sprint14_wave_a_shader_morph_and_ambient_light_rig() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t base_digest = ecs->compute_fx_scene_digest();
+
+    // 1. Original lockout on morphing & ambient rig.
+    const ShaderUniformTuning target_a{1.20f, 0.60f, -0.40f};
+    ecs->set_shader_tuning(target_a, false, 60u);
+    check(!ecs->shader_morph().active &&
+          ecs->shader_tuning().bloom_boost == 0.0f &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::daylight &&
+          ecs->compute_fx_scene_digest() == base_digest,
+        "Wave A shader morph & ambient rig stay neutral when allow_rebirth_fx == false");
+
+    // 2. Clamping > 300 frames, deterministic 60Hz ticks, exact zero-drift settle.
+    ecs->set_shader_tuning(target_a, true, 999u);
+    check(ecs->shader_morph().active &&
+          ecs->shader_morph().morph_frames_total == 300u &&
+          ecs->shader_morph().morph_frames_remaining == 300u,
+        "set_shader_tuning clamps morph_frames > 300 to 300 cleanly");
+
+    const ShaderUniformTuning target_b{1.60f, 0.80f, 0.50f};
+    ecs->set_shader_tuning(target_b, true, 60u);
+    check(ecs->shader_morph().active &&
+          ecs->shader_morph().morph_frames_total == 60u &&
+          ecs->shader_morph().morph_frames_remaining == 60u &&
+          std::abs(ecs->shader_morph_summary().progress_pct) < 1e-4f,
+        "set_shader_tuning initiates 60-frame morph cleanly");
+
+    for (int f = 0; f < 30; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const ShaderUniformMorphSummary mid = ecs->shader_morph_summary();
+    check(mid.active &&
+          mid.remaining_frames == 30u &&
+          mid.total_frames == 60u &&
+          std::abs(mid.progress_pct - 50.0f) < 1e-3f &&
+          std::abs(ecs->shader_tuning().bloom_boost - 0.80f) < 1e-4f &&
+          std::abs(ecs->shader_tuning().vignette_strength - 0.40f) < 1e-4f &&
+          std::abs(ecs->shader_tuning().grade_warmth - 0.25f) < 1e-4f,
+        "60Hz shader uniform morph reaches exact 50% midpoint at 30 ticks");
+
+    for (int f = 0; f < 30; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const ShaderUniformMorphSummary settled = ecs->shader_morph_summary();
+    check(!settled.active &&
+          settled.remaining_frames == 0u &&
+          settled.total_frames == 60u &&
+          std::abs(settled.progress_pct - 100.0f) < 1e-4f &&
+          ecs->shader_tuning().bloom_boost == target_b.bloom_boost &&
+          ecs->shader_tuning().vignette_strength == target_b.vignette_strength &&
+          ecs->shader_tuning().grade_warmth == target_b.grade_warmth,
+        "60Hz shader uniform morph settles bit-identically to target_uniforms");
+
+    for (int f = 0; f < 600; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(ecs->shader_tuning().bloom_boost == target_b.bloom_boost &&
+          ecs->shader_tuning().vignette_strength == target_b.vignette_strength &&
+          ecs->shader_tuning().grade_warmth == target_b.grade_warmth,
+        "settled shader uniforms exhibit zero floating-point drift over 600 extra ticks");
+
+    // 3. AmbientLightRigPreset mapping & weather crossfade interpolation.
+    check(ambient_light_rig_for_weather(StadiumWeatherKind::clear) == AmbientLightRigPresetId::daylight &&
+          ambient_light_rig_for_weather(StadiumWeatherKind::night_championship) == AmbientLightRigPresetId::floodlight_night &&
+          ambient_light_rig_for_weather(StadiumWeatherKind::dusk_sunset) == AmbientLightRigPresetId::sunset_amber &&
+          ambient_light_rig_for_weather(StadiumWeatherKind::fog_derby) == AmbientLightRigPresetId::overcast_fog,
+        "ambient_light_rig_for_weather maps 8 weather kinds to 4 deterministic rigs");
+
+    AmbientLightRigPresetId parsed_id = AmbientLightRigPresetId::daylight;
+    check(parse_ambient_light_rig_preset("floodlight_night", parsed_id) &&
+          parsed_id == AmbientLightRigPresetId::floodlight_night &&
+          !parse_ambient_light_rig_preset("unknown_rig", parsed_id),
+        "parse_ambient_light_rig_preset validates preset names strictly");
+
+    check(ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
+        "night_championship triggers ambient rig crossfade");
+    for (int f = 0; f < 15; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const float mid_r = ecs->ambient_light_rig().ambient_r;
+    check(mid_r > 0.48f && mid_r < 1.0f,
+        "ambient_light_rig interpolates smoothly mid-crossfade");
+    for (int f = 0; f < 20; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(ecs->ambient_light_rig().id == AmbientLightRigPresetId::floodlight_night &&
+          ecs->ambient_light_rig().floodlight_count == 4u &&
+          ecs->ambient_light_rig().ambient_r == make_ambient_light_rig_preset(AmbientLightRigPresetId::floodlight_night).ambient_r,
+        "ambient_light_rig settles deterministically on target rig");
+
+    ecs->reset_shader_tuning();
+    ecs->reset_ambient_light_rig();
+    check(!ecs->shader_morph().active &&
+          ecs->shader_morph_summary().total_frames == 0u &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::daylight,
+        "reset clears shader morph and ambient light rig cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -947,6 +1046,7 @@ int main() {
         test_emitter_intensity_scaling_and_defaults();
         test_pool_saturation_eviction_and_camera_trauma_bounds();
         test_sprint12_wave_b_lighting_schedule_and_overlapping_crossfades();
+        test_sprint14_wave_a_shader_morph_and_ambient_light_rig();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

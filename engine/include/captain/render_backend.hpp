@@ -289,6 +289,7 @@ public:
 
     const ClassicRgbaSurface& raw_surface() const noexcept { return surface_; }
     const ClassicShaderPreset& active_shader_preset() const noexcept { return shader_preset_; }
+    const RenderCustomUniformsPayload& last_custom_uniforms() const noexcept { return last_custom_uniforms_; }
 
 private:
     void apply_lighting_and_particles(
@@ -310,6 +311,7 @@ private:
     std::vector<ClassicRgbaColor> lighting_row_scratch_{};
     bool post_surface_active_ = false;
     ClassicShaderPreset shader_preset_{};
+    RenderCustomUniformsPayload last_custom_uniforms_{};
 };
 
 // Minimal OpenGL 3.3 Core function table allowing runtime probing or deterministic unit-test injection.
@@ -422,6 +424,9 @@ public:
     std::uint64_t postprocess_pass_count() const noexcept { return postprocess_pass_count_; }
     std::uint64_t custom_shader_rollback_count() const noexcept { return custom_shader_rollback_count_; }
     unsigned int last_gl_error() const noexcept { return last_gl_error_; }
+    const RenderCustomUniformsPayload& last_custom_uniforms() const noexcept {
+        return fallback_active_ ? software_backend_.last_custom_uniforms() : last_custom_uniforms_;
+    }
 
 private:
     bool compile_all_pipelines();
@@ -473,6 +478,7 @@ private:
 
     ClassicRgbaSurface gpu_readback_surface_{};
     SoftwareRenderBackend software_backend_{};
+    RenderCustomUniformsPayload last_custom_uniforms_{};
 };
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);

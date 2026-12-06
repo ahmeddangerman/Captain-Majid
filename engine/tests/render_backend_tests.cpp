@@ -729,6 +729,58 @@ void verify_gl33_sprint12_wave_d_full_8weather_and_showcase_matrix(
     check(gpu.last_gl_error() == 0u, "Wave D GL33 matrix clears custom shader cleanly");
 }
 
+void verify_gl33_sprint14_wave_a_uniform_morph_live(
+    OpenGl33RenderBackend& gpu,
+    FrameScratchArena& scratch) {
+    std::filesystem::path shader_dir;
+    for (const char* rel : {
+             "examples/rebirth_showcase_kit/shaders",
+             "../examples/rebirth_showcase_kit/shaders",
+             "../../examples/rebirth_showcase_kit/shaders"}) {
+        const std::filesystem::path cand = std::filesystem::path(rel) / "night_stadium_bloom.glsl";
+        if (std::filesystem::exists(cand)) {
+            shader_dir = std::filesystem::path(rel);
+            break;
+        }
+    }
+    if (shader_dir.empty()) {
+        return;
+    }
+    std::ifstream fin(shader_dir / "night_stadium_bloom.glsl", std::ios::binary);
+    std::string glsl_src((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+    std::string gl_err;
+    check(gpu.set_custom_fragment_shader(glsl_src, gl_err) && gpu.has_custom_fragment_shader(),
+        "Wave A real GPU compiles night_stadium_bloom for morph pixel convergence");
+    auto m_ecs = std::make_unique<PresentationEcsWorld>();
+    m_ecs->transforms().upsert(kBallEntityId, Transform2D{128.0f, 120.0f, 1.0f, 1.0f, 0.0f, 5u});
+    auto draw_morph_frame = [&]() {
+        scratch.begin_frame();
+        RenderCommandList cmds(scratch);
+        populate_render_commands(*m_ecs, cmds, 128, 128);
+        check(gpu.execute(cmds) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+            "Wave A real GPU renders morph frame cleanly");
+        std::vector<std::uint8_t> px = gpu.present_surface()->pixels;
+        scratch.end_frame();
+        return px;
+    };
+    const ShaderUniformTuning target_u{1.50f, 0.85f, 0.75f};
+    m_ecs->set_shader_tuning(target_u, true, 12u);
+    const std::vector<std::uint8_t> px_0 = draw_morph_frame();
+    for (int f = 0; f < 6; ++f) {
+        m_ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::vector<std::uint8_t> px_6 = draw_morph_frame();
+    for (int f = 0; f < 6; ++f) {
+        m_ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::vector<std::uint8_t> px_12 = draw_morph_frame();
+    m_ecs->set_shader_tuning(target_u, true, 0u);
+    const std::vector<std::uint8_t> px_snap = draw_morph_frame();
+    check(px_0 != px_6 && px_6 != px_12 && px_12 == px_snap,
+        "Wave A real GPU 60Hz uniform morph produces distinct mid-morph pixels and byte-identical target settle");
+    gpu.clear_custom_fragment_shader();
+}
+
 void test_real_hardware_gpu_opengl33_if_available() {
 #ifdef _WIN32
     HMODULE ogl = LoadLibraryA("opengl32.dll");
@@ -1047,6 +1099,7 @@ void test_real_hardware_gpu_opengl33_if_available() {
         verify_gl33_live_showcase_shader_swaps(gpu, scratch);
         verify_gl33_lighting_schedule_and_weather_matrix(gpu, scratch);
         verify_gl33_sprint12_wave_d_full_8weather_and_showcase_matrix(gpu, scratch);
+        verify_gl33_sprint14_wave_a_uniform_morph_live(gpu, scratch);
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();
@@ -1253,6 +1306,58 @@ void test_glsl_330_sandbox_adversarial_edge_cases() {
         "sandbox allows clean #version 330 core shader with layout(location=0) and built-in uniforms");
 }
 
+void test_sprint14_wave_a_sw_gl33_shader_morph_and_ambient_rig_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "SoftwareRenderBackend initializes for Wave A uniform morph parity");
+    auto gl_be = std::make_unique<OpenGl33RenderBackend>();
+    check(gl_be->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "OpenGl33RenderBackend initializes for Wave A uniform morph parity");
+
+    auto ecs_sw = std::make_unique<PresentationEcsWorld>();
+    auto ecs_gl = std::make_unique<PresentationEcsWorld>();
+    const ShaderUniformTuning target{1.40f, 0.72f, -0.48f};
+    ecs_sw->set_shader_tuning(target, true, 60u);
+    ecs_gl->set_shader_tuning(target, true, 60u);
+    check(ecs_sw->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true) &&
+          ecs_gl->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
+        "both backends trigger night_championship weather crossfade");
+
+    FrameScratchArena scratch(64u * 1024u);
+    const int checkpoints[4] = {0, 15, 30, 60};
+    int cur_tick = 0;
+    for (int cp : checkpoints) {
+        while (cur_tick < cp) {
+            ecs_sw->step_presentation(1.0f / 60.0f);
+            ecs_gl->step_presentation(1.0f / 60.0f);
+            ++cur_tick;
+        }
+        scratch.begin_frame();
+        RenderCommandList cmds_sw(scratch);
+        RenderCommandList cmds_gl(scratch);
+        populate_render_commands(*ecs_sw, cmds_sw, 128, 128);
+        populate_render_commands(*ecs_gl, cmds_gl, 128, 128);
+        check(sw->execute(cmds_sw) && gl_be->execute(cmds_gl),
+            "SW and GL33 execute uniform morph command lists cleanly");
+
+        const RenderCustomUniformsPayload& cu_sw = sw->last_custom_uniforms();
+        const RenderCustomUniformsPayload& cu_gl = gl_be->last_custom_uniforms();
+        check(cu_sw.bloom_boost == cu_gl.bloom_boost &&
+              cu_sw.vignette_strength == cu_gl.vignette_strength &&
+              cu_sw.grade_warmth == cu_gl.grade_warmth &&
+              ecs_sw->compute_fx_scene_digest() == ecs_gl->compute_fx_scene_digest() &&
+              ecs_sw->ambient_light_rig().ambient_r == ecs_gl->ambient_light_rig().ambient_r,
+            "SW and GL33 backends match custom uniforms, ambient rig, and digest at every morph checkpoint");
+        scratch.end_frame();
+    }
+    check(!ecs_sw->shader_morph().active &&
+          sw->last_custom_uniforms().bloom_boost == target.bloom_boost &&
+          gl_be->last_custom_uniforms().vignette_strength == target.vignette_strength &&
+          gl_be->last_custom_uniforms().grade_warmth == target.grade_warmth &&
+          ecs_sw->ambient_light_rig().id == AmbientLightRigPresetId::floodlight_night,
+        "SW and GL33 backends settle bit-identically on target uniforms and floodlight_night rig");
+}
+
 } // namespace
 
 int main() {
@@ -1263,6 +1368,7 @@ int main() {
         test_render_layer_mask_command_filtering();
         test_glsl_330_sandbox_adversarial_edge_cases();
         test_sprint13_wave_c_sw_gl33_cross_backend_digest_and_crossfade_parity();
+        test_sprint14_wave_a_sw_gl33_shader_morph_and_ambient_rig_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

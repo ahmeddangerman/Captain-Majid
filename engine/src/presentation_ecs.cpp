@@ -944,6 +944,89 @@ std::string_view stadium_weather_kind_name(StadiumWeatherKind kind) noexcept {
     return "clear";
 }
 
+std::string_view ambient_light_rig_preset_name(AmbientLightRigPresetId id) noexcept {
+    switch (id) {
+        case AmbientLightRigPresetId::daylight: return "daylight";
+        case AmbientLightRigPresetId::floodlight_night: return "floodlight_night";
+        case AmbientLightRigPresetId::sunset_amber: return "sunset_amber";
+        case AmbientLightRigPresetId::overcast_fog: return "overcast_fog";
+    }
+    return "daylight";
+}
+
+bool parse_ambient_light_rig_preset(std::string_view name, AmbientLightRigPresetId& out_id) noexcept {
+    if (name == "daylight") {
+        out_id = AmbientLightRigPresetId::daylight;
+        return true;
+    }
+    if (name == "floodlight_night") {
+        out_id = AmbientLightRigPresetId::floodlight_night;
+        return true;
+    }
+    if (name == "sunset_amber") {
+        out_id = AmbientLightRigPresetId::sunset_amber;
+        return true;
+    }
+    if (name == "overcast_fog") {
+        out_id = AmbientLightRigPresetId::overcast_fog;
+        return true;
+    }
+    return false;
+}
+
+AmbientLightRigPreset make_ambient_light_rig_preset(AmbientLightRigPresetId id) noexcept {
+    switch (id) {
+        case AmbientLightRigPresetId::daylight:
+            return AmbientLightRigPreset{
+                AmbientLightRigPresetId::daylight, 0u,
+                1.00f, 1.00f, 1.00f, 1.00f, 0.85f, 0.00f, 0.00f
+            };
+        case AmbientLightRigPresetId::floodlight_night:
+            return AmbientLightRigPreset{
+                AmbientLightRigPresetId::floodlight_night, 4u,
+                0.48f, 0.54f, 0.76f, 0.72f, 1.35f, 0.04f, 0.34f
+            };
+        case AmbientLightRigPresetId::sunset_amber:
+            return AmbientLightRigPreset{
+                AmbientLightRigPresetId::sunset_amber, 2u,
+                1.18f, 0.78f, 0.56f, 0.86f, 1.10f, 0.05f, 0.28f
+            };
+        case AmbientLightRigPresetId::overcast_fog:
+            return AmbientLightRigPreset{
+                AmbientLightRigPresetId::overcast_fog, 0u,
+                0.78f, 0.84f, 0.88f, 0.75f, 0.95f, 0.22f, 0.24f
+            };
+    }
+    return AmbientLightRigPreset{};
+}
+
+AmbientLightRigPreset interpolate_ambient_light_rig(
+    const AmbientLightRigPreset& from,
+    const AmbientLightRigPreset& to,
+    float t) noexcept {
+    const float clamped_t = std::isfinite(t) ? std::clamp(t, 0.0f, 1.0f) : 0.0f;
+    if (clamped_t <= 0.0f) {
+        return from;
+    }
+    if (clamped_t >= 1.0f) {
+        return to;
+    }
+    auto lerp_rig = [clamped_t](float a, float b) noexcept {
+        return a + (b - a) * clamped_t;
+    };
+    AmbientLightRigPreset out{};
+    out.id = (clamped_t < 0.5f) ? from.id : to.id;
+    out.floodlight_count = (clamped_t < 0.5f) ? from.floodlight_count : to.floodlight_count;
+    out.ambient_r = lerp_rig(from.ambient_r, to.ambient_r);
+    out.ambient_g = lerp_rig(from.ambient_g, to.ambient_g);
+    out.ambient_b = lerp_rig(from.ambient_b, to.ambient_b);
+    out.ambient_intensity = lerp_rig(from.ambient_intensity, to.ambient_intensity);
+    out.floodlight_scalar = lerp_rig(from.floodlight_scalar, to.floodlight_scalar);
+    out.desaturate = lerp_rig(from.desaturate, to.desaturate);
+    out.vignette_boost = lerp_rig(from.vignette_boost, to.vignette_boost);
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // EnvironmentLightingPool
 // ---------------------------------------------------------------------------
@@ -1351,6 +1434,10 @@ void PresentationEcsWorld::reset() noexcept {
     camera_override_ = CameraDirectorOverride{};
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
+    shader_morph_ = ShaderUniformMorphState{};
+    active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
+    start_ambient_rig_ = active_ambient_rig_;
+    target_ambient_rig_ = active_ambient_rig_;
     last_lighting_schedule_progress_pct_ = 0.0f;
     goalpost_sweep_remaining_sec_ = 0.0f;
     goalpost_sweep_phase_sec_ = 0.0f;
@@ -1586,6 +1673,11 @@ void PresentationEcsWorld::sync_from_simulation(
         shockwave_rings_.clear();
         weather_ = StadiumWeatherState{};
         weather_cross_fade_ = WeatherCrossFadeState{};
+        shader_tuning_ = ShaderUniformTuning{};
+        shader_morph_ = ShaderUniformMorphState{};
+        active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
+        start_ambient_rig_ = active_ambient_rig_;
+        target_ambient_rig_ = active_ambient_rig_;
         prev_pass_stage_ = state.pass_stage;
         prev_phase_ = state.session.phase;
         prev_ball_owner_ = field.ball_owner;
@@ -2009,11 +2101,13 @@ bool PresentationEcsWorld::apply_weather_effect(
             break;
     }
 
+    target_ambient_rig_ = make_ambient_light_rig_preset(ambient_light_rig_for_weather(kind));
     const bool changed =
         (kind != prev_kind) ||
         (std::fabs(clamped - prev_intensity) >= 1e-4f) ||
         weather_cross_fade_.active;
     if (changed) {
+        start_ambient_rig_ = active_ambient_rig_;
         weather_cross_fade_.active = true;
         weather_cross_fade_.from_kind = prev_kind;
         weather_cross_fade_.to_kind = kind;
@@ -2041,6 +2135,8 @@ bool PresentationEcsWorld::apply_weather_effect(
     } else {
         weather_.wind_x = target_wind_x;
         weather_.wind_y = target_wind_y;
+        start_ambient_rig_ = target_ambient_rig_;
+        active_ambient_rig_ = target_ambient_rig_;
         environment_lights_.upsert(kEnvironmentEntityId, target_env);
     }
     return true;
@@ -2223,7 +2319,55 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
                 lerp_cf(weather_cross_fade_.start_vignette_boost, weather_cross_fade_.target_vignette_boost));
         }
         if (finished) {
+            active_ambient_rig_ = target_ambient_rig_;
             weather_cross_fade_.active = false;
+        } else {
+            active_ambient_rig_ = interpolate_ambient_light_rig(
+                start_ambient_rig_, target_ambient_rig_, s);
+        }
+    }
+
+    // 5c. Advance fixed-step 60Hz shader uniform morph interpolation (0 heap allocs).
+    if (shader_morph_.active) {
+        constexpr float kFixedStep60HzSec = 1.0f / 60.0f;
+        constexpr float kTickEps = 1e-5f;
+        shader_morph_.tick_accum_sec += dt_sec;
+        while (shader_morph_.active &&
+               (shader_morph_.tick_accum_sec + kTickEps) >= kFixedStep60HzSec) {
+            shader_morph_.tick_accum_sec =
+                std::max(0.0f, shader_morph_.tick_accum_sec - kFixedStep60HzSec);
+            if (shader_morph_.tick_accum_sec < 1e-6f) {
+                shader_morph_.tick_accum_sec = 0.0f;
+            }
+            if (shader_morph_.morph_frames_remaining <= 1u ||
+                shader_morph_.morph_frames_total == 0u) {
+                shader_morph_.morph_frames_remaining = 0u;
+                shader_tuning_ = shader_morph_.target_uniforms;
+                shader_morph_.active = false;
+                shader_morph_.tick_accum_sec = 0.0f;
+                break;
+            }
+            --shader_morph_.morph_frames_remaining;
+            const std::uint32_t completed =
+                static_cast<std::uint32_t>(shader_morph_.morph_frames_total) -
+                static_cast<std::uint32_t>(shader_morph_.morph_frames_remaining);
+            const float t = static_cast<float>(completed) /
+                            static_cast<float>(shader_morph_.morph_frames_total);
+            shader_tuning_.bloom_boost = std::clamp(
+                shader_morph_.start_uniforms.bloom_boost +
+                    (shader_morph_.target_uniforms.bloom_boost -
+                     shader_morph_.start_uniforms.bloom_boost) * t,
+                0.0f, 2.0f);
+            shader_tuning_.vignette_strength = std::clamp(
+                shader_morph_.start_uniforms.vignette_strength +
+                    (shader_morph_.target_uniforms.vignette_strength -
+                     shader_morph_.start_uniforms.vignette_strength) * t,
+                0.0f, 1.0f);
+            shader_tuning_.grade_warmth = std::clamp(
+                shader_morph_.start_uniforms.grade_warmth +
+                    (shader_morph_.target_uniforms.grade_warmth -
+                     shader_morph_.start_uniforms.grade_warmth) * t,
+                -1.0f, 1.0f);
         }
     }
 
@@ -2933,18 +3077,63 @@ std::uint64_t compute_fx_scene_digest_from_fields(
 void PresentationEcsWorld::set_shader_tuning(
     const ShaderUniformTuning& tuning,
     bool allow_rebirth_fx) noexcept {
+    set_shader_tuning(tuning, allow_rebirth_fx, 0u);
+}
+
+void PresentationEcsWorld::set_shader_tuning(
+    const ShaderUniformTuning& tuning,
+    bool allow_rebirth_fx,
+    std::uint32_t morph_frames) noexcept {
     if (!allow_rebirth_fx) {
         return;
     }
-    shader_tuning_.bloom_boost = std::isfinite(tuning.bloom_boost)
+    ShaderUniformTuning sanitized{};
+    sanitized.bloom_boost = std::isfinite(tuning.bloom_boost)
         ? std::clamp(tuning.bloom_boost, 0.0f, 2.0f)
         : 0.0f;
-    shader_tuning_.vignette_strength = std::isfinite(tuning.vignette_strength)
+    sanitized.vignette_strength = std::isfinite(tuning.vignette_strength)
         ? std::clamp(tuning.vignette_strength, 0.0f, 1.0f)
         : 0.0f;
-    shader_tuning_.grade_warmth = std::isfinite(tuning.grade_warmth)
+    sanitized.grade_warmth = std::isfinite(tuning.grade_warmth)
         ? std::clamp(tuning.grade_warmth, -1.0f, 1.0f)
         : 0.0f;
+
+    const std::uint32_t clamped_frames = std::min(morph_frames, kMaxShaderUniformMorphFrames);
+    if (clamped_frames == 0u) {
+        shader_tuning_ = sanitized;
+        shader_morph_ = ShaderUniformMorphState{};
+        return;
+    }
+
+    shader_morph_.active = true;
+    shader_morph_.morph_frames_total = static_cast<std::uint16_t>(clamped_frames);
+    shader_morph_.morph_frames_remaining = static_cast<std::uint16_t>(clamped_frames);
+    shader_morph_.start_uniforms = shader_tuning_;
+    shader_morph_.target_uniforms = sanitized;
+    shader_morph_.tick_accum_sec = 0.0f;
+}
+
+ShaderUniformMorphSummary PresentationEcsWorld::shader_morph_summary() const noexcept {
+    ShaderUniformMorphSummary out{};
+    out.active = shader_morph_.active;
+    out.remaining_frames = shader_morph_.morph_frames_remaining;
+    out.total_frames = shader_morph_.morph_frames_total;
+    if (shader_morph_.morph_frames_total == 0u) {
+        out.progress_pct = 0.0f;
+    } else if (!shader_morph_.active) {
+        out.progress_pct = 100.0f;
+    } else {
+        const std::uint32_t done =
+            static_cast<std::uint32_t>(shader_morph_.morph_frames_total) -
+            static_cast<std::uint32_t>(
+                std::min(shader_morph_.morph_frames_remaining, shader_morph_.morph_frames_total));
+        out.progress_pct = std::clamp(
+            (static_cast<float>(done) * 100.0f) /
+                static_cast<float>(shader_morph_.morph_frames_total),
+            0.0f,
+            100.0f);
+    }
+    return out;
 }
 
 std::uint64_t PresentationEcsWorld::baseline_fx_scene_digest() noexcept {
@@ -3070,6 +3259,8 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
         100.0);
     s.render_layers = render_layers_;
     s.shader_tuning = shader_tuning_;
+    s.shader_morph = shader_morph_summary();
+    s.ambient_rig = active_ambient_rig_;
     s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
     s.camera_zoom = camera_zoom_bias();
     s.weather_preset_id = static_cast<std::uint8_t>(weather_.kind);

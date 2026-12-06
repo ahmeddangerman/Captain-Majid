@@ -158,6 +158,24 @@ struct ShaderUniformTuning {
     float grade_warmth = 0.0f;      // [-1.0, 1.0]
 };
 
+inline constexpr std::uint32_t kMaxShaderUniformMorphFrames = 300u;
+
+struct ShaderUniformMorphState {
+    bool active = false;
+    std::uint16_t morph_frames_total = 0u;
+    std::uint16_t morph_frames_remaining = 0u;
+    ShaderUniformTuning start_uniforms{};
+    ShaderUniformTuning target_uniforms{};
+    float tick_accum_sec = 0.0f;
+};
+
+struct ShaderUniformMorphSummary {
+    bool active = false;
+    std::uint16_t remaining_frames = 0u;
+    std::uint16_t total_frames = 0u;
+    float progress_pct = 0.0f;
+};
+
 bool parse_render_layer_preset(
     std::string_view preset_name,
     RenderLayerMask& out_mask) noexcept;
@@ -197,6 +215,53 @@ inline constexpr std::size_t kStadiumWeatherKindCount = 8u;
 
 bool parse_stadium_weather_kind(std::string_view name, StadiumWeatherKind& out_kind) noexcept;
 std::string_view stadium_weather_kind_name(StadiumWeatherKind kind) noexcept;
+
+enum class AmbientLightRigPresetId : std::uint8_t {
+    daylight = 0u,
+    floodlight_night = 1u,
+    sunset_amber = 2u,
+    overcast_fog = 3u
+};
+
+inline constexpr std::size_t kAmbientLightRigPresetCount = 4u;
+
+struct AmbientLightRigPreset {
+    AmbientLightRigPresetId id = AmbientLightRigPresetId::daylight;
+    std::uint8_t floodlight_count = 0u;
+    float ambient_r = 1.0f;
+    float ambient_g = 1.0f;
+    float ambient_b = 1.0f;
+    float ambient_intensity = 1.0f;
+    float floodlight_scalar = 0.85f;
+    float desaturate = 0.0f;
+    float vignette_boost = 0.0f;
+};
+
+constexpr AmbientLightRigPresetId ambient_light_rig_for_weather(StadiumWeatherKind weather) noexcept {
+    switch (weather) {
+        case StadiumWeatherKind::clear:
+        case StadiumWeatherKind::golden_overdrive:
+            return AmbientLightRigPresetId::daylight;
+        case StadiumWeatherKind::dusk_floodlights:
+        case StadiumWeatherKind::night_championship:
+            return AmbientLightRigPresetId::floodlight_night;
+        case StadiumWeatherKind::dusk_sunset:
+            return AmbientLightRigPresetId::sunset_amber;
+        case StadiumWeatherKind::stadium_rain:
+        case StadiumWeatherKind::stadium_snow:
+        case StadiumWeatherKind::fog_derby:
+            return AmbientLightRigPresetId::overcast_fog;
+    }
+    return AmbientLightRigPresetId::daylight;
+}
+
+std::string_view ambient_light_rig_preset_name(AmbientLightRigPresetId id) noexcept;
+bool parse_ambient_light_rig_preset(std::string_view name, AmbientLightRigPresetId& out_id) noexcept;
+AmbientLightRigPreset make_ambient_light_rig_preset(AmbientLightRigPresetId id) noexcept;
+AmbientLightRigPreset interpolate_ambient_light_rig(
+    const AmbientLightRigPreset& from,
+    const AmbientLightRigPreset& to,
+    float t) noexcept;
 
 struct StadiumWeatherState {
     StadiumWeatherKind kind = StadiumWeatherKind::clear;
@@ -568,6 +633,8 @@ struct PresentationEcsEntitySummary {
     double spot_light_occupancy_pct = 0.0;
     RenderLayerMask render_layers{};
     ShaderUniformTuning shader_tuning{};
+    ShaderUniformMorphSummary shader_morph{};
+    AmbientLightRigPreset ambient_rig{};
     std::uint64_t fx_scene_digest = 0u;
     float camera_zoom = 1.0f;
     std::uint8_t weather_preset_id = 0u;
@@ -642,6 +709,12 @@ public:
     const WeatherCrossFadeState& weather_cross_fade() const noexcept { return weather_cross_fade_; }
     float weather_blend_pct() const noexcept;
     void cancel_weather_cross_fade() noexcept { weather_cross_fade_.active = false; }
+    const AmbientLightRigPreset& ambient_light_rig() const noexcept { return active_ambient_rig_; }
+    void reset_ambient_light_rig() noexcept {
+        active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
+        start_ambient_rig_ = active_ambient_rig_;
+        target_ambient_rig_ = active_ambient_rig_;
+    }
 
     void set_lighting_schedule(const LightingSchedule& schedule, bool allow_rebirth_fx) noexcept;
     const LightingSchedule& lighting_schedule() const noexcept { return lighting_schedule_; }
@@ -739,8 +812,17 @@ public:
     std::uint64_t aura_eviction_count() const noexcept { return boss_auras_.eviction_count; }
     std::uint64_t pool_eviction_count() const noexcept { return budget_metrics().pool_eviction_count; }
     void set_shader_tuning(const ShaderUniformTuning& tuning, bool allow_rebirth_fx) noexcept;
-    void reset_shader_tuning() noexcept { shader_tuning_ = ShaderUniformTuning{}; }
+    void set_shader_tuning(
+        const ShaderUniformTuning& tuning,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames) noexcept;
+    void reset_shader_tuning() noexcept {
+        shader_tuning_ = ShaderUniformTuning{};
+        shader_morph_ = ShaderUniformMorphState{};
+    }
     const ShaderUniformTuning& shader_tuning() const noexcept { return shader_tuning_; }
+    const ShaderUniformMorphState& shader_morph() const noexcept { return shader_morph_; }
+    ShaderUniformMorphSummary shader_morph_summary() const noexcept;
     static std::uint64_t baseline_fx_scene_digest() noexcept;
     std::uint64_t compute_fx_scene_digest(
         std::string_view custom_shader_id = {},
@@ -780,6 +862,10 @@ private:
     CameraDirectorOverride camera_override_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
+    ShaderUniformMorphState shader_morph_{};
+    AmbientLightRigPreset active_ambient_rig_{};
+    AmbientLightRigPreset start_ambient_rig_{};
+    AmbientLightRigPreset target_ambient_rig_{};
     float last_lighting_schedule_progress_pct_ = 0.0f;
     float goalpost_sweep_remaining_sec_ = 0.0f;
     float goalpost_sweep_phase_sec_ = 0.0f;
@@ -811,6 +897,12 @@ static_assert(std::is_trivially_copyable<RenderLayerMask>::value && sizeof(Rende
     "RenderLayerMask must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<ShaderUniformTuning>::value && sizeof(ShaderUniformTuning) <= 16u,
     "ShaderUniformTuning must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<ShaderUniformMorphState>::value && sizeof(ShaderUniformMorphState) <= 48u,
+    "ShaderUniformMorphState must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<ShaderUniformMorphSummary>::value && sizeof(ShaderUniformMorphSummary) <= 16u,
+    "ShaderUniformMorphSummary must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<AmbientLightRigPreset>::value && sizeof(AmbientLightRigPreset) <= 48u,
+    "AmbientLightRigPreset must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PresentationPoolCaps>::value && sizeof(PresentationPoolCaps) <= 64u,
     "PresentationPoolCaps must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PresentationEcsBudgetMetrics>::value && sizeof(PresentationEcsBudgetMetrics) <= 96u,

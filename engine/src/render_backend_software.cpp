@@ -746,6 +746,8 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     EnvironmentLightingState env{};
     float cam_x = 0.0f;
     float cam_y = 0.0f;
+    RenderCustomUniformsPayload custom_uniforms{};
+    bool has_custom_uniforms = false;
     std::vector<RenderPointLightPayload> lights;
     std::vector<RenderSpotLightPayload> spot_lights;
     std::vector<RenderParticlePayload> particles;
@@ -757,6 +759,10 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
         switch (cmd.type) {
             case RenderCommandType::set_environment_lighting:
                 env = cmd.lighting;
+                break;
+            case RenderCommandType::set_custom_uniforms:
+                custom_uniforms = cmd.custom_uniforms;
+                has_custom_uniforms = true;
                 break;
             case RenderCommandType::add_point_light:
                 if (lights.size() < kMaxGpuPointLights) {
@@ -775,6 +781,11 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
                 break;
         }
     });
+    if (!has_custom_uniforms) {
+        custom_uniforms.camera_shake_x = cam_x;
+        custom_uniforms.camera_shake_y = cam_y;
+    }
+    last_custom_uniforms_ = custom_uniforms;
 
     apply_lighting_and_particles(
         env,

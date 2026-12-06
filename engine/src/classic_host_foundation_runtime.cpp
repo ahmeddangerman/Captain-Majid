@@ -1430,6 +1430,12 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.tension_scalar = config_.original_rules_locked ? 1.0 : static_cast<double>(ecs_.tension_scalar());
     snap.render_layers = config_.original_rules_locked ? RenderLayerMask{} : ecs_.render_layers();
     snap.shader_tuning = config_.original_rules_locked ? ShaderUniformTuning{} : ecs_.shader_tuning();
+    snap.shader_morph = config_.original_rules_locked
+        ? ShaderUniformMorphSummary{}
+        : ecs_.shader_morph_summary();
+    snap.ambient_rig = config_.original_rules_locked
+        ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+        : ecs_.ambient_light_rig();
     return snap;
 }
 
