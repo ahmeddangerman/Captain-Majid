@@ -3056,6 +3056,80 @@ void test_sprint12_wave_b_weather_crossfade_and_lighting_dry_run_parity() {
     bridge.stop();
 }
 
+void test_sprint12_wave_c_universal_dry_run_and_add_pitch_zone_parity() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_original_rules_locked(false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+    check(bridge.start(), "SupervisoryBridge starts for Sprint 12 Wave C universal dry_run checks");
+
+    const std::uint64_t digest_before = ecs->compute_fx_scene_digest();
+    const char* dry_calls[14] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_render_layers\",\"params\":{\"dry_run\":true,\"lights\":false,\"custom_shader\":false}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"clear_pitch_zones\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"add_pitch_zone\",\"params\":{\"dry_run\":true,\"id\":\"dz1\",\"min_x\":90,\"max_x\":160,\"min_y\":80,\"max_y\":160,\"archetype\":\"overdrive_aura\",\"priority\":25}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_pitch_zone\",\"params\":{\"dry_run\":true,\"id\":\"dz2\",\"min_x\":100,\"max_x\":150,\"min_y\":90,\"max_y\":150,\"archetype\":\"night_championship\",\"priority\":10}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"clear_point_lights\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"clear_spot_lights\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"spawn_point_light\",\"params\":{\"dry_run\":true,\"x\":128,\"y\":120,\"radius\":60,\"intensity\":1.5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"trigger_particle_burst\",\"params\":{\"dry_run\":true,\"x\":128,\"y\":120,\"count\":12}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_shader_preset\",\"params\":{\"dry_run\":true,\"preset\":\"crt_scanlines\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"clear_custom_shader\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"trigger_boss_moment\",\"params\":{\"dry_run\":true,\"archetype\":\"overdrive_aura\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"clear_camera_override\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"reset_fx_scene\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"reset_profiler_metrics\",\"params\":{\"dry_run\":true}}"
+    };
+    for (const char* call : dry_calls) {
+        const std::string reply = bridge.process_json_rpc_line(call);
+        check(reply.find("\"dry_run\":true") != std::string::npos &&
+              reply.find("\"accepted\":false") != std::string::npos,
+            "all remaining mutation RPCs accept dry_run:true cleanly");
+    }
+    check(bridge.drain_commands().empty() &&
+          ecs->compute_fx_scene_digest() == digest_before &&
+          ecs->render_layers().lights &&
+          dispatcher->pitch_zones().count == 0u,
+        "universal dry_run:true leaves pending_commands, ECS, pitch_zones, and fx_scene_digest completely unmutated");
+
+    // Invalid dry_run params return -32602; Classic Original returns -32001.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"clear_pitch_zones\",\"params\":{\"dry_run\":true,\"extra\":1}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"set_render_layers\",\"params\":{\"dry_run\":true}}")
+              .find("-32602") != std::string::npos,
+        "invalid dry_run calls on clear_pitch_zones and set_render_layers reject with -32602");
+
+    bridge.set_original_rules_locked(true);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"add_pitch_zone\",\"params\":{\"dry_run\":true,\"id\":\"dz1\",\"min_x\":90,\"max_x\":160,\"min_y\":80,\"max_y\":160,\"archetype\":\"overdrive_aura\"}}")
+              .find("-32001") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"set_render_layers\",\"params\":{\"dry_run\":true,\"lights\":false}}")
+              .find("-32001") != std::string::npos,
+        "Classic Original locks out add_pitch_zone and set_render_layers dry_run with -32001");
+
+    // Live add_pitch_zone with priority applies into dispatcher in Rebirth mode.
+    bridge.set_original_rules_locked(false);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"add_pitch_zone\",\"params\":{\"id\":\"center_prio\",\"min_x\":100,\"max_x\":150,\"min_y\":90,\"max_y\":150,\"archetype\":\"night_championship\",\"priority\":25}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "add_pitch_zone live call with priority accepted in Rebirth mode");
+    ClassicShaderPreset shader{};
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, nullptr, shader, false, dispatcher.get()),
+            "apply_supervisory_command applies add_pitch_zone cleanly");
+    }
+    check(dispatcher->pitch_zones().count == 1u &&
+          dispatcher->pitch_zones().zones[0].priority == 25,
+        "dispatcher stores add_pitch_zone entry with priority 25");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3088,6 +3162,7 @@ int main() {
         test_incremental_export_replay_fx_cursor_parity_across_shader_and_rollback();
         test_pool_eviction_telemetry_and_camera_director_dry_run_parity();
         test_sprint12_wave_b_weather_crossfade_and_lighting_dry_run_parity();
+        test_sprint12_wave_c_universal_dry_run_and_add_pitch_zone_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

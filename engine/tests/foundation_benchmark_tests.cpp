@@ -3012,6 +3012,128 @@ void test_sprint12_wave_b_30k_weather_lighting_shader_matrix_benchmark() {
               << "\n";
 }
 
+void test_sprint12_wave_c_30k_zones_priority_fog_derby_benchmark() {
+    struct Sprint12COutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rule_fires = 0u;
+        std::array<char, 17> digest_hex{};
+    };
+
+    const char* kOverlapPackJson =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":["
+        "{\"id\":\"zone_hi\",\"min_x\":160,\"max_x\":240,\"min_y\":60,\"max_y\":180,\"archetype\":\"night_championship\",\"priority\":20,\"cooldown_frames\":30},"
+        "{\"id\":\"zone_lo\",\"min_x\":170,\"max_x\":230,\"min_y\":70,\"max_y\":170,\"archetype\":\"overdrive_aura\",\"priority\":5,\"cooldown_frames\":20}"
+        "],"
+        "\"rules\":["
+        "{\"id\":\"rule_fog_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"weather_override\":\"fog_derby\",\"required_zone\":\"zone_hi\",\"priority\":25,\"cooldown_frames\":40},"
+        "{\"id\":\"rule_rain_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"weather_override\":\"stadium_rain\",\"required_zone\":\"zone_lo\",\"priority\":5,\"cooldown_frames\":40}"
+        "]"
+        "}";
+
+    auto run_c_30k = [&]() -> Sprint12COutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg),
+            "ClassicHostFoundationRuntime initializes for Sprint 12 Wave C 30k stress");
+
+        std::string parse_err;
+        check(agy::parse_boss_event_rules_json(kOverlapPackJson, rt->boss_event_dispatcher(), parse_err),
+            "Sprint 12 Wave C overlapping priority pack parses cleanly");
+
+        auto prev_st = std::make_unique<MatchRuntimeState>();
+        auto cur_st = std::make_unique<MatchRuntimeState>();
+        cur_st->session.current.clock.remaining = 120u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        cur_st->session.special_move_context = sm;
+        MatchStepResult step{};
+
+        // Pre-warm floodlights, fog_derby, all 4 sim spotlight slots, and period transition before zero-alloc tracking.
+        (void)rt->ecs().apply_weather_effect(StadiumWeatherKind::night_championship, 0.9f, true);
+        for (int w = 0; w < 60; ++w) {
+            rt->begin_frame();
+            if (w == 30) {
+                (void)rt->ecs().apply_weather_effect(StadiumWeatherKind::fog_derby, 0.9f, true);
+            }
+            cur_st->last_sequence = static_cast<std::uint64_t>(w + 1);
+            cur_st->session.phase =
+                (w >= 2 && w <= 12 && (w % 2 == 0 || w % 3 == 0))
+                    ? FieldSessionPhase::shot_flight_pending
+                    : ((w % 10 == 1) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field);
+            if (w == 45) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->next_period = ClassicMatchPeriod::second_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            cur_st->session.current.field.ball_x = (w % 2 == 0) ? 200u : 100u;
+            cur_st->session.current.field.ball_y = 120u;
+            cur_st->session.current.field.ball_owner = 10u;
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            cur_st->last_sequence = 100u + f;
+            const bool inside = ((f % 30u) < 15u);
+            cur_st->session.current.field.ball_x = inside ? 200u : 100u;
+            cur_st->session.current.field.ball_y = 120u;
+            cur_st->session.current.field.ball_owner = 10u;
+            cur_st->session.phase =
+                ((f % 60u) == 5u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            if ((f % 1500u) == 0u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->next_period = static_cast<ClassicMatchPeriod>((f / 1500u) % 4u);
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint12COutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint12COutcome c1 = run_c_30k();
+    const Sprint12COutcome c2 = run_c_30k();
+    check(c1.allocs == 0u && c2.allocs == 0u,
+        "Sprint 12 Wave C 30k overlapping zone/priority/fog_derby loop performs strictly 0 heap allocations");
+    check(c1.rule_fires > 0u && c1.rule_fires == c2.rule_fires && c1.digest_hex == c2.digest_hex,
+        "Sprint 12 Wave C 30k overlapping zone/priority/fog_derby loop yields bit-identical rule fires and digests");
+
+    std::cout << "[BENCH_SPRINT12_C_30K] run1_us=" << c1.elapsed_us
+              << " run2_us=" << c2.elapsed_us
+              << " allocs=" << c1.allocs
+              << " rule_fires=" << c1.rule_fires
+              << " digest=" << c1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -3033,6 +3155,7 @@ int main() {
         test_sprint11_wave_d_30k_incremental_export_benchmark();
         test_sprint12_wave_a_30k_saturation_benchmark();
         test_sprint12_wave_b_30k_weather_lighting_shader_matrix_benchmark();
+        test_sprint12_wave_c_30k_zones_priority_fog_derby_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

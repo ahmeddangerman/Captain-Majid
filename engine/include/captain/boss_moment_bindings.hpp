@@ -595,6 +595,7 @@ struct BossEventRule {
     std::int8_t min_score_diff = -99;
     std::int8_t max_score_diff = 99;
     std::array<char, 32> required_zone{};
+    std::int16_t priority = 0;
 };
 
 struct PitchTriggerZone {
@@ -608,6 +609,7 @@ struct PitchTriggerZone {
     BossMomentArchetype archetype = BossMomentArchetype::overdrive_aura;
     std::array<char, 48> emitter_id{};
     bool enabled = true;
+    std::int16_t priority = 0;
 };
 
 struct PitchTriggerZoneTable {
@@ -696,15 +698,15 @@ public:
 
     void set_pitch_zones(const PitchTriggerZoneTable& table) noexcept {
         clear_pitch_zones();
-        pitch_zones_ = table;
-        if (pitch_zones_.count > kMaxPitchTriggerZones) {
-            pitch_zones_.count = kMaxPitchTriggerZones;
+        const std::size_t n = (std::min)(table.count, kMaxPitchTriggerZones);
+        for (std::size_t i = 0u; i < n; ++i) {
+            (void)upsert_pitch_zone(table.zones[i]);
         }
     }
 
     bool upsert_pitch_zone(const PitchTriggerZone& zone) noexcept {
         const std::string_view zid(zone.id.data());
-        if (zid.empty()) {
+        if (zid.empty() || zone.min_x > zone.max_x || zone.min_y > zone.max_y) {
             return false;
         }
         if (const auto existing = pitch_zones_.find_index(zid)) {
@@ -737,6 +739,8 @@ public:
     void reset_half_latches() noexcept {
         fired_this_half_.fill(0u);
         last_fired_frame_.fill(0u);
+        zone_inside_.fill(0u);
+        zone_last_fired_frame_.fill(0u);
     }
 
     bool add_rule(const BossEventRule& rule) noexcept {
@@ -831,6 +835,10 @@ public:
             return 0u;
         }
 
+        std::array<std::size_t, kMaxBossEventRules> eval_order{};
+        const std::size_t rcount = (std::min)(rule_count_, kMaxBossEventRules);
+        sort_priority_indices(rules_, rcount, eval_order);
+
         std::size_t triggered_this_step = 0u;
         for (std::size_t e = 0u; e < event_count; ++e) {
             const SimPresentationEvent& ev = events[e];
@@ -843,7 +851,11 @@ public:
                     ? (kFieldPlayerEntityBase + static_cast<EntityId>(ev.actor_id))
                     : (default_target_entity != kInvalidEntityId ? default_target_entity : kBallEntityId);
 
-            for (std::size_t r = 0u; r < rule_count_; ++r) {
+            for (std::size_t oi = 0u; oi < rcount; ++oi) {
+                const std::size_t r = eval_order[oi];
+                if (r >= kMaxBossEventRules) {
+                    continue;
+                }
                 const BossEventRule& rule = rules_[r];
                 if (!rule.enabled || rule.event_kind != ev.kind) {
                     continue;
@@ -942,7 +954,14 @@ public:
 
         std::size_t triggered_this_step = 0u;
         const std::size_t zcount = (std::min)(pitch_zones_.count, kMaxPitchTriggerZones);
-        for (std::size_t z = 0u; z < zcount; ++z) {
+        std::array<std::size_t, kMaxPitchTriggerZones> z_order{};
+        sort_priority_indices(pitch_zones_.zones, zcount, z_order);
+
+        for (std::size_t zi = 0u; zi < zcount; ++zi) {
+            const std::size_t z = z_order[zi];
+            if (z >= kMaxPitchTriggerZones) {
+                continue;
+            }
             const PitchTriggerZone& zone = pitch_zones_.zones[z];
             const bool inside_box =
                 (ball_x >= zone.min_x && ball_x <= zone.max_x &&
@@ -1002,6 +1021,38 @@ public:
     const std::array<BossEventRule, kMaxBossEventRules>& rules() const noexcept { return rules_; }
 
 private:
+    template <typename Item, std::size_t Cap>
+    static void sort_priority_indices(
+        const std::array<Item, Cap>& items,
+        std::size_t count,
+        std::array<std::size_t, Cap>& out_order) noexcept {
+        const std::size_t n = (std::min)(count, Cap);
+        for (std::size_t i = 0u; i < n; ++i) {
+            out_order[i] = i;
+        }
+        // Ascending (priority, index) insertion sort so equal priorities preserve insertion order
+        // and higher-priority entries run last to win banner/telemetry/weather outputs.
+        for (std::size_t i = 1u; i < n; ++i) {
+            const std::size_t idx = out_order[i];
+            if (idx >= Cap) {
+                continue;
+            }
+            const std::int16_t prio = items[idx].priority;
+            std::size_t j = i;
+            while (j > 0u && j < Cap) {
+                const std::size_t prev_idx = out_order[j - 1u];
+                if (prev_idx >= Cap || items[prev_idx].priority <= prio) {
+                    break;
+                }
+                out_order[j] = prev_idx;
+                --j;
+            }
+            if (j < Cap) {
+                out_order[j] = idx;
+            }
+        }
+    }
+
     bool apply_triggered_boss_presentation(
         BossMomentArchetype archetype,
         StadiumWeatherKind weather_override,
@@ -1031,7 +1082,7 @@ private:
         if (out_banner != nullptr) {
             *out_banner = preset.banner;
         }
-        if (camera_trauma_boost > 0.0f) {
+        if (std::isfinite(camera_trauma_boost) && camera_trauma_boost > 0.0f) {
             CameraImpulse cam = ecs.active_camera_impulse();
             cam.trauma = (std::min)(1.0f, cam.trauma + camera_trauma_boost);
             ecs.camera_impulses().upsert(kCameraEntityId, cam);
@@ -1862,7 +1913,8 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "max_score_diff" &&
                 kv.first != "required_zone" &&
                 kv.first != "enabled" &&
-                kv.first != "emitter_id") {
+                kv.first != "emitter_id" &&
+                kv.first != "priority") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
                 return false;
             }
@@ -2021,6 +2073,15 @@ inline bool parse_boss_event_rules_json(
             r.emitter_id[eid_val->string_value.size()] = '\0';
         }
 
+        if (const ClassicJsonValue* prio_val = obj.find("priority")) {
+            if (prio_val->type != ClassicJsonType::number || !prio_val->is_integer ||
+                prio_val->int_value < -1000 || prio_val->int_value > 1000) {
+                out_error = "boss_events.json rule priority must be integer in -1000..1000";
+                return false;
+            }
+            r.priority = static_cast<std::int16_t>(prio_val->int_value);
+        }
+
         staged[staged_count] = r;
         ++staged_count;
     }
@@ -2123,7 +2184,8 @@ inline bool parse_boss_event_rules_json(
                     kv.first != "cooldown_frames" &&
                     kv.first != "archetype" &&
                     kv.first != "emitter_id" &&
-                    kv.first != "enabled") {
+                    kv.first != "enabled" &&
+                    kv.first != "priority") {
                     out_error = "Unknown field in boss_events.json pitch_zones: " + kv.first;
                     return false;
                 }
@@ -2201,6 +2263,15 @@ inline bool parse_boss_event_rules_json(
                     return false;
                 }
                 z.enabled = en_val->bool_value;
+            }
+
+            if (const ClassicJsonValue* prio_val = obj.find("priority")) {
+                if (prio_val->type != ClassicJsonType::number || !prio_val->is_integer ||
+                    prio_val->int_value < -1000 || prio_val->int_value > 1000) {
+                    out_error = "pitch_zones priority must be integer in -1000..1000";
+                    return false;
+                }
+                z.priority = static_cast<std::int16_t>(prio_val->int_value);
             }
 
             if (const ClassicJsonValue* eid_val = obj.find("emitter_id")) {
@@ -2405,6 +2476,9 @@ inline std::string serialize_boss_event_pack_json(
             out += ",\"emitter_id\":" +
                 detail::escape_boss_pack_json_string(std::string_view(r.emitter_id.data()));
         }
+        if (r.priority != 0) {
+            out += ",\"priority\":" + std::to_string(static_cast<int>(r.priority));
+        }
         out += ",\"enabled\":" + std::string(r.enabled ? "true" : "false");
         out += "}";
     }
@@ -2476,6 +2550,9 @@ inline std::string serialize_boss_event_pack_json(
         if (z.emitter_id[0] != '\0') {
             out += ",\"emitter_id\":" +
                 detail::escape_boss_pack_json_string(std::string_view(z.emitter_id.data()));
+        }
+        if (z.priority != 0) {
+            out += ",\"priority\":" + std::to_string(static_cast<int>(z.priority));
         }
         out += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
         out += "}";

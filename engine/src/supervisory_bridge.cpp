@@ -609,26 +609,81 @@ std::string format_list_mod_shaders_result(const HotReloadWatcher* watcher) {
 #if defined(_MSC_VER)
 __declspec(noinline)
 #endif
+bool try_handle_parameterless_clear_rpc(
+    const std::string& method,
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count,
+    bool& out_dry_run_handled,
+    std::string& out_reply) {
+    out_dry_run_handled = false;
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        out_reply = make_jsonrpc_error(id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
+        return false;
+    }
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "dry_run") {
+            if (dry_run || params.find("dry_run") != nullptr) {
+                ++dry_run_rejected_count;
+            }
+            out_reply = make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, method + " does not accept parameter: " + kv.first);
+            return false;
+        }
+    }
+    if (dry_run) {
+        ++dry_run_passed_count;
+        out_dry_run_handled = true;
+        out_reply = id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+            : std::string{};
+        return true;
+    }
+    return true;
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
 std::string handle_set_render_layers_rpc(
     const ClassicJsonValue* id_val,
     const ClassicJsonValue& params,
     const PresentationEcsWorld* external_ecs,
     std::vector<SupervisoryCommand>& pending_commands,
-    RenderLayerMask& in_out_mask) {
-    if (params.object_value.empty()) {
-        return make_jsonrpc_error(
-            id_val, kJsonRpcInvalidParams, "set_render_layers requires preset or at least one layer boolean");
+    RenderLayerMask& in_out_mask,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_render_layers dry_run must be a boolean");
     }
+    auto fail_layers = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    bool has_layer_or_preset = false;
     for (const auto& kv : params.object_value) {
+        if (kv.first == "dry_run") {
+            continue;
+        }
         if (kv.first != "preset" &&
             kv.first != "lights" &&
             kv.first != "particles" &&
             kv.first != "shockwaves" &&
             kv.first != "weather" &&
             kv.first != "custom_shader") {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "Unknown set_render_layers parameter: " + kv.first);
+            return fail_layers("Unknown set_render_layers parameter: " + kv.first);
         }
+        has_layer_or_preset = true;
+    }
+    if (!has_layer_or_preset) {
+        return fail_layers("set_render_layers requires preset or at least one layer boolean");
     }
     RenderLayerMask next = in_out_mask;
     if (external_ecs != nullptr && pending_commands.empty()) {
@@ -637,9 +692,7 @@ std::string handle_set_render_layers_rpc(
     if (const ClassicJsonValue* preset_val = params.find("preset")) {
         if (preset_val->type != ClassicJsonType::string ||
             !parse_render_layer_preset(preset_val->string_value, next)) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
+            return fail_layers(
                 "Invalid set_render_layers preset (expected full, lights_only, clean_fx, particles_only)");
         }
     }
@@ -659,7 +712,30 @@ std::string handle_set_render_layers_rpc(
         !read_layer_opt("shockwaves", next.shockwaves, param_err) ||
         !read_layer_opt("weather", next.weather, param_err) ||
         !read_layer_opt("custom_shader", next.custom_shader, param_err)) {
-        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, param_err);
+        return fail_layers(param_err);
+    }
+    auto format_layers_json = [&next]() {
+        std::string ljson = "{\"lights\":";
+        ljson += (next.lights ? "true" : "false");
+        ljson += ",\"particles\":";
+        ljson += (next.particles ? "true" : "false");
+        ljson += ",\"shockwaves\":";
+        ljson += (next.shockwaves ? "true" : "false");
+        ljson += ",\"weather\":";
+        ljson += (next.weather ? "true" : "false");
+        ljson += ",\"custom_shader\":";
+        ljson += (next.custom_shader ? "true" : "false");
+        ljson += "}";
+        return ljson;
+    };
+    if (dry_run) {
+        ++dry_run_passed_count;
+        return id_val != nullptr
+            ? make_jsonrpc_result(
+                  id_val,
+                  "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"render_layers\":" +
+                      format_layers_json() + "}")
+            : std::string{};
     }
     in_out_mask = next;
     SupervisoryCommand cmd;
@@ -669,18 +745,7 @@ std::string handle_set_render_layers_rpc(
     if (id_val == nullptr) {
         return std::string{};
     }
-    std::string res = "{\"accepted\":true,\"render_layers\":{\"lights\":";
-    res += (next.lights ? "true" : "false");
-    res += ",\"particles\":";
-    res += (next.particles ? "true" : "false");
-    res += ",\"shockwaves\":";
-    res += (next.shockwaves ? "true" : "false");
-    res += ",\"weather\":";
-    res += (next.weather ? "true" : "false");
-    res += ",\"custom_shader\":";
-    res += (next.custom_shader ? "true" : "false");
-    res += "}}";
-    return make_jsonrpc_result(id_val, res);
+    return make_jsonrpc_result(id_val, "{\"accepted\":true,\"render_layers\":" + format_layers_json() + "}");
 }
 
 #if defined(_MSC_VER)
@@ -3045,6 +3110,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "trigger_emitter" ||
         method == "trigger_particle_emitter" ||
         method == "set_pitch_zone" ||
+        method == "add_pitch_zone" ||
         method == "clear_pitch_zones" ||
         method == "import_fx_scene_json" ||
         method == "import_fx_scene" ||
@@ -3057,20 +3123,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (original_rules_locked) {
-        if ((method == "import_fx_scene_json" ||
-             method == "import_fx_scene" ||
-             method == "set_custom_shader" ||
-             method == "set_shader_uniforms" ||
-             method == "set_environment_lighting" ||
-             method == "spawn_spot_light" ||
-             method == "set_spot_light" ||
-             method == "trigger_weather" ||
-             method == "set_weather" ||
-             method == "set_camera_override" ||
-             method == "set_camera_director" ||
-             method == "trigger_emitter" ||
-             method == "trigger_particle_emitter") &&
-            params->find("dry_run") != nullptr) {
+        if (params->find("dry_run") != nullptr) {
             ++bridge_dry_run_rejected_count_;
         }
         return make_jsonrpc_error(
@@ -3117,6 +3170,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "spawn_point_light") {
+        bool dry_run = false;
+        if (!read_bool_opt(*params, "dry_run", dry_run)) {
+            ++bridge_dry_run_rejected_count_;
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "spawn_point_light dry_run must be a boolean");
+        }
         SupervisoryPointLightCommand pl{};
         std::uint32_t entity_id = kDynamicFxEntityBase;
         if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id) ||
@@ -3128,7 +3186,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             !read_float_opt(*params, "g", 0.0f, 4.0f, pl.light.g) ||
             !read_float_opt(*params, "b", 0.0f, 4.0f, pl.light.b) ||
             !read_bool_opt(*params, "active", pl.light.active)) {
+            if (dry_run || params->find("dry_run") != nullptr) {
+                ++bridge_dry_run_rejected_count_;
+            }
             return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid PointLight2D parameters");
+        }
+        if (dry_run) {
+            ++bridge_dry_run_passed_count_;
+            return id_val != nullptr
+                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+                : std::string{};
         }
         pl.entity_id = entity_id;
         SupervisoryCommand cmd;
@@ -3139,6 +3206,17 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "clear_point_lights") {
+        bool dry_handled = false;
+        std::string dry_reply;
+        if (!try_handle_parameterless_clear_rpc(
+                method, id_val, *params,
+                bridge_dry_run_passed_count_, bridge_dry_run_rejected_count_,
+                dry_handled, dry_reply)) {
+            return dry_reply;
+        }
+        if (dry_handled) {
+            return dry_reply;
+        }
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::clear_point_lights;
         pending_commands.push_back(std::move(cmd));
@@ -3156,6 +3234,17 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "clear_spot_lights") {
+        bool dry_handled = false;
+        std::string dry_reply;
+        if (!try_handle_parameterless_clear_rpc(
+                method, id_val, *params,
+                bridge_dry_run_passed_count_, bridge_dry_run_rejected_count_,
+                dry_handled, dry_reply)) {
+            return dry_reply;
+        }
+        if (dry_handled) {
+            return dry_reply;
+        }
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::clear_spot_lights;
         pending_commands.push_back(std::move(cmd));
@@ -3173,6 +3262,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "trigger_particle_burst") {
+        bool dry_run = false;
+        if (!read_bool_opt(*params, "dry_run", dry_run)) {
+            ++bridge_dry_run_rejected_count_;
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "trigger_particle_burst dry_run must be a boolean");
+        }
         SupervisoryParticleBurstCommand pb{};
         std::uint32_t color_start = pb.spec.color_start_rgba;
         std::uint32_t color_end = pb.spec.color_end_rgba;
@@ -3186,7 +3280,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             !read_u32_opt(*params, "color_start_rgba", 0u, 0xFFFFFFFFu, color_start) ||
             !read_u32_opt(*params, "color_end_rgba", 0u, 0xFFFFFFFFu, color_end) ||
             !read_bool_opt(*params, "additive", pb.spec.additive)) {
+            if (dry_run || params->find("dry_run") != nullptr) {
+                ++bridge_dry_run_rejected_count_;
+            }
             return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid particle burst parameters");
+        }
+        if (dry_run) {
+            ++bridge_dry_run_passed_count_;
+            return id_val != nullptr
+                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+                : std::string{};
         }
         pb.spec.color_start_rgba = color_start;
         pb.spec.color_end_rgba = color_end;
@@ -3198,13 +3301,24 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "set_shader_preset") {
+        bool dry_run = false;
+        if (!read_bool_opt(*params, "dry_run", dry_run)) {
+            ++bridge_dry_run_rejected_count_;
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_shader_preset dry_run must be a boolean");
+        }
+        auto fail_preset = [&](const std::string& msg) {
+            if (dry_run || params->find("dry_run") != nullptr) {
+                ++bridge_dry_run_rejected_count_;
+            }
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+        };
         const ClassicJsonValue* preset_val = params->find("preset");
         if (preset_val == nullptr || preset_val->type != ClassicJsonType::string) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Missing preset string");
+            return fail_preset("Missing preset string");
         }
         const auto preset_id = parse_classic_shader_preset_id(preset_val->string_value);
         if (!preset_id.has_value() || *preset_id == ClassicShaderPresetId::custom_external) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Unsupported shader preset id");
+            return fail_preset("Unsupported shader preset id");
         }
         ClassicShaderPreset preset = builtin_classic_shader_preset(*preset_id);
         if (!read_float_opt(*params, "scanline_strength", 0.0f, 1.0f, preset.scanline_strength) ||
@@ -3215,7 +3329,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             !read_float_opt(*params, "saturation", 0.0f, 2.0f, preset.saturation) ||
             !read_float_opt(*params, "warmth", -1.0f, 1.0f, preset.warmth) ||
             !read_float_opt(*params, "vignette_strength", 0.0f, 1.0f, preset.vignette_strength)) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Shader preset parameter out of range");
+            return fail_preset("Shader preset parameter out of range");
+        }
+        if (dry_run) {
+            ++bridge_dry_run_passed_count_;
+            return id_val != nullptr
+                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+                : std::string{};
         }
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::set_shader_preset;
@@ -3236,6 +3356,17 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "clear_custom_shader") {
+        bool dry_handled = false;
+        std::string dry_reply;
+        if (!try_handle_parameterless_clear_rpc(
+                method, id_val, *params,
+                bridge_dry_run_passed_count_, bridge_dry_run_rejected_count_,
+                dry_handled, dry_reply)) {
+            return dry_reply;
+        }
+        if (dry_handled) {
+            return dry_reply;
+        }
         latest_telemetry.custom_shader.active = false;
         latest_telemetry.custom_shader.path.clear();
         latest_telemetry.custom_shader.source_hash = 0u;
@@ -3251,20 +3382,39 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "trigger_boss_moment") {
+        bool dry_run = false;
+        if (!read_bool_opt(*params, "dry_run", dry_run)) {
+            ++bridge_dry_run_rejected_count_;
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "trigger_boss_moment dry_run must be a boolean");
+        }
+        auto fail_boss = [&](const std::string& msg) {
+            if (dry_run || params->find("dry_run") != nullptr) {
+                ++bridge_dry_run_rejected_count_;
+            }
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+        };
         const ClassicJsonValue* arch_val = params->find("archetype");
         if (arch_val == nullptr || arch_val->type != ClassicJsonType::string) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Missing archetype string");
+            return fail_boss("Missing archetype string");
         }
         agy::BossMomentArchetype archetype = agy::BossMomentArchetype::overdrive_aura;
         if (!agy::parse_boss_moment_archetype(arch_val->string_value, archetype)) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
+            return fail_boss(
                 "Unsupported archetype (expected overdrive_aura|floodlight_surge|keeper_iron_wall|stadium_rain|stadium_snow|dusk_sunset|night_championship)");
         }
         std::uint32_t entity_id = kBallEntityId;
         if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id)) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid entity_id parameter");
+            return fail_boss("Invalid entity_id parameter");
+        }
+        const agy::BossMomentArchetypePreset preset = agy::builtin_boss_moment_archetype(archetype);
+        if (dry_run) {
+            ++bridge_dry_run_passed_count_;
+            return id_val != nullptr
+                ? make_jsonrpc_result(
+                      id_val,
+                      "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"archetype\":" +
+                          json_escape(preset.id) + "}")
+                : std::string{};
         }
 
         SupervisoryCommand cmd;
@@ -3275,7 +3425,6 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         if (id_val == nullptr) {
             return std::string{};
         }
-        const agy::BossMomentArchetypePreset preset = agy::builtin_boss_moment_archetype(archetype);
         std::string res = "{\"accepted\":true,\"archetype\":";
         res += json_escape(preset.id);
         res += ",\"banner\":{\"en\":";
@@ -3301,9 +3450,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "clear_camera_override") {
-        if (!params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "clear_camera_override does not accept parameters");
+        bool dry_handled = false;
+        std::string dry_reply;
+        if (!try_handle_parameterless_clear_rpc(
+                method, id_val, *params,
+                bridge_dry_run_passed_count_, bridge_dry_run_rejected_count_,
+                dry_handled, dry_reply)) {
+            return dry_reply;
+        }
+        if (dry_handled) {
+            return dry_reply;
         }
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::clear_camera_override;
@@ -3314,9 +3470,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "reset_fx_scene") {
-        if (!params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "reset_fx_scene does not accept parameters");
+        bool dry_handled = false;
+        std::string dry_reply;
+        if (!try_handle_parameterless_clear_rpc(
+                method, id_val, *params,
+                bridge_dry_run_passed_count_, bridge_dry_run_rejected_count_,
+                dry_handled, dry_reply)) {
+            return dry_reply;
+        }
+        if (dry_handled) {
+            return dry_reply;
         }
         latest_telemetry.custom_shader.active = false;
         latest_telemetry.custom_shader.path.clear();
@@ -3336,7 +3499,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
 
     if (method == "set_render_layers") {
         return handle_set_render_layers_rpc(
-            id_val, *params, external_ecs_, pending_commands, latest_telemetry.render_layers);
+            id_val,
+            *params,
+            external_ecs_,
+            pending_commands,
+            latest_telemetry.render_layers,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "set_shader_uniforms") {
@@ -3361,7 +3530,18 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             bridge_dry_run_rejected_count_);
     }
 
-    if (method == "set_pitch_zone") {
+    if (method == "set_pitch_zone" || method == "add_pitch_zone") {
+        bool dry_run = false;
+        if (!read_bool_opt(*params, "dry_run", dry_run)) {
+            ++bridge_dry_run_rejected_count_;
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
+        }
+        auto fail_zone = [&](const std::string& msg) {
+            if (dry_run || params->find("dry_run") != nullptr) {
+                ++bridge_dry_run_rejected_count_;
+            }
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+        };
         for (const auto& kv : params->object_value) {
             if (kv.first != "id" &&
                 kv.first != "min_x" &&
@@ -3372,9 +3552,10 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 kv.first != "cooldown_frames" &&
                 kv.first != "archetype" &&
                 kv.first != "emitter_id" &&
-                kv.first != "enabled") {
-                return make_jsonrpc_error(
-                    id_val, kJsonRpcInvalidParams, "Unknown set_pitch_zone parameter: " + kv.first);
+                kv.first != "enabled" &&
+                kv.first != "priority" &&
+                kv.first != "dry_run") {
+                return fail_zone("Unknown " + method + " parameter: " + kv.first);
             }
         }
 
@@ -3384,8 +3565,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             id_param->string_value.empty() ||
             id_param->string_value.size() >= z.id.size() ||
             contains_control_chars(id_param->string_value)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "set_pitch_zone requires id string (1..47 chars)");
+            return fail_zone("set_pitch_zone requires id string (1..47 chars)");
         }
         std::memcpy(z.id.data(), id_param->string_value.data(), id_param->string_value.size());
         z.id[id_param->string_value.size()] = '\0';
@@ -3405,27 +3585,29 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             !read_required_coord("max_y", z.max_y) ||
             z.min_x > z.max_x ||
             z.min_y > z.max_y) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
+            return fail_zone(
                 "set_pitch_zone requires integer min_x<=max_x and min_y<=max_y in 0..255");
         }
 
         const ClassicJsonValue* arch_val = params->find("archetype");
         if (arch_val == nullptr || arch_val->type != ClassicJsonType::string ||
             !agy::parse_boss_moment_archetype(arch_val->string_value, z.archetype)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "set_pitch_zone requires valid archetype string");
+            return fail_zone("set_pitch_zone requires valid archetype string");
         }
 
         if (!read_bool_opt(*params, "require_possession", z.require_possession) ||
             !read_bool_opt(*params, "enabled", z.enabled)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "set_pitch_zone require_possession/enabled must be booleans");
+            return fail_zone("set_pitch_zone require_possession/enabled must be booleans");
         }
         if (!read_u32_opt(*params, "cooldown_frames", 0u, 6000u, z.cooldown_frames)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "set_pitch_zone cooldown_frames must be integer in 0..6000");
+            return fail_zone("set_pitch_zone cooldown_frames must be integer in 0..6000");
+        }
+        if (const ClassicJsonValue* prio_val = params->find("priority")) {
+            if (prio_val->type != ClassicJsonType::number || !prio_val->is_integer ||
+                prio_val->int_value < -1000 || prio_val->int_value > 1000) {
+                return fail_zone("set_pitch_zone priority must be integer in -1000..1000");
+            }
+            z.priority = static_cast<std::int16_t>(prio_val->int_value);
         }
 
         if (const ClassicJsonValue* eid_val = params->find("emitter_id")) {
@@ -3433,14 +3615,12 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 if (eid_val->type != ClassicJsonType::string ||
                     eid_val->string_value.size() >= z.emitter_id.size() ||
                     contains_control_chars(eid_val->string_value)) {
-                    return make_jsonrpc_error(
-                        id_val, kJsonRpcInvalidParams, "set_pitch_zone emitter_id must be string (<48 chars)");
+                    return fail_zone("set_pitch_zone emitter_id must be string (<48 chars)");
                 }
                 if (!eid_val->string_value.empty()) {
                     if (external_ecs_ != nullptr &&
                         external_ecs_->particle_emitter_profiles().find_by_id(eid_val->string_value) == nullptr) {
-                        return make_jsonrpc_error(
-                            id_val, kJsonRpcInvalidParams, "Unknown emitter_id: " + eid_val->string_value);
+                        return fail_zone("Unknown emitter_id: " + eid_val->string_value);
                     }
                     std::memcpy(
                         z.emitter_id.data(),
@@ -3455,11 +3635,18 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             const auto& table = external_boss_dispatcher_->pitch_zones();
             if (table.find_by_id(id_param->string_value) == nullptr &&
                 table.count >= agy::kMaxPitchTriggerZones) {
-                return make_jsonrpc_error(
-                    id_val,
-                    kJsonRpcInvalidParams,
-                    "Maximum 8 pitch trigger zones reached");
+                return fail_zone("Maximum 8 pitch trigger zones reached");
             }
+        }
+
+        if (dry_run) {
+            ++bridge_dry_run_passed_count_;
+            return id_val != nullptr
+                ? make_jsonrpc_result(
+                      id_val,
+                      "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"id\":" +
+                          json_escape(id_param->string_value) + "}")
+                : std::string{};
         }
 
         SupervisoryCommand cmd;
@@ -3477,9 +3664,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "clear_pitch_zones") {
-        if (!params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "clear_pitch_zones does not accept parameters");
+        bool dry_handled = false;
+        std::string dry_reply;
+        if (!try_handle_parameterless_clear_rpc(
+                method, id_val, *params,
+                bridge_dry_run_passed_count_, bridge_dry_run_rejected_count_,
+                dry_handled, dry_reply)) {
+            return dry_reply;
+        }
+        if (dry_handled) {
+            return dry_reply;
         }
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::clear_pitch_zones;
@@ -3503,9 +3697,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "reset_profiler_metrics") {
-        if (!params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "reset_profiler_metrics does not accept parameters");
+        bool dry_handled = false;
+        std::string dry_reply;
+        if (!try_handle_parameterless_clear_rpc(
+                method, id_val, *params,
+                bridge_dry_run_passed_count_, bridge_dry_run_rejected_count_,
+                dry_handled, dry_reply)) {
+            return dry_reply;
+        }
+        if (dry_handled) {
+            return dry_reply;
         }
         latest_telemetry.profiler = FrameProfilerSnapshot{};
         latest_telemetry.arena_telemetry.frame_budget_overrun_count = 0u;

@@ -989,6 +989,79 @@ void test_overlapping_pitch_zones_and_concurrent_emitter_bounds() {
         "concurrent ParticleEmitterProfile bursts saturate and clamp gracefully at kMaxActivePresentationParticles");
 }
 
+void test_sprint12_wave_c_priority_cooldown_period_transitions() {
+    // 1. Overlapping prioritized rules & pitch zones: higher priority wins banner/telemetry/weather_override
+    // even when defined earlier in the array!
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":["
+        "{\"id\":\"center_hi\",\"min_x\":100,\"max_x\":160,\"min_y\":90,\"max_y\":150,\"archetype\":\"night_championship\",\"priority\":25,\"cooldown_frames\":8},"
+        "{\"id\":\"center_lo\",\"min_x\":110,\"max_x\":150,\"min_y\":100,\"max_y\":140,\"archetype\":\"overdrive_aura\",\"priority\":5,\"cooldown_frames\":8}"
+        "],"
+        "\"rules\":["
+        "{\"id\":\"rule_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"weather_override\":\"fog_derby\",\"required_zone\":\"center_hi\",\"priority\":30,\"once_per_half\":true,\"cooldown_frames\":10},"
+        "{\"id\":\"rule_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"weather_override\":\"stadium_rain\",\"required_zone\":\"center_lo\",\"priority\":10,\"once_per_half\":false,\"cooldown_frames\":5}"
+        "]"
+        "}";
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack_json, *disp, err) &&
+          disp->rule_count() == 2u &&
+          disp->rules()[0].priority == 30 &&
+          disp->pitch_zones().count == 2u &&
+          disp->pitch_zones().zones[0].priority == 25,
+        "parses priority fields on both rules and pitch_zones");
+
+    // Roundtrip serialize/parse preserves priority cleanly.
+    const std::string exported = serialize_boss_event_pack_json(*disp, nullptr, nullptr, nullptr);
+    auto disp2 = std::make_unique<BossEventRuleDispatcher>();
+    check(parse_boss_event_rules_json(exported, *disp2, err) &&
+          disp2->rules()[0].priority == 30 &&
+          disp2->rules()[1].priority == 10 &&
+          disp2->pitch_zones().zones[0].priority == 25,
+        "serialize/parse roundtrip preserves priority on rules and pitch_zones");
+
+    // Reject inverted pitch zone bounds in C++ upsert_pitch_zone.
+    PitchTriggerZone bad_zone{};
+    std::memcpy(bad_zone.id.data(), "bad", 4u);
+    bad_zone.min_x = 180u;
+    bad_zone.max_x = 100u;
+    check(!disp->upsert_pitch_zone(bad_zone),
+        "upsert_pitch_zone rejects inverted min_x > max_x bounds cleanly");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.actor_id = 10u;
+    ev.intensity = 1.2f;
+
+    BossMomentBannerText banner{};
+    check(disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, &banner, 100, 0, {}, true, 128u, 120u, 10u) == 2u &&
+          std::string_view(disp->telemetry().last_fired_rule_id.data()) == "rule_hi" &&
+          ecs->weather_state().kind == StadiumWeatherKind::fog_derby,
+        "higher-priority rule_hi wins last_fired_rule_id and fog_derby weather_override over lower-priority rule_lo");
+
+    check(disp->evaluate_pitch_zones(128u, 120u, 10u, *ecs, kBallEntityId, true, &banner) == 2u &&
+          std::string_view(disp->telemetry().last_triggered_pitch_zone.data()) == "center_hi" &&
+          disp->telemetry().last_triggered_archetype == BossMomentArchetype::night_championship,
+        "higher-priority overlapping PitchTriggerZone center_hi wins telemetry and archetype");
+
+    // Half 1 cooldown suppresses rule_lo until frame_counter advances, and once_per_half suppresses rule_hi.
+    check(disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, &banner, 95, 0, {}, true, 128u, 120u, 10u) == 0u,
+        "cooldown & once_per_half suppress immediate re-fire in same half");
+
+    // Period transition (halftime whistle / period_bucket 0 -> 1) cleanly re-arms both once_per_half AND center_hi zone_inside_.
+    SimPresentationEvent whistle{};
+    whistle.kind = SimPresentationEventKind::halftime_or_fulltime_whistle;
+    (void)disp->evaluate_events(&whistle, 1u, 1u, *ecs, kBallEntityId, true, nullptr, 180, 0, {}, true, 128u, 120u, 10u);
+    check(disp->evaluate_events(&ev, 1u, 1u, *ecs, kBallEntityId, true, &banner, 179, 0, {}, true, 128u, 120u, 10u) == 2u &&
+          disp->evaluate_pitch_zones(128u, 120u, 10u, *ecs, kBallEntityId, true, &banner) == 2u &&
+          std::string_view(disp->telemetry().last_fired_rule_id.data()) == "rule_hi",
+        "halftime/period transition re-arms once_per_half rules, cooldowns, and center-circle zone entry");
+}
+
 } // namespace
 
 int main() {
@@ -1005,6 +1078,7 @@ int main() {
         test_zone_scoped_boss_event_rule_and_diagnostics();
         test_adversarial_boss_events_json_schema_fuzz();
         test_overlapping_pitch_zones_and_concurrent_emitter_bounds();
+        test_sprint12_wave_c_priority_cooldown_period_transitions();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
