@@ -12,9 +12,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1631,13 +1634,17 @@ inline ClassicCutInRect compute_classic_perf_hud_rect(
     int pitch_y,
     int pitch_w,
     int pitch_h,
-    bool rtl) noexcept {
+    bool rtl,
+    bool avoid_bottom_modal = false) noexcept {
     const int pill_w = std::min(340, std::max(210, (pitch_w * 46) / 100));
-    const int pill_h = 24;
+    const int pill_h = avoid_bottom_modal ? 22 : 24;
     const int margin = 8;
     // Place opposite the minimap radar (radar sits bottom-right in LTR, bottom-left in RTL).
+    // When a full-pitch modal (e.g. PK Shootout) occupies the pitch bottom, nudge just above the pitch border.
     const int x = rtl ? (pitch_x + pitch_w - margin - pill_w) : (pitch_x + margin);
-    const int y = pitch_y + std::max(margin, pitch_h - margin - pill_h);
+    const int y = avoid_bottom_modal
+        ? std::max(4, pitch_y - pill_h - 3)
+        : (pitch_y + std::max(margin, pitch_h - margin - pill_h));
     return ClassicCutInRect{x, y, pill_w, pill_h};
 }
 
@@ -2005,6 +2012,105 @@ inline ClassicFooterToolbarView build_classic_footer_toolbar(
             : (pill.key_text + L" " + pill.action_text);
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Sprint 3 Wave B: Clamped Camera Shake & Mod-Pack Showcase GLSL Auto-Attach
+// ---------------------------------------------------------------------------
+
+struct ClassicFoundationCameraShake {
+    int offset_x = 0;
+    int offset_y = 0;
+};
+
+inline ClassicFoundationCameraShake compute_classic_foundation_camera_shake(
+    const ClassicHostFoundationRuntime& foundation,
+    bool render_check_active) noexcept {
+    if (!foundation.is_initialized() ||
+        foundation.original_rules_locked() ||
+        render_check_active) {
+        return {};
+    }
+    const CameraImpulse impulse = foundation.ecs().active_camera_impulse();
+    const int sx = static_cast<int>(std::lround(impulse.shake_x));
+    const int sy = static_cast<int>(std::lround(impulse.shake_y));
+    return ClassicFoundationCameraShake{
+        std::clamp(sx, -6, 6),
+        std::clamp(sy, -6, 6)};
+}
+
+inline std::optional<std::filesystem::path> classic_mod_pack_showcase_glsl_path(
+    const std::filesystem::path& path_or_dir) {
+    std::error_code ec;
+    const std::filesystem::path pack_root = std::filesystem::is_directory(path_or_dir, ec)
+        ? path_or_dir
+        : path_or_dir.parent_path();
+    if (pack_root.empty()) {
+        return std::nullopt;
+    }
+    const std::filesystem::path candidate = pack_root / "shaders" / "night_stadium_bloom.glsl";
+    if (!std::filesystem::is_regular_file(candidate, ec)) {
+        return std::nullopt;
+    }
+    const std::filesystem::path canon_root = std::filesystem::weakly_canonical(pack_root, ec);
+    const std::filesystem::path canon_file = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    const std::string root_s = canon_root.generic_u8string();
+    const std::string file_s = canon_file.generic_u8string();
+    if (file_s.size() <= root_s.size() || file_s.compare(0u, root_s.size(), root_s) != 0) {
+        return std::nullopt;
+    }
+    return canon_file;
+}
+
+inline std::string classic_json_escape_string(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 8u);
+    out.push_back('"');
+    for (const char ch : text) {
+        switch (ch) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (static_cast<unsigned char>(ch) >= 0x20u) {
+                out.push_back(ch);
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+inline bool attach_classic_mod_pack_with_showcase_glsl(
+    ClassicHostFoundationRuntime& foundation,
+    const std::filesystem::path& path_or_dir,
+    std::string& out_error,
+    std::uint64_t now_ms = 0u) {
+    if (!foundation.attach_mod_pack(path_or_dir, out_error, now_ms)) {
+        return false;
+    }
+    if (foundation.original_rules_locked() ||
+        foundation.custom_shader_status().active ||
+        foundation.supervisory_bridge() == nullptr) {
+        return true;
+    }
+    if (const auto glsl_path = classic_mod_pack_showcase_glsl_path(path_or_dir)) {
+        const std::string rpc =
+            std::string("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_custom_shader\",\"params\":{\"path\":") +
+            classic_json_escape_string(glsl_path->generic_u8string()) +
+            "}}";
+        (void)foundation.supervisory_bridge()->process_json_rpc_line(rpc);
+        (void)foundation.poll_supervisory();
+    }
+    return true;
 }
 
 } // namespace captain

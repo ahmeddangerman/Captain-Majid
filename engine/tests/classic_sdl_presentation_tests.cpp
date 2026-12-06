@@ -1324,6 +1324,104 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         fs::remove_all(smod_dir,ec);
     }
 }
+
+void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. PK modal + Perf HUD avoids bottom-modal controls_hint overlap (#478).
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,options);
+        m->perf_hud_visible=true;
+        m->extras.set_preview_pk_shootout(true);
+        m->language=ClassicLanguage::english;
+        present(renderer,960,*m,false,{},false);
+        require(any_pixel_color(surface,26,115,380,143,SDL_Color{96,178,224,255}),
+                "Perf HUD did not nudge above pitch border during active PK modal");
+        require(!any_pixel_color(surface,26,452,380,485,SDL_Color{96,178,224,255}),
+                "Perf HUD still overlapped bottom of PK modal");
+    }
+
+    // 2. Original isolation + clamped Rebirth camera shake + showcase GLSL/boss_events auto-attach on GL3.3.
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing examples/rebirth_showcase_kit/boss_events.json");
+
+    {
+        Options orig_opts=options;
+        orig_opts.difficulty="original";
+        orig_opts.mod_pack=kit_dir;
+        auto om=std::make_unique<Match>();
+        load(*om,orig_opts);
+        require(om->foundation.original_rules_locked() && !om->foundation.custom_shader_status().active,
+                "Showcase custom GLSL must stay locked out in Original mode");
+        om->foundation.ecs().camera_impulses().upsert(
+            kCameraEntityId,CameraImpulse{15.0f,-12.0f,0.95f,2.5f,0.0f});
+        const auto sh=compute_classic_foundation_camera_shake(om->foundation,false);
+        require(sh.offset_x==0 && sh.offset_y==0,"Original camera shake must stay 0");
+    }
+
+    {
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+
+        ClassicSdlGlContext gl_ctx{};
+        const bool gl_created=gl_ctx.try_create(true);
+        if(gl_created) {
+            require(gl_ctx.make_current(),"Failed to make SDL OpenGL 3.3 Core context current for Wave B");
+        }
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        require(gm->foundation.boss_event_dispatcher().telemetry().rules_loaded>=6u,
+                "Showcase boss_events.json did not load into SDL host foundation");
+        require(gm->foundation.active_mod_snapshot()!=nullptr &&
+                gm->foundation.active_mod_snapshot()->custom_glsl_source.has_value() &&
+                gm->foundation.active_shader().name=="night_stadium_bloom",
+                "Showcase night_stadium_bloom.glsl did not attach into SDL host foundation");
+        if(gl_created) {
+            require(gm->foundation.custom_shader_status().active &&
+                    gm->foundation.custom_shader_status().path.find("night_stadium_bloom.glsl")!=std::string::npos,
+                    "Showcase night_stadium_bloom.glsl did not compile into active OpenGL 3.3 backend");
+        }
+
+        // Seed baseline then transition into goal_celebration_pending -> fires boss_events.json rule + trauma.
+        MatchStepResult baseline_res{};
+        const auto* sreg=gm->mod_manager.has_scripts() ? &gm->mod_manager.script_registry() : nullptr;
+        gm->foundation.consume_match_step(gm->state,baseline_res,sreg,true,1.0f/60.0f,true);
+
+        gm->state.session.phase=FieldSessionPhase::goal_celebration_pending;
+        gm->state.session.score=MatchScoreContext{2u,1u,0u};
+        MatchStepResult goal_res{};
+        goal_res.events.push_back(MatchEvent{{ControlPresentationKind::script,50u}});
+        gm->foundation.consume_match_step(gm->state,goal_res,sreg,true,1.0f/60.0f,true);
+        const auto sh=compute_classic_foundation_camera_shake(gm->foundation,false);
+        require(sh.offset_x>=-6 && sh.offset_x<=6 && sh.offset_y>=-6 && sh.offset_y<=6,
+                "Rebirth camera shake exceeded +/-6px clamp");
+        require(gm->foundation.current_telemetry_snapshot().script_hooks.triggers_fired>0u,
+                "Showcase boss_events.json did not trigger on goal_scored");
+
+        if(gl_created) {
+            ClassicSdlRenderCache cache{};
+            gm->foundation.begin_frame();
+            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+            gm->foundation.end_frame(60.0);
+            cache.reset();
+            const auto caps=gm->foundation.backend_capabilities();
+            require(caps.active_kind==RenderBackendKind::opengl_33_core &&
+                    caps.gl_33_context_available && !caps.fell_back_to_software &&
+                    gm->foundation.custom_shader_status().active &&
+                    gm->foundation.custom_shader_status().validation_ok,
+                    "SDL OpenGL 3.3 Core night_stadium_bloom.glsl pass reported inactive shader or fallback");
+            std::cout<<"[GPU_GL33_PASS] Wave B showcase night_stadium_bloom.glsl active\n";
+            require(gl_ctx.make_current(),"Lost GL context before Wave B shutdown");
+            gm->foundation.shutdown();
+            gl_ctx.reset();
+        }
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -1404,6 +1502,7 @@ int main(int argc,char** argv) {
         check_wave_c_opengl33_spotlight_hotreload_and_profiler(renderer.get(),surface.get(),options);
         check_wave_d_perf_hud_overlay_and_parity(renderer.get(),surface.get(),options);
         check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(renderer.get(),surface.get(),options);
+        check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

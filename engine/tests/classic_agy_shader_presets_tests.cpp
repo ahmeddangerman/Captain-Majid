@@ -5067,6 +5067,71 @@ void test_sprint3_wave_a_flash_pk_whistle_toolbar_and_mod_kit() {
     CHECK(resolved_kit.jersey_primary.r == 0xEE && resolved_kit.jersey_primary.g == 0x22);
 }
 
+void test_sprint3_wave_b_shake_clamp_pk_hud_nudge_and_showcase_glsl() {
+    ++g_groups;
+
+    // 1. Perf HUD nudge above pitch when fullscreen bottom modal is active (#478).
+    for (const bool rtl : {false, true}) {
+        const auto normal_r = captain::compute_classic_perf_hud_rect(26, 144, 575, 345, rtl, false);
+        const auto nudged_r = captain::compute_classic_perf_hud_rect(26, 144, 575, 345, rtl, true);
+        CHECK(normal_r.y >= 144);
+        CHECK(nudged_r.bottom() <= 144 && nudged_r.y >= 4);
+    }
+
+    // 2. Clamped Foundation camera shake: 0 in Original / --render-check, clamped [-6, 6] in Rebirth.
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig orig_cfg{};
+    orig_cfg.original_rules_locked = true;
+    orig_cfg.canvas_width = 640;
+    orig_cfg.canvas_height = 480;
+    CHECK(rt.initialize(orig_cfg));
+    rt.ecs().camera_impulses().upsert(
+        captain::kCameraEntityId, captain::CameraImpulse{18.0f, -14.0f, 0.95f, 2.5f, 0.0f});
+    const auto orig_shake = captain::compute_classic_foundation_camera_shake(rt, false);
+    CHECK(orig_shake.offset_x == 0 && orig_shake.offset_y == 0);
+
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    CHECK(std::filesystem::exists(kit_dir / "boss_events.json"));
+    CHECK(std::filesystem::exists(kit_dir / "shaders" / "night_stadium_bloom.glsl"));
+
+    // Original rejects rule-modifying showcase pack and keeps custom shader inactive.
+    std::string err;
+    CHECK(!captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+    CHECK(!rt.custom_shader_status().active);
+    rt.shutdown();
+
+    // Unlocked Rebirth initializes supervisory_port=0, loads boss_events.json, and attaches night_stadium_bloom.glsl.
+    captain::ClassicFoundationHostConfig reb_cfg{};
+    reb_cfg.original_rules_locked = false;
+    reb_cfg.supervisory_port = std::uint16_t{0u};
+    reb_cfg.canvas_width = 640;
+    reb_cfg.canvas_height = 480;
+    CHECK(rt.initialize(reb_cfg));
+    CHECK(captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+    CHECK(rt.boss_event_dispatcher().telemetry().rules_loaded >= 6u);
+    CHECK(rt.active_shader().name == "night_stadium_bloom");
+    CHECK(rt.active_mod_snapshot() != nullptr &&
+          rt.active_mod_snapshot()->custom_glsl_source.has_value() &&
+          rt.active_mod_snapshot()->custom_glsl_relative_path.find("night_stadium_bloom.glsl") != std::string::npos);
+
+    rt.ecs().camera_impulses().upsert(
+        captain::kCameraEntityId, captain::CameraImpulse{18.0f, -14.0f, 0.95f, 2.5f, 0.0f});
+    const auto clamped_shake = captain::compute_classic_foundation_camera_shake(rt, false);
+    CHECK(clamped_shake.offset_x == 6 && clamped_shake.offset_y == -6);
+    const auto rcheck_shake = captain::compute_classic_foundation_camera_shake(rt, true);
+    CHECK(rcheck_shake.offset_x == 0 && rcheck_shake.offset_y == 0);
+    for (int step = 0; step < 5; ++step) {
+        rt.ecs().step_presentation(0.016f);
+        const auto live_shake = captain::compute_classic_foundation_camera_shake(rt, false);
+        CHECK(live_shake.offset_x >= -6 && live_shake.offset_x <= 6);
+        CHECK(live_shake.offset_y >= -6 && live_shake.offset_y <= 6);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -5129,6 +5194,7 @@ int main() {
         test_wave_c_foundation_spotlight_shockwave_hotreload_and_profiler();
         test_wave_d_perf_hud_view_rect_and_trilingual();
         test_sprint3_wave_a_flash_pk_whistle_toolbar_and_mod_kit();
+        test_sprint3_wave_b_shake_clamp_pk_hud_nudge_and_showcase_glsl();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -2602,7 +2602,7 @@ bool activate_classic_mod_pack_from_browser(App& app,const std::filesystem::path
   app.foundation_mod_pack_path=dir;
   if(app.foundation.is_initialized()) {
    std::string hr_err;
-   (void)app.foundation.attach_mod_pack(dir,hr_err);
+   (void)attach_classic_mod_pack_with_showcase_glsl(app.foundation,dir,hr_err);
   }
   app.extras.mutable_mod_browser().set_status_message(
    std::wstring(classic_pick(lang,L"Activated: ",L"\u062A\u0645 \u062A\u0641\u0639\u064A\u0644: ",L"\u6709\u52B9\u5316: "))+
@@ -4615,7 +4615,16 @@ void render(HDC dc,const App& app) {
   const std::wstring mod_t=app.mod_manager.has_mod() ? app.mod_manager.active_mod_title(language) : std::wstring{};
   const auto ph=build_classic_perf_hud_view(app.foundation,language,true,mod_t);
   if(ph.active) {
-   const auto r=compute_classic_perf_hud_rect(pitch_left,pitch_y,pitch_w,pitch_h,ph.right_to_left);
+   const bool pk_modal=app.extras.build_penalty_shootout_view(
+    state,app.classic_flow,language,app.mod_manager.name_overrides(language),&app.content).active;
+   const bool ht_modal=app.extras.build_halftime_briefing_view(
+    state,app.classic_flow,language,app.mod_manager.name_overrides(language),
+    app.extras.preview_period_banner() && app.extras.preview_match_stats()).active;
+   const bool res_modal=is_classic_result_overlay_active(app,state);
+   const bool avoid_bottom_modal=(pk_modal || ht_modal || res_modal) &&
+    !app.extras.goal_fx().active() && !app.debug_overlay;
+   const auto r=compute_classic_perf_hud_rect(
+    pitch_left,pitch_y,pitch_w,pitch_h,ph.right_to_left,avoid_bottom_modal);
    const UINT reading=ph.right_to_left ? DT_RTLREADING : 0;
    const UINT centered=DT_TOP|DT_CENTER|reading;
    const UINT aligned=DT_TOP|reading|(ph.right_to_left ? DT_RIGHT : DT_LEFT);
@@ -4783,12 +4792,10 @@ void render_check(const App& app,const std::filesystem::path& destination) {
  const auto previous=SelectObject(dc,bitmap);
  const auto fx=app.story.current_screen_fx();
  const auto cfx=app.duel_cutin.current_screen_fx();
- const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
- const auto fcam=(app.foundation.is_initialized() && rebirth_fx)
-  ? app.foundation.ecs().active_camera_impulse()
-  : CameraImpulse{};
- const int sx=fx.shake_active() ? fx.shake_offset_x : (cfx.shake_active() ? cfx.shake_offset_x : static_cast<int>(std::lround(fcam.shake_x)));
- const int sy=fx.shake_active() ? fx.shake_offset_y : (cfx.shake_active() ? cfx.shake_offset_y : static_cast<int>(std::lround(fcam.shake_y)));
+ const auto fshake=compute_classic_foundation_camera_shake(
+  app.foundation,app.extras.render_check_active());
+ const int sx=fx.shake_active() ? fx.shake_offset_x : (cfx.shake_active() ? cfx.shake_offset_x : fshake.offset_x);
+ const int sy=fx.shake_active() ? fx.shake_offset_y : (cfx.shake_active() ? cfx.shake_offset_y : fshake.offset_y);
  const auto flash_a=std::max(fx.flash_alpha,cfx.flash_alpha);
  const int ox=(app.aspect ? (frame.width-width)/2 : 0)+sx;
  const int oy=(app.aspect ? (frame.height-height)/2 : 0)+sy;
@@ -6573,12 +6580,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     const int view_w=std::max(1,static_cast<int>(width*scale)),view_h=std::max(1,static_cast<int>(height*scale));
     const auto fx=app->story.current_screen_fx();
     const auto cfx=app->duel_cutin.current_screen_fx();
-    const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
-    const auto fcam=(app->foundation.is_initialized() && rebirth_fx)
-     ? app->foundation.ecs().active_camera_impulse()
-     : CameraImpulse{};
-    const int sx=fx.shake_active() ? fx.shake_offset_x : (cfx.shake_active() ? cfx.shake_offset_x : static_cast<int>(std::lround(fcam.shake_x)));
-    const int sy=fx.shake_active() ? fx.shake_offset_y : (cfx.shake_active() ? cfx.shake_offset_y : static_cast<int>(std::lround(fcam.shake_y)));
+    const auto fshake=compute_classic_foundation_camera_shake(
+     app->foundation,app->extras.render_check_active());
+    const int sx=fx.shake_active() ? fx.shake_offset_x : (cfx.shake_active() ? cfx.shake_offset_x : fshake.offset_x);
+    const int sy=fx.shake_active() ? fx.shake_offset_y : (cfx.shake_active() ? cfx.shake_offset_y : fshake.offset_y);
     const auto flash_a=std::max(fx.flash_alpha,cfx.flash_alpha);
     const int org_x=(w-view_w)/2+sx;
     const int org_y=(h-view_h)/2+sy;
@@ -7168,6 +7173,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   app->foundation_config.canvas_height=height;
   app->foundation_config.pixel_format=ClassicPixelFormat::bgra8888;
   app->foundation_config.original_rules_locked=(app->extras.difficulty().id==agy::DifficultyProfileId::original);
+  if(!app->foundation_config.original_rules_locked &&
+     !app->foundation_config.supervisory_port.has_value() &&
+     app->foundation_mod_pack_path &&
+     classic_mod_pack_showcase_glsl_path(*app->foundation_mod_pack_path).has_value()) {
+   app->foundation_config.supervisory_port=std::uint16_t{0u};
+  }
   if(!app->foundation.initialize(app->foundation_config))
    throw std::runtime_error("Cannot initialize Classic host foundation runtime");
   (void)app->foundation.cache_match_content(app->content);
@@ -7178,7 +7189,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(app->foundation_mod_pack_path) {
    std::string hr_err;
-   (void)app->foundation.attach_mod_pack(*app->foundation_mod_pack_path,hr_err);
+   (void)attach_classic_mod_pack_with_showcase_glsl(app->foundation,*app->foundation_mod_pack_path,hr_err);
   }
   if(app->foundation_boss_preview) {
    const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;

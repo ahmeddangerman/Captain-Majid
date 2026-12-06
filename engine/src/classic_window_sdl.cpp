@@ -890,6 +890,10 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
     if(options.render && fcfg.renderer_mode!=ClassicFoundationRendererMode::gl) {
         fcfg.renderer_mode=ClassicFoundationRendererMode::sw;
     }
+    if(!fcfg.original_rules_locked && !fcfg.supervisory_port.has_value() && options.mod_pack &&
+       classic_mod_pack_showcase_glsl_path(*options.mod_pack).has_value()) {
+        fcfg.supervisory_port=std::uint16_t{0u};
+    }
     if(!match.foundation.initialize(fcfg))
         throw std::runtime_error("Cannot initialize Classic SDL host foundation runtime");
     (void)match.foundation.cache_match_content(match.content);
@@ -900,7 +904,7 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
     }
     if(options.mod_pack) {
         std::string hr_err;
-        (void)match.foundation.attach_mod_pack(*options.mod_pack,hr_err);
+        (void)attach_classic_mod_pack_with_showcase_glsl(match.foundation,*options.mod_pack,hr_err);
     }
     const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
     if(options.boss_moment_preview) {
@@ -2050,13 +2054,12 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     const auto story_fx=match.story.current_screen_fx();
     const auto cutin_fx=match.duel_cutin.current_screen_fx();
     const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
-    const auto fcam=(match.foundation.is_initialized() && rebirth_fx)
-        ? match.foundation.ecs().active_camera_impulse()
-        : CameraImpulse{};
+    const auto fshake=compute_classic_foundation_camera_shake(
+        match.foundation,match.extras.render_check_active());
     const int shake_x=story_fx.shake_active() ? story_fx.shake_offset_x
-        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_x : static_cast<int>(std::lround(fcam.shake_x)));
+        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_x : fshake.offset_x);
     const int shake_y=story_fx.shake_active() ? story_fx.shake_offset_y
-        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_y : static_cast<int>(std::lround(fcam.shake_y)));
+        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_y : fshake.offset_y);
     const SDL_Rect pitch{(rtl ? (margin+sidebar_width+gutter) : margin)+shake_x,
                          144+shake_y,pitch_width,pitch_width*3/5};
     auto px=[&](int x){return pitch.x+(x-48)*pitch.w/160;};
@@ -5110,7 +5113,16 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const std::wstring mod_t=match.mod_manager.has_mod() ? match.mod_manager.active_mod_title(match.language) : std::wstring{};
         const auto ph=build_classic_perf_hud_view(match.foundation,match.language,true,mod_t);
         if(ph.active) {
-            const auto r=compute_classic_perf_hud_rect(pitch.x,pitch.y,pitch.w,pitch.h,ph.right_to_left);
+            const bool pk_modal=match.extras.build_penalty_shootout_view(
+                state,match.flow,match.language,match.mod_manager.name_overrides(match.language),&match.content).active;
+            const bool ht_modal=match.extras.build_halftime_briefing_view(
+                state,match.flow,match.language,match.mod_manager.name_overrides(match.language),
+                match.extras.preview_period_banner() && match.extras.preview_match_stats()).active;
+            const bool res_modal=(match.flow.stage==ClassicMatchFlowStage::finished ||
+                                  session.phase==FieldSessionPhase::match_result_pending);
+            const bool avoid_bottom_modal=(pk_modal || ht_modal || res_modal) && !match.extras.goal_fx().active();
+            const auto r=compute_classic_perf_hud_rect(
+                pitch.x,pitch.y,pitch.w,pitch.h,ph.right_to_left,avoid_bottom_modal);
             const SDL_Color bd=ph.is_gl33 ? SDL_Color{110,235,168,255} : SDL_Color{96,178,224,255};
             fill(renderer,r.x,r.y,r.w,r.h,SDL_Color{14,32,46,255});
             outline(renderer,{r.x,r.y,r.w,r.h},bd);
@@ -5147,14 +5159,12 @@ ClassicPresentViewport classic_sdl_foundation_viewport(int width,const Match& ma
     const int pitch_width=std::min(width-margin*2-gutter-sidebar_width,860);
     const auto story_fx=match.story.current_screen_fx();
     const auto cutin_fx=match.duel_cutin.current_screen_fx();
-    const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
-    const auto fcam=(match.foundation.is_initialized() && rebirth_fx)
-        ? match.foundation.ecs().active_camera_impulse()
-        : CameraImpulse{};
+    const auto fshake=compute_classic_foundation_camera_shake(
+        match.foundation,match.extras.render_check_active());
     const int shake_x=story_fx.shake_active() ? story_fx.shake_offset_x
-        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_x : static_cast<int>(std::lround(fcam.shake_x)));
+        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_x : fshake.offset_x);
     const int shake_y=story_fx.shake_active() ? story_fx.shake_offset_y
-        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_y : static_cast<int>(std::lround(fcam.shake_y)));
+        : (cutin_fx.shake_active() ? cutin_fx.shake_offset_y : fshake.offset_y);
     ClassicPresentViewport vp{};
     vp.content_x=(rtl ? (margin+sidebar_width+gutter) : margin)+shake_x;
     vp.content_y=144+shake_y;
@@ -5552,7 +5562,7 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
                     match.mod_manager.load_mod_pack(sel->pack_dir,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
                     if(match.foundation.is_initialized()) {
                         std::string hr_err;
-                        (void)match.foundation.attach_mod_pack(sel->pack_dir,hr_err);
+                        (void)attach_classic_mod_pack_with_showcase_glsl(match.foundation,sel->pack_dir,hr_err);
                     }
                     mb.set_status_message(pick_wide(match.language,L"Activated: ",L"\u062A\u0645 \u062A\u0641\u0639\u064A\u0644: ",L"\u6709\u52B9\u5316: ")+match.mod_manager.active_mod_title(match.language));
                     if(match.mod_manager.has_scripts())(void)fire_classic_mod_hook(match,agy::ScriptHook::on_kickoff,classic_period_number(match.state,match.flow));
@@ -6177,7 +6187,8 @@ int play(const Options& options,Match& match) {
                                     sel->pack_dir,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
                                 if(match.foundation.is_initialized()) {
                                     std::string hr_err;
-                                    (void)match.foundation.attach_mod_pack(sel->pack_dir,hr_err);
+                                    (void)attach_classic_mod_pack_with_showcase_glsl(
+                                        match.foundation,sel->pack_dir,hr_err);
                                 }
                                 mb.set_status_message(
                                     pick_wide(match.language,L"Activated: ",L"\u062A\u0645 \u062A\u0641\u0639\u064A\u0644: ",L"\u6709\u52B9\u5316: ")+
