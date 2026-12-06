@@ -1287,6 +1287,127 @@ void test_sprint14_wave_b_ambient_rig_and_shader_morph_scene_roundtrip() {
     }
 }
 
+void test_sprint14_wave_c_rule_zone_ambient_rig_morph_and_preemption() {
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "  {\"id\":\"shot_low\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":10,\"ambient_rig\":\"overcast_fog\",\"morph_frames\":20,\"shader_uniforms\":{\"bloom_boost\":0.5}},"
+        "  {\"id\":\"shot_high\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":50,\"ambient_rig\":\"floodlight_night\",\"morph_frames\":12,\"shader_uniforms\":{\"bloom_boost\":1.4,\"vignette_strength\":0.6,\"grade_warmth\":-0.3}},"
+        "  {\"id\":\"goal_rig\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"cooldown_frames\":0,\"priority\":40,\"ambient_rig\":\"sunset_amber\",\"morph_frames\":10},"
+        "  {\"id\":\"whistle_rig\",\"event_kind\":\"halftime_or_fulltime_whistle\",\"archetype\":\"night_championship\",\"cooldown_frames\":0,\"priority\":30,\"ambient_rig\":\"daylight\",\"morph_frames\":8}"
+        "],"
+        "\"pitch_zones\":["
+        "  {\"id\":\"box_rig\",\"min_x\":180,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"cooldown_frames\":0,\"archetype\":\"overdrive_aura\",\"ambient_rig\":\"sunset_amber\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":1.1}}"
+        "]"
+        "}";
+
+    std::array<BossEventRule, kMaxBossEventRules> rules{};
+    std::size_t rule_count = 0u;
+    LightingSchedule sched{};
+    ParticleEmitterProfileTable emitters{};
+    PitchTriggerZoneTable zones{};
+    BossEventPackSceneSummary sum{};
+    std::string err;
+    check(parse_boss_event_rules_json(
+              pack_json, rules, rule_count, &sched, &emitters, &zones, &sum, err) &&
+          err.empty() &&
+          rule_count == 4u &&
+          zones.count == 1u &&
+          rules[1].has_ambient_rig &&
+          rules[1].ambient_rig_override == AmbientLightRigPresetId::floodlight_night &&
+          rules[1].morph_frames == 12u &&
+          rules[1].has_shader_uniforms &&
+          zones.zones[0].has_ambient_rig &&
+          zones.zones[0].ambient_rig_override == AmbientLightRigPresetId::sunset_amber &&
+          zones.zones[0].morph_frames == 16u,
+        "Wave C parses rule & pitch_zone ambient_rig + morph_frames + shader_uniforms cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    (void)disp->set_rules(rules.data(), rule_count);
+    disp->set_pitch_zones(zones);
+
+    SimPresentationEvent shot{};
+    shot.kind = SimPresentationEventKind::special_shot_launch;
+    shot.actor_id = 10u;
+    shot.intensity = 1.2f;
+
+    // 1. Original lockout skips triggers and rig/morph transitions cleanly.
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, false) == 0u &&
+          disp->evaluate_pitch_zones(200u, 120u, 10u, *ecs, kBallEntityId, false) == 0u &&
+          disp->telemetry().ambient_rig_transitions == 0u &&
+          disp->telemetry().shader_morph_triggers == 0u &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::daylight,
+        "Wave C Original lockout triggers 0 ambient_rig transitions and 0 shader_morphs");
+
+    // 2. Rebirth priority preemption: high_rig wins floodlight_night + bloom_boost=1.4 over 12 ticks.
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, true) == 2u &&
+          disp->telemetry().priority_preempt_count == 1u &&
+          disp->telemetry().ambient_rig_transitions == 2u &&
+          disp->telemetry().shader_morph_triggers == 2u &&
+          ecs->shader_morph().active &&
+          ecs->shader_morph().morph_frames_total == 12u,
+        "Wave C special_shot_launch preemption starts high-priority 12-frame floodlight_night & uniform morph");
+
+    for (int f = 0; f < 12; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->shader_morph().active &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::floodlight_night &&
+          std::abs(ecs->shader_tuning().bloom_boost - 1.4f) < 1e-4f,
+        "Wave C rule-triggered morph settles onto high-priority floodlight_night and bloom_boost=1.4");
+
+    // 3. PitchTriggerZone entry triggers sunset_amber + bloom_boost=1.1 over 16 frames.
+    check(disp->evaluate_pitch_zones(200u, 120u, 10u, *ecs, kBallEntityId, true) == 1u &&
+          disp->telemetry().ambient_rig_transitions == 3u &&
+          disp->telemetry().shader_morph_triggers == 3u,
+        "Wave C pitch_zone entry triggers sunset_amber rig + 16-frame uniform morph");
+    for (int f = 0; f < 16; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(ecs->ambient_light_rig().id == AmbientLightRigPresetId::sunset_amber &&
+          std::abs(ecs->shader_tuning().bloom_boost - 1.1f) < 1e-4f,
+        "Wave C zone-triggered morph settles onto sunset_amber and bloom_boost=1.1");
+
+    // 4. Halftime/whistle rule resets ambient_rig back to daylight cleanly.
+    SimPresentationEvent whistle{};
+    whistle.kind = SimPresentationEventKind::halftime_or_fulltime_whistle;
+    check(disp->evaluate_events(&whistle, 1u, 1u, *ecs, kBallEntityId, true) == 1u,
+        "Wave C whistle rule triggers daylight transition");
+    for (int f = 0; f < 8; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(ecs->ambient_light_rig().id == AmbientLightRigPresetId::daylight,
+        "Wave C whistle rule settles back onto daylight rig");
+
+    // 5. Serialize -> re-parse round-trip preserves rule/zone rig & morph_frames + rejects invalid overrides.
+    const std::string roundtrip_json = serialize_boss_event_pack_json(*disp, *ecs);
+    std::array<BossEventRule, kMaxBossEventRules> r2{};
+    std::size_t rc2 = 0u;
+    PitchTriggerZoneTable z2{};
+    BossEventPackSceneSummary s2{};
+    check(parse_boss_event_rules_json(
+              roundtrip_json, r2, rc2, &sched, &emitters, &z2, &s2, err) &&
+          rc2 == 4u && z2.count == 1u &&
+          r2[1].has_ambient_rig && r2[1].ambient_rig_override == AmbientLightRigPresetId::floodlight_night &&
+          r2[1].morph_frames == 12u &&
+          z2.zones[0].has_ambient_rig && z2.zones[0].morph_frames == 16u,
+        "Wave C serialize -> parse round-trip preserves rule & zone ambient_rig/morph_frames");
+
+    const char* bad_triggers[] = {
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"ambient_rig\":\"bad_rig\"}]}",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"morph_frames\":301}]}",
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"z\",\"min_x\":0,\"max_x\":10,\"min_y\":0,\"max_y\":10,\"archetype\":\"floodlight_surge\",\"morph_frames\":-1}]}"
+    };
+    for (const char* bad : bad_triggers) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, r2, rc2, &sched, &emitters, &z2, &s2, berr) &&
+              rc2 == 4u,
+            "Wave C rejects invalid rule/zone ambient_rig or out-of-range morph_frames atomically");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1307,6 +1428,7 @@ int main() {
         test_sprint12_wave_d_full_match_lifecycle_periods_and_priorities();
         test_sprint13_wave_b_preemption_cooldown_and_pk_rearm();
         test_sprint14_wave_b_ambient_rig_and_shader_morph_scene_roundtrip();
+        test_sprint14_wave_c_rule_zone_ambient_rig_morph_and_preemption();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

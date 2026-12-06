@@ -1,4 +1,5 @@
 #include "captain/render_backend.hpp"
+#include "captain/boss_moment_bindings.hpp"
 
 #include <cstring>
 #include <filesystem>
@@ -826,6 +827,76 @@ void verify_gl33_sprint14_wave_b_ambient_rig_convergence_live(
         "Wave B real GPU ambient light-rig 60Hz morph yields distinct mid-frames and byte-identical target settle");
 }
 
+void verify_gl33_sprint14_wave_c_event_triggered_rig_morph_live(
+    OpenGl33RenderBackend& gpu,
+    FrameScratchArena& scratch) {
+    std::filesystem::path shader_dir;
+    for (const char* rel : {
+             "examples/rebirth_showcase_kit/shaders",
+             "../examples/rebirth_showcase_kit/shaders",
+             "../../examples/rebirth_showcase_kit/shaders"}) {
+        const std::filesystem::path cand = std::filesystem::path(rel) / "night_stadium_bloom.glsl";
+        if (std::filesystem::exists(cand)) {
+            shader_dir = std::filesystem::path(rel);
+            break;
+        }
+    }
+    if (shader_dir.empty()) {
+        return;
+    }
+    std::ifstream fin(shader_dir / "night_stadium_bloom.glsl", std::ios::binary);
+    std::string glsl_src((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+    std::string gl_err;
+    check(gpu.set_custom_fragment_shader(glsl_src, gl_err) && gpu.has_custom_fragment_shader(),
+        "Wave C real GPU compiles night_stadium_bloom for event-triggered rig/morph test");
+
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    agy::BossEventRule rule{};
+    rule.event_kind = SimPresentationEventKind::special_shot_launch;
+    rule.archetype = agy::BossMomentArchetype::overdrive_aura;
+    rule.has_ambient_rig = true;
+    rule.ambient_rig_override = AmbientLightRigPresetId::floodlight_night;
+    rule.morph_frames = 12u;
+    rule.has_shader_uniforms = true;
+    rule.shader_uniforms = ShaderUniformTuning{1.30f, 0.70f, -0.40f};
+    (void)disp->set_rules(&rule, 1u);
+
+    auto draw_step = [&]() {
+        scratch.begin_frame();
+        RenderCommandList cmds(scratch);
+        populate_render_commands(*ecs, cmds, 128, 128);
+        check(gpu.execute(cmds) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+            "Wave C real GPU executes event-triggered rig + uniform morph cleanly");
+        std::vector<std::uint8_t> px = gpu.present_surface()->pixels;
+        scratch.end_frame();
+        return px;
+    };
+
+    SimPresentationEvent shot{};
+    shot.kind = SimPresentationEventKind::special_shot_launch;
+    shot.actor_id = 10u;
+    shot.intensity = 1.1f;
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, true) == 1u &&
+          disp->telemetry().ambient_rig_transitions == 1u &&
+          disp->telemetry().shader_morph_triggers == 1u,
+        "Wave C GPU dispatcher starts floodlight_night + shader morph cleanly");
+    const std::vector<std::uint8_t> px_0 = draw_step();
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::vector<std::uint8_t> px_6 = draw_step();
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::vector<std::uint8_t> px_12 = draw_step();
+    check(px_0 != px_6 && px_6 != px_12 &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::floodlight_night &&
+          !ecs->shader_morph().active,
+        "Wave C real GPU event-triggered ambient_rig + shader_morph converges pixel-accurately");
+    gpu.clear_custom_fragment_shader();
+}
+
 void test_real_hardware_gpu_opengl33_if_available() {
 #ifdef _WIN32
     HMODULE ogl = LoadLibraryA("opengl32.dll");
@@ -1146,6 +1217,7 @@ void test_real_hardware_gpu_opengl33_if_available() {
         verify_gl33_sprint12_wave_d_full_8weather_and_showcase_matrix(gpu, scratch);
         verify_gl33_sprint14_wave_a_uniform_morph_live(gpu, scratch);
         verify_gl33_sprint14_wave_b_ambient_rig_convergence_live(gpu, scratch);
+        verify_gl33_sprint14_wave_c_event_triggered_rig_morph_live(gpu, scratch);
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();

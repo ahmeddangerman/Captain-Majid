@@ -156,10 +156,10 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
     cfg.canvas_width = 160;
     cfg.canvas_height = 120;
 
-    ClassicHostFoundationRuntime rt;
-    check(rt.initialize(cfg), "runtime initializes in gl mode with graceful fallback");
-    check(rt.backend_capabilities().fell_back_to_software, "graceful SW fallback active");
-    check(rt.is_supervisory_running() && rt.supervisory_bound_port() != 0u,
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "runtime initializes in gl mode with graceful fallback");
+    check(rt->backend_capabilities().fell_back_to_software, "graceful SW fallback active");
+    check(rt->is_supervisory_running() && rt->supervisory_bound_port() != 0u,
         "supervisory TCP bridge running on 127.0.0.1");
 
     const agy::ScriptPack pack = agy::make_boss_moment_script_pack({
@@ -190,9 +190,9 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
     surf.clear(ClassicRgbaColor{40u, 100u, 50u, 255u});
     const std::vector<std::uint8_t> before = surf.pixels;
 
-    rt.begin_frame();
-    rt.consume_match_step(step->state, *step, &registry, true, 1.0f / 60.0f, true);
-    check(rt.ecs().boss_auras().size() == 1u && rt.ecs().particles().size() > 0u,
+    rt->begin_frame();
+    rt->consume_match_step(step->state, *step, &registry, true, 1.0f / 60.0f, true);
+    check(rt->ecs().boss_auras().size() == 1u && rt->ecs().particles().size() > 0u,
         "boss moment script spawned aura and particles in ECS");
 
     ClassicPresentViewport vp{};
@@ -203,9 +203,9 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
     vp.logical_width = 160;
     vp.logical_height = 120;
     const ClassicShaderPreset crisp = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
-    check(rt.render_fx_and_lighting(surf, vp, crisp), "FX and lighting composited onto surface");
+    check(rt->render_fx_and_lighting(surf, vp, crisp), "FX and lighting composited onto surface");
     check(surf.pixels != before, "Rebirth FX/lighting modifies surface pixels");
-    rt.end_frame(60.0);
+    rt->end_frame(60.0);
 
     // Connect via localhost TCP socket and trigger a live point light via JSON-RPC.
 #ifdef _WIN32
@@ -221,7 +221,7 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons(rt.supervisory_bound_port());
+    addr.sin_port = htons(rt->supervisory_bound_port());
     check(::connect(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0,
         "connected to supervisory port");
     const std::string cmd =
@@ -232,23 +232,23 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
 
     std::size_t applied = 0u;
     for (int i = 0; i < 40 && applied == 0u; ++i) {
-        applied += rt.poll_supervisory();
+        applied += rt->poll_supervisory();
     }
-    check(applied == 1u && rt.ecs().point_lights().contains(1050u),
+    check(applied == 1u && rt->ecs().point_lights().contains(1050u),
         "supervisory command polled and applied to ECS");
 
-    check(rt.trigger_boss_moment_archetype(agy::BossMomentArchetype::overdrive_aura),
+    check(rt->trigger_boss_moment_archetype(agy::BossMomentArchetype::overdrive_aura),
         "trigger_boss_moment_archetype succeeds in Rebirth mode");
-    check(rt.active_boss_banner().has_value() &&
-          rt.active_boss_banner()->en == "OVERDRIVE STRIKE AURA",
+    check(rt->active_boss_banner().has_value() &&
+          rt->active_boss_banner()->en == "OVERDRIVE STRIKE AURA",
         "active_boss_banner exposes trilingual banner metadata");
-    check(rt.trigger_weather_effect(StadiumWeatherKind::stadium_rain, 0.9f),
+    check(rt->trigger_weather_effect(StadiumWeatherKind::stadium_rain, 0.9f),
         "trigger_weather_effect succeeds in Rebirth mode");
 
-    rt.set_original_rules_locked(true);
-    check(!rt.trigger_boss_moment_archetype(agy::BossMomentArchetype::floodlight_surge),
+    rt->set_original_rules_locked(true);
+    check(!rt->trigger_boss_moment_archetype(agy::BossMomentArchetype::floodlight_surge),
         "Original mode locks out trigger_boss_moment_archetype");
-    check(!rt.trigger_weather_effect(StadiumWeatherKind::dusk_floodlights, 1.0f),
+    check(!rt->trigger_weather_effect(StadiumWeatherKind::dusk_floodlights, 1.0f),
         "Original mode locks out trigger_weather_effect");
 
 #ifdef _WIN32
@@ -257,7 +257,7 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
 #else
     ::close(sock);
 #endif
-    rt.shutdown();
+    rt->shutdown();
 }
 
 void write_runtime_test_file(const std::filesystem::path& path, std::string_view content) {
@@ -1266,6 +1266,103 @@ void test_sprint14_wave_a_runtime_shader_morph_and_ambient_rig() {
     rt->shutdown();
 }
 
+void test_sprint14_wave_c_event_triggered_rig_and_morph_lifecycle() {
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "Wave C runtime initializes cleanly");
+
+    const std::string scene_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "  {\"id\":\"shot_rig\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":20,\"ambient_rig\":\"floodlight_night\",\"morph_frames\":12,\"shader_uniforms\":{\"bloom_boost\":1.3,\"vignette_strength\":0.5,\"grade_warmth\":-0.2}}"
+        "],"
+        "\"pitch_zones\":["
+        "  {\"id\":\"box_rig\",\"min_x\":190,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"cooldown_frames\":0,\"archetype\":\"floodlight_surge\",\"ambient_rig\":\"sunset_amber\",\"morph_frames\":10}"
+        "]"
+        "}";
+    std::string imp_err;
+    const std::string imp_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"" +
+        [&]() {
+            std::string s;
+            for (const char c : scene_json) {
+                if (c == '"') {
+                    s += "\\\"";
+                } else {
+                    s.push_back(c);
+                }
+            }
+            return s;
+        }() + "\"}}";
+    check(rt->supervisory_bridge()->process_json_rpc_line(imp_req).find("\"accepted\":true") != std::string::npos,
+        "Wave C runtime import_fx_scene_json accepted");
+    rt->poll_supervisory();
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    st->session.phase = FieldSessionPhase::field;
+    MatchStepResult step{};
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+
+    // Special shot launch event triggers 12-frame floodlight_night + bloom_boost=1.3 morph!
+    st->last_sequence = 10u;
+    st->session.phase = FieldSessionPhase::shot_flight_pending;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    st->session.special_move_context = sm;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    st->session.special_move_context.reset();
+    for (int f = 0; f < 12; ++f) {
+        st->last_sequence = static_cast<std::uint64_t>(20 + f);
+        st->session.phase = FieldSessionPhase::field;
+        rt->begin_frame();
+        rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    }
+    check(rt->ambient_light_rig().id == AmbientLightRigPresetId::floodlight_night &&
+          std::abs(rt->shader_tuning().bloom_boost - 1.3f) < 1e-4f &&
+          rt->boss_event_dispatcher().telemetry().ambient_rig_transitions == 1u &&
+          rt->boss_event_dispatcher().telemetry().shader_morph_triggers == 1u,
+        "Wave C runtime shot transition settles floodlight_night rig and shader uniforms cleanly");
+
+    // Enter box_rig zone -> triggers sunset_amber rig over 10 frames!
+    st->last_sequence = 50u;
+    st->session.current.field.ball_x = 210u;
+    st->session.current.field.ball_y = 120u;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    for (int f = 0; f < 10; ++f) {
+        st->last_sequence = static_cast<std::uint64_t>(60 + f);
+        rt->begin_frame();
+        rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    }
+    check(rt->ambient_light_rig().id == AmbientLightRigPresetId::sunset_amber &&
+          rt->boss_event_dispatcher().telemetry().ambient_rig_transitions == 2u,
+        "Wave C runtime zone entry transitions onto sunset_amber rig cleanly");
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    const ClassicJsonValue* rd = (r_tel != nullptr) ? r_tel->find("rule_diagnostics") : nullptr;
+    const ClassicJsonValue* art = (rd != nullptr) ? rd->find("ambient_rig_transitions") : nullptr;
+    const ClassicJsonValue* smt = (rd != nullptr) ? rd->find("shader_morph_triggers") : nullptr;
+    check(art != nullptr && art->int_value == 2 &&
+          smt != nullptr && smt->int_value == 1,
+        "Wave C runtime get_telemetry exposes ambient_rig_transitions=2 and shader_morph_triggers=1");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1283,6 +1380,7 @@ int main() {
         test_runtime_period_bucket_sticky_rearm_1h_ht_2h_et1_et2_pk();
         test_sprint13_wave_d_runtime_full_stack_lifecycle();
         test_sprint14_wave_a_runtime_shader_morph_and_ambient_rig();
+        test_sprint14_wave_c_event_triggered_rig_and_morph_lifecycle();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

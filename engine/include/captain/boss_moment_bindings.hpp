@@ -596,20 +596,30 @@ struct BossEventRule {
     std::int8_t max_score_diff = 99;
     std::array<char, 32> required_zone{};
     std::int16_t priority = 0;
+    std::uint16_t morph_frames = 0u;
+    bool has_ambient_rig = false;
+    AmbientLightRigPresetId ambient_rig_override = AmbientLightRigPresetId::daylight;
+    bool has_shader_uniforms = false;
+    ShaderUniformTuning shader_uniforms{};
 };
 
 struct PitchTriggerZone {
     std::array<char, 48> id{};
+    std::array<char, 48> emitter_id{};
+    std::uint32_t cooldown_frames = 0u;
+    ShaderUniformTuning shader_uniforms{};
+    std::int16_t priority = 0;
+    std::uint16_t morph_frames = 0u;
     std::uint8_t min_x = 0u;
     std::uint8_t max_x = 255u;
     std::uint8_t min_y = 0u;
     std::uint8_t max_y = 255u;
     bool require_possession = false;
-    std::uint32_t cooldown_frames = 0u;
     BossMomentArchetype archetype = BossMomentArchetype::overdrive_aura;
-    std::array<char, 48> emitter_id{};
     bool enabled = true;
-    std::int16_t priority = 0;
+    bool has_ambient_rig = false;
+    AmbientLightRigPresetId ambient_rig_override = AmbientLightRigPresetId::daylight;
+    bool has_shader_uniforms = false;
 };
 
 struct PitchTriggerZoneTable {
@@ -658,6 +668,8 @@ struct BossScriptHooksTelemetry {
     std::uint64_t priority_preempt_count = 0u;
     std::int16_t last_fired_rule_priority = 0;
     std::int16_t last_triggered_zone_priority = 0;
+    std::uint64_t ambient_rig_transitions = 0u;
+    std::uint64_t shader_morph_triggers = 0u;
 };
 
 // Fixed-size POD dispatcher binding SimPresentationEvent transitions onto
@@ -685,6 +697,8 @@ public:
         last_event_kind_ = SimPresentationEventKind::ball_kick;
         last_fired_rule_priority_ = 0;
         last_triggered_zone_priority_ = 0;
+        ambient_rig_transitions_ = 0u;
+        shader_morph_triggers_ = 0u;
         last_triggered_pitch_zone_.fill('\0');
         last_fired_rule_id_.fill('\0');
     }
@@ -914,6 +928,11 @@ public:
                         kBossEventEmitterEntityBase + static_cast<EntityId>(r),
                         ev.canvas_x,
                         ev.canvas_y,
+                        rule.has_ambient_rig,
+                        rule.ambient_rig_override,
+                        rule.morph_frames,
+                        rule.has_shader_uniforms,
+                        rule.shader_uniforms,
                         ecs,
                         target_entity,
                         out_banner)) {
@@ -1006,6 +1025,11 @@ public:
                     kBossEventEmitterEntityBase + static_cast<EntityId>(kMaxBossEventRules + z),
                     fx_x,
                     fx_y,
+                    zone.has_ambient_rig,
+                    zone.ambient_rig_override,
+                    zone.morph_frames,
+                    zone.has_shader_uniforms,
+                    zone.shader_uniforms,
                     ecs,
                     target_entity,
                     out_banner)) {
@@ -1040,6 +1064,8 @@ public:
         t.priority_preempt_count = priority_preempt_count_;
         t.last_fired_rule_priority = last_fired_rule_priority_;
         t.last_triggered_zone_priority = last_triggered_zone_priority_;
+        t.ambient_rig_transitions = ambient_rig_transitions_;
+        t.shader_morph_triggers = shader_morph_triggers_;
         return t;
     }
 
@@ -1088,6 +1114,11 @@ private:
         EntityId emitter_slot_entity,
         float fallback_x,
         float fallback_y,
+        bool has_ambient_rig,
+        AmbientLightRigPresetId ambient_rig_override,
+        std::uint16_t morph_frames,
+        bool has_shader_uniforms,
+        const ShaderUniformTuning& shader_uniforms,
         PresentationEcsWorld& ecs,
         EntityId target_entity,
         BossMomentBannerText* out_banner) noexcept {
@@ -1105,6 +1136,30 @@ private:
         }
         if (!apply_boss_moment_outputs(preset.presentation, ecs, target_entity, true)) {
             return false;
+        }
+        if (has_ambient_rig) {
+            const AmbientLightRigPreset rp = make_ambient_light_rig_preset(ambient_rig_override);
+            EnvironmentLightingState rig_env = ecs.active_environment_lighting();
+            rig_env.ambient_r = rp.ambient_r;
+            rig_env.ambient_g = rp.ambient_g;
+            rig_env.ambient_b = rp.ambient_b;
+            rig_env.ambient_intensity = rp.ambient_intensity;
+            rig_env.desaturate = rp.desaturate;
+            rig_env.vignette_boost = rp.vignette_boost;
+            ecs.apply_environment_lighting(
+                rig_env,
+                true,
+                ambient_rig_override,
+                static_cast<std::uint32_t>(morph_frames),
+                true);
+            ++ambient_rig_transitions_;
+        }
+        if (has_shader_uniforms) {
+            ecs.set_shader_tuning(
+                shader_uniforms,
+                true,
+                static_cast<std::uint32_t>(morph_frames));
+            ++shader_morph_triggers_;
         }
         if (out_banner != nullptr) {
             *out_banner = preset.banner;
@@ -1151,6 +1206,8 @@ private:
     SimPresentationEventKind last_event_kind_ = SimPresentationEventKind::ball_kick;
     std::int16_t last_fired_rule_priority_ = 0;
     std::int16_t last_triggered_zone_priority_ = 0;
+    std::uint64_t ambient_rig_transitions_ = 0u;
+    std::uint64_t shader_morph_triggers_ = 0u;
     ParticleEmitterProfileTable emitter_profiles_{};
     PitchTriggerZoneTable pitch_zones_{};
     std::array<std::uint64_t, kMaxPitchTriggerZones> zone_last_fired_frame_{};
@@ -1604,6 +1661,80 @@ inline bool parse_scene_custom_shader(
     out_summary.custom_shader_path = std::move(path);
     out_summary.custom_shader_name = std::move(shader_name);
     out_summary.custom_shader_source = std::move(source);
+    return true;
+}
+
+inline bool parse_trigger_morph_and_rig_fields(
+    const ClassicJsonValue& obj,
+    bool& out_has_rig,
+    AmbientLightRigPresetId& out_rig,
+    std::uint16_t& out_morph_frames,
+    bool& out_has_uniforms,
+    ShaderUniformTuning& out_uniforms,
+    std::string& out_error,
+    const char* context) {
+    if (const ClassicJsonValue* ar = obj.find("ambient_rig")) {
+        if (ar->type != ClassicJsonType::null_value) {
+            if (ar->type != ClassicJsonType::string ||
+                !parse_ambient_light_rig_preset(ar->string_value, out_rig)) {
+                out_error = std::string(context) + " invalid ambient_rig preset";
+                return false;
+            }
+            out_has_rig = true;
+        }
+    }
+    if (const ClassicJsonValue* mf = obj.find("morph_frames")) {
+        std::uint64_t u = 0u;
+        if (mf->type != ClassicJsonType::number) {
+            out_error = std::string(context) + " morph_frames must be integer in 0..300";
+            return false;
+        }
+        if (mf->is_unsigned_integer) {
+            u = mf->uint_value;
+        } else if (mf->is_integer && mf->int_value >= 0) {
+            u = static_cast<std::uint64_t>(mf->int_value);
+        } else {
+            out_error = std::string(context) + " morph_frames must be integer in 0..300";
+            return false;
+        }
+        if (u > static_cast<std::uint64_t>(kMaxShaderUniformMorphFrames)) {
+            out_error = std::string(context) + " morph_frames out of range (0..300)";
+            return false;
+        }
+        out_morph_frames = static_cast<std::uint16_t>(u);
+    }
+    if (const ClassicJsonValue* su = obj.find("shader_uniforms")) {
+        if (su->type != ClassicJsonType::null_value) {
+            if (su->type != ClassicJsonType::object) {
+                out_error = std::string(context) + " shader_uniforms must be an object";
+                return false;
+            }
+            bool any_key = false;
+            for (const auto& kv : su->object_value) {
+                if (kv.first != "bloom_boost" &&
+                    kv.first != "vignette_strength" &&
+                    kv.first != "grade_warmth") {
+                    out_error = std::string(context) + " unknown shader_uniforms field: " + kv.first;
+                    return false;
+                }
+                if (kv.second.type != ClassicJsonType::number || !std::isfinite(kv.second.number_value)) {
+                    out_error = std::string(context) + " shader_uniforms values must be finite numbers";
+                    return false;
+                }
+                any_key = true;
+            }
+            if (!any_key) {
+                out_error = std::string(context) + " shader_uniforms requires at least one uniform field";
+                return false;
+            }
+            if (!read_scene_float_opt(*su, "bloom_boost", 0.0f, 2.0f, out_uniforms.bloom_boost, out_error, context) ||
+                !read_scene_float_opt(*su, "vignette_strength", 0.0f, 1.0f, out_uniforms.vignette_strength, out_error, context) ||
+                !read_scene_float_opt(*su, "grade_warmth", -1.0f, 1.0f, out_uniforms.grade_warmth, out_error, context)) {
+                return false;
+            }
+            out_has_uniforms = true;
+        }
+    }
     return true;
 }
 
@@ -2077,7 +2208,10 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "required_zone" &&
                 kv.first != "enabled" &&
                 kv.first != "emitter_id" &&
-                kv.first != "priority") {
+                kv.first != "priority" &&
+                kv.first != "ambient_rig" &&
+                kv.first != "morph_frames" &&
+                kv.first != "shader_uniforms") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
                 return false;
             }
@@ -2245,6 +2379,18 @@ inline bool parse_boss_event_rules_json(
             r.priority = static_cast<std::int16_t>(prio_val->int_value);
         }
 
+        if (!scene_detail::parse_trigger_morph_and_rig_fields(
+                obj,
+                r.has_ambient_rig,
+                r.ambient_rig_override,
+                r.morph_frames,
+                r.has_shader_uniforms,
+                r.shader_uniforms,
+                out_error,
+                "boss_events.json rule")) {
+            return false;
+        }
+
         staged[staged_count] = r;
         ++staged_count;
     }
@@ -2348,7 +2494,10 @@ inline bool parse_boss_event_rules_json(
                     kv.first != "archetype" &&
                     kv.first != "emitter_id" &&
                     kv.first != "enabled" &&
-                    kv.first != "priority") {
+                    kv.first != "priority" &&
+                    kv.first != "ambient_rig" &&
+                    kv.first != "morph_frames" &&
+                    kv.first != "shader_uniforms") {
                     out_error = "Unknown field in boss_events.json pitch_zones: " + kv.first;
                     return false;
                 }
@@ -2452,6 +2601,18 @@ inline bool parse_boss_event_rules_json(
                     std::memcpy(z.emitter_id.data(), eid_val->string_value.data(), eid_val->string_value.size());
                     z.emitter_id[eid_val->string_value.size()] = '\0';
                 }
+            }
+
+            if (!scene_detail::parse_trigger_morph_and_rig_fields(
+                    obj,
+                    z.has_ambient_rig,
+                    z.ambient_rig_override,
+                    z.morph_frames,
+                    z.has_shader_uniforms,
+                    z.shader_uniforms,
+                    out_error,
+                    "boss_events.json pitch_zones")) {
+                return false;
             }
 
             staged_zones.zones[staged_zones.count] = z;
@@ -2644,6 +2805,21 @@ inline std::string serialize_boss_event_pack_json(
         if (r.priority != 0) {
             out += ",\"priority\":" + std::to_string(static_cast<int>(r.priority));
         }
+        if (r.has_ambient_rig) {
+            out += ",\"ambient_rig\":" +
+                detail::escape_boss_pack_json_string(ambient_light_rig_preset_name(r.ambient_rig_override));
+        }
+        if (r.morph_frames > 0u) {
+            out += ",\"morph_frames\":" + std::to_string(r.morph_frames);
+        }
+        if (r.has_shader_uniforms) {
+            out += ",\"shader_uniforms\":{\"bloom_boost\":" +
+                detail::format_boss_pack_float(r.shader_uniforms.bloom_boost) +
+                ",\"vignette_strength\":" +
+                detail::format_boss_pack_float(r.shader_uniforms.vignette_strength) +
+                ",\"grade_warmth\":" +
+                detail::format_boss_pack_float(r.shader_uniforms.grade_warmth) + "}";
+        }
         out += ",\"enabled\":" + std::string(r.enabled ? "true" : "false");
         out += "}";
     }
@@ -2718,6 +2894,21 @@ inline std::string serialize_boss_event_pack_json(
         }
         if (z.priority != 0) {
             out += ",\"priority\":" + std::to_string(static_cast<int>(z.priority));
+        }
+        if (z.has_ambient_rig) {
+            out += ",\"ambient_rig\":" +
+                detail::escape_boss_pack_json_string(ambient_light_rig_preset_name(z.ambient_rig_override));
+        }
+        if (z.morph_frames > 0u) {
+            out += ",\"morph_frames\":" + std::to_string(z.morph_frames);
+        }
+        if (z.has_shader_uniforms) {
+            out += ",\"shader_uniforms\":{\"bloom_boost\":" +
+                detail::format_boss_pack_float(z.shader_uniforms.bloom_boost) +
+                ",\"vignette_strength\":" +
+                detail::format_boss_pack_float(z.shader_uniforms.vignette_strength) +
+                ",\"grade_warmth\":" +
+                detail::format_boss_pack_float(z.shader_uniforms.grade_warmth) + "}";
         }
         out += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
         out += "}";

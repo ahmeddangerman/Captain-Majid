@@ -3968,6 +3968,97 @@ void test_sprint14_wave_b_env_rig_rpc_diff_and_roundtrip() {
     bridge.stop();
 }
 
+void test_sprint14_wave_c_zone_rig_morph_rpc_and_diff() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(256, 240, ClassicPixelFormat::rgba8888),
+        "Wave C bridge backend initializes");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(0u, true);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+
+    // 1. Original lockout & -32602 validation on set_pitch_zone with ambient_rig/morph_frames/shader_uniforms.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"pz1\",\"min_x\":150,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"overdrive_aura\",\"ambient_rig\":\"floodlight_night\",\"morph_frames\":16}}")
+              .find("-32001") != std::string::npos,
+        "Wave C set_pitch_zone with ambient_rig locks out with -32001 in Original mode");
+
+    bridge.set_original_rules_locked(false);
+    const char* bad_pz[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"pz1\",\"min_x\":150,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"overdrive_aura\",\"ambient_rig\":\"bad_rig\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"pz1\",\"min_x\":150,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"overdrive_aura\",\"morph_frames\":301}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"pz1\",\"min_x\":150,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"overdrive_aura\",\"shader_uniforms\":{\"bloom_boost\":9.0}}}"
+    };
+    for (const char* bad : bad_pz) {
+        check(bridge.process_json_rpc_line(bad).find("-32602") != std::string::npos,
+            "Wave C invalid set_pitch_zone ambient_rig/morph_frames/shader_uniforms rejects with -32602");
+    }
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_pitch_zone\",\"params\":{\"dry_run\":true,\"id\":\"pz1\",\"min_x\":150,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"overdrive_aura\",\"ambient_rig\":\"sunset_amber\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":1.2}}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          disp->pitch_zones().count == 0u,
+        "Wave C set_pitch_zone dry_run leaves pitch_zones unmutated");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"pz1\",\"min_x\":150,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"overdrive_aura\",\"ambient_rig\":\"sunset_amber\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":1.2}}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "Wave C live set_pitch_zone accepts ambient_rig/morph_frames/shader_uniforms");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "apply_supervisory_command registers Wave C zone");
+    }
+
+    // Fire zone -> settle -> inspect rule_diagnostics -> export/diff round-trip parity!
+    check(disp->evaluate_pitch_zones(200u, 120u, 10u, *ecs, kBallEntityId, true) == 1u,
+        "Wave C bridge zone triggers on ball entry");
+    for (int f = 0; f < 16; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    bridge.set_boss_event_dispatcher(disp.get());
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonValue* rs = p_sum.ok ? p_sum.root.find("result") : nullptr;
+    const ClassicJsonValue* rd = (rs != nullptr) ? rs->find("rule_diagnostics") : nullptr;
+    const ClassicJsonValue* art = (rd != nullptr) ? rd->find("ambient_rig_transitions") : nullptr;
+    const ClassicJsonValue* smt = (rd != nullptr) ? rd->find("shader_morph_triggers") : nullptr;
+    check(art != nullptr && art->int_value == 1 &&
+          smt != nullptr && smt->int_value == 1,
+        "Wave C get_ecs_entity_summary exposes rule_diagnostics ambient_rig_transitions & shader_morph_triggers");
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* re = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    const ClassicJsonValue* exp_json = (re != nullptr) ? re->find("json") : nullptr;
+    check(exp_json != nullptr && exp_json->type == ClassicJsonType::string,
+        "Wave C export_fx_scene_json valid");
+    const std::string exp_str = (exp_json != nullptr) ? exp_json->string_value : std::string{};
+    const ClassicJsonParseResult p_diff_eq = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(exp_str) + "}}"));
+    const ClassicJsonValue* r_eq = p_diff_eq.ok ? p_diff_eq.root.find("result") : nullptr;
+    const ClassicJsonValue* dm_eq = (r_eq != nullptr) ? r_eq->find("digest_match") : nullptr;
+    const ClassicJsonValue* zc_eq = (r_eq != nullptr) ? r_eq->find("zones_changed") : nullptr;
+    check(dm_eq != nullptr && dm_eq->bool_value && zc_eq != nullptr && !zc_eq->bool_value,
+        "Wave C diff_fx_scene matches exported zone ambient_rig/morph_frames round-trip");
+
+    const std::string mod_zone_scene =
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"pz1\",\"min_x\":150,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"overdrive_aura\",\"ambient_rig\":\"floodlight_night\",\"morph_frames\":8}]}";
+    const ClassicJsonParseResult p_diff_mod = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(mod_zone_scene) + "}}"));
+    const ClassicJsonValue* r_mod = p_diff_mod.ok ? p_diff_mod.root.find("result") : nullptr;
+    const ClassicJsonValue* zc_mod = (r_mod != nullptr) ? r_mod->find("zones_changed") : nullptr;
+    check(zc_mod != nullptr && zc_mod->bool_value,
+        "Wave C diff_fx_scene detects zone ambient_rig/morph_frames override change cleanly");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4008,6 +4099,7 @@ int main() {
         test_sprint13_wave_d_combined_telemetry_and_diff_symmetry();
         test_sprint14_wave_a_shader_morph_rpc_bounds_and_telemetry();
         test_sprint14_wave_b_env_rig_rpc_diff_and_roundtrip();
+        test_sprint14_wave_c_zone_rig_morph_rpc_and_diff();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

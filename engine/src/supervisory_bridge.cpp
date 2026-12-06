@@ -361,6 +361,10 @@ std::string serialize_rule_diagnostics_telemetry(
         original_rules_locked ? 0 : static_cast<int>(sh.last_fired_rule_priority);
     const int zone_prio =
         original_rules_locked ? 0 : static_cast<int>(sh.last_triggered_zone_priority);
+    const std::uint64_t rig_transitions =
+        original_rules_locked ? 0ull : sh.ambient_rig_transitions;
+    const std::uint64_t morph_triggers =
+        original_rules_locked ? 0ull : sh.shader_morph_triggers;
     std::string out = "{";
     out += "\"rule_fire_count\":" + std::to_string(rule_fires);
     out += ",\"total_rule_fires\":" + std::to_string(rule_fires);
@@ -370,6 +374,8 @@ std::string serialize_rule_diagnostics_telemetry(
     out += ",\"last_fired_rule_id\":" + json_escape(rule_id);
     out += ",\"last_fired_rule_priority\":" + std::to_string(rule_prio);
     out += ",\"last_triggered_zone_priority\":" + std::to_string(zone_prio);
+    out += ",\"ambient_rig_transitions\":" + std::to_string(rig_transitions);
+    out += ",\"shader_morph_triggers\":" + std::to_string(morph_triggers);
     out += "}";
     return out;
 }
@@ -1114,7 +1120,15 @@ bool rules_differ(
             a.min_score_diff != b.min_score_diff ||
             a.max_score_diff != b.max_score_diff ||
             std::string_view(a.required_zone.data()) != std::string_view(b.required_zone.data()) ||
-            a.priority != b.priority) {
+            a.priority != b.priority ||
+            a.morph_frames != b.morph_frames ||
+            a.has_ambient_rig != b.has_ambient_rig ||
+            (a.has_ambient_rig && a.ambient_rig_override != b.ambient_rig_override) ||
+            a.has_shader_uniforms != b.has_shader_uniforms ||
+            (a.has_shader_uniforms &&
+             (float_differs(a.shader_uniforms.bloom_boost, b.shader_uniforms.bloom_boost) ||
+              float_differs(a.shader_uniforms.vignette_strength, b.shader_uniforms.vignette_strength) ||
+              float_differs(a.shader_uniforms.grade_warmth, b.shader_uniforms.grade_warmth)))) {
             return true;
         }
     }
@@ -1167,7 +1181,15 @@ bool zones_differ(
             za.archetype != zb.archetype ||
             std::string_view(za.emitter_id.data()) != std::string_view(zb.emitter_id.data()) ||
             za.enabled != zb.enabled ||
-            za.priority != zb.priority) {
+            za.priority != zb.priority ||
+            za.morph_frames != zb.morph_frames ||
+            za.has_ambient_rig != zb.has_ambient_rig ||
+            (za.has_ambient_rig && za.ambient_rig_override != zb.ambient_rig_override) ||
+            za.has_shader_uniforms != zb.has_shader_uniforms ||
+            (za.has_shader_uniforms &&
+             (float_differs(za.shader_uniforms.bloom_boost, zb.shader_uniforms.bloom_boost) ||
+              float_differs(za.shader_uniforms.vignette_strength, zb.shader_uniforms.vignette_strength) ||
+              float_differs(za.shader_uniforms.grade_warmth, zb.shader_uniforms.grade_warmth)))) {
             return true;
         }
     }
@@ -4269,6 +4291,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 kv.first != "emitter_id" &&
                 kv.first != "enabled" &&
                 kv.first != "priority" &&
+                kv.first != "ambient_rig" &&
+                kv.first != "morph_frames" &&
+                kv.first != "shader_uniforms" &&
                 kv.first != "dry_run") {
                 return fail_zone("Unknown " + method + " parameter: " + kv.first);
             }
@@ -4323,6 +4348,46 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 return fail_zone("set_pitch_zone priority must be integer in -1000..1000");
             }
             z.priority = static_cast<std::int16_t>(prio_val->int_value);
+        }
+
+        if (const ClassicJsonValue* rig_val = params->find("ambient_rig")) {
+            if (rig_val->type != ClassicJsonType::null_value) {
+                if (rig_val->type != ClassicJsonType::string ||
+                    !parse_ambient_light_rig_preset(rig_val->string_value, z.ambient_rig_override)) {
+                    return fail_zone(
+                        "set_pitch_zone invalid ambient_rig (expected daylight|floodlight_night|sunset_amber|overcast_fog)");
+                }
+                z.has_ambient_rig = true;
+            }
+        }
+        std::uint64_t zone_mf = 0u;
+        if (!read_u64_opt(*params, "morph_frames", 0u, kMaxShaderUniformMorphFrames, zone_mf)) {
+            return fail_zone("set_pitch_zone morph_frames must be integer in 0..300");
+        }
+        z.morph_frames = static_cast<std::uint16_t>(zone_mf);
+        if (const ClassicJsonValue* su_val = params->find("shader_uniforms")) {
+            if (su_val->type != ClassicJsonType::null_value) {
+                if (su_val->type != ClassicJsonType::object) {
+                    return fail_zone("set_pitch_zone shader_uniforms must be an object");
+                }
+                bool any_key = false;
+                for (const auto& kv : su_val->object_value) {
+                    if (kv.first != "bloom_boost" &&
+                        kv.first != "vignette_strength" &&
+                        kv.first != "grade_warmth") {
+                        return fail_zone("set_pitch_zone unknown shader_uniforms field: " + kv.first);
+                    }
+                    any_key = true;
+                }
+                if (!any_key ||
+                    !read_float_opt(*su_val, "bloom_boost", 0.0f, 2.0f, z.shader_uniforms.bloom_boost) ||
+                    !read_float_opt(*su_val, "vignette_strength", 0.0f, 1.0f, z.shader_uniforms.vignette_strength) ||
+                    !read_float_opt(*su_val, "grade_warmth", -1.0f, 1.0f, z.shader_uniforms.grade_warmth)) {
+                    return fail_zone(
+                        "set_pitch_zone shader_uniforms invalid values (bloom_boost [0..2], vignette_strength [0..1], grade_warmth [-1..1])");
+                }
+                z.has_shader_uniforms = true;
+            }
         }
 
         if (const ClassicJsonValue* eid_val = params->find("emitter_id")) {

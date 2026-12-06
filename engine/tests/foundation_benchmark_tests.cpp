@@ -4520,6 +4520,172 @@ void test_sprint14_wave_b_ambient_rig_morph_scene_roundtrip_30k() {
               << "\n";
 }
 
+void test_sprint14_wave_c_event_triggered_rig_morph_30k() {
+    struct Sprint14COutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rig_transitions = 0u;
+        std::uint64_t morph_triggers = 0u;
+        std::uint64_t preempts = 0u;
+        std::array<char, 17> digest_hex{};
+    };
+
+    auto run_s14c_30k = []() -> Sprint14COutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 14 C runtime initializes cleanly");
+
+        const std::string pack_json =
+            "{"
+            "\"schema_version\":1,"
+            "\"rules\":["
+            "  {\"id\":\"c_shot_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":10,\"priority\":10,\"ambient_rig\":\"overcast_fog\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":0.5}},"
+            "  {\"id\":\"c_shot_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":10,\"priority\":40,\"ambient_rig\":\"floodlight_night\",\"morph_frames\":20,\"shader_uniforms\":{\"bloom_boost\":1.4,\"vignette_strength\":0.6,\"grade_warmth\":-0.3}},"
+            "  {\"id\":\"c_whistle\",\"event_kind\":\"halftime_or_fulltime_whistle\",\"archetype\":\"night_championship\",\"cooldown_frames\":0,\"priority\":30,\"ambient_rig\":\"daylight\",\"morph_frames\":12,\"shader_uniforms\":{\"bloom_boost\":0.2,\"vignette_strength\":0.1,\"grade_warmth\":0.0}}"
+            "],"
+            "\"pitch_zones\":["
+            "  {\"id\":\"c_box\",\"min_x\":185,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"cooldown_frames\":10,\"archetype\":\"floodlight_surge\",\"ambient_rig\":\"sunset_amber\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":1.1,\"vignette_strength\":0.4,\"grade_warmth\":0.25}}"
+            "]"
+            "}";
+        std::array<agy::BossEventRule, agy::kMaxBossEventRules> rules{};
+        std::size_t rcount = 0u;
+        LightingSchedule sched{};
+        ParticleEmitterProfileTable emitters{};
+        agy::PitchTriggerZoneTable zones{};
+        agy::BossEventPackSceneSummary sum{};
+        std::string err;
+        check(agy::parse_boss_event_rules_json(
+                  pack_json, rules, rcount, &sched, &emitters, &zones, &sum, err),
+            "Sprint 14 C benchmark parses rule/zone pack cleanly");
+        (void)rt->boss_event_dispatcher().set_rules(rules.data(), rcount);
+        rt->boss_event_dispatcher().set_pitch_zones(zones);
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+
+        // Warmup 360 frames (4 full 90-frame cycles covering all step_sequence % 4 spotlight slots)
+        // plus all weathers and ambient rigs before checking strictly 0 heap allocations.
+        for (std::uint64_t w = 1u; w <= 360u; ++w) {
+            st->last_sequence = w;
+            if (w <= kStadiumWeatherKindCount) {
+                (void)rt->trigger_weather_effect(static_cast<StadiumWeatherKind>(w - 1u), 0.90f);
+            }
+            if (w <= kAmbientLightRigPresetCount) {
+                const AmbientLightRigPresetId rid = static_cast<AmbientLightRigPresetId>(w - 1u);
+                const AmbientLightRigPreset rp = make_ambient_light_rig_preset(rid);
+                EnvironmentLightingState ev{};
+                ev.ambient_r = rp.ambient_r;
+                ev.ambient_g = rp.ambient_g;
+                ev.ambient_b = rp.ambient_b;
+                ev.ambient_intensity = rp.ambient_intensity;
+                rt->ecs().apply_environment_lighting(ev, true, rid, 6u, true);
+            }
+            const std::uint64_t wslot = (w - 1u) % 90u;
+            st->session.phase = (wslot == 0u || (w >= 1u && w <= 8u))
+                ? (((w % 2u) == 0u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field)
+                : FieldSessionPhase::field;
+            if (st->session.phase == FieldSessionPhase::shot_flight_pending) {
+                st->session.special_move_context = sm;
+            } else {
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (wslot == 30u) ? 210u : 120u;
+            st->session.current.field.ball_y = 120u;
+            if (wslot == 60u || (w >= 9u && w <= 16u)) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((w / 90u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+        st->session.special_move_context.reset();
+        rt->boss_event_dispatcher().reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 100u + f;
+            const std::uint64_t slot = (f - 1u) % 90u;
+            st->session.phase = (slot == 0u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            if (slot == 0u) {
+                st->session.special_move_context = sm;
+            } else {
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (slot == 30u) ? 210u : 120u;
+            st->session.current.field.ball_y = 120u;
+            if (slot == 60u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((f / 90u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint14COutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rig_transitions = snap.script_hooks.ambient_rig_transitions;
+        out.morph_triggers = snap.script_hooks.shader_morph_triggers;
+        out.preempts = snap.script_hooks.priority_preempt_count;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint14COutcome c1 = run_s14c_30k();
+    const Sprint14COutcome c2 = run_s14c_30k();
+    check(c1.allocs == 0u && c2.allocs == 0u,
+        "Sprint 14 Wave C 30k event-triggered rig + morph soak executes strictly 0 heap allocations");
+    check(c1.rig_transitions > 0u &&
+          c1.morph_triggers > 0u &&
+          c1.preempts > 0u &&
+          c1.rig_transitions == c2.rig_transitions &&
+          c1.morph_triggers == c2.morph_triggers &&
+          c1.preempts == c2.preempts &&
+          c1.digest_hex == c2.digest_hex,
+        "Sprint 14 Wave C 30k soak yields bit-identical trigger telemetry and digest across runs");
+
+    std::cout << "[BENCH_SPRINT14_C_30K] run1_us=" << c1.elapsed_us
+              << " run2_us=" << c2.elapsed_us
+              << " allocs=" << c1.allocs
+              << " rig_transitions=" << c1.rig_transitions
+              << " morph_triggers=" << c1.morph_triggers
+              << " preempts=" << c1.preempts
+              << " digest=" << c1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -4549,6 +4715,7 @@ int main() {
         test_sprint13_wave_d_full_stack_30k_soak();
         test_sprint14_wave_a_shader_morph_ambient_rig_30k();
         test_sprint14_wave_b_ambient_rig_morph_scene_roundtrip_30k();
+        test_sprint14_wave_c_event_triggered_rig_morph_30k();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
