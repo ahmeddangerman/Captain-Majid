@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Audit the 34-stage Vanilla Classic trilingual campaign story & interlude catalog."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+CATALOG_HPP = ROOT / "engine" / "include" / "captain" / "classic_campaign_story_catalog.hpp"
+CATALOG_CPP = ROOT / "engine" / "src" / "classic_campaign_story_catalog.cpp"
+CATALOG_TESTS_CPP = ROOT / "engine" / "tests" / "classic_campaign_story_catalog_tests.cpp"
+
+VALID_EXPRESSIONS = frozenset(
+    {"neutral", "determined", "shocked", "shouting", "smiling", "exhausted"}
+)
+REQUIRED_BEAT_KINDS = ("pre_match", "halftime", "rival_showdown", "post_match")
+
+ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+JAPANESE_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uFF66-\uFF9F]")
+
+VSDEVCMD_CANDIDATES = (
+    pathlib.Path(
+        r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat"
+    ),
+    pathlib.Path(
+        r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat"
+    ),
+    pathlib.Path(
+        r"C:\Program Files\Microsoft Visual Studio\2022\Professional\Common7\Tools\VsDevCmd.bat"
+    ),
+    pathlib.Path(
+        r"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat"
+    ),
+)
+
+
+def expected_arc_for_stage(stage: int) -> str:
+    if 1 <= stage <= 6:
+        return "sao_paulo"
+    if 7 <= stage <= 15:
+        return "japan_youth"
+    return "world_youth"
+
+
+def validate_arabic_isolation(text: str, location: str, errors: list[str]) -> None:
+    depth = 0
+    for idx, ch in enumerate(text):
+        cp = ord(ch)
+        if cp in (0x2066, 0x2067, 0x2068):
+            depth += 1
+        elif cp == 0x2069:
+            depth -= 1
+            if depth < 0:
+                errors.append(f"{location} [ar]: unbalanced PDI (U+2069) at index {idx}")
+                return
+        elif ("0" <= ch <= "9" or "A" <= ch <= "Z" or "a" <= ch <= "z") and depth <= 0:
+            errors.append(
+                f"{location} [ar]: un-isolated ASCII/digit {ch!r} at index {idx}; "
+                "wrap with U+2066..U+2069"
+            )
+            return
+    if depth != 0:
+        errors.append(f"{location} [ar]: unclosed directional isolate (U+2066..U+2069)")
+
+
+def check_trilingual_obj(obj: Any, location: str, errors: list[str]) -> None:
+    if not isinstance(obj, dict):
+        errors.append(f"{location}: expected trilingual object, got {type(obj).__name__}")
+        return
+    for lang in ("en", "ar", "ja"):
+        val = obj.get(lang)
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"{location} [{lang}]: empty or missing text")
+            continue
+        if "\ufffd" in val:
+            errors.append(f"{location} [{lang}]: contains U+FFFD replacement character")
+        if lang == "ar":
+            if not ARABIC_RE.search(val):
+                errors.append(f"{location} [ar]: missing genuine Arabic Unicode script")
+            validate_arabic_isolation(val, location, errors)
+        elif lang == "ja":
+            if not JAPANESE_RE.search(val):
+                errors.append(f"{location} [ja]: missing genuine Japanese Kana/Kanji script")
+
+
+def find_prebuilt_executable() -> pathlib.Path | None:
+    latest_src_mtime = max(
+        p.stat().st_mtime for p in (CATALOG_HPP, CATALOG_CPP, CATALOG_TESTS_CPP) if p.is_file()
+    )
+    candidates: list[pathlib.Path] = []
+    temp_dir = pathlib.Path(tempfile.gettempdir())
+    for name in ("story-catalog-tests.exe", "story-catalog-tests"):
+        candidates.append(temp_dir / name)
+    build_dir = ROOT / "build"
+    if build_dir.is_dir():
+        for pattern in (
+            "classic-campaign-story-catalog-tests.exe",
+            "classic-campaign-story-catalog-tests",
+        ):
+            candidates.extend(build_dir.rglob(pattern))
+
+    for cand in candidates:
+        if cand.is_file() and cand.stat().st_mtime >= latest_src_mtime:
+            return cand
+    return None
+
+
+def run_export_from_exe(exe: pathlib.Path) -> tuple[str, str]:
+    proc1 = subprocess.run(
+        [str(exe), "--export-json"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    proc2 = subprocess.run(
+        [str(exe), "--export-json"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return proc1.stdout.strip(), proc2.stdout.strip()
+
+
+def compile_and_export_in_temp() -> tuple[str, str]:
+    with tempfile.TemporaryDirectory(prefix="story-catalog-audit-") as tmp_str:
+        tmp = pathlib.Path(tmp_str)
+        exe_name = "story-catalog-tests.exe" if os.name == "nt" else "story-catalog-tests"
+        exe_path = tmp / exe_name
+
+        if os.name == "nt":
+            if shutil.which("cl.exe"):
+                cmd = [
+                    "cl.exe",
+                    "/nologo",
+                    "/std:c++17",
+                    "/W4",
+                    "/WX",
+                    "/permissive-",
+                    "/utf-8",
+                    "/EHsc",
+                    "/O2",
+                    "/MD",
+                    f"/I{ROOT / 'engine' / 'include'}",
+                    f"/Fo{tmp}\\",
+                    f"/Fe:{exe_path}",
+                    str(CATALOG_CPP),
+                    str(CATALOG_TESTS_CPP),
+                ]
+                subprocess.run(cmd, cwd=str(ROOT), check=True, capture_output=True, text=True)
+            else:
+                vsdev = next((p for p in VSDEVCMD_CANDIDATES if p.is_file()), None)
+                if vsdev is None:
+                    raise RuntimeError("Neither cl.exe in PATH nor VsDevCmd.bat was found")
+                bat_path = tmp / "build_story_catalog.bat"
+                bat_path.write_text(
+                    "@echo off\r\n"
+                    f'call "{vsdev}" -arch=amd64 -host_arch=amd64 >nul\r\n'
+                    "if errorlevel 1 exit /b 1\r\n"
+                    f'cl.exe /nologo /std:c++17 /W4 /WX /permissive- /utf-8 /EHsc /O2 /MD '
+                    f'/I"{ROOT / "engine" / "include"}" /Fo"{tmp}\\\\" /Fe:"{exe_path}" '
+                    f'"{CATALOG_CPP}" "{CATALOG_TESTS_CPP}"\r\n',
+                    encoding="utf-8",
+                )
+                proc = subprocess.run(
+                    ["cmd.exe", "/d", "/c", str(bat_path)],
+                    cwd=str(ROOT),
+                    capture_output=True,
+                    text=True,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"MSVC compile failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+                    )
+        else:
+            cxx = shutil.which("g++") or shutil.which("clang++") or shutil.which("c++")
+            if not cxx:
+                raise RuntimeError("No C++17 compiler (g++/clang++/c++) found in PATH")
+            subprocess.run(
+                [
+                    cxx,
+                    "-std=c++17",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-O2",
+                    f"-I{ROOT / 'engine' / 'include'}",
+                    str(CATALOG_CPP),
+                    str(CATALOG_TESTS_CPP),
+                    "-o",
+                    str(exe_path),
+                ],
+                cwd=str(ROOT),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+        return run_export_from_exe(exe_path)
+
+
+def audit_catalog_json(raw_json: str, second_json: str | None = None) -> tuple[int, int, list[str]]:
+    errors: list[str] = []
+    if second_json is not None and raw_json != second_json:
+        errors.append("Non-deterministic JSON export across consecutive runs")
+
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        return 0, 0, [f"Invalid JSON output: {exc}"]
+
+    if not isinstance(data, dict):
+        return 0, 0, ["Root JSON value must be an object"]
+
+    if data.get("total_stages") != 34:
+        errors.append(f"total_stages expected 34, got {data.get('total_stages')!r}")
+
+    stages = data.get("stages")
+    if not isinstance(stages, list):
+        return 0, 0, errors + ["Missing or non-list 'stages' field"]
+
+    if len(stages) != 34:
+        errors.append(f"Expected 34 stages, got {len(stages)}")
+
+    seen_stages: set[int] = set()
+    seen_beat_ids: set[str] = set()
+    seen_expressions: set[str] = set()
+    total_beats = 0
+
+    for idx, st in enumerate(stages):
+        loc = f"stages[{idx}]"
+        if not isinstance(st, dict):
+            errors.append(f"{loc}: stage entry must be an object")
+            continue
+
+        stage_num = st.get("stage")
+        if not isinstance(stage_num, int) or not (1 <= stage_num <= 34):
+            errors.append(f"{loc}: invalid stage number {stage_num!r}")
+            continue
+        if stage_num in seen_stages:
+            errors.append(f"{loc}: duplicate stage number {stage_num}")
+        seen_stages.add(stage_num)
+
+        expected_arc = expected_arc_for_stage(stage_num)
+        if st.get("arc") != expected_arc:
+            errors.append(
+                f"stage {stage_num}: expected arc {expected_arc!r}, got {st.get('arc')!r}"
+            )
+        if st.get("opponent_team_id") != stage_num + 2:
+            errors.append(
+                f"stage {stage_num}: expected opponent_team_id {stage_num + 2}, "
+                f"got {st.get('opponent_team_id')!r}"
+            )
+        ace = st.get("rival_ace_id")
+        if not isinstance(ace, str) or not ace.strip():
+            errors.append(f"stage {stage_num}: empty rival_ace_id")
+
+        check_trilingual_obj(st.get("arc_title"), f"stage {stage_num} arc_title", errors)
+        check_trilingual_obj(st.get("stage_title"), f"stage {stage_num} stage_title", errors)
+        check_trilingual_obj(st.get("opponent_name"), f"stage {stage_num} opponent_name", errors)
+
+        beats = st.get("beats")
+        if not isinstance(beats, list) or not beats:
+            errors.append(f"stage {stage_num}: empty or missing beats list")
+            continue
+
+        stage_kinds: set[str] = set()
+        for b_idx, beat in enumerate(beats):
+            total_beats += 1
+            b_loc = f"stage {stage_num} beat[{b_idx}]"
+            if not isinstance(beat, dict):
+                errors.append(f"{b_loc}: beat must be an object")
+                continue
+
+            beat_id = beat.get("beat_id")
+            if not isinstance(beat_id, str) or not beat_id.strip():
+                errors.append(f"{b_loc}: missing beat_id")
+            elif beat_id in seen_beat_ids:
+                errors.append(f"{b_loc}: duplicate beat_id {beat_id!r}")
+            else:
+                seen_beat_ids.add(beat_id)
+
+            kind = beat.get("kind")
+            if kind not in REQUIRED_BEAT_KINDS:
+                errors.append(f"{b_loc}: invalid beat kind {kind!r}")
+            else:
+                stage_kinds.add(kind)
+
+            speaker_id = beat.get("speaker_id")
+            if not isinstance(speaker_id, str) or not speaker_id.strip():
+                errors.append(f"{b_loc}: empty speaker_id")
+
+            expr = beat.get("portrait_expression")
+            if expr not in VALID_EXPRESSIONS:
+                errors.append(f"{b_loc}: invalid portrait_expression {expr!r}")
+            else:
+                seen_expressions.add(expr)
+
+            check_trilingual_obj(beat.get("speaker_name"), f"{b_loc} speaker_name", errors)
+            check_trilingual_obj(beat.get("text"), f"{b_loc} text", errors)
+
+        missing_kinds = [k for k in REQUIRED_BEAT_KINDS if k not in stage_kinds]
+        if missing_kinds:
+            errors.append(f"stage {stage_num}: missing required beat kind(s): {missing_kinds}")
+
+    missing_stages = [s for s in range(1, 35) if s not in seen_stages]
+    if missing_stages:
+        errors.append(f"Missing stages: {missing_stages}")
+
+    missing_exprs = sorted(VALID_EXPRESSIONS - seen_expressions)
+    if missing_exprs:
+        errors.append(f"Unused portrait_expression(s): {missing_exprs}")
+
+    return len(seen_stages), total_beats, errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", type=pathlib.Path, help="Audit an existing exported JSON file")
+    parser.add_argument("--exe", type=pathlib.Path, help="Story catalog executable supporting --export-json")
+    args = parser.parse_args()
+
+    if args.json:
+        raw_json = args.json.read_text(encoding="utf-8")
+        second_json = None
+    elif args.exe:
+        raw_json, second_json = run_export_from_exe(args.exe)
+    else:
+        prebuilt = find_prebuilt_executable()
+        if prebuilt is not None:
+            raw_json, second_json = run_export_from_exe(prebuilt)
+        else:
+            raw_json, second_json = compile_and_export_in_temp()
+
+    stages_ok, total_beats, errors = audit_catalog_json(raw_json, second_json)
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        print(
+            f"FAIL: {stages_ok}/34 stages, {total_beats} beats, {len(errors)} error(s)",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"PASS: {stages_ok}/34 stages, {total_beats} beats, 6/6 expressions, "
+        "AR/EN/JA + RTL isolation verified, 0 errors"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
