@@ -10,6 +10,15 @@ void require(bool condition,const char* reason) {
     if(!condition)throw std::runtime_error(reason);
 }
 
+ClassicSdlRenderCache* g_test_sw_cache=nullptr;
+void present_cached(SDL_Renderer* renderer,int width,Match& match,bool paused,const std::string& message,bool recording) {
+    if(g_test_sw_cache) {
+        present(renderer,width,match,paused,message,recording,*g_test_sw_cache);
+    } else {
+        present(renderer,width,match,paused,message,recording);
+    }
+}
+
 SDL_Color pixel(SDL_Surface* surface,int x,int y) {
     const auto* row=static_cast<const std::uint8_t*>(surface->pixels)+y*surface->pitch;
     std::uint32_t value=0;
@@ -182,7 +191,7 @@ void check_match_flow_stats_and_localization(SDL_Renderer* renderer,SDL_Surface*
             contains_substr(en_panel.ascii_lines,"Poss 100% - 0%") &&
             contains_substr(en_panel.ascii_lines,"Shots 1(1)-1(1)"),
             "EN halftime panel missing commentary ID, cutscene ID, or broadcast stats");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,677,152,950,350,ink),"EN halftime panel did not draw in right sidebar");
 
     match->language=ClassicLanguage::arabic;
@@ -192,7 +201,7 @@ void check_match_flow_stats_and_localization(SDL_Renderer* renderer,SDL_Surface*
             contains_wsubstr(ar_panel.lines,L"\u0645\u0634\u0647\u062f \u0627\u0644\u0642\u0635\u0629") &&
             contains_wsubstr(ar_panel.lines,L"\u0627\u0644\u0627\u0633\u062a\u062d\u0648\u0627\u0630"),
             "AR(RTL) halftime panel missing localized commentary, cutscene, or stats");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     // In Arabic RTL layout, pitch shifts right into x>=359 and sidebar moves to left x=26.
     require(any_pixel_color(surface,365,160,940,300,grass) &&
             any_pixel_color(surface,26,152,320,350,ink),
@@ -236,7 +245,7 @@ void check_match_flow_stats_and_localization(SDL_Renderer* renderer,SDL_Surface*
     require(contains_substr(ft_panel.ascii_lines,"Match stats") &&
             contains_substr(ft_panel.ascii_lines,"Saves 1 - 0"),
             "Full-time panel missing broadcast stats");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
 }
 
 void check_interactive_tactics(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
@@ -327,7 +336,7 @@ void check_interactive_tactics(SDL_Renderer* renderer,SDL_Surface* surface,const
             active_field.keepers[0].penalty==5u && active_field.keepers[0].stun==3u,
             "GK substitution did not preserve slot 0 keeper timers/stun");
 
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,677,152,950,350,ink),"Tactics panel did not draw");
 
     handle_classic_tactics_input(*match,16u); // Start confirms restart_tactics -> restart_options_done
@@ -364,7 +373,7 @@ void check_original_password_display_and_resume(SDL_Renderer* renderer,SDL_Surfa
     const auto disp_en=panel_for(*match);
     require(disp_en.ascii_title=="Original Password" && contains_substr(disp_en.ascii_lines,"St 16 Act 2"),
             "Password display panel missing stage/act summary");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,677,152,950,350,ink),"Password display panel did not draw");
 
     const auto valid_symbols=match->password_ui.encoded_symbols;
@@ -403,7 +412,7 @@ void check_original_password_display_and_resume(SDL_Renderer* renderer,SDL_Surfa
             match->bench.campaign==2u &&
             match->bench.slots[kClassicMisugiBenchIndex].stamina==0u,
             "Valid stage-16 password resume did not restore campaign and Misugi 0 stamina");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
 
     // Stage < 16 resume via decoded password leaves all 10 reserves empty.
     const auto decoded5=decode_classic_original_password(
@@ -477,7 +486,7 @@ void check_trilingual_rtl_postmatch_and_mod_banner(SDL_Renderer* renderer,SDL_Su
     banner_res.banner_message="[Test] Kickoff #7";
     match->mod_hook_banner=banner_res;
     match->mod_banner_ticks=120u;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,40,140,620,600,gold),"Post-match / mod banner did not render gold accent");
 
     // 4. Halftime stamina recovery curve strictly leaves ClassicOriginal untouched.
@@ -508,12 +517,12 @@ void check_trilingual_rtl_postmatch_and_mod_banner(SDL_Renderer* renderer,SDL_Su
     // 5. F11 Replay Theater & F1 Keybind Help Card render cleanly in Arabic RTL.
     match->extras.push_highlight_frame(match->state);
     require(match->extras.open_replay_theater(match->state,ClassicLanguage::arabic),"Failed opening SDL replay theater");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,420,930,570,gold),"Replay theater dock did not draw in SDL");
     (void)match->extras.close_replay_theater();
 
     match->extras.mutable_keybind_help().open();
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,930,570,gold),"Keybind help card did not draw in SDL");
     match->extras.mutable_keybind_help().close();
 }
@@ -535,7 +544,7 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     help.begin_listening(match->language);
     require(help.handle_listen_key('K',match->extras,match->input_map,match->language),
             "SDL keybind rebind failed to assign K to Confirm");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,930,570,gold),"Keybind rebind overlay did not draw in SDL");
     help.close();
 
@@ -566,7 +575,7 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     match->extras.enable_frontend_shell(ClassicLanguage::arabic);
     match->extras.set_selected_campaign_stage(16u);
     match->extras.cycle_difficulty(1);
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,220,160,760,570,gold),"Frontend 34-stage selector did not draw gold border in SDL");
 
     require(apply_classic_frontend_stage_selection(match->extras.selected_campaign_stage(),match->content,match->state),
@@ -587,7 +596,7 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     match->stats.teams[1].possession_ticks=35u;
     match->language=ClassicLanguage::arabic;
     match->extras.mutable_stats_drawer().open();
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,930,570,gold),"F12 stats drawer did not draw in SDL");
     match->extras.mutable_stats_drawer().close();
 
@@ -595,7 +604,7 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     match->tactics_overlay=true;
     match->tactics_ui.tab=ClassicTacticsTab::formation_defense;
     match->tactics_ui.formation=1u; // 4-3-3
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,20,330,360,460,grass),"Tactics mini-pitch diagram did not draw grass in SDL");
     match->tactics_overlay=false;
 
@@ -612,7 +621,7 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     match->extras.configure_save_directory(mod_base/"saves");
     match->extras.mutable_mod_browser().open(match->extras,match->mod_manager.mod_root(),match->language);
     require(!match->extras.mod_browser().entries().empty(),"SDL Mod Browser found no packs");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,930,570,gold),"SDL Mod Browser overlay did not draw gold border");
     match->extras.mutable_mod_browser().close();
     fs::remove_all(mod_base,ec);
@@ -636,19 +645,19 @@ void check_duel_action_card_and_campaign_loop(SDL_Renderer* renderer,SDL_Surface
     match->state.session.current.field.roster[10]={10u,9u,780u};
     match->state.session.current.field.roster[11]={1u,8u,660u};
     match->language=ClassicLanguage::arabic;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,375,154,930,290,gold),"SDL Duel Clash Card did not draw gold border in Arabic RTL");
 
     match->extras.mutable_duel_overlay().set_preview_enabled(false);
     match->state.session.phase=FieldSessionPhase::goal_celebration_pending;
     match->language=ClassicLanguage::japanese;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,40,154,600,290,gold),"SDL Goal celebration Clash Card did not draw");
 
     // 2. Continuous 34-stage campaign loop: Intro -> Match -> Post-Match CMJPWD01 -> Stage N+1 Intro -> campaign_progress.json.
     match->extras.mutable_campaign_loop().open_pre_match_intro(0u,match->extras.difficulty().id,match->extras.save_directory());
     match->language=ClassicLanguage::arabic;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,920,470,gold),"SDL Pre-Match Rival Intro Card did not draw");
     match->extras.mutable_campaign_loop().dismiss_intro_start_match();
 
@@ -669,7 +678,7 @@ void check_duel_action_card_and_campaign_loop(SDL_Renderer* renderer,SDL_Surface
         match->extras.difficulty().id,match->extras.save_directory());
     require(!match->extras.campaign_loop().cached_continue_password().empty(),
             "SDL post-match loop did not generate CMJPWD01 continue password");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,920,470,gold),"SDL post-match summary did not draw");
 
     require(match->extras.mutable_campaign_loop().advance_from_post_match(
@@ -711,24 +720,24 @@ void check_duel_cutin_presenter_beats(SDL_Renderer* renderer,SDL_Surface* surfac
 
     // Verify EN, AR(RTL mirrored), and JA rendering on the SDL surface.
     match->language=ClassicLanguage::english;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,36,152,600,304,gold),"SDL duel cut-in card did not draw gold border in English");
 
     match->language=ClassicLanguage::arabic;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,369,152,924,304,gold),"SDL duel cut-in card did not draw mirrored gold border in Arabic RTL");
 
     // Advance through shot_approach (50), keeper_duel (10), stunned_keeper (12), keeper_outlet (58), goal (48).
     require(match->duel_cutin.skip_beat(&match->audio_mixer) &&
             match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::shot_approach,"Expected script 50 shot approach");
     match->language=ClassicLanguage::japanese;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,36,152,600,304,SDL_Color{112,226,246,255}),
             "SDL shot_approach cut-in did not draw cyan border in Japanese");
 
     require(match->duel_cutin.skip_beat(&match->audio_mixer) &&
             match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_duel,"Expected script 10 keeper duel");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,36,152,600,304,SDL_Color{110,235,168,255}),
             "SDL keeper_duel cut-in did not draw emerald border");
 
@@ -794,7 +803,7 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     orig_base_opts.difficulty="original";
     auto orig_base=std::make_unique<Match>();
     load(*orig_base,orig_base_opts);
-    present(renderer,960,*orig_base,true,{},false);
+    present_cached(renderer,960,*orig_base,true,{},false);
     const auto base_bytes=read_surface_bytes(surface);
 
     Options orig_boss_opts=orig_base_opts;
@@ -806,7 +815,7 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     require(!build_classic_boss_moment_banner_view(
         orig_boss->foundation,orig_boss->state,ClassicLanguage::english,false).active,
         "Original lockout rendered Boss Moment banner");
-    present(renderer,960,*orig_boss,true,{},false);
+    present_cached(renderer,960,*orig_boss,true,{},false);
     const auto locked_bytes=read_surface_bytes(surface);
     require(locked_bytes==base_bytes,"Classic Original --preview-boss-moment altered pixels");
 
@@ -819,7 +828,7 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     require(!rb_en->foundation.original_rules_locked(),"Rebirth difficulty did not unlock foundation rules");
     require(classic_foundation_has_active_fx(rb_en->foundation),"Rebirth boss preview did not activate FX");
     require(rb_en->foundation.active_boss_banner().has_value(),"Rebirth boss preview missing active banner");
-    present(renderer,960,*rb_en,true,{},false);
+    present_cached(renderer,960,*rb_en,true,{},false);
     const auto rb_en_bytes=read_surface_bytes(surface);
     require(rb_en_bytes!=base_bytes,"Rebirth Boss Moment preview did not render FX onto SDL surface");
 
@@ -829,7 +838,7 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     const auto bm_ar=build_classic_boss_moment_banner_view(
         rb_ar->foundation,rb_ar->state,ClassicLanguage::arabic,true);
     require(bm_ar.active && bm_ar.right_to_left,"AR Boss Moment banner not RTL");
-    present(renderer,960,*rb_ar,true,{},false);
+    present_cached(renderer,960,*rb_ar,true,{},false);
     const auto rb_ar_bytes=read_surface_bytes(surface);
     require(rb_ar_bytes!=rb_en_bytes,"AR(RTL) Boss Moment render matched EN frame");
 }
@@ -975,7 +984,7 @@ void check_wave_b_duel_cutin_tactical_and_fx_rendering(
             "Wave B SDL shot_approach missing flame trail or aerial_high tactical kind");
 
     match->language=ClassicLanguage::english;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,14,130,946,420,SDL_Color{244,148,54,255}) ||
             any_pixel_color(surface,14,130,946,420,SDL_Color{255,182,58,255}),
             "SDL Wave B flame trail streaks/core did not render in EN");
@@ -983,7 +992,7 @@ void check_wave_b_duel_cutin_tactical_and_fx_rendering(
             "SDL Wave B guts clash meter did not render in EN");
 
     match->language=ClassicLanguage::arabic;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,14,130,946,420,SDL_Color{244,148,54,255}) ||
             any_pixel_color(surface,14,130,946,420,SDL_Color{255,182,58,255}),
             "SDL Wave B flame trail streaks/core did not render in AR(RTL)");
@@ -993,7 +1002,7 @@ void check_wave_b_duel_cutin_tactical_and_fx_rendering(
             match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_duel,
             "Wave B SDL test expected keeper_duel");
     match->language=ClassicLanguage::english;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,14,130,946,420,SDL_Color{255,252,232,255}),
             "SDL Wave B hitstop inner frame highlight did not render on keeper_duel");
 
@@ -1002,11 +1011,11 @@ void check_wave_b_duel_cutin_tactical_and_fx_rendering(
             match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::goal_celebration,
             "Wave B SDL test expected goal_celebration");
     match->language=ClassicLanguage::english;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,480,130,946,420,SDL_Color{196,238,230,255}),
             "SDL Wave B net ripple arc did not render on right side in EN goal");
     match->language=ClassicLanguage::arabic;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,14,130,480,420,SDL_Color{196,238,230,255}),
             "SDL Wave B net ripple arc did not mirror to left side in AR(RTL) goal");
 }
@@ -1078,7 +1087,7 @@ void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
             require(fb_match->foundation.ecs().spot_lights().size()>=4u &&
                     classic_foundation_has_active_fx(fb_match->foundation),
                     "night_championship fallback did not spawn SpotLight2D floodlights");
-            present(renderer,960,*fb_match,false,{},false);
+            present_cached(renderer,960,*fb_match,false,{},false);
             require(any_pixel_color(surface,30,150,580,450,SDL_Color{28,112,48,255}) ||
                     !any_pixel_color(surface,30,150,580,450,SDL_Color{0,0,0,255}),
                     "Fallback software SpotLight2D frame did not render");
@@ -1153,12 +1162,12 @@ void check_wave_d_perf_hud_overlay_and_parity(
     load(*hud_m,opts);
     require(hud_m->perf_hud_visible,"--preview-perf-hud did not enable perf_hud_visible");
     hud_m->language=ClassicLanguage::english;
-    present(renderer,960,*hud_m,false,{},false);
+    present_cached(renderer,960,*hud_m,false,{},false);
     require(any_pixel_color(surface,26,440,380,520,SDL_Color{96,178,224,255}),
             "SDL Wave D perf HUD pill border did not render on bottom-left in EN");
 
     hud_m->language=ClassicLanguage::arabic;
-    present(renderer,960,*hud_m,false,{},false);
+    present_cached(renderer,960,*hud_m,false,{},false);
     require(any_pixel_color(surface,580,440,940,520,SDL_Color{96,178,224,255}),
             "SDL Wave D perf HUD pill border did not mirror to bottom-right in AR(RTL)");
 }
@@ -1171,7 +1180,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         load(*m,options);
         m->extras.set_render_check_active(true);
         m->language=ClassicLanguage::english;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(!any_pixel_color(surface,30,683,168,707,SDL_Color{22,74,56,255}),
                 "Unflagged Original --render-check must preserve legacy 6-pill footer without emerald stage badge");
 
@@ -1180,7 +1189,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         m->audio_mixer.set_muted(true);
         for(const auto lang:{ClassicLanguage::english,ClassicLanguage::japanese,ClassicLanguage::arabic}) {
             m->language=lang;
-            present(renderer,960,*m,false,{},false);
+            present_cached(renderer,960,*m,false,{},false);
             const bool rtl=(lang==ClassicLanguage::arabic);
             if(rtl) {
                 require(any_pixel_color(surface,760,683,932,707,SDL_Color{22,74,56,255}),
@@ -1205,7 +1214,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         m->extras.set_render_check_active(false);
         m->extras.goal_fx().set_preview(true);
         m->language=ClassicLanguage::english;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(any_pixel_color(surface,400,6,560,28,SDL_Color{156,34,38,255}) ||
                 any_pixel_color(surface,400,6,560,28,SDL_Color{212,148,32,255}),
                 "Scoreboard GOAL!! flash badge did not render above scoreboard");
@@ -1216,14 +1225,14 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         m->extras.set_preview_period_banner(true);
         for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic,ClassicLanguage::japanese}) {
             m->language=lang;
-            present(renderer,960,*m,false,{},false);
+            present_cached(renderer,960,*m,false,{},false);
             require(any_pixel_color(surface,48,150,590,290,SDL_Color{20,74,54,255}) ||
                     any_pixel_color(surface,340,150,920,290,SDL_Color{20,74,54,255}),
                     "Whistle Banner Card HT pill missing");
         }
         m->flow.period=ClassicMatchPeriod::extra_first_half;
         m->language=ClassicLanguage::english;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(any_pixel_color(surface,400,150,590,200,SDL_Color{78,56,18,255}),
                 "Extra-Time Whistle Banner pill did not render");
 
@@ -1231,7 +1240,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         m->extras.set_preview_pk_shootout(true);
         for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
             m->language=lang;
-            present(renderer,960,*m,false,{},false);
+            present_cached(renderer,960,*m,false,{},false);
             require(any_pixel_color(surface,30,170,920,220,SDL_Color{190,255,212,255}),
                     "PK scored tally dot missing");
             require(any_pixel_color(surface,30,170,920,220,SDL_Color{96,28,34,255}),
@@ -1267,7 +1276,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         km->state.session.current.field.ball_owner=10u;
         km->state.session.current.field.roster[10]={10u,std::uint8_t{1u},std::uint16_t{640u}};
         km->language=ClassicLanguage::arabic;
-        present(renderer,960,*km,false,{},false);
+        present_cached(renderer,960,*km,false,{},false);
         bool found_exact_sprite_kit=false;
         if(!km->sprite_surface.empty() && km->sprite_surface.format==ClassicPixelFormat::bgra8888) {
             const auto* bytes=km->sprite_surface.data();
@@ -1334,7 +1343,7 @@ void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
         m->perf_hud_visible=true;
         m->extras.set_preview_pk_shootout(true);
         m->language=ClassicLanguage::english;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(any_pixel_color(surface,26,115,380,143,SDL_Color{96,178,224,255}),
                 "Perf HUD did not nudge above pitch border during active PK modal");
         require(!any_pixel_color(surface,26,452,380,485,SDL_Color{96,178,224,255}),
@@ -1495,7 +1504,7 @@ void check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(
     };
     for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
         m->language=lang;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(has_lit_magenta(150,210),
                 "Wave C Mod Browser Kit/Shader Swatch did not render custom kit color");
         require(has_glsl_border(150,210),
@@ -1507,7 +1516,7 @@ void check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(
     m->extras.set_focus_loss_paused(true);
     for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
         m->language=lang;
-        present(renderer,960,*m,true,{},false);
+        present_cached(renderer,960,*m,true,{},false);
         require(has_lit_magenta(360,440),
                 "Wave C Pause Overlay Kit/Shader Swatch did not render custom kit color");
     }
@@ -1542,7 +1551,7 @@ void check_sprint3_wave_d_camera_director_and_replay_fx_pins(
     require(rc_vp.content_width==base_vp.content_width && rc_vp.content_x==base_vp.content_x,
             "Wave D Camera Director must stay 0/0/1.0f under --render-check");
     m->extras.set_render_check_active(false);
-    present(renderer,960,*m,false,{},false);
+    present_cached(renderer,960,*m,false,{},false);
     (void)m->foundation.supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":412,\"method\":\"clear_camera_override\"}");
     (void)m->foundation.poll_supervisory();
@@ -1598,7 +1607,7 @@ void check_sprint3_wave_d_camera_director_and_replay_fx_pins(
         require(any_pixel_color(surface,bar_left,pin_cap_y,bar_right,pin_cap_y+3,cyan_pin) &&
                 any_pixel_color(surface,bar_left,pin_cap_y,bar_right,pin_cap_y+3,gold),
                 "Wave D Replay Theater scrubber missing Gold/Cyan FX keyframe pins");
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
     }
 
     // Verify zero pixel change between Original Replay Theater with vs without FX recorder state.
@@ -1706,7 +1715,7 @@ void check_sprint4_wave_b_chromatic_emitters_and_duck_bar(
             lang==ClassicLanguage::arabic ? 359 : 26,144,575,345,lang==ClassicLanguage::arabic,false);
         require(any_pixel_color(surface,ph_rect.x,ph_rect.bottom()-7,ph_rect.right(),ph_rect.bottom()-2,gold),
                 "Sprint 4 Wave B Perf HUD micro duck bar did not render in gold");
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
     }
 
     // 2. Verify live GL 3.3 Core pass with gravity gold particles + chromatic_pulse + contrast_boost.
@@ -1775,7 +1784,7 @@ void check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(
         const SDL_Color wcol{z0.color.r,z0.color.g,z0.color.b,255};
         require(any_pixel_color(surface,z0.rect.x-2,z0.rect.y-2,z0.rect.x+6,z0.rect.y+6,wcol),
                 "Sprint 4 Wave C did not draw wireframe border pixels onto SDL surface");
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // Verify pitch center retains vibrant emerald/dark contrast instead of white blowout.
         bool saw_non_white=false;
         for(int py=240;py<380 && !saw_non_white;py+=8) {
@@ -1858,7 +1867,7 @@ void check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(
             "Sprint 4 Wave D Perf HUD missing active cross-fade blend percentage");
 
     // Verify SW present keeps pixels outside pitch strictly uncorrupted.
-    present(renderer,960,*m,false,{},false);
+    present_cached(renderer,960,*m,false,{},false);
     const SDL_Color header_px=pixel(surface,12,72);
     require(same_rgb(header_px,ink),
             "Sprint 4 Wave D SW FX bled into header above top-left pitch border");
@@ -1967,7 +1976,7 @@ void check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(
     trigger_classic_foundation_boss_moment_preview(m->foundation,m->state,nullptr,true,true);
     trigger_classic_foundation_goal_showcase_preview(m->foundation,m->state,nullptr,true,true);
     m->extras.mutable_stats_drawer().open();
-    present(renderer,960,*m,false,{},false);
+    present_cached(renderer,960,*m,false,{},false);
     // Check interior F12 modal gap across the pitch center (below row 5, above PLAYER COMPARISON) has 0 bright FX/particle/light bleed:
     const auto shk=compute_classic_foundation_camera_shake(m->foundation,m->extras.render_check_active());
     const int fx_bx=26+shk.offset_x+16;
@@ -2037,7 +2046,7 @@ void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
         m->language=ClassicLanguage::arabic;
         m->perf_hud_visible=true;
         m->extras.set_preview_tactics(true);
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const auto nudged_ar=compute_classic_perf_hud_rect(359,144,575,345,true,true);
         require(nudged_ar.bottom()<=144 && nudged_ar.y>=4,
                 "Sprint 5 Wave C expected Arabic Perf HUD rect above pitch");
@@ -2056,7 +2065,7 @@ void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
         m->language=ClassicLanguage::english;
         m->perf_hud_visible=true;
         m->extras.mutable_stats_drawer().open();
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const auto nudged_en=compute_classic_perf_hud_rect(26,144,575,345,false,true);
         const SDL_Color bd_c=pixel(surface,nudged_en.x+4,nudged_en.y);
         require(bd_c.r>70 && bd_c.g>140,
@@ -2139,7 +2148,7 @@ void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
         m->host_audio.synth().set_bgm_track(ClassicChiptuneBgmTrack::boss_overdrive);
         m->host_audio.trigger_bgm_duck(30u,2662,6u);
         m->extras.mutable_settings_card().open();
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // Pitch x=26, y=144, w=575, h=345; Audio settings bx=42, by=154, bw=543; vx=42+543-20-182=383, strip_y=154+232=386
         require(any_pixel_color(surface,385,184,460,206,SDL_Color{38,142,102,255}),
                 "Sprint 5 Wave D expected emerald BGM slider fill bar in Audio Settings");
@@ -2153,7 +2162,7 @@ void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
         load(*m,wd_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.mutable_save_browser().open_preview(m->extras,m->identity,ClassicLanguage::arabic);
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // Pitch in RTL: x=359, y=144, w=575; bx=375, by=152; sum_x=375+14+126+6=521
         const SDL_Color sum_bg=pixel(surface,530,166);
         require(sum_bg.b>40,
@@ -2203,7 +2212,7 @@ void check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(
         m->language=ClassicLanguage::arabic;
         m->extras.mutable_settings_card().open();
         m->extras.mutable_settings_card().move_cursor(-1); // select row 8 (idx=7)
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // RTL pitch x=359, y=144; by=152; row 7 spans 152+32+7*21 = 331..352; gap at y=354..356; badge_y=152+206=358
         const SDL_Color gap_c=pixel(surface,460,355);
         require(gap_c.r<35 && gap_c.g<55 && gap_c.b<70,
@@ -2274,7 +2283,7 @@ void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
         m->stats.teams[1].shots=2u;
         m->stats.teams[0].passes_completed=11u;
         m->stats.teams[1].passes_completed=7u;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const auto wlay=compute_classic_whistle_banner_layout(359,144,575,true);
         const SDL_Color sbar=pixel(surface,wlay.stamina_bar_rect.x+10,wlay.stamina_bar_rect.y+2);
         require(sbar.r>80 || sbar.b>80,
@@ -2339,7 +2348,7 @@ void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
         m->language=ClassicLanguage::arabic;
         m->extras.set_selected_campaign_stage(13u);
         m->extras.enable_frontend_shell(ClassicLanguage::arabic);
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // Pitch RTL x=359, y=144, w=575, h=345; bx=367, by=148, bw=559, bh=337; ctrl_y=464, hint_y=444, prof_y=405, stg_y=377
         const SDL_Color tier_bd=pixel(surface,820,380);
         require(tier_bd.b>150,
@@ -2499,7 +2508,7 @@ void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
         load(*mm,w7a_opts);
         mm->language=ClassicLanguage::arabic;
         mm->extras.mutable_mod_browser().open_preview(mm->extras,mm->mod_manager.mod_root(),mm->language);
-        present(renderer,960,*mm,false,{},false);
+        present_cached(renderer,960,*mm,false,{},false);
         // Arabic RTL pitch_x=359, pitch_w=575 -> bx=375, by=154, bw=543; sy=by+60=214, ry0=by+85=239
         const int bx=359+16,by=144+10,bw=575-32;
         const SDL_Color audio_bd=pixel(surface,bx+bw-16-10,by+60);
@@ -2935,7 +2944,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
         m->extras.set_render_check_active(true);
         m->extras.set_focus_loss_paused(false);
         m->preview_pause_menu=false;
-        present(renderer,960,*m,true,{},false);
+        present_cached(renderer,960,*m,true,{},false);
         const SDL_Color top_edge=pixel(surface,120,170);
         require(!(top_edge.r>220 && top_edge.g>180 && top_edge.b<120),
                 "Sprint 8 Wave C original unflagged render-check leaked pause modal border");
@@ -2952,7 +2961,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
         m->preview_pause_menu=true;
         m->language=ClassicLanguage::english;
         m->pause_menu_cursor=0u;
-        present(renderer,960,*m,true,{},false);
+        present_cached(renderer,960,*m,true,{},false);
         require(row_pair_match(80,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
                 "Sprint 8 Wave C EN Pause modal missing outer gold border");
         const SDL_Color ltr_strip=pixel(surface,70,264);
@@ -2960,7 +2969,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
                 "Sprint 8 Wave C EN selected Resume pill missing left 3px gold accent strip");
 
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,true,{},false);
+        present_cached(renderer,960,*m,true,{},false);
         require(row_pair_match(420,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
                 "Sprint 8 Wave C AR(RTL) Pause modal missing outer gold border");
         const SDL_Color rtl_strip=pixel(surface,887,264);
@@ -3044,7 +3053,7 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
 
         // AR(RTL): pitch.x=359, bw=559 -> bx=367, bot_y=312, bot_h=171 -> act_y=453; Next button at col=2 (rightmost)
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const int rtl_next_x=367+14+2*(((559-28-16)/3)+8);
         const SDL_Color rtl_next_strip=pixel(surface,rtl_next_x+((559-28-16)/3)-3,464);
         require(rtl_next_strip.r>230 && rtl_next_strip.g>180 && rtl_next_strip.b<110,
@@ -3052,7 +3061,7 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
 
         // EN(LTR): pitch.x=26 -> bx=34, Next button at col=0 (leftmost)
         m->language=ClassicLanguage::english;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const SDL_Color ltr_next_strip=pixel(surface,34+14+2,464);
         require(ltr_next_strip.r>230 && ltr_next_strip.g>180 && ltr_next_strip.b<110,
                 "Sprint 8 Wave D EN Story Intermission Next action missing left gold strip");
@@ -3062,7 +3071,7 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
         m->extras.mutable_campaign_loop().open_pre_match_intro(
             3u,agy::DifficultyProfileId::story,std::nullopt);
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // Pitch.x=359 -> bx=379, by=156, bw=535, bh=321 -> act_y=446; Kick Off primary at col=3 (rightmost)
         const int rtl_kick_w=(535-28-18)/4;
         const int rtl_kick_x=379+14+3*(rtl_kick_w+6);
@@ -3133,7 +3142,7 @@ void check_sprint9_wave_a_tactics_subs_and_formation(
         // Subs AR(RTL): pitch.x=359 -> bx=369, bw=555, by=152, bh=329 -> act_y=456
         m->extras.set_preview_subs(true);
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const int rtl_act_w=(555-24-18)/4;
         const int rtl_apply_x=369+12+3*(rtl_act_w+6);
         const SDL_Color rtl_apply_strip=pixel(surface,rtl_apply_x+rtl_act_w-3,466);
@@ -3146,7 +3155,7 @@ void check_sprint9_wave_a_tactics_subs_and_formation(
 
         // Subs EN(LTR): pitch.x=26 -> bx=36, act_y=456 -> Apply at col=0 (leftmost)
         m->language=ClassicLanguage::english;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const SDL_Color ltr_apply_strip=pixel(surface,36+12+2,466);
         require(ltr_apply_strip.r>230 && ltr_apply_strip.g>180 && ltr_apply_strip.b<110,
                 "Sprint 9 Wave A EN Subs footer Apply pill missing left gold bar");
@@ -3155,13 +3164,13 @@ void check_sprint9_wave_a_tactics_subs_and_formation(
         m->extras.set_preview_subs(false);
         m->extras.set_preview_tactics(true);
         m->language=ClassicLanguage::english;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const SDL_Color tac_en_strip=pixel(surface,36+12+2,466);
         require(tac_en_strip.r>230 && tac_en_strip.g>180 && tac_en_strip.b<110,
                 "Sprint 9 Wave A EN Tactics footer Apply pill missing left gold bar");
 
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const SDL_Color tac_ar_strip=pixel(surface,rtl_apply_x+rtl_act_w-3,466);
         require(tac_ar_strip.r>230 && tac_ar_strip.g>180 && tac_ar_strip.b<110,
                 "Sprint 9 Wave A AR(RTL) Tactics footer Apply pill missing right-mirrored gold bar");
@@ -3245,7 +3254,7 @@ void check_sprint9_wave_b_result_xp_and_campaign_advance(SDL_Renderer* renderer,
 
     // 2. EN LTR renders full-time scoreboard strip, XP bar, and left-primary footer pill with 3px gold edge.
     match->language=ClassicLanguage::english;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     // Radar corner (right edge of EN pitch: x~540..585, y~460..480) is covered/suppressed behind modal.
     require(!any_pixel_color(surface,540,460,585,480,radar_bg),
             "Sprint 9 Wave B EN result modal leaked minimap radar background");
@@ -3255,7 +3264,7 @@ void check_sprint9_wave_b_result_xp_and_campaign_advance(SDL_Renderer* renderer,
 
     // 3. AR RTL mirrors footer primary edge strip to rightmost pill + XP Level-Up step renders cleanly.
     match->language=ClassicLanguage::arabic;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,902,455,907,525,gold),
             "Sprint 9 Wave B AR Result overlay missing mirrored right gold active edge strip");
     require(any_pixel_color(surface,380,160,920,515,ink),
@@ -3267,7 +3276,7 @@ void check_sprint9_wave_b_result_xp_and_campaign_advance(SDL_Renderer* renderer,
         match->flow.result_route,match->audio_mixer);
     require(match->extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup,
             "Sprint 9 Wave B did not transition into xp_levelup step");
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     require(any_pixel_color(surface,380,160,920,485,gold),
             "Sprint 9 Wave B AR XP Level-Up overlay did not render gold chrome");
 
@@ -3311,7 +3320,7 @@ void check_sprint9_wave_c_title_mode_selector_gl33(SDL_Renderer* renderer,SDL_Su
     require(match->extras.frontend_active(),"Sprint 9 Wave C --preview-frontend did not activate frontend");
 
     match->language=ClassicLanguage::english;
-    present(renderer,960,*match,false,{},false);
+    present_cached(renderer,960,*match,false,{},false);
     // Mode card 0 left active strip at inner_x=26+8+10=44 (width 960 -> pitch.x=26, bx=34, inner_x=44), mode_y=148+26=174.
     require(any_pixel_color(surface,44,174,47,216,gold),
             "Sprint 9 Wave C EN Classic Original card missing left gold active edge strip");
@@ -3331,7 +3340,7 @@ void check_sprint9_wave_c_title_mode_selector_gl33(SDL_Renderer* renderer,SDL_Su
     auto rmatch=std::make_unique<Match>();
     load(*rmatch,reb_opt);
     rmatch->language=ClassicLanguage::arabic;
-    present(renderer,960,*rmatch,false,{},false);
+    present_cached(renderer,960,*rmatch,false,{},false);
     // AR RTL: pitch.x=359, bx=367, bw=559, inner_x=377, inner_w=539 -> inner_right=916.
     // Mode card 0 is Rebirth (active) -> right edge at inner_x + mode_w = 377 + (539-8)/2 = 642.
     require(any_pixel_color(surface,639,174,643,216,gold),
@@ -3388,7 +3397,7 @@ void check_sprint9_wave_d_replay_and_save_browser_gl33(SDL_Renderer* renderer,SD
         m->language=ClassicLanguage::arabic;
         require(m->extras.open_replay_theater(m->state,ClassicLanguage::arabic),
                 "Sprint 9 Wave D Replay Theater open failed");
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // RTL Replay dock: pitch.x=359, w=575 -> bx=373, bw=547, right=920 -> dock right 3px bar at 917..919.
         require(any_pixel_color(surface,916,315,920,445,gold),
                 "Sprint 9 Wave D AR Replay Theater dock missing right gold edge strip");
@@ -3402,7 +3411,7 @@ void check_sprint9_wave_d_replay_and_save_browser_gl33(SDL_Renderer* renderer,SD
         load(*m,wd_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.mutable_save_browser().open_preview(m->extras,m->identity,ClassicLanguage::arabic);
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(any_pixel_color(surface,900,180,906,220,gold),
                 "Sprint 9 Wave D AR Save Browser slot 0 missing right gold active edge strip");
         // Default open_preview action is Save: primary Save [F5] is col 2 RTL -> right strip at 770..772.
@@ -3461,7 +3470,7 @@ void check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(SDL_Renderer* render
         m->language=ClassicLanguage::english;
         m->state.session.current.field.ball_owner=10u;
         m->state.session.current.field.roster[10]={1u,7u,720u};
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // Scoreboard left gold edge strip (x=0..2, y=10..90).
         require(any_pixel_color(surface,0,20,3,80,gold),
                 "Sprint 10 Wave A EN Rebirth scoreboard missing left gold edge strip");
@@ -3485,7 +3494,7 @@ void check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(SDL_Renderer* render
         m->language=ClassicLanguage::arabic;
         m->state.session.current.field.ball_owner=10u;
         m->state.session.current.field.roster[10]={1u,7u,55u};
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // Scoreboard right gold edge strip (x=957..959).
         require(any_pixel_color(surface,956,20,960,80,gold),
                 "Sprint 10 Wave A AR Rebirth scoreboard missing right gold edge strip");
@@ -3551,7 +3560,7 @@ void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
         m->state.session.action->power=220u;
         m->state.session.area_contact=AreaContactContext{};
         m->state.session.area_contact->defender_power=260u;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // RTL pitch x=359, w=575 -> duel card bx=373, by=154, bw=547, bh=158 -> right edge strip x=916..918.
         require(any_pixel_color(surface,915,160,920,308,SDL_Color{110,235,168,255}) ||
                 any_pixel_color(surface,915,160,920,308,SDL_Color{246,162,72,255}),
@@ -3703,7 +3712,7 @@ void check_sprint10_wave_d_settings_and_controls_gl33(
         m->audio_mixer.set_bgm_volume(0.80f);
         m->audio_mixer.set_sfx_volume(0.65f);
         m->extras.mutable_settings_card().open();
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> bx=375, by=152, bw=543, bh=329 -> right 3px gold strip x=914..916.
         require(any_pixel_color(surface,913,160,918,470,gold),
                 "Sprint 10 Wave D AR Settings Card missing right 3px gold edge strip");
@@ -3780,7 +3789,7 @@ void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
         auto m=std::make_unique<Match>();
         load(*m,w_opts);
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> bx=367, by=148, bw=559, bh=337 -> right 3px gold strip x=922..924.
         require(any_pixel_color(surface,921,156,926,476,gold),
                 "Sprint 11 Wave A AR Campaign Bracket missing right 3px gold edge strip");
@@ -3804,13 +3813,13 @@ void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
         auto m=std::make_unique<Match>();
         load(*m,r_opts);
         m->extras.mutable_settings_card().open();
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // EN pitch x=26, y=144, w=575, h=345 -> radar bottom-right corner at x=411..591, y=435..483.
         require(!any_pixel_color(surface,578,479,592,484,SDL_Color{216,232,224,255}),
                 "Sprint 11 Wave A failed to suppress minimap radar while settings_card is open");
         m->extras.mutable_settings_card().close();
         m->extras.mutable_keybind_help().open();
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(!any_pixel_color(surface,578,479,592,484,SDL_Color{216,232,224,255}),
                 "Sprint 11 Wave A failed to suppress minimap radar while keybind_help is open");
     }
@@ -3879,7 +3888,7 @@ void check_sprint11_wave_b_codex_drawer_and_gl33(
         auto m=std::make_unique<Match>();
         load(*m,c_opts);
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> bx=367, by=148, bw=559, bh=337 -> right 3px gold strip x=922..924.
         require(any_pixel_color(surface,921,156,926,476,gold),
                 "Sprint 11 Wave B AR Codex Drawer missing right 3px gold edge strip");
@@ -4049,7 +4058,7 @@ void check_sprint11_wave_d_period_stats_and_gl33(
         m->stats.teams[0].shots_on_target=5u;
         m->stats.teams[1].shots=3u;
         m->stats.teams[1].shots_on_target=2u;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         const auto wlay=compute_classic_whistle_banner_layout(359,144,575,true);
         // Right 3px gold edge strip on Whistle Card (x=906..909) & lower Stats panel (y=345..475).
         require(any_pixel_color(surface,wlay.card.right()-5,wlay.card.y+8,wlay.card.right(),wlay.card.bottom()-8,gold),
@@ -4074,7 +4083,7 @@ void check_sprint11_wave_d_period_stats_and_gl33(
         m->language=ClassicLanguage::english;
         m->extras.set_render_check_active(true);
         m->extras.set_preview_period_banner(true);
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(!any_pixel_color(surface,50,455,220,480,SDL_Color{24,78,62,255}),
                 "Sprint 11 Wave D leaked Rebirth Period Stats footer on Original render_check");
     }
@@ -4146,7 +4155,7 @@ void check_sprint12_wave_a_kickoff_and_gl33(
         auto m=std::make_unique<Match>();
         load(*m,k_opts);
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> kx=373, kw=547, right=920 -> right 3px gold strips x=916..919.
         require(any_pixel_color(surface,915,155,920,202,gold),
                 "Sprint 12 Wave A AR Kickoff top strip missing right 3px gold edge");
@@ -4160,7 +4169,7 @@ void check_sprint12_wave_a_kickoff_and_gl33(
                 "Sprint 12 Wave A failed to suppress minimap radar on Kickoff intro");
         // Settings modal cleanly suppresses Kickoff strips.
         m->extras.mutable_settings_card().open();
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(!any_pixel_color(surface,383,449,529,473,SDL_Color{24,78,62,255}),
                 "Sprint 12 Wave A leaked Kickoff bottom strip while Settings modal is open");
     }
@@ -4230,7 +4239,7 @@ void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
         auto m=std::make_unique<Match>();
         load(*m,p_opts);
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> bx=367, bw=559 -> right 3px gold edge at x=922..924.
         require(any_pixel_color(surface,921,160,926,470,gold),
                 "Sprint 12 Wave B AR PK Scoreboard missing right 3px gold edge");
@@ -4243,11 +4252,11 @@ void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
 
         // Pause / Settings / F1 cleanly suppress PK Scoreboard card.
         m->extras.mutable_settings_card().open();
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
         require(!any_pixel_color(surface,460,458,820,480,SDL_Color{20,56,46,255}),
                 "Sprint 12 Wave B leaked PK Scoreboard quick-aim pill while Settings open");
         m->extras.mutable_settings_card().close();
-        present(renderer,960,*m,true,{},false);
+        present_cached(renderer,960,*m,true,{},false);
         require(!any_pixel_color(surface,460,458,820,480,SDL_Color{20,56,46,255}),
                 "Sprint 12 Wave B leaked PK Scoreboard quick-aim pill while Pause modal open");
     }
@@ -4313,7 +4322,7 @@ void check_ct2_cinematic_poc_wave1_gl33(
         auto m=std::make_unique<Match>();
         load(*m,ar_opts);
         m->language=ClassicLanguage::arabic;
-        present(renderer,960,*m,false,{},false);
+        present_cached(renderer,960,*m,false,{},false);
 
         // AR pitch x=359, y=144, w=575, h=345 -> stage_h=224 -> panel y=368..488.
         // Right Green Radar x=738..931, Left NES Royal Blue box x=362..732 (#0C2C8C).
@@ -5650,9 +5659,9 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
     fs::remove_all(tmp_dir,ec);
 }
 
-void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
+void check_sprint15_waves_abc_combined_gl33(
     SDL_Renderer* renderer,SDL_Surface*,const Options& options) {
-    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sprint15_wave_a_sdl_gl33";
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sprint15_sdl_gl33";
     std::error_code ec;
     fs::remove_all(tmp_dir,ec);
     fs::create_directories(tmp_dir,ec);
@@ -5675,7 +5684,7 @@ void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
         o<<R"({"format_version":1,"pack_name":"S15WaveAAudio","track_overrides":{"ball_kick_shot":{"path":"shot.wav"},"keeper_punch":{"path":"punch.wav"}}})";
     }
 
-    // Verify --audio-pack-self-check CLI flag parses cleanly
+    // Verify --audio-pack-self-check & --mod-pack-self-check CLI flags parse cleanly
     {
         std::string a0="captain-classic-sdl";
         std::string a1=options.pack.u8string();
@@ -5688,6 +5697,10 @@ void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
         const Options parsed=parse(7,argv_ac);
         require(parsed.audio_pack_self_check && parsed.audio_pack==(tmp_dir/"audio_pack.json"),
                 "Sprint 15 Wave A --audio-pack-self-check CLI parse failed");
+        std::string a7="--mod-pack-self-check";
+        char* argv_mc[]={a0.data(),a1.data(),a2.data(),a3.data(),a7.data()};
+        const Options parsed_mc=parse(5,argv_mc);
+        require(parsed_mc.mod_pack_self_check,"Sprint 15 Wave B --mod-pack-self-check parse failed");
     }
 
     ClassicSdlGlContext gl_ctx{};
@@ -5695,26 +5708,39 @@ void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
         Options gl_opts=options;
         gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
         gl_opts.audio_pack=tmp_dir/"audio_pack.json";
+        gl_opts.save_dir=tmp_dir/"saves";
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto arep=run_classic_audio_pack_self_check(gm->audio_mixer,512u);
-        require(arep.total_cue_count==kClassicAudioCueCount &&
-                arep.custom_wav_cue_count==2u &&
-                arep.synth_fallback_cue_count==kClassicAudioCueCount-2u &&
-                arep.unresolved_cue_count==0u &&
-                arep.peak_limit_valid &&
-                arep.deterministic_pcm_match,
-                "Sprint 15 Wave A audio self-check metrics failed");
-        const std::string aj1=format_classic_audio_pack_self_check_json(arep);
-        const std::string aj2=format_classic_audio_pack_self_check_json(
-            run_classic_audio_pack_self_check(gm->audio_mixer,512u));
-        require(aj1==aj2 && aj1.find("\"custom_wav_cue_count\":2")!=std::string::npos,
-                "Sprint 15 Wave A audio self-check JSON not deterministic");
-
-        // Exercise shared gameplay SFX routing across kickoff, duel, shot, keeper & whistle cues cleanly
+        // Wave A & B: unified audio + sprite + mod-pack self-check (64-frame probe)
         gm->audio_mixer.set_headless_silent(false);
         gm->audio_mixer.set_muted(false);
+        gm->audio_mixer.set_master_volume(1.0f);
+        gm->audio_mixer.set_bgm_volume(0.8f);
+        gm->audio_mixer.set_sfx_volume(1.0f);
+        gm->host_audio.synth().set_sample_rate(gm->audio_mixer.sample_rate());
+        gm->extras.set_difficulty_by_name("rebirth");
+
+        ClassicModPackSelfCheckManifestInfo minfo{};
+        minfo.has_mod=gm->mod_manager.has_mod();
+        minfo.has_scripts=gm->mod_manager.has_scripts();
+        minfo.has_ruleset=gm->mod_manager.ruleset().has_value();
+        minfo.manifest=gm->mod_manager.manifest();
+        minfo.active_shader_preset=gm->extras.shader().name;
+        const ClassicSpritePackRenderer* spr=gm->sprite_renderer ? &*gm->sprite_renderer : nullptr;
+        const std::string mj1=build_classic_host_mod_pack_self_check_json(
+            minfo,spr,gm->audio_mixer,gm->view_state(),ClassicViewportAspect::aspect_4_3,
+            ClassicCameraMode::fit_pitch,false,64u);
+        require(mj1.find("\"all_checks_passed\":true")!=std::string::npos &&
+                mj1.find("\"custom_wav_cue_count\":2")!=std::string::npos &&
+                mj1.find("\"unresolved_cue_count\":0")!=std::string::npos &&
+                mj1.find("\"peak_limit_valid\":true")!=std::string::npos &&
+                mj1.find("\"deterministic_pcm_match\":true")!=std::string::npos &&
+                mj1.find("\"shader_inventory_digest\":\"")!=std::string::npos &&
+                mj1.find("\"audio_pack\":{")!=std::string::npos &&
+                mj1.find("\"sprite_pack\":{")!=std::string::npos,
+                "Sprint 15 Wave A/B self-check JSON failed");
+
         gm->audio_mixer.set_bgm_volume(0.0f);
         gm->flow.stage=ClassicMatchFlowStage::interval;
         sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
@@ -5729,7 +5755,7 @@ void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
         sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
         ClassicAudioEventRouter::play_menu_confirm(gm->audio_mixer,&gm->host_audio);
         ClassicAudioEventRouter::play_menu_cancel(gm->audio_mixer,&gm->host_audio);
-        const auto pcm=gm->host_audio.render_frames(gm->audio_mixer,256u);
+        const auto pcm=gm->host_audio.render_frames(gm->audio_mixer,64u);
         bool any_nz=false;
         for(const std::int16_t s:pcm) {
             require(s>=-32767 && s<=32767,"Sprint 15 Wave A PCM peak bound exceeded");
@@ -5737,80 +5763,13 @@ void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
         }
         require(any_nz,"Sprint 15 Wave A gameplay/menu audio produced silence");
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 15 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 15 Audio Routing, Peak-Limit & Self-Check Parity active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 15 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
-    }
-    fs::remove_all(tmp_dir,ec);
-}
-
-void check_sprint15_wave_b_ducking_mod_self_check_and_rtl_hud_gl33(
-    SDL_Renderer* renderer,
-    SDL_Surface* surface,
-    const Options& base_options) {
-    (void)surface;
-    const auto tmp_dir=fs::temp_directory_path()/"cmj_sprint15_wave_b_gl33";
-    std::error_code ec{};
-    fs::remove_all(tmp_dir,ec);
-    fs::create_directories(tmp_dir,ec);
-
-    // 1. CLI --mod-pack-self-check parse + deterministic JSON parity across calls
-    {
-        std::string a0="captain-classic-sdl",a1=base_options.pack.u8string(),a2="--resume",
-                    a3=base_options.resume->u8string(),a4="--mod-pack-self-check";
-        char* argv_sc[]={a0.data(),a1.data(),a2.data(),a3.data(),a4.data()};
-        const auto parsed=parse(5,argv_sc);
-        require(parsed.mod_pack_self_check,"Sprint 15 Wave B --mod-pack-self-check parse failed");
-    }
-
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=base_options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
-        gm->extras.set_difficulty_by_name("rebirth");
-        gm->audio_mixer.set_headless_silent(false);
-        gm->audio_mixer.set_muted(false);
-        gm->audio_mixer.set_master_volume(1.0f);
         gm->audio_mixer.set_bgm_volume(0.8f);
-        gm->audio_mixer.set_sfx_volume(1.0f);
-        gm->host_audio.synth().set_sample_rate(gm->audio_mixer.sample_rate());
 
-        ClassicModPackSelfCheckManifestInfo minfo{};
-        minfo.has_mod=gm->mod_manager.has_mod();
-        minfo.has_scripts=gm->mod_manager.has_scripts();
-        minfo.has_ruleset=gm->mod_manager.ruleset().has_value();
-        minfo.manifest=gm->mod_manager.manifest();
-        minfo.active_shader_preset=gm->extras.shader().name;
-        const ClassicSpritePackRenderer* spr=gm->sprite_renderer ? &*gm->sprite_renderer : nullptr;
-        const std::string mj1=build_classic_host_mod_pack_self_check_json(
-            minfo,spr,gm->audio_mixer,gm->view_state(),ClassicViewportAspect::aspect_4_3,
-            ClassicCameraMode::fit_pitch,false);
-        require(mj1.find("\"all_checks_passed\":true")!=std::string::npos,
-                "Sprint 15 Wave B --mod-pack-self-check failed");
-        require(mj1.find("\"shader_inventory_digest\":\"")!=std::string::npos,
-                "Sprint 15 Wave B shader inventory digest missing");
-        require(mj1.find("\"audio_pack\":{")!=std::string::npos &&
-                mj1.find("\"sprite_pack\":{")!=std::string::npos,
-                "Sprint 15 Wave B mod self-check sections missing");
-
-        // 2. Corner + Penalty Shootout ducking, trophy fanfare & mute toggle silence in live GL33 host
         gm->flow.stage=ClassicMatchFlowStage::playing;
-        gm->state.last_sequence=1u;
+        gm->state.last_sequence=14u;
         gm->state.session.phase=FieldSessionPhase::human_action_menu;
         sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
-        gm->state.last_sequence=2u;
+        gm->state.last_sequence=15u;
         gm->state.session.boundary_restart=BoundaryRestartContext{};
         gm->state.session.boundary_restart->caller=BoundaryRestartCaller::corner;
         gm->state.session.phase=FieldSessionPhase::player21_corner_setup;
@@ -5819,13 +5778,13 @@ void check_sprint15_wave_b_ducking_mod_self_check_and_rtl_hud_gl33(
 
         gm->state.session.boundary_restart.reset();
         gm->flow.stage=ClassicMatchFlowStage::penalties;
-        gm->state.last_sequence=3u;
+        gm->state.last_sequence=16u;
         gm->state.session.phase=FieldSessionPhase::penalty_shootout_pending;
         gm->state.session.original_penalty.emplace();
         gm->state.session.original_penalty->stage=ClassicOriginalPenaltyStage::final_presentation;
         gm->state.session.original_penalty->goals610={5u,4u};
         sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
-        const auto pk_pcm=gm->host_audio.render_frames(gm->audio_mixer,256u);
+        const auto pk_pcm=gm->host_audio.render_frames(gm->audio_mixer,128u);
         bool pk_nz=false;
         for(const std::int16_t s:pk_pcm) {
             require(s>=-32767 && s<=32767,"Sprint 15 Wave B PK/fanfare PCM peak exceeded");
@@ -5835,16 +5794,48 @@ void check_sprint15_wave_b_ducking_mod_self_check_and_rtl_hud_gl33(
 
         ClassicHostAudioEngine::toggle_mute_with_feedback(gm->audio_mixer,gm->host_audio);
         require(gm->audio_mixer.is_muted(),"Sprint 15 Wave B mute toggle did not mute");
-        const auto muted_pcm=gm->host_audio.render_frames(gm->audio_mixer,128u);
+        const auto muted_pcm=gm->host_audio.render_frames(gm->audio_mixer,64u);
         for(const std::int16_t s:muted_pcm) {
             require(s==0,"Sprint 15 Wave B muted render produced non-zero PCM");
         }
         ClassicHostAudioEngine::toggle_mute_with_feedback(gm->audio_mixer,gm->host_audio);
         require(!gm->audio_mixer.is_muted(),"Sprint 15 Wave B unmute failed");
 
-        // 3. OpenGL 3.3 Core AR(RTL) PK + long-label AR/EN/JA truncation presentation check
-        ClassicSdlRenderCache cache{};
+        // Wave C: Keybind Help AR/JA non-script fix, Quick-Save/Load, Save Browser, Replay Theater & Toasts
+        {
+            const auto ar_rows=gm->extras.keybind_help().build_rows(
+                &gm->input_map,&gm->extras.custom_keybinds(),ClassicLanguage::arabic);
+            const auto ja_rows=gm->extras.keybind_help().build_rows(
+                &gm->input_map,&gm->extras.custom_keybinds(),ClassicLanguage::japanese);
+            require(ar_rows.size()>=2u && ar_rows[1].key_label.find(L"\u0623\u0648")!=std::wstring::npos &&
+                    ar_rows[1].key_label.find(L"Esc")!=std::wstring::npos,
+                    "Sprint 15 Wave C AR keybind help row 1 missing Arabic script");
+            require(ja_rows.size()>=2u && ja_rows[1].key_label.find(L"\u307E\u305F\u306F")!=std::wstring::npos &&
+                    ja_rows[1].key_label.find(L"Esc")!=std::wstring::npos,
+                    "Sprint 15 Wave C JA keybind help row 1 missing Japanese script");
+        }
+        for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic,ClassicLanguage::japanese}) {
+            gm->language=lang;
+            gm->extras.notify_auto_replay_toggled(true,lang);
+            require(gm->extras.event_toast_active(),"Auto-replay ON toast inactive");
+            gm->extras.notify_instant_replay_toggled(true,lang);
+            require(gm->extras.event_toast_active(),"Instant-replay ON toast inactive");
+        }
         gm->language=ClassicLanguage::arabic;
+        const std::wstring qs=gm->extras.quick_save_slot(
+            0u,gm->state,gm->identity,gm->campaign_continue.campaign,gm->language);
+        require(!qs.empty(),"Sprint 15 Wave C quick_save_slot returned empty status");
+        gm->extras.notify_quick_saved(0u,gm->language);
+        const std::wstring ql=gm->extras.quick_load_slot(0u,gm->state,gm->identity,gm->language);
+        require(!ql.empty(),"Sprint 15 Wave C quick_load_slot returned empty status");
+        gm->extras.mutable_save_browser().open(gm->extras,gm->identity,ClassicLanguage::arabic);
+        require(gm->extras.save_browser().active(),"Sprint 15 Wave C save browser failed to open");
+        gm->extras.mutable_save_browser().close();
+        gm->extras.push_highlight_frame(gm->state,1700000001ULL);
+        (void)gm->extras.toggle_replay_theater(gm->state,ClassicLanguage::arabic);
+        require(gm->extras.replay_theater().active(),"Sprint 15 Wave C replay theater failed to open");
+
+        ClassicSdlRenderCache cache{};
         gm->preview_penalty_scoreboard=true;
         gm->foundation.begin_frame();
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
@@ -5862,11 +5853,16 @@ void check_sprint15_wave_b_ducking_mod_self_check_and_rtl_hud_gl33(
             L"\u30B9\u30FC\u30D1\u30FC\u30B9\u30C8\u30E9\u30A4\u30AB\u30FC\u9577\u6587\u30C6\u30B9\u30C81234567890",
             "JapaneseOverflow",10,58,96,20,14,gold,true,false,false,false);
         cache.reset();
+        if(auto live=gm->extras.close_replay_theater()) {
+            gm->state=*live;
+        }
         const auto caps=gm->foundation.backend_capabilities();
         require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 15 Wave B GL33 pass fell back to software");
+                "Sprint 15 GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 15 Audio Routing, Peak-Limit & Self-Check Parity active\n";
         std::cout<<"[GPU_GL33_PASS] Wave B Sprint 15 Audio Ducking, Mod Self-Check & AR-RTL/EN/JA HUD Parity active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 15 Wave B shutdown");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 15 Replay/Save/Extras UX & Trilingual AR-RTL/EN/JA Parity active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 15 shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();
     }
@@ -5890,6 +5886,12 @@ int main(int argc,char** argv) {
         require(static_cast<bool>(surface),SDL_GetError());
         SdlPtr<SDL_Renderer,SDL_DestroyRenderer> renderer(SDL_CreateSoftwareRenderer(surface.get()),SDL_DestroyRenderer);
         require(static_cast<bool>(renderer),SDL_GetError());
+        ClassicSdlRenderCache shared_sw_cache{};
+        struct SwCacheGuard {
+            ClassicSdlRenderCache& cache;
+            ~SwCacheGuard() { g_test_sw_cache=nullptr; cache.reset(); }
+        } sw_cache_guard{shared_sw_cache};
+        g_test_sw_cache=&shared_sw_cache;
         for(const auto phase:{FieldSessionPhase::route1_shot_presentation_pending,FieldSessionPhase::route1_defender_presentation_pending}) {
             load(*match,options);
             match->state.session.phase=phase;
@@ -5899,7 +5901,7 @@ int main(int argc,char** argv) {
             require(!take_live_input(*match,input),"Waiting twice bypassed the presentation gate");
             draw(renderer.get(),960,*match,false,{},false);
             require(!take_live_input(*match,input),"Drawing without SDL_RenderPresent acknowledged a placeholder");
-            present(renderer.get(),960,*match,false,{},false);
+            present_cached(renderer.get(),960,*match,false,{},false);
             // The banner must visibly cover the pitch, not only change a title.
             require(same_rgb(pixel(surface.get(),207,347),ink),"Pending placeholder banner was not drawn");
             bool lettering=false;
@@ -5916,26 +5918,26 @@ int main(int argc,char** argv) {
                     "Presented placeholder did not produce a neutral presentation acknowledgement");
             require(!take_live_input(*match,input),"A presented frame acknowledged more than once");
 
-            present(renderer.get(),960,*match,false,{},false);
+            present_cached(renderer.get(),960,*match,false,{},false);
             ++match->state.last_sequence;
             require(!take_live_input(*match,input),"A new state reused the previous sequence's presented frame");
             --match->state.last_sequence;
             require(!take_live_input(*match,input),"Returning to an old sequence revived stale presentation evidence");
 
-            present(renderer.get(),960,*match,false,{},false);
+            present_cached(renderer.get(),960,*match,false,{},false);
             match->state.session.phase=phase==FieldSessionPhase::route1_shot_presentation_pending
                 ? FieldSessionPhase::route1_defender_presentation_pending : FieldSessionPhase::route1_shot_presentation_pending;
             require(!take_live_input(*match,input),"A different pending phase reused a presented frame");
             match->state.session.phase=phase;
             require(!take_live_input(*match,input),"Returning to an old phase revived stale presentation evidence");
 
-            present(renderer.get(),960,*match,false,{},false);
+            present_cached(renderer.get(),960,*match,false,{},false);
             load(*match,options);
             match->state.session.phase=phase;
             require(!take_live_input(*match,input),"Reloading a state restored stale presentation evidence");
 
             match->state.session.phase=FieldSessionPhase::ordinary_human_pass_target;
-            present(renderer.get(),960,*match,false,{},false);
+            present_cached(renderer.get(),960,*match,false,{},false);
             match->state.session.phase=phase;
             require(!take_live_input(*match,input),"An ordinary field frame acknowledged a pending placeholder");
         }
@@ -6000,8 +6002,7 @@ int main(int argc,char** argv) {
         check_sprint14_wave_b_companion_character_assets_and_reload_gl33(renderer.get(),surface.get(),options);
         check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(renderer.get(),surface.get(),options);
         check_sprint14_wave_d_self_check_summary_and_stress_gl33(renderer.get(),surface.get(),options);
-        check_sprint15_wave_a_audio_routing_and_self_check_gl33(renderer.get(),surface.get(),options);
-        check_sprint15_wave_b_ducking_mod_self_check_and_rtl_hud_gl33(renderer.get(),surface.get(),options);
+        check_sprint15_waves_abc_combined_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

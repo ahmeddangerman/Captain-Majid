@@ -7558,6 +7558,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   ClassicCampaignState camp{};
   if(app.classic_continue_state)camp=app.classic_continue_state->campaign;
   else if(app.classic_flow.original.stage<34u)camp.current_stage=app.classic_flow.original.stage;
+  if(sel_btn){cycle_classic_language(window,app);b.refresh(app.extras,app.identity,app.classic_language);}
   if(up){b.move_cursor(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
   if(dn){b.move_cursor(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
   if(lf||rt){b.toggle_action();ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
@@ -7565,9 +7566,13 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   else if(ok) {
    const auto res=b.confirm_selected(app.extras,app.state,app.identity,camp,app.classic_language);
    app.checkpoint_message=b.status_message();
-   if(res==ClassicSaveBrowserResult::loaded){refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);}
-   if(res==ClassicSaveBrowserResult::loaded || res==ClassicSaveBrowserResult::saved)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
-   else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+   if(res==ClassicSaveBrowserResult::loaded){app.extras.clear_goal_log();refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);}
+   if(res==ClassicSaveBrowserResult::loaded || res==ClassicSaveBrowserResult::saved) {
+    if(!b.status_message().empty())app.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,b.status_message());
+    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+   } else {
+    ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+   }
   }
   redraw();return;
  }
@@ -7682,7 +7687,14 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
     }
    } else if(act.kind==agy::ShellActionKind::ContinueCampaignSlot && app.extras.has_save_directory()) {
     app.checkpoint_message=app.extras.quick_load_slot(static_cast<std::size_t>(act.payload_index),app.state,app.identity,app.classic_language);
+    app.extras.clear_goal_log();
     refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);
+    if(!app.checkpoint_message.empty()) {
+     app.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,app.checkpoint_message);
+     ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+    } else {
+     ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+    }
    } else if(act.kind==agy::ShellActionKind::ToggleModPack ||
              app.extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu) {
     app.extras.mutable_mod_browser().open(app.extras,app.mod_manager.mod_root(),app.classic_language);
@@ -8043,6 +8055,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    return 0;
   }
   if(wparam==VK_F11 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
+   app->extras.mutable_save_browser().close();
+   app->extras.mutable_keybind_help().close();
    app->extras.mutable_stats_drawer().close();
    app->extras.mutable_settings_card().close();
    if(auto live=app->extras.toggle_replay_theater(app->state,app->classic_language)) {
@@ -8137,6 +8151,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     app->extras.mutable_audio_settings().auto_replay_on_goal=
      !app->extras.audio_settings().auto_replay_on_goal;
     (void)app->extras.save_audio_settings_if_configured();
+    app->extras.notify_auto_replay_toggled(
+     app->extras.audio_settings().auto_replay_on_goal,app->classic_language);
     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else if((wparam=='E' || wparam=='S') && !repeated) {
     if(rt.export_clip(app->extras,app->identity,app->classic_language))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
@@ -8200,14 +8216,20 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     } else if(wparam=='S') {
      const auto res=browser.save_selected(app->extras,app->state,app->identity,camp,app->classic_language);
      app->checkpoint_message=browser.status_message();
-     if(res==ClassicSaveBrowserResult::saved)ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
-     else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+     if(res==ClassicSaveBrowserResult::saved) {
+      if(!browser.status_message().empty())app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
+      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+     } else {
+      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+     }
     } else if(wparam=='L') {
      const auto res=browser.load_selected(app->extras,app->state,app->identity,app->classic_language);
      app->checkpoint_message=browser.status_message();
      if(res==ClassicSaveBrowserResult::loaded) {
+      app->extras.clear_goal_log();
       refresh_classic_flow(*app,app->state);
       sync_bench_slots_from_state(*app,true);
+      if(!browser.status_message().empty())app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
       ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      } else {
       ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
@@ -8216,10 +8238,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      const auto res=browser.confirm_selected(app->extras,app->state,app->identity,camp,app->classic_language);
      app->checkpoint_message=browser.status_message();
      if(res==ClassicSaveBrowserResult::loaded) {
+      app->extras.clear_goal_log();
       refresh_classic_flow(*app,app->state);
       sync_bench_slots_from_state(*app,true);
+      if(!browser.status_message().empty())app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
       ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      } else if(res==ClassicSaveBrowserResult::saved) {
+      if(!browser.status_message().empty())app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
       ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      } else {
       ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
@@ -8353,9 +8378,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(wparam==VK_F8 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
    if(app->extras.is_rewinding()) {
     if(auto restored=app->extras.stop_instant_replay())app->state=*restored;
+    app->extras.notify_instant_replay_toggled(false,app->classic_language);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else if(app->extras.start_instant_replay(app->state)) {
     app->paused=false;
     app->clear_buttons();
+    app->extras.notify_instant_replay_toggled(true,app->classic_language);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8369,7 +8398,12 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(wparam==VK_F9 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
      app->extras.has_save_directory()) {
    app->checkpoint_message=app->extras.quick_load_slot(0u,app->state,app->identity,app->classic_language);
-   if(!app->checkpoint_message.empty())app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,app->checkpoint_message);
+   if(!app->checkpoint_message.empty()) {
+    app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,app->checkpoint_message);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+   } else {
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+   }
    app->extras.clear_goal_log();
    refresh_classic_flow(*app,app->state);
    sync_bench_slots_from_state(*app,true);
@@ -8527,8 +8561,15 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      } else if(act.kind==agy::ShellActionKind::ContinueCampaignSlot && app->extras.has_save_directory()) {
       app->checkpoint_message=app->extras.quick_load_slot(
        static_cast<std::size_t>(act.payload_index),app->state,app->identity,app->classic_language);
+      app->extras.clear_goal_log();
       refresh_classic_flow(*app,app->state);
       sync_bench_slots_from_state(*app,true);
+      if(!app->checkpoint_message.empty()) {
+       app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,app->checkpoint_message);
+       ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+      } else {
+       ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+      }
      } else if(act.kind==agy::ShellActionKind::ToggleModPack ||
                app->extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu) {
       app->extras.mutable_mod_browser().open(app->extras,app->mod_manager.mod_root(),app->classic_language);
@@ -8617,7 +8658,11 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     const auto text=classic_pause_text(app->classic_language);
     const auto filename=is_classic_rtl(app->classic_language) ? L"\u200e"+widen(name)+L"\u200e" : widen(name);
     app->checkpoint_message=std::wstring(text.checkpoint_saved)+L" "+filename+L"\n"+std::wstring(text.resume_help);
-   } catch(const std::exception& error) {app->checkpoint_message=widen(error.what());}
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+   } catch(const std::exception& error) {
+    app->checkpoint_message=widen(error.what());
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+   }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -8806,6 +8851,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    return 0;
   }
   if(wparam==VK_F11 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
+   app->extras.mutable_save_browser().close();
+   app->extras.mutable_keybind_help().close();
    app->extras.mutable_stats_drawer().close();
    app->extras.mutable_settings_card().close();
    if(auto live=app->extras.toggle_replay_theater(app->state,app->classic_language)) {
@@ -8876,6 +8923,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     app->extras.mutable_audio_settings().auto_replay_on_goal=
      !app->extras.audio_settings().auto_replay_on_goal;
     (void)app->extras.save_audio_settings_if_configured();
+    app->extras.notify_auto_replay_toggled(
+     app->extras.audio_settings().auto_replay_on_goal,app->classic_language);
     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else if((wparam=='E' || wparam=='S') && !repeated) {
     if(rt.export_clip(app->extras,app->identity,app->classic_language))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);

@@ -280,6 +280,40 @@ void json_atomic_errors() {
     CHECK(lib.serialize_json() == before);
   }
 }
+void sprint15_wave_c_trilingual_titles_and_bookmark_labels() {
+  ReplayEntry tr{};
+  tr.recording_id = "final-ar-ja-en";
+  tr.title = u8"Cup Final 3-2 \u0646\u0647\u0627\u0626\u064A \u0627\u0644\u0628\u0637\u0648\u0644\u0629 \u6C7A\u52DD\u6226";
+  tr.total_input_frames = 240;
+  tr.final_state_sha256 = std::string(64, 'c');
+  tr.aspect_ratio = ReplayAspectRatio::ratio_16_9;
+  tr.provenance = ReplayProvenance::original_backed;
+  tr.bookmarks = {
+      {0, ReplayBookmarkKind::kickoff, u8"Kickoff / \u0631\u0643\u0644\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629 / \u30AD\u30C3\u30AF\u30AA\u30D5"},
+      {120, ReplayBookmarkKind::halftime, u8"Halftime / \u0627\u0633\u062A\u0631\u0627\u062D\u0629 / \u30CF\u30FC\u30D5\u30BF\u30A4\u30E0"},
+      {239, ReplayBookmarkKind::full_time, u8"Fulltime / \u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629 / \u8A66\u5408\u7D42\u4E86"},
+  };
+  OK(validate_replay_entry(tr));
+  ReplayLibrary lib, parsed;
+  OK(lib.add_entry(tr));
+  OK(ReplayLibrary::parse_json(lib.serialize_json(), parsed));
+  CHECK(parsed.entries() == lib.entries());
+
+  ReplayPlaybackController ctrl;
+  OK(ctrl.load(tr));
+  CHECK(ctrl.seek_next_bookmark());
+  CHECK(ctrl.current_frame() == 120);
+  CHECK(ctrl.seek_next_bookmark());
+  CHECK(ctrl.current_frame() == 239);
+  CHECK(ctrl.seek_previous_bookmark());
+  CHECK(ctrl.current_frame() == 120);
+  OK(ctrl.set_loop_range(100, 140));
+  ctrl.set_speed(ReplayPlaybackSpeed::double_2x);
+  OK(ctrl.play());
+  OK(ctrl.seek_frame(139));
+  OK(ctrl.advance_tick());
+  CHECK(ctrl.current_frame() == 100);
+}
 }  // namespace
 int main() {
   run("validation", validation); run("invalid enums", invalid_enums); run("invalid UTF-8", invalid_utf8);
@@ -289,6 +323,7 @@ int main() {
   run("speeds and bounds", speeds_and_bounds); run("A/B loops", loops);
   run("fractional seeks and uint32 loop bounds", fractional_seek_and_large_loop);
   run("JSON roundtrip", json_roundtrip); run("JSON atomic errors", json_atomic_errors);
+  run("Sprint 15 Wave C trilingual titles & bookmarks", sprint15_wave_c_trilingual_titles_and_bookmark_labels);
   std::cout << groups - failures << '/' << groups << " groups, " << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }

@@ -2548,7 +2548,8 @@ inline std::string build_classic_host_mod_pack_self_check_json(
     const MatchRuntimeState& state,
     ClassicViewportAspect aspect = ClassicViewportAspect::aspect_4_3,
     ClassicCameraMode camera_mode = ClassicCameraMode::fit_pitch,
-    bool rtl_hud = false) {
+    bool rtl_hud = false,
+    std::size_t audio_probe_frames = 512u) {
     bool manifest_valid = true;
     std::string manifest_error;
     if (mod_info.has_mod) {
@@ -2563,7 +2564,7 @@ inline std::string build_classic_host_mod_pack_self_check_json(
     const auto char_status = summarize_character_assets_status(sprite_renderer);
     const std::string sprite_json = format_classic_sprite_pack_self_check_json(sprite_report, char_status);
 
-    const auto audio_report = run_classic_audio_pack_self_check(audio_mixer);
+    const auto audio_report = run_classic_audio_pack_self_check(audio_mixer, audio_probe_frames);
     const std::string audio_json = format_classic_audio_pack_self_check_json(audio_report);
 
     const auto presets = list_builtin_classic_shader_presets();

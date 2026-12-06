@@ -151,6 +151,28 @@ int main() {
             }
         }
 
+        // 10. Sprint 15 Wave C: Replay step, controlled player, defender order & restart labels across EN/AR-RTL/JA
+        {
+            const auto ar_step = classic_replay_step_text(1234u, 5678u, ClassicLanguage::arabic);
+            require(ar_step.find(L"\u200e1234\u200e") != std::wstring::npos &&
+                    ar_step.find(L"\u200e5678\u200e") != std::wstring::npos,
+                    "AR replay step lacked LTR numeric isolation");
+            const auto ja_step = classic_replay_step_text(1234u, 5678u, ClassicLanguage::japanese);
+            require(ja_step.find(L"1234") != std::wstring::npos && ja_step.find(L"5678") != std::wstring::npos,
+                    "JA replay step missing digits");
+
+            for (const auto lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
+                require(!classic_controlled_player_text(10u, true, lang).empty(), "controlled carrier empty");
+                require(!classic_controlled_player_text(5u, false, lang).empty(), "controlled defender empty");
+                require(!classic_defender_order_text(1u, 3u, lang).empty(), "defender order empty");
+                require(!classic_restart_style_text(2u, lang).empty(), "restart style empty");
+                for (unsigned d = 0u; d < 4u; ++d) {
+                    require(!classic_direction_label(static_cast<ClassicDirectionSlot>(d), lang).empty(),
+                            "direction slot label empty");
+                }
+            }
+        }
+
         std::cout << "PASS classic_localization_tests\n";
         return 0;
     } catch (const std::exception& e) {

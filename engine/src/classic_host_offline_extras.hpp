@@ -3928,6 +3928,36 @@ public:
         trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
     }
 
+    void notify_auto_replay_toggled(bool enabled, ClassicLanguage lang) {
+        std::wstring msg(enabled
+            ? extras_pick(
+                lang,
+                L"Goal Auto-Replay: On (G)",
+                L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u0644\u0644\u0623\u0647\u062F\u0627\u0641: \u0645\u0641\u0639\u0651\u0644\u0629 (G)",
+                L"\u30B4\u30FC\u30EB\u81EA\u52D5\u30EA\u30D7\u30EC\u30A4: ON (G)")
+            : extras_pick(
+                lang,
+                L"Goal Auto-Replay: Off (G)",
+                L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u0644\u0644\u0623\u0647\u062F\u0627\u0641: \u0645\u062A\u0648\u0642\u0641\u0629 (G)",
+                L"\u30B4\u30FC\u30EB\u81EA\u52D5\u30EA\u30D7\u30EC\u30A4: OFF (G)"));
+        trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
+    }
+
+    void notify_instant_replay_toggled(bool active, ClassicLanguage lang) {
+        std::wstring msg(active
+            ? extras_pick(
+                lang,
+                L"Instant Replay: Rewind Active (F8)",
+                L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0641\u0648\u0631\u064A\u0629: \u062A\u0631\u0627\u062C\u0639 \u0646\u0634\u0637 (F8)",
+                L"\u30A4\u30F3\u30B9\u30BF\u30F3\u30C8\u30EA\u30D7\u30EC\u30A4: \u5DFB\u304D\u623B\u3057\u4E2D (F8)")
+            : extras_pick(
+                lang,
+                L"Instant Replay: Resumed Live (F8)",
+                L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0641\u0648\u0631\u064A\u0629: \u0627\u0633\u062A\u0626\u0646\u0627\u0641 \u0627\u0644\u0644\u0639\u0628 (F8)",
+                L"\u30A4\u30F3\u30B9\u30BF\u30F3\u30C8\u30EA\u30D7\u30EC\u30A4: \u901A\u5E38\u518D\u958B (F8)"));
+        trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
+    }
+
     ClassicCarrierStatusCard build_carrier_status_card(
         const MatchRuntimeState& state,
         ClassicLanguage lang) const {
@@ -6919,7 +6949,7 @@ inline std::vector<ClassicKeybindHelpOverlay::Row> ClassicKeybindHelpOverlay::bu
                 lang, L"Pad: A", L"\u064A\u062F: \u202AA\u202C", L"\u30D1\u30C3\u30C9: A")),
             true, cursor_ == 0u},
         {slot_badge(1u, cancel_k + std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L" / Esc", L" / \u202AEsc\u202C", L" / Esc"))), std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang, L" / Esc", L" / \u0623\u0648 \u202AEsc\u202C", L" / \u307E\u305F\u306F Esc"))), std::wstring(ClassicHostOfflineExtras::extras_pick(
             lang, L"Back / Skip / Action Menu", L"\u0631\u062C\u0648\u0639 / \u062A\u062E\u0637\u064A / \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0623\u0648\u0627\u0645\u0631", L"\u623B\u308B / \u30B9\u30AD\u30C3\u30D7 / \u30B3\u30DE\u30F3\u30C9")),
             std::wstring(ClassicHostOfflineExtras::extras_pick(
                 lang, L"Pad: B", L"\u064A\u062F: \u202AB\u202C", L"\u30D1\u30C3\u30C9: B")),

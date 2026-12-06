@@ -284,6 +284,25 @@ void persistence() {
   for (const auto& item : std::filesystem::directory_iterator(cwd)) CHECK(item.path().filename().u8string().find(".cmjslots-tmp-") == std::string::npos);
   CHECK(std::filesystem::remove(target)); CHECK(std::filesystem::remove(corrupt));
 }
+void sprint15_wave_c_all_slots_trilingual_and_roundtrip() {
+  CampaignSaveSlots store, decoded;
+  for (std::size_t idx = 0; idx < kCampaignSaveSlotCount; ++idx) {
+    auto r = record(static_cast<std::uint8_t>((idx * 4u) % 34u));
+    r.label = u8"Slot-" + std::to_string(idx + 1u) + u8" \u062E\u0627\u0646\u0629 \u30B9\u30ED\u30C3\u30C8";
+    OK(store.write_slot(idx, r));
+    for (auto locale : {SaveSlotsLocale::en, SaveSlotsLocale::ar, SaveSlotsLocale::ja}) {
+      SaveSlotSummary s{};
+      OK(store.summarize_slot(idx, locale, s));
+      CHECK(s.occupied);
+      CHECK(s.is_rtl == (locale == SaveSlotsLocale::ar));
+      CHECK(s.text.find(r.label) != std::string::npos);
+      if (locale == SaveSlotsLocale::ar) CHECK(s.text.find(u8"\u2067") == 0);
+      if (locale == SaveSlotsLocale::ja) CHECK(s.text.find(u8"\u30B9\u30C6\u30FC\u30B8") != std::string::npos);
+    }
+  }
+  OK(CampaignSaveSlots::parse_json(store.serialize_json(), decoded));
+  CHECK(decoded.serialize_binary() == store.serialize_binary());
+}
 }  // namespace
 int main() {
   run("slots and atomic errors", slots_and_atomic_errors); run("record validation", validation);
@@ -291,6 +310,7 @@ int main() {
   run("binary atomic corruption", binary_atomic_corruption); run("JSON roundtrips", json_roundtrip);
   run("all occupancy masks and maximum records", occupancy_and_boundaries);
   run("JSON atomic errors", json_atomic_errors); run("EN/AR-RTL/JA summaries", summaries); run("persistent files", persistence);
+  run("Sprint 15 Wave C all-slots trilingual summaries & roundtrip", sprint15_wave_c_all_slots_trilingual_and_roundtrip);
   std::cout << groups - failures << '/' << groups << " groups, " << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }
