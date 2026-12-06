@@ -6922,6 +6922,46 @@ void test_sprint11_wave_a_campaign_bracket_decor() {
     CHECK(ja.footer_pills[0].label == L"\u30B9\u30C6\u30FC\u30B8\u9078\u629E");
 }
 
+void test_sprint11_wave_b_codex_decor() {
+    captain::ClassicCodexDecorInput in{};
+    in.selected_stage0 = 14u; // Stage 15 (National Cup)
+    in.highest_unlocked0 = 15u;
+    in.current_campaign_stage0 = 14u;
+    in.difficulty_id = captain::agy::DifficultyProfileId::story;
+    in.difficulty_label = L"Story";
+    in.rebirth_active = true;
+
+    in.language = captain::ClassicLanguage::english;
+    const auto en = captain::build_classic_codex_decor_view(in);
+    CHECK(!en.right_to_left && !en.active_edge_on_right && en.active_edge_thickness_px == 3u);
+    CHECK(en.selected_stage_one_based == 15u && en.cup_index == 2u);
+    CHECK(en.keeper_rating == 78u && en.ace_attack_rating == 80u);
+    CHECK(en.stage_badge == L"STAGE 15/34");
+    CHECK(en.keeper_rating_text == L"OVR 78/99");
+    CHECK(en.footer_pills[3].primary && en.footer_pills[3].label == L"Close Codex");
+
+    in.language = captain::ClassicLanguage::arabic;
+    const auto ar = captain::build_classic_codex_decor_view(in);
+    CHECK(ar.right_to_left && ar.active_edge_on_right && ar.active_edge_thickness_px == 3u);
+    CHECK(ar.stage_badge.find(L"\u202A15/34\u202C") != std::wstring::npos);
+    CHECK(ar.keeper_rating_text.find(L"\u202A78/99\u202C") != std::wstring::npos);
+    CHECK(ar.keeper_catch_label.find(L"%") != std::wstring::npos &&
+          ar.keeper_catch_label.find(L"\u202A") != std::wstring::npos);
+    CHECK(ar.display_left_kit.jersey_primary.r == ar.rival_kit.jersey_primary.r &&
+          ar.display_right_kit.jersey_primary.r == ar.home_kit.jersey_primary.r);
+    CHECK(ar.footer_pills[0].primary && !ar.footer_pills[3].primary);
+    CHECK(ar.footer_pills[0].keycap == L"\u202A[Tab/Esc]\u202C");
+
+    in.language = captain::ClassicLanguage::japanese;
+    in.selected_stage0 = 33u; // World Cup finale stage 34
+    in.difficulty_id = captain::agy::DifficultyProfileId::hard;
+    in.difficulty_label = L"\u30CF\u30FC\u30C9";
+    const auto ja = captain::build_classic_codex_decor_view(in);
+    CHECK(!ja.right_to_left && ja.cup_index == 4u && ja.keeper_rating == 97u);
+    CHECK(ja.keeper_catch_pct > 90u && ja.keeper_punch_pct > 90u);
+    CHECK(ja.footer_pills[3].label == L"\u540D\u9451\u3092\u9589\u3058\u308B" && ja.footer_pills[3].primary);
+}
+
 } // namespace
 
 int main() {
@@ -7016,6 +7056,7 @@ int main() {
         test_sprint10_wave_c_widescreen_geometry_and_legend();
         test_sprint10_wave_d_settings_and_controls_decor();
         test_sprint11_wave_a_campaign_bracket_decor();
+        test_sprint11_wave_b_codex_decor();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

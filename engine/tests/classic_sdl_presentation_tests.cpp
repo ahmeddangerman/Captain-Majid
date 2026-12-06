@@ -3847,6 +3847,94 @@ void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint11_wave_b_codex_drawer_and_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    const char* argv_c[]={
+        "captain-classic-sdl",
+        "pack",
+        "--resume","save",
+        "--preview-codex",
+        "--frontend-stage","15",
+        "--difficulty","story",
+        "--lang","ar"
+    };
+    const Options parsed=parse(static_cast<int>(std::size(argv_c)),const_cast<char**>(argv_c));
+    require(parsed.codex_preview && parsed.frontend_stage==15u &&
+            parsed.language==ClassicLanguage::arabic,
+            "Sprint 11 Wave B failed to parse --preview-codex");
+
+    Options c_opts=options;
+    c_opts.difficulty="story";
+    c_opts.mod_pack=kit_dir;
+    c_opts.frontend_stage=15u;
+    c_opts.codex_preview=true;
+
+    // 1. AR(RTL) Rival & Keeper Codex Drawer: right 3px gold edge strip, catch/punch bars, RTL footer Close pill, radar suppressed.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,c_opts);
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        // AR pitch x=359, y=144, w=575, h=345 -> bx=367, by=148, bw=559, bh=337 -> right 3px gold strip x=922..924.
+        require(any_pixel_color(surface,921,156,926,476,gold),
+                "Sprint 11 Wave B AR Codex Drawer missing right 3px gold edge strip");
+        // GK catch/punch gauge bars inside gk_y=298..402 -> emerald & amber fills.
+        require(any_pixel_color(surface,380,340,910,360,SDL_Color{72,216,144,255}),
+                "Sprint 11 Wave B AR Codex Drawer missing GK Catch bar fill");
+        require(any_pixel_color(surface,380,374,910,396,SDL_Color{242,188,68,255}),
+                "Sprint 11 Wave B AR Codex Drawer missing GK Punch bar fill");
+        // RTL Close Codex primary pill sits on left col=0 at inner_x=377..510, ctrl_y=461..481.
+        require(any_pixel_color(surface,377,461,510,481,SDL_Color{24,78,62,255}),
+                "Sprint 11 Wave B AR Codex Drawer missing RTL Close Codex footer pill");
+        // Minimap radar must stay suppressed.
+        require(!any_pixel_color(surface,369,479,385,484,SDL_Color{216,232,224,255}),
+                "Sprint 11 Wave B failed to suppress minimap radar while Codex is open");
+    }
+
+    // 2. Live OpenGL 3.3 Core Showcase JA Rival & Keeper Codex Drawer.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=c_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.language=ClassicLanguage::japanese;
+        gl_opts.difficulty="hard";
+        gl_opts.frontend_stage=28u;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // JA pitch x=26, y=144, w=575, h=345 -> bx=34, by=148 -> left 3px gold edge strip x=35..37.
+        require(any_pixel_color(surface,34,156,39,476,gold),
+                "Sprint 11 Wave B GL33 JA Codex Drawer missing left 3px gold edge strip");
+        // GK bars inside JA pitch inner_x=44..583.
+        require(any_pixel_color(surface,50,340,570,360,SDL_Color{72,216,144,255}),
+                "Sprint 11 Wave B GL33 JA Codex Drawer missing GK Catch bar fill");
+        require(any_pixel_color(surface,50,374,570,396,SDL_Color{242,188,68,255}),
+                "Sprint 11 Wave B GL33 JA Codex Drawer missing GK Punch bar fill");
+        // JA Close Codex primary pill on right col=3 at x=446..584, ctrl_y=461..481.
+        require(any_pixel_color(surface,446,461,584,481,SDL_Color{24,78,62,255}),
+                "Sprint 11 Wave B GL33 JA Codex Drawer missing Close Codex footer pill");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 11 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 11 Rival & Keeper Codex Drawer active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3959,6 +4047,7 @@ int main(int argc,char** argv) {
         check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_d_settings_and_controls_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_a_campaign_bracket_and_radar_gl33(renderer.get(),surface.get(),options);
+        check_sprint11_wave_b_codex_drawer_and_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
