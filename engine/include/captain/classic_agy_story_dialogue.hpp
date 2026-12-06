@@ -2,6 +2,7 @@
 
 #include "captain/classic_localization.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -256,5 +257,61 @@ private:
 // Standalone compact binary serialization with CRC-32 integrity check and atomic error handling.
 std::vector<std::uint8_t> serialize_classic_cutscene_state(const ClassicCutsceneState& state);
 ClassicCutsceneState deserialize_classic_cutscene_state(const std::vector<std::uint8_t>& bytes);
+
+// ---------------------------------------------------------------------------
+// Canonical Story Expressions, 34-Stage Interludes & Story Self-Check
+// ---------------------------------------------------------------------------
+
+inline constexpr std::array<std::string_view, 6> kCanonicalStoryExpressions = {
+    "neutral",
+    "determined",
+    "shocked",
+    "shouting",
+    "smiling",
+    "exhausted"
+};
+
+bool is_canonical_story_expression(std::string_view expr) noexcept;
+bool is_valid_story_expression(std::string_view expr, bool allow_legacy_aliases = true) noexcept;
+std::string_view canonicalize_story_expression(std::string_view expr) noexcept;
+
+struct ClassicStageStorySummary {
+    std::uint8_t stage_one_based = 1u;
+    std::uint8_t act_index = 0u;
+    std::string_view default_scene_id{};
+    std::string_view speaker_portrait_id{};
+    std::string_view speaker_expression{};
+    std::string_view rival_portrait_id{};
+    std::string_view rival_expression{};
+    ClassicTrilingualText interlude_title{};
+    ClassicTrilingualText interlude_line{};
+    std::optional<std::uint8_t> halftime_cutscene_id{};
+};
+
+ClassicStageStorySummary classic_stage_story_summary(std::uint8_t stage0);
+ClassicStoryScene build_classic_stage_interlude_scene(std::uint8_t stage0);
+
+struct ClassicStorySelfCheckReport {
+    bool all_checks_passed = false;
+    bool script_valid = false;
+    std::size_t stage_count = 34u;
+    std::size_t covered_stage_count = 0u;
+    std::size_t halftime_cutscene_stage_count = 0u;
+    std::size_t scene_count = 0u;
+    std::size_t total_line_count = 0u;
+    std::size_t choice_count = 0u;
+    std::size_t branch_target_count = 0u;
+    std::size_t canonical_expression_count = kCanonicalStoryExpressions.size();
+    std::size_t invalid_expression_count = 0u;
+    std::size_t missing_en_count = 0u;
+    std::size_t missing_ar_count = 0u;
+    std::size_t missing_ja_count = 0u;
+    std::string script_id{};
+    std::string entry_scene_id{};
+    std::uint64_t digest = 0u;
+};
+
+ClassicStorySelfCheckReport run_classic_story_self_check(const ClassicStoryScript& script);
+std::string format_classic_story_self_check_json(const ClassicStorySelfCheckReport& report);
 
 } // namespace captain

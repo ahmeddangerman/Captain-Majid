@@ -5701,6 +5701,10 @@ void check_sprint15_waves_abc_combined_gl33(
         char* argv_mc[]={a0.data(),a1.data(),a2.data(),a3.data(),a7.data()};
         const Options parsed_mc=parse(5,argv_mc);
         require(parsed_mc.mod_pack_self_check,"Sprint 15 Wave B --mod-pack-self-check parse failed");
+        std::string a8="--story-self-check";
+        char* argv_sc[]={a0.data(),a1.data(),a2.data(),a3.data(),a8.data()};
+        const Options parsed_sc=parse(5,argv_sc);
+        require(parsed_sc.story_self_check,"Sprint 15 Wave D --story-self-check parse failed");
     }
 
     ClassicSdlGlContext gl_ctx{};
@@ -5835,6 +5839,48 @@ void check_sprint15_waves_abc_combined_gl33(
         (void)gm->extras.toggle_replay_theater(gm->state,ClassicLanguage::arabic);
         require(gm->extras.replay_theater().active(),"Sprint 15 Wave C replay theater failed to open");
 
+        // Wave D: 34-stage Story Dialogue / Interlude pacing, canonical expressions & --story-self-check
+        {
+            const auto srep=run_classic_story_self_check(gm->story.script());
+            const std::string sj=format_classic_story_self_check_json(srep);
+            require(srep.all_checks_passed && srep.covered_stage_count==34u &&
+                    sj.find("\"covered_stage_count\":34")!=std::string::npos &&
+                    sj.find("\"all_checks_passed\":true")!=std::string::npos,
+                    "Sprint 15 Wave D story self-check JSON failed");
+            for(const std::uint8_t s0:{std::uint8_t{0u},std::uint8_t{9u},std::uint8_t{32u},std::uint8_t{33u}}) {
+                gm->extras.set_preview_story_cutscene(true);
+                gm->state.session.experience=ExperienceState{};
+                gm->state.session.experience->opponent_stage=s0;
+                const auto sv=gm->extras.build_story_cutscene_view(
+                    gm->state,gm->story,gm->flow,ClassicLanguage::arabic);
+                require(sv.active && sv.right_to_left &&
+                        is_canonical_story_expression(sv.player_portrait.expression) &&
+                        is_canonical_story_expression(sv.rival_portrait.expression),
+                        "Sprint 15 Wave D cutscene view missing canonical expression");
+                gm->extras.close_story_cutscene();
+            }
+            require(gm->story.start_stage_interlude(32u),"Sprint 15 Wave D start_stage_interlude(32) failed");
+            require(dispatch_classic_story_input(
+                        gm->story,gm->extras,gm->audio_mixer,&gm->host_audio,
+                        ClassicStoryActionInput::toggle_auto,ClassicLanguage::arabic) &&
+                    gm->story.auto_next(),
+                    "Sprint 15 Wave D story toggle_auto failed");
+            require(dispatch_classic_story_input(
+                        gm->story,gm->extras,gm->audio_mixer,&gm->host_audio,
+                        ClassicStoryActionInput::cycle_speed,ClassicLanguage::japanese) &&
+                    gm->story.speed_mode()==ClassicDialogueSpeedMode::fast_2x,
+                    "Sprint 15 Wave D story cycle_speed failed");
+            require(dispatch_classic_story_input(
+                        gm->story,gm->extras,gm->audio_mixer,&gm->host_audio,
+                        ClassicStoryActionInput::confirm,ClassicLanguage::english),
+                    "Sprint 15 Wave D story confirm failed");
+            require(dispatch_classic_story_input(
+                        gm->story,gm->extras,gm->audio_mixer,&gm->host_audio,
+                        ClassicStoryActionInput::skip_all,ClassicLanguage::english) &&
+                    !gm->story.active(),
+                    "Sprint 15 Wave D story skip_all failed");
+        }
+
         ClassicSdlRenderCache cache{};
         gm->preview_penalty_scoreboard=true;
         gm->foundation.begin_frame();
@@ -5862,6 +5908,7 @@ void check_sprint15_waves_abc_combined_gl33(
         std::cout<<"[GPU_GL33_PASS] Wave A Sprint 15 Audio Routing, Peak-Limit & Self-Check Parity active\n";
         std::cout<<"[GPU_GL33_PASS] Wave B Sprint 15 Audio Ducking, Mod Self-Check & AR-RTL/EN/JA HUD Parity active\n";
         std::cout<<"[GPU_GL33_PASS] Wave C Sprint 15 Replay/Save/Extras UX & Trilingual AR-RTL/EN/JA Parity active\n";
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 15 34-Stage Story Dialogue, Expression & CLI Parity active\n";
         require(gl_ctx.make_current(),"Lost GL context before Sprint 15 shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();

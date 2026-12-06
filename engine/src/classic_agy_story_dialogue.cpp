@@ -2167,4 +2167,407 @@ ClassicCutsceneState deserialize_classic_cutscene_state(const std::vector<std::u
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Canonical Story Expressions, 34-Stage Interludes & Story Self-Check
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string to_lower_ascii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char ch : s) {
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+std::uint64_t fnv1a64_step(std::uint64_t h, std::string_view sv) noexcept {
+    for (unsigned char ch : sv) {
+        h ^= static_cast<std::uint64_t>(ch);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::uint64_t fnv1a64_u64(std::uint64_t h, std::uint64_t v) noexcept {
+    for (int i = 0; i < 8; ++i) {
+        h ^= (v & 0xFFu);
+        h *= 1099511628211ULL;
+        v >>= 8u;
+    }
+    return h;
+}
+
+struct ActStoryTheme {
+    std::uint8_t act_index;
+    std::string_view default_scene_id;
+    std::string_view speaker_id;
+    std::string_view rival_id;
+    std::string_view en_act;
+    std::string_view ar_act;
+    std::string_view ja_act;
+    std::string_view en_beat;
+    std::string_view ar_beat;
+    std::string_view ja_beat;
+};
+
+constexpr std::array<ActStoryTheme, 5> kActThemes = {{
+    {
+        0u,
+        "kickoff_intro",
+        "tsubasa",
+        "roberto",
+        "Rio Youth Cup",
+        "\xD9\x83\xD8\xA3\xD8\xB3 \xD8\xB1\xD9\x8A\xD9\x88 \xD9\x84\xD9\x84\xD8\xB4\xD8\xA8\xD8\xA7\xD8\xA8",
+        "\xE3\x83\xAA\xE3\x82\xAA\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9\xE3\x82\xAB\xE3\x83\x83\xE3\x83\x97",
+        "Sao Paulo pushes forward behind Tsubasa and Roberto!",
+        "\xD8\xB3\xD8\xA7\xD9\x88 \xD8\xA8\xD8\xA7\xD9\x88\xD9\x84\xD9\x88 \xD9\x8A\xD8\xAA\xD9\x82\xD8\xAF\xD9\x85 \xD8\xA8\xD9\x82\xD9\x8A\xD8\xA7\xD8\xAF\xD8\xA9 \xD8\xAA\xD8\xB3\xD9\x88\xD8\xA8\xD8\xA7\xD8\xB3\xD8\xA7 \xD9\x88\xD8\xB1\xD9\x88\xD8\xA8\xD8\xB1\xD8\xAA\xD9\x88!",
+        "\xE3\x82\xB5\xE3\x83\xB3\xE3\x83\x91\xE3\x82\xA6\xE3\x83\xAD\xE3\x80\x81\xE7\xBF\xBC\xE3\x81\xA8\xE3\x83\xAD\xE3\x83\x99\xE3\x83\xAB\xE3\x83\x88\xE3\x81\xAE\xE6\x8C\x91\xE6\x88\xA6\xE3\x81\x8C\xE5\xA7\x8B\xE3\x81\xBE\xE3\x82\x8B\xEF\xBC\x81"
+    },
+    {
+        1u,
+        "halftime_talk",
+        "misaki",
+        "hyuga",
+        "Japan Nationals",
+        "\xD8\xA8\xD8\xB7\xD9\x88\xD9\x84\xD8\xA9 \xD8\xA7\xD9\x84\xD9\x8A\xD8\xA7\xD8\xA8\xD8\xA7\xD9\x86 \xD8\xA7\xD9\x84\xD9\x88\xD8\xB7\xD9\x86\xD9\x8A\xD8\xA9",
+        "\xE5\x85\xA8\xE6\x97\xA5\xE6\x9C\xAC\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9\xE9\x81\xB8\xE6\x89\x8B\xE6\xA8\xA9",
+        "Nankatsu coordinates tight passing against Japan's fierce rivals.",
+        "\xD9\x86\xD8\xA7\xD9\x86\xD9\x83\xD8\xA7\xD8\xAA\xD8\xB3\xD9\x88 \xD9\x8A\xD9\x86\xD8\xB3\xD9\x82 \xD8\xA7\xD9\x84\xD8\xAA\xD9\x85\xD8\xB1\xD9\x8A\xD8\xB1\xD8\xA7\xD8\xAA \xD8\xA3\xD9\x85\xD8\xA7\xD9\x85 \xD9\x85\xD9\x86\xD8\xA7\xD9\x81\xD8\xB3\xD9\x8A \xD8\xA7\xD9\x84\xD9\x8A\xD8\xA7\xD8\xA8\xD8\xA7\xD9\x86 \xD8\xA7\xD9\x84\xD8\xA3\xD9\x82\xD9\x88\xD9\x8A\xD8\xA7\xD8\xA1.",
+        "\xE5\x8D\x97\xE8\x91\x9B\xE3\x82\xA4\xE3\x83\xAC\xE3\x83\x96\xE3\x83\xB3\xE3\x80\x81\xE5\xBC\xB7\xE6\x95\xB5\xE9\x81\x94\xE3\x81\xA8\xE3\x81\xAE\xE6\xBF\x80\xE9\x97\x98\xE3\x81\xB8\xEF\xBC\x81"
+    },
+    {
+        2u,
+        "kickoff_intro",
+        "tsubasa",
+        "roberto",
+        "Brazil Finals",
+        "\xD9\x86\xD9\x87\xD8\xA7\xD8\xA6\xD9\x8A\xD8\xA7\xD8\xAA \xD8\xA7\xD9\x84\xD8\xA8\xD8\xB1\xD8\xA7\xD8\xB2\xD9\x8A\xD9\x84",
+        "\xE3\x83\x96\xE3\x83\xA9\xE3\x82\xB8\xE3\x83\xAB\xE6\xB1\xBA\xE5\x8B\x9D\xE3\x83\xAA\xE3\x83\xBC\xE3\x82\xB0",
+        "Tsubasa tests his Drive Shot against Brazil's top clubs!",
+        "\xD8\xAA\xD8\xB3\xD9\x88\xD8\xA8\xD8\xA7\xD8\xB3\xD8\xA7 \xD9\x8A\xD8\xAE\xD8\xAA\xD8\xA8\xD8\xB1 \xD8\xAA\xD8\xB3\xD8\xAF\xD9\x8A\xD8\xAF\xD8\xAA\xD9\x87 \xD8\xA7\xD9\x84\xD9\x84\xD9\x88\xD9\x84\xD8\xA8\xD9\x8A\xD8\xA9 \xD8\xA3\xD9\x85\xD8\xA7\xD9\x85 \xD8\xA3\xD9\x86\xD8\xAF\xD9\x8A\xD8\xA9 \xD8\xA7\xD9\x84\xD8\xA8\xD8\xB1\xD8\xA7\xD8\xB2\xD9\x8A\xD9\x84!",
+        "\xE7\xBF\xBC\xE3\x81\xAE\xE3\x83\x89\xE3\x83\xA9\xE3\x82\xA4\xE3\x83\x96\xE3\x82\xB7\xE3\x83\xA5\xE3\x83\xBC\xE3\x83\x88\xE3\x81\x8C\xE3\x83\x96\xE3\x83\xA9\xE3\x82\xB8\xE3\x83\xAB\xE5\x8B\xA2\xE3\x81\xAB\xE6\x8C\x91\xE3\x82\x80\xEF\xBC\x81"
+    },
+    {
+        3u,
+        "kickoff_intro",
+        "hyuga",
+        "wakabayashi",
+        "Asian Qualifiers",
+        "\xD8\xA7\xD9\x84\xD8\xAA\xD8\xB5\xD9\x81\xD9\x8A\xD8\xA7\xD8\xAA \xD8\xA7\xD9\x84\xD8\xA2\xD8\xB3\xD9\x8A\xD9\x88\xD9\x8A\xD8\xA9",
+        "\xE3\x82\xA2\xE3\x82\xB8\xE3\x82\xA2\xE4\xBA\x88\xE9\x81\xB8",
+        "Japan unites across Asia with Wakabayashi and Hyuga firing together.",
+        "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA7\xD9\x84\xD9\x8A\xD8\xA7\xD8\xA8\xD8\xA7\xD9\x86 \xD9\x8A\xD8\xAA\xD8\xAD\xD8\xAF \xD8\xA8\xD9\x82\xD9\x8A\xD8\xA7\xD8\xAF\xD8\xA9 \xD9\x88\xD8\xA7\xD9\x83\xD8\xA7\xD8\xA8\xD8\xA7\xD9\x8A\xD8\xA7\xD8\xB4\xD9\x8A \xD9\x88\xD9\x87\xD9\x8A\xD9\x88\xD8\xAC\xD8\xA7.",
+        "\xE8\x8B\xA5\xE6\x9E\x97\xE3\x81\xA8\xE6\x97\xA5\xE5\x90\x91\xE3\x82\x82\xE5\x90\x88\xE6\xB5\x81\xE3\x81\x97\xE3\x80\x81\xE3\x82\xA2\xE3\x82\xB8\xE3\x82\xA2\xE4\xBA\x88\xE9\x81\xB8\xE3\x82\x92\xE7\xAA\x81\xE7\xA0\xB4\xE3\x81\x9B\xE3\x82\x88\xEF\xBC\x81"
+    },
+    {
+        4u,
+        "goal_scored_beat",
+        "tsubasa",
+        "wakabayashi",
+        "World Youth Cup",
+        "\xD9\x83\xD8\xA3\xD8\xB3 \xD8\xA7\xD9\x84\xD8\xB9\xD8\xA7\xD9\x84\xD9\x85 \xD9\x84\xD9\x84\xD8\xB4\xD8\xA8\xD8\xA7\xD8\xA8",
+        "\xE3\x83\xAF\xE3\x83\xBC\xE3\x83\xAB\xE3\x83\x89\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9\xE5\xA4\xA7\xE4\xBC\x9A",
+        "The world stage awaits every ounce of team spirit and grit!",
+        "\xD9\x85\xD8\xB3\xD8\xB1\xD8\xAD \xD8\xA7\xD9\x84\xD8\xB9\xD8\xA7\xD9\x84\xD9\x85 \xD9\x8A\xD9\x86\xD8\xAA\xD8\xB8\xD8\xB1 \xD9\x83\xD9\x84 \xD8\xB9\xD8\xB2\xD9\x8A\xD9\x85\xD8\xA9 \xD9\x88\xD8\xB1\xD9\x88\xD8\xAD \xD8\xA7\xD9\x84\xD9\x81\xD8\xB1\xD9\x8A\xD9\x82!",
+        "\xE4\xB8\x96\xE7\x95\x8C\xE3\x81\xAE\xE9\xA0\x82\xE7\x82\xB9\xE3\x82\x92\xE3\x81\x8B\xE3\x81\x91\xE3\x81\x9F\xE6\xB1\xBA\xE6\x88\xA6\xE3\x81\xAE\xE8\x88\x9E\xE5\x8F\xB0\xE3\x81\xB8\xEF\xBC\x81"
+    }
+}};
+
+std::uint8_t act_for_stage0(std::uint8_t stage0) noexcept {
+    if (stage0 <= 5u) return 0u;
+    if (stage0 <= 12u) return 1u;
+    if (stage0 <= 20u) return 2u;
+    if (stage0 <= 25u) return 3u;
+    return 4u;
+}
+
+} // namespace
+
+bool is_canonical_story_expression(std::string_view expr) noexcept {
+    for (const auto k : kCanonicalStoryExpressions) {
+        if (expr == k) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_valid_story_expression(std::string_view expr, bool allow_legacy_aliases) noexcept {
+    if (expr.empty()) {
+        return false;
+    }
+    const std::string lower = to_lower_ascii(expr);
+    if (is_canonical_story_expression(lower)) {
+        return true;
+    }
+    if (!allow_legacy_aliases) {
+        return false;
+    }
+    return lower == "calm" || lower == "focused" || lower == "intense" ||
+           lower == "shock" || lower == "angry" || lower == "smile" ||
+           lower == "joy" || lower == "tired";
+}
+
+std::string_view canonicalize_story_expression(std::string_view expr) noexcept {
+    if (expr.empty()) {
+        return "neutral";
+    }
+    const std::string lower = to_lower_ascii(expr);
+    if (lower == "neutral" || lower == "calm" || lower == "focused") return "neutral";
+    if (lower == "determined" || lower == "intense") return "determined";
+    if (lower == "shocked" || lower == "shock") return "shocked";
+    if (lower == "shouting" || lower == "angry") return "shouting";
+    if (lower == "smiling" || lower == "smile" || lower == "joy") return "smiling";
+    if (lower == "exhausted" || lower == "tired") return "exhausted";
+    return "neutral";
+}
+
+ClassicStageStorySummary classic_stage_story_summary(std::uint8_t stage0) {
+    if (stage0 >= 34u) {
+        throw std::invalid_argument("Classic story stage must be in 0..33");
+    }
+    const std::uint8_t act_idx = act_for_stage0(stage0);
+    const auto& theme = kActThemes[act_idx];
+    const unsigned stage1 = static_cast<unsigned>(stage0) + 1u;
+
+    ClassicStageStorySummary out{};
+    out.stage_one_based = static_cast<std::uint8_t>(stage1);
+    out.act_index = act_idx;
+    out.default_scene_id = theme.default_scene_id;
+    out.speaker_portrait_id = theme.speaker_id;
+    out.rival_portrait_id = theme.rival_id;
+
+    // Deterministic canonical expression pairing rotating across all 6 canonical expressions.
+    static constexpr std::array<std::string_view, 6> kHeroExprs = {
+        "determined", "smiling", "shouting", "neutral", "shocked", "exhausted"
+    };
+    static constexpr std::array<std::string_view, 6> kRivalExprs = {
+        "neutral", "determined", "shocked", "shouting", "exhausted", "smiling"
+    };
+    out.speaker_expression = kHeroExprs[static_cast<std::size_t>(stage0) % kHeroExprs.size()];
+    out.rival_expression = kRivalExprs[(static_cast<std::size_t>(stage0) + static_cast<std::size_t>(act_idx)) % kRivalExprs.size()];
+
+    if (stage0 == 9u) {
+        out.halftime_cutscene_id = std::uint8_t{10u};
+        out.speaker_portrait_id = "misugi";
+        out.speaker_expression = "exhausted";
+    } else if (stage0 == 32u) {
+        out.halftime_cutscene_id = std::uint8_t{33u};
+        out.speaker_portrait_id = "tsubasa";
+        out.speaker_expression = "shouting";
+    }
+
+    const std::string s_num = std::to_string(stage1);
+    out.interlude_title.en = "Stage " + s_num + "/34 - " + std::string(theme.en_act);
+    out.interlude_title.ar =
+        "\xD8\xA7\xD9\x84\xD9\x85\xD8\xB1\xD8\xAD\xD9\x84\xD8\xA9 " + s_num + "/34 - " + std::string(theme.ar_act);
+    out.interlude_title.ja =
+        "\xE3\x82\xB9\xE3\x83\x86\xE3\x83\xBC\xE3\x82\xB8 " + s_num + "/34 - " + std::string(theme.ja_act);
+
+    out.interlude_line.en = "[Match " + s_num + "] " + std::string(theme.en_beat);
+    out.interlude_line.ar = "[\xD9\x85\xD8\xA8\xD8\xA7\xD8\xB1\xD8\xA7\xD8\xA9 " + s_num + "] " + std::string(theme.ar_beat);
+    out.interlude_line.ja = "[\xE7\xAC\xAC" + s_num + "\xE8\xA9\xA6\xE5\x90\x88] " + std::string(theme.ja_beat);
+    return out;
+}
+
+ClassicStoryScene build_classic_stage_interlude_scene(std::uint8_t stage0) {
+    const auto sum = classic_stage_story_summary(stage0);
+    ClassicStoryScene scene{};
+    scene.scene_id = "stage_" + std::to_string(static_cast<unsigned>(sum.stage_one_based)) + "_interlude";
+    scene.background_key = (sum.halftime_cutscene_id.has_value() || sum.act_index == 1u)
+        ? "locker_room" : "pitch_kickoff";
+    scene.default_bgm_cue = sum.halftime_cutscene_id.has_value() ? "halftime_tactics" : "home_possession";
+    scene.provenance = ClassicStoryProvenance::provisional_demo;
+    scene.skippable = true;
+
+    const auto speaker_names = [](std::string_view pid) -> ClassicTrilingualText {
+        if (pid == "misaki") {
+            return {"Taro Misaki", "\xD8\xAA\xD8\xA7\xD8\xB1\xD9\x88 \xD9\x85\xD9\x8A\xD8\xB3\xD8\xA7\xD9\x83\xD9\x8A", "\xE5\xB2\xAC\xE5\xA4\xAA\xE9\x83\x8E"};
+        }
+        if (pid == "hyuga") {
+            return {"Kojiro Hyuga", "\xD9\x83\xD9\x88\xD8\xAC\xD9\x8A\xD8\xB1\xD9\x88 \xD9\x87\xD9\x8A\xD9\x88\xD8\xAC\xD8\xA7", "\xE6\x97\xA5\xE5\x90\x91\xE5\xB0\x8F\xE6\xAC\xA1\xE9\x83\x8E"};
+        }
+        if (pid == "misugi") {
+            return {"Jun Misugi", "\xD8\xAC\xD9\x88\xD9\x86 \xD9\x85\xD9\x8A\xD8\xB3\xD9\x88\xD8\xBA\xD9\x8A", "\xE4\xB8\x89\xE6\x9D\x89\xE6\xB7\xB3"};
+        }
+        if (pid == "wakabayashi") {
+            return {"Genzo Wakabayashi", "\xD8\xAC\xD9\x8A\xD9\x86\xD8\xB2\xD9\x88 \xD9\x88\xD8\xA7\xD9\x83\xD8\xA7\xD8\xA8\xD8\xA7\xD9\x8A\xD8\xA7\xD8\xB4\xD9\x8A", "\xE8\x8B\xA5\xE6\x9E\x97\xE6\xBA\x90\xE4\xB8\x89"};
+        }
+        if (pid == "roberto") {
+            return {"Roberto Hongo", "\xD8\xB1\xD9\x88\xD8\xA8\xD8\xB1\xD8\xAA\xD9\x88 \xD9\x87\xD9\x88\xD9\x86\xD8\xAC\xD9\x88", "\xE3\x83\xAD\xE3\x83\x99\xE3\x83\xAB\xE3\x83\x88\xE6\x9C\xAC\xE9\x83\xB7"};
+        }
+        return {"Tsubasa Ozora", "\xD8\xAA\xD8\xB3\xD9\x88\xD8\xA8\xD8\xA7\xD8\xB3\xD8\xA7 \xD8\xA3\xD9\x88\xD8\xB2\xD9\x88\xD8\xB1\xD8\xA7", "\xE5\xA4\xA7\xE7\xA9\xBA\xE7\xBF\xBC"};
+    };
+
+    ClassicDialogueLine line0{};
+    line0.left_portrait = {std::string(sum.speaker_portrait_id), std::string(sum.speaker_expression), false};
+    line0.right_portrait = {std::string(sum.rival_portrait_id), std::string(sum.rival_expression), true};
+    line0.active_slot = ClassicPortraitSlot::left;
+    line0.speaker = speaker_names(sum.speaker_portrait_id);
+    line0.body = sum.interlude_line;
+    scene.lines.push_back(std::move(line0));
+
+    ClassicDialogueLine line1{};
+    line1.left_portrait = {std::string(sum.speaker_portrait_id), std::string(sum.speaker_expression), false};
+    line1.right_portrait = {std::string(sum.rival_portrait_id), std::string(sum.rival_expression), true};
+    line1.active_slot = ClassicPortraitSlot::right;
+    line1.speaker = speaker_names(sum.rival_portrait_id);
+    line1.body = sum.interlude_title;
+    scene.lines.push_back(std::move(line1));
+    return scene;
+}
+
+ClassicStorySelfCheckReport run_classic_story_self_check(const ClassicStoryScript& script) {
+    ClassicStorySelfCheckReport report{};
+    report.stage_count = 34u;
+    report.canonical_expression_count = kCanonicalStoryExpressions.size();
+    report.script_id = script.script_id;
+    report.entry_scene_id = script.entry_scene_id;
+    try {
+        validate_classic_story_script(script);
+        report.script_valid = true;
+    } catch (...) {
+        report.script_valid = false;
+    }
+
+    std::uint64_t h = 14695981039346656037ULL;
+    h = fnv1a64_step(h, script.script_id);
+    h = fnv1a64_step(h, script.entry_scene_id);
+
+    for (std::uint8_t s0 = 0u; s0 < 34u; ++s0) {
+        const auto sum = classic_stage_story_summary(s0);
+        const bool expr_ok =
+            is_canonical_story_expression(sum.speaker_expression) &&
+            is_canonical_story_expression(sum.rival_expression);
+        if (!expr_ok) {
+            ++report.invalid_expression_count;
+        }
+        const bool en_ok = !sum.interlude_title.en.empty() && !sum.interlude_line.en.empty();
+        const bool ar_ok = !sum.interlude_title.ar.empty() && !sum.interlude_line.ar.empty();
+        const bool ja_ok = !sum.interlude_title.ja.empty() && !sum.interlude_line.ja.empty();
+        if (!en_ok) ++report.missing_en_count;
+        if (!ar_ok) ++report.missing_ar_count;
+        if (!ja_ok) ++report.missing_ja_count;
+        if (sum.halftime_cutscene_id.has_value()) {
+            ++report.halftime_cutscene_stage_count;
+        }
+        if (expr_ok && en_ok && ar_ok && ja_ok && !sum.default_scene_id.empty()) {
+            ++report.covered_stage_count;
+        }
+        h = fnv1a64_u64(h, sum.stage_one_based);
+        h = fnv1a64_step(h, sum.speaker_expression);
+        h = fnv1a64_step(h, sum.rival_expression);
+        h = fnv1a64_step(h, sum.interlude_title.en);
+    }
+
+    std::unordered_set<std::string_view> branch_targets;
+    report.scene_count = script.scenes.size();
+    for (const auto& sc : script.scenes) {
+        h = fnv1a64_step(h, sc.scene_id);
+        if (!sc.next_scene_id.empty()) {
+            branch_targets.insert(sc.next_scene_id);
+        }
+        for (const auto& ln : sc.lines) {
+            ++report.total_line_count;
+            if (!ln.left_portrait.expression.empty() &&
+                !is_valid_story_expression(ln.left_portrait.expression, true)) {
+                ++report.invalid_expression_count;
+            }
+            if (!ln.right_portrait.expression.empty() &&
+                !is_valid_story_expression(ln.right_portrait.expression, true)) {
+                ++report.invalid_expression_count;
+            }
+            if (ln.body.en.empty()) ++report.missing_en_count;
+            if (ln.body.ar.empty()) ++report.missing_ar_count;
+            if (ln.body.ja.empty()) ++report.missing_ja_count;
+            const bool any_spk = !ln.speaker.en.empty() || !ln.speaker.ar.empty() || !ln.speaker.ja.empty();
+            if (any_spk) {
+                if (ln.speaker.en.empty()) ++report.missing_en_count;
+                if (ln.speaker.ar.empty()) ++report.missing_ar_count;
+                if (ln.speaker.ja.empty()) ++report.missing_ja_count;
+            }
+            for (const auto& ch : ln.choices) {
+                ++report.choice_count;
+                if (!ch.next_scene_id.empty()) {
+                    branch_targets.insert(ch.next_scene_id);
+                }
+                if (ch.label.en.empty()) ++report.missing_en_count;
+                if (ch.label.ar.empty()) ++report.missing_ar_count;
+                if (ch.label.ja.empty()) ++report.missing_ja_count;
+            }
+            h = fnv1a64_step(h, ln.body.en);
+            h = fnv1a64_step(h, ln.left_portrait.expression);
+            h = fnv1a64_step(h, ln.right_portrait.expression);
+        }
+    }
+    report.branch_target_count = branch_targets.size();
+    h = fnv1a64_u64(h, report.scene_count);
+    h = fnv1a64_u64(h, report.total_line_count);
+    h = fnv1a64_u64(h, report.choice_count);
+    h = fnv1a64_u64(h, report.branch_target_count);
+    report.digest = h;
+
+    report.all_checks_passed =
+        report.script_valid &&
+        report.covered_stage_count == report.stage_count &&
+        report.invalid_expression_count == 0u &&
+        report.missing_en_count == 0u &&
+        report.missing_ar_count == 0u &&
+        report.missing_ja_count == 0u;
+    return report;
+}
+
+std::string format_classic_story_self_check_json(const ClassicStorySelfCheckReport& report) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string digest_hex;
+    digest_hex.reserve(16u);
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        digest_hex.push_back(kHex[(report.digest >> static_cast<unsigned>(shift)) & 0xFu]);
+    }
+
+    std::string out;
+    out.reserve(512u);
+    out += "{\"all_checks_passed\":";
+    out += (report.all_checks_passed ? "true" : "false");
+    out += ",\"script_valid\":";
+    out += (report.script_valid ? "true" : "false");
+    out += ",\"script_id\":";
+    append_json_string(report.script_id, out);
+    out += ",\"entry_scene_id\":";
+    append_json_string(report.entry_scene_id, out);
+    out += ",\"stage_count\":";
+    out += std::to_string(report.stage_count);
+    out += ",\"covered_stage_count\":";
+    out += std::to_string(report.covered_stage_count);
+    out += ",\"halftime_cutscene_stage_count\":";
+    out += std::to_string(report.halftime_cutscene_stage_count);
+    out += ",\"scene_count\":";
+    out += std::to_string(report.scene_count);
+    out += ",\"total_line_count\":";
+    out += std::to_string(report.total_line_count);
+    out += ",\"choice_count\":";
+    out += std::to_string(report.choice_count);
+    out += ",\"branch_target_count\":";
+    out += std::to_string(report.branch_target_count);
+    out += ",\"canonical_expressions\":[";
+    for (std::size_t i = 0u; i < kCanonicalStoryExpressions.size(); ++i) {
+        if (i > 0u) out.push_back(',');
+        append_json_string(kCanonicalStoryExpressions[i], out);
+    }
+    out += "],\"invalid_expression_count\":";
+    out += std::to_string(report.invalid_expression_count);
+    out += ",\"missing_en_count\":";
+    out += std::to_string(report.missing_en_count);
+    out += ",\"missing_ar_count\":";
+    out += std::to_string(report.missing_ar_count);
+    out += ",\"missing_ja_count\":";
+    out += std::to_string(report.missing_ja_count);
+    out += ",\"story_digest\":";
+    append_json_string(digest_hex, out);
+    out.push_back('}');
+    return out;
+}
+
 } // namespace captain

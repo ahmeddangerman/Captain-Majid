@@ -141,8 +141,17 @@ inline ClassicRgbaSurface decode_classic_story_portrait_surface(
     const ClassicSpritePackRenderer& renderer = sprite_renderer ? *sprite_renderer : fallback_renderer;
 
     std::string chosen_key;
+    const std::string_view canon_expr = slot.expression.empty()
+        ? std::string_view{}
+        : canonicalize_story_expression(slot.expression);
     if (!slot.portrait_id.empty()) {
-        if (!slot.expression.empty()) {
+        if (!canon_expr.empty()) {
+            const std::string canon_key = "portrait_" + slot.portrait_id + "_" + std::string(canon_expr);
+            if (renderer.has_external_sprite(canon_key) || renderer.has_chr_sprite(canon_key)) {
+                chosen_key = canon_key;
+            }
+        }
+        if (chosen_key.empty() && !slot.expression.empty() && slot.expression != canon_expr) {
             const std::string expr_key = "portrait_" + slot.portrait_id + "_" + slot.expression;
             if (renderer.has_external_sprite(expr_key) || renderer.has_chr_sprite(expr_key)) {
                 chosen_key = expr_key;
@@ -178,15 +187,17 @@ inline ClassicRgbaSurface decode_classic_story_portrait_surface(
 
     // Subtle expression accent bar along bottom inner edge + active/inactive border.
     if (!slot.expression.empty()) {
-        ClassicRgbaColor accent{120, 175, 160, 255};
-        if (slot.expression == "joy" || slot.expression == "smile") {
+        ClassicRgbaColor accent{76, 157, 227, 255};
+        if (canon_expr == "smiling") {
             accent = {250, 206, 95, 255};
-        } else if (slot.expression == "determined" || slot.expression == "angry") {
+        } else if (canon_expr == "determined") {
             accent = {229, 89, 85, 255};
-        } else if (slot.expression == "calm" || slot.expression == "focused") {
-            accent = {76, 157, 227, 255};
-        } else if (slot.expression == "shock") {
+        } else if (canon_expr == "shouting") {
+            accent = {244, 132, 68, 255};
+        } else if (canon_expr == "shocked") {
             accent = {245, 247, 235, 255};
+        } else if (canon_expr == "exhausted") {
+            accent = {164, 132, 204, 255};
         }
         surface.fill_rect(s, dim - 2 * s, dim - 2 * s, s, accent, false);
     }
@@ -261,7 +272,7 @@ inline ClassicStoryScript build_default_classic_story_script() {
 
         ClassicDialogueLine line0{};
         line0.left_portrait = {"tsubasa", "determined", false};
-        line0.right_portrait = {"misaki", "focused", true};
+        line0.right_portrait = {"misaki", "neutral", true};
         line0.active_slot = ClassicPortraitSlot::left;
         line0.speaker = {
             "Tsubasa Ozora",
@@ -276,7 +287,7 @@ inline ClassicStoryScript build_default_classic_story_script() {
 
         ClassicDialogueLine line1{};
         line1.left_portrait = {"tsubasa", "determined", false};
-        line1.right_portrait = {"misaki", "smile", true};
+        line1.right_portrait = {"misaki", "smiling", true};
         line1.active_slot = ClassicPortraitSlot::right;
         line1.speaker = {
             "Taro Misaki",
@@ -303,7 +314,7 @@ inline ClassicStoryScript build_default_classic_story_script() {
         scene.skippable = true;
 
         ClassicDialogueLine line0{};
-        line0.left_portrait = {"misugi", "calm", false};
+        line0.left_portrait = {"misugi", "neutral", false};
         line0.active_slot = ClassicPortraitSlot::left;
         line0.speaker = {
             "Jun Misugi",
@@ -328,7 +339,7 @@ inline ClassicStoryScript build_default_classic_story_script() {
         scene.skippable = true;
 
         ClassicDialogueLine line0{};
-        line0.left_portrait = {"tsubasa", "joy", false};
+        line0.left_portrait = {"tsubasa", "shouting", false};
         line0.active_slot = ClassicPortraitSlot::left;
         line0.screen_flash = true;
         line0.shake_frames = 8;
@@ -437,19 +448,7 @@ public:
         if (!find_story_scene(script_, target)) {
             return false;
         }
-        ClassicDialogueLayoutConfig layout{};
-        layout.max_columns = 44;
-        layout.max_lines_per_page = 3;
-        ClassicTypewriterConfig tw{};
-        tw.chars_per_tick = 1;
-        tw.fast_forward_multiplier = 3;
-        runner_.emplace(script_, ClassicLanguage::english, layout, tw);
-        runner_->reset(target);
-        auto_wait_ticks_ = 0;
-        last_revealed_glyphs_ = runner_->state().revealed_glyphs;
-        last_fx_scene_id_.clear();
-        last_fx_line_index_ = static_cast<std::size_t>(-1);
-        arm_line_fx_if_changed();
+        activate_runner(script_, target);
         return true;
     }
 
@@ -458,6 +457,21 @@ public:
         if (!start_scene(script_.entry_scene_id) && !script_.scenes.empty()) {
             (void)start_scene(script_.scenes.front().scene_id);
         }
+    }
+
+    bool start_stage_interlude(std::uint8_t stage0) {
+        if (stage0 >= 34u) {
+            return false;
+        }
+        ClassicStoryScene scene = build_classic_stage_interlude_scene(stage0);
+        ClassicStoryScript stage_script{};
+        stage_script.format_version = 1u;
+        stage_script.script_id = "classic_stage_interlude";
+        stage_script.entry_scene_id = scene.scene_id;
+        stage_script.scenes.push_back(std::move(scene));
+        story_enabled_ = true;
+        activate_runner(std::move(stage_script), std::nullopt);
+        return true;
     }
 
     void trigger_screen_fx(std::uint16_t flash_frames, std::uint16_t shake_frames) noexcept {
@@ -746,6 +760,22 @@ public:
     const ClassicEventTriggerGraph& trigger_graph() const noexcept { return trigger_graph_; }
 
 private:
+    void activate_runner(ClassicStoryScript script_to_run, std::optional<std::string_view> target_scene) {
+        ClassicDialogueLayoutConfig layout{};
+        layout.max_columns = 44;
+        layout.max_lines_per_page = 3;
+        ClassicTypewriterConfig tw{};
+        tw.chars_per_tick = 1;
+        tw.fast_forward_multiplier = 3;
+        runner_.emplace(std::move(script_to_run), ClassicLanguage::english, layout, tw);
+        runner_->reset(target_scene);
+        auto_wait_ticks_ = 0;
+        last_revealed_glyphs_ = runner_->state().revealed_glyphs;
+        last_fx_scene_id_.clear();
+        last_fx_line_index_ = static_cast<std::size_t>(-1);
+        arm_line_fx_if_changed();
+    }
+
     void arm_line_fx_if_changed() {
         if (!active()) {
             return;

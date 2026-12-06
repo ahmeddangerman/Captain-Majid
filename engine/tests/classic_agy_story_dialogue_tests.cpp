@@ -999,6 +999,114 @@ void test_sprint15_wave_b_long_ar_ja_en_wrap_shaping_and_pagination() {
     CHECK(visual.find("10") != std::string::npos);
 }
 
+void test_sprint15_wave_d_34_stages_expressions_and_story_self_check() {
+    // 1. Canonical expression validation & legacy alias normalization
+    for (const auto expr : captain::kCanonicalStoryExpressions) {
+        CHECK(captain::is_canonical_story_expression(expr));
+        CHECK(captain::is_valid_story_expression(expr, false));
+        CHECK(captain::canonicalize_story_expression(expr) == expr);
+    }
+    CHECK(!captain::is_canonical_story_expression("focused"));
+    CHECK(captain::is_valid_story_expression("focused", true));
+    CHECK(captain::canonicalize_story_expression("focused") == "neutral");
+    CHECK(captain::canonicalize_story_expression("calm") == "neutral");
+    CHECK(captain::canonicalize_story_expression("smile") == "smiling");
+    CHECK(captain::canonicalize_story_expression("joy") == "smiling");
+    CHECK(captain::canonicalize_story_expression("shock") == "shocked");
+    CHECK(captain::canonicalize_story_expression("angry") == "shouting");
+    CHECK(captain::canonicalize_story_expression("intense") == "determined");
+    CHECK(captain::canonicalize_story_expression("tired") == "exhausted");
+    CHECK(!captain::is_valid_story_expression("bogus_expr", true));
+
+    // 2. All 34 stages (0..33 -> 1..34): trilingual non-empty, canonical expressions, distinct titles
+    std::array<bool, 6> expr_seen{};
+    int ht_count = 0;
+    for (std::uint8_t s0 = 0u; s0 < 34u; ++s0) {
+        const auto sum = captain::classic_stage_story_summary(s0);
+        CHECK(sum.stage_one_based == static_cast<std::uint8_t>(s0 + 1u));
+        CHECK(!sum.default_scene_id.empty());
+        CHECK(!sum.interlude_title.en.empty() && !sum.interlude_title.ar.empty() && !sum.interlude_title.ja.empty());
+        CHECK(!sum.interlude_line.en.empty() && !sum.interlude_line.ar.empty() && !sum.interlude_line.ja.empty());
+        CHECK(captain::is_canonical_story_expression(sum.speaker_expression));
+        CHECK(captain::is_canonical_story_expression(sum.rival_expression));
+        for (std::size_t idx = 0u; idx < captain::kCanonicalStoryExpressions.size(); ++idx) {
+            if (sum.speaker_expression == captain::kCanonicalStoryExpressions[idx] ||
+                sum.rival_expression == captain::kCanonicalStoryExpressions[idx]) {
+                expr_seen[idx] = true;
+            }
+        }
+        if (s0 == 9u) {
+            CHECK(sum.halftime_cutscene_id == 10u);
+            ++ht_count;
+        } else if (s0 == 32u) {
+            CHECK(sum.halftime_cutscene_id == 33u);
+            ++ht_count;
+        } else {
+            CHECK(!sum.halftime_cutscene_id.has_value());
+        }
+    }
+    CHECK(ht_count == 2);
+    for (bool seen : expr_seen) {
+        CHECK(seen);
+    }
+    CHECK_THROWS(captain::classic_stage_story_summary(34u));
+
+    // 3. Stage interlude runner + portrait expression accent coverage across all 6 canonical keys
+    captain::ClassicHostStoryController story{};
+    for (const std::uint8_t s0 : {std::uint8_t{0u}, std::uint8_t{9u}, std::uint8_t{21u}, std::uint8_t{32u}, std::uint8_t{33u}}) {
+        CHECK(story.start_stage_interlude(s0));
+        CHECK(story.active());
+        story.set_speed_mode(captain::ClassicDialogueSpeedMode::instant);
+        story.tick();
+        const auto ar_box = story.current_box_view(captain::ClassicLanguage::arabic);
+        CHECK(ar_box.active && ar_box.right_to_left);
+        CHECK(!ar_box.speaker.empty() && !ar_box.body_with_indicator.empty());
+        story.confirm();
+        CHECK(story.active());
+        story.tick();
+        story.confirm();
+        CHECK(!story.active());
+    }
+    CHECK(!story.start_stage_interlude(34u));
+
+    for (const auto expr : captain::kCanonicalStoryExpressions) {
+        captain::ClassicStoryPortraitSlotView slot{};
+        slot.visible = true;
+        slot.active = true;
+        slot.actor_id = 10u;
+        slot.portrait_id = "tsubasa";
+        slot.expression = std::string(expr);
+        const auto surf = story.render_portrait_surface(slot, captain::ClassicPixelFormat::rgba8888, 1);
+        CHECK(surf.width == 24 && surf.height == 24);
+    }
+
+    // 4. Story self-check JSON determinism + negative validation checks
+    const auto rep1 = captain::run_classic_story_self_check(story.script());
+    const auto rep2 = captain::run_classic_story_self_check(story.script());
+    CHECK(rep1.all_checks_passed && rep1.script_valid);
+    CHECK(rep1.stage_count == 34u && rep1.covered_stage_count == 34u);
+    CHECK(rep1.halftime_cutscene_stage_count == 2u);
+    CHECK(rep1.scene_count == 3u && rep1.total_line_count == 4u);
+    CHECK(rep1.invalid_expression_count == 0u);
+    CHECK(rep1.missing_en_count == 0u && rep1.missing_ar_count == 0u && rep1.missing_ja_count == 0u);
+    CHECK(rep1.digest == rep2.digest);
+    const std::string j1 = captain::format_classic_story_self_check_json(rep1);
+    const std::string j2 = captain::format_classic_story_self_check_json(rep2);
+    CHECK(j1 == j2);
+    CHECK(j1.find("\"all_checks_passed\":true") != std::string::npos);
+    CHECK(j1.find("\"covered_stage_count\":34") != std::string::npos);
+    CHECK(j1.find("\"canonical_expressions\":[\"neutral\",\"determined\",\"shocked\",\"shouting\",\"smiling\",\"exhausted\"]") != std::string::npos);
+
+    auto sample = make_sample_script();
+    const auto sample_rep = captain::run_classic_story_self_check(sample);
+    CHECK(sample_rep.choice_count == 2u && sample_rep.branch_target_count == 3u);
+    CHECK(sample_rep.missing_ar_count == 1u); // line1 intentionally has empty AR speaker in make_sample_script()
+
+    sample.scenes[0].lines[0].left_portrait.expression = "bogus_expr";
+    const auto bad_expr_rep = captain::run_classic_story_self_check(sample);
+    CHECK(!bad_expr_rep.all_checks_passed && bad_expr_rep.invalid_expression_count == 1u);
+}
+
 } // namespace
 
 int main() {
@@ -1014,6 +1122,7 @@ int main() {
     test_host_story_controller_rtl_and_triggers();
     test_story_portraits_rtl_mirror_and_screen_fx();
     test_sprint15_wave_b_long_ar_ja_en_wrap_shaping_and_pagination();
+    test_sprint15_wave_d_34_stages_expressions_and_story_self_check();
 
     if (g_failures > 0) {
         std::cerr << "classic_agy_story_dialogue_tests: " << g_failures
@@ -1021,6 +1130,6 @@ int main() {
         return 1;
     }
     std::cout << "classic_agy_story_dialogue_tests: all " << g_assertions
-              << " assertions passed across 12 test groups.\n";
+              << " assertions passed across 13 test groups.\n";
     return 0;
 }

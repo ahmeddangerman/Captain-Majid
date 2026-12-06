@@ -3958,6 +3958,45 @@ public:
         trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
     }
 
+    void notify_story_auto_toggled(bool enabled, ClassicLanguage lang) {
+        std::wstring msg(enabled
+            ? extras_pick(
+                lang,
+                L"Story Auto-Next: On (F4)",
+                L"\u062A\u0642\u062F\u0645 \u0627\u0644\u0642\u0635\u0629 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A: \u0645\u0641\u0639\u0651\u0644 (F4)",
+                L"\u30B9\u30C8\u30FC\u30EA\u30FC\u81EA\u52D5\u9001\u308A: ON (F4)")
+            : extras_pick(
+                lang,
+                L"Story Auto-Next: Manual (F4)",
+                L"\u062A\u0642\u062F\u0645 \u0627\u0644\u0642\u0635\u0629: \u064A\u062F\u0648\u064A (F4)",
+                L"\u30B9\u30C8\u30FC\u30EA\u30FC\u81EA\u52D5\u9001\u308A: \u624B\u52D5 (F4)"));
+        trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
+    }
+
+    void notify_story_speed_changed(ClassicDialogueSpeedMode mode, ClassicLanguage lang) {
+        const std::wstring max_lbl(extras_pick(
+            lang, L"MAX", L"\u0641\u0648\u0631\u064A", L"\u6700\u901F"));
+        const std::wstring tag = mode == ClassicDialogueSpeedMode::instant
+            ? max_lbl
+            : mode == ClassicDialogueSpeedMode::fast_2x ? L"2x" : L"1x";
+        const std::wstring wtag = (is_classic_rtl(lang) && mode != ClassicDialogueSpeedMode::instant)
+            ? (L"\u202A" + tag + L"\u202C") : tag;
+        std::wstring msg;
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            msg = L"\u0633\u0631\u0639\u0629 \u0627\u0644\u062D\u0648\u0627\u0631: " + wtag;
+            break;
+        case ClassicLanguage::japanese:
+            msg = L"\u30E1\u30C3\u30BB\u30FC\u30B8\u901F\u5EA6: " + wtag;
+            break;
+        case ClassicLanguage::english:
+        default:
+            msg = L"Dialogue Speed: " + wtag;
+            break;
+        }
+        trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
+    }
+
     ClassicCarrierStatusCard build_carrier_status_card(
         const MatchRuntimeState& state,
         ClassicLanguage lang) const {
@@ -8594,6 +8633,12 @@ inline ClassicStoryCutsceneView ClassicHostOfflineExtras::build_story_cutscene_v
     }
     }
 
+    const auto stage_sum = classic_stage_story_summary(stg0);
+    if (!is_halftime_scene && stg0 > 0u &&
+        (chosen_scene == nullptr || chosen_scene->provenance != ClassicStoryProvenance::custom_script)) {
+        out.scene_caption = classic_story_utf8_to_wide(pick_tri(stage_sum.interlude_title));
+    }
+
     ClassicStoryPortraitSlotView p_port{};
     p_port.visible = true;
     p_port.active = !speaker_right_slot;
@@ -8602,8 +8647,8 @@ inline ClassicStoryCutsceneView ClassicHostOfflineExtras::build_story_cutscene_v
         ? chosen_line->left_portrait.portrait_id
         : ("actor_" + std::to_string(static_cast<unsigned>(player_actor)));
     p_port.expression = (chosen_line && !chosen_line->left_portrait.expression.empty())
-        ? chosen_line->left_portrait.expression
-        : std::string("determined");
+        ? std::string(canonicalize_story_expression(chosen_line->left_portrait.expression))
+        : std::string(stage_sum.speaker_expression);
     p_port.team_id = 0u;
     p_port.away_kit = false;
     p_port.mirror_horizontal = rtl;
@@ -8616,8 +8661,8 @@ inline ClassicStoryCutsceneView ClassicHostOfflineExtras::build_story_cutscene_v
         ? chosen_line->right_portrait.portrait_id
         : ("actor_" + std::to_string(static_cast<unsigned>(rival_actor)));
     r_port.expression = (chosen_line && !chosen_line->right_portrait.expression.empty())
-        ? chosen_line->right_portrait.expression
-        : std::string("focused");
+        ? std::string(canonicalize_story_expression(chosen_line->right_portrait.expression))
+        : std::string(stage_sum.rival_expression);
     r_port.team_id = away_kit_team;
     r_port.away_kit = (rival_actor != 2u); // Misaki (type 2) stays in home kit; away rivals use away kit
     r_port.mirror_horizontal = !rtl;
@@ -10465,6 +10510,78 @@ inline ClassicPasswordOverlayView classic_build_password_overlay_view(
         L"\u0627\u0643\u062A\u0628 \u202A18\u202C \u0631\u0645\u0632\u0627\u064B \u00B7 \u062D\u0630\u0641 \u00B7 \u0646\u0633\u062E/\u0644\u0635\u0642 \u00B7 \u0625\u062F\u062E\u0627\u0644 \u062A\u0623\u0643\u064A\u062F \u00B7 Esc \u0625\u063A\u0644\u0627\u0642",
         L"0-9 A-Z a-z + / \u5165\u529B \u00B7 Backspace \u00B7 Ctrl+C/V \u00B7 Enter \u6C7A\u5B9A \u00B7 Esc \u9589\u3058\u308B"));
     return out;
+}
+
+enum class ClassicStoryActionInput : std::uint8_t {
+    confirm = 0u,
+    skip_scene = 1u,
+    skip_all = 2u,
+    toggle_auto = 3u,
+    cycle_speed = 4u,
+    choice_prev = 5u,
+    choice_next = 6u
+};
+
+inline bool dispatch_classic_story_input(
+    ClassicHostStoryController& story,
+    ClassicHostOfflineExtras& extras,
+    ClassicAudioMixer& mixer,
+    ClassicHostAudioEngine* host_audio,
+    ClassicStoryActionInput action,
+    ClassicLanguage lang) {
+    switch (action) {
+    case ClassicStoryActionInput::toggle_auto:
+        story.toggle_auto_next();
+        if (story.active() || extras.preview_story_cutscene()) {
+            extras.notify_story_auto_toggled(story.auto_next(), lang);
+        }
+        ClassicAudioEventRouter::play_menu_cursor(mixer, host_audio);
+        return true;
+    case ClassicStoryActionInput::cycle_speed:
+        if (!story.active()) {
+            return false;
+        }
+        story.cycle_speed_mode();
+        extras.notify_story_speed_changed(story.speed_mode(), lang);
+        ClassicAudioEventRouter::play_menu_cursor(mixer, host_audio);
+        return true;
+    case ClassicStoryActionInput::confirm:
+        if (!story.active()) {
+            return false;
+        }
+        story.confirm();
+        ClassicAudioEventRouter::play_menu_confirm(mixer, host_audio);
+        return true;
+    case ClassicStoryActionInput::skip_scene:
+        if (!story.active()) {
+            return false;
+        }
+        (void)story.skip_scene();
+        ClassicAudioEventRouter::play_menu_cancel(mixer, host_audio);
+        return true;
+    case ClassicStoryActionInput::skip_all:
+        if (!story.active()) {
+            return false;
+        }
+        (void)story.skip_all();
+        ClassicAudioEventRouter::play_menu_cancel(mixer, host_audio);
+        return true;
+    case ClassicStoryActionInput::choice_prev:
+        if (!story.active()) {
+            return false;
+        }
+        story.move_choice(-1);
+        ClassicAudioEventRouter::play_menu_cursor(mixer, host_audio);
+        return true;
+    case ClassicStoryActionInput::choice_next:
+        if (!story.active()) {
+            return false;
+        }
+        story.move_choice(1);
+        ClassicAudioEventRouter::play_menu_cursor(mixer, host_audio);
+        return true;
+    }
+    return false;
 }
 
 } // namespace captain
