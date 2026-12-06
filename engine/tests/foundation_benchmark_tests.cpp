@@ -388,8 +388,9 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
           showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl" &&
           showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 6u &&
           showcase_snap->lighting_schedule.enabled && showcase_snap->lighting_schedule.count == 4u &&
-          showcase_snap->particle_emitters.count == 2u,
-        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 6 boss_events.json rules, 4 lighting_schedule keyframes, and 2 particle_emitters");
+          showcase_snap->particle_emitters.count == 2u &&
+          showcase_snap->pitch_zones.count == 2u,
+        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 6 boss_events.json rules, 4 lighting_schedule keyframes, 2 particle_emitters, and 2 pitch_zones");
 
     auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
     auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
@@ -403,6 +404,7 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
               showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 6u,
         "benchmark loads all 6 boss_events.json rules cleanly");
     boss_dispatcher->set_emitter_profiles(showcase_snap->particle_emitters);
+    boss_dispatcher->set_pitch_zones(showcase_snap->pitch_zones);
 
     auto state_kick = std::make_unique<MatchRuntimeState>();
     auto state_shot = std::make_unique<MatchRuntimeState>();
@@ -456,13 +458,17 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
             bus->last_step_events_data(), kick_ev, 0u, *ecs, kBallEntityId, true);
     }
 
-    // Also reserve transient point light / spotlight entities with a quick goal step warmup.
+    // Also reserve transient point light / spotlight / pitch zone emitter entities with warmup.
     state_goal->last_sequence = 20u;
     const std::size_t goal_ev = bus->observe_step(*state_goal, step, true);
     ecs->sync_from_simulation(*state_goal, step.events, 1.0f / 60.0f, true);
     ecs->apply_sim_presentation_events(bus->last_step_events_data(), goal_ev, true);
     (void)boss_dispatcher->evaluate_events(
         bus->last_step_events_data(), goal_ev, 0u, *ecs, kBallEntityId, true);
+    (void)boss_dispatcher->evaluate_pitch_zones(210u, 120u, 9u, *ecs, kBallEntityId, true);
+    (void)boss_dispatcher->evaluate_pitch_zones(128u, 120u, 0u, *ecs, kBallEntityId, true);
+    (void)boss_dispatcher->evaluate_pitch_zones(40u, 40u, 0u, *ecs, kBallEntityId, true);
+    (void)ecs->apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true);
     boss_dispatcher->reset();
 
     // Clear active particles & rings back to 0 count (preserving pre-reserved heap buffers)
@@ -471,13 +477,20 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     ecs->shockwave_rings().clear();
 
     // Run 10,000 consecutive steady-state frames: MemoryArena + SimPresentationEventBus +
-    // PresentationEcsWorld + SpotLight2D + ShockwaveRing + RenderCommandList + ArenaBudgetSnapshot.
+    // PresentationEcsWorld + WeatherCrossFade + PitchTriggerZone + SpotLight2D +
+    // ShockwaveRing + RenderCommandList + ArenaBudgetSnapshot.
     g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
     g_track_thread_heap_allocs = true;
 
     std::size_t total_commands = 0u;
     for (std::uint64_t frame = 1u; frame <= 10000u; ++frame) {
         scratch->begin_frame();
+        if (frame % 1000u == 0u) {
+            const StadiumWeatherKind next_w = ((frame / 1000u) % 2u == 0u)
+                ? StadiumWeatherKind::stadium_snow
+                : StadiumWeatherKind::golden_overdrive;
+            (void)ecs->apply_weather_effect(next_w, 1.0f, true);
+        }
 
         const std::uint64_t mod = frame % 3u;
         MatchRuntimeState* active =
@@ -493,8 +506,16 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         if (ev_cnt > 0u) {
             ecs->apply_sim_presentation_events(bus->last_step_events_data(), ev_cnt, true);
         }
-        const std::size_t boss_hits = boss_dispatcher->evaluate_events(
+        const std::size_t rule_hits = boss_dispatcher->evaluate_events(
             bus->last_step_events_data(), ev_cnt, 0u, *ecs, kBallEntityId, true);
+        const std::size_t zone_hits = boss_dispatcher->evaluate_pitch_zones(
+            static_cast<std::uint8_t>((frame % 180u) + 40u),
+            120u,
+            9u,
+            *ecs,
+            kBallEntityId,
+            true);
+        const std::size_t boss_hits = rule_hits + zone_hits;
 
         bool has_major = false;
         for (std::size_t ei = 0u; ei < ev_cnt; ++ei) {
@@ -683,7 +704,7 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
     cfg.supervisory_port = static_cast<std::uint16_t>(0u);
     check(rt->initialize(cfg), "runtime initializes for Sprint 4 Original lockout invariant");
 
-    // 1. All 8 read-only introspection RPCs remain permitted when original_rules_locked == true.
+    // 1. All 9 read-only introspection RPCs remain permitted when original_rules_locked == true.
     const char* readonly_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}",
@@ -692,16 +713,17 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"inspect_ecs_entities\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_active_shader_uniforms\",\"params\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"list_emitter_profiles\",\"params\":{}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"list_emitter_profiles\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"list_pitch_zones\",\"params\":{}}"
     };
     for (const char* req : readonly_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
         check(resp.find("\"result\":") != std::string::npos &&
               resp.find("\"error\":") == std::string::npos,
-            "all 8 read-only introspection RPCs succeed in Classic Original mode");
+            "all 9 read-only introspection RPCs succeed in Classic Original mode");
     }
 
-    // 2. All 15 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
+    // 2. All 17 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
     const char* mutation_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_environment_lighting\",\"params\":{\"flash_alpha\":0.5}}",
         "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"spawn_point_light\",\"params\":{\"x\":100,\"y\":100}}",
@@ -717,7 +739,9 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"trigger_boss_moment\",\"params\":{\"archetype\":\"overdrive_aura\"}}",
         "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.2}}",
         "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"clear_camera_override\",\"params\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"reset_fx_scene\",\"params\":{}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"reset_fx_scene\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"box\",\"min_x\":196,\"max_x\":248,\"min_y\":64,\"max_y\":176,\"archetype\":\"floodlight_surge\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"clear_pitch_zones\",\"params\":{}}"
     };
     for (const char* req : mutation_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
@@ -725,15 +749,27 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
             "every Rebirth mutation RPC locks out cleanly with -32001 in Classic Original mode");
     }
 
-    // 3. Stepping dramatic goal celebration in Original emits 0 FX, 0 sim events, 0 replay keyframes, 0 pulse.
+    // 3. Stepping dramatic goal celebration + ball inside pitch center in Original emits 0 FX, 0 sim events, 0 triggers, 0 pulse.
+    agy::PitchTriggerZone center_zone{};
+    std::memcpy(center_zone.id.data(), "orig_center", 12u);
+    center_zone.min_x = 0u;
+    center_zone.max_x = 255u;
+    center_zone.min_y = 0u;
+    center_zone.max_y = 255u;
+    center_zone.archetype = agy::BossMomentArchetype::overdrive_aura;
+    check(rt->boss_event_dispatcher().upsert_pitch_zone(center_zone), "seed Original bypass zone");
     auto state = std::make_unique<MatchRuntimeState>();
     state->last_sequence = 77u;
     state->session.phase = FieldSessionPhase::goal_celebration_pending;
+    state->session.current.field.ball_x = 128u;
+    state->session.current.field.ball_y = 120u;
+    state->session.current.field.ball_owner = 9u;
     state->session.score = MatchScoreContext{1u, 0u, 0u};
     auto step = std::make_unique<MatchStepResult>();
     rt->consume_match_step(*state, *step, nullptr, true, 1.0f / 60.0f, true);
     const EnvironmentLightingState orig_env = rt->ecs().active_environment_lighting();
     check(rt->sim_event_bus().summary().total_emitted == 0u &&
+          rt->boss_event_dispatcher().telemetry().triggers_fired == 0u &&
           rt->replay_fx_recorder().total_recorded() == 0u &&
           rt->ecs().particles().size() == 0u &&
           rt->ecs().spot_lights().size() == 0u &&

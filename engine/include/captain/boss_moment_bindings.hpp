@@ -573,6 +573,7 @@ inline bool apply_boss_moment_archetype(
 }
 
 inline constexpr std::size_t kMaxBossEventRules = 16u;
+inline constexpr std::size_t kMaxPitchTriggerZones = 8u;
 
 struct BossEventRule {
     SimPresentationEventKind event_kind = SimPresentationEventKind::special_shot_launch;
@@ -584,6 +585,50 @@ struct BossEventRule {
     float camera_trauma_boost = 0.0f;
     bool enabled = true;
     std::array<char, 48> emitter_id{};
+};
+
+struct PitchTriggerZone {
+    std::array<char, 48> id{};
+    std::uint8_t min_x = 0u;
+    std::uint8_t max_x = 255u;
+    std::uint8_t min_y = 0u;
+    std::uint8_t max_y = 255u;
+    bool require_possession = false;
+    std::uint32_t cooldown_frames = 0u;
+    BossMomentArchetype archetype = BossMomentArchetype::overdrive_aura;
+    std::array<char, 48> emitter_id{};
+    bool enabled = true;
+};
+
+struct PitchTriggerZoneTable {
+    std::array<PitchTriggerZone, kMaxPitchTriggerZones> zones{};
+    std::size_t count = 0u;
+
+    const PitchTriggerZone* find_by_id(std::string_view target_id) const noexcept {
+        if (target_id.empty()) {
+            return nullptr;
+        }
+        const std::size_t n = (std::min)(count, kMaxPitchTriggerZones);
+        for (std::size_t i = 0u; i < n; ++i) {
+            if (std::string_view(zones[i].id.data()) == target_id) {
+                return &zones[i];
+            }
+        }
+        return nullptr;
+    }
+
+    std::optional<std::size_t> find_index(std::string_view target_id) const noexcept {
+        if (target_id.empty()) {
+            return std::nullopt;
+        }
+        const std::size_t n = (std::min)(count, kMaxPitchTriggerZones);
+        for (std::size_t i = 0u; i < n; ++i) {
+            if (std::string_view(zones[i].id.data()) == target_id) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    }
 };
 
 struct BossScriptHooksTelemetry {
@@ -603,7 +648,10 @@ public:
     void reset() noexcept {
         last_fired_frame_.fill(0u);
         fired_this_half_.fill(0u);
+        zone_last_fired_frame_.fill(0u);
+        zone_inside_.fill(0u);
         frame_counter_ = 0u;
+        zone_frame_counter_ = 0u;
         triggers_fired_ = 0u;
         last_period_bucket_ = 0u;
         has_last_trigger_ = false;
@@ -617,6 +665,45 @@ public:
         emitter_profiles_ = ParticleEmitterProfileTable{};
         reset();
     }
+
+    void clear_pitch_zones() noexcept {
+        pitch_zones_ = PitchTriggerZoneTable{};
+        zone_last_fired_frame_.fill(0u);
+        zone_inside_.fill(0u);
+        zone_frame_counter_ = 0u;
+    }
+
+    void set_pitch_zones(const PitchTriggerZoneTable& table) noexcept {
+        clear_pitch_zones();
+        pitch_zones_ = table;
+        if (pitch_zones_.count > kMaxPitchTriggerZones) {
+            pitch_zones_.count = kMaxPitchTriggerZones;
+        }
+    }
+
+    bool upsert_pitch_zone(const PitchTriggerZone& zone) noexcept {
+        const std::string_view zid(zone.id.data());
+        if (zid.empty()) {
+            return false;
+        }
+        if (const auto existing = pitch_zones_.find_index(zid)) {
+            pitch_zones_.zones[*existing] = zone;
+            zone_last_fired_frame_[*existing] = 0u;
+            zone_inside_[*existing] = 0u;
+            return true;
+        }
+        if (pitch_zones_.count >= kMaxPitchTriggerZones) {
+            return false;
+        }
+        const std::size_t idx = pitch_zones_.count;
+        pitch_zones_.zones[idx] = zone;
+        zone_last_fired_frame_[idx] = 0u;
+        zone_inside_[idx] = 0u;
+        ++pitch_zones_.count;
+        return true;
+    }
+
+    const PitchTriggerZoneTable& pitch_zones() const noexcept { return pitch_zones_; }
 
     void set_emitter_profiles(const ParticleEmitterProfileTable& profiles) noexcept {
         emitter_profiles_ = profiles;
@@ -720,41 +807,17 @@ public:
                     continue;
                 }
 
-                const BossMomentArchetypePreset preset = builtin_boss_moment_archetype(rule.archetype);
-                const StadiumWeatherKind effective_weather =
-                    (rule.weather_override != StadiumWeatherKind::clear)
-                        ? rule.weather_override
-                        : preset.weather;
-                const float effective_weather_intensity =
-                    (rule.weather_override != StadiumWeatherKind::clear)
-                        ? 1.0f
-                        : preset.weather_intensity;
-                if (effective_weather != StadiumWeatherKind::clear) {
-                    (void)ecs.apply_weather_effect(effective_weather, effective_weather_intensity, true);
-                }
-                if (apply_boss_moment_outputs(preset.presentation, ecs, target_entity, true)) {
-                    if (out_banner != nullptr) {
-                        *out_banner = preset.banner;
-                    }
-                    if (rule.camera_trauma_boost > 0.0f) {
-                        CameraImpulse cam = ecs.active_camera_impulse();
-                        cam.trauma = (std::min)(1.0f, cam.trauma + rule.camera_trauma_boost);
-                        ecs.camera_impulses().upsert(kCameraEntityId, cam);
-                    }
-                    if (rule.emitter_id[0] != '\0') {
-                        if (const ParticleEmitterProfile* prof =
-                                emitter_profiles_.find_by_id(std::string_view(rule.emitter_id.data()))) {
-                            const auto tx = ecs.transforms().read(target_entity);
-                            const float ox = tx.has_value() ? tx->x : ev.canvas_x;
-                            const float oy = tx.has_value() ? tx->y : ev.canvas_y;
-                            ecs.spawn_particle_profile_burst(ox, oy, *prof, true);
-                            if (prof->emit_rate > 0.0f) {
-                                const ParticleEmitter2D em = make_particle_emitter_from_profile(*prof);
-                                ecs.emitters().upsert(
-                                    kBossEventEmitterEntityBase + static_cast<EntityId>(r), em);
-                            }
-                        }
-                    }
+                if (apply_triggered_boss_presentation(
+                        rule.archetype,
+                        rule.weather_override,
+                        rule.camera_trauma_boost,
+                        rule.emitter_id.data(),
+                        kBossEventEmitterEntityBase + static_cast<EntityId>(r),
+                        ev.canvas_x,
+                        ev.canvas_y,
+                        ecs,
+                        target_entity,
+                        out_banner)) {
                     last_fired_frame_[r] = frame_counter_;
                     if (rule.once_per_half) {
                         fired_this_half_[r] = 1u;
@@ -765,6 +828,68 @@ public:
                     last_archetype_ = rule.archetype;
                     last_event_kind_ = ev.kind;
                 }
+            }
+        }
+        return triggered_this_step;
+    }
+
+    // Evaluates spatial NES 0..255 pitch trigger zones on ball/carrier entry.
+    // Strictly bypassed with 0 triggers and 0 ECS mutations when allow_rebirth_fx == false.
+    std::size_t evaluate_pitch_zones(
+        std::uint8_t ball_x,
+        std::uint8_t ball_y,
+        std::uint8_t ball_owner,
+        PresentationEcsWorld& ecs,
+        EntityId default_target_entity,
+        bool allow_rebirth_fx,
+        BossMomentBannerText* out_banner = nullptr) noexcept {
+        ++zone_frame_counter_;
+        if (!allow_rebirth_fx || pitch_zones_.count == 0u) {
+            return 0u;
+        }
+        const bool has_possession = (ball_owner >= 1u && ball_owner <= 21u);
+        const EntityId target_entity = has_possession
+            ? (kFieldPlayerEntityBase + static_cast<EntityId>(ball_owner))
+            : (default_target_entity != kInvalidEntityId ? default_target_entity : kBallEntityId);
+        const float fx_x = static_cast<float>(ball_x);
+        const float fx_y = static_cast<float>(ball_y);
+
+        std::size_t triggered_this_step = 0u;
+        const std::size_t zcount = (std::min)(pitch_zones_.count, kMaxPitchTriggerZones);
+        for (std::size_t z = 0u; z < zcount; ++z) {
+            const PitchTriggerZone& zone = pitch_zones_.zones[z];
+            const bool inside_box =
+                (ball_x >= zone.min_x && ball_x <= zone.max_x &&
+                 ball_y >= zone.min_y && ball_y <= zone.max_y);
+            const bool qualifies =
+                zone.enabled && inside_box && (!zone.require_possession || has_possession);
+            const bool was_inside = (zone_inside_[z] != 0u);
+            zone_inside_[z] = qualifies ? 1u : 0u;
+            if (!qualifies || was_inside) {
+                continue;
+            }
+            if (zone.cooldown_frames > 0u &&
+                zone_last_fired_frame_[z] != 0u &&
+                (zone_frame_counter_ - zone_last_fired_frame_[z]) <
+                    static_cast<std::uint64_t>(zone.cooldown_frames)) {
+                continue;
+            }
+            if (apply_triggered_boss_presentation(
+                    zone.archetype,
+                    StadiumWeatherKind::clear,
+                    0.0f,
+                    zone.emitter_id.data(),
+                    kBossEventEmitterEntityBase + static_cast<EntityId>(kMaxBossEventRules + z),
+                    fx_x,
+                    fx_y,
+                    ecs,
+                    target_entity,
+                    out_banner)) {
+                zone_last_fired_frame_[z] = zone_frame_counter_;
+                ++triggers_fired_;
+                ++triggered_this_step;
+                has_last_trigger_ = true;
+                last_archetype_ = zone.archetype;
             }
         }
         return triggered_this_step;
@@ -785,6 +910,60 @@ public:
     const std::array<BossEventRule, kMaxBossEventRules>& rules() const noexcept { return rules_; }
 
 private:
+    bool apply_triggered_boss_presentation(
+        BossMomentArchetype archetype,
+        StadiumWeatherKind weather_override,
+        float camera_trauma_boost,
+        const char* emitter_id_cstr,
+        EntityId emitter_slot_entity,
+        float fallback_x,
+        float fallback_y,
+        PresentationEcsWorld& ecs,
+        EntityId target_entity,
+        BossMomentBannerText* out_banner) noexcept {
+        const BossMomentArchetypePreset preset = builtin_boss_moment_archetype(archetype);
+        const StadiumWeatherKind effective_weather =
+            (weather_override != StadiumWeatherKind::clear)
+                ? weather_override
+                : preset.weather;
+        const float effective_weather_intensity =
+            (weather_override != StadiumWeatherKind::clear)
+                ? 1.0f
+                : preset.weather_intensity;
+        if (effective_weather != StadiumWeatherKind::clear) {
+            (void)ecs.apply_weather_effect(effective_weather, effective_weather_intensity, true);
+        }
+        if (!apply_boss_moment_outputs(preset.presentation, ecs, target_entity, true)) {
+            return false;
+        }
+        if (out_banner != nullptr) {
+            *out_banner = preset.banner;
+        }
+        if (camera_trauma_boost > 0.0f) {
+            CameraImpulse cam = ecs.active_camera_impulse();
+            cam.trauma = (std::min)(1.0f, cam.trauma + camera_trauma_boost);
+            ecs.camera_impulses().upsert(kCameraEntityId, cam);
+        }
+        if (emitter_id_cstr != nullptr && emitter_id_cstr[0] != '\0') {
+            if (const ParticleEmitterProfile* prof =
+                    emitter_profiles_.find_by_id(std::string_view(emitter_id_cstr))) {
+                const auto tx = ecs.transforms().read(target_entity);
+                const float ox = tx.has_value() ? tx->x : fallback_x;
+                const float oy = tx.has_value() ? tx->y : fallback_y;
+                ecs.spawn_particle_profile_burst(ox, oy, *prof, true);
+                if (prof->emit_rate > 0.0f) {
+                    if (emitter_slot_entity != target_entity) {
+                        ecs.transforms().upsert(
+                            emitter_slot_entity, Transform2D{ox, oy, 1.0f, 1.0f, 0.0f, 15u});
+                    }
+                    const ParticleEmitter2D em = make_particle_emitter_from_profile(*prof);
+                    ecs.emitters().upsert(emitter_slot_entity, em);
+                }
+            }
+        }
+        return true;
+    }
+
     std::array<BossEventRule, kMaxBossEventRules> rules_{};
     std::array<std::uint64_t, kMaxBossEventRules> last_fired_frame_{};
     std::array<std::uint8_t, kMaxBossEventRules> fired_this_half_{};
@@ -796,6 +975,10 @@ private:
     BossMomentArchetype last_archetype_ = BossMomentArchetype::overdrive_aura;
     SimPresentationEventKind last_event_kind_ = SimPresentationEventKind::ball_kick;
     ParticleEmitterProfileTable emitter_profiles_{};
+    PitchTriggerZoneTable pitch_zones_{};
+    std::array<std::uint64_t, kMaxPitchTriggerZones> zone_last_fired_frame_{};
+    std::array<std::uint8_t, kMaxPitchTriggerZones> zone_inside_{};
+    std::uint64_t zone_frame_counter_ = 0u;
 };
 
 inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t& out_rgba) noexcept {
@@ -839,14 +1022,16 @@ inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t&
 }
 
 // Atomically parses and validates a boss_events.json manifest into a fixed-capacity
-// array/dispatcher (max kMaxBossEventRules = 16) plus optional lighting_schedule (<= 8)
-// and optional particle_emitters (<= 8). Leaves outputs unmodified on error.
+// array/dispatcher (max kMaxBossEventRules = 16), optional lighting_schedule (<= 8),
+// optional particle_emitters (<= 8), and optional pitch_zones (<= 8).
+// Leaves outputs unmodified on error.
 inline bool parse_boss_event_rules_json(
     std::string_view json_text,
     std::array<BossEventRule, kMaxBossEventRules>& out_rules,
     std::size_t& out_count,
     LightingSchedule* out_schedule,
     ParticleEmitterProfileTable* out_emitters,
+    PitchTriggerZoneTable* out_zones,
     std::string& out_error) {
     const ClassicJsonParseResult parsed = parse_classic_json(json_text);
     if (!parsed.ok || parsed.root.type != ClassicJsonType::object) {
@@ -867,7 +1052,8 @@ inline bool parse_boss_event_rules_json(
         if (kv.first != "schema_version" &&
             kv.first != "rules" &&
             kv.first != "lighting_schedule" &&
-            kv.first != "particle_emitters") {
+            kv.first != "particle_emitters" &&
+            kv.first != "pitch_zones") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -1170,6 +1356,134 @@ inline bool parse_boss_event_rules_json(
         staged_schedule.enabled = staged_schedule.count > 0u;
     }
 
+    PitchTriggerZoneTable staged_zones{};
+    if (const ClassicJsonValue* pz_val = parsed.root.find("pitch_zones")) {
+        if (pz_val->type != ClassicJsonType::array) {
+            out_error = "boss_events.json pitch_zones must be an array";
+            return false;
+        }
+        if (pz_val->array_value.size() > kMaxPitchTriggerZones) {
+            out_error = "boss_events.json pitch_zones exceeds kMaxPitchTriggerZones (8) limit";
+            return false;
+        }
+        for (std::size_t zi = 0u; zi < pz_val->array_value.size(); ++zi) {
+            const ClassicJsonValue& obj = pz_val->array_value[zi];
+            if (obj.type != ClassicJsonType::object) {
+                out_error = "boss_events.json pitch_zones entry must be an object";
+                return false;
+            }
+            for (const auto& kv : obj.object_value) {
+                if (kv.first != "id" &&
+                    kv.first != "min_x" &&
+                    kv.first != "max_x" &&
+                    kv.first != "min_y" &&
+                    kv.first != "max_y" &&
+                    kv.first != "require_possession" &&
+                    kv.first != "cooldown_frames" &&
+                    kv.first != "archetype" &&
+                    kv.first != "emitter_id" &&
+                    kv.first != "enabled") {
+                    out_error = "Unknown field in boss_events.json pitch_zones: " + kv.first;
+                    return false;
+                }
+            }
+
+            PitchTriggerZone z{};
+            const ClassicJsonValue* id_val = obj.find("id");
+            if (id_val == nullptr || id_val->type != ClassicJsonType::string ||
+                id_val->string_value.empty() ||
+                id_val->string_value.size() >= z.id.size()) {
+                out_error = "pitch_zones entry requires string id of 1..47 chars";
+                return false;
+            }
+            for (const unsigned char ch : id_val->string_value) {
+                if (ch < 0x20u) {
+                    out_error = "pitch_zones id contains control characters";
+                    return false;
+                }
+            }
+            if (staged_zones.find_by_id(id_val->string_value) != nullptr) {
+                out_error = "Duplicate pitch_zones id: " + id_val->string_value;
+                return false;
+            }
+            std::memcpy(z.id.data(), id_val->string_value.data(), id_val->string_value.size());
+            z.id[id_val->string_value.size()] = '\0';
+
+            auto read_coord = [&](const char* key, std::uint8_t& dst) -> bool {
+                const ClassicJsonValue* cv = obj.find(key);
+                if (cv == nullptr || cv->type != ClassicJsonType::number ||
+                    !cv->is_integer || cv->int_value < 0 || cv->int_value > 255) {
+                    out_error = std::string("pitch_zones requires integer 0..255 for ") + key;
+                    return false;
+                }
+                dst = static_cast<std::uint8_t>(cv->int_value);
+                return true;
+            };
+            if (!read_coord("min_x", z.min_x) ||
+                !read_coord("max_x", z.max_x) ||
+                !read_coord("min_y", z.min_y) ||
+                !read_coord("max_y", z.max_y)) {
+                return false;
+            }
+            if (z.min_x > z.max_x || z.min_y > z.max_y) {
+                out_error = "pitch_zones requires min_x <= max_x and min_y <= max_y";
+                return false;
+            }
+
+            const ClassicJsonValue* arch_val = obj.find("archetype");
+            if (arch_val == nullptr || arch_val->type != ClassicJsonType::string ||
+                !parse_boss_moment_archetype(arch_val->string_value, z.archetype)) {
+                out_error = "pitch_zones entry missing or invalid 'archetype'";
+                return false;
+            }
+
+            if (const ClassicJsonValue* rp_val = obj.find("require_possession")) {
+                if (rp_val->type != ClassicJsonType::boolean) {
+                    out_error = "pitch_zones require_possession must be a boolean";
+                    return false;
+                }
+                z.require_possession = rp_val->bool_value;
+            }
+
+            if (const ClassicJsonValue* cd_val = obj.find("cooldown_frames")) {
+                if (cd_val->type != ClassicJsonType::number || !cd_val->is_integer ||
+                    cd_val->int_value < 0 || cd_val->int_value > 6000) {
+                    out_error = "pitch_zones cooldown_frames must be integer in 0..6000";
+                    return false;
+                }
+                z.cooldown_frames = static_cast<std::uint32_t>(cd_val->int_value);
+            }
+
+            if (const ClassicJsonValue* en_val = obj.find("enabled")) {
+                if (en_val->type != ClassicJsonType::boolean) {
+                    out_error = "pitch_zones enabled must be a boolean";
+                    return false;
+                }
+                z.enabled = en_val->bool_value;
+            }
+
+            if (const ClassicJsonValue* eid_val = obj.find("emitter_id")) {
+                if (eid_val->type != ClassicJsonType::null_value) {
+                    if (eid_val->type != ClassicJsonType::string ||
+                        eid_val->string_value.empty() ||
+                        eid_val->string_value.size() >= z.emitter_id.size()) {
+                        out_error = "pitch_zones emitter_id must be a string of 1..47 chars";
+                        return false;
+                    }
+                    if (staged_emitters.find_by_id(eid_val->string_value) == nullptr) {
+                        out_error = "pitch_zones references unknown emitter_id: " + eid_val->string_value;
+                        return false;
+                    }
+                    std::memcpy(z.emitter_id.data(), eid_val->string_value.data(), eid_val->string_value.size());
+                    z.emitter_id[eid_val->string_value.size()] = '\0';
+                }
+            }
+
+            staged_zones.zones[staged_zones.count] = z;
+            ++staged_zones.count;
+        }
+    }
+
     out_rules = staged;
     out_count = staged_count;
     if (out_schedule != nullptr) {
@@ -1177,6 +1491,9 @@ inline bool parse_boss_event_rules_json(
     }
     if (out_emitters != nullptr) {
         *out_emitters = staged_emitters;
+    }
+    if (out_zones != nullptr) {
+        *out_zones = staged_zones;
     }
     out_error.clear();
     return true;
@@ -1187,9 +1504,20 @@ inline bool parse_boss_event_rules_json(
     std::array<BossEventRule, kMaxBossEventRules>& out_rules,
     std::size_t& out_count,
     LightingSchedule* out_schedule,
+    ParticleEmitterProfileTable* out_emitters,
     std::string& out_error) {
     return parse_boss_event_rules_json(
-        json_text, out_rules, out_count, out_schedule, nullptr, out_error);
+        json_text, out_rules, out_count, out_schedule, out_emitters, nullptr, out_error);
+}
+
+inline bool parse_boss_event_rules_json(
+    std::string_view json_text,
+    std::array<BossEventRule, kMaxBossEventRules>& out_rules,
+    std::size_t& out_count,
+    LightingSchedule* out_schedule,
+    std::string& out_error) {
+    return parse_boss_event_rules_json(
+        json_text, out_rules, out_count, out_schedule, nullptr, nullptr, out_error);
 }
 
 inline bool parse_boss_event_rules_json(
@@ -1198,7 +1526,7 @@ inline bool parse_boss_event_rules_json(
     std::size_t& out_count,
     std::string& out_error) {
     return parse_boss_event_rules_json(
-        json_text, out_rules, out_count, nullptr, nullptr, out_error);
+        json_text, out_rules, out_count, nullptr, nullptr, nullptr, out_error);
 }
 
 inline bool parse_boss_event_rules_json(
@@ -1208,12 +1536,14 @@ inline bool parse_boss_event_rules_json(
     std::array<BossEventRule, kMaxBossEventRules> staged{};
     std::size_t staged_count = 0u;
     ParticleEmitterProfileTable staged_emitters{};
+    PitchTriggerZoneTable staged_zones{};
     if (!parse_boss_event_rules_json(
-            json_text, staged, staged_count, nullptr, &staged_emitters, out_error)) {
+            json_text, staged, staged_count, nullptr, &staged_emitters, &staged_zones, out_error)) {
         return false;
     }
     (void)out_dispatcher.set_rules(staged.data(), staged_count);
     out_dispatcher.set_emitter_profiles(staged_emitters);
+    out_dispatcher.set_pitch_zones(staged_zones);
     return true;
 }
 

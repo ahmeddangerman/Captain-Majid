@@ -640,7 +640,8 @@ bool apply_supervisory_command(
     PresentationEcsWorld& ecs,
     IRenderBackend* backend,
     ClassicShaderPreset& active_shader,
-    bool original_rules_locked) {
+    bool original_rules_locked,
+    agy::BossEventRuleDispatcher* boss_dispatcher) {
     if (cmd.kind == SupervisoryCommandKind::reload_mod_pack) {
         if (original_rules_locked && cmd.mod_reload.affects_rules) {
             return false;
@@ -678,6 +679,7 @@ bool apply_supervisory_command(
         case SupervisoryCommandKind::reload_mod_pack:
             return false;
         case SupervisoryCommandKind::set_environment_lighting:
+            ecs.cancel_weather_cross_fade();
             ecs.environment_lights().upsert(kEnvironmentEntityId, cmd.lighting);
             return true;
         case SupervisoryCommandKind::spawn_point_light:
@@ -760,6 +762,7 @@ bool apply_supervisory_command(
             ecs.particles().clear();
             ecs.shockwave_rings().clear();
             (void)ecs.apply_weather_effect(StadiumWeatherKind::clear, 0.0f, true);
+            ecs.cancel_weather_cross_fade();
             ecs.clear_camera_override();
             ecs.environment_lights().upsert(kEnvironmentEntityId, EnvironmentLightingState{});
             ecs.camera_impulses().upsert(kCameraEntityId, CameraImpulse{});
@@ -808,6 +811,17 @@ bool apply_supervisory_command(
             }
             return true;
         }
+        case SupervisoryCommandKind::set_pitch_zone:
+            if (boss_dispatcher == nullptr) {
+                return false;
+            }
+            return boss_dispatcher->upsert_pitch_zone(cmd.pitch_zone);
+        case SupervisoryCommandKind::clear_pitch_zones:
+            if (boss_dispatcher == nullptr) {
+                return false;
+            }
+            boss_dispatcher->clear_pitch_zones();
+            return true;
     }
     return false;
 }
@@ -828,6 +842,7 @@ struct SupervisoryBridge::Impl {
     const SimPresentationEventBus* external_event_bus_ = nullptr;
     const MatchReplayFxRecorder* external_replay_fx_ = nullptr;
     const PresentationEcsWorld* external_ecs_ = nullptr;
+    const agy::BossEventRuleDispatcher* external_boss_dispatcher_ = nullptr;
     std::array<SimPresentationEvent, kSimEventRingCapacity> trace_scratch_{};
     std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity> replay_scratch_{};
 
@@ -992,6 +1007,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"max_spot_lights\":" + std::to_string(kMaxGpuSpotLights);
         res += ",\"max_particles\":" + std::to_string(kMaxActivePresentationParticles);
         res += ",\"max_boss_event_rules\":" + std::to_string(agy::kMaxBossEventRules);
+        res += ",\"max_pitch_trigger_zones\":" + std::to_string(agy::kMaxPitchTriggerZones);
         res += ",\"max_lighting_keyframes\":" + std::to_string(kMaxLightingKeyframes);
         res += ",\"supported_weather\":[";
         for (std::size_t w = 0u; w < 7u; ++w) {
@@ -1008,6 +1024,43 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         for (std::size_t k = 0u; k < kSimEventKindCount; ++k) {
             if (k > 0u) res.push_back(',');
             res += json_escape(sim_presentation_event_kind_name(static_cast<SimPresentationEventKind>(k)));
+        }
+        res += "]}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
+    if (method == "list_pitch_zones") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "list_pitch_zones does not accept parameters");
+        }
+        std::string res = "{\"dispatcher_attached\":";
+        res += (external_boss_dispatcher_ != nullptr ? "true" : "false");
+        if (external_boss_dispatcher_ == nullptr) {
+            res += ",\"count\":0,\"zones\":[]}";
+            return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+        }
+        const agy::PitchTriggerZoneTable& table = external_boss_dispatcher_->pitch_zones();
+        const std::size_t n = (std::min)(table.count, agy::kMaxPitchTriggerZones);
+        res += ",\"count\":" + std::to_string(n);
+        res += ",\"zones\":[";
+        for (std::size_t i = 0u; i < n; ++i) {
+            if (i > 0u) {
+                res.push_back(',');
+            }
+            const agy::PitchTriggerZone& z = table.zones[i];
+            res += "{";
+            res += "\"id\":" + json_escape(std::string_view(z.id.data()));
+            res += ",\"min_x\":" + std::to_string(z.min_x);
+            res += ",\"max_x\":" + std::to_string(z.max_x);
+            res += ",\"min_y\":" + std::to_string(z.min_y);
+            res += ",\"max_y\":" + std::to_string(z.max_y);
+            res += ",\"require_possession\":" + std::string(z.require_possession ? "true" : "false");
+            res += ",\"cooldown_frames\":" + std::to_string(z.cooldown_frames);
+            res += ",\"archetype\":" + json_escape(agy::boss_moment_archetype_name(z.archetype));
+            res += ",\"emitter_id\":" + json_escape(std::string_view(z.emitter_id.data()));
+            res += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
+            res += "}";
         }
         res += "]}";
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
@@ -1284,6 +1337,43 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
+    if (method == "list_pitch_zones") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "list_pitch_zones does not accept parameters");
+        }
+        std::string res = "{\"dispatcher_attached\":";
+        res += (external_boss_dispatcher_ != nullptr ? "true" : "false");
+        if (external_boss_dispatcher_ == nullptr) {
+            res += ",\"count\":0,\"zones\":[]}";
+            return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+        }
+        const agy::PitchTriggerZoneTable& table = external_boss_dispatcher_->pitch_zones();
+        const std::size_t n = (std::min)(table.count, agy::kMaxPitchTriggerZones);
+        res += ",\"count\":" + std::to_string(n);
+        res += ",\"zones\":[";
+        for (std::size_t i = 0u; i < n; ++i) {
+            if (i > 0u) {
+                res.push_back(',');
+            }
+            const agy::PitchTriggerZone& z = table.zones[i];
+            res += "{";
+            res += "\"id\":" + json_escape(std::string_view(z.id.data()));
+            res += ",\"min_x\":" + std::to_string(z.min_x);
+            res += ",\"max_x\":" + std::to_string(z.max_x);
+            res += ",\"min_y\":" + std::to_string(z.min_y);
+            res += ",\"max_y\":" + std::to_string(z.max_y);
+            res += ",\"require_possession\":" + std::string(z.require_possession ? "true" : "false");
+            res += ",\"cooldown_frames\":" + std::to_string(z.cooldown_frames);
+            res += ",\"archetype\":" + json_escape(agy::boss_moment_archetype_name(z.archetype));
+            res += ",\"emitter_id\":" + json_escape(std::string_view(z.emitter_id.data()));
+            res += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
+            res += "}";
+        }
+        res += "]}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
     if (method == "reload_mod_pack") {
         for (const auto& kv : params->object_value) {
             if (kv.first != "path" && kv.first != "force") {
@@ -1379,7 +1469,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "set_camera_override" ||
         method == "clear_camera_override" ||
         method == "reset_fx_scene" ||
-        method == "trigger_particle_emitter";
+        method == "trigger_particle_emitter" ||
+        method == "set_pitch_zone" ||
+        method == "clear_pitch_zones";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -1818,6 +1910,134 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return make_jsonrpc_result(id_val, res);
     }
 
+    if (method == "set_pitch_zone") {
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "id" &&
+                kv.first != "min_x" &&
+                kv.first != "max_x" &&
+                kv.first != "min_y" &&
+                kv.first != "max_y" &&
+                kv.first != "require_possession" &&
+                kv.first != "cooldown_frames" &&
+                kv.first != "archetype" &&
+                kv.first != "emitter_id" &&
+                kv.first != "enabled") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown set_pitch_zone parameter: " + kv.first);
+            }
+        }
+
+        agy::PitchTriggerZone z{};
+        const ClassicJsonValue* id_param = params->find("id");
+        if (id_param == nullptr || id_param->type != ClassicJsonType::string ||
+            id_param->string_value.empty() ||
+            id_param->string_value.size() >= z.id.size() ||
+            contains_control_chars(id_param->string_value)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "set_pitch_zone requires id string (1..47 chars)");
+        }
+        std::memcpy(z.id.data(), id_param->string_value.data(), id_param->string_value.size());
+        z.id[id_param->string_value.size()] = '\0';
+
+        auto read_required_coord = [&](const char* key, std::uint8_t& dst) -> bool {
+            const ClassicJsonValue* cv = params->find(key);
+            if (cv == nullptr || cv->type != ClassicJsonType::number || !cv->is_integer ||
+                cv->int_value < 0 || cv->int_value > 255) {
+                return false;
+            }
+            dst = static_cast<std::uint8_t>(cv->int_value);
+            return true;
+        };
+        if (!read_required_coord("min_x", z.min_x) ||
+            !read_required_coord("max_x", z.max_x) ||
+            !read_required_coord("min_y", z.min_y) ||
+            !read_required_coord("max_y", z.max_y) ||
+            z.min_x > z.max_x ||
+            z.min_y > z.max_y) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                "set_pitch_zone requires integer min_x<=max_x and min_y<=max_y in 0..255");
+        }
+
+        const ClassicJsonValue* arch_val = params->find("archetype");
+        if (arch_val == nullptr || arch_val->type != ClassicJsonType::string ||
+            !agy::parse_boss_moment_archetype(arch_val->string_value, z.archetype)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "set_pitch_zone requires valid archetype string");
+        }
+
+        if (!read_bool_opt(*params, "require_possession", z.require_possession) ||
+            !read_bool_opt(*params, "enabled", z.enabled)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "set_pitch_zone require_possession/enabled must be booleans");
+        }
+        if (!read_u32_opt(*params, "cooldown_frames", 0u, 6000u, z.cooldown_frames)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "set_pitch_zone cooldown_frames must be integer in 0..6000");
+        }
+
+        if (const ClassicJsonValue* eid_val = params->find("emitter_id")) {
+            if (eid_val->type != ClassicJsonType::null_value) {
+                if (eid_val->type != ClassicJsonType::string ||
+                    eid_val->string_value.size() >= z.emitter_id.size() ||
+                    contains_control_chars(eid_val->string_value)) {
+                    return make_jsonrpc_error(
+                        id_val, kJsonRpcInvalidParams, "set_pitch_zone emitter_id must be string (<48 chars)");
+                }
+                if (!eid_val->string_value.empty()) {
+                    if (external_ecs_ != nullptr &&
+                        external_ecs_->particle_emitter_profiles().find_by_id(eid_val->string_value) == nullptr) {
+                        return make_jsonrpc_error(
+                            id_val, kJsonRpcInvalidParams, "Unknown emitter_id: " + eid_val->string_value);
+                    }
+                    std::memcpy(
+                        z.emitter_id.data(),
+                        eid_val->string_value.data(),
+                        eid_val->string_value.size());
+                    z.emitter_id[eid_val->string_value.size()] = '\0';
+                }
+            }
+        }
+
+        if (external_boss_dispatcher_ != nullptr) {
+            const auto& table = external_boss_dispatcher_->pitch_zones();
+            if (table.find_by_id(id_param->string_value) == nullptr &&
+                table.count >= agy::kMaxPitchTriggerZones) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    "Maximum 8 pitch trigger zones reached");
+            }
+        }
+
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::set_pitch_zone;
+        cmd.pitch_zone = z;
+        pending_commands.push_back(std::move(cmd));
+
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"accepted\":true,\"id\":";
+        res += json_escape(id_param->string_value);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
+    }
+
+    if (method == "clear_pitch_zones") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "clear_pitch_zones does not accept parameters");
+        }
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::clear_pitch_zones;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"cleared\":true}")
+            : std::string{};
+    }
+
     return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
 }
 
@@ -1946,6 +2166,15 @@ void SupervisoryBridge::set_presentation_ecs(const PresentationEcsWorld* ecs) no
 
 const PresentationEcsWorld* SupervisoryBridge::presentation_ecs() const noexcept {
     return impl_->external_ecs_;
+}
+
+void SupervisoryBridge::set_boss_event_dispatcher(
+    const agy::BossEventRuleDispatcher* dispatcher) noexcept {
+    impl_->external_boss_dispatcher_ = dispatcher;
+}
+
+const agy::BossEventRuleDispatcher* SupervisoryBridge::boss_event_dispatcher() const noexcept {
+    return impl_->external_boss_dispatcher_;
 }
 
 void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& snapshot) {

@@ -509,6 +509,10 @@ void test_rebirth_showcase_kit_night_stadium_bloom_attach() {
           snap->particle_emitters.find_by_id("gold_spark_burst") != nullptr &&
           snap->particle_emitters.find_by_id("goal_fountain_gold") != nullptr,
         "rebirth_showcase_kit loads 2 particle_emitters profiles from boss_events.json");
+    check(snap->pitch_zones.count == 2u &&
+          snap->pitch_zones.find_by_id("penalty_box_surge") != nullptr &&
+          snap->pitch_zones.find_by_id("center_circle_spark") != nullptr,
+        "rebirth_showcase_kit loads 2 pitch_zones (penalty_box_surge, center_circle_spark)");
 }
 
 void test_boss_events_json_hot_reload_and_malformed_rollback() {
@@ -567,6 +571,16 @@ void test_boss_events_json_hot_reload_and_malformed_rollback() {
           watcher.rollback_count() == 2u &&
           watcher.active_snapshot()->boss_event_rule_count == 2u,
         "out-of-bounds particle_emitters rolls back atomically without losing last-good pack");
+
+    // Out-of-bounds pitch_zones -> rolls back atomically preserving generation 2!
+    write_text_file(
+        dir.path / "boss_events.json",
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"bad\",\"min_x\":220,\"max_x\":120,\"min_y\":10,\"max_y\":50,\"archetype\":\"overdrive_aura\"}]}");
+    const HotReloadResult bad_pz = watcher.poll(400u, false, true);
+    check(!bad_pz.ok && bad_pz.rolled_back && watcher.generation() == 2u &&
+          watcher.rollback_count() == 3u &&
+          watcher.active_snapshot()->boss_event_rule_count == 2u,
+        "invalid pitch_zones bounds roll back atomically without losing last-good pack");
 }
 
 } // namespace

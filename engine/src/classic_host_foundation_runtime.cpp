@@ -486,6 +486,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
         supervisory_->set_sim_event_bus(&sim_event_bus_);
         supervisory_->set_replay_fx_recorder(replay_fx_recorder_.get());
         supervisory_->set_presentation_ecs(&ecs_);
+        supervisory_->set_boss_event_dispatcher(&boss_event_dispatcher_);
         if (!supervisory_->start()) {
             shutdown();
             return false;
@@ -522,6 +523,7 @@ void ClassicHostFoundationRuntime::shutdown() noexcept {
         supervisory_->set_sim_event_bus(nullptr);
         supervisory_->set_replay_fx_recorder(nullptr);
         supervisory_->set_presentation_ecs(nullptr);
+        supervisory_->set_boss_event_dispatcher(nullptr);
         supervisory_->stop();
         supervisory_.reset();
     }
@@ -644,6 +646,27 @@ void ClassicHostFoundationRuntime::consume_match_step(
         active_boss_banner_ = triggered_banner;
     }
 
+    const std::uint8_t zone_ball_x =
+        (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready)
+            ? static_cast<std::uint8_t>(std::clamp(state.pass_trajectory->x / 256, 0, 255))
+            : state.session.current.field.ball_x;
+    const std::uint8_t zone_ball_y =
+        (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready)
+            ? static_cast<std::uint8_t>(std::clamp(state.pass_trajectory->y / 256, 0, 255))
+            : state.session.current.field.ball_y;
+    agy::BossMomentBannerText zone_banner{};
+    const std::size_t fired_zones = boss_event_dispatcher_.evaluate_pitch_zones(
+        zone_ball_x,
+        zone_ball_y,
+        state.session.current.field.ball_owner,
+        ecs_,
+        default_target_entity,
+        last_rebirth_fx_allowed_,
+        &zone_banner);
+    if (fired_zones > 0u && last_rebirth_fx_allowed_) {
+        active_boss_banner_ = zone_banner;
+    }
+
     const agy::ScriptHookRegistry* effective_registry = script_registry;
     if (effective_registry == nullptr && has_hot_reloaded_boss_scripts_) {
         effective_registry = &hot_reloaded_boss_scripts_;
@@ -688,7 +711,7 @@ void ClassicHostFoundationRuntime::consume_match_step(
             break;
         }
     }
-    const bool boss_fired = fired_rules > 0u && last_rebirth_fx_allowed_;
+    const bool boss_fired = (fired_rules > 0u || fired_zones > 0u) && last_rebirth_fx_allowed_;
     const std::uint8_t boss_arch =
         boss_fired
             ? static_cast<std::uint8_t>(boss_event_dispatcher_.telemetry().last_triggered_archetype)
@@ -779,7 +802,12 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                     false);
             }
         } else if (apply_supervisory_command(
-                       cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked)) {
+                       cmd,
+                       ecs_,
+                       backend_.get(),
+                       active_shader_,
+                       config_.original_rules_locked,
+                       &boss_event_dispatcher_)) {
             if (cmd.kind == SupervisoryCommandKind::trigger_boss_moment) {
                 active_boss_banner_ = agy::builtin_boss_moment_archetype(cmd.boss_moment.archetype).banner;
                 record_replay_fx_state(
@@ -976,10 +1004,12 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
         (void)boss_event_dispatcher_.set_rules(
             snap->boss_event_rules.data(), snap->boss_event_rule_count);
         boss_event_dispatcher_.set_emitter_profiles(snap->particle_emitters);
+        boss_event_dispatcher_.set_pitch_zones(snap->pitch_zones);
         ecs_.set_lighting_schedule(snap->lighting_schedule, !config_.original_rules_locked);
         ecs_.set_particle_emitter_profiles(snap->particle_emitters, !config_.original_rules_locked);
     } else {
         boss_event_dispatcher_.load_default_rebirth_rules();
+        boss_event_dispatcher_.clear_pitch_zones();
         ecs_.set_lighting_schedule(LightingSchedule{}, !config_.original_rules_locked);
         ecs_.set_particle_emitter_profiles(ParticleEmitterProfileTable{}, !config_.original_rules_locked);
     }

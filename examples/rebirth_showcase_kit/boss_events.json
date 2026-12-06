@@ -131,5 +131,31 @@
       "color_end_rgba": "#48D8FF30",
       "additive": true
     }
+  ],
+  "pitch_zones": [
+    {
+      "id": "penalty_box_surge",
+      "min_x": 196,
+      "max_x": 248,
+      "min_y": 64,
+      "max_y": 176,
+      "require_possession": true,
+      "cooldown_frames": 60,
+      "archetype": "floodlight_surge",
+      "emitter_id": "goal_fountain_gold",
+      "enabled": true
+    },
+    {
+      "id": "center_circle_spark",
+      "min_x": 108,
+      "max_x": 148,
+      "min_y": 96,
+      "max_y": 144,
+      "require_possession": false,
+      "cooldown_frames": 45,
+      "archetype": "overdrive_aura",
+      "emitter_id": "gold_spark_burst",
+      "enabled": true
+    }
   ]
 }

@@ -505,6 +505,42 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           post_reset_inspect.find("\"particle_count\":0") != std::string::npos &&
           post_reset_inspect.find("\"camera_override_active\":false") != std::string::npos,
         "runtime reset_fx_scene cleanly empties all ECS FX pools and camera override");
+
+    // Verify set_pitch_zone + list_pitch_zones + consume_match_step spatial evaluation & Original lockout.
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"set_pitch_zone\","
+              "\"params\":{\"id\":\"runtime_box\",\"min_x\":196,\"max_x\":240,\"min_y\":70,\"max_y\":170,"
+              "\"require_possession\":true,\"cooldown_frames\":20,\"archetype\":\"overdrive_aura\"}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "runtime accepts set_pitch_zone in Rebirth mode");
+    (void)rt->poll_supervisory();
+    const std::string pz_listed = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":106,\"method\":\"list_pitch_zones\",\"params\":{}}");
+    check(pz_listed.find("\"dispatcher_attached\":true") != std::string::npos &&
+          pz_listed.find("\"count\":1") != std::string::npos &&
+          pz_listed.find("\"id\":\"runtime_box\"") != std::string::npos,
+        "runtime list_pitch_zones reports active PitchTriggerZone");
+
+    auto zone_state = std::make_unique<MatchRuntimeState>();
+    auto zone_step = std::make_unique<MatchStepResult>();
+    zone_state->last_sequence = 50u;
+    zone_state->session.phase = FieldSessionPhase::field;
+    zone_state->session.current.field.ball_x = 212u;
+    zone_state->session.current.field.ball_y = 115u;
+    zone_state->session.current.field.ball_owner = 9u;
+    const std::uint64_t triggers_before = rt->boss_event_dispatcher().telemetry().triggers_fired;
+    rt->consume_match_step(*zone_state, *zone_step, nullptr, true, 1.0f / 60.0f, false);
+    check(rt->boss_event_dispatcher().telemetry().triggers_fired == triggers_before + 1u &&
+          rt->ecs().boss_auras().contains(kFieldPlayerEntityBase + 9u),
+        "consume_match_step fires PitchTriggerZone on carrier entry in Rebirth mode");
+
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":107,\"method\":\"clear_pitch_zones\",\"params\":{}}")
+              .find("\"cleared\":true") != std::string::npos,
+        "runtime clear_pitch_zones succeeds cleanly");
+    (void)rt->poll_supervisory();
+    check(rt->boss_event_dispatcher().pitch_zones().count == 0u,
+        "runtime clear_pitch_zones removes all active zones");
     rt->shutdown();
 }
 

@@ -174,6 +174,9 @@ void test_lighting_schedule_wind_drift_and_camera_getters() {
     auto world = std::make_unique<PresentationEcsWorld>();
     check(world->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
         "night_championship initializes 4 floodlights for schedule scaling");
+    for (int f = 0; f < 30; ++f) {
+        world->step_presentation(1.0f / 60.0f);
+    }
     world->set_lighting_schedule(sched, true);
     world->apply_lighting_schedule_progress(100.0f, true);
     const EnvironmentLightingState env100 = world->active_environment_lighting();
@@ -391,6 +394,79 @@ void test_player_attached_lights_auras_chromatic_decay_and_camera_override() {
         "Original mode bypasses spawn_particle_profile_burst cleanly");
 }
 
+void test_weather_cross_fade_interpolator() {
+    auto world = std::make_unique<PresentationEcsWorld>();
+    // Original mode remains strict instant-identity zero-op.
+    check(!world->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, false),
+        "Original mode locks out weather cross-fade transition");
+    check(!world->weather_cross_fade().active &&
+          world->active_environment_lighting().ambient_r == 1.0f &&
+          world->active_environment_lighting().ambient_intensity == 1.0f,
+        "Original mode keeps ambient at instant identity without cross-fade");
+
+    // clear -> stadium_snow smoothly interpolates ambient, vignette_boost, and wind over ~30 frames.
+    check(world->apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true),
+        "Rebirth stadium_snow transition starts cleanly");
+    check(world->weather_cross_fade().active,
+        "weather cross-fade interpolator activates on preset transition");
+    const EnvironmentLightingState env0 = world->active_environment_lighting();
+    check(std::fabs(env0.ambient_r - 1.0f) < 1e-4f &&
+          std::fabs(world->weather_state().wind_x - 0.0f) < 1e-4f,
+        "apply_weather_effect avoids harsh single-frame ambient/wind pop on frame 0");
+
+    for (int f = 0; f < 15; ++f) {
+        world->step_presentation(1.0f / 60.0f);
+    }
+    const EnvironmentLightingState env_mid = world->active_environment_lighting();
+    check(world->weather_cross_fade().active &&
+          std::fabs(env_mid.ambient_r - 0.92f) < 0.01f &&
+          std::fabs(env_mid.vignette_boost - 0.075f) < 0.01f &&
+          std::fabs(world->weather_state().wind_x - (-6.0f)) < 0.25f &&
+          std::fabs(world->weather_state().wind_y - 3.0f) < 0.15f,
+        "weather cross-fade reaches smooth midpoint around frame 15");
+
+    for (int f = 15; f < 30; ++f) {
+        world->step_presentation(1.0f / 60.0f);
+    }
+    const EnvironmentLightingState env_snow = world->active_environment_lighting();
+    check(!world->weather_cross_fade().active &&
+          std::fabs(env_snow.ambient_r - 0.84f) < 1e-3f &&
+          std::fabs(env_snow.ambient_intensity - 0.88f) < 1e-3f &&
+          std::fabs(env_snow.vignette_boost - 0.15f) < 1e-3f &&
+          std::fabs(world->weather_state().wind_x - (-12.0f)) < 1e-3f &&
+          std::fabs(world->weather_state().wind_y - 6.0f) < 1e-3f,
+        "weather cross-fade converges cleanly onto stadium_snow targets at frame 30");
+
+    // Chain stadium_snow -> dusk_sunset -> night_championship -> clear smoothly.
+    check(world->apply_weather_effect(StadiumWeatherKind::dusk_sunset, 1.0f, true),
+        "stadium_snow -> dusk_sunset cross-fade begins");
+    for (int f = 0; f < 30; ++f) {
+        world->step_presentation(1.0f / 60.0f);
+    }
+    check(std::fabs(world->active_environment_lighting().ambient_r - 1.18f) < 1e-3f &&
+          std::fabs(world->weather_state().wind_x - 8.0f) < 1e-3f,
+        "dusk_sunset cross-fade finishes accurately");
+
+    check(world->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
+        "dusk_sunset -> night_championship cross-fade begins");
+    for (int f = 0; f < 30; ++f) {
+        world->step_presentation(1.0f / 60.0f);
+    }
+    check(std::fabs(world->active_environment_lighting().ambient_r - 0.48f) < 1e-3f &&
+          std::fabs(world->active_environment_lighting().vignette_boost - 0.34f) < 1e-3f,
+        "night_championship cross-fade finishes accurately");
+
+    check(world->apply_weather_effect(StadiumWeatherKind::clear, 1.0f, true),
+        "night_championship -> clear cross-fade begins");
+    for (int f = 0; f < 30; ++f) {
+        world->step_presentation(1.0f / 60.0f);
+    }
+    check(std::fabs(world->active_environment_lighting().ambient_r - 1.0f) < 1e-3f &&
+          std::fabs(world->active_environment_lighting().vignette_boost - 0.0f) < 1e-3f &&
+          std::fabs(world->weather_state().wind_x - 0.0f) < 1e-3f,
+        "clear cross-fade returns cleanly to neutral ambient, vignette, and zero wind");
+}
+
 } // namespace
 
 int main() {
@@ -400,6 +476,7 @@ int main() {
         test_spotlight_pool_ball_glow_shockwaves_and_new_weather_modes();
         test_lighting_schedule_wind_drift_and_camera_getters();
         test_player_attached_lights_auras_chromatic_decay_and_camera_override();
+        test_weather_cross_fade_interpolator();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

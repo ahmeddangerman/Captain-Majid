@@ -949,6 +949,89 @@ void test_list_emitter_profiles_and_trigger_particle_emitter_rpc() {
     bridge.stop();
 }
 
+void test_pitch_zone_rpcs_and_original_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ParticleEmitterProfileTable tbl{};
+    tbl.count = 1u;
+    std::memcpy(tbl.profiles[0].id.data(), "gold_spark_burst", 17u);
+    tbl.profiles[0].burst_count = 12u;
+    ecs->set_particle_emitter_profiles(tbl, true);
+
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    agy::PitchTriggerZone seed{};
+    std::memcpy(seed.id.data(), "seed_zone", 10u);
+    seed.min_x = 100u;
+    seed.max_x = 140u;
+    seed.min_y = 90u;
+    seed.max_y = 150u;
+    seed.archetype = agy::BossMomentArchetype::overdrive_aura;
+    check(dispatcher->upsert_pitch_zone(seed), "seed PitchTriggerZone inserted");
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for pitch zone RPC tests");
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+
+    const std::string listed = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":130,\"method\":\"list_pitch_zones\",\"params\":{}}");
+    check(listed.find("\"dispatcher_attached\":true") != std::string::npos &&
+          listed.find("\"count\":1") != std::string::npos &&
+          listed.find("\"id\":\"seed_zone\"") != std::string::npos &&
+          listed.find("\"min_x\":100") != std::string::npos,
+        "list_pitch_zones remains permitted and reports active zones in Original mode");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":131,\"method\":\"set_pitch_zone\","
+              "\"params\":{\"id\":\"box_zone\",\"min_x\":190,\"max_x\":245,\"min_y\":60,\"max_y\":180,\"archetype\":\"floodlight_surge\"}}")
+              .find("-32001") != std::string::npos,
+        "set_pitch_zone locked out with -32001 in Classic Original mode");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":132,\"method\":\"clear_pitch_zones\",\"params\":{}}")
+              .find("-32001") != std::string::npos,
+        "clear_pitch_zones locked out with -32001 in Classic Original mode");
+
+    bridge.set_original_rules_locked(false);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":133,\"method\":\"set_pitch_zone\","
+              "\"params\":{\"id\":\"bad_bounds\",\"min_x\":220,\"max_x\":100,\"min_y\":10,\"max_y\":50,\"archetype\":\"overdrive_aura\"}}")
+              .find("-32602") != std::string::npos,
+        "set_pitch_zone rejects min_x > max_x with -32602");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":134,\"method\":\"set_pitch_zone\","
+              "\"params\":{\"id\":\"bad_em\",\"min_x\":10,\"max_x\":50,\"min_y\":10,\"max_y\":50,\"archetype\":\"overdrive_aura\",\"emitter_id\":\"missing_em\"}}")
+              .find("-32602") != std::string::npos,
+        "set_pitch_zone rejects unknown emitter_id with -32602");
+
+    const std::string set_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":135,\"method\":\"set_pitch_zone\","
+        "\"params\":{\"id\":\"box_zone\",\"min_x\":196,\"max_x\":248,\"min_y\":64,\"max_y\":176,"
+        "\"require_possession\":true,\"cooldown_frames\":45,\"archetype\":\"floodlight_surge\","
+        "\"emitter_id\":\"gold_spark_burst\",\"enabled\":true}}");
+    check(set_ok.find("\"accepted\":true") != std::string::npos &&
+          set_ok.find("\"id\":\"box_zone\"") != std::string::npos,
+        "set_pitch_zone accepts valid Rebirth spatial trigger definition");
+
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    auto cmds = bridge.drain_commands();
+    check(cmds.size() == 1u && cmds[0].kind == SupervisoryCommandKind::set_pitch_zone &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false, dispatcher.get()) &&
+          dispatcher->pitch_zones().count == 2u,
+        "apply_supervisory_command upserts PitchTriggerZone into dispatcher");
+
+    const std::string clr_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":136,\"method\":\"clear_pitch_zones\",\"params\":{}}");
+    check(clr_ok.find("\"cleared\":true") != std::string::npos,
+        "clear_pitch_zones succeeds in Rebirth mode");
+    cmds = bridge.drain_commands();
+    check(cmds.size() == 1u &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false, dispatcher.get()) &&
+          dispatcher->pitch_zones().count == 0u,
+        "apply_supervisory_command clears all PitchTriggerZones cleanly");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -964,6 +1047,7 @@ int main() {
         test_inspect_ecs_entities_and_reset_fx_scene_rpc();
         test_get_active_shader_uniforms_rpc();
         test_list_emitter_profiles_and_trigger_particle_emitter_rpc();
+        test_pitch_zone_rpcs_and_original_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -30,6 +30,7 @@ inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
 inline constexpr std::size_t kMaxLightingKeyframes = 8u;
 inline constexpr std::size_t kMaxParticleEmitterProfiles = 8u;
+inline constexpr float kWeatherCrossFadeDurationSec = 0.5f;
 inline constexpr std::uint8_t kUnboundAttachedPlayerId = 0xFFu;
 
 struct Transform2D {
@@ -164,6 +165,30 @@ struct StadiumWeatherState {
     float wind_x = -24.0f;
     float wind_y = 0.0f;
     float phase_sec = 0.0f;
+};
+
+struct WeatherCrossFadeState {
+    bool active = false;
+    StadiumWeatherKind from_kind = StadiumWeatherKind::clear;
+    StadiumWeatherKind to_kind = StadiumWeatherKind::clear;
+    float elapsed_sec = 0.0f;
+    float duration_sec = kWeatherCrossFadeDurationSec;
+    float start_ambient_r = 1.0f;
+    float start_ambient_g = 1.0f;
+    float start_ambient_b = 1.0f;
+    float start_ambient_intensity = 1.0f;
+    float start_desaturate = 0.0f;
+    float start_vignette_boost = 0.0f;
+    float start_wind_x = 0.0f;
+    float start_wind_y = 0.0f;
+    float target_ambient_r = 1.0f;
+    float target_ambient_g = 1.0f;
+    float target_ambient_b = 1.0f;
+    float target_ambient_intensity = 1.0f;
+    float target_desaturate = 0.0f;
+    float target_vignette_boost = 0.0f;
+    float target_wind_x = 0.0f;
+    float target_wind_y = 0.0f;
 };
 
 struct LightingKeyframe {
@@ -346,9 +371,9 @@ struct SpotLight2DPool {
     std::vector<float> b{};
     std::vector<std::uint8_t> active{};
     std::vector<std::uint8_t> attached_player_id{};
-    std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
+    void reserve(std::size_t cap);
     bool contains(EntityId entity) const noexcept;
     std::optional<std::size_t> find_index(EntityId entity) const noexcept;
     std::optional<SpotLight2D> read(EntityId entity) const noexcept;
@@ -522,6 +547,8 @@ public:
         bool allow_rebirth_fx);
 
     const StadiumWeatherState& weather_state() const noexcept { return weather_; }
+    const WeatherCrossFadeState& weather_cross_fade() const noexcept { return weather_cross_fade_; }
+    void cancel_weather_cross_fade() noexcept { weather_cross_fade_.active = false; }
 
     void set_lighting_schedule(const LightingSchedule& schedule, bool allow_rebirth_fx) noexcept;
     const LightingSchedule& lighting_schedule() const noexcept { return lighting_schedule_; }
@@ -606,6 +633,7 @@ private:
     ParticlePoolSoA particles_{};
     ShockwaveRingPoolSoA shockwave_rings_{};
     StadiumWeatherState weather_{};
+    WeatherCrossFadeState weather_cross_fade_{};
     LightingSchedule lighting_schedule_{};
     ParticleEmitterProfileTable particle_emitter_profiles_{};
     CameraDirectorOverride camera_override_{};

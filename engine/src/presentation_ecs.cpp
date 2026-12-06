@@ -680,16 +680,33 @@ void PointLight2DPool::clear() noexcept {
 // SpotLight2DPool
 // ---------------------------------------------------------------------------
 
+void SpotLight2DPool::reserve(std::size_t cap) {
+    entities.reserve(cap);
+    offset_x.reserve(cap);
+    offset_y.reserve(cap);
+    direction_rad.reserve(cap);
+    cone_half_angle_rad.reserve(cap);
+    softness.reserve(cap);
+    range.reserve(cap);
+    intensity.reserve(cap);
+    r.reserve(cap);
+    g.reserve(cap);
+    b.reserve(cap);
+    active.reserve(cap);
+    attached_player_id.reserve(cap);
+}
+
 bool SpotLight2DPool::contains(EntityId entity) const noexcept {
-    return index_by_entity.find(entity) != index_by_entity.end();
+    return find_index(entity).has_value();
 }
 
 std::optional<std::size_t> SpotLight2DPool::find_index(EntityId entity) const noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
-        return std::nullopt;
+    for (std::size_t i = 0u; i < entities.size(); ++i) {
+        if (entities[i] == entity) {
+            return i;
+        }
     }
-    return it->second;
+    return std::nullopt;
 }
 
 std::optional<SpotLight2D> SpotLight2DPool::read(EntityId entity) const noexcept {
@@ -709,9 +726,8 @@ void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
     if (entity == kInvalidEntityId) {
         return;
     }
-    const auto it = index_by_entity.find(entity);
-    if (it != index_by_entity.end()) {
-        const std::size_t i = it->second;
+    if (const auto existing = find_index(entity)) {
+        const std::size_t i = *existing;
         offset_x[i] = value.offset_x;
         offset_y[i] = value.offset_y;
         direction_rad[i] = value.direction_rad;
@@ -726,7 +742,6 @@ void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
         attached_player_id[i] = value.attached_player_id;
         return;
     }
-    const std::size_t i = entities.size();
     entities.push_back(entity);
     offset_x.push_back(value.offset_x);
     offset_y.push_back(value.offset_y);
@@ -740,16 +755,14 @@ void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
     b.push_back(value.b);
     active.push_back(value.active ? 1u : 0u);
     attached_player_id.push_back(value.attached_player_id);
-    index_by_entity.emplace(entity, i);
 }
 
 bool SpotLight2DPool::remove(EntityId entity) noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
+    const auto found = find_index(entity);
+    if (!found.has_value()) {
         return false;
     }
-    const std::size_t i = it->second;
-    const EntityId last_entity = entities.back();
+    const std::size_t i = *found;
     swap_pop(entities, i);
     swap_pop(offset_x, i);
     swap_pop(offset_y, i);
@@ -763,10 +776,6 @@ bool SpotLight2DPool::remove(EntityId entity) noexcept {
     swap_pop(b, i);
     swap_pop(active, i);
     swap_pop(attached_player_id, i);
-    if (i < entities.size()) {
-        index_by_entity[last_entity] = i;
-    }
-    index_by_entity.erase(it);
     return true;
 }
 
@@ -784,7 +793,6 @@ void SpotLight2DPool::clear() noexcept {
     b.clear();
     active.clear();
     attached_player_id.clear();
-    index_by_entity.clear();
 }
 
 bool parse_stadium_weather_kind(std::string_view name, StadiumWeatherKind& out_kind) noexcept {
@@ -1183,6 +1191,7 @@ void ShockwaveRingPoolSoA::clear() noexcept {
 // ---------------------------------------------------------------------------
 
 PresentationEcsWorld::PresentationEcsWorld() {
+    spot_lights_.reserve(16u);
     particles_.reserve(kMaxActivePresentationParticles);
     shockwave_rings_.reserve(kMaxActiveShockwaveRings);
     reset();
@@ -1201,6 +1210,7 @@ void PresentationEcsWorld::reset() noexcept {
     particles_.clear();
     shockwave_rings_.clear();
     weather_ = StadiumWeatherState{};
+    weather_cross_fade_ = WeatherCrossFadeState{};
     lighting_schedule_ = LightingSchedule{};
     particle_emitter_profiles_ = ParticleEmitterProfileTable{};
     camera_override_ = CameraDirectorOverride{};
@@ -1363,6 +1373,7 @@ void PresentationEcsWorld::sync_from_simulation(
         boss_auras_.clear();
         shockwave_rings_.clear();
         weather_ = StadiumWeatherState{};
+        weather_cross_fade_ = WeatherCrossFadeState{};
         prev_pass_stage_ = state.pass_stage;
         prev_phase_ = state.session.phase;
         prev_ball_owner_ = field.ball_owner;
@@ -1548,6 +1559,14 @@ bool PresentationEcsWorld::apply_weather_effect(
         return false;
     }
     const float clamped = clamp01(intensity);
+    const StadiumWeatherKind prev_kind = weather_.kind;
+    const float prev_intensity = weather_.intensity;
+    const EnvironmentLightingState cur_env = active_environment_lighting();
+    const bool initial_clear =
+        (prev_kind == StadiumWeatherKind::clear && prev_intensity <= 0.001f && !weather_cross_fade_.active);
+    const float cur_wind_x = initial_clear ? 0.0f : weather_.wind_x;
+    const float cur_wind_y = initial_clear ? 0.0f : weather_.wind_y;
+
     weather_.kind = kind;
     weather_.intensity = clamped;
     weather_.phase_sec = 0.0f;
@@ -1585,32 +1604,36 @@ bool PresentationEcsWorld::apply_weather_effect(
         });
     };
 
-    EnvironmentLightingState env = active_environment_lighting();
+    EnvironmentLightingState target_env = cur_env;
+    float target_wind_x = cur_wind_x;
+    float target_wind_y = cur_wind_y;
     switch (kind) {
         case StadiumWeatherKind::clear:
-            env.ambient_r = 1.0f;
-            env.ambient_g = 1.0f;
-            env.ambient_b = 1.0f;
-            env.ambient_intensity = 1.0f;
-            env.desaturate = 0.0f;
-            env.vignette_boost = 0.0f;
+            target_wind_x = 0.0f;
+            target_wind_y = 0.0f;
+            target_env.ambient_r = 1.0f;
+            target_env.ambient_g = 1.0f;
+            target_env.ambient_b = 1.0f;
+            target_env.ambient_intensity = 1.0f;
+            target_env.desaturate = 0.0f;
+            target_env.vignette_boost = 0.0f;
             break;
         case StadiumWeatherKind::stadium_rain:
-            weather_.wind_x = -36.0f * clamped;
-            weather_.wind_y = 24.0f * clamped;
-            env.ambient_r = 0.65f;
-            env.ambient_g = 0.75f;
-            env.ambient_b = 0.95f;
-            env.ambient_intensity = 0.78f;
-            env.desaturate = 0.18f * clamped;
-            env.vignette_boost = 0.20f * clamped;
+            target_wind_x = -36.0f * clamped;
+            target_wind_y = 24.0f * clamped;
+            target_env.ambient_r = 0.65f;
+            target_env.ambient_g = 0.75f;
+            target_env.ambient_b = 0.95f;
+            target_env.ambient_intensity = 0.78f;
+            target_env.desaturate = 0.18f * clamped;
+            target_env.vignette_boost = 0.20f * clamped;
             for (std::uint32_t i = 0u; i < 24u; ++i) {
                 if (particles_.size() >= kMaxActivePresentationParticles) {
                     break;
                 }
                 particles_.x.push_back(next_unit_float() * 256.0f);
                 particles_.y.push_back(next_unit_float() * 200.0f);
-                particles_.vx.push_back(weather_.wind_x);
+                particles_.vx.push_back(target_wind_x);
                 particles_.vy.push_back(180.0f + next_unit_float() * 80.0f);
                 particles_.age_sec.push_back(0.0f);
                 particles_.lifetime_sec.push_back(0.65f);
@@ -1622,35 +1645,39 @@ bool PresentationEcsWorld::apply_weather_effect(
             }
             break;
         case StadiumWeatherKind::dusk_floodlights:
-            env.ambient_r = 0.58f;
-            env.ambient_g = 0.52f;
-            env.ambient_b = 0.72f;
-            env.ambient_intensity = 0.70f;
-            env.vignette_boost = 0.30f * clamped;
+            target_wind_x = 0.0f;
+            target_wind_y = 0.0f;
+            target_env.ambient_r = 0.58f;
+            target_env.ambient_g = 0.52f;
+            target_env.ambient_b = 0.72f;
+            target_env.ambient_intensity = 0.70f;
+            target_env.vignette_boost = 0.30f * clamped;
             break;
         case StadiumWeatherKind::golden_overdrive:
-            env.ambient_r = 1.15f;
-            env.ambient_g = 0.96f;
-            env.ambient_b = 0.72f;
-            env.ambient_intensity = 1.05f;
-            env.vignette_boost = 0.25f * clamped;
+            target_wind_x = 0.0f;
+            target_wind_y = 0.0f;
+            target_env.ambient_r = 1.15f;
+            target_env.ambient_g = 0.96f;
+            target_env.ambient_b = 0.72f;
+            target_env.ambient_intensity = 1.05f;
+            target_env.vignette_boost = 0.25f * clamped;
             break;
         case StadiumWeatherKind::stadium_snow:
-            weather_.wind_x = -12.0f * clamped;
-            weather_.wind_y = 6.0f * clamped;
-            env.ambient_r = 0.84f;
-            env.ambient_g = 0.90f;
-            env.ambient_b = 1.05f;
-            env.ambient_intensity = 0.88f;
-            env.desaturate = 0.10f * clamped;
-            env.vignette_boost = 0.15f * clamped;
+            target_wind_x = -12.0f * clamped;
+            target_wind_y = 6.0f * clamped;
+            target_env.ambient_r = 0.84f;
+            target_env.ambient_g = 0.90f;
+            target_env.ambient_b = 1.05f;
+            target_env.ambient_intensity = 0.88f;
+            target_env.desaturate = 0.10f * clamped;
+            target_env.vignette_boost = 0.15f * clamped;
             for (std::uint32_t i = 0u; i < 28u; ++i) {
                 if (particles_.size() >= kMaxActivePresentationParticles) {
                     break;
                 }
                 particles_.x.push_back(next_unit_float() * 256.0f);
                 particles_.y.push_back(next_unit_float() * 220.0f);
-                particles_.vx.push_back(weather_.wind_x + (next_unit_float() - 0.5f) * 16.0f);
+                particles_.vx.push_back(target_wind_x + (next_unit_float() - 0.5f) * 16.0f);
                 particles_.vy.push_back(28.0f + next_unit_float() * 26.0f);
                 particles_.age_sec.push_back(0.0f);
                 particles_.lifetime_sec.push_back(2.4f);
@@ -1662,28 +1689,28 @@ bool PresentationEcsWorld::apply_weather_effect(
             }
             break;
         case StadiumWeatherKind::dusk_sunset:
-            weather_.wind_x = 8.0f * clamped;
-            weather_.wind_y = 0.0f;
-            env.ambient_r = 1.18f;
-            env.ambient_g = 0.78f;
-            env.ambient_b = 0.56f;
-            env.ambient_intensity = 0.86f;
-            env.desaturate = 0.05f * clamped;
-            env.vignette_boost = 0.28f * clamped;
+            target_wind_x = 8.0f * clamped;
+            target_wind_y = 0.0f;
+            target_env.ambient_r = 1.18f;
+            target_env.ambient_g = 0.78f;
+            target_env.ambient_b = 0.56f;
+            target_env.ambient_intensity = 0.86f;
+            target_env.desaturate = 0.05f * clamped;
+            target_env.vignette_boost = 0.28f * clamped;
             spawn_corner_floodlight(
                 0u, 16.0f, 16.0f, 128.0f, 120.0f, 0.58f, 0.40f, 220.0f, 0.85f, 1.0f, 0.75f, 0.50f);
             spawn_corner_floodlight(
                 1u, 240.0f, 16.0f, 128.0f, 120.0f, 0.58f, 0.40f, 220.0f, 0.85f, 1.0f, 0.75f, 0.50f);
             break;
         case StadiumWeatherKind::night_championship:
-            weather_.wind_x = 0.0f;
-            weather_.wind_y = 0.0f;
-            env.ambient_r = 0.48f;
-            env.ambient_g = 0.54f;
-            env.ambient_b = 0.76f;
-            env.ambient_intensity = 0.72f;
-            env.desaturate = 0.04f * clamped;
-            env.vignette_boost = 0.34f * clamped;
+            target_wind_x = 0.0f;
+            target_wind_y = 0.0f;
+            target_env.ambient_r = 0.48f;
+            target_env.ambient_g = 0.54f;
+            target_env.ambient_b = 0.76f;
+            target_env.ambient_intensity = 0.72f;
+            target_env.desaturate = 0.04f * clamped;
+            target_env.vignette_boost = 0.34f * clamped;
             spawn_corner_floodlight(
                 0u, 12.0f, 12.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.35f, 0.94f, 0.97f, 1.0f);
             spawn_corner_floodlight(
@@ -1694,7 +1721,41 @@ bool PresentationEcsWorld::apply_weather_effect(
                 3u, 244.0f, 228.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.15f, 0.90f, 0.95f, 1.0f);
             break;
     }
-    environment_lights_.upsert(kEnvironmentEntityId, env);
+
+    const bool changed =
+        (kind != prev_kind) ||
+        (std::fabs(clamped - prev_intensity) >= 1e-4f) ||
+        weather_cross_fade_.active;
+    if (changed) {
+        weather_cross_fade_.active = true;
+        weather_cross_fade_.from_kind = prev_kind;
+        weather_cross_fade_.to_kind = kind;
+        weather_cross_fade_.elapsed_sec = 0.0f;
+        weather_cross_fade_.duration_sec = kWeatherCrossFadeDurationSec;
+        weather_cross_fade_.start_ambient_r = cur_env.ambient_r;
+        weather_cross_fade_.start_ambient_g = cur_env.ambient_g;
+        weather_cross_fade_.start_ambient_b = cur_env.ambient_b;
+        weather_cross_fade_.start_ambient_intensity = cur_env.ambient_intensity;
+        weather_cross_fade_.start_desaturate = cur_env.desaturate;
+        weather_cross_fade_.start_vignette_boost = cur_env.vignette_boost;
+        weather_cross_fade_.start_wind_x = cur_wind_x;
+        weather_cross_fade_.start_wind_y = cur_wind_y;
+        weather_cross_fade_.target_ambient_r = target_env.ambient_r;
+        weather_cross_fade_.target_ambient_g = target_env.ambient_g;
+        weather_cross_fade_.target_ambient_b = target_env.ambient_b;
+        weather_cross_fade_.target_ambient_intensity = target_env.ambient_intensity;
+        weather_cross_fade_.target_desaturate = target_env.desaturate;
+        weather_cross_fade_.target_vignette_boost = target_env.vignette_boost;
+        weather_cross_fade_.target_wind_x = target_wind_x;
+        weather_cross_fade_.target_wind_y = target_wind_y;
+        weather_.wind_x = cur_wind_x;
+        weather_.wind_y = cur_wind_y;
+        environment_lights_.upsert(kEnvironmentEntityId, cur_env);
+    } else {
+        weather_.wind_x = target_wind_x;
+        weather_.wind_y = target_wind_y;
+        environment_lights_.upsert(kEnvironmentEntityId, target_env);
+    }
     return true;
 }
 
@@ -1833,6 +1894,39 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
         environment_lights_.vignette_boost[i] = clamp01(environment_lights_.vignette_boost[i] - 0.8f * dt_sec);
         environment_lights_.chromatic_pulse[i] = clamp01(environment_lights_.chromatic_pulse[i] - 2.8f * dt_sec);
         environment_lights_.contrast_boost[i] = clamp01(environment_lights_.contrast_boost[i] - 1.6f * dt_sec);
+    }
+
+    // 5b. Advance deterministic ~30-frame weather cross-fade envelope (0 heap allocs).
+    if (weather_cross_fade_.active) {
+        weather_cross_fade_.elapsed_sec += dt_sec;
+        const float dur = std::max(0.001f, weather_cross_fade_.duration_sec);
+        const bool finished = weather_cross_fade_.elapsed_sec >= (dur - 1e-4f);
+        const float raw_t = finished ? 1.0f : clamp01(weather_cross_fade_.elapsed_sec / dur);
+        const float s = raw_t * raw_t * (3.0f - 2.0f * raw_t);
+        auto lerp_cf = [s](float a, float b) noexcept { return a + (b - a) * s; };
+
+        weather_.wind_x = lerp_cf(weather_cross_fade_.start_wind_x, weather_cross_fade_.target_wind_x);
+        weather_.wind_y = lerp_cf(weather_cross_fade_.start_wind_y, weather_cross_fade_.target_wind_y);
+
+        if (const auto env_idx = environment_lights_.find_index(kEnvironmentEntityId)) {
+            const std::size_t ei = *env_idx;
+            environment_lights_.ambient_r[ei] = lerp_cf(
+                weather_cross_fade_.start_ambient_r, weather_cross_fade_.target_ambient_r);
+            environment_lights_.ambient_g[ei] = lerp_cf(
+                weather_cross_fade_.start_ambient_g, weather_cross_fade_.target_ambient_g);
+            environment_lights_.ambient_b[ei] = lerp_cf(
+                weather_cross_fade_.start_ambient_b, weather_cross_fade_.target_ambient_b);
+            environment_lights_.ambient_intensity[ei] = lerp_cf(
+                weather_cross_fade_.start_ambient_intensity, weather_cross_fade_.target_ambient_intensity);
+            environment_lights_.desaturate[ei] = lerp_cf(
+                weather_cross_fade_.start_desaturate, weather_cross_fade_.target_desaturate);
+            environment_lights_.vignette_boost[ei] = std::max(
+                environment_lights_.vignette_boost[ei],
+                lerp_cf(weather_cross_fade_.start_vignette_boost, weather_cross_fade_.target_vignette_boost));
+        }
+        if (finished) {
+            weather_cross_fade_.active = false;
+        }
     }
 
     // 6. Advance BossMomentAura phase and decay intensity.

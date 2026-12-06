@@ -376,6 +376,79 @@ void test_parse_boss_event_rules_json_validation_and_bounds() {
         "Original mode strictly bypasses data-driven particle_emitters");
 }
 
+void test_pitch_trigger_zones_parsing_and_evaluation() {
+    const std::string zones_json =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"particle_emitters\": [\n"
+        "    {\"id\":\"gold_spark\",\"emit_rate\":0.0,\"burst_count\":12,\"speed_min\":10,\"speed_max\":40,"
+        "\"gravity\":10.0,\"lifetime_frames\":20,\"size_px\":2.0,\"additive\":true}\n"
+        "  ],\n"
+        "  \"rules\": [],\n"
+        "  \"pitch_zones\": [\n"
+        "    {\"id\":\"box_surge\",\"min_x\":190,\"max_x\":245,\"min_y\":60,\"max_y\":180,"
+        "\"require_possession\":true,\"cooldown_frames\":5,\"archetype\":\"floodlight_surge\","
+        "\"emitter_id\":\"gold_spark\",\"enabled\":true},\n"
+        "    {\"id\":\"mid_spark\",\"min_x\":110,\"max_x\":146,\"min_y\":100,\"max_y\":140,"
+        "\"require_possession\":false,\"cooldown_frames\":2,\"archetype\":\"overdrive_aura\","
+        "\"emitter_id\":\"gold_spark\",\"enabled\":true}\n"
+        "  ]\n"
+        "}";
+    BossEventRuleDispatcher disp;
+    std::string err;
+    check(parse_boss_event_rules_json(zones_json, disp, err) && err.empty(),
+        "valid pitch_zones manifest parses cleanly");
+    check(disp.pitch_zones().count == 2u &&
+          disp.pitch_zones().find_by_id("box_surge") != nullptr &&
+          disp.pitch_zones().find_by_id("mid_spark") != nullptr,
+        "parsed PitchTriggerZoneTable stores both showcase zones");
+
+    // Bounds / duplicate / unknown emitter validation rejects atomically.
+    const std::string bad_bounds =
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"inv\",\"min_x\":200,\"max_x\":100,\"min_y\":10,\"max_y\":50,\"archetype\":\"overdrive_aura\"}]}";
+    check(!parse_boss_event_rules_json(bad_bounds, disp, err),
+        "inverted pitch_zones min_x > max_x rejects atomically");
+    const std::string bad_range =
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"oor\",\"min_x\":0,\"max_x\":300,\"min_y\":0,\"max_y\":100,\"archetype\":\"overdrive_aura\"}]}";
+    check(!parse_boss_event_rules_json(bad_range, disp, err),
+        "out-of-range pitch_zones > 255 rejects atomically");
+    check(disp.pitch_zones().count == 2u,
+        "failed pitch_zones parse leaves active PitchTriggerZoneTable untouched");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    // Outside both zones -> 0 triggers.
+    check(disp.evaluate_pitch_zones(40u, 40u, 0u, *ecs, kBallEntityId, true) == 0u,
+        "ball outside pitch zones emits 0 triggers");
+    // Inside box_surge without possession -> require_possession blocks it.
+    check(disp.evaluate_pitch_zones(210u, 120u, 0u, *ecs, kBallEntityId, true) == 0u,
+        "require_possession=true blocks loose ball inside penalty box");
+    // Enter box_surge with possession (player 9) -> triggers once on entry!
+    BossMomentBannerText banner{};
+    check(disp.evaluate_pitch_zones(210u, 120u, 9u, *ecs, kBallEntityId, true, &banner) == 1u &&
+          ecs->boss_auras().contains(kFieldPlayerEntityBase + 9u) &&
+          ecs->particles().size() >= 12u,
+        "carrier entry into box_surge fires boss presentation and emitter burst");
+    // Lingering inside does not spam-fire!
+    check(disp.evaluate_pitch_zones(215u, 122u, 9u, *ecs, kBallEntityId, true) == 0u,
+        "lingering inside zone does not re-trigger every frame");
+    // Exit & immediate re-entry within cooldown_frames (3) stays suppressed.
+    check(disp.evaluate_pitch_zones(40u, 40u, 9u, *ecs, kBallEntityId, true) == 0u &&
+          disp.evaluate_pitch_zones(210u, 120u, 9u, *ecs, kBallEntityId, true) == 0u,
+        "re-entry before cooldown_frames is suppressed");
+    // Exit, advance past cooldown, re-enter -> triggers again!
+    check(disp.evaluate_pitch_zones(40u, 40u, 9u, *ecs, kBallEntityId, true) == 0u &&
+          disp.evaluate_pitch_zones(40u, 40u, 9u, *ecs, kBallEntityId, true) == 0u &&
+          disp.evaluate_pitch_zones(210u, 120u, 9u, *ecs, kBallEntityId, true) == 1u,
+        "re-entry after cooldown_frames fires cleanly");
+
+    // Original mode bypasses pitch zones with 0 triggers and 0 ECS changes.
+    auto orig_ecs = std::make_unique<PresentationEcsWorld>();
+    check(disp.evaluate_pitch_zones(128u, 120u, 9u, *orig_ecs, kBallEntityId, false) == 0u &&
+          orig_ecs->particles().size() == 0u &&
+          orig_ecs->boss_auras().size() == 0u,
+        "Original mode strictly bypasses PitchTriggerZone evaluation");
+}
+
 } // namespace
 
 int main() {
@@ -384,6 +457,7 @@ int main() {
         test_archetypes_weather_and_trilingual_banners();
         test_boss_event_rule_dispatcher_cooldown_half_intensity_and_lockout();
         test_parse_boss_event_rules_json_validation_and_bounds();
+        test_pitch_trigger_zones_parsing_and_evaluation();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

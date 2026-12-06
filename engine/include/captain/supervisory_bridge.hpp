@@ -173,7 +173,9 @@ enum class SupervisoryCommandKind : std::uint8_t {
     set_camera_override = 12,
     clear_camera_override = 13,
     reset_fx_scene = 14,
-    trigger_particle_emitter = 15
+    trigger_particle_emitter = 15,
+    set_pitch_zone = 16,
+    clear_pitch_zones = 17
 };
 
 struct SupervisoryParticleEmitterCommand {
@@ -246,6 +248,7 @@ struct SupervisoryCommand {
     SupervisoryCustomShaderCommand custom_shader{};
     SupervisoryCameraOverrideCommand camera_override{};
     SupervisoryParticleEmitterCommand particle_emitter{};
+    agy::PitchTriggerZone pitch_zone{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.
@@ -255,7 +258,8 @@ bool apply_supervisory_command(
     PresentationEcsWorld& ecs,
     IRenderBackend* backend,
     ClassicShaderPreset& active_shader,
-    bool original_rules_locked);
+    bool original_rules_locked,
+    agy::BossEventRuleDispatcher* boss_dispatcher = nullptr);
 
 // Non-blocking 127.0.0.1 line-framed JSON-RPC 2.0 TCP supervisory bridge.
 // Presentation-only telemetry & Rebirth live-editing channel; Classic Original
@@ -288,6 +292,9 @@ public:
 
     void set_presentation_ecs(const PresentationEcsWorld* ecs) noexcept;
     const PresentationEcsWorld* presentation_ecs() const noexcept;
+
+    void set_boss_event_dispatcher(const agy::BossEventRuleDispatcher* dispatcher) noexcept;
+    const agy::BossEventRuleDispatcher* boss_event_dispatcher() const noexcept;
 
     void update_telemetry(const SupervisoryTelemetrySnapshot& snapshot);
     SupervisoryCustomShaderStatus custom_shader_status() const;
