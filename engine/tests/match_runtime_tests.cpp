@@ -9038,6 +9038,23 @@ static MR_NOINLINE void test_wave3_cluster3_and_4_regressions(const captain::Mat
  }
 }
 
+static MR_NOINLINE void test_lifecycle_purity_guards(const captain::MatchRuntimeState& input,const captain::MatchContent&) {
+ using namespace captain;
+ for(const auto bad_phase:{FieldSessionPhase::sampled_player3_pass_handoff,
+                           FieldSessionPhase::sampled_field_ai_choice,
+                           FieldSessionPhase::player21_corner_setup,
+                           FieldSessionPhase::route1_shot_presentation_pending,
+                           FieldSessionPhase::postgoal_opponent_action_choice}) {
+  auto s=std::make_unique<PhaseSessionState>(input.session);
+  s->lifecycle=ClassicMatchLifecycleContext{
+   ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  s->phase=bad_phase;
+  bool threw=false;
+  try{validate_phase_session(*s);}catch(const std::invalid_argument&){threw=true;}
+  if(!threw)throw std::runtime_error("validate_phase_session failed to reject legacy phase inside lifecycle");
+ }
+}
+
 int main(int argc,char** argv) try {
 #ifdef _WIN32
  _set_error_mode(_OUT_TO_STDERR);
@@ -9292,6 +9309,7 @@ int main(int argc,char** argv) try {
  test_lifecycle_bypasses_legacy_recording_guards(deferred_retained_control_test->state,deferred_retained_control_test->content);
  test_wave2_cluster1_and_2_regressions(deferred_retained_control_test->state,deferred_retained_control_test->content);
  test_wave3_cluster3_and_4_regressions(deferred_retained_control_test->state,deferred_retained_control_test->content);
+ test_lifecycle_purity_guards(deferred_retained_control_test->state,deferred_retained_control_test->content);
  return result;
 } catch(const std::exception& e) {
  std::cerr<<"Match runtime test exception: "<<e.what()<<'\n';return 1;

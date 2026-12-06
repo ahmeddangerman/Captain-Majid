@@ -1458,6 +1458,16 @@ static void verify_home_throw_target_and_flight(const PhaseSessionState& targete
    bool unknown_rejected=false;try{advance_boundary_restart(target,poll,throw_content);}catch(const std::invalid_argument&){unknown_rejected=true;}
    require(unknown_rejected && target.area_special_cursor==7,
     "Initial throw A fabricated unknown retained candidate RAM or changed rejected state");
+   {
+    auto live_throw=target;
+    live_throw.lifecycle=ClassicMatchLifecycleContext{
+     ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+    const auto scanned_throw=advance_boundary_restart(live_throw,poll,throw_content).state;
+    require(!scanned_throw.area_special_cursor && scanned_throw.boundary_restart &&
+     scanned_throw.boundary_restart->target_candidates &&
+     scanned_throw.phase==FieldSessionPhase::restart_attack_ready,
+     "Lifecycle initial throw A with stale cursor failed to scan candidates cleanly");
+   }
    for(const auto id:{3,4,5,6,7,12}) {
     auto& player=target.current.field.motion[field_motion_index(static_cast<std::uint8_t>(id))];
     player.x=(140u<<8)|17u;player.y=(84u<<8)|211u;player.status=8;

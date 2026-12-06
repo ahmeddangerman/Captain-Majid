@@ -1849,7 +1849,12 @@ def arguments():
         parser.error("Native comparison requires --exe")
     if {"corner-ai-pass", "corner-home-pass", "corner-contacts", "corner-shot", "corner-keeper", "foul-plain", "foul-regional", "restart-free"}.intersection(args.sections) and args.distance is None:
         parser.error("The complete corner/foul pass matrices require --distance")
-    private = (Path(__file__).resolve().parents[2] / "Captain-Majid-analysis").resolve()
+    repo_root = Path(__file__).resolve().parents[1].resolve()
+    private = (repo_root.parent / "Captain-Majid-analysis").resolve()
+    if not (private / "Japanese-base-md5-77012436.nes").is_file():
+        rom_parent = Path(args.rom).resolve().parent
+        if rom_parent.name == "Captain-Majid-analysis" and not rom_parent.is_relative_to(repo_root):
+            private = rom_parent
     args.out = args.out.resolve()
     if args.out == private or not args.out.is_relative_to(private) or args.out.exists():
         parser.error("Use a fresh output directory strictly inside private Captain-Majid-analysis")

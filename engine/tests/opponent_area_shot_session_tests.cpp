@@ -1539,6 +1539,24 @@ void wave2_retained_special_cursor_race_elapsed_and_stale_terminal_cell() {
         validate_opponent_area_shot_session_continuation(term);
     }
 }
+void lifecycle_action4_empty_defenders_tolerates_stale_cursor_five() {
+    auto s=lifecycle_attack_continuation(4);
+    s.current.field.selected_defenders=0;
+    s.area_defense.reset();
+    s.human_defense_choices.reset();
+    s.scheduling->selected_ids.fill(0);
+    s.area_defender_cursor=5;
+    s.area_ai_target->recipient=0;
+    s.area_ai_target->cell=0;
+    auto c=lifecycle_content();
+    c.contact->field_elapsed.fill(0);
+    const auto out=acknowledge_opponent_area_shot_attack(s,{},c,std::uint8_t{0}).state;
+    require(out.phase==FieldSessionPhase::area_action4_control_pending &&
+        !out.recovery->ball_variant && out.area_defender_cursor==5,
+        "Empty action4 did not reach area_action4_control_pending cleanly with stale cursor");
+    validate_opponent_area_shot_session_continuation(out);
+    (void)session_roundtrip(out);
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -1590,7 +1608,8 @@ int main() {
         {"unopposed_keeper_overflow",lifecycle_unopposed_retained_keeper_actions_seven_to_nine},
         {"unopposed_opposing_player_21",lifecycle_unopposed_shot_preserves_retained_opposing_player_up_to_21},
         {"action4_keeper_goal_mouth_outlet",lifecycle_action4_keeper_catch_enters_goal_mouth_outlet_pending},
-        {"wave2_cursor_race_elapsed_terminal",wave2_retained_special_cursor_race_elapsed_and_stale_terminal_cell}};
+        {"wave2_cursor_race_elapsed_terminal",wave2_retained_special_cursor_race_elapsed_and_stale_terminal_cell},
+        {"action4_empty_stale_cursor",lifecycle_action4_empty_defenders_tolerates_stale_cursor_five}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
     catch(const std::exception& error){++failed;std::cerr<<"FAIL "<<test.first<<": "<<error.what()<<'\n';}
     return failed?1:0;

@@ -55,6 +55,10 @@ void validate_lifecycle_context(const PhaseSessionState& state) {
     opponent!=state.special_move_context->story_stage2b)
   throw std::invalid_argument("Lifecycle opponent contradicts its known special-move projection");
  const auto phase=state.phase;
+ const unsigned phase_u=static_cast<unsigned>(phase);
+ if((phase_u>=111u && phase_u<=112u) || (phase_u>=188u && phase_u<=330u) ||
+    (phase_u>=392u && phase_u<=503u) || (phase_u>=518u && phase_u<=520u))
+  throw std::invalid_argument("Classic lifecycle state cannot enter legacy-only phases");
  const bool completed_penalties=state.original_penalty &&
   state.original_penalty->stage==ClassicOriginalPenaltyStage::complete && phase==FieldSessionPhase::match_result_pending;
  if((state.original_penalty && c.stage!=Stage::penalties && c.stage!=Stage::result_pending) ||
@@ -1417,8 +1421,9 @@ void validate_phase_session(const PhaseSessionState& state) {
                (menu.uses_chooser && (!context.cursor622 || *context.cursor622!=menu.chooser.cursor)) ||
                menu.actor_slot<1 || menu.actor_slot>10 ||
                (menu.name_space==SpecialMoveNamespace::field_attack?
-                (((state.boundary_restart?state.phase!=FieldSessionPhase::restart_action_poll:
-                   state.phase!=FieldSessionPhase::attack_choice_pending)) || state.current.field.side ||
+                ((state.phase!=FieldSessionPhase::attack_choice_pending &&
+                  !(state.boundary_restart && state.phase==FieldSessionPhase::restart_action_poll)) ||
+                 state.current.field.side ||
                  menu.actor_slot!=state.current.field.ball_owner || menu.action!=state.action->action):
                 ((state.phase!=FieldSessionPhase::field_contact_pending &&
                   !(state.phase==FieldSessionPhase::keeper_area_defense_preparation &&

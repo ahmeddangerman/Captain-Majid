@@ -2298,6 +2298,7 @@ bool try_step_match_early_special_cases(const MatchRuntimeState& input,const Mat
  if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo) {
   if(const auto rejected=reject_early_non_lifecycle_guards(input,event))return reject_step(result,*rejected);
  }
+ if(input.session.lifecycle)return false;
  const bool held_received=input.mode==MatchTimingMode::provisional_demo && matches_side_pos_clock(observed_field,observed_clock,{11,20,52,88,127}) && (observed_phase==FieldSessionPhase::area_pass_keeper_entry);
  if(held_received){
   if(observed_phase==FieldSessionPhase::control_ready || input.demo_rng!=158575085u || event.kind!=MatchInputKind::tick || event.held || event.pressed || !input.ball_fraction || input.ball_fraction->x!=29 || input.ball_fraction->y!=220)return reject_step(result,UnsupportedCapability::opponent_execution);
@@ -2741,6 +2742,7 @@ bool try_step_side11_defense_menu(const MatchRuntimeState& input,const MatchInpu
 }
 bool try_step_route3_legacy_direct_keeper(const MatchRuntimeState& input,const MatchInput& event,
  const MatchContent& content,MatchStepResult& result) {
+ if(input.session.lifecycle)return false;
  const auto& observed_field=input.session.current.field;
  const auto& observed_clock=input.session.current.clock;
  if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::attack_choice_pending && input.session.action && input.session.action->menu_route==3 && input.session.action->action==0 && matches_side_pos_clock(observed_field,observed_clock,{0,8,197,124,135}) && input.retained_defense_action==5){
@@ -3090,11 +3092,11 @@ bool try_step_provisional_control_and_ai(const MatchRuntimeState& input,const Ma
     input.session.current.field.side==0 && input.session.action && input.session.action->action==0 &&
     input.session.action->menu_route==0 && event.kind==MatchInputKind::action && event.action==MatchAction::shot && !event.target)
   step_fn=&prepare_human_shot;
- else if(input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::ordinary_return_shot_prepared || input.session.phase==FieldSessionPhase::ordinary_return_shot_defender_prepared || input.session.phase==FieldSessionPhase::ordinary_return_shot_defender_compared || input.session.phase==FieldSessionPhase::ordinary_return_shot_contact || input.session.phase==FieldSessionPhase::ordinary_return_shot_dispatch || input.session.phase==FieldSessionPhase::ordinary_return_shot_field_moved || input.session.phase==FieldSessionPhase::ordinary_return_shot_target) && matches_side_pos(input.session.current.field,{0,1,116,100}) && input.session.recovery && input.session.recovery->opposing_player==12)
+ else if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::ordinary_return_shot_prepared || input.session.phase==FieldSessionPhase::ordinary_return_shot_defender_prepared || input.session.phase==FieldSessionPhase::ordinary_return_shot_defender_compared || input.session.phase==FieldSessionPhase::ordinary_return_shot_contact || input.session.phase==FieldSessionPhase::ordinary_return_shot_dispatch || input.session.phase==FieldSessionPhase::ordinary_return_shot_field_moved || input.session.phase==FieldSessionPhase::ordinary_return_shot_target) && matches_side_pos(input.session.current.field,{0,1,116,100}) && input.session.recovery && input.session.recovery->opposing_player==12)
   step_fn=&step_player1_defended_shot;
- else if(input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::ordinary_return_shot_flight_ready || input.session.phase==FieldSessionPhase::ordinary_return_shot_flight_callback) && input.session.current.field.side==0 && input.session.current.field.ball_owner==1 && input.session.shot_flight && input.session.shot_flight->loose_ball && input.session.shot_flight->destination==221 && input.session.shot_flight->distance==99)
+ else if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::ordinary_return_shot_flight_ready || input.session.phase==FieldSessionPhase::ordinary_return_shot_flight_callback) && input.session.current.field.side==0 && input.session.current.field.ball_owner==1 && input.session.shot_flight && input.session.shot_flight->loose_ball && input.session.shot_flight->destination==221 && input.session.shot_flight->distance==99)
   step_fn=+[](const MatchRuntimeState& s,const MatchInput& e,const MatchContent&){return advance_player1_loose_shot(s,e);};
- else if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::ordinary_return_shot_flight_arrival && input.session.current.field.side==0 && input.session.current.field.ball_owner==1 && !input.session.current.field.selected_defenders && input.session.shot_flight && input.session.shot_flight->loose_ball && input.session.shot_flight->destination==221 && input.session.shot_flight->distance==99)
+ else if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::ordinary_return_shot_flight_arrival && input.session.current.field.side==0 && input.session.current.field.ball_owner==1 && !input.session.current.field.selected_defenders && input.session.shot_flight && input.session.shot_flight->loose_ball && input.session.shot_flight->destination==221 && input.session.shot_flight->distance==99)
   step_fn=&recover_player1_loose_shot;
  else if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::attack_prepared &&
     input.session.action && input.session.action->action==0 && !input.session.current.field.selected_defenders)
@@ -3130,7 +3132,7 @@ bool try_step_provisional_control_and_ai(const MatchRuntimeState& input,const Ma
   step_fn=&score_human_shot;
  else if(input.mode==MatchTimingMode::provisional_demo && !is_session_keeper_outcome_handoff(input.session) && input.session.phase==FieldSessionPhase::keeper_possession && input.session.current.field.side==0)
   step_fn=&handle_home_keeper_outlet;
- else if(input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::goal_celebration_pending || input.session.phase==FieldSessionPhase::player3_area_goal_scored) &&
+ else if(input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::goal_celebration_pending || (!input.session.lifecycle && input.session.phase==FieldSessionPhase::player3_area_goal_scored)) &&
     input.session.action && input.session.action->action==0)
   step_fn=+[](const MatchRuntimeState& s,const MatchInput& e,const MatchContent&){return restart_after_human_goal(s,e);};
  else if(input.mode==MatchTimingMode::provisional_demo &&
@@ -3171,7 +3173,7 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
   result.events=std::move(events);
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && matches_side_pos(observed_field,{0,6,180,156})) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && matches_side_pos(observed_field,{0,6,180,156})) {
   if(event.kind!=MatchInputKind::presentation_complete)return reject_step(result,UnsupportedCapability::presentation);
   const auto& field=input.session.current.field;
   if(field.selected_defenders || !input.session.scheduling || field.random_first!=0 || field.random_second!=94)return reject_step(result,UnsupportedCapability::defender_contact);
@@ -3181,7 +3183,7 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
   try {next_ptr->session.action->cursor=0;next_ptr->session.control->facing=0;next_ptr->session.phase=FieldSessionPhase::human_action_menu;validate_phase_session(next_ptr->session);commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}
   catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::action);}
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && matches_side_pos(observed_field,{0,3,180,124})) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && matches_side_pos(observed_field,{0,3,180,124})) {
   if(event.kind!=MatchInputKind::presentation_complete)return reject_step(result,UnsupportedCapability::presentation);
   const auto& field=input.session.current.field;if(field.keepers[1].stun!=6 || field.random_first || field.random_second!=142 || !input.session.scheduling)return reject_step(result,UnsupportedCapability::defender_contact);
   const auto scan=build_defender_scan_input(field);
@@ -3192,10 +3194,10 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
   catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::action);}
  }
  static constexpr std::array<ObservedPos,2> kObservedGoalAreaKeeperMenuSpots{{{8,196,124},{4,196,124}}};
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && !observed_field.side && matches_any_pos(observed_field,kObservedGoalAreaKeeperMenuSpots)) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && !observed_field.side && matches_any_pos(observed_field,kObservedGoalAreaKeeperMenuSpots)) {
   result=open_observed_goal_area_keeper_menu(input,event);return true;
  }
- if(input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::keeper_area_defense_ready || input.session.phase==FieldSessionPhase::keeper_area_defense_poll) && matches_side_pos_clock(observed_field,observed_clock,{11,12,53,132,113})){
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::keeper_area_defense_ready || input.session.phase==FieldSessionPhase::keeper_area_defense_poll) && matches_side_pos_clock(observed_field,observed_clock,{11,12,53,132,113})){
   if(event.kind!=MatchInputKind::tick || (event.held!=0 && event.held!=1 && event.held!=2 && event.held!=8 && event.held!=128) || (input.session.action && ((input.session.action->cursor==1 && event.pressed==128 && (!input.session.area_defense || (input.session.area_defense->actions[1]!=2 && input.session.area_defense->actions[1]!=3 && input.session.area_defense->actions[1]!=5))) || (input.session.action->cursor==0 && event.held==128 && !event.pressed) || (input.session.action->cursor==2 && ((event.pressed!=0 && event.pressed!=128) || (event.pressed==128 && (!input.session.area_defense || input.session.area_defense->actions[0]!=4 || (input.session.area_defense->actions[1]!=2 && input.session.area_defense->actions[1]!=3 && input.session.area_defense->actions[1]!=5))) || (event.held!=0 && event.held!=128))))) || (event.pressed!=0 && event.pressed!=1 && event.pressed!=2 && event.pressed!=8 && event.pressed!=128) || (event.pressed && event.pressed!=event.held) || (event.pressed==128 && (!input.session.area_defense || (input.session.area_defense->actions[0]!=4 && input.session.area_defense->actions[0]!=3))) || !input.session.scheduling || input.session.current.field.selected_defenders!=2 || input.session.scheduling->selected_ids[0]!=0 || input.session.scheduling->selected_ids[1]!=2 || !input.ball_fraction || input.ball_fraction->x!=126 || input.ball_fraction->y!=232 || !input.home_keeper_y || *input.home_keeper_y!=124 || !input.home_keeper_y_tracked || !input.action5_projection || input.action5_projection->direction!=128 || input.action5_projection->x_fraction || input.action5_projection->y_fraction || !content.data->area_defense_menu)return reject_step(result,UnsupportedCapability::opponent_execution);
   auto next_ptr=clone_runtime_state(input);
   std::vector<MatchEvent> events;
@@ -3224,7 +3226,7 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
    commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::action);}
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,12,53,132,113})){
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prepared && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,12,53,132,113})){
   if(event.kind!=MatchInputKind::presentation_complete || !content.data->goal_area_keeper_cells || !input.session.scheduling)return reject_step(result,UnsupportedCapability::content);
   const auto& f=input.session.current.field;const auto scan=build_defender_scan_input(f);
   const auto players=select_field_defenders(scan);const auto keeper=select_goal_area_keeper({f.side,f.ball_x,f.ball_y,f.random_first,static_cast<std::uint8_t>(players.size()),f.keepers[0].stun!=0},*content.data->goal_area_keeper_cells);
@@ -3241,9 +3243,9 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
   const auto scan=build_defender_scan_input(field);
   const auto players=select_field_defenders(scan);
   // Recorded cases where the keeper did not join despite empty field scan and low RNG.
-  const bool observed_empty_player21=players.empty() && matches_pos(field,{21,73,111}) && input.session.action->action==1 && !field.random_first && field.keepers[0].penalty_duration==4 && input.home_keeper_y==124;
-  const bool observed_empty_one_two=players.empty() && input.session.action->action==3 && matches_pos(field,{17,77,107}) && !field.random_first;
-  const bool observed_empty_rebound=players.empty() && input.session.action->action==0 && matches_pos(field,{19,60,140}) && field.random_first==62 && field.random_second==69;
+  const bool observed_empty_player21=!input.session.lifecycle && players.empty() && matches_pos(field,{21,73,111}) && input.session.action->action==1 && !field.random_first && field.keepers[0].penalty_duration==4 && input.home_keeper_y==124;
+  const bool observed_empty_one_two=!input.session.lifecycle && players.empty() && input.session.action->action==3 && matches_pos(field,{17,77,107}) && !field.random_first;
+  const bool observed_empty_rebound=!input.session.lifecycle && players.empty() && input.session.action->action==0 && matches_pos(field,{19,60,140}) && field.random_first==62 && field.random_second==69;
   const bool keeper=!observed_empty_one_two && !observed_empty_rebound && !observed_empty_player21 && content.data->goal_area_keeper_cells &&
    select_goal_area_keeper({field.side,field.ball_x,field.ball_y,field.random_first,static_cast<std::uint8_t>(players.size()),field.keepers[0].stun!=0},*content.data->goal_area_keeper_cells);
   auto next_ptr=clone_runtime_state(input);auto& next=*next_ptr;
@@ -3320,7 +3322,7 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence,false);return true;
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_contact_clock_done && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,19,52,124,5}) && !observed_field.elapsed) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_contact_clock_done && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,19,52,124,5}) && !observed_field.elapsed) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   if(!content.data->movement || !content.data->pass_race || !content.data->experience)return reject_step(result,UnsupportedCapability::content);
   auto next_ptr=clone_runtime_state(input);auto& s=next_ptr->session;
@@ -3346,7 +3348,7 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_defender_compared && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,19,52,132,67}) && input.session.action->action==0 && input.session.area_defender_cursor==1 && input.session.area_sequence_result==2) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_defender_compared && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,19,52,132,67}) && input.session.action->action==0 && input.session.area_defender_cursor==1 && input.session.area_sequence_result==2) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   if(!content.data->contact)return reject_step(result,UnsupportedCapability::content);
   auto next_ptr=clone_runtime_state(input);try {const auto applied=apply_contact_prelude({next_ptr->session.current,4,3,false},*content.data->contact);
@@ -3355,7 +3357,7 @@ bool try_step_legacy_keeper_area_menu_and_prefix(const MatchRuntimeState& input,
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::defender_contact);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_defender_compared && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,19,52,124,6}) && input.session.action->action==0) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_defender_compared && input.session.action && input.session.action->menu_route==1 && matches_side_pos_clock(observed_field,observed_clock,{11,19,52,124,6}) && input.session.action->action==0) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   if(!content.data->contact)return reject_step(result,UnsupportedCapability::content);
   auto next_ptr=clone_runtime_state(input);try {const auto applied=apply_contact_prelude({next_ptr->session.current,3,3,false},*content.data->contact);
@@ -3440,7 +3442,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
   try{validate_phase_session(next_ptr->session);}catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- const bool at_player15_clock147=input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->menu_route==1 && input.session.action->action==5 && matches_side_pos_clock(observed_field,observed_clock,{11,15,52,131,147}) && !observed_field.elapsed;
+ const bool at_player15_clock147=!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->menu_route==1 && input.session.action->action==5 && matches_side_pos_clock(observed_field,observed_clock,{11,15,52,131,147}) && !observed_field.elapsed;
  if(at_player15_clock147 && observed_field.keepers[0].penalty_duration==4 && observed_field.keepers[0].penalty==26) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   if(!input.action5_projection || !content.ball_velocity)return reject_step(result,UnsupportedCapability::ball_fraction);
@@ -3466,7 +3468,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->menu_route==1 && input.session.action->action==5 && matches_side_pos_clock(observed_field,observed_clock,{11,21,68,156,47}) && !observed_field.elapsed) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->menu_route==1 && input.session.action->action==5 && matches_side_pos_clock(observed_field,observed_clock,{11,21,68,156,47}) && !observed_field.elapsed) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   if(!input.action5_projection || !content.ball_velocity || !content.data->movement || !content.data->pass_race)return reject_step(result,UnsupportedCapability::content);
   std::vector<MatchEvent> events;
@@ -3484,7 +3486,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
    commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->menu_route==1 && input.session.action->action==5 && matches_side_pos_clock(observed_field,observed_clock,{11,12,54,149,43}) && !observed_field.elapsed) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->menu_route==1 && input.session.action->action==5 && matches_side_pos_clock(observed_field,observed_clock,{11,12,54,149,43}) && !observed_field.elapsed) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   if(!input.action5_projection || !content.ball_velocity)return reject_step(result,UnsupportedCapability::ball_fraction);
   const auto& saved=*input.action5_projection;const auto projected=project_action5_ball(input.session.current.field.ball_x,input.session.current.field.ball_y,saved.x_fraction,saved.y_fraction,saved.direction,*content.ball_velocity);
@@ -3516,7 +3518,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- const bool at_player17_clock76=input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->action==4 && matches_side_pos_clock(observed_field,observed_clock,{11,17,59,106,76});
+ const bool at_player17_clock76=!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_prefix_clock_done && input.session.action && input.session.action->action==4 && matches_side_pos_clock(observed_field,observed_clock,{11,17,59,106,76});
  if(at_player17_clock76 && !observed_field.elapsed) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   try{auto next_ptr=clone_runtime_state(input);auto& s=next_ptr->session;s.current.field.selected_defenders=0;s.scheduling->selected_ids.fill(0);s.recovery->ball_variant=0;s.keeper_area.reset();s.area_defense.reset();s.area_ai_target.reset();s.area_defender_cursor=0;s.area_sequence_result=255;s.phase=FieldSessionPhase::player_control;validate_phase_session(s);commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
@@ -3525,7 +3527,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);if(!content.data->movement)return reject_step(result,UnsupportedCapability::content);
   try{auto next_ptr=clone_runtime_state(input);next_ptr->session.current.field=advance_field_phase(next_ptr->session.current.field,content.data->field_players,*content.data->movement).state;next_ptr->session.control->motion_requested=0;validate_phase_session(next_ptr->session);commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_attack_prepared && input.session.action && input.session.action->menu_route==1 && input.session.action->action==4 && matches_side_pos_clock(observed_field,observed_clock,{11,17,59,106,80})) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_attack_prepared && input.session.action && input.session.action->menu_route==1 && input.session.action->action==4 && matches_side_pos_clock(observed_field,observed_clock,{11,17,59,106,80})) {
   if(event.kind!=MatchInputKind::presentation_complete)return reject_step(result,UnsupportedCapability::presentation);
   if(!content.data->area_prefix_elapsed || !input.session.scheduling || !input.session.area_defense || !input.session.control)return reject_step(result,UnsupportedCapability::content);
   const auto elapsed=(*content.data->area_prefix_elapsed)[4];if(elapsed!=4 || input.session.current.field.selected_defenders!=1 || input.session.scheduling->selected_ids[0]!=0 || input.session.area_defense->actions[0]!=4)return reject_step(result,UnsupportedCapability::defender_contact);
@@ -3551,7 +3553,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- const bool at_player21_68_148_129=input.mode==MatchTimingMode::provisional_demo && input.session.action && input.session.action->action==1 && matches_side_pos_clock(observed_field,observed_clock,{11,21,68,148,129});
+ const bool at_player21_68_148_129=!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.action && input.session.action->action==1 && matches_side_pos_clock(observed_field,observed_clock,{11,21,68,148,129});
  if(at_player21_68_148_129 && observed_phase==FieldSessionPhase::keeper_area_attack_prepared && input.session.action->menu_route==1) {
   if(event.kind!=MatchInputKind::presentation_complete || event.held || event.pressed || input.demo_rng!=158575085u || !input.session.scheduling || !input.session.area_defense || input.session.scheduling->selected_ids[1]!=6 || input.session.area_defense->actions[1]!=3)return reject_step(result,UnsupportedCapability::opponent_execution);
   auto next_ptr=clone_runtime_state(input);auto& s=next_ptr->session;auto& f=s.current.field;const auto& p=f.roster[6];
@@ -3565,7 +3567,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
   if(event.held || event.pressed)return reject_step(result,UnsupportedCapability::opponent_execution);
   try{auto next_ptr=clone_runtime_state(input);if(input.session.phase==FieldSessionPhase::keeper_area_contact_clock_done){if(event.kind!=MatchInputKind::presentation_complete)return reject_step(result,UnsupportedCapability::presentation);next_ptr->session=present_session_area_contact_result(input.session).state;}else if(input.session.phase==FieldSessionPhase::keeper_area_contact_presented){if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);next_ptr->session=advance_session_area_defender(input.session).state;}else{if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);next_ptr->session=advance_profiled_area_prefix_clock(input.session,*content.data).state;}commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}catch(const std::exception&){return reject_step(result,UnsupportedCapability::opponent_execution);}
  }
- const bool at_player21_68_148_128=input.mode==MatchTimingMode::provisional_demo && input.session.action && input.session.action->action==1 && matches_side_pos_clock(observed_field,observed_clock,{11,21,68,148,128});
+ const bool at_player21_68_148_128=!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.action && input.session.action->action==1 && matches_side_pos_clock(observed_field,observed_clock,{11,21,68,148,128});
  if(at_player21_68_148_128 && observed_phase==FieldSessionPhase::keeper_area_prefix_clock_done){
   if(event.kind!=MatchInputKind::tick || event.held || event.pressed || !content.data->movement)return reject_step(result,UnsupportedCapability::opponent_execution);
   try{auto next_ptr=clone_runtime_state(input);next_ptr->session=advance_session_area_result_dispatch(input.session,*content.data).state;commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}catch(const std::exception&){return reject_step(result,UnsupportedCapability::opponent_execution);}
@@ -3649,7 +3651,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
   catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
  }
- const bool first_rebound_pass_target=input.mode==MatchTimingMode::provisional_demo && input.session.area_ai_target && input.session.area_ai_target->recipient==19 && input.session.area_ai_target->cell==79;
+ const bool first_rebound_pass_target=!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.area_ai_target && input.session.area_ai_target->recipient==19 && input.session.area_ai_target->cell==79;
  const bool first_rebound_pass_offense=first_rebound_pass_target && input.session.action && input.session.action->menu_route==1 && observed_field.side==11 && observed_field.ball_owner==17;
  MatchStepResult (*step_fn)(const MatchRuntimeState&,const MatchInput&,const MatchContent&)=nullptr;
  if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_attack_prepared && input.session.action && input.session.action->menu_route==1 && input.session.current.field.side==11 && !input.session.current.field.selected_defenders)step_fn=&continue_empty_goal_area_attack;
@@ -3661,7 +3663,7 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
  else if(first_rebound_pass_target && (observed_phase==FieldSessionPhase::area_pass_defenders_pending || observed_phase==FieldSessionPhase::area_pass_defender_announced || observed_phase==FieldSessionPhase::area_pass_defender_prepared || observed_phase==FieldSessionPhase::area_pass_defender_compared || observed_phase==FieldSessionPhase::area_pass_variant_restored || observed_phase==FieldSessionPhase::area_pass_result_handler_entry || observed_phase==FieldSessionPhase::area_pass_terminal_clock_done || observed_phase==FieldSessionPhase::area_pass_defender_captured) && input.session.action && input.session.action->menu_route==1 && ((observed_field.side==11 && observed_field.ball_owner==17) || (observed_phase==FieldSessionPhase::area_pass_defender_captured && observed_field.side==0 && observed_field.ball_owner==1)) && observed_field.selected_defenders==4)step_fn=&step_first_rebound_defender;
  else if(first_rebound_pass_target && observed_phase==FieldSessionPhase::area_pass_capture_control_entry && observed_field.side==0 && observed_field.ball_owner==1)
   step_fn=+[](const MatchRuntimeState& s,const MatchInput& e,const MatchContent&){return setup_first_rebound_control(s,e);};
- else if(input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::goal_kickoff_pending || input.session.phase==FieldSessionPhase::kickoff_formation_placed ||
+ else if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && (input.session.phase==FieldSessionPhase::goal_kickoff_pending || input.session.phase==FieldSessionPhase::kickoff_formation_placed ||
     input.session.phase==FieldSessionPhase::kickoff_receiver_selected || input.session.phase==FieldSessionPhase::kickoff_ball_placed || input.session.phase==FieldSessionPhase::kickoff_control_pending) &&
     input.session.score && (input.session.score->kickoff==4 ||
      (input.session.score->kickoff==1 && input.session.score->left_goals<=1 && !input.session.score->right_goals && input.session.current.clock.remaining==180 && input.session.current.field.side==11 && (!input.session.kickoff_receiver || *input.session.kickoff_receiver==18)) ||
@@ -3672,24 +3674,24 @@ bool try_step_legacy_keeper_area_outlet_and_rebound(const MatchRuntimeState& inp
        *input.session.kickoff_receiver==7 || *input.session.kickoff_receiver==9 || *input.session.kickoff_receiver==10))))
   step_fn=&advance_goal_kickoff;
  if(step_fn){result=step_fn(input,event,content);return true;}
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && matches_side_pos_clock(observed_field,observed_clock,{11,12,84,132,117})){if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);auto next_ptr=clone_runtime_state(input);next_ptr->session.phase=FieldSessionPhase::player_control;try{validate_phase_session(next_ptr->session);}catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && matches_side_pos_clock(observed_field,observed_clock,{0,5,76,132,66})) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && matches_side_pos_clock(observed_field,observed_clock,{11,12,84,132,117})){if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);auto next_ptr=clone_runtime_state(input);next_ptr->session.phase=FieldSessionPhase::player_control;try{validate_phase_session(next_ptr->session);}catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && matches_side_pos_clock(observed_field,observed_clock,{0,5,76,132,66})) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   auto next_ptr=clone_runtime_state(input);next_ptr->session.phase=FieldSessionPhase::keeper_interaction;
   try{validate_phase_session(next_ptr->session);}catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
   commit_runtime_state(result,std::move(next_ptr),event.sequence,false);return true;
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && input.session.action && input.session.action->menu_route==2 && matches_side_pos_clock(observed_field,observed_clock,{11,14,84,132,64})) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && input.session.action && input.session.action->menu_route==2 && matches_side_pos_clock(observed_field,observed_clock,{11,14,84,132,64})) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   try{auto next_ptr=clone_runtime_state(input);next_ptr->session=continue_session_area_ordinary_recovery(next_ptr->session,64);next_ptr->retained_defense_action=std::uint8_t{2};commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}
   catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && input.session.action && input.session.action->menu_route==2 && matches_side_pos_clock(observed_field,observed_clock,{0,8,100,132,60})) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && input.session.action && input.session.action->menu_route==2 && matches_side_pos_clock(observed_field,observed_clock,{0,8,100,132,60})) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   try{auto next_ptr=clone_runtime_state(input);next_ptr->session=continue_session_area_ordinary_recovery(next_ptr->session,0);next_ptr->retained_defense_action=std::uint8_t{4};commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}
   catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
  }
- if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && input.session.action && input.session.action->menu_route==2 && !observed_field.side && matches_pos(observed_field,{8,95,109}) && !observed_clock.remaining && observed_clock.extra_time==14) {
+ if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::keeper_area_recovered_owner && input.session.action && input.session.action->menu_route==2 && !observed_field.side && matches_pos(observed_field,{8,95,109}) && !observed_clock.remaining && observed_clock.extra_time==14) {
   if(event.kind!=MatchInputKind::tick)return reject_step(result,UnsupportedCapability::action);
   try{auto next_ptr=clone_runtime_state(input);next_ptr->session=continue_session_area_ordinary_recovery(next_ptr->session,64);commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}
   catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
@@ -6981,7 +6983,7 @@ static void step_boundary_restart_entry_into(const MatchRuntimeState& input,cons
   next->session=std::move(entered.state);next->last_sequence=event.sequence;
   // Existing l/m recordings retain their five numeric events. The explicit
   // supplemental provider supplies owning facts separately from their identity.
-  const bool legacy=content.restart_execution_provider && input.mode==MatchTimingMode::provisional_demo &&
+  const bool legacy=!next->session.lifecycle && content.restart_execution_provider && input.mode==MatchTimingMode::provisional_demo &&
    entered.boundary==BoundaryRestartKind::corner && next->session.current.field.side==11;
   if(legacy) {
    next->session.boundary_restart.reset();next->session.phase=FieldSessionPhase::player21_corner_setup;
@@ -7073,7 +7075,7 @@ static void step_match_selected_into(const MatchRuntimeState& input,const MatchI
    reset_step_result(result,input);reject_step(result,UnsupportedCapability::action,error.what());return;
   }
  }
- if(!input.session.boundary_restart && input.session.phase>=FieldSessionPhase::player21_corner_setup &&
+ if(!input.session.lifecycle && !input.session.boundary_restart && input.session.phase>=FieldSessionPhase::player21_corner_setup &&
     input.session.phase<=FieldSessionPhase::player21_corner_clocked) {
   step_legacy_corner_into(input,event,content,result);return;
  }

@@ -487,7 +487,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   const auto dx=static_cast<unsigned>(target_x>=f.ball_x?target_x-f.ball_x:f.ball_x-target_x);
   const auto dy=static_cast<unsigned>(target_y>=f.ball_y?target_y-f.ball_y:f.ball_y-target_y);
   const auto band=(std::max)(dx,dy)/8u;
-  const auto computed=(s.lifecycle && f.ball_x<48 && f.ball_y>=80 && f.ball_y<176 &&
+  const auto computed=(s.lifecycle && (f.ball_x<48 || f.ball_x>=208) && f.ball_y>=80 && f.ball_y<176 &&
    band>=distance->values.size())
    ? distance->values.back()
    : calculate_keeper_outlet_distance(f.ball_x,f.ball_y,receiver.cell,*distance);
@@ -881,6 +881,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   } else if(caller.caller==BoundaryRestartCaller::corner && (pressed&64u)) {
    const auto mode=s.current.clock.ball_mode;open_corner_action(out,content);s.current.clock.ball_mode=mode;
   } else if(pressed&128u) {
+   if(s.lifecycle && s.area_special_cursor && !caller.target_candidates)scan_throw_candidates(s);
    if(!s.area_special_cursor)confirm_throw_target(out,255);
    else {
     if(!caller.target_candidates)throw std::invalid_argument("Initial throw A requires actual retained candidate RAM");

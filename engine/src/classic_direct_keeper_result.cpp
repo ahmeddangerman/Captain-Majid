@@ -43,6 +43,17 @@ bool is_field_player_on_side(std::uint8_t id, std::uint8_t side) noexcept {
     return id > side && id <= static_cast<std::uint8_t>(side + 10u);
 }
 
+bool is_keeper_outlet_offgrid_position(const PhaseSessionState& s) noexcept {
+    const auto& f = s.current.field;
+    const auto keeper_slot = static_cast<std::size_t>(f.side ? 1u : 0u);
+    return s.lifecycle && s.phase == Phase::keeper_outlet_pending &&
+        f.ball_owner == f.side && s.action && s.action->action == 1 &&
+        f.ball_x == f.keepers[keeper_slot].penalty_duration &&
+        (f.ball_x < 48u || f.ball_x >= 208u) &&
+        f.ball_y >= 80u && f.ball_y < 176u &&
+        f.ball_cell == 255u && field_cell_at(f.ball_x, f.ball_y) == 255u;
+}
+
 bool has_conflicting_adapter_or_menu(const PhaseSessionState& s) noexcept {
     return s.pending || s.shot_progress || s.clearance_flight || s.clearance_race || s.restart_options ||
         s.shot_flight || s.sampled_field_pass || s.human_pass_cursor || s.human_pass_steps != 0 ||
@@ -178,8 +189,9 @@ void validate_phase_specific_invariants(const PhaseSessionState& s, std::uint8_t
             s.scheduling->selected_ids[0] != defending_keeper || f.keepers[keeper_slot].stun != 0 ||
             s.action->action != 1 || s.action->auxiliary != 0 || s.recovery->attack_subtype != 0 ||
             (s.recovery->ball_variant != 1 && s.recovery->ball_variant != 2) ||
-            f.ball_x != f.keepers[keeper_slot].penalty_duration || f.ball_cell >= 240 ||
-            f.ball_cell != field_cell_at(f.ball_x, f.ball_y)) {
+            f.ball_x != f.keepers[keeper_slot].penalty_duration ||
+            (!is_keeper_outlet_offgrid_position(s) &&
+             (f.ball_cell >= 240 || f.ball_cell != field_cell_at(f.ball_x, f.ball_y)))) {
             invalid_result("Invalid direct keeper outlet pending state");
         }
         break;
@@ -341,7 +353,8 @@ void validate_classic_direct_keeper_result(const PhaseSessionState& s) {
         (s.control->facing != 0 && s.control->facing != 64) ||
         !(s.action->cursor & 128u) ||
         s.action->move_flags > 31 || (s.action->action != 0 && s.action->action != 1 && s.action->action != 2) ||
-        (f.ball_cell >= 240 && f.ball_cell != 255) || field_cell_at(f.ball_x, f.ball_y) >= 240) {
+        (f.ball_cell >= 240 && f.ball_cell != 255) ||
+        (!is_keeper_outlet_offgrid_position(s) && field_cell_at(f.ball_x, f.ball_y) >= 240)) {
         invalid_result("Direct keeper result field, action or control context is invalid");
     }
     for (const auto& team : f.teams) {

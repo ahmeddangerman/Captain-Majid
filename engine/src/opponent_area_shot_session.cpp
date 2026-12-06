@@ -260,7 +260,9 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
         const auto count=s.current.field.selected_defenders;
         const bool filtered=p==P::area_action4_encounters_pending || p==P::area_action4_control_pending;
         if(filtered) {
-            if(s.recovery->ball_variant || s.area_defender_cursor>4 || s.area_defender_cursor<count ||
+            if(s.recovery->ball_variant ||
+                (count ? (s.area_defender_cursor>4 || s.area_defender_cursor<count)
+                       : (!s.lifecycle && s.area_defender_cursor>4)) ||
                 (p==P::area_action4_encounters_pending && !count))invalid();
             if(p==P::area_action4_encounters_pending)
                 for(unsigned n=0;n<count;++n)if(!s.scheduling->selected_ids[n])invalid();

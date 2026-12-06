@@ -367,6 +367,27 @@ void retained_0625_and_owner20_script71() {
         "Direct script13 044C/owner20 branch did not match 1A:8955 script71 semantics");
     (void)codecs_and_constructor(out71.state);
 }
+void keeper_outlet_offgrid_penalty_duration_accepted() {
+    const auto c = result_content();
+    const auto src = result_source(0, 3);
+    for (const std::uint8_t keeper_x : {std::uint8_t{2}, std::uint8_t{252}}) {
+        auto caught = acknowledge_classic_direct_keeper_result(src, c, observed_for(src)).state;
+        require(caught.phase == Phase::keeper_possession && caught.current.field.side == 11,
+            "Direct keeper result 3 did not reach away keeper possession");
+        caught.current.field.keepers[1].penalty_duration = keeper_x;
+        const auto outlet = prepare_session_keeper_outlet(caught, std::uint8_t{132});
+        require(outlet.state.phase == Phase::keeper_outlet_pending &&
+            outlet.state.current.field.ball_x == keeper_x &&
+            outlet.state.current.field.ball_y == 132 &&
+            outlet.state.current.field.ball_cell == 255,
+            "Direct keeper outlet with off-grid penalty_duration failed keeper_outlet_pending");
+        validate_classic_direct_keeper_result(outlet.state);
+        (void)codecs_and_constructor(outlet.state);
+        auto bad_y = outlet.state;
+        bad_y.current.field.ball_y = 79;
+        rejects([&]{validate_classic_direct_keeper_result(bad_y);});
+    }
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]{
@@ -385,7 +406,8 @@ int main() {
         {"dependencies",consumed_content_is_required_only_by_its_actual_result_branch},
         {"atomic_replay",missing_observations_and_replays_are_atomic_and_cannot_repeat_effect_or_rewards},
         {"followup_atomic",followup_observations_reject_unused_effects_and_wrong_saved_stages_atomically},
-        {"script71_0625",retained_0625_and_owner20_script71}
+        {"script71_0625",retained_0625_and_owner20_script71},
+        {"keeper_outlet_offgrid_x",keeper_outlet_offgrid_penalty_duration_accepted}
     };
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<test.first<<": PASS\n";}
         catch(const std::exception& e){++failed;std::cerr<<test.first<<": FAIL: "<<e.what()<<'\n';}

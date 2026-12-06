@@ -347,8 +347,14 @@ def main():
     args = parser.parse_args()
     if len(args.sections) != len(set(args.sections)):
         parser.error("Select each complete section once")
+    repo_root = Path(__file__).resolve().parents[1].resolve()
+    private = PRIVATE.resolve()
+    if not (private / "Japanese-base-md5-77012436.nes").is_file():
+        rom_parent = args.rom.resolve().parent
+        if rom_parent.name == "Captain-Majid-analysis" and not rom_parent.is_relative_to(repo_root):
+            private = rom_parent
     for path in (args.rom, args.ram, args.out, args.pack, args.velocity, args.distance):
-        if path and not path.resolve().is_relative_to(PRIVATE.resolve()):
+        if path and not path.resolve().is_relative_to(private):
             parser.error("All input data/output paths must remain in private Captain-Majid-analysis")
     if args.out.exists():
         parser.error("Output must be a new private directory")
