@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -1373,10 +1375,161 @@ void test_combined_12_theme_6_stinger_16_sfx_crowd_soak() {
               << std::dec << " frames=" << total_frames << " peak=" << peak_abs << "\n";
 }
 
+bool write_pcm16_mono_wav_file(
+    const std::filesystem::path& wav_path,
+    const std::vector<std::int16_t>& pcm,
+    std::uint32_t sample_rate) {
+    std::array<std::uint8_t, kWavPcm16HeaderBytes> header{};
+    if (!encode_wav_pcm16_mono_header(header, sample_rate, pcm.size())) {
+        return false;
+    }
+    std::ofstream out(wav_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+    for (std::int16_t s : pcm) {
+        const std::uint16_t raw = static_cast<std::uint16_t>(s);
+        const char le[2] = {
+            static_cast<char>(raw & 0xFFu),
+            static_cast<char>((raw >> 8u) & 0xFFu)
+        };
+        out.write(le, 2);
+    }
+    return static_cast<bool>(out);
+}
+
+int run_export_wav_dir(const std::filesystem::path& out_dir) {
+    std::error_code ec{};
+    if (out_dir.empty() || !std::filesystem::exists(out_dir, ec) ||
+        !std::filesystem::is_directory(out_dir, ec)) {
+        std::cerr << "Error: --export-wav-dir requires an existing directory: "
+                  << out_dir.string() << "\n";
+        return 1;
+    }
+
+    struct ExportEntry {
+        std::string_view kind;
+        std::string_view id;
+        std::string filename;
+        std::size_t sample_count = 0u;
+        std::size_t file_bytes = 0u;
+        double rms = 0.0;
+        std::int32_t peak_abs = 0;
+        std::uint64_t digest = 0u;
+    };
+
+    std::vector<ExportEntry> entries;
+    entries.reserve(kClassicChiptuneThemeCount + kClassicChiptuneStingerCount);
+
+    ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+    std::vector<std::int16_t> pcm;
+
+    for (const ClassicChiptuneTheme theme : all_classic_chiptune_themes()) {
+        const ChiptuneThemeInfo info = seq.theme_info(theme);
+        const std::size_t n = static_cast<std::size_t>(info.total_samples);
+        pcm.assign(n, std::int16_t{0});
+        seq.reset();
+        seq.play_theme(theme);
+        seq.render_pcm_frames(pcm.data(), pcm.size());
+
+        const std::string_view id = classic_chiptune_theme_id(theme);
+        const std::string filename = std::string(id) + ".wav";
+        if (!write_pcm16_mono_wav_file(out_dir / filename, pcm, kClassicChiptuneSampleRate)) {
+            std::cerr << "Error: failed to write WAV file: " << filename << "\n";
+            return 1;
+        }
+        entries.push_back(ExportEntry{
+            "theme",
+            id,
+            filename,
+            pcm.size(),
+            kWavPcm16HeaderBytes + pcm.size() * 2u,
+            compute_pcm_rms(pcm.data(), pcm.size()),
+            compute_max_abs_pcm(pcm.data(), pcm.size()),
+            fnv1a_64_pcm(pcm.data(), pcm.size())
+        });
+    }
+
+    for (const ClassicChiptuneStinger stinger : all_classic_chiptune_stingers()) {
+        pcm.clear();
+        seq.reset();
+        seq.trigger_stinger(stinger, kClassicChiptuneUnityQ12, false);
+        std::array<std::int16_t, 512> chunk{};
+        while (seq.is_stinger_active() && pcm.size() < kClassicChiptuneSampleRate * 5u) {
+            seq.render_bgm_and_sfx_pcm_frames(chunk.data(), chunk.size());
+            pcm.insert(pcm.end(), chunk.begin(), chunk.end());
+        }
+        // Append brief 1024-sample tail so envelope decay finishes cleanly.
+        seq.render_bgm_and_sfx_pcm_frames(chunk.data(), chunk.size());
+        pcm.insert(pcm.end(), chunk.begin(), chunk.end());
+        seq.render_bgm_and_sfx_pcm_frames(chunk.data(), chunk.size());
+        pcm.insert(pcm.end(), chunk.begin(), chunk.end());
+
+        const std::string_view id = classic_chiptune_stinger_id(stinger);
+        const std::string filename = std::string(id) + ".wav";
+        if (!write_pcm16_mono_wav_file(out_dir / filename, pcm, kClassicChiptuneSampleRate)) {
+            std::cerr << "Error: failed to write WAV file: " << filename << "\n";
+            return 1;
+        }
+        entries.push_back(ExportEntry{
+            "stinger",
+            id,
+            filename,
+            pcm.size(),
+            kWavPcm16HeaderBytes + pcm.size() * 2u,
+            compute_pcm_rms(pcm.data(), pcm.size()),
+            compute_max_abs_pcm(pcm.data(), pcm.size()),
+            fnv1a_64_pcm(pcm.data(), pcm.size())
+        });
+    }
+
+    std::cout << "{\n";
+    std::cout << "  \"sample_rate\": " << kClassicChiptuneSampleRate << ",\n";
+    std::cout << "  \"theme_count\": " << kClassicChiptuneThemeCount << ",\n";
+    std::cout << "  \"stinger_count\": " << kClassicChiptuneStingerCount << ",\n";
+    std::cout << "  \"total_files\": " << entries.size() << ",\n";
+    std::cout << "  \"files\": [\n";
+    for (std::size_t i = 0u; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        std::cout << "    {"
+                  << "\"kind\": \"" << e.kind << "\", "
+                  << "\"id\": \"" << e.id << "\", "
+                  << "\"filename\": \"" << e.filename << "\", "
+                  << "\"sample_count\": " << e.sample_count << ", "
+                  << "\"file_bytes\": " << e.file_bytes << ", "
+                  << "\"rms\": " << std::fixed << std::setprecision(6) << e.rms << ", "
+                  << "\"peak_abs\": " << e.peak_abs << ", "
+                  << "\"fnv1a_64\": \"0x" << std::hex << std::uppercase << std::setw(16)
+                  << std::setfill('0') << e.digest << std::dec << "\""
+                  << "}";
+        if (i + 1u < entries.size()) {
+            std::cout << ",";
+        }
+        std::cout << "\n";
+    }
+    std::cout << "  ]\n";
+    std::cout << "}\n";
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc > 1) {
+            const std::string_view arg1(argv[1]);
+            if (arg1 == "--export-manifest" && argc == 2) {
+                std::cout << export_chiptune_manifest_json(kClassicChiptuneSampleRate);
+                return 0;
+            }
+            if (arg1 == "--export-wav-dir" && argc == 3) {
+                return run_export_wav_dir(std::filesystem::path(argv[2]));
+            }
+            std::cerr << "Usage: classic_chiptune_sequencer_tests [--export-manifest | --export-wav-dir <existing_dir>]\n";
+            return 2;
+        }
+
         test_catalog_and_saturation_clamp();
         test_all_themes_digests_rms_and_zero_alloc();
         test_seamless_loop_wrapping();
