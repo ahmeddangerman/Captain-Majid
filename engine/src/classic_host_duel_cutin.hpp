@@ -1521,6 +1521,13 @@ struct foundation_has_hd2d_cam<
     EcsT,
     std::void_t<decltype(is_hd2d_camera_active(std::declval<const EcsT&>().hd2d_camera()))>> : std::true_type {};
 
+template <typename EcsT, typename = void>
+struct foundation_has_hd2d_cam_morph : std::false_type {};
+template <typename EcsT>
+struct foundation_has_hd2d_cam_morph<
+    EcsT,
+    std::void_t<decltype(std::declval<const EcsT&>().hd2d_camera_morph().active)>> : std::true_type {};
+
 template <typename EcsT>
 inline bool foundation_env_morph_active(const EcsT& ecs) noexcept {
     if constexpr (foundation_has_env_morph<EcsT>::value) {
@@ -1532,12 +1539,21 @@ inline bool foundation_env_morph_active(const EcsT& ecs) noexcept {
 }
 
 template <typename EcsT>
-inline bool foundation_hd2d_camera_active(const EcsT& ecs) noexcept {
-    if constexpr (foundation_has_hd2d_cam<EcsT>::value) {
-        return is_hd2d_camera_active(ecs.hd2d_camera());
+inline bool foundation_hd2d_camera_morph_active(const EcsT& ecs) noexcept {
+    if constexpr (foundation_has_hd2d_cam_morph<EcsT>::value) {
+        return ecs.hd2d_camera_morph().active;
     } else {
         (void)ecs;
         return false;
+    }
+}
+
+template <typename EcsT>
+inline bool foundation_hd2d_camera_active(const EcsT& ecs) noexcept {
+    if constexpr (foundation_has_hd2d_cam<EcsT>::value) {
+        return is_hd2d_camera_active(ecs.hd2d_camera()) || foundation_hd2d_camera_morph_active(ecs);
+    } else {
+        return foundation_hd2d_camera_morph_active(ecs);
     }
 }
 
@@ -1588,6 +1604,7 @@ inline bool classic_foundation_has_active_fx(const ClassicHostFoundationRuntime&
            ecs.shader_morph().active ||
            foundation_env_morph_active(ecs) ||
            foundation_hd2d_camera_active(ecs) ||
+           foundation_hd2d_camera_morph_active(ecs) ||
            ecs.point_lights().size() > 0u ||
            ecs.spot_lights().size() > 0u ||
            ecs.particles().size() > 0u ||
@@ -2355,9 +2372,22 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
 }
 
 inline std::wstring build_classic_debug_foundation_suffix(
-    const ClassicHostFoundationRuntime& foundation) {
+    const ClassicHostFoundationRuntime& foundation,
+    const ClassicSpritePackRenderer* sprite_pack = nullptr) {
+    std::wstring spr_part;
+    if (sprite_pack != nullptr) {
+        const auto stel = sprite_pack->reload_telemetry();
+        if (stel.last_loaded_sprite_count > 0u || stel.active_clip_count > 0u ||
+            stel.reload_ok_count > 0u || stel.reload_fail_count > 0u) {
+            spr_part =
+                L" Spr=" + std::to_wstring(stel.last_loaded_sprite_count) +
+                L"/" + std::to_wstring(stel.active_clip_count) +
+                L" Rld=" + std::to_wstring(stel.reload_ok_count) +
+                L"/" + std::to_wstring(stel.reload_fail_count);
+        }
+    }
     if (!foundation.is_initialized() || foundation.original_rules_locked()) {
-        return {};
+        return spr_part;
     }
     const unsigned blend_pct = static_cast<unsigned>(
         std::clamp(static_cast<int>(std::lround(foundation.ecs().weather_blend_pct())), 0, 100));
@@ -2375,7 +2405,8 @@ inline std::wstring build_classic_debug_foundation_suffix(
         L" P" + (layers.particles ? L"1" : L"0") +
         L" S" + (layers.shockwaves ? L"1" : L"0") +
         L" W" + (layers.weather ? L"1" : L"0") +
-        L" G" + (layers.custom_shader ? L"1" : L"0");
+        L" G" + (layers.custom_shader ? L"1" : L"0") +
+        spr_part;
 }
 
 inline bool render_classic_fx_clipped_to_pitch(

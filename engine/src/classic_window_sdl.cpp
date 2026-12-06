@@ -1133,9 +1133,10 @@ bool reload_classic_sdl_sprite_pack(Match& match) {
     if(!match.sprite_renderer)match.sprite_renderer.emplace();
     std::string err;
     const bool ok=match.sprite_renderer->try_reload_manifest_file_atomic(*match.sprite_pack_path,&err);
+    const auto tel=match.sprite_renderer->reload_telemetry();
     match.extras.trigger_action_toast(
         ClassicEventToastKind::shader_switched,
-        classic_sprite_pack_reload_toast_label(ok,match.language));
+        classic_sprite_pack_reload_toast_label(ok,match.language,&tel));
     if(ok)ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
     else ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
     return ok;
@@ -5846,7 +5847,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             " Shd="+match.extras.shader().name+
             (match.mod_manager.has_mod() ? " Mod="+match.mod_manager.manifest().pack_id : "");
         const std::wstring wdbg(dbg.begin(),dbg.end());
-        const std::wstring wsfx=build_classic_debug_foundation_suffix(match.foundation);
+        const std::wstring wsfx=build_classic_debug_foundation_suffix(
+            match.foundation,match.sprite_renderer ? &*match.sprite_renderer : nullptr);
         if(!wsfx.empty()) {
             const std::wstring sfx_line=(wsfx.front()==L' ') ? wsfx.substr(1) : wsfx;
             fill(renderer,pitch.x,pitch.y-31,pitch.w,29,ink);

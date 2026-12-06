@@ -4547,8 +4547,10 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
         require(gm->sprite_renderer->pack_name().value_or("")=="WaveDHostV2",
                 "Wave D atomic reload did not activate WaveDHostV2");
         const auto toast_ok=gm->extras.build_event_toast_view(gm->state,gm->flow,gm->language);
-        require(toast_ok.active && toast_ok.label==L"Sprites reloaded",
-                "Wave D reload success toast missing");
+        require(toast_ok.active &&
+                toast_ok.label.rfind(L"Sprites reloaded",0)==0 &&
+                toast_ok.label.find(L"[3S/2C #1]")!=std::wstring::npos,
+                "Wave D reload success toast or telemetry missing");
 
         gm->foundation.begin_frame();
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
@@ -4562,8 +4564,10 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
         require(gm->sprite_renderer->pack_name().value_or("")=="WaveDHostV2",
                 "Wave D failed reload corrupted previous loaded pack");
         const auto toast_fail=gm->extras.build_event_toast_view(gm->state,gm->flow,gm->language);
-        require(toast_fail.active && toast_fail.label==L"Sprite reload failed",
-                "Wave D reload failure toast missing");
+        require(toast_fail.active &&
+                toast_fail.label.rfind(L"Sprite reload failed",0)==0 &&
+                toast_fail.label.find(L"[3S/2C #1]")!=std::wstring::npos,
+                "Wave D reload failure toast or telemetry missing");
 
         cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
@@ -4571,6 +4575,147 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
                 "Sprint 12 Wave D GL33 pass fell back to software");
         std::cout<<"[GPU_GL33_PASS] Wave D Sprint 12 Per-Actor Animations, Ball Spin & Atomic Live Reload active\n";
         require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
+
+void check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(
+    SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sdl_sprint13_wave_a";
+    std::error_code ec;
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir,ec);
+
+    std::vector<std::uint8_t> rgba_raw(8u*4u*4u,0u);
+    for(int y=0;y<4;++y) {
+        for(int x=0;x<8;++x) {
+            const std::size_t off=(static_cast<std::size_t>(y)*8u+static_cast<std::size_t>(x))*4u;
+            rgba_raw[off+0]=(x<4) ? 250u : 45u;
+            rgba_raw[off+1]=(x<4) ? 120u : 220u;
+            rgba_raw[off+2]=(x<4) ? 40u : 240u;
+            rgba_raw[off+3]=255u;
+        }
+    }
+    {
+        std::ofstream raw_out(tmp_dir/"sheet.raw",std::ios::binary);
+        raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
+    }
+    const fs::path manifest_path=tmp_dir/"manifest.json";
+    {
+        std::ofstream out(manifest_path,std::ios::binary|std::ios::trunc);
+        out<<R"({
+            "format_version":1,
+            "pack_name":"Sprint13Host",
+            "sheets":{"main":{"image":"sheet.raw","format":"raw_rgba","width":8,"height":4}},
+            "sprites":{
+                "p_fire_0":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false},
+                "p_fire_1":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false},
+                "ac_shot_0":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false},
+                "ac_shot_1":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false}
+            },
+            "animations":{
+                "portrait_actor_10_fire":{"frames":["p_fire_0","p_fire_1"],"frame_duration_ms":64,"loop":true},
+                "action_shot":{"frames":["ac_shot_0","ac_shot_1"],"frame_duration_ms":64,"loop":true}
+            }
+        })";
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.sprite_pack=manifest_path;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+
+        require(gm->sprite_renderer &&
+                gm->sprite_renderer->resolve_portrait_frame(10u,"fire",0u)=="p_fire_0" &&
+                gm->sprite_renderer->resolve_portrait_frame(10u,"fire",64u)=="p_fire_1",
+                "Sprint 13 Wave A portrait expression clip resolution failed");
+        require(gm->sprite_renderer->resolve_action_card_frame("shot",64u)=="ac_shot_1",
+                "Sprint 13 Wave A action card clip resolution failed");
+
+        // Trigger active shader morph and confirm live shader/audio/reload toggles preserve FX & morph ticks!
+        ShaderUniformTuning tuned{};
+        tuned.bloom_boost=0.45f;
+        gm->foundation.ecs().set_shader_tuning(tuned,true,24u);
+        require(classic_foundation_has_active_fx(gm->foundation),
+                "Sprint 13 Wave A shader morph not active");
+        require(gm->foundation.ecs().shader_morph().morph_frames_remaining==24u,
+                "Sprint 13 Wave A initial shader morph frames unexpected");
+
+        // F6 builtin shader cycle
+        gm->extras.cycle_shader();
+        gm->extras.notify_shader_switched(gm->language);
+        // Shift+F6 mod custom shader cycle
+        const auto cyc=cycle_classic_mod_custom_shader(gm->foundation,kit_dir,gm->language);
+        (void)cyc;
+        // M mute toggle + Settings Card BGM volume step
+        gm->audio_mixer.set_muted(!gm->audio_mixer.is_muted());
+        gm->extras.mutable_settings_card().open();
+        (void)gm->extras.mutable_settings_card().adjust_or_activate(
+            -1,gm->extras,gm->audio_mixer,gm->language);
+        gm->extras.mutable_settings_card().close();
+        // Atomic sprite-pack reload
+        require(reload_classic_sdl_sprite_pack(*gm),"Sprint 13 Wave A live sprite-pack reload failed");
+        const auto tel=gm->sprite_renderer->reload_telemetry();
+        require(tel.reload_ok_count==1u && tel.reload_fail_count==0u &&
+                tel.last_loaded_sprite_count==4u && tel.active_clip_count==2u,
+                "Sprint 13 Wave A reload telemetry counters mismatch");
+        const std::wstring dbg_sfx=build_classic_debug_foundation_suffix(gm->foundation,&*gm->sprite_renderer);
+        require(dbg_sfx.find(L"Spr=4/2")!=std::wstring::npos &&
+                dbg_sfx.find(L"Rld=1/0")!=std::wstring::npos,
+                "Sprint 13 Wave A debug suffix missing sprite reload counters");
+
+        require(classic_foundation_has_active_fx(gm->foundation) &&
+                gm->foundation.ecs().shader_morph().active &&
+                gm->foundation.ecs().shader_morph().morph_frames_remaining==24u,
+                "Sprint 13 Wave A shader/audio/reload toggles dropped active morph");
+
+        // Advance presentation & present under GL 3.3 Core to verify monotonic morph stepping!
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        gm->foundation.ecs().step_presentation(1.0f/60.0f);
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(gm->foundation.ecs().shader_morph().morph_frames_remaining<24u,
+                "Sprint 13 Wave A shader morph failed to advance after toggles");
+
+        // Also verify Sprint 15C HD-2D camera morph from classic_flat keeps classic_foundation_has_active_fx
+        // true on frame 0 and advances monotonically when hd2d_camera_morph() is present.
+        auto verify_hd2d_cam_morph=[&](auto& ecs) {
+            using EcsType=std::decay_t<decltype(ecs)>;
+            if constexpr (foundation_has_hd2d_cam_morph<EcsType>::value && foundation_has_hd2d_cam<EcsType>::value) {
+                ecs.reset_hd2d_camera();
+                auto hd_spec=ecs.hd2d_camera();
+                hd_spec.pitch_tilt_deg=22.0f;
+                ecs.set_hd2d_camera(hd_spec,true,30u);
+                require(classic_foundation_has_active_fx(gm->foundation) &&
+                        ecs.hd2d_camera_morph().active &&
+                        ecs.hd2d_camera_morph().morph_frames_remaining==30u,
+                        "Sprint 13 Wave A hd2d_camera_morph frame-0 active_fx check failed");
+                ecs.step_presentation(1.0f/60.0f);
+                require(ecs.hd2d_camera_morph().morph_frames_remaining<30u,
+                        "Sprint 13 Wave A hd2d_camera_morph failed to advance");
+            }
+        };
+        verify_hd2d_cam_morph(gm->foundation.ecs());
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 13 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 13 Portrait/Action Clips, Reload Counters & FX Morph Preservation active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 13 Wave A shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();
     }
@@ -4696,6 +4841,7 @@ int main(int argc,char** argv) {
         check_ct2_cinematic_poc_wave1_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(renderer.get(),surface.get(),options);
+        check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

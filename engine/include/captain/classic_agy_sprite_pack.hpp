@@ -313,9 +313,17 @@ std::string_view resolve_sprite_animation_frame(
     std::uint64_t elapsed_ms,
     std::string_view fallback_key) noexcept;
 
+struct ClassicSpritePackReloadTelemetry {
+    std::uint64_t reload_ok_count = 0;
+    std::uint64_t reload_fail_count = 0;
+    std::size_t last_loaded_sprite_count = 0;
+    std::size_t active_clip_count = 0;
+};
+
 std::wstring classic_sprite_pack_reload_toast_label(
     bool ok,
-    ClassicLanguage language);
+    ClassicLanguage language,
+    const ClassicSpritePackReloadTelemetry* telemetry = nullptr);
 
 using ClassicVirtualFileMap = std::unordered_map<std::string, std::vector<std::uint8_t>>;
 
@@ -435,7 +443,18 @@ public:
         std::string_view fallback_key) const;
     std::optional<std::string> pack_name() const;
     std::size_t external_sprite_count() const noexcept;
+    std::size_t active_clip_count() const noexcept;
+    ClassicSpritePackReloadTelemetry reload_telemetry() const noexcept;
     std::size_t chr_tile_count() const noexcept { return chr_tiles_.size(); }
+
+    std::string resolve_portrait_frame(
+        std::uint8_t actor_id,
+        std::string_view expression = {},
+        std::uint64_t elapsed_ms = 0u) const;
+
+    std::string resolve_action_card_frame(
+        std::string_view action_key,
+        std::uint64_t elapsed_ms = 0u) const;
 
     // Low-level & mid-level blitting APIs.
     void blit_rgba_sprite(
@@ -521,7 +540,9 @@ public:
         int scale = 1,
         std::uint8_t team_id = 0,
         bool away_kit = false,
-        bool flip_x = false) const;
+        bool flip_x = false,
+        std::string_view expression = {},
+        std::uint64_t elapsed_ms = 0u) const;
 
     void draw_action_card(
         ClassicRgbaSurface& surface,
@@ -529,7 +550,8 @@ public:
         int dst_x,
         int dst_y,
         int scale = 1,
-        bool flip_x = false) const;
+        bool flip_x = false,
+        std::uint64_t elapsed_ms = 0u) const;
 
     // Renders a full Classic match frame without modifying MatchRuntimeState.
     void render_match_frame(
@@ -549,6 +571,8 @@ private:
     std::uint8_t home_team_id_ = 0;
     std::uint8_t away_team_id_ = 3;
     bool away_uses_alternate_kit_ = false;
+    std::uint64_t reload_ok_count_ = 0;
+    std::uint64_t reload_fail_count_ = 0;
 };
 
 } // namespace captain

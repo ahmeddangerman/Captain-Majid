@@ -1170,6 +1170,130 @@ void test_wave_d_actor_overrides_facing_ball_spin_and_atomic_reload() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void test_sprint13_wave_a_portrait_action_clips_and_reload_counters() {
+    ClassicVirtualFileMap vfiles;
+    std::vector<ClassicRgbaColor> sheet_pixels(24u * 4u, ClassicRgbaColor{0x00, 0x00, 0x00, 0xFF});
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            sheet_pixels[static_cast<std::size_t>(y * 24 + (x + 0))] = ClassicRgbaColor{0xFA, 0x40, 0x30, 0xFF};  // tile 0: fire 0
+            sheet_pixels[static_cast<std::size_t>(y * 24 + (x + 4))] = ClassicRgbaColor{0xFA, 0xE0, 0x30, 0xFF};  // tile 1: fire 1
+            sheet_pixels[static_cast<std::size_t>(y * 24 + (x + 8))] = ClassicRgbaColor{0x30, 0xA0, 0xFA, 0xFF};  // tile 2: actor 10 base
+            sheet_pixels[static_cast<std::size_t>(y * 24 + (x + 12))] = ClassicRgbaColor{0x40, 0xE8, 0x60, 0xFF}; // tile 3: happy 0
+            sheet_pixels[static_cast<std::size_t>(y * 24 + (x + 16))] = ClassicRgbaColor{0xD0, 0x50, 0xE8, 0xFF}; // tile 4: shot 0
+            sheet_pixels[static_cast<std::size_t>(y * 24 + (x + 20))] = ClassicRgbaColor{0xF0, 0xF0, 0xF0, 0xFF}; // tile 5: shot 1
+        }
+    }
+    vfiles["atlas.png"] = make_test_png_rgba(24, 4, sheet_pixels);
+
+    const std::string json = R"({
+        "format_version": 1,
+        "pack_name": "Sprint13WaveAPack",
+        "sheets": { "main": "atlas.png" },
+        "sprites": {
+            "p_fire_0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "p_fire_1": { "sheet": "main", "x": 4, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "portrait_actor_10": { "sheet": "main", "x": 8, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "p_happy_0": { "sheet": "main", "x": 12, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "ac_shot_0": { "sheet": "main", "x": 16, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "ac_shot_1": { "sheet": "main", "x": 20, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "action_card_pass": { "sheet": "main", "x": 8, "y": 0, "w": 4, "h": 4, "palette_swap": false }
+        },
+        "animations": {
+            "portrait_actor_10_fire": { "frames": ["p_fire_0", "p_fire_1"], "frame_duration_ms": 50, "loop": true },
+            "portrait_happy": { "frames": ["p_happy_0"], "frame_duration_ms": 50, "loop": true },
+            "action_shot": { "frames": ["ac_shot_0", "ac_shot_1"], "frame_duration_ms": 60, "loop": true }
+        }
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(json, vfiles);
+
+    // Portrait priority: portrait_actor_<id>_<expr> -> portrait_actor_<id> -> portrait_<expr> -> procedural fallback
+    REQUIRE(renderer.resolve_portrait_frame(10u, "fire", 0u) == "p_fire_0");
+    REQUIRE(renderer.resolve_portrait_frame(10u, "fire", 50u) == "p_fire_1");
+    REQUIRE(renderer.resolve_portrait_frame(10u, "happy", 0u) == "portrait_actor_10");
+    REQUIRE(renderer.resolve_portrait_frame(7u, "happy", 0u) == "p_happy_0");
+    REQUIRE(renderer.resolve_portrait_frame(7u, "sad", 0u) == "portrait_actor_7");
+
+    ClassicRgbaSurface port_a = ClassicRgbaSurface::create(24, 24);
+    ClassicRgbaSurface port_b = ClassicRgbaSurface::create(24, 24);
+    renderer.draw_portrait(port_a, 10u, 0, 0, 1, 0, false, false, "fire", 0u);
+    renderer.draw_portrait(port_b, 10u, 0, 0, 1, 0, false, false, "fire", 50u);
+    REQUIRE(port_a.pixels != port_b.pixels);
+
+    // Action-card priority: action_<key> -> action_card_<key> -> procedural fallback
+    REQUIRE(renderer.resolve_action_card_frame("shot", 0u) == "ac_shot_0");
+    REQUIRE(renderer.resolve_action_card_frame("action_card_shot", 60u) == "ac_shot_1");
+    REQUIRE(renderer.resolve_action_card_frame("pass", 0u) == "action_card_pass");
+    REQUIRE(renderer.resolve_action_card_frame("tackle", 0u) == "action_card_tackle");
+
+    ClassicRgbaSurface card_a = ClassicRgbaSurface::create(24, 24);
+    ClassicRgbaSurface card_b = ClassicRgbaSurface::create(24, 24);
+    renderer.draw_action_card(card_a, "shot", 0, 0, 1, false, 0u);
+    renderer.draw_action_card(card_b, "shot", 0, 0, 1, false, 60u);
+    REQUIRE(card_a.pixels != card_b.pixels);
+
+    // Telemetry counters across atomic disk reload success & failure
+    const auto base_tel = renderer.reload_telemetry();
+    REQUIRE(base_tel.reload_ok_count == 0u);
+    REQUIRE(base_tel.reload_fail_count == 0u);
+    REQUIRE(base_tel.last_loaded_sprite_count == 7u);
+    REQUIRE(base_tel.active_clip_count == 3u);
+
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "cmj_sprint13_wave_a_counters";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+    {
+        std::ofstream raw_out(tmp_dir / "sheet.raw", std::ios::binary);
+        std::vector<std::uint8_t> raw(4u * 4u * 4u, 0xFFu);
+        raw_out.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+    }
+    const std::filesystem::path manifest_path = tmp_dir / "manifest.json";
+    auto write_manifest = [&](const std::string& content) {
+        std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    };
+    write_manifest(R"({
+        "format_version": 1,
+        "pack_name": "CounterPack",
+        "sheets": { "main": { "image": "sheet.raw", "format": "raw_rgba", "width": 4, "height": 4 } },
+        "sprites": {
+            "s0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "s1": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false }
+        },
+        "animations": {
+            "action_shot": { "frames": ["s0", "s1"], "frame_duration_ms": 60, "loop": true }
+        }
+    })");
+
+    std::string err;
+    REQUIRE(renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    const auto after_ok = renderer.reload_telemetry();
+    REQUIRE(after_ok.reload_ok_count == 1u);
+    REQUIRE(after_ok.reload_fail_count == 0u);
+    REQUIRE(after_ok.last_loaded_sprite_count == 2u);
+    REQUIRE(after_ok.active_clip_count == 1u);
+
+    write_manifest("{ broken");
+    REQUIRE(!renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    const auto after_fail = renderer.reload_telemetry();
+    REQUIRE(after_fail.reload_ok_count == 1u);
+    REQUIRE(after_fail.reload_fail_count == 1u);
+    REQUIRE(after_fail.last_loaded_sprite_count == 2u);
+    REQUIRE(after_fail.active_clip_count == 1u);
+
+    for (const ClassicLanguage lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
+        const std::wstring ok_lbl = classic_sprite_pack_reload_toast_label(true, lang, &after_fail);
+        const std::wstring fail_lbl = classic_sprite_pack_reload_toast_label(false, lang, &after_fail);
+        REQUIRE(ok_lbl.find(L"[2S/1C #1]") != std::wstring::npos);
+        REQUIRE(fail_lbl.find(L"[2S/1C #1]") != std::wstring::npos);
+    }
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1183,6 +1307,7 @@ int main() {
         test_viewport_and_scene_rendering();
         test_animation_clips_manifest_and_frame_resolution();
         test_wave_d_actor_overrides_facing_ball_spin_and_atomic_reload();
+        test_sprint13_wave_a_portrait_action_clips_and_reload_counters();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

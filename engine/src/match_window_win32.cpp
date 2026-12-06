@@ -699,7 +699,8 @@ bool reload_classic_win32_sprite_pack(App& app) {
  if(!app.sprite_renderer)app.sprite_renderer.emplace();
  std::string err;
  const bool ok=app.sprite_renderer->try_reload_manifest_file_atomic(*app.sprite_pack_path,&err);
- const std::wstring toast=classic_sprite_pack_reload_toast_label(ok,app.classic_language);
+ const auto tel=app.sprite_renderer->reload_telemetry();
+ const std::wstring toast=classic_sprite_pack_reload_toast_label(ok,app.classic_language,&tel);
  app.checkpoint_message=toast;
  app.extras.trigger_action_toast(ClassicEventToastKind::shader_switched,toast);
  if(ok)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
@@ -6970,7 +6971,8 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    L" Stg="+std::to_wstring(stg)+L" Shd="+app.extras.shader_label(ClassicLanguage::english)+
    L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english)+
    (app.mod_manager.has_mod() ? L" Mod="+widen(app.mod_manager.manifest().pack_id) : L"");
-  const std::wstring wsfx=build_classic_debug_foundation_suffix(app.foundation);
+  const std::wstring wsfx=build_classic_debug_foundation_suffix(
+   app.foundation,app.sprite_renderer ? &*app.sprite_renderer : nullptr);
   if(!wsfx.empty()) {
    const std::wstring sfx_line=(wsfx.front()==L' ') ? wsfx.substr(1) : wsfx;
    fill(dc,pitch_left,pitch_y-33,pitch_w,31,ink);

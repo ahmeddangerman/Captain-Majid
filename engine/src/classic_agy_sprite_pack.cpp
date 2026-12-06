@@ -2846,17 +2846,21 @@ bool ClassicSpritePackRenderer::try_reload_manifest_file_atomic(
     const std::filesystem::path& manifest_path,
     std::string* out_error) noexcept {
     if (manifest_path.empty()) {
+        ++reload_fail_count_;
         if (out_error) *out_error = "Sprite manifest path is empty";
         return false;
     }
     try {
         load_manifest_file(manifest_path);
+        ++reload_ok_count_;
         if (out_error) out_error->clear();
         return true;
     } catch (const std::exception& ex) {
+        ++reload_fail_count_;
         if (out_error) *out_error = ex.what();
         return false;
     } catch (...) {
+        ++reload_fail_count_;
         if (out_error) *out_error = "Unknown error reloading sprite manifest";
         return false;
     }
@@ -2995,19 +2999,38 @@ bool ClassicSpritePackRenderer::has_actor_animation_override(
     return false;
 }
 
+namespace {
+
+bool resolve_clip_or_static_key(
+    const ClassicSpritePackRenderer& renderer,
+    std::string_view key,
+    std::uint64_t elapsed_ms,
+    std::string& out_frame) {
+    if (key.empty()) return false;
+    if (renderer.has_animation_clip(key)) {
+        out_frame = std::string(renderer.resolve_animation_frame(key, elapsed_ms, key));
+        return true;
+    }
+    if (renderer.has_external_sprite(key) || renderer.has_chr_sprite(key)) {
+        out_frame = std::string(key);
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 std::string ClassicSpritePackRenderer::resolve_actor_animation_frame(
     std::uint8_t actor_id,
     std::string_view clip_name,
     std::uint64_t elapsed_ms,
     std::string_view fallback_key) const {
+    std::string resolved;
     const std::string prefix = "actor_" + std::to_string(static_cast<unsigned>(actor_id)) + "_";
     if (!clip_name.empty()) {
         const std::string actor_clip = prefix + std::string(clip_name);
-        if (has_animation_clip(actor_clip)) {
-            return std::string(resolve_animation_frame(actor_clip, elapsed_ms, fallback_key));
-        }
-        if (has_external_sprite(actor_clip) || has_chr_sprite(actor_clip)) {
-            return actor_clip;
+        if (resolve_clip_or_static_key(*this, actor_clip, elapsed_ms, resolved)) {
+            return resolved;
         }
     }
     if (!fallback_key.empty()) {
@@ -3022,20 +3045,95 @@ std::string ClassicSpritePackRenderer::resolve_actor_animation_frame(
     return std::string(fallback_key);
 }
 
-std::wstring classic_sprite_pack_reload_toast_label(bool ok, ClassicLanguage language) {
+std::string ClassicSpritePackRenderer::resolve_portrait_frame(
+    std::uint8_t actor_id,
+    std::string_view expression,
+    std::uint64_t elapsed_ms) const {
+    const std::string base_key = "portrait_actor_" + std::to_string(static_cast<unsigned>(actor_id));
+    std::string resolved;
+    if (!expression.empty()) {
+        if (resolve_clip_or_static_key(*this, base_key + "_" + std::string(expression), elapsed_ms, resolved)) {
+            return resolved;
+        }
+    }
+    if (resolve_clip_or_static_key(*this, base_key, elapsed_ms, resolved)) {
+        return resolved;
+    }
+    if (!expression.empty()) {
+        if (resolve_clip_or_static_key(*this, "portrait_" + std::string(expression), elapsed_ms, resolved)) {
+            return resolved;
+        }
+    }
+    return base_key;
+}
+
+std::string ClassicSpritePackRenderer::resolve_action_card_frame(
+    std::string_view action_key,
+    std::uint64_t elapsed_ms) const {
+    const bool has_card_prefix = action_key.rfind("action_card_", 0) == 0;
+    const std::string_view short_key = has_card_prefix ? action_key.substr(12u) : action_key;
+    const std::string card_key = has_card_prefix ? std::string(action_key) : ("action_card_" + std::string(action_key));
+    const std::string action_prefixed = "action_" + std::string(short_key);
+    std::string resolved;
+    if (resolve_clip_or_static_key(*this, action_prefixed, elapsed_ms, resolved)) {
+        return resolved;
+    }
+    if (resolve_clip_or_static_key(*this, card_key, elapsed_ms, resolved)) {
+        return resolved;
+    }
+    return card_key;
+}
+
+std::size_t ClassicSpritePackRenderer::active_clip_count() const noexcept {
+    if (!manifest_) return 0u;
+    std::size_t count = 0u;
+    for (const auto& kv : manifest_->animations) {
+        if (!kv.second.frames.empty()) ++count;
+    }
+    return count;
+}
+
+ClassicSpritePackReloadTelemetry ClassicSpritePackRenderer::reload_telemetry() const noexcept {
+    return ClassicSpritePackReloadTelemetry{
+        reload_ok_count_,
+        reload_fail_count_,
+        external_sprite_count(),
+        active_clip_count()};
+}
+
+std::wstring classic_sprite_pack_reload_toast_label(
+    bool ok,
+    ClassicLanguage language,
+    const ClassicSpritePackReloadTelemetry* telemetry) {
+    std::wstring base;
     switch (language) {
     case ClassicLanguage::arabic:
-        return ok
+        base = ok
             ? L"\u062A\u0645 \u062A\u062D\u0645\u064A\u0644 \u062D\u0632\u0645\u0629 \u0627\u0644\u0631\u0633\u0648\u0645"
             : L"\u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644 \u062D\u0632\u0645\u0629 \u0627\u0644\u0631\u0633\u0648\u0645";
+        break;
     case ClassicLanguage::japanese:
-        return ok
+        base = ok
             ? L"\u30B0\u30E9\u30D5\u30A3\u30C3\u30AF\u30D1\u30C3\u30AF\u3092\u8AAD\u307F\u8FBC\u307F\u307E\u3057\u305F"
             : L"\u30B0\u30E9\u30D5\u30A3\u30C3\u30AF\u30D1\u30C3\u30AF\u306E\u8AAD\u8FBC\u306B\u5931\u6557\u3057\u307E\u3057\u305F";
+        break;
     case ClassicLanguage::english:
     default:
-        return ok ? L"Sprites reloaded" : L"Sprite reload failed";
+        base = ok ? L"Sprites reloaded" : L"Sprite reload failed";
+        break;
     }
+    if (!telemetry) {
+        return base;
+    }
+    const std::uint64_t count = ok ? telemetry->reload_ok_count : telemetry->reload_fail_count;
+    const std::wstring stats =
+        L"[" + std::to_wstring(telemetry->last_loaded_sprite_count) +
+        L"S/" + std::to_wstring(telemetry->active_clip_count) +
+        L"C #" + std::to_wstring(count) + L"]";
+    if (language == ClassicLanguage::arabic) {
+        return base + L" \u202A" + stats + L"\u202C";
+    }
+    return base + L" " + stats;
 }
 
 std::optional<std::string> ClassicSpritePackRenderer::pack_name() const {
@@ -3540,8 +3638,10 @@ void ClassicSpritePackRenderer::draw_portrait(
     int scale,
     std::uint8_t team_id,
     bool away_kit,
-    bool flip_x) const {
-    const std::string key = "portrait_actor_" + std::to_string(static_cast<unsigned>(actor_id));
+    bool flip_x,
+    std::string_view expression,
+    std::uint64_t elapsed_ms) const {
+    const std::string key = resolve_portrait_frame(actor_id, expression, elapsed_ms);
     draw_sprite(surface, key, dst_x, dst_y, flip_x, false, scale, team_id, away_kit, false, nullptr);
 }
 
@@ -3551,10 +3651,9 @@ void ClassicSpritePackRenderer::draw_action_card(
     int dst_x,
     int dst_y,
     int scale,
-    bool flip_x) const {
-    const std::string full_key = action_key.rfind("action_card_", 0) == 0
-                                     ? std::string(action_key)
-                                     : ("action_card_" + std::string(action_key));
+    bool flip_x,
+    std::uint64_t elapsed_ms) const {
+    const std::string full_key = resolve_action_card_frame(action_key, elapsed_ms);
     draw_sprite(surface, full_key, dst_x, dst_y, flip_x, false, scale, home_team_id_, false, false, nullptr);
 }
 
