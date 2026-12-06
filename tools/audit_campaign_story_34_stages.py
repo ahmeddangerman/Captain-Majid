@@ -648,6 +648,97 @@ def audit_template_exports(templates: list[tuple[int, int, str]], errors: list[s
     return total_entries
 
 
+VALID_CHOICE_ACTIONS = frozenset(
+    {"none", "next_stage", "review_tactics", "view_campaign_password", "retry_match"}
+)
+VALID_FLOW_PHASES = frozenset(
+    {
+        "idle",
+        "milestone_intro",
+        "pre_match",
+        "in_play",
+        "halftime",
+        "rival_showdown",
+        "post_match",
+        "completed",
+        "arc_ending",
+    }
+)
+
+
+def audit_story_flow_state_json(raw_json: str) -> list[str]:
+    """Validate deterministic JSON output produced by export_story_flow_state_json()."""
+    errors: list[str] = []
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        return [f"story_flow_state: Invalid JSON: {exc}"]
+    if not isinstance(data, dict):
+        return ["story_flow_state: Root JSON value must be an object"]
+
+    phase = data.get("phase")
+    if phase not in VALID_FLOW_PHASES:
+        errors.append(f"story_flow_state: invalid phase {phase!r}")
+
+    stage = data.get("stage")
+    active = data.get("active")
+    if phase == "idle":
+        if stage != 0:
+            errors.append(f"story_flow_state: idle phase expects stage 0, got {stage!r}")
+    else:
+        if not isinstance(stage, int) or not (1 <= stage <= 34):
+            errors.append(f"story_flow_state: invalid stage {stage!r}")
+        elif data.get("arc") != expected_arc_for_stage(stage):
+            errors.append(
+                f"story_flow_state: stage {stage} arc {data.get('arc')!r} mismatch"
+            )
+        arc_title = data.get("arc_title")
+        if not isinstance(arc_title, str) or not arc_title.strip():
+            errors.append("story_flow_state: missing non-empty arc_title")
+
+    if active is True:
+        speaker_id = data.get("speaker_id")
+        if not isinstance(speaker_id, str) or not SPEAKER_ID_RE.match(speaker_id):
+            errors.append(f"story_flow_state: invalid speaker_id {speaker_id!r}")
+        expr = data.get("portrait_expression")
+        if expr not in VALID_EXPRESSIONS:
+            errors.append(f"story_flow_state: invalid portrait_expression {expr!r}")
+        if data.get("bgm_theme") not in VALID_BGM_THEMES:
+            errors.append(f"story_flow_state: invalid bgm_theme {data.get('bgm_theme')!r}")
+        if data.get("sfx_cue") not in VALID_SFX_CUES:
+            errors.append(f"story_flow_state: invalid sfx_cue {data.get('sfx_cue')!r}")
+        dwell = data.get("dwell_frames")
+        if not isinstance(dwell, int) or not (MIN_DWELL_FRAMES <= dwell <= MAX_DWELL_FRAMES):
+            errors.append(f"story_flow_state: invalid dwell_frames {dwell!r}")
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            errors.append("story_flow_state: active view missing localized text")
+
+    choices = data.get("choices")
+    if not isinstance(choices, list):
+        errors.append("story_flow_state: choices must be an array")
+    else:
+        for idx, ch in enumerate(choices):
+            c_loc = f"story_flow_state.choices[{idx}]"
+            if not isinstance(ch, dict):
+                errors.append(f"{c_loc}: choice entry must be an object")
+                continue
+            action = ch.get("action")
+            if action not in VALID_CHOICE_ACTIONS or action == "none":
+                errors.append(f"{c_loc}: invalid choice action {action!r}")
+            check_trilingual_obj(
+                {
+                    "en": ch.get("label_en"),
+                    "ar": ch.get("label_ar"),
+                    "ja": ch.get("label_ja"),
+                },
+                f"{c_loc}.labels",
+                MAX_TITLE_DISPLAY_COLUMNS,
+                errors,
+            )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", type=pathlib.Path, help="Audit an existing exported JSON file")

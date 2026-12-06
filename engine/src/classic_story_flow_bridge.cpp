@@ -15,8 +15,301 @@ constexpr std::uint16_t kFlagAutoAdvance = 1u << 0u;
 constexpr std::uint16_t kFlagSpecialCueActive = 1u << 1u;
 constexpr std::uint16_t kFlagSkipped = 1u << 2u;
 constexpr std::uint16_t kFlagHasCustomPack = 1u << 3u;
+constexpr std::uint16_t kFlagTacticalHintPinned = 1u << 4u;
+constexpr std::uint16_t kFlagPasswordPromptOpen = 1u << 5u;
+constexpr std::uint16_t kLastChoiceShift = 6u;
+constexpr std::uint16_t kLastChoiceMask = 0x7u << kLastChoiceShift;
 constexpr std::uint16_t kAllKnownFlags =
-    kFlagAutoAdvance | kFlagSpecialCueActive | kFlagSkipped | kFlagHasCustomPack;
+    kFlagAutoAdvance | kFlagSpecialCueActive | kFlagSkipped | kFlagHasCustomPack |
+    kFlagTacticalHintPinned | kFlagPasswordPromptOpen | kLastChoiceMask;
+
+struct StoryChoiceSeed {
+    CampaignStoryChoiceAction action;
+    const char* id;
+    const char* label_en;
+    const char* label_ar;
+    const char* label_ja;
+};
+
+constexpr std::array<StoryChoiceSeed, 4> kStoryChoiceSeeds{{
+    {
+        CampaignStoryChoiceAction::next_stage,
+        "next_stage",
+        "Next Stage",
+        "المرحلة التالية",
+        "次のステージへ"
+    },
+    {
+        CampaignStoryChoiceAction::review_tactics,
+        "review_tactics",
+        "Review Tactics",
+        "مراجعة التكتيك",
+        "作戦を確認"
+    },
+    {
+        CampaignStoryChoiceAction::view_campaign_password,
+        "view_campaign_password",
+        "View Campaign Password",
+        "عرض كلمة مرور الحملة",
+        "パスワードを見る"
+    },
+    {
+        CampaignStoryChoiceAction::retry_match,
+        "retry_match",
+        "Retry Match",
+        "إعادة المباراة",
+        "試合をやり直す"
+    }
+}};
+
+CampaignStoryChoice make_story_choice(
+    CampaignStoryChoiceAction action,
+    ClassicLanguage language) noexcept {
+    for (const auto& seed : kStoryChoiceSeeds) {
+        if (seed.action == action) {
+            CampaignStoryChoice c{};
+            c.action = seed.action;
+            c.enabled = true;
+            c.right_to_left = is_story_language_rtl(language);
+            c.id = seed.id;
+            c.label_en = seed.label_en;
+            c.label_ar = seed.label_ar;
+            c.label_ja = seed.label_ja;
+            c.label = (language == ClassicLanguage::arabic)
+                ? c.label_ar
+                : ((language == ClassicLanguage::japanese) ? c.label_ja : c.label_en);
+            return c;
+        }
+    }
+    return CampaignStoryChoice{};
+}
+
+void populate_choices_for_state(
+    const CampaignStageStory* stage,
+    StoryFlowPhase phase,
+    StoryScoreCondition cond,
+    ClassicLanguage language,
+    std::array<CampaignStoryChoice, 4>& out_choices,
+    std::size_t& out_count) noexcept {
+    out_choices.fill(CampaignStoryChoice{});
+    out_count = 0u;
+    if (!stage) {
+        return;
+    }
+
+    auto push_choice = [&](CampaignStoryChoiceAction action) noexcept {
+        if (out_count < out_choices.size()) {
+            out_choices[out_count++] = make_story_choice(action, language);
+        }
+    };
+
+    const bool won_stage =
+        cond == StoryScoreCondition::victory || cond == StoryScoreCondition::narrow_win;
+
+    switch (phase) {
+    case StoryFlowPhase::halftime:
+        push_choice(CampaignStoryChoiceAction::review_tactics);
+        push_choice(CampaignStoryChoiceAction::retry_match);
+        break;
+    case StoryFlowPhase::post_match:
+        if (won_stage) {
+            push_choice(CampaignStoryChoiceAction::next_stage);
+            push_choice(CampaignStoryChoiceAction::review_tactics);
+            push_choice(CampaignStoryChoiceAction::view_campaign_password);
+            push_choice(CampaignStoryChoiceAction::retry_match);
+        } else if (cond == StoryScoreCondition::defeat_retry) {
+            push_choice(CampaignStoryChoiceAction::retry_match);
+            push_choice(CampaignStoryChoiceAction::review_tactics);
+            push_choice(CampaignStoryChoiceAction::view_campaign_password);
+        }
+        break;
+    case StoryFlowPhase::arc_ending:
+        push_choice(CampaignStoryChoiceAction::next_stage);
+        push_choice(CampaignStoryChoiceAction::view_campaign_password);
+        push_choice(CampaignStoryChoiceAction::retry_match);
+        break;
+    case StoryFlowPhase::completed:
+        if (won_stage) {
+            if (stage->stage < kMaxCampaignStoryStage) {
+                push_choice(CampaignStoryChoiceAction::next_stage);
+            }
+            push_choice(CampaignStoryChoiceAction::view_campaign_password);
+            push_choice(CampaignStoryChoiceAction::retry_match);
+        } else {
+            push_choice(CampaignStoryChoiceAction::retry_match);
+            push_choice(CampaignStoryChoiceAction::review_tactics);
+            push_choice(CampaignStoryChoiceAction::view_campaign_password);
+        }
+        break;
+    case StoryFlowPhase::idle:
+    case StoryFlowPhase::milestone_intro:
+    case StoryFlowPhase::pre_match:
+    case StoryFlowPhase::in_play:
+    case StoryFlowPhase::rival_showdown:
+    default:
+        break;
+    }
+}
+
+std::string_view language_code(ClassicLanguage language) noexcept {
+    switch (language) {
+    case ClassicLanguage::english: return "en";
+    case ClassicLanguage::arabic: return "ar";
+    case ClassicLanguage::japanese: return "ja";
+    }
+    return "en";
+}
+
+class JsonSpanWriter {
+public:
+    explicit JsonSpanWriter(char* buf = nullptr) noexcept : buf_(buf) {}
+
+    std::size_t size() const noexcept { return pos_; }
+
+    void write_char(char ch) noexcept {
+        if (buf_) {
+            buf_[pos_] = ch;
+        }
+        ++pos_;
+    }
+
+    void write_raw(std::string_view sv) noexcept {
+        if (buf_ && !sv.empty()) {
+            std::memcpy(buf_ + pos_, sv.data(), sv.size());
+        }
+        pos_ += sv.size();
+    }
+
+    void write_bool(bool value) noexcept {
+        write_raw(value ? "true" : "false");
+    }
+
+    void write_uint(std::uint64_t value) noexcept {
+        char tmp[24];
+        std::size_t len = 0u;
+        do {
+            tmp[len++] = static_cast<char>('0' + (value % 10u));
+            value /= 10u;
+        } while (value != 0u);
+        for (std::size_t i = 0u; i < len; ++i) {
+            write_char(tmp[len - 1u - i]);
+        }
+    }
+
+    void write_escaped_string(std::string_view sv) noexcept {
+        static constexpr char kHex[] = "0123456789abcdef";
+        write_char('"');
+        for (const char raw : sv) {
+            const unsigned char c = static_cast<unsigned char>(raw);
+            switch (c) {
+            case '"': write_raw("\\\""); break;
+            case '\\': write_raw("\\\\"); break;
+            case '\b': write_raw("\\b"); break;
+            case '\f': write_raw("\\f"); break;
+            case '\n': write_raw("\\n"); break;
+            case '\r': write_raw("\\r"); break;
+            case '\t': write_raw("\\t"); break;
+            default:
+                if (c < 0x20u) {
+                    write_raw("\\u00");
+                    write_char(kHex[(c >> 4u) & 0xFu]);
+                    write_char(kHex[c & 0xFu]);
+                } else {
+                    write_char(raw);
+                }
+                break;
+            }
+        }
+        write_char('"');
+    }
+
+    void write_kv_str(std::string_view key, std::string_view val, bool comma = true) noexcept {
+        write_escaped_string(key);
+        write_char(':');
+        write_escaped_string(val);
+        if (comma) {
+            write_char(',');
+        }
+    }
+
+    void write_kv_uint(std::string_view key, std::uint64_t val, bool comma = true) noexcept {
+        write_escaped_string(key);
+        write_char(':');
+        write_uint(val);
+        if (comma) {
+            write_char(',');
+        }
+    }
+
+    void write_kv_bool(std::string_view key, bool val, bool comma = true) noexcept {
+        write_escaped_string(key);
+        write_char(':');
+        write_bool(val);
+        if (comma) {
+            write_char(',');
+        }
+    }
+
+private:
+    char* buf_ = nullptr;
+    std::size_t pos_ = 0u;
+};
+
+void serialize_view_json(const ClassicStoryFlowView& view, JsonSpanWriter& w) noexcept {
+    w.write_char('{');
+    w.write_kv_uint("stage", view.stage);
+    w.write_kv_uint("opponent_team_id", view.opponent_team_id);
+    w.write_kv_str("arc", to_string(view.arc));
+    w.write_kv_str("arc_title", view.arc_title);
+    w.write_kv_str("stage_title", view.stage_title);
+    w.write_kv_str("opponent_name", view.opponent_name);
+    w.write_kv_str("phase", to_string(view.phase));
+    w.write_kv_str("score_condition", to_string(view.score_condition));
+    w.write_kv_str("language", language_code(view.language));
+    w.write_kv_bool("right_to_left", view.right_to_left);
+    w.write_kv_bool("active", view.active);
+    w.write_kv_bool("skippable", view.skippable);
+    w.write_kv_bool("skipped", view.skipped);
+    w.write_kv_bool("auto_advance_enabled", view.auto_advance_enabled);
+    w.write_kv_uint("page_index", view.page_index);
+    w.write_kv_uint("page_count", view.page_count);
+    w.write_kv_str("scene_or_beat_id", view.scene_or_beat_id);
+    w.write_kv_str("speaker_id", view.speaker_id);
+    w.write_kv_str("speaker_name", view.speaker_name);
+    w.write_kv_str("portrait_expression", to_string(view.portrait_expression));
+    w.write_kv_str("bgm_theme", view.bgm_theme);
+    w.write_kv_str("sfx_cue", view.sfx_cue);
+    w.write_kv_uint("dwell_frames", view.dwell_frames_total);
+    w.write_kv_uint("dwell_frames_remaining", view.dwell_frames_remaining);
+    w.write_kv_str("text", view.dialogue_text);
+    w.write_kv_bool("has_tactical_hint", view.has_tactical_hint);
+    w.write_kv_str("tactical_hint", view.tactical_hint);
+    w.write_kv_bool("has_next_stage_teaser", view.has_next_stage_teaser);
+    w.write_kv_str("next_stage_teaser", view.next_stage_teaser);
+    w.write_kv_bool("has_special_cue", view.has_special_cue);
+    w.write_kv_str("special_cue_id", view.special_cue_id);
+    w.write_kv_str("special_cue_move_key", view.special_cue_move_key);
+    w.write_kv_str("special_cue_caption", view.special_cue_caption);
+    w.write_kv_bool("password_prompt_open", view.password_prompt_open);
+    w.write_kv_str("last_choice_action", to_string(view.last_choice_action));
+    w.write_raw("\"choices\":[");
+    for (std::size_t i = 0u; i < view.choice_count && i < view.choices.size(); ++i) {
+        if (i > 0u) {
+            w.write_char(',');
+        }
+        const auto& ch = view.choices[i];
+        w.write_char('{');
+        w.write_kv_str("action", to_string(ch.action));
+        w.write_kv_bool("enabled", ch.enabled);
+        w.write_kv_bool("right_to_left", ch.right_to_left);
+        w.write_kv_str("label", ch.label);
+        w.write_kv_str("label_en", ch.label_en);
+        w.write_kv_str("label_ar", ch.label_ar);
+        w.write_kv_str("label_ja", ch.label_ja, false);
+        w.write_char('}');
+    }
+    w.write_raw("]}");
+}
 
 constexpr std::uint64_t fnv1a_step(std::uint64_t h, unsigned char byte) noexcept {
     return (h ^ static_cast<std::uint64_t>(byte)) * 1099511628211ULL;
@@ -202,6 +495,17 @@ std::string_view to_string(StoryFlowPhase phase) noexcept {
     return "idle";
 }
 
+std::string_view to_string(CampaignStoryChoiceAction action) noexcept {
+    switch (action) {
+    case CampaignStoryChoiceAction::none: return "none";
+    case CampaignStoryChoiceAction::next_stage: return "next_stage";
+    case CampaignStoryChoiceAction::review_tactics: return "review_tactics";
+    case CampaignStoryChoiceAction::view_campaign_password: return "view_campaign_password";
+    case CampaignStoryChoiceAction::retry_match: return "retry_match";
+    }
+    return "none";
+}
+
 bool has_campaign_arc_ending(std::uint8_t stage) noexcept {
     return find_arc_ending_seed(stage) != nullptr;
 }
@@ -209,6 +513,46 @@ bool has_campaign_arc_ending(std::uint8_t stage) noexcept {
 std::size_t campaign_arc_ending_page_count(std::uint8_t stage) noexcept {
     const auto* seed = find_arc_ending_seed(stage);
     return seed ? seed->page_count : 0u;
+}
+
+const CampaignStoryChoice* find_story_choice(
+    const ClassicStoryFlowView& view,
+    CampaignStoryChoiceAction action) noexcept {
+    for (std::size_t i = 0u; i < view.choice_count && i < view.choices.size(); ++i) {
+        if (view.choices[i].action == action) {
+            return &view.choices[i];
+        }
+    }
+    return nullptr;
+}
+
+bool export_story_flow_state_json(
+    const ClassicStoryFlowView& view,
+    char* out_buf,
+    std::size_t out_cap,
+    std::size_t* bytes_written_out) noexcept {
+    JsonSpanWriter measure(nullptr);
+    serialize_view_json(view, measure);
+    const std::size_t required = measure.size();
+    if (bytes_written_out) {
+        *bytes_written_out = required;
+    }
+    if (!out_buf || required + 1u > out_cap) {
+        return false;
+    }
+    JsonSpanWriter writer(out_buf);
+    serialize_view_json(view, writer);
+    out_buf[required] = '\0';
+    return true;
+}
+
+bool export_story_flow_state_json(
+    const ClassicStoryFlowController& controller,
+    char* out_buf,
+    std::size_t out_cap,
+    std::size_t* bytes_written_out) noexcept {
+    return export_story_flow_state_json(
+        controller.current_view(), out_buf, out_cap, bytes_written_out);
 }
 
 bool ClassicStoryFlowController::attach_custom_story_pack_json(
@@ -350,6 +694,8 @@ void ClassicStoryFlowController::enter_beat_phase(
     score_condition_ = cond;
     special_cue_active_ = show_special_cue;
     skipped_ = false;
+    tactical_hint_pinned_ = false;
+    password_prompt_open_ = false;
     arc_ending_page_index_ = 0u;
     dwell_total_ = active_beat_ ? active_beat_->dwell_frames : 0u;
     dwell_remaining_ = dwell_total_;
@@ -375,6 +721,8 @@ bool ClassicStoryFlowController::enter_arc_ending_phase() noexcept {
     active_beat_ = nullptr;
     scene_player_.reset();
     special_cue_active_ = false;
+    tactical_hint_pinned_ = false;
+    password_prompt_open_ = false;
     arc_ending_page_index_ = 0u;
     phase_ = StoryFlowPhase::arc_ending;
     dwell_total_ = ending->pages[0].dwell_frames;
@@ -393,6 +741,9 @@ bool ClassicStoryFlowController::begin_stage(std::uint8_t stage, bool play_miles
     arc_ending_page_index_ = 0u;
     special_cue_active_ = false;
     skipped_ = false;
+    tactical_hint_pinned_ = false;
+    password_prompt_open_ = false;
+    last_choice_action_ = CampaignStoryChoiceAction::none;
     score_condition_ = StoryScoreCondition::any;
 
     if (play_milestone_intro && scene_player_.start_scene(stage)) {
@@ -461,6 +812,8 @@ bool ClassicStoryFlowController::advance() noexcept {
     case StoryFlowPhase::rival_showdown:
         active_beat_ = nullptr;
         special_cue_active_ = false;
+        tactical_hint_pinned_ = false;
+        password_prompt_open_ = false;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::in_play;
@@ -474,6 +827,8 @@ bool ClassicStoryFlowController::advance() noexcept {
         }
         active_beat_ = nullptr;
         special_cue_active_ = false;
+        tactical_hint_pinned_ = false;
+        password_prompt_open_ = false;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::completed;
@@ -483,11 +838,14 @@ bool ClassicStoryFlowController::advance() noexcept {
         const auto* ending = find_arc_ending_seed(stage_->stage);
         if (ending && arc_ending_page_index_ + 1u < ending->page_count) {
             ++arc_ending_page_index_;
+            password_prompt_open_ = false;
             dwell_total_ = ending->pages[arc_ending_page_index_].dwell_frames;
             dwell_remaining_ = dwell_total_;
             return true;
         }
         arc_ending_page_index_ = 0u;
+        tactical_hint_pinned_ = false;
+        password_prompt_open_ = false;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::completed;
@@ -521,6 +879,76 @@ bool ClassicStoryFlowController::tick_frame() noexcept {
     return advance();
 }
 
+bool ClassicStoryFlowController::select_choice(CampaignStoryChoiceAction action) noexcept {
+    if (!stage_ || action == CampaignStoryChoiceAction::none) {
+        return false;
+    }
+
+    std::array<CampaignStoryChoice, 4> choices{};
+    std::size_t choice_count = 0u;
+    populate_choices_for_state(stage_, phase_, score_condition_, language_, choices, choice_count);
+
+    bool allowed = false;
+    for (std::size_t i = 0u; i < choice_count; ++i) {
+        if (choices[i].action == action && choices[i].enabled) {
+            allowed = true;
+            break;
+        }
+    }
+    if (!allowed) {
+        return false;
+    }
+
+    switch (action) {
+    case CampaignStoryChoiceAction::review_tactics:
+        tactical_hint_pinned_ = true;
+        password_prompt_open_ = false;
+        last_choice_action_ = action;
+        dwell_remaining_ = dwell_total_;
+        return true;
+    case CampaignStoryChoiceAction::view_campaign_password:
+        password_prompt_open_ = true;
+        last_choice_action_ = action;
+        dwell_remaining_ = dwell_total_;
+        return true;
+    case CampaignStoryChoiceAction::retry_match: {
+        const std::uint8_t cur_stage = stage_->stage;
+        if (!begin_stage(cur_stage, false)) {
+            return false;
+        }
+        last_choice_action_ = action;
+        return true;
+    }
+    case CampaignStoryChoiceAction::next_stage:
+        if (phase_ == StoryFlowPhase::post_match && enter_arc_ending_phase()) {
+            last_choice_action_ = action;
+            return true;
+        }
+        if (phase_ == StoryFlowPhase::arc_ending && stage_->stage >= kMaxCampaignStoryStage) {
+            arc_ending_page_index_ = 0u;
+            tactical_hint_pinned_ = false;
+            password_prompt_open_ = false;
+            dwell_total_ = 0u;
+            dwell_remaining_ = 0u;
+            phase_ = StoryFlowPhase::completed;
+            last_choice_action_ = action;
+            return true;
+        }
+        if (stage_->stage < kMaxCampaignStoryStage) {
+            const std::uint8_t next_s = static_cast<std::uint8_t>(stage_->stage + 1u);
+            if (!begin_stage(next_s, true)) {
+                return false;
+            }
+            last_choice_action_ = action;
+            return true;
+        }
+        return false;
+    case CampaignStoryChoiceAction::none:
+    default:
+        return false;
+    }
+}
+
 bool ClassicStoryFlowController::skip() noexcept {
     if (!stage_) {
         return false;
@@ -540,6 +968,8 @@ bool ClassicStoryFlowController::skip() noexcept {
     case StoryFlowPhase::rival_showdown:
         active_beat_ = nullptr;
         special_cue_active_ = false;
+        tactical_hint_pinned_ = false;
+        password_prompt_open_ = false;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::in_play;
@@ -555,6 +985,8 @@ bool ClassicStoryFlowController::skip() noexcept {
         }
         active_beat_ = nullptr;
         special_cue_active_ = false;
+        tactical_hint_pinned_ = false;
+        password_prompt_open_ = false;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::completed;
@@ -563,6 +995,8 @@ bool ClassicStoryFlowController::skip() noexcept {
     }
     case StoryFlowPhase::arc_ending:
         arc_ending_page_index_ = 0u;
+        tactical_hint_pinned_ = false;
+        password_prompt_open_ = false;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::completed;
@@ -583,10 +1017,13 @@ void ClassicStoryFlowController::reset() noexcept {
     arc_ending_page_index_ = 0u;
     phase_ = StoryFlowPhase::idle;
     score_condition_ = StoryScoreCondition::any;
+    last_choice_action_ = CampaignStoryChoiceAction::none;
     dwell_total_ = 0u;
     dwell_remaining_ = 0u;
     special_cue_active_ = false;
     skipped_ = false;
+    tactical_hint_pinned_ = false;
+    password_prompt_open_ = false;
 }
 
 ClassicStoryFlowSnapshot ClassicStoryFlowController::export_snapshot() const noexcept {
@@ -600,6 +1037,10 @@ ClassicStoryFlowSnapshot ClassicStoryFlowController::export_snapshot() const noe
     if (special_cue_active_) fl |= kFlagSpecialCueActive;
     if (skipped_) fl |= kFlagSkipped;
     if (has_custom_pack_) fl |= kFlagHasCustomPack;
+    if (tactical_hint_pinned_) fl |= kFlagTacticalHintPinned;
+    if (password_prompt_open_) fl |= kFlagPasswordPromptOpen;
+    fl |= static_cast<std::uint16_t>(
+        (static_cast<std::uint16_t>(last_choice_action_) & 0x7u) << kLastChoiceShift);
     snap.flags = fl;
 
     snap.stage = stage_ ? stage_->stage : 0u;
@@ -658,13 +1099,22 @@ bool ClassicStoryFlowController::restore_snapshot(const ClassicStoryFlowSnapshot
     const auto next_phase = static_cast<StoryFlowPhase>(snap.phase);
     const auto next_cond = static_cast<StoryScoreCondition>(snap.score_condition);
     const auto next_lang = static_cast<ClassicLanguage>(snap.language);
+    const std::uint16_t raw_choice = (snap.flags & kLastChoiceMask) >> kLastChoiceShift;
+    if (raw_choice > static_cast<std::uint16_t>(CampaignStoryChoiceAction::retry_match)) {
+        return false;
+    }
+    const auto next_choice = static_cast<CampaignStoryChoiceAction>(raw_choice);
     const bool next_auto = (snap.flags & kFlagAutoAdvance) != 0u;
     const bool next_cue = (snap.flags & kFlagSpecialCueActive) != 0u;
     const bool next_skipped = (snap.flags & kFlagSkipped) != 0u;
+    const bool next_tactical_pinned = (snap.flags & kFlagTacticalHintPinned) != 0u;
+    const bool next_password_open = (snap.flags & kFlagPasswordPromptOpen) != 0u;
 
     if (snap.stage == 0u) {
         if (next_phase != StoryFlowPhase::idle || snap.page_index != 0u ||
-            snap.dwell_total != 0u || snap.dwell_remaining != 0u || next_cue || next_skipped) {
+            snap.dwell_total != 0u || snap.dwell_remaining != 0u || next_cue || next_skipped ||
+            next_tactical_pinned || next_password_open ||
+            next_choice != CampaignStoryChoiceAction::none) {
             return false;
         }
         if (!snap_has_custom && has_custom_pack_) {
@@ -752,6 +1202,9 @@ bool ClassicStoryFlowController::restore_snapshot(const ClassicStoryFlowSnapshot
     auto_advance_enabled_ = next_auto;
     special_cue_active_ = next_cue;
     skipped_ = next_skipped;
+    tactical_hint_pinned_ = next_tactical_pinned;
+    password_prompt_open_ = next_password_open;
+    last_choice_action_ = next_choice;
     dwell_total_ = snap.dwell_total;
     dwell_remaining_ = snap.dwell_remaining;
     scene_player_.reset();
@@ -790,6 +1243,8 @@ ClassicStoryFlowView ClassicStoryFlowController::current_view() const noexcept {
     out.phase = phase_;
     out.score_condition = score_condition_;
     out.skipped = skipped_;
+    out.password_prompt_open = password_prompt_open_;
+    out.last_choice_action = last_choice_action_;
     out.dwell_frames_total = dwell_total_;
     out.dwell_frames_remaining = dwell_remaining_;
 
@@ -800,8 +1255,16 @@ ClassicStoryFlowView ClassicStoryFlowController::current_view() const noexcept {
     out.stage = stage_->stage;
     out.opponent_team_id = stage_->opponent_team_id;
     out.arc = stage_->arc;
+    out.arc_title = localized_story_text(stage_->arc_title, language_);
     out.stage_title = localized_story_text(stage_->stage_title, language_);
     out.opponent_name = localized_story_text(stage_->opponent_name, language_);
+    populate_choices_for_state(
+        stage_, phase_, score_condition_, language_, out.choices, out.choice_count);
+
+    if (phase_ == StoryFlowPhase::completed && tactical_hint_pinned_) {
+        out.has_tactical_hint = true;
+        out.tactical_hint = localized_story_text(stage_->halftime_tactical_hint, language_);
+    }
 
     if (phase_ == StoryFlowPhase::milestone_intro) {
         const auto* page = scene_player_.current_page();
@@ -868,10 +1331,11 @@ ClassicStoryFlowView ClassicStoryFlowController::current_view() const noexcept {
         out.bgm_theme = active_beat_->bgm_theme;
         out.sfx_cue = active_beat_->sfx_cue;
 
-        if (phase_ == StoryFlowPhase::halftime) {
+        if (phase_ == StoryFlowPhase::halftime || tactical_hint_pinned_) {
             out.has_tactical_hint = true;
             out.tactical_hint = localized_story_text(stage_->halftime_tactical_hint, language_);
-        } else if (phase_ == StoryFlowPhase::rival_showdown && special_cue_active_) {
+        }
+        if (phase_ == StoryFlowPhase::rival_showdown && special_cue_active_) {
             out.has_special_cue = true;
             out.special_cue_id = stage_->rival_special_cue.cue_id;
             out.special_cue_move_key = stage_->rival_special_cue.trigger_move_key;

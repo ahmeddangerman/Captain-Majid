@@ -468,6 +468,243 @@ void test_zero_alloc_34_stage_marathon_with_snapshots() {
     CHECK(g_alloc_count.load(std::memory_order_relaxed) == 0u);
 }
 
+void test_trilingual_choices_and_zero_alloc_json_export() {
+    using namespace captain;
+
+    ClassicStoryFlowController ctrl;
+
+    // 1. Halftime choices + atomic invalid choice rejection.
+    CHECK(ctrl.begin_stage(6u, false));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.trigger_halftime(0u, 1u));
+
+    const auto before_bad_choice = ctrl.export_snapshot();
+    CHECK(!ctrl.select_choice(CampaignStoryChoiceAction::none));
+    CHECK(!ctrl.select_choice(CampaignStoryChoiceAction::next_stage));
+    CHECK(!ctrl.select_choice(CampaignStoryChoiceAction::view_campaign_password));
+    const auto after_bad_choice = ctrl.export_snapshot();
+    CHECK(std::memcmp(&before_bad_choice, &after_bad_choice, sizeof(ClassicStoryFlowSnapshot)) == 0);
+
+    ctrl.set_language(ClassicLanguage::arabic);
+    const auto ht_view_ar = ctrl.current_view();
+    CHECK(ht_view_ar.right_to_left);
+    CHECK(ht_view_ar.choice_count == 2u);
+    const auto* ht_tactics = find_story_choice(ht_view_ar, CampaignStoryChoiceAction::review_tactics);
+    const auto* ht_retry = find_story_choice(ht_view_ar, CampaignStoryChoiceAction::retry_match);
+    CHECK(ht_tactics != nullptr);
+    if (ht_tactics != nullptr) {
+        CHECK(ht_tactics->right_to_left);
+        CHECK(ht_tactics->label == ht_tactics->label_ar && !ht_tactics->label_ar.empty());
+        CHECK(ht_tactics->label_en == "Review Tactics" && !ht_tactics->label_ja.empty());
+    }
+    CHECK(ht_retry != nullptr);
+    if (ht_retry != nullptr) {
+        CHECK(ht_retry->label == ht_retry->label_ar);
+    }
+
+    CHECK(!ctrl.tick_frame()); // False before dwell expires (only ticks down dwell by 1)
+    CHECK(ctrl.current_view().dwell_frames_remaining + 1u == ctrl.current_view().dwell_frames_total);
+    CHECK(ctrl.select_choice(CampaignStoryChoiceAction::review_tactics));
+    CHECK(ctrl.last_choice_action() == CampaignStoryChoiceAction::review_tactics);
+    CHECK(ctrl.tactical_hint_pinned());
+    CHECK(ctrl.current_view().dwell_frames_remaining == ctrl.current_view().dwell_frames_total);
+
+    // 2. Post-match defeat choices: next_stage disabled, retry/tactics/password enabled.
+    CHECK(ctrl.trigger_post_match(0u, 2u, false));
+    const auto defeat_before = ctrl.export_snapshot();
+    CHECK(!ctrl.select_choice(CampaignStoryChoiceAction::next_stage));
+    const auto defeat_after = ctrl.export_snapshot();
+    CHECK(std::memcmp(&defeat_before, &defeat_after, sizeof(ClassicStoryFlowSnapshot)) == 0);
+
+    ctrl.set_language(ClassicLanguage::japanese);
+    const auto defeat_view = ctrl.current_view();
+    CHECK(defeat_view.choice_count == 3u);
+    CHECK(find_story_choice(defeat_view, CampaignStoryChoiceAction::next_stage) == nullptr);
+    CHECK(ctrl.select_choice(CampaignStoryChoiceAction::review_tactics));
+    CHECK(ctrl.current_view().has_tactical_hint);
+    CHECK(!ctrl.current_view().tactical_hint.empty());
+    CHECK(ctrl.select_choice(CampaignStoryChoiceAction::view_campaign_password));
+    CHECK(ctrl.password_prompt_open());
+    CHECK(ctrl.current_view().password_prompt_open);
+
+    // 3. Zero-alloc deterministic JSON view export + atomic short-buffer guard.
+    char tiny_buf[16];
+    std::memset(tiny_buf, 0x5A, sizeof(tiny_buf));
+    std::size_t required_bytes = 0u;
+    CHECK(!export_story_flow_state_json(ctrl, nullptr, 100u, &required_bytes));
+    CHECK(required_bytes > 200u);
+    CHECK(!export_story_flow_state_json(ctrl, tiny_buf, sizeof(tiny_buf), &required_bytes));
+    for (const char ch : tiny_buf) {
+        CHECK(ch == 0x5A);
+    }
+
+    char json_a[4096]{};
+    char json_b[4096]{};
+    std::size_t len_a = 0u;
+    std::size_t len_b = 0u;
+    g_alloc_count.store(0u, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    const bool ok_a = export_story_flow_state_json(ctrl, json_a, sizeof(json_a), &len_a);
+    const bool ok_b = export_story_flow_state_json(ctrl.current_view(), json_b, sizeof(json_b), &len_b);
+    const bool retry_ok = ctrl.select_choice(CampaignStoryChoiceAction::retry_match);
+    g_track_allocs.store(false, std::memory_order_relaxed);
+
+    CHECK(g_alloc_count.load(std::memory_order_relaxed) == 0u);
+    CHECK(ok_a && ok_b && retry_ok);
+    CHECK(len_a == required_bytes && len_a == len_b);
+    CHECK(std::memcmp(json_a, json_b, len_a + 1u) == 0);
+    const std::string_view json_sv(json_a, len_a);
+    CHECK(json_sv.find("\"stage\":6") != std::string_view::npos);
+    CHECK(json_sv.find("\"phase\":\"post_match\"") != std::string_view::npos);
+    CHECK(json_sv.find("\"arc_title\":") != std::string_view::npos);
+    CHECK(json_sv.find("\"speaker_id\":") != std::string_view::npos);
+    CHECK(json_sv.find("\"portrait_expression\":") != std::string_view::npos);
+    CHECK(json_sv.find("\"bgm_theme\":") != std::string_view::npos);
+    CHECK(json_sv.find("\"sfx_cue\":") != std::string_view::npos);
+    CHECK(json_sv.find("\"dwell_frames\":") != std::string_view::npos);
+    CHECK(json_sv.find("\"text\":") != std::string_view::npos);
+    CHECK(json_sv.find("\"password_prompt_open\":true") != std::string_view::npos);
+    CHECK(json_sv.find("\"choices\":[") != std::string_view::npos);
+    CHECK(json_sv.find("\"action\":\"retry_match\"") != std::string_view::npos);
+    CHECK(ctrl.phase() == StoryFlowPhase::pre_match);
+    CHECK(ctrl.current_stage() == 6u);
+    CHECK(ctrl.last_choice_action() == CampaignStoryChoiceAction::retry_match);
+}
+
+void test_34_stage_defeat_retry_epilogue_choice_and_bookmark_soak() {
+    using namespace captain;
+
+    ClassicStoryFlowController ctrl;
+    ClassicStoryFlowController bookmark_ctrl;
+    char json_buf[4096]{};
+
+    const std::string mod_tpl = export_mod_kit_story_template_json(7u, 15u);
+    CHECK(ctrl.attach_custom_story_pack_json(mod_tpl));
+    CHECK(bookmark_ctrl.attach_custom_story_pack_json(mod_tpl));
+
+    g_alloc_count.store(0u, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+
+    auto fail_abort = [&]() {
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        CHECK(false);
+    };
+
+    if (!ctrl.begin_stage(1u, true)) {
+        fail_abort();
+    }
+
+    for (std::uint8_t s = 1u; s <= 34u; ++s) {
+        if (ctrl.current_stage() != s) {
+            fail_abort();
+        }
+        // Advance intro/pre_match -> in_play.
+        for (int guard = 0; guard < 12 && ctrl.phase() != StoryFlowPhase::in_play; ++guard) {
+            if (!ctrl.advance()) {
+                fail_abort();
+            }
+        }
+        if (ctrl.phase() != StoryFlowPhase::in_play) {
+            fail_abort();
+        }
+
+        // Halftime tactical review + JSON export across EN/AR/JA.
+        if (!ctrl.trigger_halftime(0u, 1u) ||
+            !ctrl.select_choice(CampaignStoryChoiceAction::review_tactics)) {
+            fail_abort();
+        }
+        for (const ClassicLanguage lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
+            ctrl.set_language(lang);
+            std::size_t written = 0u;
+            if (!export_story_flow_state_json(ctrl, json_buf, sizeof(json_buf), &written) || written == 0u) {
+                fail_abort();
+            }
+        }
+        ctrl.set_language(ClassicLanguage::english);
+
+        // First attempt ends in defeat -> bookmark, verify next_stage rejected, retry_match resets cleanly.
+        if (!ctrl.trigger_post_match(0u, 2u, false)) {
+            fail_abort();
+        }
+        if (ctrl.select_choice(CampaignStoryChoiceAction::next_stage)) {
+            fail_abort();
+        }
+        if (!ctrl.select_choice(CampaignStoryChoiceAction::review_tactics) ||
+            !ctrl.select_choice(CampaignStoryChoiceAction::view_campaign_password)) {
+            fail_abort();
+        }
+        const auto defeat_bookmark = ctrl.export_snapshot();
+        ctrl.reset();
+        if (!ctrl.restore_snapshot(defeat_bookmark) ||
+            ctrl.phase() != StoryFlowPhase::post_match ||
+            !ctrl.password_prompt_open() ||
+            !ctrl.tactical_hint_pinned() ||
+            ctrl.last_choice_action() != CampaignStoryChoiceAction::view_campaign_password) {
+            fail_abort();
+        }
+        if (!ctrl.select_choice(CampaignStoryChoiceAction::retry_match) ||
+            ctrl.phase() != StoryFlowPhase::pre_match ||
+            ctrl.current_stage() != s) {
+            fail_abort();
+        }
+
+        // Second attempt wins cleanly.
+        if (!ctrl.advance() || ctrl.phase() != StoryFlowPhase::in_play) {
+            fail_abort();
+        }
+        if (!ctrl.trigger_rival_showdown(true) || !ctrl.skip()) {
+            fail_abort();
+        }
+        if (!ctrl.trigger_post_match(3u, 1u, false)) {
+            fail_abort();
+        }
+
+        if (has_campaign_arc_ending(s)) {
+            // Post-match Next Stage enters multi-page Arc Ending epilogue.
+            if (!ctrl.select_choice(CampaignStoryChoiceAction::next_stage) ||
+                ctrl.phase() != StoryFlowPhase::arc_ending) {
+                fail_abort();
+            }
+            if (campaign_arc_ending_page_count(s) > 1u && !ctrl.advance()) {
+                fail_abort();
+            }
+            ctrl.set_language(ClassicLanguage::arabic);
+            if (!ctrl.select_choice(CampaignStoryChoiceAction::view_campaign_password)) {
+                fail_abort();
+            }
+            const auto epilogue_bookmark = ctrl.export_snapshot();
+            if (!bookmark_ctrl.restore_snapshot(epilogue_bookmark) ||
+                bookmark_ctrl.phase() != StoryFlowPhase::arc_ending ||
+                !bookmark_ctrl.password_prompt_open()) {
+                fail_abort();
+            }
+            std::size_t ep_written = 0u;
+            if (!export_story_flow_state_json(bookmark_ctrl, json_buf, sizeof(json_buf), &ep_written) ||
+                ep_written == 0u) {
+                fail_abort();
+            }
+            ctrl.set_language(ClassicLanguage::english);
+            if (!ctrl.select_choice(CampaignStoryChoiceAction::next_stage)) {
+                fail_abort();
+            }
+        } else {
+            const auto win_bookmark = ctrl.export_snapshot();
+            if (!bookmark_ctrl.restore_snapshot(win_bookmark) ||
+                bookmark_ctrl.phase() != StoryFlowPhase::post_match) {
+                fail_abort();
+            }
+            if (!ctrl.select_choice(CampaignStoryChoiceAction::next_stage)) {
+                fail_abort();
+            }
+        }
+    }
+
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    CHECK(ctrl.phase() == StoryFlowPhase::completed);
+    CHECK(ctrl.current_stage() == 34u);
+    CHECK(g_alloc_count.load(std::memory_order_relaxed) == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -476,6 +713,8 @@ int main() {
     test_pod_snapshot_save_restore_and_atomic_rollback();
     test_custom_override_attachment_and_atomic_rollback();
     test_zero_alloc_34_stage_marathon_with_snapshots();
+    test_trilingual_choices_and_zero_alloc_json_export();
+    test_34_stage_defeat_retry_epilogue_choice_and_bookmark_soak();
 
     if (g_failures != 0) {
         std::cerr << "FAILED: " << g_failures << " / " << g_assertions << " assertions\n";

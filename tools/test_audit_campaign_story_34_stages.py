@@ -124,6 +124,61 @@ class AuditCampaignStory34StagesTests(unittest.TestCase):
         audit.audit_template_exports([(1, 6, '{"stage_start":1,"stage_end":6,"overrides":[]}')], tpl_errs)
         self.assertTrue(any("expected 48 override entries" in e for e in tpl_errs))
 
+    def test_audits_story_flow_state_json_and_rejects_bad_choices(self) -> None:
+        valid_state = {
+            "stage": 6,
+            "opponent_team_id": 8,
+            "arc": "sao_paulo",
+            "arc_title": "ساو باولو",
+            "stage_title": "النهائي",
+            "opponent_name": "فلامنغو",
+            "phase": "post_match",
+            "score_condition": "defeat_retry",
+            "language": "ar",
+            "right_to_left": True,
+            "active": True,
+            "skippable": True,
+            "skipped": False,
+            "auto_advance_enabled": True,
+            "page_index": 0,
+            "page_count": 1,
+            "scene_or_beat_id": "stage_06_post_match_defeat_retry",
+            "speaker_id": "tsubasa",
+            "speaker_name": "تسوباسا",
+            "portrait_expression": "exhausted",
+            "bgm_theme": "defeat_reflect",
+            "sfx_cue": "whistle_long",
+            "dwell_frames": 180,
+            "dwell_frames_remaining": 180,
+            "text": "سننهض مجدداً في المرة القادمة!",
+            "password_prompt_open": True,
+            "last_choice_action": "view_campaign_password",
+            "choices": [
+                {
+                    "action": "retry_match",
+                    "enabled": True,
+                    "right_to_left": True,
+                    "label": "إعادة المباراة",
+                    "label_en": "Retry Match",
+                    "label_ar": "إعادة المباراة",
+                    "label_ja": "試合をやり直す",
+                }
+            ],
+        }
+        self.assertEqual(
+            audit.audit_story_flow_state_json(json.dumps(valid_state, ensure_ascii=False)),
+            [],
+        )
+
+        bad_state = copy.deepcopy(valid_state)
+        bad_state["arc"] = "world_youth"
+        bad_state["choices"][0]["action"] = "invalid_action"
+        bad_state["choices"][0]["label_ar"] = "No Arabic 123"
+        errs = audit.audit_story_flow_state_json(json.dumps(bad_state, ensure_ascii=False))
+        self.assertTrue(any("mismatch" in e for e in errs))
+        self.assertTrue(any("invalid choice action" in e for e in errs))
+        self.assertTrue(any("missing genuine Arabic Unicode script" in e for e in errs))
+
 
 if __name__ == "__main__":
     unittest.main()
