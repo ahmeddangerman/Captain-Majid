@@ -184,6 +184,7 @@ std::string serialize_profiler_telemetry(const FrameProfilerSnapshot& p) {
     out += ",\"frame_total_us\":" + std::to_string(p.frame_total_us);
     out += ",\"avg_frame_us\":" + format_double(p.avg_frame_us);
     out += ",\"p95_frame_us\":" + std::to_string(p.p95_frame_us);
+    out += ",\"frame_budget_overrun_count\":" + std::to_string(p.frame_budget_overrun_count);
     out += ",\"sample_count\":" + std::to_string(p.sample_count);
     out += ",\"frame_history_us\":[";
     const std::size_t n = std::min<std::size_t>(p.sample_count, kFrameProfilerHistoryCapacity);
@@ -194,6 +195,18 @@ std::string serialize_profiler_telemetry(const FrameProfilerSnapshot& p) {
         out += std::to_string(p.frame_history_us[i]);
     }
     out += "]}";
+    return out;
+}
+
+std::string serialize_arena_budget_snapshot(const ArenaBudgetSnapshot& b) {
+    std::string out = "{";
+    out += "\"scratch_peak_bytes\":" + std::to_string(b.scratch_peak_bytes);
+    out += ",\"scratch_capacity_bytes\":" + std::to_string(b.scratch_capacity_bytes);
+    out += ",\"match_arena_used_bytes\":" + std::to_string(b.match_arena_used_bytes);
+    out += ",\"match_arena_capacity_bytes\":" + std::to_string(b.match_arena_capacity_bytes);
+    out += ",\"overflow_count\":" + std::to_string(b.overflow_count);
+    out += ",\"frame_budget_overrun_count\":" + std::to_string(b.frame_budget_overrun_count);
+    out += "}";
     return out;
 }
 
@@ -321,6 +334,7 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"shockwave_rings\":" + std::to_string(s.ecs_shockwave_rings);
     snap += "}";
     snap += ",\"profiler\":" + serialize_profiler_telemetry(s.profiler);
+    snap += ",\"arena_telemetry\":" + serialize_arena_budget_snapshot(s.arena_telemetry);
     snap += ",\"hot_reload\":" + serialize_hot_reload_status(s.hot_reload);
     snap += ",\"custom_shader\":" + serialize_custom_shader_status(s.custom_shader);
     snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
@@ -433,6 +447,7 @@ void FrameProfiler::reset() noexcept {
     last_frame_total_us_ = 0u;
     avg_frame_us_ = 0.0;
     p95_frame_us_ = 0u;
+    frame_budget_overrun_count_ = 0u;
     history_.fill(0u);
     head_ = 0u;
     count_ = 0u;
@@ -491,6 +506,9 @@ void FrameProfiler::push_completed_sample(
     last_render_us_ = render_us;
     last_audio_us_ = audio_us;
     last_frame_total_us_ = frame_total_us;
+    if (frame_total_us > kFrameBudget60HzUs) {
+        ++frame_budget_overrun_count_;
+    }
 
     history_[head_] = frame_total_us;
     head_ = (head_ + 1u) % kFrameProfilerHistoryCapacity;
@@ -529,6 +547,7 @@ FrameProfilerSnapshot FrameProfiler::snapshot() const noexcept {
     snap.frame_total_us = last_frame_total_us_;
     snap.avg_frame_us = avg_frame_us_;
     snap.p95_frame_us = p95_frame_us_;
+    snap.frame_budget_overrun_count = frame_budget_overrun_count_;
     snap.sample_count = count_;
     const std::size_t oldest =
         (count_ == kFrameProfilerHistoryCapacity) ? head_ : 0u;
@@ -579,6 +598,8 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     if (profiler != nullptr) {
         snap.profiler = *profiler;
     }
+    snap.arena_telemetry = make_arena_budget_snapshot(
+        frame_scratch, match_persistent, snap.profiler.frame_budget_overrun_count);
     if (hot_reload != nullptr) {
         snap.hot_reload = *hot_reload;
     }

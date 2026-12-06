@@ -349,6 +349,8 @@ struct ParticlePoolSoA {
     std::vector<std::uint8_t> additive{};
 
     std::size_t size() const noexcept { return x.size(); }
+    std::size_t capacity() const noexcept { return x.capacity(); }
+    void reserve(std::size_t cap);
     void clear() noexcept;
 };
 
@@ -364,7 +366,18 @@ struct ShockwaveRingPoolSoA {
     std::vector<std::uint8_t> additive{};
 
     std::size_t size() const noexcept { return x.size(); }
+    std::size_t capacity() const noexcept { return x.capacity(); }
+    void reserve(std::size_t cap);
     void clear() noexcept;
+};
+
+struct PresentationEcsBudgetMetrics {
+    std::size_t particle_count = 0u;
+    std::size_t particle_capacity = 0u;
+    std::size_t shockwave_ring_count = 0u;
+    std::size_t shockwave_ring_capacity = 0u;
+    std::size_t spot_light_count = 0u;
+    std::size_t point_light_count = 0u;
 };
 
 // Strictly read-only consumer of Classic simulation states/events.
@@ -453,6 +466,7 @@ public:
     ShockwaveRingPoolSoA& shockwave_rings() noexcept { return shockwave_rings_; }
 
     std::uint64_t sync_count() const noexcept { return sync_count_; }
+    PresentationEcsBudgetMetrics budget_metrics() const noexcept;
 
 private:
     std::uint32_t next_visual_rand() noexcept;

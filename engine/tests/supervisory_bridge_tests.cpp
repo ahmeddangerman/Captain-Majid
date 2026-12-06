@@ -484,6 +484,31 @@ void test_custom_shader_rpc_and_recent_sim_events_telemetry() {
     check(ok_clr.find("\"cleared\":true") != std::string::npos &&
           !bridge.custom_shader_status().active,
         "clear_custom_shader clears active flag and enqueues clear command");
+
+    // Verify ArenaBudgetSnapshot / arena_telemetry + frame_budget_overrun_count (> 16667 us).
+    FrameProfiler prof;
+    prof.push_completed_sample(200u, 100u, 300u, 50u, 12000u);
+    prof.push_completed_sample(500u, 400u, 16000u, 100u, 17000u);
+    prof.push_completed_sample(600u, 500u, 18000u, 100u, 19200u);
+    const FrameProfilerSnapshot prof_snap = prof.snapshot();
+    check(prof_snap.frame_budget_overrun_count == 2u,
+        "FrameProfiler counts frames exceeding 16667us budget");
+
+    scratch.begin_frame();
+    (void)scratch.allocate(512u, 64u);
+    scratch.end_frame();
+    auto arena_snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, false, &prof_snap, nullptr, nullptr, &ev_summary));
+    bridge.update_telemetry(*arena_snap);
+    const std::string arena_tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(arena_tel.find("\"arena_telemetry\":{\"scratch_peak_bytes\":") != std::string::npos &&
+          arena_tel.find("\"scratch_capacity_bytes\":") != std::string::npos &&
+          arena_tel.find("\"match_arena_used_bytes\":") != std::string::npos &&
+          arena_tel.find("\"match_arena_capacity_bytes\":") != std::string::npos &&
+          arena_tel.find("\"overflow_count\":0") != std::string::npos &&
+          arena_tel.find("\"frame_budget_overrun_count\":2") != std::string::npos,
+        "get_telemetry exposes complete arena_telemetry budget and overrun snapshot");
     bridge.stop();
 }
 

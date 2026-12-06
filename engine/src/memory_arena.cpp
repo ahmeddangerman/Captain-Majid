@@ -351,4 +351,23 @@ bool MatchPersistentArena::populate_stage_match_content(
     return true;
 }
 
+ArenaBudgetSnapshot make_arena_budget_snapshot(
+    const FrameScratchArena& scratch,
+    const MatchPersistentArena& persistent,
+    std::uint64_t frame_budget_overrun_count) noexcept {
+    const FrameScratchTelemetry scratch_t = scratch.telemetry();
+    const ArenaTelemetry persistent_t = persistent.telemetry();
+    const std::size_t scratch_peak = std::max(scratch_t.peak_frame_bytes, scratch_t.arena.peak_bytes);
+    const std::uint64_t scratch_overflows = static_cast<std::uint64_t>(
+        std::max(scratch_t.frame_overflow_count, scratch_t.arena.failed_allocations));
+    ArenaBudgetSnapshot out{};
+    out.scratch_peak_bytes = scratch_peak;
+    out.scratch_capacity_bytes = scratch_t.arena.capacity_bytes;
+    out.match_arena_used_bytes = persistent_t.used_bytes;
+    out.match_arena_capacity_bytes = persistent_t.capacity_bytes;
+    out.overflow_count = scratch_overflows + static_cast<std::uint64_t>(persistent_t.failed_allocations);
+    out.frame_budget_overrun_count = frame_budget_overrun_count;
+    return out;
+}
+
 } // namespace captain

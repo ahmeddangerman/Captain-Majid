@@ -40,6 +40,7 @@ struct FrameProfilerSnapshot {
     std::uint64_t frame_total_us = 0u;
     double avg_frame_us = 0.0;
     std::uint64_t p95_frame_us = 0u;
+    std::uint64_t frame_budget_overrun_count = 0u;
     std::size_t sample_count = 0u;
     std::array<std::uint64_t, kFrameProfilerHistoryCapacity> frame_history_us{};
 };
@@ -70,6 +71,7 @@ public:
         std::uint64_t frame_total_us) noexcept;
 
     FrameProfilerSnapshot snapshot() const noexcept;
+    std::uint64_t frame_budget_overrun_count() const noexcept { return frame_budget_overrun_count_; }
 
 private:
     std::chrono::steady_clock::time_point frame_start_{};
@@ -88,6 +90,7 @@ private:
     std::uint64_t last_frame_total_us_ = 0u;
     double avg_frame_us_ = 0.0;
     std::uint64_t p95_frame_us_ = 0u;
+    std::uint64_t frame_budget_overrun_count_ = 0u;
 
     std::array<std::uint64_t, kFrameProfilerHistoryCapacity> history_{};
     std::size_t head_ = 0u;
@@ -132,6 +135,7 @@ struct SupervisoryTelemetrySnapshot {
     std::size_t ecs_boss_auras = 0u;
     std::size_t ecs_shockwave_rings = 0u;
     FrameProfilerSnapshot profiler{};
+    ArenaBudgetSnapshot arena_telemetry{};
     SupervisoryHotReloadStatus hot_reload{};
     SupervisoryCustomShaderStatus custom_shader{};
     SimPresentationEventSummary recent_sim_events{};

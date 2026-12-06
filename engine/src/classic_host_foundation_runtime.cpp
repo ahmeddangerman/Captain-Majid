@@ -944,6 +944,8 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.ecs_boss_auras = ecs_.boss_auras().size();
     snap.ecs_shockwave_rings = ecs_.shockwave_rings().size();
     snap.profiler = profiler_.snapshot();
+    snap.arena_telemetry = make_arena_budget_snapshot(
+        frame_scratch_, persistent_arena_, snap.profiler.frame_budget_overrun_count);
     const HotReloadStatus hr_status = hot_reload_watcher_.status();
     snap.hot_reload.attached = hr_status.attached;
     snap.hot_reload.pack_id = hr_status.pack_id;

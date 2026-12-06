@@ -233,4 +233,20 @@ private:
     MatchStageSliceCache* cached_slices_ = nullptr;
 };
 
+inline constexpr std::uint64_t kFrameBudget60HzUs = 16667u;
+
+struct ArenaBudgetSnapshot {
+    std::size_t scratch_peak_bytes = 0u;
+    std::size_t scratch_capacity_bytes = 0u;
+    std::size_t match_arena_used_bytes = 0u;
+    std::size_t match_arena_capacity_bytes = 0u;
+    std::uint64_t overflow_count = 0u;
+    std::uint64_t frame_budget_overrun_count = 0u;
+};
+
+ArenaBudgetSnapshot make_arena_budget_snapshot(
+    const FrameScratchArena& scratch,
+    const MatchPersistentArena& persistent,
+    std::uint64_t frame_budget_overrun_count = 0u) noexcept;
+
 } // namespace captain

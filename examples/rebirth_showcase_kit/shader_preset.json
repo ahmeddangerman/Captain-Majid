@@ -1,10 +1,28 @@
 {
-  "id": "crt_aperture_grille",
-  "name": "rebirth_showcase_crt",
-  "scanline_strength": 0.22,
-  "mask_strength": 0.15,
-  "bloom_strength": 0.25,
-  "saturation": 1.1,
-  "warmth": 0.05,
-  "vignette_strength": 0.15
+  "format_version": 1,
+  "active_preset": "night_stadium_bloom",
+  "presets": [
+    {
+      "id": "crt_aperture_grille",
+      "name": "rebirth_showcase_crt",
+      "scanline_strength": 0.22,
+      "mask_strength": 0.15,
+      "bloom_strength": 0.25,
+      "saturation": 1.1,
+      "warmth": 0.05,
+      "vignette_strength": 0.15
+    },
+    {
+      "id": "custom_external",
+      "name": "night_stadium_bloom",
+      "shader_language": "glsl_330",
+      "external_shader_path": "shaders/night_stadium_bloom.glsl",
+      "scanline_strength": 0.14,
+      "mask_strength": 0.10,
+      "bloom_strength": 0.42,
+      "saturation": 1.12,
+      "warmth": -0.06,
+      "vignette_strength": 0.24
+    }
+  ]
 }

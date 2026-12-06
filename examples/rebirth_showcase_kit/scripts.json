@@ -37,6 +37,24 @@
       "hook": "on_shot_compare",
       "enabled": true,
       "source": "if (sim_is_boss_stage && sim_is_special_shot) { boss_aura_active = true; boss_aura_tier = 3; boss_aura_intensity_bp = 1.8500; boss_aura_radius_px = 48; boss_ambient_intensity_bp = 0.7800; boss_ambient_tint_r_bp = 1.0800; boss_ambient_tint_g_bp = 0.9000; boss_ambient_tint_b_bp = 0.7200; boss_flash_alpha_bp = 0.3500; boss_vignette_boost_bp = 0.3000; boss_camera_trauma_bp = 0.7000; boss_camera_zoom_bias_bp = 0.1200; boss_burst_particles = 28; boss_point_light_intensity_bp = 1.8000; boss_point_light_radius_px = 72; }"
+    },
+    {
+      "id": "showcase_night_championship",
+      "hook": "on_shot_compare",
+      "enabled": true,
+      "source": "if (sim_is_duel) { boss_ambient_intensity_bp = 0.5600; boss_ambient_tint_r_bp = 0.7200; boss_ambient_tint_g_bp = 0.8000; boss_ambient_tint_b_bp = 1.0600; boss_vignette_boost_bp = 0.2800; boss_point_light_intensity_bp = 1.6500; boss_point_light_radius_px = 88; }"
+    },
+    {
+      "id": "showcase_stadium_snow",
+      "hook": "on_kickoff",
+      "enabled": true,
+      "source": "boss_ambient_intensity_bp = 0.8800; boss_ambient_tint_r_bp = 0.8600; boss_ambient_tint_g_bp = 0.9400; boss_ambient_tint_b_bp = 1.1000; boss_burst_particles = 16;"
+    },
+    {
+      "id": "showcase_dusk_sunset",
+      "hook": "on_goal",
+      "enabled": true,
+      "source": "boss_ambient_intensity_bp = 0.8200; boss_ambient_tint_r_bp = 1.1500; boss_ambient_tint_g_bp = 0.8400; boss_ambient_tint_b_bp = 0.6200; boss_vignette_boost_bp = 0.2200; boss_flash_alpha_bp = 0.2800;"
     }
   ]
 }

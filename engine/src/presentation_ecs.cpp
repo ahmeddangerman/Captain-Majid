@@ -1086,6 +1086,19 @@ void BossMomentAuraPool::clear() noexcept {
     index_by_entity.clear();
 }
 
+void ParticlePoolSoA::reserve(std::size_t cap) {
+    x.reserve(cap);
+    y.reserve(cap);
+    vx.reserve(cap);
+    vy.reserve(cap);
+    age_sec.reserve(cap);
+    lifetime_sec.reserve(cap);
+    size_px.reserve(cap);
+    color_start_rgba.reserve(cap);
+    color_end_rgba.reserve(cap);
+    additive.reserve(cap);
+}
+
 void ParticlePoolSoA::clear() noexcept {
     x.clear();
     y.clear();
@@ -1097,6 +1110,18 @@ void ParticlePoolSoA::clear() noexcept {
     color_start_rgba.clear();
     color_end_rgba.clear();
     additive.clear();
+}
+
+void ShockwaveRingPoolSoA::reserve(std::size_t cap) {
+    x.reserve(cap);
+    y.reserve(cap);
+    radius_start.reserve(cap);
+    radius_end.reserve(cap);
+    age_sec.reserve(cap);
+    lifetime_sec.reserve(cap);
+    thickness_px.reserve(cap);
+    color_rgba.reserve(cap);
+    additive.reserve(cap);
 }
 
 void ShockwaveRingPoolSoA::clear() noexcept {
@@ -1116,6 +1141,8 @@ void ShockwaveRingPoolSoA::clear() noexcept {
 // ---------------------------------------------------------------------------
 
 PresentationEcsWorld::PresentationEcsWorld() {
+    particles_.reserve(kMaxActivePresentationParticles);
+    shockwave_rings_.reserve(kMaxActiveShockwaveRings);
     reset();
 }
 
@@ -1813,6 +1840,17 @@ CameraImpulse PresentationEcsWorld::active_camera_impulse() const noexcept {
         return *cam;
     }
     return CameraImpulse{};
+}
+
+PresentationEcsBudgetMetrics PresentationEcsWorld::budget_metrics() const noexcept {
+    PresentationEcsBudgetMetrics m{};
+    m.particle_count = particles_.size();
+    m.particle_capacity = particles_.capacity();
+    m.shockwave_ring_count = shockwave_rings_.size();
+    m.shockwave_ring_capacity = shockwave_rings_.capacity();
+    m.spot_light_count = spot_lights_.size();
+    m.point_light_count = point_lights_.size();
+    return m;
 }
 
 } // namespace captain

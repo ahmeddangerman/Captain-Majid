@@ -58,7 +58,24 @@
             "en": "Every special shot triggers dynamic stadium lighting and Keeper Iron Wall!",
             "ar": "كل تسديدة خاصة تفعل إضاءة الملعب الديناميكية والجدار الحديدي للحارس!",
             "ja": "必殺シュートごとにダイナミック照明と鉄壁キーパー演出が発動する！"
-          }
+          },
+          "choices": [
+            {
+              "choice_id": "night_championship_preset",
+              "label": {"en": "Night Championship Spotlights", "ar": "بطولة الليل بالكشافات", "ja": "ナイト選手権スポットライト"},
+              "next_scene_id": ""
+            },
+            {
+              "choice_id": "stadium_snow_preset",
+              "label": {"en": "Winter Stadium Snow", "ar": "ملعب الشتاء الثلجي", "ja": "冬の雪スタジアム"},
+              "next_scene_id": ""
+            },
+            {
+              "choice_id": "dusk_sunset_preset",
+              "label": {"en": "Dusk Sunset Glow", "ar": "توهج الغسق الذهبي", "ja": "夕暮れサンセット照明"},
+              "next_scene_id": ""
+            }
+          ]
         }
       ]
     }

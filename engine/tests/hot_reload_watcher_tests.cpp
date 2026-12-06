@@ -455,6 +455,52 @@ void test_custom_glsl_shader_sandboxing_and_hot_reload() {
         "valid updated custom .glsl hot-reloads with glsl_shader delta");
 }
 
+void test_rebirth_showcase_kit_night_stadium_bloom_attach() {
+    std::filesystem::path showcase_dir;
+    const std::filesystem::path candidates[] = {
+        std::filesystem::path("examples") / "rebirth_showcase_kit",
+        std::filesystem::path("..") / "examples" / "rebirth_showcase_kit",
+        std::filesystem::path("..") / ".." / "examples" / "rebirth_showcase_kit",
+        std::filesystem::path("..") / ".." / ".." / "examples" / "rebirth_showcase_kit"
+    };
+    std::error_code ec;
+    for (const auto& cand : candidates) {
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_dir = cand;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit directory located");
+
+    HotReloadWatcher watcher;
+    std::string err;
+    if (!watcher.attach(showcase_dir, err, 0u, false)) {
+        throw std::runtime_error("rebirth_showcase_kit failed attach: " + err);
+    }
+    ++g_checks;
+    const auto snap = watcher.active_snapshot();
+    check(snap != nullptr && snap->manifest.pack_id == "example.rebirth.boss-showcase",
+        "rebirth_showcase_kit manifest loaded");
+    check(snap->custom_glsl_source.has_value() &&
+          snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl",
+        "rebirth_showcase_kit tracks shaders/night_stadium_bloom.glsl cleanly");
+
+    std::string glsl_err;
+    check(validate_sandboxed_glsl_330_fragment_shader(*snap->custom_glsl_source, glsl_err),
+        "night_stadium_bloom.glsl passes sandboxed GLSL 330 validation");
+
+    bool has_night = false;
+    bool has_snow = false;
+    bool has_sunset = false;
+    for (const auto& sc : snap->script_pack.scripts) {
+        if (sc.id == "showcase_night_championship") has_night = true;
+        if (sc.id == "showcase_stadium_snow") has_snow = true;
+        if (sc.id == "showcase_dusk_sunset") has_sunset = true;
+    }
+    check(has_night && has_snow && has_sunset,
+        "rebirth_showcase_kit scripts.json exposes night_championship, stadium_snow, and dusk_sunset");
+}
+
 } // namespace
 
 int main() {
@@ -463,6 +509,7 @@ int main() {
         test_atomic_rollback_on_validation_failures();
         test_original_rules_lockout_and_audio_asset_deltas();
         test_custom_glsl_shader_sandboxing_and_hot_reload();
+        test_rebirth_showcase_kit_night_stadium_bloom_attach();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

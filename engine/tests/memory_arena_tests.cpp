@@ -150,11 +150,39 @@ void test_match_persistent_arena_34_stage_slice_cache() {
         "failed slice build rolls back marker to 0 bytes");
 }
 
+void test_arena_budget_snapshot_and_overflow_accounting() {
+    FrameScratchArena scratch(1024u);
+    MatchPersistentArena persistent(4096u);
+
+    scratch.begin_frame();
+    void* ok = scratch.allocate(256u, 64u);
+    check(ok != nullptr, "256-byte scratch allocation succeeds");
+    scratch.end_frame();
+
+    const ArenaBudgetSnapshot clean = make_arena_budget_snapshot(scratch, persistent, 0u);
+    check(clean.scratch_peak_bytes >= 256u &&
+          clean.scratch_capacity_bytes >= 1024u &&
+          clean.match_arena_capacity_bytes >= 4096u &&
+          clean.overflow_count == 0u &&
+          clean.frame_budget_overrun_count == 0u,
+        "ArenaBudgetSnapshot reports scratch peak, capacity, match persistent, and zero overruns");
+
+    scratch.begin_frame();
+    void* too_big = scratch.allocate(8192u, 64u);
+    check(too_big == nullptr, "oversized scratch allocation fails cleanly");
+    scratch.end_frame();
+
+    const ArenaBudgetSnapshot overflowed = make_arena_budget_snapshot(scratch, persistent, 2u);
+    check(overflowed.overflow_count == 1u && overflowed.frame_budget_overrun_count == 2u,
+        "ArenaBudgetSnapshot tracks scratch overflow_count and frame_budget_overrun_count");
+}
+
 } // namespace
 
 int main() {
     test_linear_arena_alignment_and_markers();
     test_frame_scratch_arena_o1_reset_and_watermark();
     test_match_persistent_arena_34_stage_slice_cache();
+    test_arena_budget_snapshot_and_overflow_accounting();
     return g_checks > 0u ? 0 : 1;
 }

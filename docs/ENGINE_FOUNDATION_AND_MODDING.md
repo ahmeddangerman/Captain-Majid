@@ -127,7 +127,7 @@ Compatible with `captain::agy::ScriptHookRegistry` (`classic_agy_script_vm.hpp`)
 6. `dusk_sunset` — Warm amber sunset ambient + 2 directional stadium floodlight cones (`dusk_sunset` weather)
 7. `night_championship` — Deep championship night ambient + 4 directional corner floodlight cones (`night_championship` weather)
 
-Each archetype includes trilingual EN / AR (RTL) / JA `BossMomentBannerText` metadata (`ar_is_rtl = true`) and is locked out unless `allow_rebirth_fx == true`. See `examples/rebirth_showcase_kit/` (`manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `rules.json`, `roster_override.json`) for a validated zero-ROM bundle.
+Each archetype includes trilingual EN / AR (RTL) / JA `BossMomentBannerText` metadata (`ar_is_rtl = true`) and is locked out unless `allow_rebirth_fx == true`. See `examples/rebirth_showcase_kit/` (`manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `shaders/night_stadium_bloom.glsl`, `rules.json`, `roster_override.json`) for a validated zero-ROM bundle showcasing `night_championship`, `stadium_snow`, `dusk_sunset`, `SpotLight2D`, and sandboxed GLSL 330 bloom.
 
 ---
 
@@ -141,7 +141,7 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
 - **Transport**: Non-blocking TCP bound strictly to `127.0.0.1:<port>` (`INADDR_LOOPBACK`), newline-delimited (`\n`) UTF-8 JSON-RPC 2.0 objects (`kMaxSupervisoryLineBytes = 65536`, max `8` concurrent clients).
 - **Read-Only Telemetry Methods (always permitted)**:
   - `ping` -> `{"pong":true,"protocol_version":1,"original_rules_locked":<bool>}`
-  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `sample_count`, `frame_history_us`), `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`), `custom_shader` (`active`, `path`, `rollback_count`, `validation_ok`, `last_error`), and `recent_sim_events` (`total_emitted`, `last_step_sequence`, `last_step_count`, `counts_by_kind`, `recent`).
+  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `arena_telemetry` (`scratch_peak_bytes`, `scratch_capacity_bytes`, `match_arena_used_bytes`, `match_arena_capacity_bytes`, `overflow_count`, `frame_budget_overrun_count`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `frame_budget_overrun_count`, `sample_count`, `frame_history_us`), `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`), `custom_shader` (`active`, `path`, `rollback_count`, `validation_ok`, `last_error`), and `recent_sim_events` (`total_emitted`, `last_step_sequence`, `last_step_count`, `counts_by_kind`, `recent`).
   - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications with the same snapshot schema.
   - `unsubscribe_telemetry` -> stops streaming notifications.
 - **Hot-Reload Method**:
@@ -172,8 +172,9 @@ Tests: `engine/tests/hot_reload_watcher_tests.cpp`
   - Deterministic polling watcher tracking `mtime_ns` + `file_size` + 64-bit `FNV-1a` content hash across `manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `roster_override.json`, `rules.json`, audio manifests/WAV assets, and sprite manifests.
   - Rejects symlinks, path traversal (`..`), and forbidden ROM/patch/save extensions (`validate_relative_mod_path`, `is_forbidden_pack_extension`, `resolve_safe_classic_mod_asset_path`).
   - Batches rapid consecutive file saves under a deterministic millisecond debounce window (`HotReloadWatcherConfig::debounce_ms`, default `150` ms) and performs atomic validation into `std::shared_ptr<const ValidatedModPackSnapshot>`: if any file in the batch fails parsing/validation, `last_good_` stays active (`rolled_back == true`, `rollback_count++`) with zero crash or partial state mutation.
-- **`FrameProfiler`**:
-  - Tracks per-phase microsecond timings (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`) using `std::chrono::steady_clock` plus host-supplied phase overrides, maintaining a 120-frame rolling ring buffer (`kFrameProfilerHistoryCapacity = 120`) with exact rolling mean (`avg_frame_us`) and nearest-rank 95th percentile (`p95_frame_us`).
+- **`FrameProfiler` & `ArenaBudgetSnapshot`**:
+  - `FrameProfiler` tracks per-phase microsecond timings (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`) using `std::chrono::steady_clock` plus host-supplied phase overrides, maintaining a 120-frame rolling ring buffer (`kFrameProfilerHistoryCapacity = 120`) with exact rolling mean (`avg_frame_us`), nearest-rank 95th percentile (`p95_frame_us`), and 60 Hz budget overrun count (`frame_total_us > 16667`, `kFrameBudget60HzUs`).
+  - `make_arena_budget_snapshot(...)` emits fixed-size `ArenaBudgetSnapshot` (`scratch_peak_bytes`, `scratch_capacity_bytes`, `match_arena_used_bytes`, `match_arena_capacity_bytes`, `overflow_count`, `frame_budget_overrun_count`) streamed as `arena_telemetry` inside `get_telemetry` and `telemetry.frame`.
 
 ---
 

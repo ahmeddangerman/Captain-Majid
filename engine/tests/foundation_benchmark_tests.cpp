@@ -58,6 +58,7 @@ void operator delete[](void* ptr, std::size_t) noexcept {
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
+#include <windows.h>
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -361,6 +362,249 @@ void test_sim_event_bus_zero_heap_allocations_10000_frames() {
         "SimPresentationEventBus processes all 10,000 event transitions into bounded ring buffer");
 }
 
+void test_combined_10000_frame_multi_system_stress_and_gpu() {
+    std::filesystem::path showcase_dir;
+    const std::filesystem::path candidates[] = {
+        std::filesystem::path("examples") / "rebirth_showcase_kit",
+        std::filesystem::path("..") / "examples" / "rebirth_showcase_kit",
+        std::filesystem::path("..") / ".." / "examples" / "rebirth_showcase_kit",
+        std::filesystem::path("..") / ".." / ".." / "examples" / "rebirth_showcase_kit"
+    };
+    std::error_code ec;
+    for (const auto& cand : candidates) {
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_dir = cand;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for combined benchmark");
+
+    auto watcher = std::make_unique<HotReloadWatcher>();
+    std::string watch_err;
+    check(watcher->attach(showcase_dir, watch_err, 0u, false),
+        "HotReloadWatcher attaches examples/rebirth_showcase_kit cleanly");
+    const auto showcase_snap = watcher->active_snapshot();
+    check(showcase_snap != nullptr && showcase_snap->custom_glsl_source.has_value() &&
+          showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl",
+        "showcase kit supplies sandboxed night_stadium_bloom.glsl");
+
+    auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
+    auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto bus = std::make_unique<SimPresentationEventBus>();
+
+    auto state_kick = std::make_unique<MatchRuntimeState>();
+    auto state_shot = std::make_unique<MatchRuntimeState>();
+    auto state_goal = std::make_unique<MatchRuntimeState>();
+    MatchStepResult step{};
+
+    state_kick->session.phase = FieldSessionPhase::field;
+    state_kick->pass_stage = MatchPassStage::flight_ready;
+    state_kick->pass_trajectory = BallTrajectoryContext{
+        static_cast<std::uint16_t>(140u * 256u),
+        static_cast<std::uint16_t>(120u * 256u),
+        static_cast<std::uint16_t>(static_cast<std::int16_t>(3 * 256)),
+        0u, 0u, 0u};
+
+    state_shot->session.phase = FieldSessionPhase::shot_flight_pending;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    state_shot->session.special_move_context = sm;
+
+    state_goal->session.phase = FieldSessionPhase::goal_celebration_pending;
+    state_goal->session.score = MatchScoreContext{1u, 0u, 0u};
+
+    // Warm up weather + static stadium SpotLight2D slots + all 4 SimEvent spotlight slots
+    // so ECS entity hash maps are completely steady-state prior to the 10,000-frame hot loop.
+    check(ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
+        "night_championship weather initializes cleanly");
+    for (std::uint64_t warm = 1u; warm <= 6u; ++warm) {
+        state_shot->last_sequence = warm;
+        (void)bus->observe_step(*state_shot, step, true);
+        ecs->sync_from_simulation(*state_shot, step.events, 1.0f / 60.0f, true);
+        ecs->apply_sim_presentation_events(
+            bus->last_step_events_data(), bus->last_step_event_count(), true);
+        state_kick->last_sequence = warm + 10u;
+        (void)bus->observe_step(*state_kick, step, true);
+        ecs->sync_from_simulation(*state_kick, step.events, 1.0f / 60.0f, true);
+    }
+
+    // Also reserve transient point light / spotlight entities with a quick goal step warmup.
+    state_goal->last_sequence = 20u;
+    (void)bus->observe_step(*state_goal, step, true);
+    ecs->sync_from_simulation(*state_goal, step.events, 1.0f / 60.0f, true);
+    ecs->apply_sim_presentation_events(
+        bus->last_step_events_data(), bus->last_step_event_count(), true);
+
+    // Clear active particles & rings back to 0 count (preserving pre-reserved heap buffers)
+    // so steady-state frame measurements track cleanly across 10,000 frames.
+    ecs->particles().clear();
+    ecs->shockwave_rings().clear();
+
+    // Run 10,000 consecutive steady-state frames: MemoryArena + SimPresentationEventBus +
+    // PresentationEcsWorld + SpotLight2D + ShockwaveRing + RenderCommandList + ArenaBudgetSnapshot.
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+
+    std::size_t total_commands = 0u;
+    for (std::uint64_t frame = 1u; frame <= 10000u; ++frame) {
+        scratch->begin_frame();
+
+        const std::uint64_t mod = frame % 3u;
+        MatchRuntimeState* active =
+            mod == 0u ? state_kick.get() : (mod == 1u ? state_shot.get() : state_goal.get());
+        active->last_sequence = 100u + frame;
+
+        const std::size_t ev_cnt = bus->observe_step(*active, step, true);
+        ecs->sync_from_simulation(*active, step.events, 1.0f / 60.0f, true);
+        if (ev_cnt > 0u) {
+            ecs->apply_sim_presentation_events(bus->last_step_events_data(), ev_cnt, true);
+        }
+
+        RenderCommandList cmds(*scratch);
+        populate_render_commands(*ecs, cmds, 256, 240);
+        total_commands += cmds.command_count();
+
+        scratch->end_frame();
+        const ArenaBudgetSnapshot budget = make_arena_budget_snapshot(*scratch, *persistent, 0u);
+        if (budget.overflow_count != 0u) {
+            g_track_thread_heap_allocs = false;
+            throw std::runtime_error("Unexpected arena overflow during 10,000-frame multi-system benchmark");
+        }
+    }
+
+    g_track_thread_heap_allocs = false;
+    const std::size_t steady_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+    check(steady_allocs == 0u,
+        "10,000 steady-state multi-system frames perform strictly 0 heap allocations");
+    check(total_commands > 200000u && ecs->budget_metrics().particle_capacity >= kMaxActivePresentationParticles,
+        "10,000 multi-system frames emit full render command streams with bounded pre-reserved pools");
+
+    // Periodic clean HotReloadWatcher poll against showcase kit + real OpenGL 3.3 Core verification.
+    const HotReloadResult hr_clean = watcher->poll(500u, false, false);
+    check(hr_clean.ok && !hr_clean.reloaded && !hr_clean.rolled_back,
+        "HotReloadWatcher clean poll on examples/rebirth_showcase_kit stays healthy");
+
+#ifdef _WIN32
+    HMODULE user32 = LoadLibraryA("user32.dll");
+    HMODULE gdi32 = LoadLibraryA("gdi32.dll");
+    HMODULE ogl = LoadLibraryA("opengl32.dll");
+    if (user32 != nullptr && gdi32 != nullptr && ogl != nullptr) {
+        using RegisterClassExAFn = ATOM(WINAPI*)(const WNDCLASSEXA*);
+        using UnregisterClassAFn = BOOL(WINAPI*)(LPCSTR, HINSTANCE);
+        using CreateWindowExAFn = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+        using DestroyWindowFn = BOOL(WINAPI*)(HWND);
+        using GetDCFn = HDC(WINAPI*)(HWND);
+        using ReleaseDCFn = int(WINAPI*)(HWND, HDC);
+        using DefWindowProcAFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
+        using ChoosePixelFormatFn = int(WINAPI*)(HDC, const PIXELFORMATDESCRIPTOR*);
+        using SetPixelFormatFn = BOOL(WINAPI*)(HDC, int, const PIXELFORMATDESCRIPTOR*);
+        using WglCreateContextFn = HGLRC(WINAPI*)(HDC);
+        using WglDeleteContextFn = BOOL(WINAPI*)(HGLRC);
+        using WglMakeCurrentFn = BOOL(WINAPI*)(HDC, HGLRC);
+        using WglGetProcAddressFn = PROC(WINAPI*)(LPCSTR);
+        using WglCreateContextAttribsArbFn = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
+
+        auto p_RegisterClassExA = reinterpret_cast<RegisterClassExAFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "RegisterClassExA")));
+        auto p_UnregisterClassA = reinterpret_cast<UnregisterClassAFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "UnregisterClassA")));
+        auto p_CreateWindowExA = reinterpret_cast<CreateWindowExAFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "CreateWindowExA")));
+        auto p_DestroyWindow = reinterpret_cast<DestroyWindowFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "DestroyWindow")));
+        auto p_GetDC = reinterpret_cast<GetDCFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "GetDC")));
+        auto p_ReleaseDC = reinterpret_cast<ReleaseDCFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "ReleaseDC")));
+        auto p_DefWindowProcA = reinterpret_cast<DefWindowProcAFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "DefWindowProcA")));
+        auto p_ChoosePixelFormat = reinterpret_cast<ChoosePixelFormatFn>(
+            reinterpret_cast<void*>(GetProcAddress(gdi32, "ChoosePixelFormat")));
+        auto p_SetPixelFormat = reinterpret_cast<SetPixelFormatFn>(
+            reinterpret_cast<void*>(GetProcAddress(gdi32, "SetPixelFormat")));
+        auto p_wglCreateContext = reinterpret_cast<WglCreateContextFn>(
+            reinterpret_cast<void*>(GetProcAddress(ogl, "wglCreateContext")));
+        auto p_wglDeleteContext = reinterpret_cast<WglDeleteContextFn>(
+            reinterpret_cast<void*>(GetProcAddress(ogl, "wglDeleteContext")));
+        auto p_wglMakeCurrent = reinterpret_cast<WglMakeCurrentFn>(
+            reinterpret_cast<void*>(GetProcAddress(ogl, "wglMakeCurrent")));
+        auto p_wglGetProcAddress = reinterpret_cast<WglGetProcAddressFn>(
+            reinterpret_cast<void*>(GetProcAddress(ogl, "wglGetProcAddress")));
+
+        if (p_RegisterClassExA && p_UnregisterClassA && p_CreateWindowExA &&
+            p_DestroyWindow && p_GetDC && p_ReleaseDC && p_DefWindowProcA &&
+            p_ChoosePixelFormat && p_SetPixelFormat && p_wglCreateContext &&
+            p_wglDeleteContext && p_wglMakeCurrent && p_wglGetProcAddress) {
+            WNDCLASSEXA wc{};
+            wc.cbSize = sizeof(wc);
+            wc.style = CS_OWNDC;
+            wc.lpfnWndProc = p_DefWindowProcA;
+            wc.hInstance = GetModuleHandleA(nullptr);
+            wc.lpszClassName = "CaptainBenchGl33Class";
+            p_RegisterClassExA(&wc);
+            HWND hwnd = p_CreateWindowExA(
+                0, wc.lpszClassName, "BenchGL33", WS_OVERLAPPEDWINDOW,
+                0, 0, 128, 128, nullptr, nullptr, wc.hInstance, nullptr);
+            if (hwnd != nullptr) {
+                HDC hdc = p_GetDC(hwnd);
+                PIXELFORMATDESCRIPTOR pfd{};
+                pfd.nSize = sizeof(pfd);
+                pfd.nVersion = 1;
+                pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+                pfd.iPixelType = PFD_TYPE_RGBA;
+                pfd.cColorBits = 32;
+                pfd.cDepthBits = 24;
+                pfd.iLayerType = PFD_MAIN_PLANE;
+                const int pf = p_ChoosePixelFormat(hdc, &pfd);
+                HGLRC legacy = (pf != 0 && p_SetPixelFormat(hdc, pf, &pfd)) ? p_wglCreateContext(hdc) : nullptr;
+                HGLRC core = nullptr;
+                if (legacy != nullptr && p_wglMakeCurrent(hdc, legacy)) {
+                    auto p_wglCreateContextAttribsARB = reinterpret_cast<WglCreateContextAttribsArbFn>(
+                        reinterpret_cast<void*>(p_wglGetProcAddress("wglCreateContextAttribsARB")));
+                    if (p_wglCreateContextAttribsARB != nullptr) {
+                        const int attribs[] = {0x2091, 3, 0x2092, 3, 0x9126, 1, 0};
+                        core = p_wglCreateContextAttribsARB(hdc, nullptr, attribs);
+                    }
+                }
+                if (core != nullptr && p_wglMakeCurrent(hdc, core)) {
+                    if (legacy != nullptr) p_wglDeleteContext(legacy);
+                    auto gpu = std::make_unique<OpenGl33RenderBackend>();
+                    check(!gpu->is_using_software_fallback() && gpu->capabilities().hardware_accelerated,
+                        "benchmark verified real OpenGL 3.3 Core context active");
+                    check(gpu->initialize(128, 128, ClassicPixelFormat::rgba8888),
+                        "benchmark GL 3.3 backend initializes cleanly");
+                    std::string gl_err;
+                    check(gpu->set_custom_fragment_shader(*showcase_snap->custom_glsl_source, gl_err) &&
+                          gpu->has_custom_fragment_shader(),
+                        "benchmark GL 3.3 backend compiles night_stadium_bloom.glsl");
+
+                    for (int gf = 0; gf < 16; ++gf) {
+                        scratch->begin_frame();
+                        RenderCommandList gcmds(*scratch);
+                        populate_render_commands(*ecs, gcmds, 128, 128);
+                        check(gpu->execute(gcmds) && gpu->last_gl_error() == 0u,
+                            "benchmark GPU execute succeeds with night_stadium_bloom + SpotLight2D + glGetError() == 0");
+                        scratch->end_frame();
+                    }
+                    std::cout << "[GPU_GL33_PASS] benchmark 10k steady + "
+                              << gpu->capabilities().diagnostic << "\n";
+                    p_wglMakeCurrent(nullptr, nullptr);
+                    p_wglDeleteContext(core);
+                } else {
+                    if (core != nullptr) p_wglDeleteContext(core);
+                    p_wglMakeCurrent(nullptr, nullptr);
+                    if (legacy != nullptr) p_wglDeleteContext(legacy);
+                }
+                p_ReleaseDC(hwnd, hdc);
+                p_DestroyWindow(hwnd);
+            }
+            p_UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        }
+    }
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -369,6 +613,7 @@ int main() {
         test_ecs_and_software_backend_weather_aura_stress();
         test_supervisory_bridge_adversarial_json_and_tcp_fuzz();
         test_sim_event_bus_zero_heap_allocations_10000_frames();
+        test_combined_10000_frame_multi_system_stress_and_gpu();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
