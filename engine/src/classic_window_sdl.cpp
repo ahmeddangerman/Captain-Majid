@@ -793,6 +793,10 @@ void load(Match& match,const Options& options) {
     }
     if(options.cutin_preview) {
         match.duel_cutin.set_preview_beat(*options.cutin_preview,match.state);
+        match.host_audio.trigger_bgm_duck(45u,2662,8u);
+    }
+    if(options.story_preview || options.story_cutscene_preview) {
+        match.host_audio.trigger_bgm_duck(45u,2662,12u);
     }
     if(options.low_guts_preview) {
         match.extras.set_preview_low_guts(true);
@@ -808,6 +812,7 @@ void load(Match& match,const Options& options) {
     }
     if(options.goal_flash_preview) {
         match.extras.goal_fx().set_preview(true);
+        match.host_audio.trigger_bgm_duck(45u,2662,10u);
     }
     if(options.muted_preview) {
         match.extras.set_preview_muted(true);
@@ -2280,6 +2285,73 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 fill(renderer,bx,by,bw,bh,ink);
                 outline(renderer,{bx,by,bw,bh},gold);
                 cache.draw_label(renderer,hl.receiver_badge,"Pass Target",bx+8,by+3,bw-16,20,13,gold,true,rtl,true,false);
+            }
+        }
+    }
+    {
+        const auto halo=build_classic_boss_carrier_halo_view(
+            match.foundation,state,match.language,rebirth_fx,match.extras.goal_fx().active(),
+            match.mod_manager.name_overrides(match.language));
+        if(halo.active && !match.extras.frontend_active() && !match.extras.mod_browser().active() &&
+           !match.extras.save_browser().active() && !match.extras.keybind_help().active() &&
+           !match.extras.stats_drawer().active() && !match.extras.settings_card().active() &&
+           !match.extras.campaign_loop().intro_active()) {
+            if(halo.has_player_halo) {
+                const ClassicCutInRect base_box{pitch.x+1,pitch.y+1,pitch.w-2,pitch.h-2};
+                const auto hframe=compute_classic_foundation_camera_framing(
+                    match.foundation,match.extras.render_check_active());
+                const auto hrect=compute_classic_zoomed_pitch_rect(base_box,hframe);
+                int hx=hrect.x+hrect.w/2,hy=hrect.y+hrect.h/2;
+                if(match.sprite_renderer) {
+                    const ClassicViewportSpec spec{
+                        width>1000 ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3,
+                        match.camera_mode,2,rtl,false,true
+                    };
+                    const auto vp=ClassicPitchViewport::create(spec);
+                    const auto pt=vp.project_8_8(halo.world_x_8_8,halo.world_y_8_8);
+                    hx=hrect.x+pt.x*hrect.w/std::max(1,vp.canvas_width);
+                    hy=hrect.y+pt.y*hrect.h/std::max(1,vp.canvas_height);
+                } else {
+                    const int ox=static_cast<int>(halo.world_x_8_8>>8u);
+                    const int oy=static_cast<int>(halo.world_y_8_8>>8u);
+                    hx=hrect.x+(ox-48)*hrect.w/160;
+                    hy=hrect.y+(oy-80)*hrect.h/96;
+                }
+                if(hx>=pitch.x+14 && hx<=pitch.x+pitch.w-14 && hy>=pitch.y+18 && hy<=pitch.y+pitch.h-14) {
+                    const SDL_Color pcol{halo.primary_color.r,halo.primary_color.g,halo.primary_color.b,255};
+                    const SDL_Color scol{halo.secondary_color.r,halo.secondary_color.g,halo.secondary_color.b,255};
+                    outline(renderer,{hx-20,hy-20,40,40},pcol);
+                    outline(renderer,{hx-17,hy-17,34,34},scol);
+                    // 3-point stadium crown indicator above carrier
+                    fill(renderer,hx-7,hy-26,14,3,gold);
+                    fill(renderer,hx-7,hy-29,3,3,gold);
+                    fill(renderer,hx-1,hy-30,3,4,gold);
+                    fill(renderer,hx+4,hy-29,3,3,gold);
+                    const int bw=72,bh=16;
+                    const int bx=std::clamp(hx-bw/2,pitch.x+4,pitch.x+pitch.w-bw-4);
+                    const int by=std::max(pitch.y+4,hy-48);
+                    fill(renderer,bx,by,bw,bh,SDL_Color{22,18,46,255});
+                    outline(renderer,{bx,by,bw,bh},pcol);
+                    cache.draw_label(renderer,halo.crown_badge,"#"+std::to_string(halo.player_id),
+                                     bx+2,by+1,bw-4,bh-2,10,gold,true,rtl,true,false);
+                }
+            }
+            if(!halo.ticker_text.empty() && !match.duel_cutin.active() && !match.story.active() &&
+               !match.extras.replay_theater().active()) {
+                const bool has_boss_banner=build_classic_boss_moment_banner_view(
+                    match.foundation,state,match.language,rebirth_fx,
+                    match.mod_manager.name_overrides(match.language)).active;
+                const bool top_busy=match.extras.duel_overlay().build_snapshot(state,match.language).active ||
+                                    match.extras.build_period_banner(state,match.flow,match.language).active;
+                const int tw=std::min(436,pitch.w-32),th=22;
+                const int tx=pitch.x+(pitch.w-tw)/2;
+                const int ty=top_busy ? (pitch.y+pitch.h-th-64) : (has_boss_banner ? (pitch.y+66) : (pitch.y+10));
+                const SDL_Color tbg=halo.goal_mode ? SDL_Color{56,24,36,255} : SDL_Color{22,18,46,255};
+                const SDL_Color tbd=halo.goal_mode ? gold : SDL_Color{96,214,255,255};
+                fill(renderer,tx,ty,tw,th,tbg);
+                outline(renderer,{tx,ty,tw,th},tbd);
+                cache.draw_label(renderer,halo.ticker_text,"Rebirth Ticker",
+                                 tx+8,ty+2,tw-16,th-4,12,gold,true,rtl,true,false);
             }
         }
     }
@@ -5190,7 +5262,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if(match.perf_hud_visible && match.foundation.is_initialized()) {
         const std::wstring mod_t=match.mod_manager.has_mod() ? match.mod_manager.active_mod_title(match.language) : std::wstring{};
-        const auto ph=build_classic_perf_hud_view(match.foundation,match.language,true,mod_t);
+        const auto ph=build_classic_perf_hud_view(
+            match.foundation,match.language,true,mod_t,classic_audio_duck_pct(match.host_audio));
         if(ph.active) {
             const bool pk_modal=match.extras.build_penalty_shootout_view(
                 state,match.flow,match.language,match.mod_manager.name_overrides(match.language),&match.content).active;
@@ -6549,8 +6622,12 @@ int play(const Options& options,Match& match) {
             }
             redraw=true;
         } else if(!replay && !input.paused && match.story.active() && paced.nmi_frames>0u) {
+            const auto prev_len=match.story.current_box_view(match.language).body_with_indicator.size();
             for(unsigned f=0;f<paced.nmi_frames && match.story.active();++f) {
                 match.story.tick(&match.audio_mixer);
+            }
+            if(match.story.active() && match.story.current_box_view(match.language).body_with_indicator.size()>prev_len) {
+                match.host_audio.notify_story_voice_dub(match.audio_mixer,false);
             }
             (void)input.take(match.state);
             redraw=true;

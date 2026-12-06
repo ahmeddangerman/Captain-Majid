@@ -1013,6 +1013,10 @@ inline std::vector<ChiptuneSfxFrame> build_chiptune_sfx_frames(ClassicChiptuneSf
 class ClassicProceduralChiptuneSynth {
 public:
     static constexpr std::size_t kMaxSfxVoices = 6u;
+    static constexpr std::int32_t kDuckFullQ12 = 4096;
+    static constexpr std::int32_t kDefaultDuckTargetQ12 = 2662; // ~65% BGM gain (2662/4096)
+    static constexpr std::uint32_t kDefaultDuckHoldFrames = 8u;
+    static constexpr std::uint32_t kDefaultDuckReleaseFrames = 45u;
 
     explicit ClassicProceduralChiptuneSynth(std::uint32_t sample_rate = 44100u) {
         set_sample_rate(sample_rate);
@@ -1106,6 +1110,24 @@ public:
         return n;
     }
 
+    // Pure integer Q12 BGM gain ducking (~65% floor decaying smoothly back to 100% over ~45 frames).
+    void trigger_bgm_duck(std::uint32_t release_frames = kDefaultDuckReleaseFrames,
+                          std::int32_t target_q12 = kDefaultDuckTargetQ12,
+                          std::uint32_t hold_frames = kDefaultDuckHoldFrames) noexcept {
+        const std::uint64_t samples_per_frame = std::max<std::uint64_t>(1u, sample_rate_ / 60u);
+        const std::int32_t clamped_target = std::clamp<std::int32_t>(target_q12, 512, kDuckFullQ12);
+        bgm_duck_target_q12_ = std::min(bgm_duck_q12_, clamped_target);
+        bgm_duck_q12_ = bgm_duck_target_q12_;
+        bgm_duck_hold_samples_ =
+            static_cast<std::uint64_t>(std::min<std::uint32_t>(hold_frames, 240u)) * samples_per_frame;
+        bgm_duck_release_total_ =
+            static_cast<std::uint64_t>(std::clamp<std::uint32_t>(release_frames, 1u, 600u)) * samples_per_frame;
+        bgm_duck_release_pos_ = 0u;
+    }
+
+    std::int32_t current_bgm_duck_q12() const noexcept { return bgm_duck_q12_; }
+    bool is_bgm_duck_active() const noexcept { return bgm_duck_q12_ < kDuckFullQ12; }
+
     void reset() noexcept {
         bgm_track_ = ClassicChiptuneBgmTrack::none;
         bgm_seq_ = {};
@@ -1116,6 +1138,11 @@ public:
         bgm_sample_cursor_ = 0u;
         bgm_loop_count_ = 0u;
         bgm_tick_accum_ = 0u;
+        bgm_duck_q12_ = kDuckFullQ12;
+        bgm_duck_target_q12_ = kDefaultDuckTargetQ12;
+        bgm_duck_hold_samples_ = 0u;
+        bgm_duck_release_total_ = 0u;
+        bgm_duck_release_pos_ = 0u;
         stop_all_sfx();
     }
 
@@ -1132,6 +1159,7 @@ public:
         const std::int32_t eff_sfx = std::clamp<std::int32_t>(sfx_q12, 0, 4096);
 
         for (std::size_t i = 0u; i < frame_count; ++i) {
+            const std::int32_t duck_q12 = step_bgm_duck_sample();
             std::int32_t bgm_l = 0;
             std::int32_t bgm_r = 0;
             step_bgm_sample(bgm_l, bgm_r);
@@ -1155,8 +1183,10 @@ public:
                 continue;
             }
 
-            const std::int64_t scaled_bgm_l = (static_cast<std::int64_t>(bgm_l) * eff_bgm * 26) >> 12;
-            const std::int64_t scaled_bgm_r = (static_cast<std::int64_t>(bgm_r) * eff_bgm * 26) >> 12;
+            const std::int32_t ducked_bgm_q12 = static_cast<std::int32_t>(
+                (static_cast<std::int64_t>(eff_bgm) * static_cast<std::int64_t>(duck_q12)) >> 12);
+            const std::int64_t scaled_bgm_l = (static_cast<std::int64_t>(bgm_l) * ducked_bgm_q12 * 26) >> 12;
+            const std::int64_t scaled_bgm_r = (static_cast<std::int64_t>(bgm_r) * ducked_bgm_q12 * 26) >> 12;
             const std::int64_t scaled_sfx_l = (static_cast<std::int64_t>(sfx_l) * eff_sfx * 32) >> 12;
             const std::int64_t scaled_sfx_r = (static_cast<std::int64_t>(sfx_r) * eff_sfx * 32) >> 12;
 
@@ -1402,8 +1432,35 @@ private:
     std::uint64_t bgm_loop_count_ = 0u;
     std::uint32_t bgm_tick_accum_ = 0u;
 
+    std::int32_t step_bgm_duck_sample() noexcept {
+        if (bgm_duck_hold_samples_ > 0u) {
+            --bgm_duck_hold_samples_;
+            bgm_duck_q12_ = bgm_duck_target_q12_;
+            return bgm_duck_q12_;
+        }
+        if (bgm_duck_release_pos_ < bgm_duck_release_total_) {
+            ++bgm_duck_release_pos_;
+            const std::int64_t span = static_cast<std::int64_t>(kDuckFullQ12 - bgm_duck_target_q12_);
+            const std::int64_t delta =
+                (span * static_cast<std::int64_t>(bgm_duck_release_pos_)) /
+                static_cast<std::int64_t>(bgm_duck_release_total_);
+            bgm_duck_q12_ = std::clamp<std::int32_t>(
+                bgm_duck_target_q12_ + static_cast<std::int32_t>(delta),
+                bgm_duck_target_q12_,
+                kDuckFullQ12);
+            return bgm_duck_q12_;
+        }
+        bgm_duck_q12_ = kDuckFullQ12;
+        return bgm_duck_q12_;
+    }
+
     std::array<SfxVoiceState, kMaxSfxVoices> sfx_voices_{};
     std::uint64_t sfx_order_ = 0u;
+    std::int32_t bgm_duck_q12_ = kDuckFullQ12;
+    std::int32_t bgm_duck_target_q12_ = kDefaultDuckTargetQ12;
+    std::uint64_t bgm_duck_hold_samples_ = 0u;
+    std::uint64_t bgm_duck_release_total_ = 0u;
+    std::uint64_t bgm_duck_release_pos_ = 0u;
 };
 
 // Coordinates procedural 4-channel NES chiptune synthesis with ClassicAudioMixer
@@ -1419,11 +1476,28 @@ public:
         was_shot_flight_ = false;
         was_special_choosing_ = false;
         was_boss_overdrive_ = false;
+        was_story_active_ = false;
         last_cutin_sfx_seq_.reset();
     }
 
     ClassicProceduralChiptuneSynth& synth() noexcept { return synth_; }
     const ClassicProceduralChiptuneSynth& synth() const noexcept { return synth_; }
+
+    void trigger_bgm_duck(std::uint32_t release_frames = ClassicProceduralChiptuneSynth::kDefaultDuckReleaseFrames,
+                          std::int32_t target_q12 = ClassicProceduralChiptuneSynth::kDefaultDuckTargetQ12,
+                          std::uint32_t hold_frames = ClassicProceduralChiptuneSynth::kDefaultDuckHoldFrames) noexcept {
+        synth_.trigger_bgm_duck(release_frames, target_q12, hold_frames);
+    }
+
+    std::int32_t current_bgm_duck_q12() const noexcept { return synth_.current_bgm_duck_q12(); }
+    bool is_bgm_duck_active() const noexcept { return synth_.is_bgm_duck_active(); }
+
+    void notify_story_voice_dub(ClassicAudioMixer& mixer, bool play_blip = false) {
+        synth_.trigger_bgm_duck(45u, 2662, 12u);
+        if (play_blip && mixer.has_override(ClassicAudioCue::text_typewriter_blip)) {
+            mixer.play_sfx(ClassicAudioCue::text_typewriter_blip, false);
+        }
+    }
 
     static ClassicChiptuneBgmTrack select_bgm_track(
         const MatchRuntimeState& state,
@@ -1474,6 +1548,11 @@ public:
                   ClassicAudioMixer& mixer,
                   float pan = 0.0f,
                   float gain_scale = 1.0f) {
+        if (sfx == ClassicChiptuneSfx::crowd_roar_swell ||
+            sfx == ClassicChiptuneSfx::net_swish ||
+            sfx == ClassicChiptuneSfx::special_shot_charge) {
+            synth_.trigger_bgm_duck(45u, 2662, 10u);
+        }
         if (const auto mapped = classic_audio_cue_for_chiptune_sfx(sfx)) {
             if (mixer.has_override(*mapped)) {
                 mixer.play_sfx(*mapped, std::clamp(pan, -1.0f, 1.0f), std::clamp(gain_scale, 0.0f, 2.0f));
@@ -1522,6 +1601,11 @@ public:
             play_sfx(ClassicChiptuneSfx::special_shot_charge, mixer, 0.0f, 0.9f);
         }
         was_boss_overdrive_ = overdrive_now;
+
+        if (story_active && !was_story_active_) {
+            synth_.trigger_bgm_duck(45u, 2662, 12u);
+        }
+        was_story_active_ = story_active;
 
         const bool cutin_handled_seq = last_cutin_sfx_seq_.has_value() &&
             *last_cutin_sfx_seq_ == state.last_sequence;
@@ -1632,7 +1716,9 @@ public:
         const std::int32_t sfx_q12 = static_cast<std::int32_t>(
             std::lround(std::clamp(mixer.sfx_volume(), 0.0f, 1.0f) * 4096.0f));
 
+        const std::int32_t pre_duck_q12 = synth_.current_bgm_duck_q12();
         synth_.render_frames(interleaved_stereo_out, frame_count, master_q12, bgm_q12, sfx_q12);
+        const std::int32_t post_duck_q12 = synth_.current_bgm_duck_q12();
 
         const bool mixer_has_audio =
             (mixer.current_bgm().has_value() && bgm_q12 > 0) ||
@@ -1640,10 +1726,20 @@ public:
         if (mixer_has_audio) {
             mixer_scratch_.resize(frame_count * 2u);
             mixer.render_frames(mixer_scratch_.data(), frame_count);
+            const bool duck_mixer_bgm_only =
+                mixer.current_bgm().has_value() &&
+                mixer.active_sfx_count() == 0u &&
+                pre_duck_q12 < ClassicProceduralChiptuneSynth::kDuckFullQ12;
+            const std::int32_t block_duck_q12 = static_cast<std::int32_t>(
+                (static_cast<std::int64_t>(pre_duck_q12) + static_cast<std::int64_t>(post_duck_q12)) / 2);
             for (std::size_t i = 0u; i < frame_count * 2u; ++i) {
+                std::int32_t msample = static_cast<std::int32_t>(mixer_scratch_[i]);
+                if (duck_mixer_bgm_only) {
+                    msample = static_cast<std::int32_t>(
+                        (static_cast<std::int64_t>(msample) * static_cast<std::int64_t>(block_duck_q12)) >> 12);
+                }
                 const std::int32_t sum =
-                    static_cast<std::int32_t>(interleaved_stereo_out[i]) +
-                    static_cast<std::int32_t>(mixer_scratch_[i]);
+                    static_cast<std::int32_t>(interleaved_stereo_out[i]) + msample;
                 interleaved_stereo_out[i] = detail::soft_limit_int16(sum);
             }
         }
@@ -1668,6 +1764,7 @@ private:
     bool was_shot_flight_ = false;
     bool was_special_choosing_ = false;
     bool was_boss_overdrive_ = false;
+    bool was_story_active_ = false;
 };
 
 // Routes Classic state transitions & pass outcomes to ClassicAudioMixer BGM/SFX cues.
@@ -1793,6 +1890,9 @@ public:
                                     float pan = 0.0f,
                                     ClassicHostAudioEngine* host_audio = nullptr) {
         if (host_audio) {
+            if (kind != DuelBeatCueKind::none) {
+                host_audio->trigger_bgm_duck(45u, 2662, 8u);
+            }
             if (kind == DuelBeatCueKind::goal_celebration) {
                 host_audio->play_sfx(ClassicChiptuneSfx::net_swish, mixer, pan, 0.9f);
                 host_audio->play_sfx(ClassicChiptuneSfx::crowd_roar_swell, mixer, pan, 0.95f);

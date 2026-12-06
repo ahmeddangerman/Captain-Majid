@@ -1612,6 +1612,68 @@ void check_sprint3_wave_d_camera_director_and_replay_fx_pins(
             !any_pixel_color(surface,98,pin_cap_y,543,pin_cap_y+3,gold),
             "Original mode must not draw Replay FX pin caps");
 }
+
+void check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave A");
+
+    Options wa_opts=options;
+    wa_opts.difficulty="story";
+    wa_opts.mod_pack=kit_dir;
+    auto m=std::make_unique<Match>();
+    load(*m,wa_opts);
+
+    // 1. Trigger Boss Moment attached to ball carrier & verify halo + crown + pitch ticker render cleanly in EN/AR/JA.
+    const std::uint8_t carrier_id=4u;
+    m->state.session.current.field.ball_owner=carrier_id;
+    m->state.session.current.field.motion[field_motion_index(carrier_id)].x=static_cast<std::uint16_t>(128u<<8u);
+    m->state.session.current.field.motion[field_motion_index(carrier_id)].y=static_cast<std::uint16_t>(120u<<8u);
+    m->foundation.ecs().boss_auras().upsert(
+        kFieldPlayerEntityBase+carrier_id,
+        BossMomentAura{true,carrier_id,3u,1.4f,4.0f,0.2f,28.0f,0xFA50E8FFu,0x40E0FFFFu,carrier_id});
+
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic,ClassicLanguage::japanese}) {
+        m->language=lang;
+        draw(renderer,960,*m,false,{},false);
+        SDL_RenderPresent(renderer);
+        const auto halo=build_classic_boss_carrier_halo_view(
+            m->foundation,m->state,lang,true,false,m->mod_manager.name_overrides(lang));
+        require(halo.active && halo.has_player_halo && halo.player_id==carrier_id,
+                "Sprint 4 Wave A carrier halo view did not bind attached_player_id");
+        const SDL_Color custom_primary{0xFA,0x50,0xE8,255};
+        require(any_pixel_color(surface,30,144,930,490,custom_primary) &&
+                any_pixel_color(surface,30,144,930,240,gold),
+                "Sprint 4 Wave A carrier halo or pitch ticker did not render cleanly");
+    }
+
+    // 2. Original mode forces zero halo/ticker delta.
+    m->foundation.set_original_rules_locked(true);
+    require(!build_classic_boss_carrier_halo_view(
+        m->foundation,m->state,ClassicLanguage::english,true,true).active,
+        "Original mode must suppress Boss Carrier Halo and Pitch Ticker");
+
+    // 3. Animated Duel Cut-In triggers fixed-point BGM ducking (~65%) and decays back cleanly.
+    m->foundation.set_original_rules_locked(false);
+    ClassicAudioMixer mixer{};
+    mixer.set_headless_silent(false);
+    m->host_audio.synth().set_bgm_track(ClassicChiptuneBgmTrack::play_first_half);
+    ClassicAudioEventRouter::play_duel_cutin_cue(
+        ClassicAudioEventRouter::DuelBeatCueKind::shot_windup,mixer,true,0.0f,&m->host_audio);
+    require(m->host_audio.current_bgm_duck_q12()==2662,
+            "Duel Cut-In beat cue did not trigger 65% fixed-point BGM ducking");
+    m->perf_hud_visible=true;
+    const auto ph=build_classic_perf_hud_view(
+        m->foundation,ClassicLanguage::english,true,L"Rebirth",classic_audio_duck_pct(m->host_audio));
+    require(ph.metrics_line.find(L"Duck")!=std::wstring::npos,
+            "Perf HUD view missing BGM Duck indicator");
+    (void)m->host_audio.render_frames(mixer,735u*60u);
+    require(m->host_audio.current_bgm_duck_q12()==4096,
+            "BGM ducking envelope did not decay cleanly back to 100%");
+}
 }
 
 int main(int argc,char** argv) {
@@ -1695,6 +1757,7 @@ int main(int argc,char** argv) {
         check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(renderer.get(),surface.get(),options);
         check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(renderer.get(),surface.get(),options);
         check_sprint3_wave_d_camera_director_and_replay_fx_pins(renderer.get(),surface.get(),options);
+        check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

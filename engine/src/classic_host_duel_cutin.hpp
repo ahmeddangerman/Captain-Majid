@@ -1620,6 +1620,152 @@ inline ClassicBossMomentBannerView build_classic_boss_moment_banner_view(
     return out;
 }
 
+struct ClassicBossCarrierHaloView {
+    bool active = false;
+    bool has_player_halo = false;
+    bool goal_mode = false;
+    bool right_to_left = false;
+    std::uint8_t player_id = 0u;
+    std::uint8_t tier = 1u;
+    std::uint16_t world_x_8_8 = static_cast<std::uint16_t>(128u << 8u);
+    std::uint16_t world_y_8_8 = static_cast<std::uint16_t>(120u << 8u);
+    ClassicRgbaColor primary_color{250, 206, 95, 255};
+    ClassicRgbaColor secondary_color{96, 224, 248, 255};
+    std::wstring crown_badge{};
+    std::wstring ticker_text{};
+};
+
+inline ClassicRgbaColor classic_rgba_from_packed_u32(std::uint32_t rgba) noexcept {
+    return ClassicRgbaColor{
+        static_cast<std::uint8_t>((rgba >> 24u) & 0xFFu),
+        static_cast<std::uint8_t>((rgba >> 16u) & 0xFFu),
+        static_cast<std::uint8_t>((rgba >> 8u) & 0xFFu),
+        static_cast<std::uint8_t>(rgba & 0xFFu)};
+}
+
+inline ClassicBossCarrierHaloView build_classic_boss_carrier_halo_view(
+    const ClassicHostFoundationRuntime& foundation,
+    const MatchRuntimeState& state,
+    ClassicLanguage language,
+    bool allow_rebirth_fx,
+    bool goal_fx_active = false,
+    const ClassicNameBankOverride* name_overrides = nullptr) {
+    ClassicBossCarrierHaloView out{};
+    if (!allow_rebirth_fx || foundation.original_rules_locked() || !foundation.is_initialized()) {
+        return out;
+    }
+
+    const auto& auras = foundation.ecs().boss_auras();
+    std::size_t active_idx = auras.size();
+    for (std::size_t i = 0u; i < auras.size(); ++i) {
+        if (auras.active[i] != 0u &&
+            (active_idx >= auras.size() || auras.tier[i] > auras.tier[active_idx])) {
+            active_idx = i;
+        }
+    }
+    const bool has_aura = (active_idx < auras.size());
+    const bool has_goal_phase =
+        goal_fx_active || (state.session.phase == FieldSessionPhase::goal_celebration_pending);
+    if (!has_aura && !has_goal_phase) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(language);
+    const auto& field = state.session.current.field;
+    std::uint8_t pid = 10u;
+    std::uint8_t tier = 2u;
+    if (has_aura) {
+        tier = std::max<std::uint8_t>(1u, auras.tier[active_idx]);
+        if (auras.attached_player_id[active_idx] < 22u) {
+            pid = auras.attached_player_id[active_idx];
+        } else if (auras.actor_id[active_idx] < 22u) {
+            pid = auras.actor_id[active_idx];
+        } else if (field.ball_owner >= 1u && field.ball_owner < 22u) {
+            pid = field.ball_owner;
+        }
+        out.primary_color = classic_rgba_from_packed_u32(auras.primary_rgba[active_idx]);
+        out.secondary_color = classic_rgba_from_packed_u32(auras.secondary_rgba[active_idx]);
+        if (out.primary_color.r == 0u && out.primary_color.g == 0u && out.primary_color.b == 0u) {
+            out.primary_color = ClassicRgbaColor{250, 206, 95, 255};
+        }
+        if (out.secondary_color.r == 0u && out.secondary_color.g == 0u && out.secondary_color.b == 0u) {
+            out.secondary_color = ClassicRgbaColor{96, 224, 248, 255};
+        }
+    } else if (field.ball_owner < 22u) {
+        pid = field.ball_owner;
+    }
+
+    std::uint16_t wx = static_cast<std::uint16_t>(128u << 8u);
+    std::uint16_t wy = static_cast<std::uint16_t>(120u << 8u);
+    if (pid == 0u) {
+        wx = static_cast<std::uint16_t>(50u << 8u);
+        wy = static_cast<std::uint16_t>(state.home_keeper_y.value_or(128u) << 8u);
+    } else if (pid == 11u) {
+        wx = static_cast<std::uint16_t>(205u << 8u);
+        wy = static_cast<std::uint16_t>(128u << 8u);
+    } else {
+        const auto& pm = field.motion[field_motion_index(pid)];
+        const unsigned px_coarse = pm.x >> 8u;
+        const unsigned py_coarse = pm.y >> 8u;
+        if (px_coarse >= 48u && px_coarse <= 208u && py_coarse >= 80u && py_coarse <= 176u) {
+            wx = pm.x;
+            wy = pm.y;
+        } else if (has_aura) {
+            if (const auto tx = foundation.ecs().transforms().read(auras.entities[active_idx])) {
+                const unsigned fx = static_cast<unsigned>(std::clamp(static_cast<int>(std::lround(tx->x)), 48, 208));
+                const unsigned fy = static_cast<unsigned>(std::clamp(static_cast<int>(std::lround(tx->y)), 80, 176));
+                wx = static_cast<std::uint16_t>(fx << 8u);
+                wy = static_cast<std::uint16_t>(fy << 8u);
+            }
+        }
+    }
+
+    const auto& player = field.roster[pid];
+    const std::wstring pname(classic_player_type_name(player.type, language, name_overrides));
+    const std::wstring pid_num = classic_cutin_rtl_num(pid, rtl);
+    const std::wstring tier_num = classic_cutin_rtl_num(tier, rtl);
+
+    out.active = true;
+    out.has_player_halo = has_aura;
+    out.goal_mode = has_goal_phase;
+    out.right_to_left = rtl;
+    out.player_id = pid;
+    out.tier = tier;
+    out.world_x_8_8 = wx;
+    out.world_y_8_8 = wy;
+    out.crown_badge = L"#" + pid_num + L" \x00B7 " +
+        std::wstring(classic_cutin_pick(language, L"TIER ", L"\u0645\u0633\u062A\u0648\u0649 ", L"T")) + tier_num;
+
+    if (has_goal_phase) {
+        out.ticker_text = std::wstring(classic_cutin_pick(
+            language,
+            L"GOAL TICKER \x00B7 #",
+            L"\u0634\u0631\u064A\u0637 \u0627\u0644\u0647\u062F\u0641 \x00B7 #",
+            L"\u30B4\u30FC\u30EB\u901F\u5831 \x00B7 #")) +
+            pid_num + L" " + pname + L" \x2014 " +
+            std::wstring(classic_cutin_pick(
+                language,
+                L"Rebirth Stadium Surge!",
+                L"\u0627\u0646\u0641\u062C\u0627\u0631 \u062D\u0645\u0627\u0633 \u0627\u0644\u0645\u0644\u0639\u0628!",
+                L"\u30EA\u30D0\u30FC\u30B9\u6B53\u58F0\u30B5\u30FC\u30B8\uFF01"));
+    } else {
+        out.ticker_text = std::wstring(classic_cutin_pick(
+            language,
+            L"CARRIER HALO \x00B7 #",
+            L"\u0647\u0627\u0644\u0629 \u062D\u0627\u0645\u0644 \u0627\u0644\u0643\u0631\u0629 \x00B7 #",
+            L"\u30AD\u30E3\u30EA\u30A2\u30AA\u30FC\u30E9 \x00B7 #")) +
+            pid_num + L" " + pname + L" \x00B7 " +
+            std::wstring(classic_cutin_pick(language, L"Tier ", L"\u0645\u0633\u062A\u0648\u0649 ", L"Tier ")) +
+            tier_num;
+    }
+    return out;
+}
+
+inline int classic_audio_duck_pct(const ClassicHostAudioEngine& audio) noexcept {
+    return static_cast<int>(
+        (std::clamp<std::int32_t>(audio.current_bgm_duck_q12(), 0, 4096) * 100 + 2048) / 4096);
+}
+
 struct ClassicPerfHudView {
     bool active = false;
     bool right_to_left = false;
@@ -1681,7 +1827,8 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
     const ClassicHostFoundationRuntime& foundation,
     ClassicLanguage language,
     bool visible,
-    std::wstring_view mod_title = {}) {
+    std::wstring_view mod_title = {},
+    int bgm_duck_pct = 100) {
     ClassicPerfHudView out{};
     if (!visible || !foundation.is_initialized()) {
         return out;
@@ -1705,6 +1852,11 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
         : std::wstring(classic_cutin_pick(language, L"SW", L"\u0628\u0631\u0645\u062C\u064A SW", L"\u30BD\u30D5\u30C8SW"));
     out.metrics_line =
         classic_cutin_rtl_num(fps_val, rtl) + L" FPS \u00B7 " + ms_wrapped + L"ms";
+    if (bgm_duck_pct >= 0 && bgm_duck_pct < 98) {
+        out.metrics_line += L" \u00B7 " +
+            std::wstring(classic_cutin_pick(language, L"Duck ", L"\u062E\u0641\u0636 ", L"\u30C0\u30C3\u30AF")) +
+            classic_cutin_rtl_num(static_cast<unsigned>(bgm_duck_pct), rtl) + L"%";
+    }
     out.context_badge = localized_stadium_weather_label(foundation.ecs().weather_state().kind, language);
     if (!mod_title.empty()) {
         out.context_badge += L" \u00B7 ";

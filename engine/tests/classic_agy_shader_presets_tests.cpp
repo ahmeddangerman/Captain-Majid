@@ -5311,6 +5311,100 @@ void test_sprint3_wave_d_camera_director_and_replay_fx_pins() {
     rt.shutdown();
 }
 
+void test_sprint4_wave_a_audio_ducking_and_boss_carrier_halo() {
+    ++g_groups;
+
+    // 1. Pure integer Q12 BGM ducking envelope (~65% floor decaying back over ~45 frames).
+    captain::ClassicAudioMixer mixer{};
+    captain::ClassicHostAudioEngine audio_a{};
+    captain::ClassicHostAudioEngine audio_b{};
+    audio_a.synth().set_sample_rate(44100u);
+    audio_b.synth().set_sample_rate(44100u);
+    audio_a.synth().set_bgm_track(captain::ClassicChiptuneBgmTrack::play_first_half);
+    audio_b.synth().set_bgm_track(captain::ClassicChiptuneBgmTrack::play_first_half);
+
+    // Measure unducked RMS-proxy (sum abs) vs ducked sum abs over 8 frames.
+    const auto unducked = audio_a.render_frames(mixer, 735u * 8u);
+    audio_b.trigger_bgm_duck(45u, 2662, 8u);
+    CHECK(audio_b.is_bgm_duck_active());
+    CHECK(audio_b.current_bgm_duck_q12() == 2662);
+    const auto ducked = audio_b.render_frames(mixer, 735u * 8u);
+    std::int64_t sum_unducked = 0;
+    std::int64_t sum_ducked = 0;
+    for (std::size_t i = 0u; i < unducked.size(); ++i) {
+        sum_unducked += std::abs(static_cast<int>(unducked[i]));
+        sum_ducked += std::abs(static_cast<int>(ducked[i]));
+    }
+    CHECK(sum_unducked > 0 && sum_ducked > 0 && sum_ducked < sum_unducked);
+
+    // Determinism & full ~45-frame release back to 4096 (100%).
+    audio_a.reset();
+    audio_a.synth().set_bgm_track(captain::ClassicChiptuneBgmTrack::play_first_half);
+    audio_a.trigger_bgm_duck(45u, 2662, 8u);
+    const auto ducked_det = audio_a.render_frames(mixer, 735u * 8u);
+    CHECK(ducked == ducked_det);
+
+    (void)audio_a.render_frames(mixer, 735u * 50u);
+    CHECK(!audio_a.is_bgm_duck_active());
+    CHECK(audio_a.current_bgm_duck_q12() == 4096);
+
+    // Cut-in beat cue, goal celebration SFX, and story voice dub all duck BGM cleanly.
+    captain::ClassicAudioEventRouter::play_duel_cutin_cue(
+        captain::ClassicAudioEventRouter::DuelBeatCueKind::shot_windup, mixer, true, 0.0f, &audio_a);
+    CHECK(audio_a.current_bgm_duck_q12() == 2662);
+    (void)audio_a.render_frames(mixer, 735u * 60u);
+    CHECK(audio_a.current_bgm_duck_q12() == 4096);
+
+    audio_a.notify_story_voice_dub(mixer, false);
+    CHECK(audio_a.current_bgm_duck_q12() == 2662);
+
+    // Muted / --no-audio headless mixer outputs exact silence even while duck envelope is active.
+    mixer.set_muted(true);
+    const auto silenced = audio_a.render_frames(mixer, 735u);
+    for (const auto sample : silenced) {
+        CHECK(sample == 0);
+    }
+
+    // 2. Player-attached Boss Carrier Halo + Pitch Ticker + Perf HUD Duck badge.
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 640;
+    cfg.canvas_height = 480;
+    CHECK(rt.initialize(cfg));
+
+    captain::MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 7u;
+    st.session.current.field.motion[captain::field_motion_index(7u)].x = static_cast<std::uint16_t>(140u << 8u);
+    st.session.current.field.motion[captain::field_motion_index(7u)].y = static_cast<std::uint16_t>(112u << 8u);
+    rt.ecs().boss_auras().upsert(
+        captain::kFieldPlayerEntityBase + 7u,
+        captain::BossMomentAura{true, 7u, 3u, 1.4f, 4.0f, 0.25f, 28.0f, 0xFFD700FFu, 0x40E0FFFFu, 7u});
+
+    const auto halo_en = captain::build_classic_boss_carrier_halo_view(
+        rt, st, captain::ClassicLanguage::english, true, false);
+    const auto halo_ar = captain::build_classic_boss_carrier_halo_view(
+        rt, st, captain::ClassicLanguage::arabic, true, false);
+    const auto halo_ja = captain::build_classic_boss_carrier_halo_view(
+        rt, st, captain::ClassicLanguage::japanese, true, false);
+    CHECK(halo_en.active && halo_en.has_player_halo && halo_en.player_id == 7u);
+    CHECK((halo_en.world_x_8_8 >> 8u) == 140u && (halo_en.world_y_8_8 >> 8u) == 112u);
+    CHECK(!halo_en.right_to_left && halo_ar.right_to_left && !halo_ja.right_to_left);
+    CHECK(halo_en.ticker_text != halo_ar.ticker_text && halo_ar.ticker_text != halo_ja.ticker_text);
+
+    const auto ph_duck = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::english, true, L"Rebirth", captain::classic_audio_duck_pct(audio_a));
+    CHECK(ph_duck.metrics_line.find(L"Duck") != std::wstring::npos);
+
+    // Classic Original produces strictly inactive halo/ticker.
+    rt.set_original_rules_locked(true);
+    CHECK(!captain::build_classic_boss_carrier_halo_view(
+        rt, st, captain::ClassicLanguage::english, true, true).active);
+    CHECK(!captain::build_classic_boss_carrier_halo_view(
+        rt, st, captain::ClassicLanguage::english, false, true).active);
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -5376,6 +5470,7 @@ int main() {
         test_sprint3_wave_b_shake_clamp_pk_hud_nudge_and_showcase_glsl();
         test_sprint3_wave_c_lighting_schedule_zoom_framing_and_swatch();
         test_sprint3_wave_d_camera_director_and_replay_fx_pins();
+        test_sprint4_wave_a_audio_ducking_and_boss_carrier_halo();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

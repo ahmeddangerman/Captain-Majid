@@ -2761,6 +2761,75 @@ void render_classic_pass_target_highlight(HDC dc,const App& app,const MatchRunti
   label(dc,hl.receiver_badge,bx+10,by+4,bw-20,20,14,gold,true,centered,true);
  }
 }
+void render_classic_boss_carrier_halo_and_ticker(
+  HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
+ const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+ const auto halo=build_classic_boss_carrier_halo_view(
+  app.foundation,state,language,rebirth_fx,app.extras.goal_fx().active(),
+  app.mod_manager.name_overrides(language));
+ if(!halo.active || app.extras.frontend_active() || app.extras.mod_browser().active() ||
+    app.extras.save_browser().active() || app.extras.keybind_help().active() ||
+    app.extras.stats_drawer().active() || app.extras.settings_card().active() ||
+    app.extras.campaign_loop().intro_active()) {
+  return;
+ }
+ const bool rtl=halo.right_to_left;
+ const UINT reading=rtl ? DT_RTLREADING : 0;
+ const UINT centered=DT_TOP|DT_CENTER|reading;
+ if(halo.has_player_halo) {
+  const int base_x=pitch_left+3,base_y=pitch_y+3,base_w=pitch_w-6,base_h=pitch_h-6;
+  const auto hframe=compute_classic_foundation_camera_framing(app.foundation,app.extras.render_check_active());
+  const auto hrect=compute_classic_zoomed_pitch_rect(ClassicCutInRect{base_x,base_y,base_w,base_h},hframe);
+  int hx=hrect.x+hrect.w/2,hy=hrect.y+hrect.h/2;
+  if(app.sprite_renderer) {
+   const ClassicViewportSpec spec{
+    (app.aspect && *app.aspect==MatchDisplayAspect::wide)
+     ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3,
+    app.camera_mode,2,rtl,false,true
+   };
+   const auto vp=ClassicPitchViewport::create(spec);
+   const auto pt=vp.project_8_8(halo.world_x_8_8,halo.world_y_8_8);
+   hx=hrect.x+pt.x*hrect.w/std::max(1,vp.canvas_width);
+   hy=hrect.y+pt.y*hrect.h/std::max(1,vp.canvas_height);
+  } else {
+   const int ox=static_cast<int>(halo.world_x_8_8>>8u);
+   const int oy=static_cast<int>(halo.world_y_8_8>>8u);
+   hx=hrect.x+(ox-48)*hrect.w/160+(rtl ? rtl_pitch_shift : 0);
+   hy=hrect.y+(oy-80)*hrect.h/96;
+  }
+  if(hx>=pitch_left+16 && hx<=pitch_left+pitch_w-16 && hy>=pitch_y+20 && hy<=pitch_y+pitch_h-16) {
+   const COLORREF pcol=RGB(halo.primary_color.r,halo.primary_color.g,halo.primary_color.b);
+   const COLORREF scol=RGB(halo.secondary_color.r,halo.secondary_color.g,halo.secondary_color.b);
+   outline(dc,hx-22,hy-22,44,44,pcol,2);
+   outline(dc,hx-18,hy-18,36,36,scol,2);
+   fill(dc,hx-8,hy-28,16,3,gold);
+   fill(dc,hx-8,hy-32,3,4,gold);
+   fill(dc,hx-1,hy-33,3,5,gold);
+   fill(dc,hx+5,hy-32,3,4,gold);
+   const int bw=82,bh=18;
+   const int bx=std::clamp(hx-bw/2,pitch_left+6,pitch_left+pitch_w-bw-6);
+   const int by=std::max(pitch_y+4,hy-53);
+   fill(dc,bx,by,bw,bh,RGB(22,18,46));
+   outline(dc,bx,by,bw,bh,pcol,1);
+   label(dc,halo.crown_badge,bx+3,by+2,bw-6,bh-4,11,gold,true,centered,true);
+  }
+ }
+ if(!halo.ticker_text.empty() && !app.duel_cutin.active() && !app.story.active() &&
+    !app.extras.replay_theater().active()) {
+  const bool has_boss_banner=build_classic_boss_moment_banner_view(
+   app.foundation,state,language,rebirth_fx,app.mod_manager.name_overrides(language)).active;
+  const bool top_busy=app.extras.duel_overlay().build_snapshot(state,language).active ||
+                      app.extras.build_period_banner(state,app.classic_flow,language).active;
+  const int tw=std::min(520,pitch_w-40),th=24;
+  const int tx=pitch_left+(pitch_w-tw)/2;
+  const int ty=top_busy ? (pitch_y+pitch_h-th-68) : (has_boss_banner ? (pitch_y+66) : (pitch_y+10));
+  const COLORREF tbg=halo.goal_mode ? RGB(56,24,36) : RGB(22,18,46);
+  const COLORREF tbd=halo.goal_mode ? gold : RGB(96,214,255);
+  fill(dc,tx,ty,tw,th,tbg);
+  outline(dc,tx,ty,tw,th,tbd,1);
+  label(dc,halo.ticker_text,tx+10,ty+3,tw-20,th-6,13,gold,true,centered,true);
+ }
+}
 void render_classic_boss_moment_banner(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
  const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
  const auto bm=build_classic_boss_moment_banner_view(
@@ -3250,6 +3319,7 @@ void render(HDC dc,const App& app) {
  }
  render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
  render_classic_radar_minimap(dc,app,state,language,pitch_left);
+ render_classic_boss_carrier_halo_and_ticker(dc,app,state,language,pitch_left);
  render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
  if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
@@ -4684,7 +4754,7 @@ void render(HDC dc,const App& app) {
  }
  if(app.perf_hud_visible && app.foundation.is_initialized()) {
   const std::wstring mod_t=app.mod_manager.has_mod() ? app.mod_manager.active_mod_title(language) : std::wstring{};
-  const auto ph=build_classic_perf_hud_view(app.foundation,language,true,mod_t);
+  const auto ph=build_classic_perf_hud_view(app.foundation,language,true,mod_t,classic_audio_duck_pct(app.host_audio));
   if(ph.active) {
    const bool pk_modal=app.extras.build_penalty_shootout_view(
     state,app.classic_flow,language,app.mod_manager.name_overrides(language),&app.content).active;
@@ -6601,8 +6671,11 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
         }
        }
       } else if(was_story_active) {
+       const auto prev_len=app->story.current_box_view(app->classic_language).body_with_indicator.size();
        for(unsigned f=0;f<paced.nmi_frames && app->story.active();++f)
         app->story.tick(&app->audio_mixer);
+       if(app->story.active() && app->story.current_box_view(app->classic_language).body_with_indicator.size()>prev_len)
+        app->host_audio.notify_story_voice_dub(app->audio_mixer,false);
       } else if(!app->extras.frontend_active() && !app->extras.save_browser().active() &&
                 !app->extras.keybind_help().active() && !app->extras.stats_drawer().active() &&
                 !app->extras.settings_card().active() && !app->extras.mod_browser().active() &&
@@ -7195,12 +7268,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   else if(launch_settings_card)app->extras.mutable_settings_card().open();
   if(launch_tactics_preview)app->tactics_overlay=true;
   if(launch_duel_preview)app->extras.mutable_duel_overlay().set_preview_enabled(true);
-  if(launch_cutin_preview)app->duel_cutin.set_preview_beat(*launch_cutin_preview,app->state);
+  if(launch_cutin_preview){app->duel_cutin.set_preview_beat(*launch_cutin_preview,app->state);app->host_audio.trigger_bgm_duck(45u,2662,8u);}
   if(launch_low_guts_preview)app->extras.set_preview_low_guts(true);
   if(launch_pass_target_preview)app->extras.set_preview_pass_target(true);
   if(launch_period_banner_preview)app->extras.set_preview_period_banner(true);
   if(launch_urgent_clock_preview)app->extras.set_preview_urgent_clock(true);
-  if(launch_goal_flash_preview)app->extras.goal_fx().set_preview(true);
+  if(launch_goal_flash_preview){app->extras.goal_fx().set_preview(true);app->host_audio.trigger_bgm_duck(45u,2662,10u);}
   if(launch_muted_preview)app->extras.set_preview_muted(true);
   if(launch_stats_compare_preview) {
    app->extras.set_preview_stats_compare(true);
@@ -7216,7 +7289,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_lineup_preview)app->extras.set_preview_lineup(true);
   if(launch_action_menu_preview)app->extras.set_preview_action_menu(true);
   if(launch_pk_shootout_preview)app->extras.set_preview_pk_shootout(true);
-  if(launch_story_cutscene_preview)app->extras.set_preview_story_cutscene(true);
+  if(launch_story_cutscene_preview){app->extras.set_preview_story_cutscene(true);app->host_audio.trigger_bgm_duck(45u,2662,12u);}
   if(launch_perf_hud_preview)app->perf_hud_visible=true;
   if(launch_password_preview) {
    app->password_ui.active=true;
