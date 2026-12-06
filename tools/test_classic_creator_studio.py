@@ -4212,6 +4212,8 @@ class _MockSupervisoryRpcServer:
         self.dry_run_passed_count = 0
         self.dry_run_rejected_count = 0
         self.pool_eviction_count = 0
+        self.scratch_high_water_pct = 12.5
+        self.match_arena_peak_bytes = 262144
         self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
         self.active_weather = "clear"
         self.render_layers = {
@@ -4322,10 +4324,12 @@ class _MockSupervisoryRpcServer:
             }
         if self.include_wave_d:
             snap["arena_telemetry"] = {
-                "scratch_peak_bytes": 8192,
+                "scratch_peak_bytes": 0 if self.profiler_reset_active else 8192,
                 "scratch_capacity_bytes": 65536,
+                "scratch_high_water_pct": 0.0 if (self.original_rules_locked or self.profiler_reset_active) else float(self.scratch_high_water_pct),
                 "match_arena_used_bytes": 262144,
                 "match_arena_capacity_bytes": 1048576,
+                "match_arena_peak_bytes": 0 if (self.original_rules_locked or self.profiler_reset_active) else int(self.match_arena_peak_bytes),
                 "overflow_count": 0,
                 "frame_budget_overrun_count": 0,
                 "peak_lights": 0 if self.original_rules_locked else self.peak_lights,
@@ -4367,6 +4371,16 @@ class _MockSupervisoryRpcServer:
                 "last_triggered_archetype": "overdrive_aura",
                 "last_event_kind": "special_shot_launch",
                 "last_triggered_pitch_zone": "penalty_box_surge",
+            }
+            snap["rule_diagnostics"] = {
+                "rule_fire_count": 0 if self.original_rules_locked else 3,
+                "total_rule_fires": 0 if self.original_rules_locked else 3,
+                "suppressed_cooldown_count": 0 if self.original_rules_locked else 2,
+                "priority_preempt_count": 0 if self.original_rules_locked else 1,
+                "zone_filtered_skips": 0 if self.original_rules_locked else 1,
+                "last_fired_rule_id": "none" if self.original_rules_locked else "late_clutch_overdrive",
+                "last_fired_rule_priority": 0 if self.original_rules_locked else 500,
+                "last_triggered_zone_priority": 0 if self.original_rules_locked else 250,
             }
             snap["weather_blend_pct"] = 0.0 if self.original_rules_locked else 85.0
             snap["tension_scalar"] = 1.0 if self.original_rules_locked else 1.24
@@ -4461,9 +4475,14 @@ class _MockSupervisoryRpcServer:
                                     },
                                     **({
                                         "rule_diagnostics": {
+                                            "rule_fire_count": 0 if self.original_rules_locked else 3,
                                             "total_rule_fires": 0 if self.original_rules_locked else 3,
+                                            "suppressed_cooldown_count": 0 if self.original_rules_locked else 2,
+                                            "priority_preempt_count": 0 if self.original_rules_locked else 1,
                                             "zone_filtered_skips": 0 if self.original_rules_locked else 1,
                                             "last_fired_rule_id": "none" if self.original_rules_locked else "late_clutch_overdrive",
+                                            "last_fired_rule_priority": 0 if self.original_rules_locked else 500,
+                                            "last_triggered_zone_priority": 0 if self.original_rules_locked else 250,
                                             "per_rule_fires": [0] * 6 if self.original_rules_locked else [1, 1, 0, 0, 0, 1],
                                         }
                                     } if self.include_wave_d else {}),
@@ -4574,6 +4593,16 @@ class _MockSupervisoryRpcServer:
                                             if self.original_rules_locked
                                             else dict(self.shader_tuning)
                                         ),
+                                        "rule_diagnostics": {
+                                            "rule_fire_count": 0 if self.original_rules_locked else 3,
+                                            "total_rule_fires": 0 if self.original_rules_locked else 3,
+                                            "suppressed_cooldown_count": 0 if self.original_rules_locked else 2,
+                                            "priority_preempt_count": 0 if self.original_rules_locked else 1,
+                                            "zone_filtered_skips": 0 if self.original_rules_locked else 1,
+                                            "last_fired_rule_id": "none" if self.original_rules_locked else "late_clutch_overdrive",
+                                            "last_fired_rule_priority": 0 if self.original_rules_locked else 500,
+                                            "last_triggered_zone_priority": 0 if self.original_rules_locked else 250,
+                                        },
                                     } if self.include_wave_d else {}),
                                 }}
                         elif method == "get_replay_fx_keyframes":
@@ -4688,7 +4717,7 @@ class _MockSupervisoryRpcServer:
                                     "lighting_schedule": [],
                                     "particle_emitters": list(self.emitter_profiles),
                                     "pitch_zones": list(self.pitch_zones),
-                                    "weather": "clear",
+                                    "weather": {"kind": self.active_weather, "intensity": 0.0 if self.active_weather == "clear" else 0.85},
                                     "environment": {"ambient_r": 1.0, "ambient_g": 1.0, "ambient_b": 1.0, "ambient_intensity": 1.0},
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -4868,6 +4897,85 @@ class _MockSupervisoryRpcServer:
                                         "emitters_count": len(self.emitter_profiles),
                                         "keyframes_count": len(doc.get("lighting_schedule") or []),
                                     }}
+                        elif method == "diff_fx_scene":
+                            if not self.include_wave_d:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif not isinstance(params, dict) or (set(params.keys()) - {"scene_json", "json"}) or ("scene_json" in params and "json" in params):
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid diff_fx_scene parameters"}}
+                            else:
+                                import hashlib
+                                raw_sc = params.get("scene_json", params.get("json"))
+                                bad_sc = ""
+                                doc_sc = None
+                                if not isinstance(raw_sc, str) or not raw_sc.strip() or len(raw_sc.encode("utf-8")) > 65536:
+                                    bad_sc = "diff_fx_scene requires non-empty scene_json <= 64 KiB"
+                                else:
+                                    try:
+                                        doc_sc = json.loads(raw_sc)
+                                    except Exception as exc:
+                                        bad_sc = f"Malformed JSON: {exc}"
+                                if not bad_sc and not isinstance(doc_sc, dict):
+                                    bad_sc = "Expected JSON object"
+                                if not bad_sc:
+                                    cs_node = doc_sc.get("custom_shader") if isinstance(doc_sc.get("custom_shader"), dict) else {}
+                                    src_txt = str(cs_node.get("source") or "")
+                                    if src_txt and ("while" in src_txt or "#include" in src_txt):
+                                        bad_sc = "Forbidden sandbox GLSL construct in scene custom_shader"
+                                if bad_sc:
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": bad_sc}}
+                                else:
+                                    w_node = doc_sc.get("weather")
+                                    if "weather" in doc_sc and not isinstance(w_node, dict):
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "boss_events.json weather must be an object"}}
+                                    else:
+                                        cand_weather = str((w_node or {}).get("kind") or "clear")
+                                        cand_zones = [dict(z) for z in (doc_sc.get("pitch_zones") or []) if isinstance(z, dict)]
+                                        cand_emitters = [dict(e) for e in (doc_sc.get("particle_emitters") or []) if isinstance(e, dict)]
+                                        cand_rules = [dict(r) for r in (doc_sc.get("rules") or []) if isinstance(r, dict)]
+                                        cand_rl = doc_sc.get("render_layers") if isinstance(doc_sc.get("render_layers"), dict) else self.render_layers
+                                        cand_su = doc_sc.get("shader_uniforms") if isinstance(doc_sc.get("shader_uniforms"), dict) else self.shader_tuning
+                                        live_w = "clear" if self.original_rules_locked else self.active_weather
+                                        live_z = [] if self.original_rules_locked else self.pitch_zones
+                                        live_e = [] if self.original_rules_locked else self.emitter_profiles
+                                        live_rl = {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True} if self.original_rules_locked else self.render_layers
+                                        live_su = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0} if self.original_rules_locked else self.shader_tuning
+                                        live_d = self._fx_scene_digest()
+                                        cand_mat = json.dumps({
+                                            "weather": cand_weather,
+                                            "render_layers": cand_rl,
+                                            "custom_shader": self.custom_shader_path if (not self.original_rules_locked and self.custom_shader_active) else "",
+                                            "shader_tuning": cand_su,
+                                            "spots": [] if self.original_rules_locked else self.ecs_spot_lights,
+                                            "cam": [False, 1.0, 0.0, 0.0] if self.original_rules_locked else [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
+                                            "zones": cand_zones,
+                                            "rules": cand_rules,
+                                        }, sort_keys=True)
+                                        w_ch = cand_weather != live_w
+                                        z_ch = cand_zones != live_z
+                                        e_ch = cand_emitters != live_e
+                                        r_ch = len(cand_rules) > 0
+                                        rl_ch = cand_rl != live_rl
+                                        su_ch = cand_su != live_su
+                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch
+                                        cand_d = live_d if not any_ch else hashlib.sha1(cand_mat.encode("utf-8")).hexdigest()[:16]
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "schema_version": 1,
+                                            "original_rules_locked": self.original_rules_locked,
+                                            "digest_match": not any_ch,
+                                            "live_digest": live_d,
+                                            "candidate_digest": cand_d,
+                                            "rules_changed": r_ch,
+                                            "emitters_changed": e_ch,
+                                            "zones_changed": z_ch,
+                                            "weather_changed": w_ch,
+                                            "shader_changed": bool(doc_sc.get("custom_shader")),
+                                            "uniforms_changed": su_ch,
+                                            "lights_changed": bool(doc_sc.get("lights")),
+                                            "camera_changed": bool(doc_sc.get("camera_director")),
+                                            "render_layers_changed": rl_ch,
+                                            "lighting_schedule_changed": bool(doc_sc.get("lighting_schedule")),
+                                            "environment_changed": False,
+                                        }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
                             self.frame_index += 1
@@ -5176,6 +5284,8 @@ class _MockSupervisoryRpcServer:
                                     self.peak_auras = 0
                                     self.total_events_dispatched = 0
                                     self.pool_eviction_count = 0
+                                    self.scratch_high_water_pct = 0.0
+                                    self.match_arena_peak_bytes = 0
                                     self.profiler_reset_active = True
                                     resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "reset": True}}
                                 elif method == "clear_point_lights":
@@ -10132,6 +10242,113 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             self.assertEqual(sw.zone_priority_spin.value(), 0)
+            srv.close()
+
+    def test_qt_sprint8_wave_b_arena_highwater_rule_diagnostics_and_diff_fx_scene(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original mode: diff_fx_scene stays enabled read-only; telemetry rule_diagnostics zeroed
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertTrue(sw.diff_fx_scene_button.isEnabled())
+            self.assertIn("scratch_hw=0.0%", sw.arena_budget_label.text())
+            self.assertIn("match_peak=0/", sw.arena_budget_label.text())
+            self.assertIn("fires=0 | cool_skip=0 | preempt=0", sw.rule_diagnostics_label.text())
+
+            d_orig = sw.diff_fx_scene(json_text=json.dumps({
+                "schema_version": 1,
+                "rules": [],
+                "weather": {"kind": "fog_derby", "intensity": 0.85},
+                "pitch_zones": [{"id": "z_orig", "min_x": 40, "max_x": 120, "min_y": 50, "max_y": 150, "archetype": "overdrive_aura"}],
+            }))
+            self.assertTrue(d_orig["ok"])
+            self.assertTrue(d_orig["original_rules_locked"])
+            self.assertFalse(d_orig["digest_match"])
+            self.assertTrue(d_orig["weather_changed"])
+            self.assertTrue(d_orig["zones_changed"])
+            self.assertIn("DIFF", sw.diff_fx_scene_label.text())
+
+            d_bad = sw.diff_fx_scene(json_text="{broken_json")
+            self.assertFalse(d_bad["ok"])
+            self.assertEqual(d_bad["code"], -32602)
+            self.assertIn("-32602", sw.diff_fx_scene_label.text())
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.rule_diagnostics_label.text(), "RuleDiag: -")
+            self.assertEqual(sw.diff_fx_scene_label.text(), "Diff FX: -")
+            srv_orig.close()
+
+        # Rebirth mode: arena high-water, rule_diagnostics counters, reset clearing, and MATCH vs DIFF
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("scratch_hw=12.5%", sw.arena_budget_label.text())
+            self.assertIn("match_peak=262144/1048576 B", sw.arena_budget_label.text())
+            self.assertIn("cool_skip=2", sw.rule_diagnostics_label.text())
+            self.assertIn("preempt=1", sw.rule_diagnostics_label.text())
+            self.assertIn("last_rule=late_clutch_overdrive(p=500)", sw.rule_diagnostics_label.text())
+            self.assertIn("zone_p=250", sw.rule_diagnostics_label.text())
+
+            # Diff live exported scene -> exact MATCH
+            d_match = sw.diff_fx_scene()
+            self.assertTrue(d_match["ok"])
+            self.assertTrue(d_match["digest_match"])
+            self.assertIn("MATCH [none]", sw.diff_fx_scene_label.text())
+
+            # Diff candidate modifying weather -> DIFF without mutating srv.active_weather
+            d_diff = sw.diff_fx_scene(json_text=json.dumps({
+                "schema_version": 1,
+                "rules": [],
+                "lighting_schedule": [],
+                "particle_emitters": srv.emitter_profiles,
+                "pitch_zones": srv.pitch_zones,
+                "weather": {"kind": "fog_derby", "intensity": 0.85},
+            }))
+            self.assertTrue(d_diff["ok"])
+            self.assertFalse(d_diff["digest_match"])
+            self.assertTrue(d_diff["weather_changed"])
+            self.assertEqual(srv.active_weather, "clear")
+
+            # Forbidden GLSL in diff_fx_scene -> atomic -32602 rejection
+            d_glsl = sw.diff_fx_scene(json_text=json.dumps({
+                "schema_version": 1,
+                "custom_shader": {"active": True, "source": "#version 330 core\nvoid main(){while(true){}}"},
+            }))
+            self.assertFalse(d_glsl["ok"])
+            self.assertEqual(d_glsl["code"], -32602)
+
+            sw.reset_profiler_button.click()
+            self.app.processEvents()
+            self.assertIn("scratch_hw=0.0%", sw.arena_budget_label.text())
+            self.assertIn("match_peak=0/1048576 B", sw.arena_budget_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
             srv.close()
 
 

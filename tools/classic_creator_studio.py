@@ -16338,6 +16338,25 @@ class LiveEngineSupervisorClient:
             params["dry_run"] = bool(dry_run)
         return self.call("import_fx_scene_json", params, timeout=timeout)
 
+    def diff_fx_scene(
+        self,
+        scene_json: str | None = None,
+        *,
+        json_text: str | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        payload = scene_json if scene_json is not None else json_text
+        try:
+            return self.call(
+                "diff_fx_scene",
+                {"scene_json": "" if payload is None else str(payload)},
+                timeout=timeout,
+            )
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
     def _call_export_replay_fx(
         self,
         method: str,
@@ -24799,12 +24818,19 @@ def _qt_types():
             self.script_hooks_label.setWordWrap(True)
             telem_layout.addWidget(self.script_hooks_label)
 
+            self.rule_diagnostics_label = QLabel("RuleDiag: -")
+            self.rule_diagnostics_label.setWordWrap(True)
+            telem_layout.addWidget(self.rule_diagnostics_label)
+
             ecs_insp_hdr = QHBoxLayout()
             self.refresh_ecs_button = QPushButton("Inspect ECS & Manifest")
             self.refresh_ecs_button.clicked.connect(lambda: self.refresh_scene_inspector(force_manifest=True))
+            self.diff_fx_scene_button = QPushButton("Diff FX Scene")
+            self.diff_fx_scene_button.clicked.connect(lambda: self._on_diff_fx_scene_clicked())
             self.ecs_inspector_label = QLabel("ECS Scene & Manifest: -")
             self.ecs_inspector_label.setWordWrap(True)
             ecs_insp_hdr.addWidget(self.refresh_ecs_button)
+            ecs_insp_hdr.addWidget(self.diff_fx_scene_button)
             ecs_insp_hdr.addWidget(self.ecs_inspector_label, 1)
             telem_layout.addLayout(ecs_insp_hdr)
 
@@ -24819,6 +24845,10 @@ def _qt_types():
             self.health_summary_label = QLabel("Health: -")
             self.health_summary_label.setWordWrap(True)
             telem_layout.addWidget(self.health_summary_label)
+
+            self.diff_fx_scene_label = QLabel("Diff FX: -")
+            self.diff_fx_scene_label.setWordWrap(True)
+            telem_layout.addWidget(self.diff_fx_scene_label)
             root.addWidget(telem_box)
 
             timeline_box = QGroupBox("Live Sim Event Timeline (<=12 recent)")
@@ -25230,6 +25260,7 @@ def _qt_types():
             self.refresh_timeline_button.setEnabled(connected)
             self.pull_replay_fx_delta_button.setEnabled(connected)
             self.refresh_ecs_button.setEnabled(connected)
+            self.diff_fx_scene_button.setEnabled(connected)
             self.controls_group.setEnabled(can_mutate)
             has_emitters = len(self._emitter_profiles) > 0
             self.emitter_combo.setEnabled(can_mutate and has_emitters)
@@ -25503,9 +25534,12 @@ def _qt_types():
             self.timeline_status_label.setToolTip("")
             self.script_hooks_label.setText("ScriptHooks: -")
             self.script_hooks_label.setToolTip("")
+            self.rule_diagnostics_label.setText("RuleDiag: -")
+            self.rule_diagnostics_label.setToolTip("")
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
             self.ecs_inspector_label.setToolTip("")
             self.dry_run_status_label.setText("Dry-Run: -")
+            self.diff_fx_scene_label.setText("Diff FX: -")
             self.dry_run_fx_toggle.setChecked(False)
             self.emitter_x_spin.setValue(-1.0)
             self.emitter_y_spin.setValue(-1.0)
@@ -25614,13 +25648,23 @@ def _qt_types():
 
             ab = snap.get("arena_telemetry") if isinstance(snap.get("arena_telemetry"), dict) else None
             if ab is not None:
+                hw_txt = (
+                    f" | scratch_hw={float(ab.get('scratch_high_water_pct', 0.0) or 0.0):.1f}%"
+                    if "scratch_high_water_pct" in ab
+                    else ""
+                )
+                mp_peak_txt = (
+                    f" | match_peak={int(ab.get('match_arena_peak_bytes', 0) or 0)}/{int(ab.get('match_arena_capacity_bytes', 0) or 0)} B"
+                    if "match_arena_peak_bytes" in ab
+                    else ""
+                )
                 evict_txt = (
                     f" | evict={int(ab.get('pool_eviction_count', 0) or 0)}"
                     if "pool_eviction_count" in ab
                     else ""
                 )
                 self.arena_budget_label.setText(
-                    f"ArenaBudget: scratch_peak={ab.get('scratch_peak_bytes', 0)}/{ab.get('scratch_capacity_bytes', 0)} B | "
+                    f"ArenaBudget: scratch_peak={ab.get('scratch_peak_bytes', 0)}/{ab.get('scratch_capacity_bytes', 0)} B{hw_txt}{mp_peak_txt} | "
                     f"overflows={ab.get('overflow_count', 0)} | >16.7ms={ab.get('frame_budget_overrun_count', 0)}{evict_txt}"
                 )
             else:
@@ -25658,6 +25702,8 @@ def _qt_types():
             else:
                 self._last_weather_blend_pct = None
             self._apply_script_hooks_label(sh, weather_blend_pct=self._last_weather_blend_pct)
+            if isinstance(snap.get("rule_diagnostics"), dict):
+                self._apply_rule_diagnostics_label(snap["rule_diagnostics"])
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
                 prof_src = snap.get("profiler") if isinstance(snap.get("profiler"), dict) else {}
@@ -25776,6 +25822,37 @@ def _qt_types():
                     f"ScriptHooks: - (legacy telemetry) | WeatherBlend={wb_txt} | LastZone=-"
                 )
 
+        def _apply_rule_diagnostics_label(self, rd: dict[str, Any] | None) -> tuple[str, str]:
+            if not isinstance(rd, dict):
+                self.rule_diagnostics_label.setText("RuleDiag: - (legacy host)")
+                return "", ""
+            fires_cnt = int(rd.get("rule_fire_count", rd.get("total_rule_fires", 0)) or 0)
+            cool_cnt = int(rd.get("suppressed_cooldown_count", 0) or 0)
+            preempt_cnt = int(rd.get("priority_preempt_count", 0) or 0)
+            zskips_cnt = int(rd.get("zone_filtered_skips", 0) or 0)
+            last_rule = str(rd.get("last_fired_rule_id") or "none")
+            rule_prio = int(rd.get("last_fired_rule_priority", 0) or 0)
+            zone_prio = int(rd.get("last_triggered_zone_priority", 0) or 0)
+            raw_per_rule = rd.get("per_rule_fires") if isinstance(rd.get("per_rule_fires"), list) else []
+            ranked = sorted(
+                ((idx, int(val or 0)) for idx, val in enumerate(raw_per_rule) if int(val or 0) > 0),
+                key=lambda item: (-item[1], item[0]),
+            )
+            top_str = ", ".join(f"#{idx}:{cnt}" for idx, cnt in ranked[:4]) if ranked else "none"
+            summary = (
+                f"RuleDiag: fires={fires_cnt} | cool_skip={cool_cnt} | preempt={preempt_cnt} | "
+                f"zskips={zskips_cnt} | last_rule={last_rule}(p={rule_prio}) | zone_p={zone_prio}"
+            )
+            self.rule_diagnostics_label.setText(summary)
+            self.rule_diagnostics_label.setToolTip(f"{summary} | top=[{top_str}]")
+            diag_txt = f" | fires={fires_cnt} zskips={zskips_cnt} last_rule={last_rule} top=[{top_str}]"
+            diag_tip = (
+                f"RuleDiagnostics: total_rule_fires={fires_cnt}, "
+                f"zone_filtered_skips={zskips_cnt}, "
+                f"last_fired_rule_id={last_rule}, top_rules=[{top_str}]"
+            )
+            return diag_txt, diag_tip
+
         def _populate_event_timeline(self, events: list[dict[str, Any]]) -> None:
             self.event_timeline_list.clear()
             for ev in events[-12:]:
@@ -25816,24 +25893,7 @@ def _qt_types():
             events = trace.get("events") if isinstance(trace.get("events"), list) else []
             self._populate_event_timeline(events)
             rd = trace.get("rule_diagnostics") if isinstance(trace.get("rule_diagnostics"), dict) else None
-            diag_txt = ""
-            diag_tip = ""
-            if rd is not None:
-                fires_cnt = int(rd.get("total_rule_fires", 0) or 0)
-                zskips_cnt = int(rd.get("zone_filtered_skips", 0) or 0)
-                last_rule = str(rd.get("last_fired_rule_id") or "none")
-                raw_per_rule = rd.get("per_rule_fires") if isinstance(rd.get("per_rule_fires"), list) else []
-                ranked = sorted(
-                    ((idx, int(val or 0)) for idx, val in enumerate(raw_per_rule) if int(val or 0) > 0),
-                    key=lambda item: (-item[1], item[0]),
-                )
-                top_str = ", ".join(f"#{idx}:{cnt}" for idx, cnt in ranked[:4]) if ranked else "none"
-                diag_txt = f" | fires={fires_cnt} zskips={zskips_cnt} last_rule={last_rule} top=[{top_str}]"
-                diag_tip = (
-                    f"RuleDiagnostics: total_rule_fires={fires_cnt}, "
-                    f"zone_filtered_skips={zskips_cnt}, "
-                    f"last_fired_rule_id={last_rule}, top_rules=[{top_str}]"
-                )
+            diag_txt, diag_tip = self._apply_rule_diagnostics_label(rd) if rd is not None else ("", "")
             self.timeline_status_label.setText(
                 f"total={int(trace.get('total_emitted', len(events)) or 0)} | shown={self.event_timeline_list.count()}{diag_txt}"
             )
@@ -26132,6 +26192,8 @@ def _qt_types():
                 self.ecs_inspector_label.setText(f"ECS Scene error: {exc}")
                 return {}
             self._update_ecs_inspector_label()
+            if isinstance(self._last_ecs_summary, dict) and isinstance(self._last_ecs_summary.get("rule_diagnostics"), dict):
+                self._apply_rule_diagnostics_label(self._last_ecs_summary["rule_diagnostics"])
             self._update_shader_uniforms_label()
             self._update_emitter_deck(emitter_res)
             self._update_pitch_zones_label(zones_res)
@@ -26778,6 +26840,101 @@ def _qt_types():
                 "bytes": len(raw_json),
                 "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),
             }
+
+        def diff_fx_scene(
+            self,
+            path: str | Path | None = None,
+            *,
+            json_text: str | None = None,
+        ) -> dict[str, Any]:
+            if not self.client.connected:
+                msg = "Diff FX: not connected"
+                self.diff_fx_scene_label.setText(msg)
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            raw_json = ""
+            source_name = "<inline>"
+            if path is not None and str(path).strip():
+                src_path = Path(path)
+                source_name = src_path.name
+                try:
+                    raw_json = src_path.read_text(encoding="utf-8")
+                except Exception as exc:
+                    self.last_error_text = str(exc)
+                    msg = f"Diff FX read failed ({source_name}): {exc}"
+                    self.diff_fx_scene_label.setText(msg)
+                    self.status_label.setText(msg)
+                    return {"ok": False, "error": str(exc)}
+            elif json_text is not None:
+                raw_json = str(json_text)
+            else:
+                source_name = "live_scene"
+                try:
+                    exported = self.client.export_fx_scene_json()
+                except Exception as exc:
+                    self.last_error_text = str(exc)
+                    msg = f"Diff FX export failed: {exc}"
+                    self.diff_fx_scene_label.setText(msg)
+                    self.status_label.setText(msg)
+                    return {"ok": False, "error": str(exc)}
+                raw_json = str(exported.get("json") or "")
+
+            try:
+                res = self.client.diff_fx_scene(raw_json)
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                msg = f"Diff FX FAIL ({exc.code}): {exc}"
+                self.diff_fx_scene_label.setText(msg)
+                self.status_label.setText(msg)
+                return {"ok": False, "code": exc.code, "error": str(exc)}
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Diff FX failed: {exc}"
+                self.diff_fx_scene_label.setText(msg)
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc)}
+
+            if not res:
+                msg = "Diff FX: legacy host (diff_fx_scene unavailable)"
+                self.diff_fx_scene_label.setText(msg)
+                self.status_label.setText(msg)
+                return {"ok": False, "legacy": True, "error": msg}
+
+            changed_flags = [
+                k for k in (
+                    "rules_changed",
+                    "emitters_changed",
+                    "zones_changed",
+                    "weather_changed",
+                    "shader_changed",
+                    "uniforms_changed",
+                    "lights_changed",
+                    "camera_changed",
+                    "render_layers_changed",
+                    "lighting_schedule_changed",
+                    "environment_changed",
+                )
+                if bool(res.get(k, False))
+            ]
+            digest_match = bool(res.get("digest_match", False))
+            live_d = str(res.get("live_digest") or "")[:8]
+            cand_d = str(res.get("candidate_digest") or "")[:8]
+            state_tag = "MATCH" if (digest_match and not changed_flags) else "DIFF"
+            flags_txt = ", ".join(changed_flags) if changed_flags else "none"
+            badge = f"Diff FX ({source_name}): {state_tag} [{flags_txt}] | live={live_d} cand={cand_d}"
+            self.diff_fx_scene_label.setText(badge)
+            self.status_label.setText(badge)
+            return {"ok": True, "changed_flags": changed_flags, **res}
+
+        def _on_diff_fx_scene_clicked(self) -> None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Compare Live FX Scene vs JSON...",
+                "",
+                "JSON Files (*.json)",
+            )
+            if chosen:
+                self.diff_fx_scene(chosen)
 
         def _on_export_fx_scene_clicked(self) -> None:
             chosen, _ = QFileDialog.getSaveFileName(

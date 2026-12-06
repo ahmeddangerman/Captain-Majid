@@ -501,6 +501,22 @@ def verify_live_host(
                     raise AssertionError(f"Original get_ecs_entity_summary missing '{sk}': {ecs_sum_orig}")
             if (snap.get("arena_telemetry") or {}).get("fx_scene_digest") != ecs_sum_orig.get("fx_scene_digest"):
                 raise AssertionError(f"Original fx_scene_digest mismatch between telemetry and ecs summary")
+            for diag_src_name, diag_src in (
+                ("get_telemetry", snap.get("rule_diagnostics") or {}),
+                ("get_ecs_entity_summary", ecs_sum_orig.get("rule_diagnostics") or {}),
+            ):
+                for dk in ("suppressed_cooldown_count", "priority_preempt_count", "last_fired_rule_priority", "last_triggered_zone_priority"):
+                    if dk not in diag_src or int(diag_src.get(dk, -1)) != 0:
+                        raise AssertionError(f"Original {diag_src_name} rule_diagnostics {dk} expected 0: {diag_src}")
+            diff_orig = client.diff_fx_scene(json.dumps({
+                "schema_version": 1,
+                "rules": [],
+                "weather": {"kind": "fog_derby", "intensity": 0.85},
+                "pitch_zones": [{"id": "orig_diff_zone", "min_x": 40, "max_x": 120, "min_y": 50, "max_y": 150, "archetype": "overdrive_aura"}],
+            }))
+            if not diff_orig or not diff_orig.get("original_rules_locked") or diff_orig.get("digest_match") or not diff_orig.get("weather_changed"):
+                raise AssertionError(f"Original diff_fx_scene failed read-only inspection: {diff_orig}")
+            results["diff_fx_scene_original_allowed"] = True
             results["ecs_entity_summary_original_allowed"] = True
         elif probe_wave2_rpc:
             raise AssertionError(f"{exe_path.name} missing get_ecs_entity_summary RPC in Original mode")
@@ -1395,6 +1411,73 @@ def verify_live_host(
                 raise AssertionError(f"{exe_path.name} prioritized add_pitch_zone failed: {pz_prio}")
             client_sc.reset_fx_scene()
             results["fog_derby_priority_and_universal_dry_run_verified"] = True
+
+            # Sprint 8 Wave B (13A-13B): arena high-water marks, rule_diagnostics telemetry, and read-only diff_fx_scene
+            telem_13 = client_sc.get_telemetry()
+            ab_13 = telem_13.get("arena_telemetry") or {}
+            for hk in ("scratch_high_water_pct", "match_arena_peak_bytes"):
+                if hk not in ab_13:
+                    raise AssertionError(f"{exe_path.name} arena_telemetry missing '{hk}': {ab_13}")
+            for diag_name, diag_obj in (
+                ("get_telemetry", telem_13.get("rule_diagnostics") or {}),
+                ("get_ecs_entity_summary", client_sc.get_ecs_entity_summary().get("rule_diagnostics") or {}),
+                ("get_event_trace", client_sc.get_event_trace().get("rule_diagnostics") or {}),
+            ):
+                for rk in ("suppressed_cooldown_count", "priority_preempt_count", "last_fired_rule_priority"):
+                    if rk not in diag_obj:
+                        raise AssertionError(f"{exe_path.name} {diag_name} rule_diagnostics missing '{rk}': {diag_obj}")
+
+            exp_live = client_sc.export_fx_scene_json()
+            live_json = str(exp_live.get("json") or "")
+            diff_match_res = client_sc.diff_fx_scene(live_json)
+            if not diff_match_res or not diff_match_res.get("digest_match") or diff_match_res.get("weather_changed") or diff_match_res.get("zones_changed"):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene(live_json) expected exact MATCH: {diff_match_res}")
+
+            cand_doc = json.loads(live_json)
+            cand_doc["weather"] = {"kind": "fog_derby", "intensity": 0.85}
+            cand_zones = list(cand_doc.get("pitch_zones") or [])
+            cand_zones.append({
+                "id": "diff_cand_zone",
+                "min_x": 80,
+                "max_x": 160,
+                "min_y": 60,
+                "max_y": 160,
+                "require_possession": False,
+                "cooldown_frames": 90,
+                "archetype": "overdrive_aura",
+                "enabled": True,
+                "priority": 400,
+            })
+            cand_doc["pitch_zones"] = cand_zones
+            digest_before_diff = str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "")
+            diff_delta_res = client_sc.diff_fx_scene(json.dumps(cand_doc))
+            if (
+                not diff_delta_res
+                or diff_delta_res.get("digest_match")
+                or not diff_delta_res.get("weather_changed")
+                or not diff_delta_res.get("zones_changed")
+            ):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene(cand_doc) expected weather_changed & zones_changed: {diff_delta_res}")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_before_diff:
+                raise AssertionError(f"{exe_path.name} diff_fx_scene mutated live fx_scene_digest")
+
+            for bad_diff_label, bad_diff_payload in (
+                ("malformed_json", "{broken_scene"),
+                ("forbidden_glsl", json.dumps({"schema_version": 1, "custom_shader": {"active": True, "source": "#version 330 core\nvoid main(){while(true){}}"}})),
+            ):
+                try:
+                    client_sc.diff_fx_scene(bad_diff_payload)
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} diff_fx_scene({bad_diff_label}) expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} diff_fx_scene accepted invalid {bad_diff_label}")
+
+            client_sc.reset_profiler_metrics()
+            ab_after_rst = (client_sc.get_telemetry().get("arena_telemetry") or {})
+            if float(ab_after_rst.get("scratch_high_water_pct", 0.0)) < 0.0:
+                raise AssertionError(f"{exe_path.name} invalid scratch_high_water_pct after reset: {ab_after_rst}")
+            results["sprint8_wave_b_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -1847,6 +1930,8 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_shot_and_duel_timings_original.py",
             "check_restarts_and_formations_original.py",
             "check_cards_clock_and_conditions_original.py",
+            "check_keeper_clearance_and_flow_original.py",
+            "check_ai_strategy_and_half_end_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -2274,6 +2359,75 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertTrue(fog["accepted"])
             self.assertEqual(srv.active_weather, "fog_derby")
             self.assertEqual(client.get_ecs_entity_summary()["weather_preset_id"], 7)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint8_wave_b_arena_highwater_rule_diag_and_diff_fx_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            d_orig = c_orig.diff_fx_scene(json.dumps({
+                "schema_version": 1,
+                "rules": [],
+                "weather": {"kind": "fog_derby", "intensity": 0.85},
+            }))
+            self.assertTrue(d_orig["original_rules_locked"])
+            self.assertFalse(d_orig["digest_match"])
+            self.assertTrue(d_orig["weather_changed"])
+            self.assertEqual(c_orig.get_telemetry()["rule_diagnostics"]["suppressed_cooldown_count"], 0)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            telem = client.get_telemetry()
+            self.assertIn("scratch_high_water_pct", telem["arena_telemetry"])
+            self.assertIn("match_arena_peak_bytes", telem["arena_telemetry"])
+            self.assertEqual(telem["rule_diagnostics"]["suppressed_cooldown_count"], 2)
+            self.assertEqual(telem["rule_diagnostics"]["priority_preempt_count"], 1)
+            self.assertEqual(telem["rule_diagnostics"]["last_fired_rule_priority"], 500)
+            self.assertEqual(client.get_ecs_entity_summary()["rule_diagnostics"]["last_triggered_zone_priority"], 250)
+
+            exp_raw = client.export_fx_scene_json()["json"]
+            m_res = client.diff_fx_scene(exp_raw)
+            self.assertTrue(m_res["digest_match"])
+            self.assertFalse(m_res["weather_changed"])
+
+            cand = json.loads(exp_raw)
+            cand["weather"] = {"kind": "fog_derby", "intensity": 0.85}
+            d_res = client.diff_fx_scene(json.dumps(cand))
+            self.assertFalse(d_res["digest_match"])
+            self.assertTrue(d_res["weather_changed"])
+            self.assertEqual(srv.active_weather, "clear")
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.diff_fx_scene("{bad_json")
+            self.assertEqual(bad_ctx.exception.code, -32602)
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_glsl:
+                client.diff_fx_scene(json.dumps({"schema_version": 1, "custom_shader": {"active": True, "source": "#version 330 core\nvoid main(){while(true){}}"}}))
+            self.assertEqual(bad_glsl.exception.code, -32602)
         finally:
             client.disconnect()
             srv.close()
