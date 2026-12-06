@@ -4201,6 +4201,7 @@ class _MockSupervisoryRpcServer:
         self.mod_shaders = [
             {"name": "night_stadium_bloom", "path": "shaders/night_stadium_bloom.glsl", "valid": True, "error": ""},
             {"name": "retro_scanlines_vignette", "path": "shaders/retro_scanlines_vignette.glsl", "valid": True, "error": ""},
+            {"name": "stadium_golden_hour", "path": "shaders/stadium_golden_hour.glsl", "valid": True, "error": ""},
         ]
         self.peak_lights = 4
         self.peak_particles = 48
@@ -5976,7 +5977,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             ms_orig = client.list_mod_shaders()
             self.assertEqual(
                 [s["name"] for s in ms_orig["shaders"]],
-                ["night_stadium_bloom", "retro_scanlines_vignette"],
+                ["night_stadium_bloom", "retro_scanlines_vignette", "stadium_golden_hour"],
             )
             with self.assertRaises(studio.SupervisoryRpcError) as lock_rst:
                 client.reset_profiler_metrics()
@@ -6005,6 +6006,9 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             sw = client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")
             self.assertTrue(sw["accepted"])
             self.assertEqual(client.get_telemetry()["custom_shader"]["path"], "shaders/retro_scanlines_vignette.glsl")
+            sw_gold = client.set_custom_shader(shader_name="stadium_golden_hour.glsl")
+            self.assertTrue(sw_gold["accepted"])
+            self.assertEqual(client.get_telemetry()["custom_shader"]["path"], "shaders/stadium_golden_hour.glsl")
 
             rst = client.reset_profiler_metrics()
             self.assertTrue(rst["accepted"])
@@ -9292,7 +9296,7 @@ class QtSmokeTests(unittest.TestCase):
             self.assertTrue(sw.reset_profiler_button.isEnabled())
             self.assertEqual(
                 [sw.mod_shader_combo.itemData(i) for i in range(sw.mod_shader_combo.count())],
-                ["night_stadium_bloom", "retro_scanlines_vignette"],
+                ["night_stadium_bloom", "retro_scanlines_vignette", "stadium_golden_hour"],
             )
             self.assertIn("Peaks(L/P/S/A)=4/48/2/1", sw.health_summary_label.text())
             self.assertIn("min 4100us | max ", sw.profiler_label.text())
@@ -9301,6 +9305,10 @@ class QtSmokeTests(unittest.TestCase):
             sw.apply_mod_shader_button.click()
             self.app.processEvents()
             self.assertIn("retro_scanlines_vignette.glsl", sw.custom_shader_label.text())
+            sw.mod_shader_combo.setCurrentIndex(sw.mod_shader_combo.findData("stadium_golden_hour"))
+            sw.apply_mod_shader_button.click()
+            self.app.processEvents()
+            self.assertIn("stadium_golden_hour.glsl", sw.custom_shader_label.text())
 
             sw.reset_profiler_button.click()
             self.app.processEvents()

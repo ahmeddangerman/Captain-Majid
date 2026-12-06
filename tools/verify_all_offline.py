@@ -413,6 +413,47 @@ def run_tactics_formations_differential_if_available(repo_root: pathlib.Path, bu
     return _run_optional_6502_script(repo_root, build_dir, "check_tactics_and_formations_original.py")
 
 
+def run_collisions_stuns_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_collisions_and_stuns_original.py")
+
+
+def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
+    if explicit is not None:
+        resolved = explicit.resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Specified --editor-python not found: {resolved}")
+        return resolved
+    roots: List[pathlib.Path] = [repo_root]
+    if (repo_root / ".git").is_file():
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--git-common-dir"],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                common_dir = pathlib.Path(proc.stdout.strip())
+                if not common_dir.is_absolute():
+                    common_dir = (repo_root / common_dir).resolve()
+                else:
+                    common_dir = common_dir.resolve()
+                if common_dir.parent not in roots:
+                    roots.append(common_dir.parent)
+        except Exception:
+            pass
+    for root in roots:
+        for rel in (
+            pathlib.Path("build") / "rebirth-editor-python" / "Scripts" / "python.exe",
+            pathlib.Path("build") / "rebirth-editor-python" / "bin" / "python",
+        ):
+            candidate = root / rel
+            if candidate.is_file():
+                return candidate.resolve()
+    return None
+
+
 def run_period_pk_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_period_and_pk_original.py")
 
@@ -435,6 +476,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--skip-ctest",
         action="store_true",
         help="Skip running ctest --test-dir <build-dir> --output-on-failure",
+    )
+    parser.add_argument(
+        "--editor-python",
+        type=pathlib.Path,
+        default=None,
+        help="Optional Python interpreter with PySide6 for Creator Studio tests (auto-detected if omitted)",
     )
     args = parser.parse_args(argv)
 
@@ -481,9 +528,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "--build-dir",
             build_dir,
         ]
+        editor_py = _resolve_editor_python(repo_root, args.editor_python)
+        if editor_py is not None:
+            cmd.extend(["--editor-python", editor_py])
         if args.quick:
             cmd.append("--skip-editor-suite")
-        proc = run_step(cmd, cwd=repo_root, timeout=540)
+        gate_env = dict(os.environ)
+        gate_env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        proc = run_step(cmd, cwd=repo_root, env=gate_env, timeout=540)
         last = proc.stdout.strip().splitlines()[-1]
         print(last)
         return last
@@ -823,13 +875,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("24. Rebirth Showcase & Supervisory E2E", gate_rebirth_supervisory)
 
-    # 25-29. Optional Aerial/Cancellations, Subs/Fouls/XP, Keeper/Special Power, AI/Outlet, and Tactics/Formations 6502 Parity
+    # 25-30. Optional Aerial/Cancellations, Subs/Fouls/XP, Keeper/Special Power, AI/Outlet, Tactics/Formations, and Collisions/Stuns 6502 Parity
     for gate_title, gate_runner in (
         ("25. Aerial & Cancellations 6502 Parity", run_aerial_cancellations_differential_if_available),
         ("26. Subs/Fouls/XP 6502 Parity", run_subs_fouls_xp_differential_if_available),
         ("27. Keeper & Shot Power 6502 Parity", run_keeper_special_power_differential_if_available),
         ("28. AI Outfield & Keeper Outlet 6502", run_ai_and_outlet_differential_if_available),
         ("29. Tactics/Formations/CMJSLOTS 6502", run_tactics_formations_differential_if_available),
+        ("30. Collisions/Stuns/Rebound 6502", run_collisions_stuns_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

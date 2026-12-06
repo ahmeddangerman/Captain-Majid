@@ -1077,8 +1077,9 @@ def verify_live_host(
             # Sprint 7 Wave A + Sprint 6 Wave C: list_mod_shaders, atomic shader_name swap, peak ECS + reset_profiler_metrics
             ms_sc = client_sc.list_mod_shaders()
             ms_names = [str(s.get("name") or "") for s in (ms_sc.get("shaders") or []) if isinstance(s, dict) and s.get("valid")]
-            if not ms_sc.get("mod_pack_active") or "night_stadium_bloom" not in ms_names or "retro_scanlines_vignette" not in ms_names:
-                raise AssertionError(f"{exe_path.name} list_mod_shaders missing showcase shaders: {ms_sc}")
+            expected_shaders = ["night_stadium_bloom", "retro_scanlines_vignette", "stadium_golden_hour"]
+            if not ms_sc.get("mod_pack_active") or ms_names != expected_shaders:
+                raise AssertionError(f"{exe_path.name} list_mod_shaders expected {expected_shaders}, got {ms_sc}")
             try:
                 client_sc.set_custom_shader(shader_name="../escape_shader.glsl")
             except studio.SupervisoryRpcError as exc:
@@ -1086,9 +1087,10 @@ def verify_live_host(
                     raise AssertionError(f"{exe_path.name} traversal shader_name expected -32602, got {exc}") from exc
             else:
                 raise AssertionError(f"{exe_path.name} accepted traversal shader_name")
-            swap_res = client_sc.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")
-            if not swap_res.get("accepted") or not swap_res.get("validation_ok"):
-                raise AssertionError(f"{exe_path.name} shader_name swap failed: {swap_res}")
+            for swap_target in ("retro_scanlines_vignette.glsl", "stadium_golden_hour.glsl"):
+                swap_res = client_sc.set_custom_shader(shader_name=swap_target)
+                if not swap_res.get("accepted") or not swap_res.get("validation_ok"):
+                    raise AssertionError(f"{exe_path.name} shader_name swap ({swap_target}) failed: {swap_res}")
 
             snap_peaks = client_sc.get_telemetry()
             prof_peaks = snap_peaks.get("profiler") or {}
@@ -1682,6 +1684,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_keeper_and_special_power_original.py",
             "check_ai_and_outlet_original.py",
             "check_tactics_and_formations_original.py",
+            "check_collisions_and_stuns_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -1830,12 +1833,14 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             client.connect("127.0.0.1", srv.port)
             ms = client.list_mod_shaders()
             names = [s["name"] for s in ms["shaders"]]
-            self.assertEqual(names, ["night_stadium_bloom", "retro_scanlines_vignette"])
+            self.assertEqual(names, ["night_stadium_bloom", "retro_scanlines_vignette", "stadium_golden_hour"])
             with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
                 client.set_custom_shader(shader_name="../bad.glsl")
             self.assertEqual(bad_ctx.exception.code, -32602)
             sw_res = client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")
             self.assertTrue(sw_res["accepted"])
+            sw_gold = client.set_custom_shader(shader_name="stadium_golden_hour.glsl")
+            self.assertTrue(sw_gold["accepted"])
             rst = client.reset_profiler_metrics()
             self.assertTrue(rst["accepted"])
             snap = client.get_telemetry()

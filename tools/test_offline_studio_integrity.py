@@ -2799,6 +2799,35 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
             self.assertEqual(proc.returncode, 0, msg=f"{proc.stdout}\n{proc.stderr}")
             self.assertIn("SKIPPED:", proc.stdout)
 
+    def test_sprint7_wave_b_gate30_collisions_stuns_wires_and_skips_offline(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        vao_path = repo_root / "tools" / "verify_all_offline.py"
+        spec = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(vao)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp) / "repo"
+            fake_repo.mkdir()
+            fake_build = Path(tmp) / "build"
+            fake_build.mkdir()
+            status, detail = vao.run_collisions_stuns_differential_if_available(fake_repo, fake_build)
+            self.assertEqual(status, "SKIPPED")
+            self.assertTrue("SKIPPED" in detail or "Captain-Majid-analysis" in detail)
+
+            missing_rom = Path(tmp) / "missing_rom.nes"
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "tools" / "check_collisions_and_stuns_original.py"), "--rom", str(missing_rom)],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{proc.stdout}\n{proc.stderr}")
+            self.assertIn("SKIPPED:", proc.stdout)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
