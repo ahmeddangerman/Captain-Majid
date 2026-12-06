@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace captain {
@@ -18,8 +19,30 @@ enum class StoryFlowPhase : std::uint8_t {
     halftime = 4,
     rival_showdown = 5,
     post_match = 6,
-    completed = 7
+    completed = 7,
+    arc_ending = 8
 };
+
+struct ClassicStoryFlowSnapshot {
+    std::uint32_t magic = 0x46534D43u; // 'CMSF'
+    std::uint16_t version = 1u;
+    std::uint16_t flags = 0u;
+    std::uint8_t stage = 0u;
+    std::uint8_t phase = 0u;
+    std::uint8_t score_condition = 0u;
+    std::uint8_t language = 0u;
+    std::uint16_t page_index = 0u;
+    std::uint16_t dwell_total = 0u;
+    std::uint16_t dwell_remaining = 0u;
+    std::uint16_t reserved = 0u;
+    std::uint64_t custom_pack_hash = 0u;
+    std::uint64_t checksum_fnv1a = 0u;
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicStoryFlowSnapshot>,
+              "ClassicStoryFlowSnapshot must be trivially copyable POD");
+static_assert(sizeof(ClassicStoryFlowSnapshot) <= 40u,
+              "ClassicStoryFlowSnapshot must stay compact <= 40 bytes");
 
 struct ClassicStoryFlowView {
     bool active = false;
@@ -28,6 +51,7 @@ struct ClassicStoryFlowView {
     bool skipped = false;
     bool auto_advance_enabled = true;
     bool has_milestone_pages = false;
+    bool has_arc_ending = false;
     bool has_special_cue = false;
     bool has_tactical_hint = false;
     bool has_next_stage_teaser = false;
@@ -58,9 +82,12 @@ struct ClassicStoryFlowView {
 };
 
 std::string_view to_string(StoryFlowPhase phase) noexcept;
+bool has_campaign_arc_ending(std::uint8_t stage) noexcept;
+std::size_t campaign_arc_ending_page_count(std::uint8_t stage) noexcept;
 
 // Zero-alloc steady-state campaign-to-match story flow bridge consuming the
-// 34-stage catalog + optional pre-cached custom story_pack.json overrides.
+// 34-stage catalog + optional pre-cached custom story_pack.json overrides +
+// multi-page arc ending epilogues (Stages 6, 15, 34) + atomic POD snapshots.
 class ClassicStoryFlowController {
 public:
     void set_language(ClassicLanguage language) noexcept { language_ = language; }
@@ -99,6 +126,10 @@ public:
 
     void reset() noexcept;
 
+    // Zero-alloc POD save/restore snapshot with FNV-1a checksum and atomic rollback.
+    ClassicStoryFlowSnapshot export_snapshot() const noexcept;
+    bool restore_snapshot(const ClassicStoryFlowSnapshot& snapshot) noexcept;
+
     StoryFlowPhase phase() const noexcept { return phase_; }
     std::uint8_t current_stage() const noexcept { return stage_ ? stage_->stage : 0u; }
     ClassicStoryFlowView current_view() const noexcept;
@@ -113,6 +144,8 @@ private:
         StoryScoreCondition cond,
         bool show_special_cue) noexcept;
     bool enter_pre_match_phase() noexcept;
+    bool enter_arc_ending_phase() noexcept;
+    std::uint64_t compute_custom_pack_hash() const noexcept;
 
     ClassicLanguage language_ = ClassicLanguage::english;
     bool auto_advance_enabled_ = true;
@@ -124,6 +157,7 @@ private:
     const CampaignStageStory* stage_ = nullptr;
     const CampaignStoryBeat* active_beat_ = nullptr;
     ClassicCampaignScenePlayer scene_player_{};
+    std::size_t arc_ending_page_index_ = 0u;
     StoryFlowPhase phase_ = StoryFlowPhase::idle;
     StoryScoreCondition score_condition_ = StoryScoreCondition::any;
     std::uint16_t dwell_total_ = 0u;

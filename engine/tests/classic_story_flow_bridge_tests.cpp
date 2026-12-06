@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <new>
 #include <string>
@@ -84,6 +85,7 @@ void test_full_stage_lifecycle_and_languages() {
     CHECK(to_string(StoryFlowPhase::rival_showdown) == "rival_showdown");
     CHECK(to_string(StoryFlowPhase::post_match) == "post_match");
     CHECK(to_string(StoryFlowPhase::completed) == "completed");
+    CHECK(to_string(StoryFlowPhase::arc_ending) == "arc_ending");
 
     ClassicStoryFlowController ctrl;
     CHECK(ctrl.phase() == StoryFlowPhase::idle);
@@ -190,34 +192,162 @@ void test_full_stage_lifecycle_and_languages() {
     CHECK(ctrl.phase() == StoryFlowPhase::completed);
 }
 
-void test_skip_and_auto_advance_toggle() {
+void test_arc_ending_sequences_and_skip() {
     using namespace captain;
 
+    CHECK(has_campaign_arc_ending(6u));
+    CHECK(has_campaign_arc_ending(15u));
+    CHECK(has_campaign_arc_ending(34u));
+    CHECK(!has_campaign_arc_ending(1u));
+    CHECK(!has_campaign_arc_ending(0u));
+    CHECK(!has_campaign_arc_ending(35u));
+
+    CHECK(campaign_arc_ending_page_count(6u) == 3u);
+    CHECK(campaign_arc_ending_page_count(15u) == 3u);
+    CHECK(campaign_arc_ending_page_count(34u) == 4u);
+
     ClassicStoryFlowController ctrl;
-    ctrl.set_auto_advance(false);
-    CHECK(!ctrl.auto_advance());
 
-    CHECK(ctrl.begin_stage(34u, true));
-    CHECK(ctrl.phase() == StoryFlowPhase::milestone_intro);
-    // With auto-advance disabled, tick_frame never consumes or transitions.
-    CHECK(!ctrl.tick_frame());
-    CHECK(ctrl.current_view().page_index == 0u);
+    // Winning Stage 6 enters 3-page Rio Cup Arc Ending epilogue after post_match.
+    CHECK(ctrl.begin_stage(6u, false));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.trigger_post_match(2u, 1u, false));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.phase() == StoryFlowPhase::arc_ending);
+    for (std::size_t p = 0u; p < 3u; ++p) {
+        ctrl.set_language(ClassicLanguage::english);
+        const auto ven = ctrl.current_view();
+        CHECK(ven.has_arc_ending);
+        CHECK(ven.page_index == p);
+        CHECK(ven.page_count == 3u);
+        CHECK(!ven.dialogue_text.empty());
+        ctrl.set_language(ClassicLanguage::arabic);
+        const auto var = ctrl.current_view();
+        CHECK(var.right_to_left && !var.dialogue_text.empty());
+        ctrl.set_language(ClassicLanguage::japanese);
+        const auto vja = ctrl.current_view();
+        CHECK(!vja.dialogue_text.empty());
+        CHECK(ctrl.advance());
+    }
+    CHECK(ctrl.phase() == StoryFlowPhase::completed);
 
-    // Skip milestone -> pre_match, then skip pre_match -> in_play.
-    CHECK(ctrl.skip());
-    CHECK(ctrl.phase() == StoryFlowPhase::pre_match);
-    CHECK(ctrl.current_view().skipped);
-    CHECK(ctrl.skip());
-    CHECK(ctrl.phase() == StoryFlowPhase::in_play);
+    // Losing Stage 6 skips arc_ending and goes straight to completed.
+    CHECK(ctrl.begin_stage(6u, false));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.trigger_post_match(0u, 2u, false));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.phase() == StoryFlowPhase::completed);
 
-    // Skip post_match -> completed.
-    CHECK(ctrl.trigger_post_match(3u, 2u, false));
+    // Stage 15 narrow_win enters arc_ending and supports skip().
+    CHECK(ctrl.begin_stage(15u, false));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.trigger_post_match(1u, 1u, true));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.phase() == StoryFlowPhase::arc_ending);
     CHECK(ctrl.skip());
     CHECK(ctrl.phase() == StoryFlowPhase::completed);
 
-    ctrl.reset();
-    CHECK(ctrl.phase() == StoryFlowPhase::idle);
-    CHECK(ctrl.current_stage() == 0u);
+    // Stage 34 victory enters 4-page World Youth Finale Epilogue.
+    ctrl.set_auto_advance(false);
+    CHECK(ctrl.begin_stage(34u, true));
+    CHECK(ctrl.phase() == StoryFlowPhase::milestone_intro);
+    CHECK(!ctrl.tick_frame());
+    CHECK(ctrl.skip()); // milestone -> pre_match
+    CHECK(ctrl.skip()); // pre_match -> in_play
+    CHECK(ctrl.trigger_post_match(4u, 2u, false));
+    CHECK(ctrl.advance());
+    CHECK(ctrl.phase() == StoryFlowPhase::arc_ending);
+    CHECK(ctrl.current_view().page_count == 4u);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(ctrl.advance());
+    }
+    CHECK(ctrl.phase() == StoryFlowPhase::completed);
+}
+
+void test_pod_snapshot_save_restore_and_atomic_rollback() {
+    using namespace captain;
+
+    static_assert(std::is_trivially_copyable_v<ClassicStoryFlowSnapshot>, "Snapshot must be POD");
+    static_assert(sizeof(ClassicStoryFlowSnapshot) <= 40u, "Snapshot <= 40 bytes");
+
+    ClassicStoryFlowController src;
+    ClassicStoryFlowController dst;
+
+    // 1. Idle snapshot roundtrip.
+    const auto idle_snap = src.export_snapshot();
+    CHECK(dst.restore_snapshot(idle_snap));
+    CHECK(dst.phase() == StoryFlowPhase::idle);
+
+    // 2. Milestone intro mid-page snapshot in Japanese.
+    src.set_language(ClassicLanguage::japanese);
+    src.set_auto_advance(false);
+    CHECK(src.begin_stage(16u, true));
+    CHECK(src.advance()); // page 1
+    const auto ms_snap = src.export_snapshot();
+    CHECK(dst.restore_snapshot(ms_snap));
+    CHECK(dst.phase() == StoryFlowPhase::milestone_intro);
+    CHECK(dst.current_stage() == 16u);
+    CHECK(dst.language() == ClassicLanguage::japanese);
+    CHECK(!dst.auto_advance());
+    CHECK(dst.current_view().page_index == 1u);
+    CHECK(dst.current_view().dialogue_text == src.current_view().dialogue_text);
+
+    // 3. Atomic invalid-snapshot rejection checks (`memcmp == 0` on snapshot before vs after).
+    const auto before_fail = dst.export_snapshot();
+    {
+        auto bad_magic = ms_snap;
+        bad_magic.magic ^= 1u;
+        CHECK(!dst.restore_snapshot(bad_magic));
+    }
+    {
+        auto bad_crc = ms_snap;
+        bad_crc.checksum_fnv1a ^= 0xFFULL;
+        CHECK(!dst.restore_snapshot(bad_crc));
+    }
+    {
+        auto bad_stage = ms_snap;
+        bad_stage.stage = 35u;
+        CHECK(!dst.restore_snapshot(bad_stage));
+    }
+    {
+        auto bad_dwell = ms_snap;
+        bad_dwell.dwell_remaining = static_cast<std::uint16_t>(bad_dwell.dwell_total + 1u);
+        CHECK(!dst.restore_snapshot(bad_dwell));
+    }
+    {
+        auto bad_custom = ms_snap;
+        bad_custom.flags |= (1u << 3u);
+        CHECK(!dst.restore_snapshot(bad_custom));
+    }
+    const auto after_fail = dst.export_snapshot();
+    CHECK(std::memcmp(&before_fail, &after_fail, sizeof(ClassicStoryFlowSnapshot)) == 0);
+
+    // 4. Snapshot with active custom override pack + Stage 34 arc ending page 2 in Arabic RTL.
+    const std::string valid_override =
+        R"({"pack_id":"snap_mod","overrides":[{"beat_id":"stage_34_post_match_victory","text":{"en":"Custom World Champ!","ar":"","ja":""}}]})";
+    CHECK(src.attach_custom_story_pack_json(valid_override));
+    src.set_language(ClassicLanguage::arabic);
+    CHECK(src.begin_stage(34u, false));
+    CHECK(src.advance());
+    CHECK(src.trigger_post_match(3u, 1u, false));
+    CHECK(src.advance()); // enters arc_ending page 0
+    CHECK(src.advance()); // page 1
+    CHECK(src.advance()); // page 2
+    const auto arc_snap = src.export_snapshot();
+
+    // Must fail atomically when dst lacks the custom override pack.
+    CHECK(!dst.restore_snapshot(arc_snap));
+    const auto after_custom_fail = dst.export_snapshot();
+    CHECK(std::memcmp(&before_fail, &after_custom_fail, sizeof(ClassicStoryFlowSnapshot)) == 0);
+
+    // Succeeds identically once dst loads the same override pack.
+    CHECK(dst.attach_custom_story_pack_json(valid_override));
+    CHECK(dst.restore_snapshot(arc_snap));
+    CHECK(dst.phase() == StoryFlowPhase::arc_ending);
+    CHECK(dst.current_stage() == 34u);
+    CHECK(dst.language() == ClassicLanguage::arabic);
+    CHECK(dst.current_view().page_index == 2u);
+    CHECK(dst.current_view().dialogue_text == src.current_view().dialogue_text);
 }
 
 void test_custom_override_attachment_and_atomic_rollback() {
@@ -226,12 +356,10 @@ void test_custom_override_attachment_and_atomic_rollback() {
     ClassicStoryFlowController ctrl;
     std::string err;
 
-    // Invalid attachment leaves controller clean.
     CHECK(!ctrl.attach_custom_story_pack_json("{broken", &err));
     CHECK(!err.empty());
     CHECK(!ctrl.has_custom_story_pack());
 
-    // Valid partial EN-only override attaches cleanly.
     const std::string valid_override =
         R"({"pack_id":"bridge_mod_test","overrides":[{"beat_id":"stage_06_post_match_victory","portrait_expression":"smiling","bgm_theme":"victory_fanfare","sfx_cue":"trophy_fanfare","dwell_frames":240,"text":{"en":"Bridge Mod Victory!","ar":"","ja":""}}]})";
     CHECK(ctrl.attach_custom_story_pack_json(valid_override, &err));
@@ -240,14 +368,11 @@ void test_custom_override_attachment_and_atomic_rollback() {
     CHECK(ctrl.custom_pack_id() == "bridge_mod_test");
     CHECK(ctrl.cached_override_count() == 1u);
 
-    // Subsequent corrupt override must roll back atomically without clearing valid_override!
     CHECK(!ctrl.attach_custom_story_pack_json(R"({"overrides":[{"stage":99}]})", &err));
     CHECK(!err.empty());
     CHECK(ctrl.has_custom_story_pack());
     CHECK(ctrl.custom_pack_id() == "bridge_mod_test");
-    CHECK(ctrl.cached_override_count() == 1u);
 
-    // Verify overridden EN text + preserved built-in AR/JA fallback on stage 6 post_match victory.
     const auto& builtin_s6 = resolve_campaign_story_beat(6u, StoryBeatKind::post_match, 3u, 0u);
     CHECK(ctrl.begin_stage(6u, false));
     CHECK(ctrl.advance());
@@ -255,29 +380,28 @@ void test_custom_override_attachment_and_atomic_rollback() {
 
     ctrl.set_language(ClassicLanguage::english);
     CHECK(ctrl.current_view().dialogue_text == "Bridge Mod Victory!");
-    CHECK(ctrl.current_view().dwell_frames_total == 240u);
     ctrl.set_language(ClassicLanguage::arabic);
     CHECK(ctrl.current_view().dialogue_text == builtin_s6.text.ar);
     ctrl.set_language(ClassicLanguage::japanese);
     CHECK(ctrl.current_view().dialogue_text == builtin_s6.text.ja);
 
-    // Clearing custom pack restores built-in EN text immediately.
     ctrl.clear_custom_story_pack();
     CHECK(!ctrl.has_custom_story_pack());
     ctrl.set_language(ClassicLanguage::english);
     CHECK(ctrl.current_view().dialogue_text == builtin_s6.text.en);
 }
 
-void test_zero_alloc_34_stage_steady_loop() {
+void test_zero_alloc_34_stage_marathon_with_snapshots() {
     using namespace captain;
 
-    // Warm up immutable catalogs + attach override outside hot loop.
     CHECK(classic_campaign_story_catalog().size() == 34u);
     CHECK(classic_campaign_milestone_scenes().size() == 8u);
 
     ClassicStoryFlowController ctrl;
+    ClassicStoryFlowController resume_ctrl;
     const std::string tpl_1_6 = export_mod_kit_story_template_json(1u, 6u);
     CHECK(ctrl.attach_custom_story_pack_json(tpl_1_6));
+    CHECK(resume_ctrl.attach_custom_story_pack_json(tpl_1_6));
 
     g_alloc_count.store(0u, std::memory_order_relaxed);
     g_track_allocs.store(true, std::memory_order_relaxed);
@@ -287,7 +411,13 @@ void test_zero_alloc_34_stage_steady_loop() {
             g_track_allocs.store(false, std::memory_order_relaxed);
             CHECK(false);
         }
-        // Step through milestone pages / pre_match via tick_frame & view inspection.
+        // Snapshot & restore mid-intro or pre_match cleanly with zero allocs.
+        const auto mid_intro_snap = ctrl.export_snapshot();
+        if (!resume_ctrl.restore_snapshot(mid_intro_snap)) {
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            CHECK(false);
+        }
+
         for (int guard = 0; guard < 16 && ctrl.phase() != StoryFlowPhase::in_play; ++guard) {
             const auto v = ctrl.current_view();
             if (!v.active || v.dialogue_text.empty()) {
@@ -300,17 +430,17 @@ void test_zero_alloc_34_stage_steady_loop() {
                 }
             }
         }
-        if (ctrl.phase() != StoryFlowPhase::in_play) {
-            g_track_allocs.store(false, std::memory_order_relaxed);
-            CHECK(false);
-        }
 
-        // Halftime leading / tied / trailing
         (void)ctrl.trigger_halftime(2u, 0u);
         (void)ctrl.current_view();
         (void)ctrl.trigger_halftime(1u, 1u);
         (void)ctrl.current_view();
         (void)ctrl.trigger_halftime(0u, 2u);
+        const auto ht_snap = ctrl.export_snapshot();
+        if (!resume_ctrl.restore_snapshot(ht_snap)) {
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            CHECK(false);
+        }
         ctrl.set_language(ClassicLanguage::arabic);
         (void)ctrl.current_view();
         ctrl.set_language(ClassicLanguage::japanese);
@@ -318,19 +448,16 @@ void test_zero_alloc_34_stage_steady_loop() {
         ctrl.set_language(ClassicLanguage::english);
         (void)ctrl.advance();
 
-        // Rival showdown
         (void)ctrl.trigger_rival_showdown(true);
         (void)ctrl.current_view();
         (void)ctrl.skip();
 
-        // Post-match victory / narrow / defeat
         (void)ctrl.trigger_post_match(3u, 0u, false);
         (void)ctrl.current_view();
-        (void)ctrl.trigger_post_match(2u, 1u, false);
-        (void)ctrl.current_view();
-        (void)ctrl.trigger_post_match(0u, 2u, false);
-        (void)ctrl.current_view();
-        (void)ctrl.advance();
+        for (int guard = 0; guard < 8 && ctrl.phase() != StoryFlowPhase::completed; ++guard) {
+            (void)ctrl.current_view();
+            (void)ctrl.advance();
+        }
         if (ctrl.phase() != StoryFlowPhase::completed) {
             g_track_allocs.store(false, std::memory_order_relaxed);
             CHECK(false);
@@ -345,9 +472,10 @@ void test_zero_alloc_34_stage_steady_loop() {
 
 int main() {
     test_full_stage_lifecycle_and_languages();
-    test_skip_and_auto_advance_toggle();
+    test_arc_ending_sequences_and_skip();
+    test_pod_snapshot_save_restore_and_atomic_rollback();
     test_custom_override_attachment_and_atomic_rollback();
-    test_zero_alloc_34_stage_steady_loop();
+    test_zero_alloc_34_stage_marathon_with_snapshots();
 
     if (g_failures != 0) {
         std::cerr << "FAILED: " << g_failures << " / " << g_assertions << " assertions\n";

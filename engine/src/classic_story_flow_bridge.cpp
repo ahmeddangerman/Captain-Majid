@@ -1,9 +1,191 @@
 #include "captain/classic_story_flow_bridge.hpp"
 
+#include <array>
+#include <cstddef>
+#include <cstring>
 #include <exception>
 #include <utility>
 
 namespace captain {
+namespace {
+
+constexpr std::uint32_t kSnapshotMagic = 0x46534D43u; // 'CMSF'
+constexpr std::uint16_t kSnapshotVersion = 1u;
+constexpr std::uint16_t kFlagAutoAdvance = 1u << 0u;
+constexpr std::uint16_t kFlagSpecialCueActive = 1u << 1u;
+constexpr std::uint16_t kFlagSkipped = 1u << 2u;
+constexpr std::uint16_t kFlagHasCustomPack = 1u << 3u;
+constexpr std::uint16_t kAllKnownFlags =
+    kFlagAutoAdvance | kFlagSpecialCueActive | kFlagSkipped | kFlagHasCustomPack;
+
+constexpr std::uint64_t fnv1a_step(std::uint64_t h, unsigned char byte) noexcept {
+    return (h ^ static_cast<std::uint64_t>(byte)) * 1099511628211ULL;
+}
+
+std::uint64_t fnv1a_bytes(const void* data, std::size_t size, std::uint64_t seed = 14695981039346656037ULL) noexcept {
+    const auto* ptr = static_cast<const unsigned char*>(data);
+    std::uint64_t h = seed;
+    for (std::size_t i = 0u; i < size; ++i) {
+        h = fnv1a_step(h, ptr[i]);
+    }
+    return h;
+}
+
+std::uint64_t fnv1a_sv(std::string_view sv, std::uint64_t seed) noexcept {
+    return fnv1a_bytes(sv.data(), sv.size(), seed);
+}
+
+std::uint64_t compute_snapshot_checksum(const ClassicStoryFlowSnapshot& snap) noexcept {
+    return fnv1a_bytes(&snap, offsetof(ClassicStoryFlowSnapshot, checksum_fnv1a));
+}
+
+struct ArcEndingPageSeed {
+    const char* speaker_id;
+    const char* speaker_en;
+    const char* speaker_ar;
+    const char* speaker_ja;
+    StoryPortraitExpression expression;
+    const char* bgm_theme;
+    const char* sfx_cue;
+    std::uint16_t dwell_frames;
+    const char* text_en;
+    const char* text_ar;
+    const char* text_ja;
+};
+
+struct ArcEndingSeed {
+    std::uint8_t stage;
+    const char* scene_id;
+    std::size_t page_count;
+    std::array<ArcEndingPageSeed, 4> pages;
+};
+
+constexpr std::array<ArcEndingSeed, 3> kArcEndings{{
+    {
+        6u,
+        "arc_ending_stage_06_rio_cup",
+        3u,
+        {{
+            {
+                "tsubasa",
+                "Tsubasa Ozora", "تسوباسا أوزورا", "大空翼",
+                StoryPortraitExpression::smiling,
+                "victory_fanfare", "trophy_fanfare", 210u,
+                "The Rio Cup trophy shines over Maracanã! São Paulo stands at the top of Brazil!",
+                "تتألق كأس ريو فوق ملعب ماراكانا! ساو باولو يتربع على قمة البرازيل!",
+                "マラカナンにリオカップのトロフィーが輝く！サンパウロがブラジルの頂点に立った！"
+            },
+            {
+                "santana",
+                "Carlos Santana", "كارلوس سانتانا", "カルロス・サンターナ",
+                StoryPortraitExpression::neutral,
+                "victory_fanfare", "confirm", 210u,
+                "You proved heart beats cold numbers, Ozora. Next time we meet in the World Cup!",
+                "أثبتَّ أن القلب يهزم الأرقام الباردة يا أوزورا. موعدنا القادم في كأس العالم!",
+                "計算を超えたお前の情熱の勝ちだ、大空。次は世界の舞台で会おう！"
+            },
+            {
+                "roberto",
+                "Roberto Hongo", "روبرتو هونغو", "ロベルト本郷",
+                StoryPortraitExpression::smiling,
+                "victory_fanfare", "whistle_long", 220u,
+                "Meanwhile in Japan, Misaki and the High School rivals begin their own battle!",
+                "في هذه الأثناء في اليابان، يبدأ ميساكي ومنافسو المدارس معركتهم الكبرى!",
+                "その頃日本では、岬や全国のライバルたちの熱い戦いが始まろうとしていた！"
+            },
+            {"tsubasa", "", "", "", StoryPortraitExpression::neutral, "victory_fanfare", "confirm", 180u, "", "", ""}
+        }}
+    },
+    {
+        15u,
+        "arc_ending_stage_15_japan_crown",
+        3u,
+        {{
+            {
+                "wakabayashi",
+                "Genzo Wakabayashi", "غينزو واكاباياشي", "若林源三",
+                StoryPortraitExpression::smiling,
+                "victory_fanfare", "confirm", 210u,
+                "That duel settled it, Tsubasa. Europe and Japan are ready to fuse into one team!",
+                "لقد حسمت هذه المواجهة الأمر يا تسوباسا. حان وقت توحيد منتخب اليابان!",
+                "この勝負で確信したぜ、翼。俺たち日本代表が一つになる時が来たな！"
+            },
+            {
+                "misaki",
+                "Taro Misaki", "تارو ميساكي", "岬太郎",
+                StoryPortraitExpression::smiling,
+                "victory_fanfare", "confirm", 210u,
+                "Welcome back, Tsubasa! Everyone from Nankatsu, Toho, Furano, and Musashi awaits!",
+                "أهلاً بعودتك يا تسوباسا! نجوم نانكاتسو وتوهو وفورانو وموساشي بانتظارك!",
+                "おかえり、翼くん！南葛も東邦もふらのも武蔵も、みんな待っているよ！"
+            },
+            {
+                "tsubasa",
+                "Tsubasa Ozora", "تسوباسا أوزورا", "大空翼",
+                StoryPortraitExpression::determined,
+                "world_youth_match", "whistle_short", 220u,
+                "Next stop: the World Youth Championship! Together, Japan takes on the world!",
+                "المحطة التالية: بطولة شباب العالم! معاً سنواجه أقوى منتخبات الكوكب!",
+                "次はいよいよワールドユースだ！全日本ユースで世界の頂点へ挑もう！"
+            },
+            {"tsubasa", "", "", "", StoryPortraitExpression::neutral, "victory_fanfare", "confirm", 180u, "", "", ""}
+        }}
+    },
+    {
+        34u,
+        "arc_ending_stage_34_world_finale",
+        4u,
+        {{
+            {
+                "tsubasa",
+                "Tsubasa Ozora", "تسوباسا أوزورا", "大空翼",
+                StoryPortraitExpression::smiling,
+                "victory_fanfare", "trophy_fanfare", 240u,
+                "The final whistle echoes across São Paulo—Japan are the World Youth Champions!!",
+                "صافرة النهاية تدوي في ساو باولو — اليابان بطلة كأس العالم للشباب!!",
+                "サンパウロに優勝のホイッスルが響き渡る――全日本ユース、世界制覇だ！！"
+            },
+            {
+                "hyuga",
+                "Kojiro Hyuga", "كوجيرو هيوغا", "日向小次郎",
+                StoryPortraitExpression::smiling,
+                "victory_fanfare", "goal_roar", 210u,
+                "Even Coimbra and Brazil couldn't stop Japan's Golden Generation! We did it!",
+                "حتى كوامبرا والبرازيل لم يوقفا جيل اليابان الذهبي! لقد حققنا الحلم!",
+                "コインブラのブラジルすら打ち破ったんだ！俺たちの勝利だぜ、翼！"
+            },
+            {
+                "wakabayashi",
+                "Genzo Wakabayashi", "غينزو واكاباياشي", "若林源三",
+                StoryPortraitExpression::determined,
+                "victory_fanfare", "confirm", 210u,
+                "Every single rival pushed us here across all 34 stages—remember this night forever!",
+                "كل منافس واجهناه عبر المراحل الـ\u206634\u2069 صنع هذا المجد — ليلة لا تُنسى!",
+                "全34戦、すべての強敵との戦いがこの栄冠に繋がったんだ！"
+            },
+            {
+                "roberto",
+                "Roberto Hongo", "روبرتو هونغو", "ロベルト本郷",
+                StoryPortraitExpression::smiling,
+                "victory_fanfare", "trophy_fanfare", 240u,
+                "You conquered the world, Tsubasa. Keep chasing the ball with that smile forever!",
+                "لقد تربعت على عرش العالم يا تسوباسا. واصل الركض خلف الكرة بتلك الابتسامة!",
+                "よくやったな、翼。これからもその笑顔で世界中のピッチを駆け抜けろ！"
+            }
+        }}
+    }
+}};
+
+const ArcEndingSeed* find_arc_ending_seed(std::uint8_t stage) noexcept {
+    for (const auto& entry : kArcEndings) {
+        if (entry.stage == stage) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
 
 std::string_view to_string(StoryFlowPhase phase) noexcept {
     switch (phase) {
@@ -15,8 +197,18 @@ std::string_view to_string(StoryFlowPhase phase) noexcept {
     case StoryFlowPhase::rival_showdown: return "rival_showdown";
     case StoryFlowPhase::post_match: return "post_match";
     case StoryFlowPhase::completed: return "completed";
+    case StoryFlowPhase::arc_ending: return "arc_ending";
     }
     return "idle";
+}
+
+bool has_campaign_arc_ending(std::uint8_t stage) noexcept {
+    return find_arc_ending_seed(stage) != nullptr;
+}
+
+std::size_t campaign_arc_ending_page_count(std::uint8_t stage) noexcept {
+    const auto* seed = find_arc_ending_seed(stage);
+    return seed ? seed->page_count : 0u;
 }
 
 bool ClassicStoryFlowController::attach_custom_story_pack_json(
@@ -71,7 +263,6 @@ bool ClassicStoryFlowController::attach_custom_story_pack_json(
         custom_pack_id_ = std::move(next_pack_id);
         has_custom_pack_ = true;
 
-        // Re-bind active beat pointer safely if a stage is already active.
         if (stage_ != nullptr && active_beat_ != nullptr) {
             StoryBeatKind active_kind = StoryBeatKind::pre_match;
             if (phase_ == StoryFlowPhase::halftime) {
@@ -112,6 +303,23 @@ void ClassicStoryFlowController::clear_custom_story_pack() noexcept {
     }
 }
 
+std::uint64_t ClassicStoryFlowController::compute_custom_pack_hash() const noexcept {
+    if (!has_custom_pack_) {
+        return 0u;
+    }
+    std::uint64_t h = 14695981039346656037ULL;
+    h = fnv1a_sv(custom_pack_id_, h);
+    h = fnv1a_step(h, 0xFFu);
+    for (const auto& beat : overridden_beats_) {
+        h = fnv1a_sv(beat.beat_id, h);
+        h = fnv1a_step(h, static_cast<unsigned char>(beat.portrait_expression));
+        h = fnv1a_sv(beat.text.en, h);
+        h = fnv1a_sv(beat.text.ar, h);
+        h = fnv1a_sv(beat.text.ja, h);
+    }
+    return h == 0u ? 1u : h;
+}
+
 const CampaignStoryBeat* ClassicStoryFlowController::resolve_beat_ptr(
     StoryBeatKind kind,
     StoryScoreCondition cond) const noexcept {
@@ -142,6 +350,7 @@ void ClassicStoryFlowController::enter_beat_phase(
     score_condition_ = cond;
     special_cue_active_ = show_special_cue;
     skipped_ = false;
+    arc_ending_page_index_ = 0u;
     dwell_total_ = active_beat_ ? active_beat_->dwell_frames : 0u;
     dwell_remaining_ = dwell_total_;
 }
@@ -155,6 +364,24 @@ bool ClassicStoryFlowController::enter_pre_match_phase() noexcept {
     return active_beat_ != nullptr;
 }
 
+bool ClassicStoryFlowController::enter_arc_ending_phase() noexcept {
+    if (!stage_) {
+        return false;
+    }
+    const auto* ending = find_arc_ending_seed(stage_->stage);
+    if (!ending || ending->page_count == 0u) {
+        return false;
+    }
+    active_beat_ = nullptr;
+    scene_player_.reset();
+    special_cue_active_ = false;
+    arc_ending_page_index_ = 0u;
+    phase_ = StoryFlowPhase::arc_ending;
+    dwell_total_ = ending->pages[0].dwell_frames;
+    dwell_remaining_ = dwell_total_;
+    return true;
+}
+
 bool ClassicStoryFlowController::begin_stage(std::uint8_t stage, bool play_milestone_intro) noexcept {
     const CampaignStageStory* next_stage = find_campaign_stage_story(stage);
     if (!next_stage) {
@@ -163,6 +390,7 @@ bool ClassicStoryFlowController::begin_stage(std::uint8_t stage, bool play_miles
     stage_ = next_stage;
     active_beat_ = nullptr;
     scene_player_.reset();
+    arc_ending_page_index_ = 0u;
     special_cue_active_ = false;
     skipped_ = false;
     score_condition_ = StoryScoreCondition::any;
@@ -237,13 +465,34 @@ bool ClassicStoryFlowController::advance() noexcept {
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::in_play;
         return true;
-    case StoryFlowPhase::post_match:
+    case StoryFlowPhase::post_match: {
+        const bool won_stage =
+            score_condition_ == StoryScoreCondition::victory ||
+            score_condition_ == StoryScoreCondition::narrow_win;
+        if (won_stage && enter_arc_ending_phase()) {
+            return true;
+        }
         active_beat_ = nullptr;
         special_cue_active_ = false;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::completed;
         return true;
+    }
+    case StoryFlowPhase::arc_ending: {
+        const auto* ending = find_arc_ending_seed(stage_->stage);
+        if (ending && arc_ending_page_index_ + 1u < ending->page_count) {
+            ++arc_ending_page_index_;
+            dwell_total_ = ending->pages[arc_ending_page_index_].dwell_frames;
+            dwell_remaining_ = dwell_total_;
+            return true;
+        }
+        arc_ending_page_index_ = 0u;
+        dwell_total_ = 0u;
+        dwell_remaining_ = 0u;
+        phase_ = StoryFlowPhase::completed;
+        return true;
+    }
     case StoryFlowPhase::idle:
     case StoryFlowPhase::in_play:
     case StoryFlowPhase::completed:
@@ -260,7 +509,8 @@ bool ClassicStoryFlowController::tick_frame() noexcept {
         phase_ != StoryFlowPhase::pre_match &&
         phase_ != StoryFlowPhase::halftime &&
         phase_ != StoryFlowPhase::rival_showdown &&
-        phase_ != StoryFlowPhase::post_match) {
+        phase_ != StoryFlowPhase::post_match &&
+        phase_ != StoryFlowPhase::arc_ending) {
         return false;
     }
     if (dwell_remaining_ > 1u) {
@@ -295,9 +545,24 @@ bool ClassicStoryFlowController::skip() noexcept {
         phase_ = StoryFlowPhase::in_play;
         skipped_ = true;
         return true;
-    case StoryFlowPhase::post_match:
+    case StoryFlowPhase::post_match: {
+        const bool won_stage =
+            score_condition_ == StoryScoreCondition::victory ||
+            score_condition_ == StoryScoreCondition::narrow_win;
+        if (won_stage && enter_arc_ending_phase()) {
+            skipped_ = true;
+            return true;
+        }
         active_beat_ = nullptr;
         special_cue_active_ = false;
+        dwell_total_ = 0u;
+        dwell_remaining_ = 0u;
+        phase_ = StoryFlowPhase::completed;
+        skipped_ = true;
+        return true;
+    }
+    case StoryFlowPhase::arc_ending:
+        arc_ending_page_index_ = 0u;
         dwell_total_ = 0u;
         dwell_remaining_ = 0u;
         phase_ = StoryFlowPhase::completed;
@@ -315,12 +580,206 @@ void ClassicStoryFlowController::reset() noexcept {
     stage_ = nullptr;
     active_beat_ = nullptr;
     scene_player_.reset();
+    arc_ending_page_index_ = 0u;
     phase_ = StoryFlowPhase::idle;
     score_condition_ = StoryScoreCondition::any;
     dwell_total_ = 0u;
     dwell_remaining_ = 0u;
     special_cue_active_ = false;
     skipped_ = false;
+}
+
+ClassicStoryFlowSnapshot ClassicStoryFlowController::export_snapshot() const noexcept {
+    ClassicStoryFlowSnapshot snap;
+    std::memset(&snap, 0, sizeof(snap));
+    snap.magic = kSnapshotMagic;
+    snap.version = kSnapshotVersion;
+
+    std::uint16_t fl = 0u;
+    if (auto_advance_enabled_) fl |= kFlagAutoAdvance;
+    if (special_cue_active_) fl |= kFlagSpecialCueActive;
+    if (skipped_) fl |= kFlagSkipped;
+    if (has_custom_pack_) fl |= kFlagHasCustomPack;
+    snap.flags = fl;
+
+    snap.stage = stage_ ? stage_->stage : 0u;
+    snap.phase = static_cast<std::uint8_t>(phase_);
+    snap.score_condition = static_cast<std::uint8_t>(score_condition_);
+    snap.language = static_cast<std::uint8_t>(language_);
+
+    if (phase_ == StoryFlowPhase::milestone_intro) {
+        snap.page_index = static_cast<std::uint16_t>(scene_player_.current_page_index());
+    } else if (phase_ == StoryFlowPhase::arc_ending) {
+        snap.page_index = static_cast<std::uint16_t>(arc_ending_page_index_);
+    } else {
+        snap.page_index = 0u;
+    }
+
+    snap.dwell_total = dwell_total_;
+    snap.dwell_remaining = dwell_remaining_;
+    snap.reserved = 0u;
+    snap.custom_pack_hash = compute_custom_pack_hash();
+    snap.checksum_fnv1a = compute_snapshot_checksum(snap);
+    return snap;
+}
+
+bool ClassicStoryFlowController::restore_snapshot(const ClassicStoryFlowSnapshot& snap) noexcept {
+    if (snap.magic != kSnapshotMagic || snap.version != kSnapshotVersion) {
+        return false;
+    }
+    if (snap.reserved != 0u || (snap.flags & ~kAllKnownFlags) != 0u) {
+        return false;
+    }
+    if (snap.checksum_fnv1a != compute_snapshot_checksum(snap)) {
+        return false;
+    }
+    if (snap.language > static_cast<std::uint8_t>(ClassicLanguage::japanese)) {
+        return false;
+    }
+    if (snap.phase > static_cast<std::uint8_t>(StoryFlowPhase::arc_ending)) {
+        return false;
+    }
+    if (snap.score_condition > static_cast<std::uint8_t>(StoryScoreCondition::defeat_retry)) {
+        return false;
+    }
+    if (snap.dwell_remaining > snap.dwell_total) {
+        return false;
+    }
+
+    const bool snap_has_custom = (snap.flags & kFlagHasCustomPack) != 0u;
+    if (snap_has_custom) {
+        if (!has_custom_pack_ || snap.custom_pack_hash != compute_custom_pack_hash()) {
+            return false;
+        }
+    } else if (snap.custom_pack_hash != 0u) {
+        return false;
+    }
+
+    const auto next_phase = static_cast<StoryFlowPhase>(snap.phase);
+    const auto next_cond = static_cast<StoryScoreCondition>(snap.score_condition);
+    const auto next_lang = static_cast<ClassicLanguage>(snap.language);
+    const bool next_auto = (snap.flags & kFlagAutoAdvance) != 0u;
+    const bool next_cue = (snap.flags & kFlagSpecialCueActive) != 0u;
+    const bool next_skipped = (snap.flags & kFlagSkipped) != 0u;
+
+    if (snap.stage == 0u) {
+        if (next_phase != StoryFlowPhase::idle || snap.page_index != 0u ||
+            snap.dwell_total != 0u || snap.dwell_remaining != 0u || next_cue || next_skipped) {
+            return false;
+        }
+        if (!snap_has_custom && has_custom_pack_) {
+            has_custom_pack_ = false;
+            custom_pack_id_.clear();
+            overridden_beats_.clear();
+        }
+        reset();
+        language_ = next_lang;
+        auto_advance_enabled_ = next_auto;
+        return true;
+    }
+
+    const CampaignStageStory* next_stage = find_campaign_stage_story(snap.stage);
+    if (!next_stage) {
+        return false;
+    }
+
+    const CampaignStoryBeat* next_beat = nullptr;
+    switch (next_phase) {
+    case StoryFlowPhase::milestone_intro: {
+        const auto* ms = find_campaign_milestone_scene(snap.stage);
+        if (!ms || snap.page_index >= ms->pages.size() || next_cue) {
+            return false;
+        }
+        break;
+    }
+    case StoryFlowPhase::arc_ending: {
+        const auto* ending = find_arc_ending_seed(snap.stage);
+        if (!ending || snap.page_index >= ending->page_count || next_cue ||
+            (next_cond != StoryScoreCondition::victory && next_cond != StoryScoreCondition::narrow_win)) {
+            return false;
+        }
+        break;
+    }
+    case StoryFlowPhase::pre_match:
+        if (snap.page_index != 0u || next_cond != StoryScoreCondition::any || next_cue) {
+            return false;
+        }
+        break;
+    case StoryFlowPhase::halftime:
+        if (snap.page_index != 0u || next_cue ||
+            (next_cond != StoryScoreCondition::leading &&
+             next_cond != StoryScoreCondition::tied &&
+             next_cond != StoryScoreCondition::trailing)) {
+            return false;
+        }
+        break;
+    case StoryFlowPhase::rival_showdown:
+        if (snap.page_index != 0u || next_cond != StoryScoreCondition::any) {
+            return false;
+        }
+        break;
+    case StoryFlowPhase::post_match:
+        if (snap.page_index != 0u || next_cue ||
+            (next_cond != StoryScoreCondition::victory &&
+             next_cond != StoryScoreCondition::narrow_win &&
+             next_cond != StoryScoreCondition::defeat_retry)) {
+            return false;
+        }
+        break;
+    case StoryFlowPhase::in_play:
+    case StoryFlowPhase::completed:
+        if (snap.page_index != 0u || snap.dwell_total != 0u || snap.dwell_remaining != 0u || next_cue) {
+            return false;
+        }
+        break;
+    case StoryFlowPhase::idle:
+    default:
+        return false;
+    }
+
+    // Apply custom-pack state if restoring a vanilla snapshot onto a controller with overrides.
+    if (!snap_has_custom && has_custom_pack_) {
+        has_custom_pack_ = false;
+        custom_pack_id_.clear();
+        overridden_beats_.clear();
+    }
+
+    // Commit validated snapshot state atomically with zero allocations.
+    stage_ = next_stage;
+    phase_ = next_phase;
+    score_condition_ = next_cond;
+    language_ = next_lang;
+    auto_advance_enabled_ = next_auto;
+    special_cue_active_ = next_cue;
+    skipped_ = next_skipped;
+    dwell_total_ = snap.dwell_total;
+    dwell_remaining_ = snap.dwell_remaining;
+    scene_player_.reset();
+    arc_ending_page_index_ = 0u;
+    active_beat_ = nullptr;
+
+    if (next_phase == StoryFlowPhase::milestone_intro) {
+        (void)scene_player_.start_scene(snap.stage);
+        for (std::uint16_t p = 0u; p < snap.page_index; ++p) {
+            (void)scene_player_.advance_page();
+        }
+    } else if (next_phase == StoryFlowPhase::arc_ending) {
+        arc_ending_page_index_ = snap.page_index;
+    } else if (next_phase == StoryFlowPhase::pre_match) {
+        next_beat = resolve_beat_ptr(StoryBeatKind::pre_match, StoryScoreCondition::any);
+        active_beat_ = next_beat;
+    } else if (next_phase == StoryFlowPhase::halftime) {
+        next_beat = resolve_beat_ptr(StoryBeatKind::halftime, next_cond);
+        active_beat_ = next_beat;
+    } else if (next_phase == StoryFlowPhase::rival_showdown) {
+        next_beat = resolve_beat_ptr(StoryBeatKind::rival_showdown, StoryScoreCondition::any);
+        active_beat_ = next_beat;
+    } else if (next_phase == StoryFlowPhase::post_match) {
+        next_beat = resolve_beat_ptr(StoryBeatKind::post_match, next_cond);
+        active_beat_ = next_beat;
+    }
+
+    return true;
 }
 
 ClassicStoryFlowView ClassicStoryFlowController::current_view() const noexcept {
@@ -360,6 +819,34 @@ ClassicStoryFlowView ClassicStoryFlowController::current_view() const noexcept {
             out.dialogue_text = localized_story_text(page->text, language_);
             out.bgm_theme = page->bgm_theme;
             out.sfx_cue = page->sfx_cue;
+        }
+        return out;
+    }
+
+    if (phase_ == StoryFlowPhase::arc_ending) {
+        const auto* ending = find_arc_ending_seed(stage_->stage);
+        if (ending && arc_ending_page_index_ < ending->page_count) {
+            const auto& pg = ending->pages[arc_ending_page_index_];
+            out.active = true;
+            out.skippable = true;
+            out.has_arc_ending = true;
+            out.page_index = arc_ending_page_index_;
+            out.page_count = ending->page_count;
+            out.scene_or_beat_id = ending->scene_id;
+            out.speaker_id = pg.speaker_id;
+            out.speaker_name = (language_ == ClassicLanguage::arabic)
+                ? std::string_view(pg.speaker_ar)
+                : ((language_ == ClassicLanguage::japanese)
+                    ? std::string_view(pg.speaker_ja)
+                    : std::string_view(pg.speaker_en));
+            out.portrait_expression = pg.expression;
+            out.dialogue_text = (language_ == ClassicLanguage::arabic)
+                ? std::string_view(pg.text_ar)
+                : ((language_ == ClassicLanguage::japanese)
+                    ? std::string_view(pg.text_ja)
+                    : std::string_view(pg.text_en));
+            out.bgm_theme = pg.bgm_theme;
+            out.sfx_cue = pg.sfx_cue;
         }
         return out;
     }
