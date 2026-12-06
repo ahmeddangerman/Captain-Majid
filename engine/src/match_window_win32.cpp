@@ -4946,49 +4946,96 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  }
  if(app.extras.keybind_help().active()) {
   const auto& help=app.extras.keybind_help();
+  const auto fdecor=build_classic_f1_controls_card_decor_view(
+   app.foundation.original_rules_locked(),help.listening(),language);
   const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=pitch_h-28;
   fill(dc,bx,by,bw,bh,ink);
   outline(dc,bx,by,bw,bh,gold,3);
   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
-  label(dc,help.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered,true);
-  fill(dc,bx+22,by+44,bw-44,1,RGB(80,104,116));
+  label(dc,help.title_text(language),bx+18,by+10,bw-36,26,19,gold,true,centered,true);
+
+  const int s1_x=bx+16,s1_y=by+40,s1_w=bw-32,s1_h=178;
+  fill(dc,s1_x,s1_y,s1_w,s1_h,RGB(16,36,50));
+  outline(dc,s1_x,s1_y,s1_w,s1_h,RGB(78,138,168),1);
+  constexpr int rb_w=198;
+  const int s1_tx=rtl ? (s1_x+10+rb_w+10) : (s1_x+10);
+  const int s1_tw=std::max(120,s1_w-20-rb_w-10);
+  const int rb_x=rtl ? (s1_x+10) : (s1_x+s1_w-10-rb_w);
+  label(dc,fdecor.field_section_title,s1_tx,s1_y+4,s1_tw,20,13,gold,true,aligned,true);
+  fill(dc,rb_x,s1_y+3,rb_w,20,help.listening() ? RGB(96,52,28) : RGB(24,56,74));
+  outline(dc,rb_x,s1_y+3,rb_w,20,help.listening() ? RGB(255,220,120) : RGB(96,178,208),1);
+  label(dc,fdecor.rebind_badge,rb_x+4,s1_y+5,rb_w-8,16,11,
+        help.listening() ? RGB(255,224,132) : RGB(188,234,252),true,centered,true);
+
   const auto rows=help.build_rows(&app.classic_input_map,&app.extras.custom_keybinds(),language);
-  const int row_h=29,key_w=162,pad_w=116;
-  for(std::size_t idx=0;idx<rows.size() && idx<9u;++idx) {
-   const int ry=by+48+static_cast<int>(idx)*row_h;
-   const int kx=rtl ? (bx+bw-22-key_w) : (bx+22);
+  const int row_h=25,key_w=154,pad_w=112;
+  for(std::size_t idx=0;idx<rows.size() && idx<6u;++idx) {
+   const int ry=s1_y+26+static_cast<int>(idx)*row_h;
+   const int kx=rtl ? (s1_x+s1_w-10-key_w) : (s1_x+10);
    const int px=rtl ? (kx-6-pad_w) : (kx+key_w+6);
-   const int ax=rtl ? (bx+22) : (px+pad_w+10);
-   const int aw=bw-44-key_w-pad_w-16;
+   const int ax=rtl ? (s1_x+10) : (px+pad_w+10);
+   const int aw=std::max(100,s1_w-20-key_w-pad_w-16);
    const bool sel=rows[idx].selected;
    const bool wait_key=sel && help.listening();
-   const COLORREF kfill=wait_key ? RGB(96,52,28) : (sel ? RGB(44,88,112) : RGB(28,62,82));
+   const COLORREF kfill=wait_key ? RGB(96,52,28) : (sel ? RGB(44,88,112) : RGB(28,60,82));
    const COLORREF kfg=wait_key ? RGB(255,220,120) : gold;
-   fill(dc,kx,ry+2,key_w,row_h-5,kfill);
-   outline(dc,kx,ry+2,key_w,row_h-5,kfg,sel ? 2 : 1);
-   label(dc,rows[idx].key_label,kx+5,ry+4,key_w-10,row_h-9,13,kfg,true,centered,true);
-   fill(dc,px,ry+2,pad_w,row_h-5,RGB(22,72,62));
-   outline(dc,px,ry+2,pad_w,row_h-5,RGB(130,214,178),1);
-   label(dc,rows[idx].gamepad_label,px+4,ry+4,pad_w-8,row_h-9,12,RGB(185,240,214),true,centered,true);
+   fill(dc,kx,ry+1,key_w,row_h-4,kfill);
+   fill(dc,kx+1,ry+row_h-4,key_w-2,1,RGB(12,24,34));
+   outline(dc,kx,ry+1,key_w,row_h-4,kfg,sel ? 2 : 1);
+   label(dc,rows[idx].key_label,kx+5,ry+3,key_w-10,row_h-8,12,kfg,true,centered,true);
+   fill(dc,px,ry+1,pad_w,row_h-4,RGB(22,72,62));
+   outline(dc,px,ry+1,pad_w,row_h-4,RGB(130,214,178),1);
+   label(dc,rows[idx].gamepad_label,px+4,ry+3,pad_w-8,row_h-8,12,RGB(185,240,214),true,centered,true);
    const auto act_txt=sel ? classic_menu_item_text(rows[idx].action_label,true,language) : rows[idx].action_label;
-   label(dc,act_txt,ax,ry+4,aw,row_h-9,14,sel ? kfg : paper,sel,aligned,true);
+   label(dc,act_txt,ax,ry+3,aw,row_h-8,13,sel ? kfg : paper,sel,aligned,true);
+  }
+  {
+   constexpr int sec_gap=10;
+   const int sec_y=by+224,sec_h=136,sec_w=(bw-32-sec_gap)/2;
+   const int hud_x=rtl ? (bx+16+sec_w+sec_gap) : (bx+16);
+   const int reb_x=rtl ? (bx+16) : (bx+16+sec_w+sec_gap);
+   const auto draw_section=[&](int sx,const ClassicF1SectionView& sec) {
+    const bool is_reb=(sec.tone==ClassicF1SectionTone::rebirth_debug);
+    const COLORREF sbd=is_reb ? (fdecor.original_locked ? RGB(110,124,138) : gold) : RGB(96,214,152);
+    const COLORREF sfg=is_reb ? (fdecor.original_locked ? RGB(178,196,208) : gold) : RGB(178,248,214);
+    fill(dc,sx,sec_y,sec_w,sec_h,RGB(16,36,50));
+    outline(dc,sx,sec_y,sec_w,sec_h,sbd,1);
+    fill(dc,sx+1,sec_y+1,sec_w-2,22,is_reb ? RGB(42,38,20) : RGB(18,58,48));
+    label(dc,sec.title,sx+8,sec_y+3,sec_w-16,18,13,sfg,true,centered,true);
+    constexpr int kc_w=78,erow_h=21;
+    for(std::size_t r=0u;r<sec.entries.size();++r) {
+     const auto& e=sec.entries[r];
+     const int ey=sec_y+27+static_cast<int>(r)*erow_h;
+     const int ekx=rtl ? (sx+sec_w-8-kc_w) : (sx+8);
+     const int eax=rtl ? (sx+8) : (ekx+kc_w+8);
+     const int eaw=std::max(60,sec_w-16-kc_w-8);
+     const COLORREF kbd=e.highlighted ? gold : RGB(88,154,186);
+     const COLORREF kbg=e.highlighted ? RGB(54,48,22) : RGB(24,52,70);
+     fill(dc,ekx,ey+1,kc_w,erow_h-3,kbg);
+     outline(dc,ekx,ey+1,kc_w,erow_h-3,kbd,1);
+     label(dc,e.keycap,ekx+3,ey+3,kc_w-6,erow_h-7,11,e.highlighted ? gold : RGB(216,242,255),true,centered,true);
+     label(dc,e.action,eax,ey+2,eaw,erow_h-5,12,e.highlighted ? gold : paper,e.highlighted,aligned,true);
+    }
+   };
+   draw_section(hud_x,fdecor.match_hud_section);
+   draw_section(reb_x,fdecor.rebirth_debug_section);
   }
   {
    const auto pads=help.gamepad_strip_pills(language);
-   const int sy=by+316,sh=30,sbx=bx+22,sbw=bw-44;
+   const int sy=by+366,sh=26,sbx=bx+16,sbw=bw-32;
    constexpr int sgap=6;
    const int pw=(sbw-sgap*4)/5;
    for(std::size_t col=0;col<5u;++col) {
     const int px_pill=sbx+static_cast<int>(col)*(pw+sgap);
     fill(dc,px_pill,sy,pw,sh,RGB(18,54,48));
     outline(dc,px_pill,sy,pw,sh,RGB(96,214,152),1);
-    label(dc,pads[col],px_pill+4,sy+6,pw-8,sh-12,12,RGB(185,240,214),true,centered,true);
+    label(dc,pads[col],px_pill+4,sy+4,pw-8,sh-8,12,RGB(185,240,214),true,centered,true);
    }
   }
   if(!help.status_message().empty()) {
-   label(dc,help.status_message(),bx+18,by+bh-52,bw-36,20,13,gold,true,centered,true);
+   label(dc,help.status_message(),bx+18,by+bh-46,bw-36,18,12,gold,true,centered,true);
   }
-  label(dc,help.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered,true);
+  label(dc,help.controls_hint_text(language),bx+18,by+bh-24,bw-36,18,12,RGB(187,212,198),false,centered,true);
  }
  if(app.extras.stats_drawer().active()) {
   const auto snap=app.extras.stats_drawer().build_snapshot(state,app.classic_stats,app.classic_flow,language);

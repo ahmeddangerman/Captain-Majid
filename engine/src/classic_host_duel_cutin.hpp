@@ -3914,4 +3914,126 @@ inline ClassicModShaderCycleResult cycle_classic_mod_custom_shader(
         foundation, pack_root, out.available_shaders[next_idx], lang);
 }
 
+enum class ClassicF1SectionTone : std::uint8_t {
+    field_menu = 0,
+    match_hud = 1,
+    rebirth_debug = 2
+};
+
+struct ClassicF1KeycapEntry {
+    std::wstring keycap{};
+    std::wstring action{};
+    bool highlighted = false;
+};
+
+struct ClassicF1SectionView {
+    ClassicF1SectionTone tone = ClassicF1SectionTone::match_hud;
+    std::wstring title{};
+    std::array<ClassicF1KeycapEntry, 5> entries{};
+};
+
+struct ClassicF1ControlsCardDecorView {
+    bool right_to_left = false;
+    bool original_locked = false;
+    std::wstring field_section_title{};
+    std::wstring rebind_badge{};
+    ClassicF1SectionView match_hud_section{};
+    ClassicF1SectionView rebirth_debug_section{};
+};
+
+inline ClassicF1ControlsCardDecorView build_classic_f1_controls_card_decor_view(
+    bool original_locked,
+    bool listening,
+    ClassicLanguage lang) {
+    ClassicF1ControlsCardDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto ltr_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    out.right_to_left = rtl;
+    out.original_locked = original_locked;
+
+    out.field_section_title = std::wstring(classic_cutin_pick(
+        lang,
+        L"Field & Menu",
+        L"\u0627\u0644\u0645\u0644\u0639\u0628 \u0648\u0627\u0644\u0642\u0648\u0627\u0626\u0645",
+        L"\u30D5\u30A3\u30FC\u30EB\u30C9\u30FB\u30E1\u30CB\u30E5\u30FC"));
+    out.rebind_badge = listening
+        ? std::wstring(classic_cutin_pick(
+            lang,
+            L"Press Any Key...",
+            L"\u0627\u0636\u063A\u0637 \u0623\u064A \u0645\u0641\u062A\u0627\u062D...",
+            L"\u30AD\u30FC\u5165\u529B\u5F85\u3061..."))
+        : std::wstring(classic_cutin_pick(
+            lang,
+            L"Enter Rebind \u00B7 Del Reset",
+            L"Enter \u062A\u063A\u064A\u064A\u0631 \u00B7 Del \u0627\u0633\u062A\u0639\u0627\u062F\u0629",
+            L"Enter \u5909\u66F4 \u00B7 Del \u521D\u671F\u5316"));
+
+    out.match_hud_section.tone = ClassicF1SectionTone::match_hud;
+    out.match_hud_section.title = std::wstring(classic_cutin_pick(
+        lang,
+        L"Match HUD",
+        L"\u0644\u0648\u062D\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629",
+        L"\u8A66\u5408HUD"));
+    out.match_hud_section.entries = {{
+        {ltr_wrap(L"T"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Tactics & Subs", L"\u0627\u0644\u062E\u0637\u0637 \u0648\u0627\u0644\u062A\u0628\u062F\u064A\u0644", L"\u4F5C\u6226\u30FB\u9078\u624B\u4EA4\u4EE3")),
+         false},
+        {ltr_wrap(L"F10"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Save / Load Slots", L"\u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638", L"\u30BB\u30FC\u30D6\u30FB\u30ED\u30FC\u30C9")),
+         false},
+        {ltr_wrap(L"F11"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Replay Theater", L"\u0645\u0633\u0631\u062D \u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u30EA\u30D7\u30EC\u30A4\u5287\u5834")),
+         false},
+        {ltr_wrap(L"F12"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Match Stats & XP", L"\u0627\u0644\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0648\u0627\u0644\u062E\u0628\u0631\u0629", L"\u8A66\u5408\u7D71\u8A08\u30FB\u7D4C\u9A13\u5024")),
+         false},
+        {ltr_wrap(L"M"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Mute Audio", L"\u0643\u062A\u0645 \u0627\u0644\u0635\u0648\u062A", L"\u30DF\u30E5\u30FC\u30C8\u5207\u66FF")),
+         false},
+    }};
+
+    out.rebirth_debug_section.tone = ClassicF1SectionTone::rebirth_debug;
+    out.rebirth_debug_section.title = original_locked
+        ? std::wstring(classic_cutin_pick(
+            lang,
+            L"Rebirth / Debug (Original)",
+            L"\u0627\u0644\u0641\u062D\u0635 (\u0623\u0635\u0644\u064A)",
+            L"\u30C7\u30D0\u30C3\u30B0 (\u539F\u4F5C)"))
+        : std::wstring(classic_cutin_pick(
+            lang,
+            L"Rebirth / Debug",
+            L"\u0627\u0644\u062A\u062C\u062F\u064A\u062F \u0648\u0627\u0644\u0641\u062D\u0635",
+            L"\u6F14\u51FA\u30FB\u30C7\u30D0\u30C3\u30B0"));
+    out.rebirth_debug_section.entries = {{
+        {ltr_wrap(L"F3"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Debug Telemetry", L"\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0641\u062D\u0635", L"\u30C7\u30D0\u30C3\u30B0\u8868\u793A")),
+         false},
+        {ltr_wrap(L"F6"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Shader Preset", L"\u0645\u0638\u0647\u0631 \u0627\u0644\u0639\u0631\u0636", L"\u30B7\u30A7\u30FC\u30C0\u30FC\u5207\u66FF")),
+         false},
+        {ltr_wrap(L"Shift+F6"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Mod GLSL Cycle", L"\u062A\u0628\u062F\u064A\u0644 \u0645\u0638\u0644\u0651\u0644 \u0627\u0644\u062A\u0639\u062F\u064A\u0644", L"MOD\u30B7\u30A7\u30FC\u30C0\u30FC\u5FAA\u74B0")),
+         !original_locked},
+        {ltr_wrap(L"Shift+F10"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Perf HUD", L"\u0634\u0627\u0634\u0629 \u0627\u0644\u0623\u062F\u0627\u0621", L"\u6027\u80FDHUD\u8868\u793A")),
+         false},
+        {ltr_wrap(L"F8"),
+         std::wstring(classic_cutin_pick(
+             lang, L"Instant Replay", L"\u0625\u0639\u0627\u062F\u0629 \u0641\u0648\u0631\u064A\u0629", L"\u5373\u6642\u30EA\u30D7\u30EC\u30A4")),
+         false},
+    }};
+    return out;
+}
+
 } // namespace captain

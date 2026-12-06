@@ -2549,6 +2549,58 @@ void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
         gl_ctx.reset();
     }
 }
+
+void check_sprint7_wave_b_structured_f1_controls_card(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    Options w7b_opts=options;
+    w7b_opts.difficulty="story";
+    w7b_opts.mod_pack=kit_dir;
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=w7b_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        // 1. Arabic RTL structured 3-section F1 Keycap Controls card on GL 3.3 Core.
+        gm->language=ClassicLanguage::arabic;
+        gm->extras.mutable_keybind_help().open();
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        // Arabic RTL pitch_x=359, pitch_y=144 -> bx=375, by=154, bw=543;
+        // s1_y=by+26=180; sec_y=by+165=319; sec_w=(543-24-8)/2=255 -> hud_x=375+12+255+8=650, reb_x=387
+        const auto row_pair_match=[&](int x,int y0,auto pred) {
+            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        };
+        require(row_pair_match(375+20,154+26,[](SDL_Color c){return c.b>140 && c.g>110;}),
+                "Sprint 7 Wave B expected Arabic F1 Field & Menu section border");
+        require(row_pair_match(375+12+((543-32)/2)+8+10,154+165,[](SDL_Color c){return c.g>170 && c.b>120;}),
+                "Sprint 7 Wave B expected Arabic F1 Match HUD section emerald border");
+        require(row_pair_match(375+20,154+165,[](SDL_Color c){return c.r>180 && c.g>140;}),
+                "Sprint 7 Wave B expected Arabic F1 Rebirth / Debug section gold border");
+
+        // 2. Japanese structured 3-section F1 card renders cleanly with zero fallback.
+        gm->language=ClassicLanguage::japanese;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 7 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 7 structured F1 Controls card active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 7 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2645,6 +2697,7 @@ int main(int argc,char** argv) {
         check_sprint6_wave_c_stage_select_and_rival_intro_swatches(renderer.get(),surface.get(),options);
         check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(renderer.get(),surface.get(),options);
         check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(renderer.get(),surface.get(),options);
+        check_sprint7_wave_b_structured_f1_controls_card(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

@@ -6129,6 +6129,31 @@ void test_sprint7_wave_a_mod_browser_audio_and_shader_cycle() {
     rt.shutdown();
 }
 
+void test_sprint7_wave_b_structured_f1_controls_card() {
+    ++g_groups;
+    const auto en_reb = captain::build_classic_f1_controls_card_decor_view(
+        false, false, captain::ClassicLanguage::english);
+    CHECK(!en_reb.right_to_left && !en_reb.original_locked);
+    CHECK(en_reb.field_section_title == L"Field & Menu");
+    CHECK(en_reb.match_hud_section.title == L"Match HUD");
+    CHECK(en_reb.match_hud_section.entries[0].keycap == L"T" &&
+          en_reb.match_hud_section.entries[4].keycap == L"M");
+    CHECK(en_reb.rebirth_debug_section.entries[2].keycap == L"Shift+F6" &&
+          en_reb.rebirth_debug_section.entries[2].highlighted);
+    CHECK(en_reb.rebirth_debug_section.entries[3].keycap == L"Shift+F10");
+
+    const auto ar_listen = captain::build_classic_f1_controls_card_decor_view(
+        false, true, captain::ClassicLanguage::arabic);
+    CHECK(ar_listen.right_to_left);
+    CHECK(ar_listen.rebind_badge.find(L"\u0645\u0641\u062A\u0627\u062D") != std::wstring::npos);
+    CHECK(ar_listen.rebirth_debug_section.entries[2].keycap == L"\u202AShift+F6\u202C");
+
+    const auto ja_orig = captain::build_classic_f1_controls_card_decor_view(
+        true, false, captain::ClassicLanguage::japanese);
+    CHECK(ja_orig.original_locked && !ja_orig.rebirth_debug_section.entries[2].highlighted);
+    CHECK(ja_orig.rebirth_debug_section.title.find(L"\u539F\u4F5C") != std::wstring::npos);
+}
+
 } // namespace
 
 int main() {
@@ -6207,6 +6232,7 @@ int main() {
         test_sprint6_wave_c_stage_select_and_rival_intro_swatches();
         test_sprint6_wave_d_replay_scrubber_password_and_mod_pill();
         test_sprint7_wave_a_mod_browser_audio_and_shader_cycle();
+        test_sprint7_wave_b_structured_f1_controls_card();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
