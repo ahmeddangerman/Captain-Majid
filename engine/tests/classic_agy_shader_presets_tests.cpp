@@ -5132,6 +5132,93 @@ void test_sprint3_wave_b_shake_clamp_pk_hud_nudge_and_showcase_glsl() {
     }
 }
 
+void test_sprint3_wave_c_lighting_schedule_zoom_framing_and_swatch() {
+    ++g_groups;
+
+    // 1. Lighting progress percentage & zoomed pitch rect calculation.
+    captain::MatchRuntimeState st{};
+    st.session.current.clock.remaining = 180u;
+    CHECK_NEAR(captain::compute_classic_lighting_progress_pct(st), 0.0f, 0.05f);
+    st.session.current.clock.remaining = 90u;
+    CHECK_NEAR(captain::compute_classic_lighting_progress_pct(st), 50.0f, 0.05f);
+    st.session.current.clock.remaining = 0u;
+    CHECK_NEAR(captain::compute_classic_lighting_progress_pct(st), 100.0f, 0.05f);
+
+    const captain::ClassicCutInRect base_pitch{26, 144, 575, 345};
+    const auto id_rect = captain::compute_classic_zoomed_pitch_rect(base_pitch, 1.0f);
+    CHECK(id_rect.x == base_pitch.x && id_rect.y == base_pitch.y &&
+          id_rect.w == base_pitch.w && id_rect.h == base_pitch.h);
+    const auto zm_rect = captain::compute_classic_zoomed_pitch_rect(base_pitch, 1.12f);
+    CHECK(zm_rect.w > base_pitch.w && zm_rect.h > base_pitch.h);
+    CHECK(zm_rect.x < base_pitch.x && zm_rect.y < base_pitch.y);
+    const auto cap_rect = captain::compute_classic_zoomed_pitch_rect(base_pitch, 1.50f);
+    CHECK(cap_rect.w == zm_rect.w && cap_rect.h == zm_rect.h);
+
+    // 2. LightingSchedule progression + clamped camera_zoom_bias/shake framing.
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = std::uint16_t{0u};
+    cfg.canvas_width = 640;
+    cfg.canvas_height = 480;
+    CHECK(rt.initialize(cfg));
+    std::string err;
+    CHECK(captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+
+    st.session.current.clock.remaining = 180u;
+    captain::sync_classic_lighting_schedule_from_state(rt, st, true);
+    const auto early_env = rt.ecs().active_environment_lighting();
+    st.session.current.clock.remaining = 5u;
+    captain::sync_classic_lighting_schedule_from_state(rt, st, true);
+    const auto late_env = rt.ecs().active_environment_lighting();
+    CHECK(early_env.ambient_r > late_env.ambient_r);
+    CHECK(late_env.ambient_intensity < early_env.ambient_intensity);
+    CHECK(late_env.ambient_b > early_env.ambient_b);
+
+    rt.ecs().camera_impulses().upsert(
+        captain::kCameraEntityId, captain::CameraImpulse{14.0f, -12.0f, 0.9f, 2.5f, 0.30f});
+    const auto live_frame = captain::compute_classic_foundation_camera_framing(rt, false);
+    CHECK(live_frame.offset_x == 6 && live_frame.offset_y == -6);
+    CHECK_NEAR(live_frame.zoom_scale, 1.12f, 0.001f);
+    const auto rc_frame = captain::compute_classic_foundation_camera_framing(rt, true);
+    CHECK(rc_frame.offset_x == 0 && rc_frame.offset_y == 0 && rc_frame.zoom_scale == 1.0f);
+
+    // 3. Rebirth Kit & Shader Swatch View across EN / AR(RTL) / JA.
+    captain::ClassicSpritePackRenderer sprites;
+    const auto def_en = captain::build_classic_kit_shader_swatch_view(
+        rt, &sprites, 3u, L"Crisp Pixel", captain::ClassicLanguage::english);
+    CHECK(!def_en.has_custom_kit_override && def_en.custom_glsl_active);
+    CHECK(def_en.shader_badge.find(L"night_stadium_bloom.glsl") != std::wstring::npos);
+
+    captain::ClassicTeamKit ckit = captain::default_team_kit(0u, false);
+    ckit.jersey_primary = {0xE8, 0x24, 0x72, 0xFF};
+    ckit.jersey_secondary = {0xFF, 0xEE, 0x44, 0xFF};
+    sprites.set_custom_team_kit(0u, false, ckit);
+    for (const auto lang : {captain::ClassicLanguage::english,
+                            captain::ClassicLanguage::arabic,
+                            captain::ClassicLanguage::japanese}) {
+        const auto sw = captain::build_classic_kit_shader_swatch_view(
+            rt, &sprites, 3u, L"Shader", lang);
+        CHECK(sw.has_custom_kit_override && sw.custom_glsl_active);
+        CHECK(sw.home_primary.r == 0xE8 && sw.home_primary.g == 0x24 && sw.home_primary.b == 0x72);
+        CHECK(sw.shader_badge.find(L"night_stadium_bloom.glsl") != std::wstring::npos);
+        CHECK(!sw.kit_label.empty());
+    }
+    const auto sw_en = captain::build_classic_kit_shader_swatch_view(
+        rt, &sprites, 3u, L"Shader", captain::ClassicLanguage::english);
+    const auto sw_ar = captain::build_classic_kit_shader_swatch_view(
+        rt, &sprites, 3u, L"Shader", captain::ClassicLanguage::arabic);
+    const auto sw_ja = captain::build_classic_kit_shader_swatch_view(
+        rt, &sprites, 3u, L"Shader", captain::ClassicLanguage::japanese);
+    CHECK(sw_ar.right_to_left && !sw_en.right_to_left && !sw_ja.right_to_left);
+    CHECK(sw_en.kit_label != sw_ar.kit_label && sw_ar.kit_label != sw_ja.kit_label);
+}
+
 } // namespace
 
 int main() {
@@ -5195,6 +5282,7 @@ int main() {
         test_wave_d_perf_hud_view_rect_and_trilingual();
         test_sprint3_wave_a_flash_pk_whistle_toolbar_and_mod_kit();
         test_sprint3_wave_b_shake_clamp_pk_hud_nudge_and_showcase_glsl();
+        test_sprint3_wave_c_lighting_schedule_zoom_framing_and_swatch();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

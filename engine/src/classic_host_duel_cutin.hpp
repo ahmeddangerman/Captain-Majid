@@ -2023,7 +2023,13 @@ struct ClassicFoundationCameraShake {
     int offset_y = 0;
 };
 
-inline ClassicFoundationCameraShake compute_classic_foundation_camera_shake(
+struct ClassicCameraFraming {
+    int offset_x = 0;
+    int offset_y = 0;
+    float zoom_scale = 1.0f;
+};
+
+inline ClassicCameraFraming compute_classic_foundation_camera_framing(
     const ClassicHostFoundationRuntime& foundation,
     bool render_check_active) noexcept {
     if (!foundation.is_initialized() ||
@@ -2031,12 +2037,124 @@ inline ClassicFoundationCameraShake compute_classic_foundation_camera_shake(
         render_check_active) {
         return {};
     }
-    const CameraImpulse impulse = foundation.ecs().active_camera_impulse();
-    const int sx = static_cast<int>(std::lround(impulse.shake_x));
-    const int sy = static_cast<int>(std::lround(impulse.shake_y));
-    return ClassicFoundationCameraShake{
+    const int sx = static_cast<int>(std::lround(foundation.camera_shake_x()));
+    const int sy = static_cast<int>(std::lround(foundation.camera_shake_y()));
+    const float zoom = std::clamp(foundation.camera_zoom_bias(), 1.0f, 1.12f);
+    return ClassicCameraFraming{
         std::clamp(sx, -6, 6),
-        std::clamp(sy, -6, 6)};
+        std::clamp(sy, -6, 6),
+        zoom};
+}
+
+inline ClassicFoundationCameraShake compute_classic_foundation_camera_shake(
+    const ClassicHostFoundationRuntime& foundation,
+    bool render_check_active) noexcept {
+    const auto f = compute_classic_foundation_camera_framing(foundation, render_check_active);
+    return ClassicFoundationCameraShake{f.offset_x, f.offset_y};
+}
+
+inline ClassicCutInRect compute_classic_zoomed_pitch_rect(
+    ClassicCutInRect pitch_rect,
+    float zoom_scale) noexcept {
+    const float clamped = std::clamp(zoom_scale, 1.0f, 1.12f);
+    if (clamped <= 1.0005f) {
+        return pitch_rect;
+    }
+    const int zoomed_w = static_cast<int>(std::lround(static_cast<float>(pitch_rect.w) * clamped));
+    const int zoomed_h = static_cast<int>(std::lround(static_cast<float>(pitch_rect.h) * clamped));
+    return ClassicCutInRect{
+        pitch_rect.x - (zoomed_w - pitch_rect.w) / 2,
+        pitch_rect.y - (zoomed_h - pitch_rect.h) / 2,
+        zoomed_w,
+        zoomed_h};
+}
+
+inline float compute_classic_lighting_progress_pct(const MatchRuntimeState& state) noexcept {
+    const float rem = static_cast<float>(state.session.current.clock.remaining);
+    const float denom = rem > 180.0f ? 210.0f : 180.0f;
+    return std::clamp(((denom - rem) / denom) * 100.0f, 0.0f, 100.0f);
+}
+
+inline void sync_classic_lighting_schedule_from_state(
+    ClassicHostFoundationRuntime& foundation,
+    const MatchRuntimeState& state,
+    bool allow_rebirth_fx) noexcept {
+    if (!foundation.is_initialized() || !allow_rebirth_fx || foundation.original_rules_locked()) {
+        return;
+    }
+    foundation.ecs().apply_lighting_schedule_progress(
+        compute_classic_lighting_progress_pct(state), true);
+}
+
+struct ClassicKitShaderSwatchView {
+    bool right_to_left = false;
+    bool custom_glsl_active = false;
+    bool has_custom_kit_override = false;
+    ClassicRgbaColor home_primary{0x4C, 0x9D, 0xE3, 0xFF};
+    ClassicRgbaColor home_secondary{0xF5, 0xF7, 0xEB, 0xFF};
+    ClassicRgbaColor away_primary{0xE5, 0x59, 0x55, 0xFF};
+    ClassicRgbaColor away_secondary{0xFA, 0xCE, 0x5F, 0xFF};
+    std::wstring kit_label{};
+    std::wstring shader_badge{};
+};
+
+inline ClassicKitShaderSwatchView build_classic_kit_shader_swatch_view(
+    const ClassicHostFoundationRuntime& foundation,
+    const ClassicSpritePackRenderer* sprites,
+    std::uint8_t away_team_id,
+    std::wstring_view fallback_shader_label,
+    ClassicLanguage language) {
+    ClassicKitShaderSwatchView out{};
+    const bool rtl = is_classic_rtl(language);
+    out.right_to_left = rtl;
+
+    const std::uint8_t away_id = static_cast<std::uint8_t>(away_team_id % classic_team_kit_count);
+    const bool away_alt = (away_id == 0u);
+    const ClassicTeamKit def_home = default_team_kit(0u, false);
+    const ClassicTeamKit def_away = default_team_kit(away_id, away_alt);
+    const ClassicTeamKit hkit = sprites ? sprites->team_kit(0u, false) : def_home;
+    const ClassicTeamKit akit = sprites ? sprites->team_kit(away_id, away_alt) : def_away;
+
+    out.home_primary = hkit.jersey_primary;
+    out.home_secondary = hkit.jersey_secondary;
+    out.away_primary = akit.jersey_primary;
+    out.away_secondary = akit.jersey_secondary;
+    out.has_custom_kit_override =
+        (hkit.jersey_primary.r != def_home.jersey_primary.r ||
+         hkit.jersey_primary.g != def_home.jersey_primary.g ||
+         hkit.jersey_primary.b != def_home.jersey_primary.b ||
+         hkit.jersey_secondary.r != def_home.jersey_secondary.r ||
+         hkit.jersey_secondary.g != def_home.jersey_secondary.g ||
+         hkit.jersey_secondary.b != def_home.jersey_secondary.b ||
+         akit.jersey_primary.r != def_away.jersey_primary.r ||
+         akit.jersey_primary.g != def_away.jersey_primary.g ||
+         akit.jersey_primary.b != def_away.jersey_primary.b);
+
+    out.kit_label = out.has_custom_kit_override
+        ? std::wstring(classic_cutin_pick(language, L"Custom Kit", L"\u0637\u0642\u0645 \u0645\u062E\u0635\u0635", L"\u30AB\u30B9\u30BF\u30E0"))
+        : std::wstring(classic_cutin_pick(language, L"Kits", L"\u0627\u0644\u0623\u0637\u0642\u0645", L"\u30E6\u30CB"));
+
+    std::string glsl_rel{};
+    if (foundation.is_initialized() && !foundation.original_rules_locked()) {
+        if (foundation.custom_shader_status().active && !foundation.custom_shader_status().path.empty()) {
+            out.custom_glsl_active = true;
+            glsl_rel = foundation.custom_shader_status().path;
+        } else if (const auto snap = foundation.active_mod_snapshot();
+                   snap && snap->custom_glsl_source.has_value() && !snap->custom_glsl_relative_path.empty()) {
+            out.custom_glsl_active = true;
+            glsl_rel = snap->custom_glsl_relative_path;
+        }
+    }
+    if (out.custom_glsl_active) {
+        const std::size_t slash = glsl_rel.find_last_of("/\\");
+        const std::string base_name = (slash == std::string::npos) ? glsl_rel : glsl_rel.substr(slash + 1u);
+        const std::wstring wname = classic_story_utf8_to_wide(base_name);
+        out.shader_badge = std::wstring(classic_cutin_pick(
+            language, L"GLSL \u00B7 ", L"\u0645\u0638\u0644\u0651\u0644 \u00B7 ", L"\u63CF\u753B \u00B7 ")) + wname;
+    } else {
+        out.shader_badge = std::wstring(fallback_shader_label);
+    }
+    return out;
 }
 
 inline std::optional<std::filesystem::path> classic_mod_pack_showcase_glsl_path(

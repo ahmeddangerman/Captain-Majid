@@ -1422,6 +1422,96 @@ void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
         }
     }
 }
+
+void check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Wave C");
+
+    // 1. LightingSchedule time-of-day progression + clamped zoom_bias framing.
+    Options wc_opts=options;
+    wc_opts.difficulty="story";
+    wc_opts.mod_pack=kit_dir;
+    auto m=std::make_unique<Match>();
+    load(*m,wc_opts);
+    m->extras.set_render_check_active(false);
+    m->state.session.current.clock.remaining=180u;
+    sync_classic_lighting_schedule_from_state(m->foundation,m->state,true);
+    const auto early_env=m->foundation.ecs().active_environment_lighting();
+
+    m->state.session.current.clock.remaining=5u;
+    sync_classic_lighting_schedule_from_state(m->foundation,m->state,true);
+    const auto late_env=m->foundation.ecs().active_environment_lighting();
+    require(early_env.ambient_r>late_env.ambient_r &&
+            late_env.ambient_intensity<early_env.ambient_intensity &&
+            late_env.ambient_b>early_env.ambient_b,
+            "Wave C LightingSchedule did not progress from early warm sunset to late cool night");
+
+    m->foundation.ecs().camera_impulses().upsert(
+        kCameraEntityId,CameraImpulse{10.0f,-8.0f,0.9f,2.5f,0.22f});
+    const auto vp_zoom=classic_sdl_foundation_viewport(960,*m);
+    m->foundation.ecs().camera_impulses().upsert(
+        kCameraEntityId,CameraImpulse{0.0f,0.0f,0.0f,2.5f,0.0f});
+    const auto vp_base=classic_sdl_foundation_viewport(960,*m);
+    require(vp_zoom.content_width>vp_base.content_width && vp_zoom.content_height>vp_base.content_height,
+            "Wave C camera_zoom_bias did not expand SDL foundation viewport");
+
+    // 2. Active Kit / Shader Swatch Badge inside Mod Browser & Pause Overlay (EN + AR RTL).
+    m->sprite_renderer.emplace();
+    ClassicTeamKit ckit=default_team_kit(0u,false);
+    ckit.jersey_primary={0xE8,0x24,0x72,0xFF};
+    ckit.jersey_secondary={0xFF,0xEE,0x44,0xFF};
+    m->sprite_renderer->set_custom_team_kit(0u,false,ckit);
+    m->extras.mutable_mod_browser().open(m->extras,fs::temp_directory_path(),ClassicLanguage::english);
+    auto has_lit_magenta=[&](int y0,int y1) {
+        for(int y=y0;y<y1;++y) {
+            for(int x=30;x<930;++x) {
+                const SDL_Color c=pixel(surface,x,y);
+                if(c.r>=120u && c.g<=70u && c.b>=60u && static_cast<int>(c.r)>static_cast<int>(c.g)+65) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const auto sw_chk=build_classic_kit_shader_swatch_view(
+        m->foundation,m->sprite_renderer ? &*m->sprite_renderer : nullptr,
+        3u,m->extras.shader_label(ClassicLanguage::english),ClassicLanguage::english);
+    require(sw_chk.custom_glsl_active && sw_chk.has_custom_kit_override,
+            "Wave C Mod Browser Kit/Shader Swatch view missing GLSL or custom kit override");
+    auto has_glsl_border=[&](int y0,int y1) {
+        for(int y=y0;y<y1;++y) {
+            for(int x=30;x<930;++x) {
+                const SDL_Color c=pixel(surface,x,y);
+                if(c.g>=110u && c.b>=80u && static_cast<int>(c.g)>static_cast<int>(c.r)+35) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
+        m->language=lang;
+        present(renderer,960,*m,false,{},false);
+        require(has_lit_magenta(150,210),
+                "Wave C Mod Browser Kit/Shader Swatch did not render custom kit color");
+        require(has_glsl_border(150,210),
+                "Wave C Mod Browser Kit/Shader Swatch missing custom GLSL badge border");
+    }
+    m->extras.mutable_mod_browser().close();
+
+    // Pause Overlay Swatch Badge renders cleanly below pause card when paused & !legacy_render_check.
+    m->extras.set_focus_loss_paused(true);
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
+        m->language=lang;
+        present(renderer,960,*m,true,{},false);
+        require(has_lit_magenta(360,440),
+                "Wave C Pause Overlay Kit/Shader Swatch did not render custom kit color");
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -1503,6 +1593,7 @@ int main(int argc,char** argv) {
         check_wave_d_perf_hud_overlay_and_parity(renderer.get(),surface.get(),options);
         check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(renderer.get(),surface.get(),options);
         check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(renderer.get(),surface.get(),options);
+        check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
