@@ -16432,6 +16432,7 @@ class LiveEngineSupervisorClient:
         bloom_boost: float | None = None,
         vignette_strength: float | None = None,
         grade_warmth: float | None = None,
+        morph_frames: int | None = None,
         dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
@@ -16442,6 +16443,8 @@ class LiveEngineSupervisorClient:
             params["vignette_strength"] = float(vignette_strength)
         if grade_warmth is not None:
             params["grade_warmth"] = float(grade_warmth)
+        if morph_frames is not None:
+            params["morph_frames"] = int(morph_frames)
         if dry_run is not None:
             params["dry_run"] = bool(dry_run)
         return self.call("set_shader_uniforms", params, timeout=timeout)
@@ -24838,6 +24841,10 @@ def _qt_types():
             self.shader_uniforms_label.setWordWrap(True)
             telem_layout.addWidget(self.shader_uniforms_label)
 
+            self.shader_morph_label = QLabel("ShaderMorph & AmbientRig: -")
+            self.shader_morph_label.setWordWrap(True)
+            telem_layout.addWidget(self.shader_morph_label)
+
             self.pitch_zones_label = QLabel("PitchZones: -")
             self.pitch_zones_label.setWordWrap(True)
             telem_layout.addWidget(self.pitch_zones_label)
@@ -25059,12 +25066,19 @@ def _qt_types():
             self.bloom_boost_spin = self._make_float_spin(0.0, 2.0, 0.0, 0.1)
             self.vignette_strength_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
             self.grade_warmth_spin = self._make_float_spin(-1.0, 1.0, 0.0, 0.1)
+            self.morph_frames_spin = QSpinBox()
+            self.morph_frames_spin.setRange(0, 300)
+            self.morph_frames_spin.setSingleStep(5)
+            self.morph_frames_spin.setValue(0)
+            self.morph_frames_spin.setToolTip("Morph duration in 60Hz frames (0..300, 0 = instant)")
             self.apply_shader_uniforms_button = QPushButton("Apply Shader Uniforms")
             self.apply_shader_uniforms_button.clicked.connect(lambda: self.apply_shader_uniforms())
             shader_tune_row.addWidget(QLabel("Uniforms bloom/vig/warm"))
             shader_tune_row.addWidget(self.bloom_boost_spin)
             shader_tune_row.addWidget(self.vignette_strength_spin)
             shader_tune_row.addWidget(self.grade_warmth_spin)
+            shader_tune_row.addWidget(QLabel("morph"))
+            shader_tune_row.addWidget(self.morph_frames_spin)
             shader_tune_row.addWidget(self.apply_shader_uniforms_button)
             ctrl_layout.addLayout(shader_tune_row)
 
@@ -25548,10 +25562,12 @@ def _qt_types():
             self.bloom_boost_spin.setValue(0.0)
             self.vignette_strength_spin.setValue(0.0)
             self.grade_warmth_spin.setValue(0.0)
+            self.morph_frames_spin.setValue(0)
             self.replay_min_frame_spin.setValue(-1)
             self.replay_max_frame_spin.setValue(-1)
             self.replay_kind_combo.setCurrentIndex(0)
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
+            self.shader_morph_label.setText("ShaderMorph & AmbientRig: -")
             self.pitch_zones_label.setText("PitchZones: -")
             self.health_summary_label.setText("Health: -")
             self.health_summary_label.setToolTip("")
@@ -25640,6 +25656,14 @@ def _qt_types():
                         f" | dry_run(pass={int(hr.get('dry_run_passed_count', 0) or 0)},"
                         f"reject={int(hr.get('dry_run_rejected_count', 0) or 0)})"
                     )
+                if "poll_count" in hr or "reload_count" in hr:
+                    hr_line += (
+                        f" | polls={int(hr.get('poll_count', 0) or 0)}"
+                        f" | reloads={int(hr.get('reload_count', 0) or 0)}"
+                    )
+                sc_snap = snap.get("stage_cache") if isinstance(snap.get("stage_cache"), dict) else None
+                if sc_snap is not None:
+                    hr_line += f" | {self._format_stage_cache_text(sc_snap)}"
                 self.hot_reload_telemetry_label.setText(hr_line)
             else:
                 self.hot_reload_telemetry_label.setText(
@@ -25704,6 +25728,10 @@ def _qt_types():
             self._apply_script_hooks_label(sh, weather_blend_pct=self._last_weather_blend_pct)
             if isinstance(snap.get("rule_diagnostics"), dict):
                 self._apply_rule_diagnostics_label(snap["rule_diagnostics"])
+            self._apply_shader_morph_ambient_label(
+                snap.get("shader_morph") if isinstance(snap.get("shader_morph"), dict) else None,
+                snap.get("ambient_rig") if isinstance(snap.get("ambient_rig"), dict) else None,
+            )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
                 prof_src = snap.get("profiler") if isinstance(snap.get("profiler"), dict) else {}
@@ -26069,8 +26097,92 @@ def _qt_types():
                     tooltip_parts.append(f"sandbox_shader_uniforms: {', '.join(sandbox_uniforms)}")
                 if pool_caps:
                     tooltip_parts.append(f"pool_caps: {json.dumps(pool_caps, sort_keys=True)}")
+            sc_src = (
+                ecs_sum.get("stage_cache")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("stage_cache"), dict)
+                else (
+                    self._last_telemetry_snap.get("stage_cache")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("stage_cache"), dict)
+                    else None
+                )
+            )
+            if sc_src is not None:
+                parts.append(self._format_stage_cache_text(sc_src))
+            sm_src = (
+                ecs_sum.get("shader_morph")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("shader_morph"), dict)
+                else (
+                    self._last_telemetry_snap.get("shader_morph")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("shader_morph"), dict)
+                    else None
+                )
+            )
+            ar_src = (
+                ecs_sum.get("ambient_rig")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("ambient_rig"), dict)
+                else (
+                    self._last_telemetry_snap.get("ambient_rig")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("ambient_rig"), dict)
+                    else None
+                )
+            )
+            if sm_src is not None:
+                sm_active = bool(sm_src.get("active", False))
+                parts.append(
+                    f"Morph: active={'true' if sm_active else 'false'}"
+                    f" rem={int(sm_src.get('remaining_frames', 0) or 0)}"
+                    f"/{int(sm_src.get('total_frames', 0) or 0)}"
+                    f" ({float(sm_src.get('progress_pct', 0.0) or 0.0):.1f}%)"
+                )
+            if ar_src is not None:
+                parts.append(
+                    f"Rig: {str(ar_src.get('id') or 'daylight')}"
+                    f"(fl={int(ar_src.get('floodlight_count', 0) or 0)},"
+                    f"int={float(ar_src.get('ambient_intensity', 1.0) or 1.0):.2f})"
+                )
             self.ecs_inspector_label.setText(" | ".join(parts))
             self.ecs_inspector_label.setToolTip("\n".join(tooltip_parts))
+
+        @staticmethod
+        def _format_stage_cache_text(sc: dict[str, Any]) -> str:
+            active_id = sc.get("active_stage_id")
+            active_txt = str(int(active_id)) if active_id is not None and not isinstance(active_id, bool) else "-"
+            return (
+                f"StageCache: populated={int(sc.get('populated_stage_count', 0) or 0)} "
+                f"hits={int(sc.get('cache_hits', 0) or 0)} "
+                f"misses={int(sc.get('cache_misses', 0) or 0)} "
+                f"switches={int(sc.get('stage_switches', 0) or 0)} "
+                f"active={active_txt}"
+            )
+
+        def _apply_shader_morph_ambient_label(
+            self,
+            sm: dict[str, Any] | None,
+            ar: dict[str, Any] | None,
+        ) -> None:
+            if sm is None and ar is None:
+                self.shader_morph_label.setText("ShaderMorph & AmbientRig: - (legacy telemetry)")
+                return
+            seg: list[str] = []
+            if isinstance(sm, dict):
+                active = bool(sm.get("active", False))
+                rem = int(sm.get("remaining_frames", 0) or 0)
+                tot = int(sm.get("total_frames", 0) or 0)
+                pct = float(sm.get("progress_pct", 0.0) or 0.0)
+                seg.append(f"ShaderMorph: active={'true' if active else 'false'} rem={rem}/{tot} ({pct:.1f}%)")
+            else:
+                seg.append("ShaderMorph: -")
+            if isinstance(ar, dict):
+                rig_id = str(ar.get("id") or "daylight")
+                fl = int(ar.get("floodlight_count", 0) or 0)
+                inten = float(ar.get("ambient_intensity", 1.0) or 1.0)
+                seg.append(f"AmbientRig: {rig_id} (floodlights={fl}, intensity={inten:.2f})")
+            else:
+                seg.append("AmbientRig: -")
+            self.shader_morph_label.setText(" | ".join(seg))
 
         def _update_shader_uniforms_label(self) -> None:
             uni = self._last_shader_uniforms
@@ -26097,6 +26209,30 @@ def _qt_types():
                 f"Uniforms & Emitters: u_ball_uv=({bu:.2f},{bv:.2f}) | boss={boss_int:.2f} | "
                 f"chroma={chroma:.2f} | contrast={contrast:.2f} | day={sched_pct:.0f}% | emitters={emitters}{tune_suffix}"
             )
+            sm_sum = (
+                self._last_ecs_summary.get("shader_morph")
+                if isinstance(self._last_ecs_summary, dict)
+                and isinstance(self._last_ecs_summary.get("shader_morph"), dict)
+                else (
+                    self._last_telemetry_snap.get("shader_morph")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("shader_morph"), dict)
+                    else None
+                )
+            )
+            ar_sum = (
+                self._last_ecs_summary.get("ambient_rig")
+                if isinstance(self._last_ecs_summary, dict)
+                and isinstance(self._last_ecs_summary.get("ambient_rig"), dict)
+                else (
+                    self._last_telemetry_snap.get("ambient_rig")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("ambient_rig"), dict)
+                    else None
+                )
+            )
+            if sm_sum is not None or ar_sum is not None:
+                self._apply_shader_morph_ambient_label(sm_sum, ar_sum)
 
         def _update_emitter_deck(self, res: dict[str, Any] | None) -> None:
             prev_id = self.emitter_combo.currentData()
@@ -26700,11 +26836,13 @@ def _qt_types():
             bloom_boost: float | None = None,
             vignette_strength: float | None = None,
             grade_warmth: float | None = None,
+            morph_frames: int | None = None,
             dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
             eff_bloom = self.bloom_boost_spin.value() if bloom_boost is None else float(bloom_boost)
             eff_vig = self.vignette_strength_spin.value() if vignette_strength is None else float(vignette_strength)
             eff_warm = self.grade_warmth_spin.value() if grade_warmth is None else float(grade_warmth)
+            eff_morph = self.morph_frames_spin.value() if morph_frames is None else int(morph_frames)
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             res = self._run_mutation(
                 "set_shader_uniforms",
@@ -26712,6 +26850,7 @@ def _qt_types():
                     bloom_boost=eff_bloom,
                     vignette_strength=eff_vig,
                     grade_warmth=eff_warm,
+                    morph_frames=eff_morph if (eff_morph != 0 or morph_frames is not None) else None,
                     dry_run=True if eff_dry else None,
                 ),
             )

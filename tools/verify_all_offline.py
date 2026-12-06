@@ -453,6 +453,10 @@ def run_ai_strategy_half_end_differential_if_available(repo_root: pathlib.Path, 
     return _run_optional_6502_script(repo_root, build_dir, "check_ai_strategy_and_half_end_original.py")
 
 
+def run_keeper_rebound_cross_stage_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_keeper_rebound_and_cross_stage_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -911,7 +915,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("24. Rebirth Showcase & Supervisory E2E", gate_rebirth_supervisory)
 
-    # 25-39. Optional 6502 Parity Suites
+    # 25-40. Optional 6502 Parity Suites
     for gate_title, gate_runner in (
         ("25. Aerial & Cancellations 6502 Parity", run_aerial_cancellations_differential_if_available),
         ("26. Subs/Fouls/XP 6502 Parity", run_subs_fouls_xp_differential_if_available),
@@ -928,6 +932,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("37. Cards/Clock/Conditions 6502", run_cards_clock_conditions_differential_if_available),
         ("38. Keeper/Clearance/Flow 6502", run_keeper_clearance_flow_differential_if_available),
         ("39. AI Strategy & Half End 6502", run_ai_strategy_half_end_differential_if_available),
+        ("40. Keeper Punch/Rebound & 34-Stage XP/Pwd 6502", run_keeper_rebound_cross_stage_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

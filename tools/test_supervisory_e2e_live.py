@@ -474,6 +474,8 @@ def verify_live_host(
             ("trigger_emitter_dry_run_original_lockout", lambda: client.trigger_emitter("gold_spark_burst", x=128.0, y=120.0, intensity=1.5, dry_run=True)),
             ("shader_uniforms_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8)),
             ("shader_uniforms_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, dry_run=True)),
+            ("shader_uniforms_morph_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, morph_frames=30)),
+            ("shader_uniforms_morph_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, morph_frames=30, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
             ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
@@ -516,6 +518,22 @@ def verify_live_host(
             }))
             if not diff_orig or not diff_orig.get("original_rules_locked") or diff_orig.get("digest_match") or not diff_orig.get("weather_changed"):
                 raise AssertionError(f"Original diff_fx_scene failed read-only inspection: {diff_orig}")
+            for w8c_src_name, w8c_src in (
+                ("get_telemetry", snap),
+                ("get_ecs_entity_summary", ecs_sum_orig),
+            ):
+                sc_orig = w8c_src.get("stage_cache") or {}
+                hr_orig = w8c_src.get("hot_reload") or {}
+                sm_orig = w8c_src.get("shader_morph") or {}
+                ar_orig = w8c_src.get("ambient_rig") or {}
+                for sk in ("populated_stage_count", "cache_hits", "cache_misses", "stage_switches", "active_stage_id"):
+                    if sk not in sc_orig:
+                        raise AssertionError(f"Original {w8c_src_name} stage_cache missing '{sk}': {sc_orig}")
+                for hk in ("poll_count", "reload_count"):
+                    if hk not in hr_orig:
+                        raise AssertionError(f"Original {w8c_src_name} hot_reload missing '{hk}': {hr_orig}")
+                if sm_orig.get("active") is not False or (ar_orig.get("id") != "daylight"):
+                    raise AssertionError(f"Original {w8c_src_name} expected neutral shader_morph/daylight rig: {w8c_src}")
             results["diff_fx_scene_original_allowed"] = True
             results["ecs_entity_summary_original_allowed"] = True
         elif probe_wave2_rpc:
@@ -1478,6 +1496,71 @@ def verify_live_host(
             if float(ab_after_rst.get("scratch_high_water_pct", 0.0)) < 0.0:
                 raise AssertionError(f"{exe_path.name} invalid scratch_high_water_pct after reset: {ab_after_rst}")
             results["sprint8_wave_b_verified"] = True
+
+            # Sprint 8 Wave C (13C-14A): stage_cache + hot_reload.poll_count/reload_count,
+            # shader_morph + morph_frames validation/dry_run/live + ambient_rig weather parity
+            for src_name, src_obj in (
+                ("get_telemetry", telem_13),
+                ("get_ecs_entity_summary", client_sc.get_ecs_entity_summary()),
+            ):
+                sc_obj = src_obj.get("stage_cache") or {}
+                hr_obj = src_obj.get("hot_reload") or {}
+                sm_obj = src_obj.get("shader_morph") or {}
+                ar_obj = src_obj.get("ambient_rig") or {}
+                for k in ("populated_stage_count", "cache_hits", "cache_misses", "stage_switches", "active_stage_id"):
+                    if k not in sc_obj:
+                        raise AssertionError(f"{exe_path.name} {src_name} stage_cache missing '{k}': {sc_obj}")
+                for k in ("poll_count", "reload_count"):
+                    if k not in hr_obj:
+                        raise AssertionError(f"{exe_path.name} {src_name} hot_reload missing '{k}': {hr_obj}")
+                for k in ("active", "remaining_frames", "total_frames", "progress_pct"):
+                    if k not in sm_obj:
+                        raise AssertionError(f"{exe_path.name} {src_name} shader_morph missing '{k}': {sm_obj}")
+                if "id" not in ar_obj or "floodlight_count" not in ar_obj:
+                    raise AssertionError(f"{exe_path.name} {src_name} ambient_rig missing keys: {ar_obj}")
+
+            for bad_label, bad_mf in (("neg", -1), ("over_max", 301), ("bool", True)):
+                try:
+                    client_sc.call(
+                        "set_shader_uniforms",
+                        {"bloom_boost": 0.9, "morph_frames": bad_mf, "dry_run": True},
+                    )
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} morph_frames={bad_label} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid morph_frames={bad_label}")
+
+            morph_dr = client_sc.set_shader_uniforms(bloom_boost=1.0, morph_frames=45, dry_run=True)
+            if not morph_dr.get("dry_run") or morph_dr.get("accepted") is not False or morph_dr.get("morph_frames") != 45:
+                raise AssertionError(f"{exe_path.name} set_shader_uniforms(morph_frames=45, dry_run=True) unexpected: {morph_dr}")
+            if (client_sc.get_telemetry().get("shader_morph") or {}).get("active"):
+                raise AssertionError(f"{exe_path.name} set_shader_uniforms(dry_run=True) activated shader_morph")
+
+            morph_live = client_sc.set_shader_uniforms(bloom_boost=1.0, vignette_strength=0.35, morph_frames=45)
+            if not morph_live.get("accepted") or morph_live.get("morph_frames") != 45:
+                raise AssertionError(f"{exe_path.name} live set_shader_uniforms(morph_frames=45) failed: {morph_live}")
+            time.sleep(0.05)
+            sm_after = (client_sc.get_telemetry().get("shader_morph") or {})
+            if int(sm_after.get("total_frames", 0) or 0) != 45:
+                raise AssertionError(f"{exe_path.name} expected shader_morph.total_frames==45, got {sm_after}")
+
+            client_sc.set_weather("night_championship", intensity=0.85)
+            ar_deadline = time.monotonic() + 2.0
+            ar_night = (client_sc.get_ecs_entity_summary().get("ambient_rig") or {})
+            while ar_night.get("id") != "floodlight_night" and time.monotonic() < ar_deadline:
+                time.sleep(0.05)
+                ar_night = (client_sc.get_ecs_entity_summary().get("ambient_rig") or {})
+            if ar_night.get("id") != "floodlight_night" or int(ar_night.get("floodlight_count", 0) or 0) < 1:
+                raise AssertionError(f"{exe_path.name} expected ambient_rig floodlight_night for night_championship: {ar_night}")
+
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            if (client_sc.get_telemetry().get("shader_morph") or {}).get("active"):
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not clear shader_morph")
+            if ((client_sc.get_telemetry().get("ambient_rig") or {}).get("id")) != "daylight":
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore daylight ambient_rig")
+            results["sprint8_wave_c_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -1932,6 +2015,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_cards_clock_and_conditions_original.py",
             "check_keeper_clearance_and_flow_original.py",
             "check_ai_strategy_and_half_end_original.py",
+            "check_keeper_rebound_and_cross_stage_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -2428,6 +2512,80 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             with self.assertRaises(studio.SupervisoryRpcError) as bad_glsl:
                 client.diff_fx_scene(json.dumps({"schema_version": 1, "custom_shader": {"active": True, "source": "#version 330 core\nvoid main(){while(true){}}"}}))
             self.assertEqual(bad_glsl.exception.code, -32602)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint8_wave_c_stage_cache_hot_reload_morph_frames_and_ambient_rig_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            snap_o = c_orig.get_telemetry()
+            ecs_o = c_orig.get_ecs_entity_summary()
+            for obj in (snap_o, ecs_o):
+                self.assertEqual(obj["hot_reload"]["poll_count"], 5)
+                self.assertEqual(obj["hot_reload"]["reload_count"], 1)
+                self.assertEqual(obj["stage_cache"]["populated_stage_count"], 3)
+                self.assertFalse(obj["shader_morph"]["active"])
+                self.assertEqual(obj["ambient_rig"]["id"], "daylight")
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                c_orig.set_shader_uniforms(bloom_boost=0.8, morph_frames=30)
+            self.assertEqual(lock_ctx.exception.code, -32001)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_dr_ctx:
+                c_orig.set_shader_uniforms(bloom_boost=0.8, morph_frames=30, dry_run=True)
+            self.assertEqual(lock_dr_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for bad_mf in (-1, 301, True):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.call("set_shader_uniforms", {"bloom_boost": 0.9, "morph_frames": bad_mf, "dry_run": True})
+                self.assertEqual(bad_ctx.exception.code, -32602)
+            self.assertFalse(srv.shader_morph["active"])
+
+            dr_res = client.set_shader_uniforms(bloom_boost=1.0, morph_frames=45, dry_run=True)
+            self.assertTrue(dr_res["dry_run"])
+            self.assertFalse(dr_res["accepted"])
+            self.assertEqual(dr_res["morph_frames"], 45)
+            self.assertFalse(client.get_telemetry()["shader_morph"]["active"])
+
+            live_res = client.set_shader_uniforms(bloom_boost=1.0, vignette_strength=0.4, morph_frames=45)
+            self.assertTrue(live_res["accepted"])
+            self.assertEqual(live_res["morph_frames"], 45)
+            sm = client.get_telemetry()["shader_morph"]
+            self.assertTrue(sm["active"])
+            self.assertEqual(sm["total_frames"], 45)
+
+            client.set_weather("dusk_floodlights", intensity=0.85)
+            ar = client.get_ecs_entity_summary()["ambient_rig"]
+            self.assertEqual(ar["id"], "floodlight_night")
+            self.assertEqual(ar["floodlight_count"], 4)
+
+            client.reset_fx_scene()
+            self.assertFalse(client.get_telemetry()["shader_morph"]["active"])
+            self.assertEqual(client.get_telemetry()["ambient_rig"]["id"], "daylight")
         finally:
             client.disconnect()
             srv.close()

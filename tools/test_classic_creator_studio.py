@@ -4214,7 +4214,18 @@ class _MockSupervisoryRpcServer:
         self.pool_eviction_count = 0
         self.scratch_high_water_pct = 12.5
         self.match_arena_peak_bytes = 262144
+        self.hot_reload_poll_count = 5
+        self.hot_reload_reload_count = 1
+        self.stage_cache = {
+            "populated_stage_count": 3,
+            "cache_hits": 2,
+            "cache_misses": 1,
+            "stage_switches": 1,
+            "has_active_stage": True,
+            "active_stage_id": 1,
+        }
         self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
+        self.shader_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
         self.active_weather = "clear"
         self.render_layers = {
             "lights": True,
@@ -4320,6 +4331,8 @@ class _MockSupervisoryRpcServer:
                 **({
                     "dry_run_passed_count": self.dry_run_passed_count,
                     "dry_run_rejected_count": self.dry_run_rejected_count,
+                    "poll_count": self.hot_reload_poll_count,
+                    "reload_count": self.hot_reload_reload_count,
                 } if self.include_wave_d else {}),
             }
         if self.include_wave_d:
@@ -4389,7 +4402,67 @@ class _MockSupervisoryRpcServer:
                 if self.original_rules_locked
                 else dict(self.render_layers)
             )
+            snap["stage_cache"] = dict(self.stage_cache)
+            snap["shader_morph"] = (
+                {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                if self.original_rules_locked
+                else dict(self.shader_morph)
+            )
+            snap["ambient_rig"] = self._ambient_rig_for_weather(
+                "clear" if self.original_rules_locked else self.active_weather
+            )
         return snap
+
+    @staticmethod
+    def _ambient_rig_for_weather(weather_kind: str) -> dict:
+        w = str(weather_kind or "clear")
+        if w in ("dusk_floodlights", "night_championship", "golden_overdrive"):
+            return {
+                "id": "floodlight_night",
+                "floodlight_count": 4,
+                "ambient_r": 0.48,
+                "ambient_g": 0.54,
+                "ambient_b": 0.76,
+                "ambient_intensity": 0.72,
+                "floodlight_scalar": 1.35,
+                "desaturate": 0.04,
+                "vignette_boost": 0.34,
+            }
+        if w == "dusk_sunset":
+            return {
+                "id": "sunset_amber",
+                "floodlight_count": 2,
+                "ambient_r": 1.18,
+                "ambient_g": 0.78,
+                "ambient_b": 0.56,
+                "ambient_intensity": 0.86,
+                "floodlight_scalar": 1.10,
+                "desaturate": 0.05,
+                "vignette_boost": 0.28,
+            }
+        if w in ("stadium_rain", "stadium_snow", "fog_derby"):
+            return {
+                "id": "overcast_fog",
+                "floodlight_count": 0,
+                "ambient_r": 0.78,
+                "ambient_g": 0.84,
+                "ambient_b": 0.88,
+                "ambient_intensity": 0.75,
+                "floodlight_scalar": 0.95,
+                "desaturate": 0.22,
+                "vignette_boost": 0.24,
+            }
+        return {
+            "id": "daylight",
+            "floodlight_count": 0,
+            "ambient_r": 1.0,
+            "ambient_g": 1.0,
+            "ambient_b": 1.0,
+            "ambient_intensity": 1.0,
+            "floodlight_scalar": 0.85,
+            "desaturate": 0.0,
+            "vignette_boost": 0.0,
+        }
 
     def _serve(self):
         import socket
@@ -4593,6 +4666,26 @@ class _MockSupervisoryRpcServer:
                                             if self.original_rules_locked
                                             else dict(self.shader_tuning)
                                         ),
+                                        "shader_morph": (
+                                            {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                            if self.original_rules_locked
+                                            else dict(self.shader_morph)
+                                        ),
+                                        "ambient_rig": self._ambient_rig_for_weather(
+                                            "clear" if self.original_rules_locked else self.active_weather
+                                        ),
+                                        "stage_cache": dict(self.stage_cache),
+                                        "hot_reload": {
+                                            "attached": True,
+                                            "pack_id": "example.rebirth.showcase",
+                                            "generation": self.hot_reload_generation,
+                                            "rollback_count": self.hot_reload_rollbacks,
+                                            "dry_run_passed_count": self.dry_run_passed_count,
+                                            "dry_run_rejected_count": self.dry_run_rejected_count,
+                                            "poll_count": self.hot_reload_poll_count,
+                                            "reload_count": self.hot_reload_reload_count,
+                                            "last_error": self.hot_reload_last_error,
+                                        },
                                         "rule_diagnostics": {
                                             "rule_fire_count": 0 if self.original_rules_locked else 3,
                                             "total_rule_fires": 0 if self.original_rules_locked else 3,
@@ -5263,6 +5356,8 @@ class _MockSupervisoryRpcServer:
                                     self.custom_shader_active = False
                                     self.custom_shader_path = ""
                                     self.custom_shader_last_error = ""
+                                    self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
+                                    self.shader_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                     self.active_weather = "clear"
                                     self.render_layers = {
                                         "lights": True,
@@ -5424,7 +5519,7 @@ class _MockSupervisoryRpcServer:
                                 else:
                                     is_dry_run = bool(params.get("dry_run", False))
                                     su_keys = {"bloom_boost", "vignette_strength", "grade_warmth"}
-                                    unknown_su = set(params.keys()) - (su_keys | {"dry_run"})
+                                    unknown_su = set(params.keys()) - (su_keys | {"dry_run", "morph_frames"})
                                     provided_su = [k for k in su_keys if k in params]
                                     su_err = ""
                                     if unknown_su:
@@ -5441,6 +5536,13 @@ class _MockSupervisoryRpcServer:
                                                 su_err = f"Invalid {k} ({v})"
                                                 break
                                             next_tuning[k] = float(v)
+                                    eff_morph = 0
+                                    if not su_err and "morph_frames" in params:
+                                        mf_val = params["morph_frames"]
+                                        if isinstance(mf_val, bool) or not isinstance(mf_val, int) or not (0 <= mf_val <= 300):
+                                            su_err = "Invalid set_shader_uniforms morph_frames (expected integer in 0..300)"
+                                        else:
+                                            eff_morph = int(mf_val)
                                     if su_err:
                                         if is_dry_run or "dry_run" in params:
                                             self.dry_run_rejected_count += 1
@@ -5452,12 +5554,23 @@ class _MockSupervisoryRpcServer:
                                             "accepted": False,
                                             "dry_run": True,
                                             **next_tuning,
+                                            "morph_frames": eff_morph,
                                         }}
                                     else:
-                                        self.shader_tuning = next_tuning
+                                        if eff_morph == 0:
+                                            self.shader_tuning = next_tuning
+                                            self.shader_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                        else:
+                                            self.shader_morph = {
+                                                "active": True,
+                                                "remaining_frames": eff_morph,
+                                                "total_frames": eff_morph,
+                                                "progress_pct": 0.0,
+                                            }
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "accepted": True,
                                             **next_tuning,
+                                            "morph_frames": eff_morph,
                                         }}
                             elif method in ("trigger_weather", "set_weather"):
                                 if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
@@ -10346,6 +10459,99 @@ class QtSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn("scratch_hw=0.0%", sw.arena_budget_label.text())
             self.assertIn("match_peak=0/1048576 B", sw.arena_budget_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint8_wave_c_stage_cache_hot_reload_morph_frames_and_ambient_rig_ui(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Original mode lockout on morph_frames + daylight neutral shader_morph/ambient_rig
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("polls=5", sw.hot_reload_telemetry_label.text())
+            self.assertIn("reloads=1", sw.hot_reload_telemetry_label.text())
+            self.assertIn("StageCache: populated=3 hits=2 misses=1 switches=1 active=1", sw.hot_reload_telemetry_label.text())
+            self.assertIn("ShaderMorph: active=false rem=0/0 (0.0%)", sw.shader_morph_label.text())
+            self.assertIn("AmbientRig: daylight (floodlights=0, intensity=1.00)", sw.shader_morph_label.text())
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx_orig:
+                sw.client.set_shader_uniforms(bloom_boost=0.8, morph_frames=30)
+            self.assertEqual(ctx_orig.exception.code, -32001)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.morph_frames_spin.value(), 0)
+            self.assertEqual(sw.shader_morph_label.text(), "ShaderMorph & AmbientRig: -")
+            srv_orig.close()
+
+        # Rebirth mode: stage_cache + hot_reload polls/reloads + morph_frames dry_run/validation/live + ambient_rig
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            sw.refresh_scene_inspector(force_manifest=True)
+            self.app.processEvents()
+            ecs_txt = sw.ecs_inspector_label.text()
+            self.assertIn("StageCache: populated=3 hits=2 misses=1 switches=1 active=1", ecs_txt)
+            self.assertIn("Morph: active=false", ecs_txt)
+            self.assertIn("Rig: daylight", ecs_txt)
+
+            # Invalid morph_frames -> -32602 without mutation
+            for bad_mf in (-1, 301, True):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    sw.client.call(
+                        "set_shader_uniforms",
+                        {"bloom_boost": 0.9, "morph_frames": bad_mf, "dry_run": True},
+                    )
+                self.assertEqual(bad_ctx.exception.code, -32602)
+            self.assertFalse(srv.shader_morph["active"])
+
+            # Valid dry_run=True -> ok/dry_run=True without activating shader_morph
+            sw.bloom_boost_spin.setValue(1.1)
+            sw.morph_frames_spin.setValue(45)
+            dr_res = sw.apply_shader_uniforms(dry_run=True)
+            self.assertIsNotNone(dr_res)
+            self.assertTrue(dr_res["dry_run"])
+            self.assertEqual(dr_res["morph_frames"], 45)
+            self.assertFalse(srv.shader_morph["active"])
+
+            # Live morph_frames -> shader_morph active rem=45/45
+            live_res = sw.apply_shader_uniforms()
+            self.assertIsNotNone(live_res)
+            self.assertTrue(live_res["accepted"])
+            self.assertEqual(live_res["morph_frames"], 45)
+            self.app.processEvents()
+            self.assertIn("ShaderMorph: active=true rem=45/45 (0.0%)", sw.shader_morph_label.text())
+
+            # Weather preset -> ambient_rig updates deterministically
+            sw.trigger_weather_preset("dusk_floodlights")
+            sw.refresh_scene_inspector()
+            self.app.processEvents()
+            self.assertIn("AmbientRig: floodlight_night (floodlights=4, intensity=0.72)", sw.shader_morph_label.text())
+            self.assertIn("Rig: floodlight_night", sw.ecs_inspector_label.text())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
