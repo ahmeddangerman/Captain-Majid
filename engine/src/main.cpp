@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--defender-outcome-batch") return research_batch("defenderoutcome");
     if (argc == 2 && std::string(argv[1]) == "--field-interruption-batch") return research_batch("fieldinterruption");
     if (argc == 2 && std::string(argv[1]) == "--rebound-boundary-batch") return research_batch("reboundboundary");
+    if (argc == 2 && std::string(argv[1]) == "--sub-eligibility-batch") return research_batch("subeligibility");
     if (argc == 2 && std::string(argv[1]) == "--ball-recovery-batch") return research_batch("ballrecovery");
     if (argc == 2 && std::string(argv[1]) == "--defender-selection-batch") return research_batch("defenderselection");
     if (argc == 2 && std::string(argv[1]) == "--field-defender-preparation-batch") return research_batch("defenderprep");

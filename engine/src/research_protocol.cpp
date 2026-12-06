@@ -14,6 +14,7 @@
 #include "captain/match_clock.hpp"
 #include "captain/field_interruption.hpp"
 #include "captain/keeper_outcome_session.hpp"
+#include "captain/classic_agy_tactics.hpp"
 
 #include <array>
 #include <charconv>
@@ -430,6 +431,85 @@ bool research_output(const std::string& command, std::istringstream& stream, std
         return true;
     }
     if (command == "defender") return defender_output(stream, output);
+    if (command == "subeligibility") {
+        std::array<std::uint32_t, 14> v{};
+        std::string token;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const std::uint32_t max_val = (i == 7 || i == 10) ? 65535u : 255u;
+            if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return false;
+        }
+        if (stream >> token) return false;
+
+        const auto campaign = static_cast<std::uint8_t>(v[0]);
+        const auto subs_used = static_cast<std::uint8_t>(v[1]);
+        const auto max_subs = static_cast<std::uint8_t>(v[2]);
+        const auto active_slot = static_cast<std::uint8_t>(v[3]);
+        const auto bench_index = static_cast<std::size_t>(v[4]);
+        const auto out_type = static_cast<std::uint8_t>(v[5]);
+        const auto out_lvl = static_cast<std::uint8_t>(v[6]);
+        const auto out_stam = static_cast<std::uint16_t>(v[7]);
+        const auto in_type = static_cast<std::uint8_t>(v[8]);
+        const auto in_lvl = static_cast<std::uint8_t>(v[9]);
+        const auto in_stam = static_cast<std::uint16_t>(v[10]);
+
+        auto field = std::make_unique<captain::FieldPhaseState>();
+        auto bench = std::make_unique<captain::ClassicBenchState>();
+        bench->campaign = campaign;
+        bench->substitutions_used = subs_used;
+        bench->max_substitutions = max_subs;
+        std::array<bool, 35> reserved{};
+        const auto mark = [&](std::uint8_t t) {
+            if (t > 0u && t < 35u) reserved[t] = true;
+        };
+        mark(out_type);
+        mark(in_type);
+        for (std::size_t i = 11; i < 14; ++i) {
+            if (v[i] > 0u) {
+                const auto st = static_cast<std::uint8_t>(v[i]);
+                mark(st);
+                bench->subbed_out_types.push_back(st);
+            }
+        }
+        std::uint8_t next_unused = 1u;
+        const auto alloc_unused = [&]() -> std::uint8_t {
+            while (next_unused < 35u && reserved[next_unused]) ++next_unused;
+            if (next_unused < 35u) {
+                reserved[next_unused] = true;
+                return next_unused++;
+            }
+            return 34u;
+        };
+        for (std::size_t slot = 0; slot < 11u; ++slot) {
+            if (slot == active_slot) {
+                field->roster[slot] = {out_type, out_lvl, out_stam};
+            } else {
+                field->roster[slot] = {alloc_unused(), 1u, 300u};
+            }
+        }
+        for (std::size_t idx = 0; idx < captain::kClassicBenchSlotCount; ++idx) {
+            if (idx == bench_index) {
+                bench->slots[idx] = {in_type, in_lvl, in_stam};
+            } else {
+                bench->slots[idx] = {alloc_unused(), 1u, 250u};
+            }
+        }
+        const bool eligible = captain::is_classic_bench_slot_eligible(*bench, active_slot, bench_index);
+        try {
+            const auto res = captain::substitute_classic_bench_player(*field, *bench, active_slot, bench_index);
+            output = format_fields(std::array<unsigned, 7>{
+                eligible ? 1u : 0u,
+                1u,
+                res.field.roster[active_slot].type,
+                res.field.roster[active_slot].stamina,
+                res.bench.slots[bench_index].type,
+                res.bench.slots[bench_index].stamina,
+                res.bench.substitutions_used});
+        } catch (const std::invalid_argument&) {
+            output = format_fields(std::array<unsigned, 7>{
+                eligible ? 1u : 0u, 0u, 0u, 0u, 0u, 0u, 0u});
+        }
+        return true;
+    }
     if (command == "skill") {
         std::array<std::uint32_t, 3> v{};
         if (!read_fields(stream, v)) return false;
