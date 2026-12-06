@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 8–12 / 33-Gate Verified Swarm Checkpoint (`803c05d`..`a5d46bc`)
+
+Advanced all 4 `/swarm` tracks cleanly on branch `work` through `a5d46bc`:
+- **Vanilla Classic Core (`0e3db64`, `7d0431f`, `9fb9de0`, `0e62b65`, `b4aef69`, `6a8b43d`)**: Fixed general `action=4/5` handoff, `result==3` `$043C` subtype preservation, and inactive `$0625` normalization; shipped `check_collisions_and_stuns_original.py`, `check_stamina_and_fatigue_original.py`, `check_penalty_and_campaign_original.py`, `check_special_combos_original.py`, `check_movement_and_intercept_original.py`, and `check_shot_and_duel_timings_original.py` (`14.45M–18.76M`-step Policy `0..13` soaks across all `34` stages with `0` stops, `0` legacy hits, `0` stalls).
+- **Classic Hosts & UX (`2619a30`..`04da8c0`)**: Shipped Boundary Restart Bezier/ring selector, Pause Menu overlay, Story Intermission cards, Tactics/Subs drawer, Post-Match Result/XP & cup stepper, Title/Mode comparison cards, Replay Theater & Save Browser RTL cards, and Live Carrier Stamina Pill + stacked Boss/Weather/Shader toast across EN/AR(RTL)/JA (`6/6` `sw` Original `--render-check` byte parity; `[GPU_GL33_PASS]`).
+- **C++17 Engine Foundations (`9b365d4`..`1540ed9`)**: Added POD & `<= 8 KiB` stack `static_assert`s, `stadium_golden_hour.glsl` (`3` showcase shaders), parameterized `trigger_emitter` overrides, universal `dry_run` preview, `min_frame`/`max_frame`/`kind` Replay FX filtering, bounded `set_shader_uniforms` + `while`/`do` sandbox loop blocking, atomic multi-pack reload rollback, and deterministic `pool_eviction_count` + camera clamping (`allocs=0` in `/MD` & `/MDd`).
+- **Creator Studio & QA (`a68f086`, `0c414af`, `a5d46bc`, `9f87a21`)**: Added Dry-Run Shader validator, incremental Replay FX delta pull, emitter override spinboxes, `Dry-Run FX` toggle, Shader Tuning + Replay filter controls (`window.tabs.count() == 7`), hardened `test_rebirth_editor.py` preview stop sleep, and wired **Gates 30–33** into `verify_all_offline.py` & `test_offline_studio_integrity.py`.
+- **Full Milestone Verification (`a5d46bc`)**: Release **`221/221` PASS (`77.16s`)**, Debug **`221/221` PASS**, `verify_all_offline.py --skip-ctest` **`32/32` non-CTest gates (`33/33` total gates) PASS (`1292.75s`)**, live `check_movement_and_intercept_original.py` (`15.77s`) & `check_shot_and_duel_timings_original.py` (`6.61s`) PASS, portable bundle `..\Captain-Majid-analysis\portable-release-20261206-sprint10` **`valid=True files=33 errors=0`**. Unmeasured overall progress; next: cherry-pick audited `f68d0b1`, `20ddf04`, `475a905`, `1f6d374`, `d690c5d` and keep rolling incoming Wave 7D/12D/5D/10D deliverables. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-06 - Sprint 7 / Early Sprint 8 Verified 29-Gate Swarm Checkpoint (`3cef211`..`1b95157`)
 
 Advanced all 4 `/swarm` tracks cleanly on branch `work` through `1b95157`:
