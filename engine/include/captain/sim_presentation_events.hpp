@@ -13,6 +13,7 @@
 namespace captain {
 
 struct RenderDofBloomSpec;
+struct RenderColorGradeSpec;
 
 inline constexpr float kClassicPitchWidthPx = 256.0f;
 inline constexpr float kClassicPitchHeightPx = 240.0f;
@@ -155,25 +156,26 @@ inline constexpr std::uint8_t kReplayFxBossArchetypeNone = 0xFFu;
 
 bool is_major_sim_presentation_event(SimPresentationEventKind kind) noexcept;
 
+inline constexpr std::uint64_t kDefaultReplayFxPackLo =
+    (500ULL << 20) | (500ULL << 40) | (1000ULL << 50);
+inline constexpr std::uint64_t kDefaultReplayFxPackHi =
+    780ULL | (150ULL << 10) | (1000ULL << 30) | (1000ULL << 40) | (1000ULL << 50);
+inline constexpr std::uint32_t kDefaultReplayFxPackExt =
+    500u | (500u << 10u) | (150u << 20u);
+
 struct ReplayFxKeyframe {
     std::uint64_t step_sequence = 0u;
+    std::uint64_t fx_pack_lo = kDefaultReplayFxPackLo;
+    std::uint64_t fx_pack_hi = kDefaultReplayFxPackHi;
+    std::uint32_t fx_pack_ext = kDefaultReplayFxPackExt;
     float hd2d_pitch_tilt_deg = 0.0f;
     float hd2d_dof_strength = 0.0f;
     float hd2d_ground_shadow_strength = 0.0f;
     std::uint16_t period_progress_q100 = 0u;
     std::int16_t wind_x_q100 = 0;
-    std::uint16_t camera_trauma_q10k = 0u;
     std::uint16_t ball_x_q100 = 12800u;
     std::uint16_t ball_y_q100 = 12000u;
-    std::uint16_t hd2d_shadow_softness_q10k = 0u;
-    std::uint16_t hd2d_ambient_contrast_q10k = 10000u;
-    std::uint16_t sprite_rim_intensity_q10k = 0u;
-    std::uint16_t sprite_rim_thickness_q100 = 150u;
     std::uint16_t sprite_rim_angle_cdeg = 4500u;
-    std::uint16_t hd2d_focal_y_q10k = 5000u;
-    std::uint16_t hd2d_focal_band_q10k = 10000u;
-    std::uint16_t bloom_threshold_q10k = 7800u;
-    std::uint16_t bloom_knee_q10k = 1500u;
     std::uint8_t weather_kind_id = 0u;
     std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
     std::uint8_t reason_mask = 0u;
@@ -188,7 +190,7 @@ struct ReplayFxKeyframe {
         return static_cast<float>(wind_x_q100) / 100.0f;
     }
     float camera_trauma() const noexcept {
-        return static_cast<float>(camera_trauma_q10k) / 10000.0f;
+        return static_cast<float>(fx_pack_lo & 0x3FFULL) / 1000.0f;
     }
     float ball_x() const noexcept {
         return static_cast<float>(ball_x_q100) / 100.0f;
@@ -197,31 +199,49 @@ struct ReplayFxKeyframe {
         return static_cast<float>(ball_y_q100) / 100.0f;
     }
     float shadow_softness() const noexcept {
-        return static_cast<float>(hd2d_shadow_softness_q10k) / 10000.0f;
+        return static_cast<float>((fx_pack_lo >> 10) & 0x3FFULL) / 1000.0f;
     }
     float ambient_contrast() const noexcept {
-        return static_cast<float>(hd2d_ambient_contrast_q10k) / 10000.0f;
+        return 0.5f + static_cast<float>((fx_pack_lo >> 20) & 0x3FFULL) / 1000.0f;
     }
     float sprite_rim_intensity() const noexcept {
-        return static_cast<float>(sprite_rim_intensity_q10k) / 10000.0f;
+        return static_cast<float>((fx_pack_lo >> 30) & 0x3FFULL) / 1000.0f;
     }
     float sprite_rim_thickness_px() const noexcept {
-        return static_cast<float>(sprite_rim_thickness_q100) / 100.0f;
+        return static_cast<float>((fx_pack_ext >> 20) & 0x1FFu) / 100.0f;
     }
     float sprite_rim_angle_deg() const noexcept {
         return static_cast<float>(sprite_rim_angle_cdeg) / 100.0f;
     }
     float focal_y() const noexcept {
-        return static_cast<float>(hd2d_focal_y_q10k) / 10000.0f;
+        return static_cast<float>((fx_pack_lo >> 40) & 0x3FFULL) / 1000.0f;
     }
     float focal_band() const noexcept {
-        return static_cast<float>(hd2d_focal_band_q10k) / 10000.0f;
+        return static_cast<float>((fx_pack_lo >> 50) & 0x3FFULL) / 1000.0f;
     }
     float bloom_threshold() const noexcept {
-        return static_cast<float>(bloom_threshold_q10k) / 10000.0f;
+        return static_cast<float>(fx_pack_hi & 0x3FFULL) / 1000.0f;
     }
     float bloom_knee() const noexcept {
-        return static_cast<float>(bloom_knee_q10k) / 10000.0f;
+        return static_cast<float>((fx_pack_hi >> 10) & 0x3FFULL) / 1000.0f;
+    }
+    float vignette_strength() const noexcept {
+        return static_cast<float>((fx_pack_hi >> 20) & 0x3FFULL) / 1000.0f;
+    }
+    float shadow_tint_r() const noexcept {
+        return static_cast<float>((fx_pack_hi >> 30) & 0x3FFULL) / 1000.0f;
+    }
+    float shadow_tint_g() const noexcept {
+        return static_cast<float>((fx_pack_hi >> 40) & 0x3FFULL) / 1000.0f;
+    }
+    float shadow_tint_b() const noexcept {
+        return static_cast<float>((fx_pack_hi >> 50) & 0x3FFULL) / 1000.0f;
+    }
+    float saturation() const noexcept {
+        return static_cast<float>(fx_pack_ext & 0x3FFu) / 500.0f;
+    }
+    float contrast() const noexcept {
+        return 0.5f + static_cast<float>((fx_pack_ext >> 10) & 0x3FFu) / 1000.0f;
     }
 };
 
@@ -284,7 +304,8 @@ public:
     bool record_if_triggered(
         const ReplayFxObserveInputs& inputs,
         bool allow_rebirth_fx,
-        const RenderDofBloomSpec* opt_dof_bloom = nullptr) noexcept;
+        const RenderDofBloomSpec* opt_dof_bloom = nullptr,
+        const RenderColorGradeSpec* opt_color_grade = nullptr) noexcept;
 
     std::size_t keyframe_count() const noexcept { return ring_count_; }
     std::uint64_t total_recorded() const noexcept { return total_recorded_; }
@@ -315,6 +336,12 @@ private:
     std::uint16_t prev_hd2d_focal_band_q10k_ = 10000u;
     std::uint16_t prev_bloom_threshold_q10k_ = 7800u;
     std::uint16_t prev_bloom_knee_q10k_ = 1500u;
+    std::uint16_t prev_vignette_strength_q10k_ = 0u;
+    std::uint16_t prev_shadow_tint_r_q10k_ = 10000u;
+    std::uint16_t prev_shadow_tint_g_q10k_ = 10000u;
+    std::uint16_t prev_shadow_tint_b_q10k_ = 10000u;
+    std::uint16_t prev_color_saturation_q10k_ = 10000u;
+    std::uint16_t prev_color_contrast_q10k_ = 10000u;
 };
 
 std::string serialize_replay_fx_keyframes_json(

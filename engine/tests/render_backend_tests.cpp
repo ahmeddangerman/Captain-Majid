@@ -1765,6 +1765,68 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       b_low_thresh.first.r > b_hard_hi.first.r,
                     "real GPU enforces uHd2dBloomThreshold/uHd2dBloomKnee soft HDR bloom and 2D classic restore");
             }
+
+            // Sprint 18 Wave B: Live GL 3.3 Core pitch-edge vignette, shadow tint, filmic saturation & contrast.
+            {
+                auto run_s18_grade_gpu = [&](bool push_cg, const RenderColorGradeSpec& cg_spec) {
+                    scratch.begin_frame();
+                    RenderCommandList c(scratch);
+                    c.push_clear(ClassicRgbaColor{36u, 36u, 36u, 255u});
+                    if (push_cg) {
+                        c.push_color_grade(cg_spec);
+                    }
+                    c.push_rect(48, 48, 32, 32, ClassicRgbaColor{235u, 235u, 235u, 255u}, true, false);
+                    c.push_rect(48, 86, 32, 16, ClassicRgbaColor{30u, 128u, 48u, 255u}, true, false);
+                    check(gpu.execute(c) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 18 B color grade scene");
+                    struct GradeRes {
+                        ClassicRgbaColor corner;
+                        ClassicRgbaColor center;
+                        ClassicRgbaColor shadow_px;
+                        ClassicRgbaColor green_px;
+                        std::vector<std::uint8_t> pixels;
+                    } out{
+                        gpu.present_surface()->get_pixel(4, 4),
+                        gpu.present_surface()->get_pixel(64, 64),
+                        gpu.present_surface()->get_pixel(20, 64),
+                        gpu.present_surface()->get_pixel(64, 92),
+                        gpu.present_surface()->pixels
+                    };
+                    scratch.end_frame();
+                    return out;
+                };
+
+                const auto g_flat = run_s18_grade_gpu(false, RenderColorGradeSpec{});
+                const auto g_neutral = run_s18_grade_gpu(true, RenderColorGradeSpec{});
+                RenderColorGradeSpec vig_cg{};
+                vig_cg.vignette_strength = 0.65f;
+                const auto g_vig = run_s18_grade_gpu(true, vig_cg);
+                RenderColorGradeSpec tint_cg{};
+                tint_cg.shadow_tint_r = 0.30f;
+                tint_cg.shadow_tint_g = 0.55f;
+                tint_cg.shadow_tint_b = 1.00f;
+                const auto g_tint = run_s18_grade_gpu(true, tint_cg);
+                RenderColorGradeSpec mono_cg{};
+                mono_cg.saturation = 0.0f;
+                const auto g_mono = run_s18_grade_gpu(true, mono_cg);
+                RenderColorGradeSpec vivid_cg{};
+                vivid_cg.saturation = 1.70f;
+                vivid_cg.contrast = 1.38f;
+                const auto g_vivid = run_s18_grade_gpu(true, vivid_cg);
+                const auto g_restore = run_s18_grade_gpu(false, RenderColorGradeSpec{});
+
+                check(g_neutral.pixels == g_flat.pixels &&
+                      g_restore.pixels == g_flat.pixels &&
+                      g_vig.corner.g < g_flat.corner.g &&
+                      g_vig.center.g == g_flat.center.g &&
+                      g_tint.shadow_px.b > g_tint.shadow_px.r &&
+                      g_tint.center.r == g_flat.center.r &&
+                      std::abs(static_cast<int>(g_mono.green_px.r) - static_cast<int>(g_mono.green_px.g)) <= 1 &&
+                      std::abs(static_cast<int>(g_mono.green_px.g) - static_cast<int>(g_mono.green_px.b)) <= 1 &&
+                      g_vivid.green_px.g > g_mono.green_px.g &&
+                      g_vivid.shadow_px.r < g_flat.shadow_px.r,
+                    "real GPU enforces uHd2dGradeVignette, uHd2dShadowTint, filmic uHd2dGradeSaturation, and uHd2dGradeContrast cleanly");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -2635,6 +2697,83 @@ void test_sprint18_wave_a_dof_bloom_dual_backend_parity() {
     }
 }
 
+void test_sprint18_wave_b_color_grade_dual_backend_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 18 B SW and GL33 fallback backends initialize cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    for (IRenderBackend* be : {static_cast<IRenderBackend*>(sw.get()), static_cast<IRenderBackend*>(gl_fallback.get())}) {
+        auto eval_grade = [&](bool push_cg, const RenderColorGradeSpec& cg_spec) {
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{36u, 36u, 36u, 255u});
+            if (push_cg) {
+                c.push_color_grade(cg_spec);
+            }
+            c.push_rect(48, 48, 32, 32, ClassicRgbaColor{235u, 235u, 235u, 255u}, true, false);
+            c.push_rect(48, 86, 32, 16, ClassicRgbaColor{30u, 128u, 48u, 255u}, true, false);
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 18 B backend renders color grade frame");
+            struct GradeSamples {
+                ClassicRgbaColor corner;
+                ClassicRgbaColor center;
+                ClassicRgbaColor shadow_px;
+                ClassicRgbaColor green_px;
+                std::vector<std::uint8_t> pixels;
+            } out{
+                be->present_surface()->get_pixel(4, 4),
+                be->present_surface()->get_pixel(64, 64),
+                be->present_surface()->get_pixel(20, 64),
+                be->present_surface()->get_pixel(64, 92),
+                be->present_surface()->pixels
+            };
+            scratch.end_frame();
+            return out;
+        };
+
+        const auto g_flat = eval_grade(false, RenderColorGradeSpec{});
+        const auto g_neutral = eval_grade(true, RenderColorGradeSpec{});
+
+        RenderColorGradeSpec vig_cg{};
+        vig_cg.vignette_strength = 0.65f;
+        const auto g_vig = eval_grade(true, vig_cg);
+        check(std::abs(be->last_color_grade().vignette_strength - 0.65f) < 1e-4f,
+            "Sprint 18 B backend tracks last_color_grade()");
+
+        RenderColorGradeSpec tint_cg{};
+        tint_cg.shadow_tint_r = 0.30f;
+        tint_cg.shadow_tint_g = 0.55f;
+        tint_cg.shadow_tint_b = 1.00f;
+        const auto g_tint = eval_grade(true, tint_cg);
+
+        RenderColorGradeSpec mono_cg{};
+        mono_cg.saturation = 0.0f;
+        const auto g_mono = eval_grade(true, mono_cg);
+
+        RenderColorGradeSpec vivid_cg{};
+        vivid_cg.saturation = 1.70f;
+        vivid_cg.contrast = 1.38f;
+        const auto g_vivid = eval_grade(true, vivid_cg);
+
+        const auto g_restore = eval_grade(true, RenderColorGradeSpec{});
+        check(g_neutral.pixels == g_flat.pixels &&
+              g_restore.pixels == g_flat.pixels &&
+              !is_color_grade_active(be->last_color_grade()) &&
+              g_vig.corner.g < g_flat.corner.g &&
+              g_vig.center.g == g_flat.center.g &&
+              g_tint.shadow_px.b > g_tint.shadow_px.r &&
+              g_tint.center.r == g_flat.center.r &&
+              std::abs(static_cast<int>(g_mono.green_px.r) - static_cast<int>(g_mono.green_px.g)) <= 1 &&
+              std::abs(static_cast<int>(g_mono.green_px.g) - static_cast<int>(g_mono.green_px.b)) <= 1 &&
+              g_vivid.green_px.g > g_mono.green_px.g &&
+              g_vivid.shadow_px.r < g_flat.shadow_px.r,
+            "Sprint 18 B SW and GL33 fallback enforce vignette, shadow tint, filmic saturation, contrast, and 2D restore");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2655,6 +2794,7 @@ int main() {
         test_sprint17_wave_b_sprite_rim_sw_and_gl33_parity();
         test_sprint17_wave_d_lookdev_dual_backend_snapshot_parity();
         test_sprint18_wave_a_dof_bloom_dual_backend_parity();
+        test_sprint18_wave_b_color_grade_dual_backend_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

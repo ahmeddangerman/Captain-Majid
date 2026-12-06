@@ -643,12 +643,19 @@ void MatchReplayFxRecorder::reset() noexcept {
     prev_hd2d_focal_band_q10k_ = 10000u;
     prev_bloom_threshold_q10k_ = 7800u;
     prev_bloom_knee_q10k_ = 1500u;
+    prev_vignette_strength_q10k_ = 0u;
+    prev_shadow_tint_r_q10k_ = 10000u;
+    prev_shadow_tint_g_q10k_ = 10000u;
+    prev_shadow_tint_b_q10k_ = 10000u;
+    prev_color_saturation_q10k_ = 10000u;
+    prev_color_contrast_q10k_ = 10000u;
 }
 
 bool MatchReplayFxRecorder::record_if_triggered(
     const ReplayFxObserveInputs& inputs,
     bool allow_rebirth_fx,
-    const RenderDofBloomSpec* opt_dof_bloom) noexcept {
+    const RenderDofBloomSpec* opt_dof_bloom,
+    const RenderColorGradeSpec* opt_color_grade) noexcept {
     if (!allow_rebirth_fx) {
         return false;
     }
@@ -685,6 +692,21 @@ bool MatchReplayFxRecorder::record_if_triggered(
         clean_db.bloom_threshold, kHd2dMinBloomThreshold, kHd2dMaxBloomThreshold);
     const std::uint16_t safe_bloom_knee_q10k =
         encode_replay_fx_q10k(clean_db.bloom_knee, kHd2dMinBloomKnee, kHd2dMaxBloomKnee);
+    const RenderColorGradeSpec clean_cg = (opt_color_grade != nullptr)
+        ? sanitize_render_color_grade(*opt_color_grade)
+        : RenderColorGradeSpec{};
+    const std::uint16_t safe_vig_q10k = encode_replay_fx_q10k(
+        clean_cg.vignette_strength, kHd2dMinColorGradeVignette, kHd2dMaxColorGradeVignette);
+    const std::uint16_t safe_tint_r_q10k =
+        encode_replay_fx_q10k(clean_cg.shadow_tint_r, kHd2dMinShadowTint, kHd2dMaxShadowTint);
+    const std::uint16_t safe_tint_g_q10k =
+        encode_replay_fx_q10k(clean_cg.shadow_tint_g, kHd2dMinShadowTint, kHd2dMaxShadowTint);
+    const std::uint16_t safe_tint_b_q10k =
+        encode_replay_fx_q10k(clean_cg.shadow_tint_b, kHd2dMinShadowTint, kHd2dMaxShadowTint);
+    const std::uint16_t safe_cg_sat_q10k = encode_replay_fx_q10k(
+        clean_cg.saturation, kHd2dMinColorGradeSaturation, kHd2dMaxColorGradeSaturation);
+    const std::uint16_t safe_cg_con_q10k = encode_replay_fx_q10k(
+        clean_cg.contrast, kHd2dMinColorGradeContrast, kHd2dMaxColorGradeContrast);
 
     auto qdiff = [](std::uint16_t a, std::uint16_t b) noexcept -> std::uint16_t {
         return (a >= b) ? static_cast<std::uint16_t>(a - b) : static_cast<std::uint16_t>(b - a);
@@ -705,7 +727,13 @@ bool MatchReplayFxRecorder::record_if_triggered(
             safe_focal_y_q10k != 5000u ||
             safe_focal_band_q10k != 10000u ||
             safe_bloom_thresh_q10k != 7800u ||
-            safe_bloom_knee_q10k != 1500u) {
+            safe_bloom_knee_q10k != 1500u ||
+            safe_vig_q10k > 1u ||
+            safe_tint_r_q10k != 10000u ||
+            safe_tint_g_q10k != 10000u ||
+            safe_tint_b_q10k != 10000u ||
+            safe_cg_sat_q10k != 10000u ||
+            safe_cg_con_q10k != 10000u) {
             reason |= kReplayFxReasonHd2dCameraChange;
         }
     } else {
@@ -733,6 +761,12 @@ bool MatchReplayFxRecorder::record_if_triggered(
             qdiff(safe_focal_band_q10k, prev_hd2d_focal_band_q10k_) > 50u ||
             qdiff(safe_bloom_thresh_q10k, prev_bloom_threshold_q10k_) > 50u ||
             qdiff(safe_bloom_knee_q10k, prev_bloom_knee_q10k_) > 50u ||
+            qdiff(safe_vig_q10k, prev_vignette_strength_q10k_) > 50u ||
+            qdiff(safe_tint_r_q10k, prev_shadow_tint_r_q10k_) > 50u ||
+            qdiff(safe_tint_g_q10k, prev_shadow_tint_g_q10k_) > 50u ||
+            qdiff(safe_tint_b_q10k, prev_shadow_tint_b_q10k_) > 50u ||
+            qdiff(safe_cg_sat_q10k, prev_color_saturation_q10k_) > 50u ||
+            qdiff(safe_cg_con_q10k, prev_color_contrast_q10k_) > 50u ||
             rim_active_or_changed) {
             reason |= kReplayFxReasonHd2dCameraChange;
         }
@@ -762,6 +796,12 @@ bool MatchReplayFxRecorder::record_if_triggered(
     prev_hd2d_focal_band_q10k_ = safe_focal_band_q10k;
     prev_bloom_threshold_q10k_ = safe_bloom_thresh_q10k;
     prev_bloom_knee_q10k_ = safe_bloom_knee_q10k;
+    prev_vignette_strength_q10k_ = safe_vig_q10k;
+    prev_shadow_tint_r_q10k_ = safe_tint_r_q10k;
+    prev_shadow_tint_g_q10k_ = safe_tint_g_q10k;
+    prev_shadow_tint_b_q10k_ = safe_tint_b_q10k;
+    prev_color_saturation_q10k_ = safe_cg_sat_q10k;
+    prev_color_contrast_q10k_ = safe_cg_con_q10k;
 
     if (reason == 0u) {
         return false;
@@ -771,29 +811,46 @@ bool MatchReplayFxRecorder::record_if_triggered(
         ? std::clamp(inputs.wind_x, -320.0f, 320.0f)
         : 0.0f;
     const long wind_scaled = std::lround(safe_wind_x * 100.0f);
+    const std::uint16_t safe_trauma_q10k = encode_replay_fx_q10k(
+        clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f), 0.0f, 1.0f);
+    auto q10k_to_u10 = [](std::uint16_t v_q10k) noexcept -> std::uint64_t {
+        return static_cast<std::uint64_t>(
+            std::min<std::uint32_t>((static_cast<std::uint32_t>(v_q10k) + 5u) / 10u, 1000u));
+    };
     ReplayFxKeyframe kf{};
     kf.step_sequence = inputs.step_sequence;
+    kf.fx_pack_lo =
+        q10k_to_u10(safe_trauma_q10k) |
+        (q10k_to_u10(safe_soft_q10k) << 10) |
+        (q10k_to_u10(static_cast<std::uint16_t>(safe_contrast_q10k - 5000u)) << 20) |
+        (q10k_to_u10(safe_rim_int_q10k) << 30) |
+        (q10k_to_u10(safe_focal_y_q10k) << 40) |
+        (q10k_to_u10(safe_focal_band_q10k) << 50);
+    kf.fx_pack_hi =
+        q10k_to_u10(safe_bloom_thresh_q10k) |
+        (q10k_to_u10(safe_bloom_knee_q10k) << 10) |
+        (q10k_to_u10(safe_vig_q10k) << 20) |
+        (q10k_to_u10(safe_tint_r_q10k) << 30) |
+        (q10k_to_u10(safe_tint_g_q10k) << 40) |
+        (q10k_to_u10(safe_tint_b_q10k) << 50);
+    const std::uint32_t sat_q500 =
+        std::min<std::uint32_t>((static_cast<std::uint32_t>(safe_cg_sat_q10k) + 10u) / 20u, 1000u);
+    const std::uint32_t con_q1000 =
+        static_cast<std::uint32_t>(q10k_to_u10(static_cast<std::uint16_t>(safe_cg_con_q10k - 5000u)));
+    const std::uint32_t thick_u9 =
+        static_cast<std::uint32_t>(std::min<std::uint16_t>(safe_rim_thick_q100, 400u));
+    kf.fx_pack_ext = sat_q500 | (con_q1000 << 10u) | (thick_u9 << 20u);
+    kf.hd2d_pitch_tilt_deg = safe_tilt;
+    kf.hd2d_dof_strength = safe_dof;
+    kf.hd2d_ground_shadow_strength = safe_shadow;
     kf.period_progress_q100 = encode_replay_fx_q100(inputs.period_progress_pct, 0.0f, 100.0f);
     kf.wind_x_q100 = static_cast<std::int16_t>(
         wind_scaled < -32767l ? -32767l : (wind_scaled > 32767l ? 32767l : wind_scaled));
-    kf.camera_trauma_q10k = encode_replay_fx_q10k(
-        clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f), 0.0f, 1.0f);
     kf.ball_x_q100 = encode_replay_fx_q100(
         std::isfinite(inputs.ball_x) ? inputs.ball_x : 128.0f, 0.0f, 650.0f);
     kf.ball_y_q100 = encode_replay_fx_q100(
         std::isfinite(inputs.ball_y) ? inputs.ball_y : 120.0f, 0.0f, 650.0f);
-    kf.hd2d_pitch_tilt_deg = safe_tilt;
-    kf.hd2d_dof_strength = safe_dof;
-    kf.hd2d_ground_shadow_strength = safe_shadow;
-    kf.hd2d_shadow_softness_q10k = safe_soft_q10k;
-    kf.hd2d_ambient_contrast_q10k = safe_contrast_q10k;
-    kf.sprite_rim_intensity_q10k = safe_rim_int_q10k;
-    kf.sprite_rim_thickness_q100 = safe_rim_thick_q100;
     kf.sprite_rim_angle_cdeg = safe_rim_ang_cdeg;
-    kf.hd2d_focal_y_q10k = safe_focal_y_q10k;
-    kf.hd2d_focal_band_q10k = safe_focal_band_q10k;
-    kf.bloom_threshold_q10k = safe_bloom_thresh_q10k;
-    kf.bloom_knee_q10k = safe_bloom_knee_q10k;
     kf.weather_kind_id = inputs.weather_kind_id;
     kf.boss_archetype_id =
         inputs.boss_moment_triggered ? inputs.boss_archetype_id : kReplayFxBossArchetypeNone;
@@ -922,6 +979,12 @@ std::string serialize_replay_fx_keyframes_json_filtered(
         out += ",\"hd2d_focal_band\":" + fmt_float(kf.focal_band());
         out += ",\"bloom_threshold\":" + fmt_float(kf.bloom_threshold());
         out += ",\"bloom_knee\":" + fmt_float(kf.bloom_knee());
+        out += ",\"hd2d_vignette_strength\":" + fmt_float(kf.vignette_strength());
+        out += ",\"hd2d_shadow_tint_r\":" + fmt_float(kf.shadow_tint_r());
+        out += ",\"hd2d_shadow_tint_g\":" + fmt_float(kf.shadow_tint_g());
+        out += ",\"hd2d_shadow_tint_b\":" + fmt_float(kf.shadow_tint_b());
+        out += ",\"hd2d_color_saturation\":" + fmt_float(kf.saturation());
+        out += ",\"hd2d_color_contrast\":" + fmt_float(kf.contrast());
         out += ",\"reasons\":[";
         bool first_reason = true;
         const auto append_reason = [&](std::uint8_t flag, std::string_view label) {

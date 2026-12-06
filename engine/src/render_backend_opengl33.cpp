@@ -384,7 +384,11 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform float uHd2dFocalY = 0.50;\n"
             "uniform float uHd2dFocalBand = 1.00;\n"
             "uniform float uHd2dBloomThreshold = 0.78;\n"
-            "uniform float uHd2dBloomKnee = 0.15;\n\n"
+            "uniform float uHd2dBloomKnee = 0.15;\n"
+            "uniform float uHd2dGradeVignette = 0.0;\n"
+            "uniform vec3 uHd2dShadowTint = vec3(1.0, 1.0, 1.0);\n"
+            "uniform float uHd2dGradeSaturation = 1.0;\n"
+            "uniform float uHd2dGradeContrast = 1.0;\n\n"
             "vec3 evalSoftBloomTap(vec3 c, float thresh, float knee) {\n"
             "    float br = max(c.r, max(c.g, c.b));\n"
             "    float soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);\n"
@@ -451,6 +455,28 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "        vec3 b3 = evalSoftBloomTap(texture(uTexture, clamp(crispUv - vec2(0.0, texel.y), 0.0, 1.0)).rgb, bThresh, bKnee);\n"
             "        vec3 halo = 0.25 * (b0 + b1 + b2 + b3);\n"
             "        col = clamp(col + halo * (effBloom * 0.35), 0.0, 1.0);\n"
+            "    }\n"
+            "    if (any(greaterThan(abs(uHd2dShadowTint - vec3(1.0)), vec3(0.0001)))) {\n"
+            "        float gradeLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+            "        float shadowW = smoothstep(0.72, 0.05, gradeLuma);\n"
+            "        col = mix(col, col * clamp(uHd2dShadowTint, 0.0, 1.0), shadowW * 0.72);\n"
+            "    }\n"
+            "    if (abs(uHd2dGradeSaturation - 1.0) > 0.0001) {\n"
+            "        float sat = clamp(uHd2dGradeSaturation, 0.0, 2.0);\n"
+            "        float satLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+            "        float curChroma = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));\n"
+            "        float satGain = (sat >= 1.0) ? (1.0 + (sat - 1.0) * (1.0 - 0.35 * curChroma)) : sat;\n"
+            "        col = clamp(vec3(satLuma) + (col - vec3(satLuma)) * satGain, 0.0, 1.0);\n"
+            "    }\n"
+            "    if (abs(uHd2dGradeContrast - 1.0) > 0.0001) {\n"
+            "        float ct = clamp(uHd2dGradeContrast, 0.5, 1.5);\n"
+            "        col = clamp((col - vec3(0.5)) * ct + vec3(0.5), 0.0, 1.0);\n"
+            "    }\n"
+            "    if (uHd2dGradeVignette > 0.0001) {\n"
+            "        float vig = clamp(uHd2dGradeVignette, 0.0, 0.75);\n"
+            "        vec2 vd = uv - vec2(0.5);\n"
+            "        float r2 = clamp(dot(vd, vd) * 2.0, 0.0, 1.0);\n"
+            "        col *= clamp(1.0 - vig * smoothstep(0.18, 1.0, r2), 0.0, 1.0);\n"
             "    }\n");
     }
     const std::size_t pos_col = src.find(col_base_line);
@@ -1171,6 +1197,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     RenderPerspectiveCameraSpec perspective_cam{};
     RenderSpriteRimSpec sprite_rim{};
     RenderDofBloomSpec dof_bloom{};
+    RenderColorGradeSpec color_grade{};
     bool has_custom_uniforms = false;
     struct GpuRimSpriteBox {
         float u = 0.0f;
@@ -1202,6 +1229,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
             sprite_rim = sanitize_render_sprite_rim(cmd.sprite_rim);
         } else if (cmd.type == RenderCommandType::set_dof_bloom) {
             dof_bloom = sanitize_render_dof_bloom(cmd.dof_bloom);
+        } else if (cmd.type == RenderCommandType::set_color_grade) {
+            color_grade = sanitize_render_color_grade(cmd.color_grade);
         } else if (cmd.type == RenderCommandType::draw_sprite_quad) {
             if (rim_box_count < rim_boxes.size() && width_ > 0 && height_ > 0) {
                 const float inv_w = 1.0f / static_cast<float>(width_);
@@ -1255,6 +1284,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     last_hd2d_shadow_count_ = billboard_shadow_count;
     last_sprite_rim_ = sprite_rim;
     last_dof_bloom_ = dof_bloom;
+    last_color_grade_ = color_grade;
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);
@@ -1402,6 +1432,15 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     set_opt_f("uHd2dFocalBand", dof_bloom.focal_band);
     set_opt_f("uHd2dBloomThreshold", dof_bloom.bloom_threshold);
     set_opt_f("uHd2dBloomKnee", dof_bloom.bloom_knee);
+    set_opt_f("uHd2dGradeVignette", color_grade.vignette_strength);
+    if (gl_.glGetUniformLocation && gl_.glUniform3f) {
+        const int st_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dShadowTint");
+        if (st_loc >= 0) {
+            gl_.glUniform3f(st_loc, color_grade.shadow_tint_r, color_grade.shadow_tint_g, color_grade.shadow_tint_b);
+        }
+    }
+    set_opt_f("uHd2dGradeSaturation", color_grade.saturation);
+    set_opt_f("uHd2dGradeContrast", color_grade.contrast);
     if (gl_.glGetUniformLocation && gl_.glUniform1i) {
         const int shadow_cnt_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dShadowCount");
         if (shadow_cnt_loc >= 0) {

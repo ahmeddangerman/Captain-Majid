@@ -168,6 +168,7 @@ struct SupervisoryTelemetrySnapshot {
     std::uint32_t hd2d_shadow_count = 0u;
     RenderSpriteRimSpec sprite_rim{};
     RenderDofBloomSpec dof_bloom{};
+    RenderColorGradeSpec color_grade{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -310,6 +311,8 @@ struct SupervisoryCommand {
     RenderSpriteRimSpec sprite_rim{};
     bool has_dof_bloom = false;
     RenderDofBloomSpec dof_bloom{};
+    bool has_color_grade = false;
+    RenderColorGradeSpec color_grade{};
     bool has_look_bundle_name = false;
     std::array<char, 48> look_bundle_name{};
 };

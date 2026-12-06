@@ -1514,6 +1514,84 @@ void test_sprint18_wave_a_dof_bloom_pod_morph_and_lockout() {
         "Sprint 18 A Classic Original lockout resets RenderDofBloomSpec to neutral defaults");
 }
 
+void test_sprint18_wave_b_color_grade_pod_morph_and_lockout() {
+    static_assert(std::is_trivially_copyable<RenderColorGradeSpec>::value &&
+                      sizeof(RenderColorGradeSpec) <= 24u,
+        "RenderColorGradeSpec must remain trivially copyable and <= 24B");
+    static_assert(std::is_trivially_copyable<PackedColorGradeSpec>::value &&
+                      sizeof(PackedColorGradeSpec) <= 12u,
+        "PackedColorGradeSpec must remain trivially copyable and <= 12B");
+    static_assert(std::is_trivially_copyable<Hd2dCameraMorphState>::value &&
+                      sizeof(Hd2dCameraMorphState) <= 128u,
+        "Hd2dCameraMorphState must remain trivially copyable and <= 128B");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t baseline = PresentationEcsWorld::baseline_fx_scene_digest();
+    check(!is_color_grade_active(ecs->color_grade()) &&
+          std::abs(ecs->color_grade().vignette_strength - 0.0f) < 1e-5f &&
+          std::abs(ecs->color_grade().shadow_tint_r - 1.0f) < 1e-5f &&
+          std::abs(ecs->color_grade().shadow_tint_g - 1.0f) < 1e-5f &&
+          std::abs(ecs->color_grade().shadow_tint_b - 1.0f) < 1e-5f &&
+          std::abs(ecs->color_grade().saturation - 1.0f) < 1e-5f &&
+          std::abs(ecs->color_grade().contrast - 1.0f) < 1e-5f &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 B neutral RenderColorGradeSpec matches baseline FX digest");
+
+    RenderColorGradeSpec cg{};
+    cg.vignette_strength = 0.42f;
+    cg.shadow_tint_r = 0.45f;
+    cg.shadow_tint_g = 0.65f;
+    cg.shadow_tint_b = 0.95f;
+    cg.saturation = 1.40f;
+    cg.contrast = 1.24f;
+    ecs->set_color_grade(cg, true, 12u);
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph().morph_color_grade &&
+          ecs->hd2d_camera_morph().morph_frames_total == 12u,
+        "Sprint 18 B timed set_color_grade arms smoothstep morph cleanly");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::uint64_t mid_digest = ecs->compute_fx_scene_digest();
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->color_grade().vignette_strength > 0.15f && ecs->color_grade().vignette_strength < 0.30f &&
+          ecs->color_grade().shadow_tint_r > 0.60f && ecs->color_grade().shadow_tint_r < 0.85f &&
+          ecs->color_grade().saturation > 1.10f && ecs->color_grade().saturation < 1.30f &&
+          ecs->color_grade().contrast > 1.05f && ecs->color_grade().contrast < 1.20f &&
+          mid_digest != baseline,
+        "Sprint 18 B mid-morph smoothstep interpolates vignette, shadow tint, saturation, contrast");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->color_grade().vignette_strength - 0.42f) < 1e-4f &&
+          std::abs(ecs->color_grade().shadow_tint_r - 0.45f) < 1e-4f &&
+          std::abs(ecs->color_grade().shadow_tint_g - 0.65f) < 1e-4f &&
+          std::abs(ecs->color_grade().shadow_tint_b - 0.95f) < 1e-4f &&
+          std::abs(ecs->color_grade().saturation - 1.40f) < 1e-4f &&
+          std::abs(ecs->color_grade().contrast - 1.24f) < 1e-4f &&
+          ecs->compute_fx_scene_digest() != mid_digest,
+        "Sprint 18 B morph settles accurately onto target RenderColorGradeSpec");
+
+    ecs->reset_color_grade();
+    check(!is_color_grade_active(ecs->color_grade()) &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 B reset_color_grade restores neutral defaults and baseline digest");
+
+    ecs->set_color_grade(cg, true);
+    ecs->set_color_grade(RenderColorGradeSpec{}, false);
+    check(is_color_grade_active(ecs->color_grade()),
+        "Sprint 18 B set_color_grade(!allow_rebirth_fx) is strict no-op");
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(!is_color_grade_active(ecs->color_grade()) &&
+          !ecs->hd2d_camera_morph().active &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 B Classic Original lockout resets RenderColorGradeSpec to neutral defaults");
+}
+
 } // namespace
 
 int main() {
@@ -1542,6 +1620,7 @@ int main() {
         test_sprint17_wave_b_sprite_rim_pod_and_lockout();
         test_sprint17_wave_c_timed_rim_softness_morph_and_lockout();
         test_sprint18_wave_a_dof_bloom_pod_morph_and_lockout();
+        test_sprint18_wave_b_color_grade_pod_morph_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

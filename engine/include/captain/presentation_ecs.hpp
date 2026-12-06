@@ -171,6 +171,18 @@ inline constexpr float kHd2dDefaultBloomThreshold = 0.78f;
 inline constexpr float kHd2dMinBloomKnee = 0.00f;
 inline constexpr float kHd2dMaxBloomKnee = 0.50f;
 inline constexpr float kHd2dDefaultBloomKnee = 0.15f;
+inline constexpr float kHd2dMinColorGradeVignette = 0.00f;
+inline constexpr float kHd2dMaxColorGradeVignette = 0.75f;
+inline constexpr float kHd2dDefaultColorGradeVignette = 0.00f;
+inline constexpr float kHd2dMinShadowTint = 0.00f;
+inline constexpr float kHd2dMaxShadowTint = 1.00f;
+inline constexpr float kHd2dDefaultShadowTint = 1.00f;
+inline constexpr float kHd2dMinColorGradeSaturation = 0.00f;
+inline constexpr float kHd2dMaxColorGradeSaturation = 2.00f;
+inline constexpr float kHd2dDefaultColorGradeSaturation = 1.00f;
+inline constexpr float kHd2dMinColorGradeContrast = 0.50f;
+inline constexpr float kHd2dMaxColorGradeContrast = 1.50f;
+inline constexpr float kHd2dDefaultColorGradeContrast = 1.00f;
 
 inline constexpr float kSpriteRimMinIntensity = 0.0f;
 inline constexpr float kSpriteRimMaxIntensity = 1.0f;
@@ -395,6 +407,129 @@ inline RenderDofBloomSpec unpack_dof_bloom(const PackedDofBloomSpec& packed) noe
     return sanitize_render_dof_bloom(out);
 }
 
+// Zero-alloc POD HD-2D color grade: pitch-edge vignette, colored ground/shadow tint,
+// and filmic saturation/contrast curve. Neutral defaults (vignette_strength=0.0f,
+// shadow_tint_rgb=(1,1,1), saturation=1.0f, contrast=1.0f) leave 2D Classic bit-identical.
+struct RenderColorGradeSpec {
+    float vignette_strength = kHd2dDefaultColorGradeVignette; // [0.00..0.75]
+    float shadow_tint_r = kHd2dDefaultShadowTint;             // [0.00..1.00]
+    float shadow_tint_g = kHd2dDefaultShadowTint;             // [0.00..1.00]
+    float shadow_tint_b = kHd2dDefaultShadowTint;             // [0.00..1.00]
+    float saturation = kHd2dDefaultColorGradeSaturation;      // [0.00..2.00]
+    float contrast = kHd2dDefaultColorGradeContrast;          // [0.50..1.50]
+};
+
+inline bool is_color_grade_active(const RenderColorGradeSpec& spec) noexcept {
+    return spec.vignette_strength > 0.0001f ||
+           std::fabs(spec.shadow_tint_r - kHd2dDefaultShadowTint) > 0.0001f ||
+           std::fabs(spec.shadow_tint_g - kHd2dDefaultShadowTint) > 0.0001f ||
+           std::fabs(spec.shadow_tint_b - kHd2dDefaultShadowTint) > 0.0001f ||
+           std::fabs(spec.saturation - kHd2dDefaultColorGradeSaturation) > 0.0001f ||
+           std::fabs(spec.contrast - kHd2dDefaultColorGradeContrast) > 0.0001f;
+}
+
+inline RenderColorGradeSpec sanitize_render_color_grade(
+    const RenderColorGradeSpec& spec) noexcept {
+    auto clamp_finite = [](float v, float lo, float hi, float def_v) noexcept {
+        if (!std::isfinite(v)) {
+            return def_v;
+        }
+        return (v < lo) ? lo : ((v > hi) ? hi : v);
+    };
+    RenderColorGradeSpec clean{};
+    clean.vignette_strength = clamp_finite(
+        spec.vignette_strength, kHd2dMinColorGradeVignette, kHd2dMaxColorGradeVignette, kHd2dDefaultColorGradeVignette);
+    clean.shadow_tint_r = clamp_finite(
+        spec.shadow_tint_r, kHd2dMinShadowTint, kHd2dMaxShadowTint, kHd2dDefaultShadowTint);
+    clean.shadow_tint_g = clamp_finite(
+        spec.shadow_tint_g, kHd2dMinShadowTint, kHd2dMaxShadowTint, kHd2dDefaultShadowTint);
+    clean.shadow_tint_b = clamp_finite(
+        spec.shadow_tint_b, kHd2dMinShadowTint, kHd2dMaxShadowTint, kHd2dDefaultShadowTint);
+    clean.saturation = clamp_finite(
+        spec.saturation, kHd2dMinColorGradeSaturation, kHd2dMaxColorGradeSaturation, kHd2dDefaultColorGradeSaturation);
+    clean.contrast = clamp_finite(
+        spec.contrast, kHd2dMinColorGradeContrast, kHd2dMaxColorGradeContrast, kHd2dDefaultColorGradeContrast);
+    return clean;
+}
+
+struct PackedColorGradeSpec {
+    std::uint16_t vignette_strength_q10k = 0u;
+    std::uint16_t shadow_tint_r_q10k = 10000u;
+    std::uint16_t shadow_tint_g_q10k = 10000u;
+    std::uint16_t shadow_tint_b_q10k = 10000u;
+    std::uint16_t saturation_q10k = 10000u;
+    std::uint16_t contrast_q10k = 10000u;
+};
+
+inline PackedColorGradeSpec pack_color_grade(const RenderColorGradeSpec& raw) noexcept {
+    const RenderColorGradeSpec clean = sanitize_render_color_grade(raw);
+    auto q10k = [](float v) noexcept -> std::uint16_t {
+        const long r = std::lround(v * 10000.0f);
+        return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 65535l ? 65535l : r));
+    };
+    PackedColorGradeSpec out{};
+    out.vignette_strength_q10k = q10k(clean.vignette_strength);
+    out.shadow_tint_r_q10k = q10k(clean.shadow_tint_r);
+    out.shadow_tint_g_q10k = q10k(clean.shadow_tint_g);
+    out.shadow_tint_b_q10k = q10k(clean.shadow_tint_b);
+    out.saturation_q10k = q10k(clean.saturation);
+    out.contrast_q10k = q10k(clean.contrast);
+    return out;
+}
+
+inline RenderColorGradeSpec unpack_color_grade(const PackedColorGradeSpec& packed) noexcept {
+    RenderColorGradeSpec out{};
+    out.vignette_strength = static_cast<float>(packed.vignette_strength_q10k) / 10000.0f;
+    out.shadow_tint_r = static_cast<float>(packed.shadow_tint_r_q10k) / 10000.0f;
+    out.shadow_tint_g = static_cast<float>(packed.shadow_tint_g_q10k) / 10000.0f;
+    out.shadow_tint_b = static_cast<float>(packed.shadow_tint_b_q10k) / 10000.0f;
+    out.saturation = static_cast<float>(packed.saturation_q10k) / 10000.0f;
+    out.contrast = static_cast<float>(packed.contrast_q10k) / 10000.0f;
+    return sanitize_render_color_grade(out);
+}
+
+struct PackedSpriteRimMorphSpec {
+    std::uint16_t intensity_q10k = 0u;
+    std::uint16_t thickness_q100 = 150u;
+    std::uint16_t angle_cdeg = 4500u;
+    std::uint16_t r_q16 = 65535u;
+    std::uint16_t g_q16 = 60292u;
+    std::uint16_t b_q16 = 47185u;
+};
+
+inline PackedSpriteRimMorphSpec pack_sprite_rim_morph(const RenderSpriteRimSpec& raw) noexcept {
+    const PackedSpriteRimSpec p = pack_sprite_rim(raw);
+    auto q10k = [](float v) noexcept -> std::uint16_t {
+        const float clamped = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+        const long r = std::lround(clamped * 10000.0f);
+        return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 10000l ? 10000l : r));
+    };
+    auto q100 = [](float v, float hi) noexcept -> std::uint16_t {
+        const float clamped = (v < 0.0f) ? 0.0f : ((v > hi) ? hi : v);
+        const long r = std::lround(clamped * 100.0f);
+        return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 65535l ? 65535l : r));
+    };
+    PackedSpriteRimMorphSpec out{};
+    out.intensity_q10k = q10k(p.intensity);
+    out.thickness_q100 = q100(p.thickness_px, 4.0f);
+    out.angle_cdeg = static_cast<std::uint16_t>(q100(p.angle_deg, 360.0f) % 36000u);
+    out.r_q16 = p.r_q16;
+    out.g_q16 = p.g_q16;
+    out.b_q16 = p.b_q16;
+    return out;
+}
+
+inline RenderSpriteRimSpec unpack_sprite_rim_morph(const PackedSpriteRimMorphSpec& p) noexcept {
+    RenderSpriteRimSpec out{};
+    out.intensity = static_cast<float>(p.intensity_q10k) / 10000.0f;
+    out.thickness_px = static_cast<float>(p.thickness_q100) / 100.0f;
+    out.angle_deg = static_cast<float>(p.angle_cdeg) / 100.0f;
+    out.r = static_cast<float>(p.r_q16) / 65535.0f;
+    out.g = static_cast<float>(p.g_q16) / 65535.0f;
+    out.b = static_cast<float>(p.b_q16) / 65535.0f;
+    return sanitize_render_sprite_rim(out);
+}
+
 inline PackedHd2dCameraSpec pack_hd2d_camera(const RenderPerspectiveCameraSpec& raw) noexcept {
     const RenderPerspectiveCameraSpec clean = sanitize_render_perspective_camera(raw);
     auto clamp_u16 = [](float scaled) noexcept -> std::uint16_t {
@@ -450,24 +585,22 @@ inline constexpr std::uint32_t kMaxShaderUniformMorphFrames = 300u;
 inline constexpr std::uint32_t kMaxHd2dCameraMorphFrames = kMaxShaderUniformMorphFrames;
 
 struct Hd2dCameraMorphState {
-    RenderPerspectiveCameraSpec target_camera{};
-    RenderSpriteRimSpec target_rim{};
-    RenderDofBloomSpec target_dof_bloom{};
     float tick_accum_sec = 0.0f;
     PackedHd2dCameraSpec start_camera{};
+    PackedHd2dCameraSpec target_camera{};
     PackedDofBloomSpec start_dof_bloom{};
-    std::uint16_t start_rim_intensity_q10k = 0u;
-    std::uint16_t start_rim_thickness_q100 = 150u;
-    std::uint16_t start_rim_angle_cdeg = 4500u;
+    PackedDofBloomSpec target_dof_bloom{};
+    PackedColorGradeSpec start_color_grade{};
+    PackedColorGradeSpec target_color_grade{};
+    PackedSpriteRimMorphSpec start_rim{};
+    PackedSpriteRimMorphSpec target_rim{};
     std::uint16_t morph_frames_total = 0u;
     std::uint16_t morph_frames_remaining = 0u;
-    std::uint16_t start_rim_r_q16 = 65535u;
-    std::uint16_t start_rim_g_q16 = 60292u;
-    std::uint16_t start_rim_b_q16 = 47185u;
     bool active = false;
     bool morph_camera = false;
     bool morph_rim = false;
     bool morph_dof_bloom = false;
+    bool morph_color_grade = false;
 };
 
 struct Hd2dCameraMorphSummary {
@@ -1092,8 +1225,10 @@ public:
         hd2d_camera_preset_custom_ = false;
         hd2d_camera_morph_.morph_camera = false;
         hd2d_camera_morph_.start_camera = PackedHd2dCameraSpec{};
-        hd2d_camera_morph_.target_camera = RenderPerspectiveCameraSpec{};
-        if (!hd2d_camera_morph_.morph_rim && !hd2d_camera_morph_.morph_dof_bloom) {
+        hd2d_camera_morph_.target_camera = PackedHd2dCameraSpec{};
+        if (!hd2d_camera_morph_.morph_rim &&
+            !hd2d_camera_morph_.morph_dof_bloom &&
+            !hd2d_camera_morph_.morph_color_grade) {
             hd2d_camera_morph_ = Hd2dCameraMorphState{};
         }
     }
@@ -1107,17 +1242,26 @@ public:
         const RenderDofBloomSpec& spec,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames) noexcept;
+    void set_color_grade(const RenderColorGradeSpec& spec, bool allow_rebirth_fx) noexcept;
+    void set_color_grade(
+        const RenderColorGradeSpec& spec,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames) noexcept;
     void set_hd2d_camera_and_sprite_rim(
         const RenderPerspectiveCameraSpec* opt_camera,
         const RenderSpriteRimSpec* opt_rim,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames = 0u,
-        const RenderDofBloomSpec* opt_dof_bloom = nullptr) noexcept;
+        const RenderDofBloomSpec* opt_dof_bloom = nullptr,
+        const RenderColorGradeSpec* opt_color_grade = nullptr) noexcept;
     void reset_sprite_rim() noexcept {
         sprite_rim_ = RenderSpriteRimSpec{};
         hd2d_camera_morph_.morph_rim = false;
-        hd2d_camera_morph_.target_rim = RenderSpriteRimSpec{};
-        if (!hd2d_camera_morph_.morph_camera && !hd2d_camera_morph_.morph_dof_bloom) {
+        hd2d_camera_morph_.start_rim = PackedSpriteRimMorphSpec{};
+        hd2d_camera_morph_.target_rim = PackedSpriteRimMorphSpec{};
+        if (!hd2d_camera_morph_.morph_camera &&
+            !hd2d_camera_morph_.morph_dof_bloom &&
+            !hd2d_camera_morph_.morph_color_grade) {
             hd2d_camera_morph_ = Hd2dCameraMorphState{};
         }
     }
@@ -1125,13 +1269,27 @@ public:
         dof_bloom_ = RenderDofBloomSpec{};
         hd2d_camera_morph_.morph_dof_bloom = false;
         hd2d_camera_morph_.start_dof_bloom = PackedDofBloomSpec{};
-        hd2d_camera_morph_.target_dof_bloom = RenderDofBloomSpec{};
-        if (!hd2d_camera_morph_.morph_camera && !hd2d_camera_morph_.morph_rim) {
+        hd2d_camera_morph_.target_dof_bloom = PackedDofBloomSpec{};
+        if (!hd2d_camera_morph_.morph_camera &&
+            !hd2d_camera_morph_.morph_rim &&
+            !hd2d_camera_morph_.morph_color_grade) {
+            hd2d_camera_morph_ = Hd2dCameraMorphState{};
+        }
+    }
+    void reset_color_grade() noexcept {
+        color_grade_ = RenderColorGradeSpec{};
+        hd2d_camera_morph_.morph_color_grade = false;
+        hd2d_camera_morph_.start_color_grade = PackedColorGradeSpec{};
+        hd2d_camera_morph_.target_color_grade = PackedColorGradeSpec{};
+        if (!hd2d_camera_morph_.morph_camera &&
+            !hd2d_camera_morph_.morph_rim &&
+            !hd2d_camera_morph_.morph_dof_bloom) {
             hd2d_camera_morph_ = Hd2dCameraMorphState{};
         }
     }
     const RenderSpriteRimSpec& sprite_rim() const noexcept { return sprite_rim_; }
     const RenderDofBloomSpec& dof_bloom() const noexcept { return dof_bloom_; }
+    const RenderColorGradeSpec& color_grade() const noexcept { return color_grade_; }
     const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
     const Hd2dCameraMorphState& hd2d_camera_morph() const noexcept { return hd2d_camera_morph_; }
     Hd2dCameraMorphSummary hd2d_camera_morph_summary() const noexcept;
@@ -1296,6 +1454,7 @@ private:
     bool hd2d_camera_preset_custom_ = false;
     RenderSpriteRimSpec sprite_rim_{};
     RenderDofBloomSpec dof_bloom_{};
+    RenderColorGradeSpec color_grade_{};
     std::array<char, 48> custom_look_bundle_name_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
@@ -1379,5 +1538,11 @@ static_assert(std::is_trivially_copyable<RenderDofBloomSpec>::value &&
 static_assert(std::is_trivially_copyable<PackedDofBloomSpec>::value &&
                   sizeof(PackedDofBloomSpec) <= 8u,
     "PackedDofBloomSpec must remain trivially copyable and <= 8B");
+static_assert(std::is_trivially_copyable<RenderColorGradeSpec>::value &&
+                  sizeof(RenderColorGradeSpec) <= 24u,
+    "RenderColorGradeSpec must remain trivially copyable and <= 24B");
+static_assert(std::is_trivially_copyable<PackedColorGradeSpec>::value &&
+                  sizeof(PackedColorGradeSpec) <= 12u,
+    "PackedColorGradeSpec must remain trivially copyable and <= 12B");
 
 } // namespace captain

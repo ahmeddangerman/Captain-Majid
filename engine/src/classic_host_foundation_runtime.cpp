@@ -1200,8 +1200,9 @@ void ClassicHostFoundationRuntime::record_replay_fx_state(
     inputs.sprite_rim_angle_cdeg =
         encode_replay_fx_q100(rim.angle_deg, kSpriteRimMinAngleDeg, kSpriteRimMaxAngleDeg) % 36000u;
     const RenderDofBloomSpec& dof_bloom = ecs_.dof_bloom();
+    const RenderColorGradeSpec& color_grade = ecs_.color_grade();
     (void)replay_fx_recorder_->record_if_triggered(
-        inputs, !config_.original_rules_locked, &dof_bloom);
+        inputs, !config_.original_rules_locked, &dof_bloom, &color_grade);
 }
 
 bool ClassicHostFoundationRuntime::attach_mod_pack(

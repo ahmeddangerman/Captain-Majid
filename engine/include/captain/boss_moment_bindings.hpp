@@ -1381,6 +1381,8 @@ struct BossEventPackSceneSummary {
     RenderSpriteRimSpec sprite_rim{};
     bool has_dof_bloom = false;
     RenderDofBloomSpec dof_bloom{};
+    bool has_color_grade = false;
+    RenderColorGradeSpec color_grade{};
     bool has_look_bundle = false;
     std::string look_bundle_name{};
 };
@@ -1898,6 +1900,113 @@ inline bool parse_dof_bloom_object(
     return true;
 }
 
+inline bool parse_color_grade_object(
+    const ClassicJsonValue& val,
+    RenderColorGradeSpec& out_cg,
+    std::string& out_error,
+    const char* context,
+    std::uint16_t* out_morph_frames = nullptr,
+    bool* out_has_morph_frames = nullptr) {
+    if (val.type != ClassicJsonType::object) {
+        out_error = std::string(context) + " color_grade must be an object";
+        return false;
+    }
+    bool any_field = false;
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "active" &&
+            kv.first != "vignette_strength" &&
+            kv.first != "shadow_tint_r" &&
+            kv.first != "shadow_tint_g" &&
+            kv.first != "shadow_tint_b" &&
+            kv.first != "shadow_tint_rgb" &&
+            kv.first != "saturation" &&
+            kv.first != "contrast" &&
+            !(out_morph_frames != nullptr && kv.first == "morph_frames")) {
+            out_error = std::string("Unknown field in ") + context + " color_grade: " + kv.first;
+            return false;
+        }
+        any_field = true;
+    }
+    if (!any_field) {
+        out_error = std::string(context) + " color_grade requires at least one color_grade field";
+        return false;
+    }
+    bool has_active_flag = false;
+    bool active_flag = true;
+    if (const ClassicJsonValue* act_val = val.find("active")) {
+        if (act_val->type != ClassicJsonType::boolean) {
+            out_error = std::string(context) + " color_grade active must be a boolean";
+            return false;
+        }
+        has_active_flag = true;
+        active_flag = act_val->bool_value;
+    }
+    if (out_morph_frames != nullptr) {
+        if (const ClassicJsonValue* mf_val = val.find("morph_frames")) {
+            std::uint16_t mf_u16 = 0u;
+            if (!parse_morph_frames_u16(*mf_val, mf_u16, out_error, context, "color_grade.morph_frames")) {
+                return false;
+            }
+            *out_morph_frames = mf_u16;
+            if (out_has_morph_frames != nullptr) {
+                *out_has_morph_frames = true;
+            }
+        }
+    }
+    RenderColorGradeSpec cg{};
+    if (!read_scene_float_opt(
+            val, "vignette_strength", kHd2dMinColorGradeVignette, kHd2dMaxColorGradeVignette,
+            cg.vignette_strength, out_error, context) ||
+        !read_scene_float_opt(
+            val, "shadow_tint_r", kHd2dMinShadowTint, kHd2dMaxShadowTint,
+            cg.shadow_tint_r, out_error, context) ||
+        !read_scene_float_opt(
+            val, "shadow_tint_g", kHd2dMinShadowTint, kHd2dMaxShadowTint,
+            cg.shadow_tint_g, out_error, context) ||
+        !read_scene_float_opt(
+            val, "shadow_tint_b", kHd2dMinShadowTint, kHd2dMaxShadowTint,
+            cg.shadow_tint_b, out_error, context) ||
+        !read_scene_float_opt(
+            val, "saturation", kHd2dMinColorGradeSaturation, kHd2dMaxColorGradeSaturation,
+            cg.saturation, out_error, context) ||
+        !read_scene_float_opt(
+            val, "contrast", kHd2dMinColorGradeContrast, kHd2dMaxColorGradeContrast,
+            cg.contrast, out_error, context)) {
+        return false;
+    }
+    if (const ClassicJsonValue* rgb_val = val.find("shadow_tint_rgb")) {
+        if (rgb_val->type != ClassicJsonType::array || rgb_val->array_value.size() != 3u) {
+            out_error = std::string(context) + " color_grade.shadow_tint_rgb must be a 3-number array";
+            return false;
+        }
+        float rgb_arr[3]{1.0f, 1.0f, 1.0f};
+        for (std::size_t i = 0u; i < 3u; ++i) {
+            const ClassicJsonValue& el = rgb_val->array_value[i];
+            if (el.type != ClassicJsonType::number || !std::isfinite(el.number_value) ||
+                el.number_value < static_cast<double>(kHd2dMinShadowTint) ||
+                el.number_value > static_cast<double>(kHd2dMaxShadowTint)) {
+                out_error = std::string(context) + " color_grade.shadow_tint_rgb values must be in 0..1";
+                return false;
+            }
+            rgb_arr[i] = static_cast<float>(el.number_value);
+        }
+        if ((val.find("shadow_tint_r") != nullptr && std::fabs(cg.shadow_tint_r - rgb_arr[0]) > 0.001f) ||
+            (val.find("shadow_tint_g") != nullptr && std::fabs(cg.shadow_tint_g - rgb_arr[1]) > 0.001f) ||
+            (val.find("shadow_tint_b") != nullptr && std::fabs(cg.shadow_tint_b - rgb_arr[2]) > 0.001f)) {
+            out_error = std::string(context) + " color_grade conflicting shadow_tint_rgb and scalar shadow_tint_*";
+            return false;
+        }
+        cg.shadow_tint_r = rgb_arr[0];
+        cg.shadow_tint_g = rgb_arr[1];
+        cg.shadow_tint_b = rgb_arr[2];
+    }
+    if (has_active_flag && !active_flag) {
+        cg = RenderColorGradeSpec{};
+    }
+    out_cg = sanitize_render_color_grade(cg);
+    return true;
+}
+
 inline bool parse_environment_lighting_fields(
     const ClassicJsonValue& env_val,
     EnvironmentLightingState& out_env,
@@ -1998,6 +2107,7 @@ inline bool parse_scene_hd2d_look_bundle(
             kv.first != "hd2d_camera_preset" &&
             kv.first != "hd2d_camera" &&
             kv.first != "dof_bloom" &&
+            kv.first != "color_grade" &&
             kv.first != "sprite_rim" &&
             kv.first != "env_lighting" &&
             kv.first != "ambient_rig") {
@@ -2187,6 +2297,38 @@ inline bool parse_scene_hd2d_look_bundle(
             }
             out_summary.has_dof_bloom = true;
             out_summary.dof_bloom = b_db;
+        }
+    }
+
+    if (const ClassicJsonValue* cg_val = val.find("color_grade")) {
+        if (cg_val->type != ClassicJsonType::null_value) {
+            RenderColorGradeSpec b_cg{};
+            std::uint16_t b_mf = 0u;
+            bool has_b_mf = false;
+            if (!parse_color_grade_object(
+                    *cg_val, b_cg, out_error, "boss_events.json hd2d_look_bundle", &b_mf, &has_b_mf)) {
+                return false;
+            }
+            if (out_summary.has_color_grade &&
+                (diff_f(out_summary.color_grade.vignette_strength, b_cg.vignette_strength) ||
+                 diff_f(out_summary.color_grade.shadow_tint_r, b_cg.shadow_tint_r) ||
+                 diff_f(out_summary.color_grade.shadow_tint_g, b_cg.shadow_tint_g) ||
+                 diff_f(out_summary.color_grade.shadow_tint_b, b_cg.shadow_tint_b) ||
+                 diff_f(out_summary.color_grade.saturation, b_cg.saturation) ||
+                 diff_f(out_summary.color_grade.contrast, b_cg.contrast))) {
+                out_error = "boss_events.json conflicting top-level and hd2d_look_bundle color_grade values";
+                return false;
+            }
+            if (has_b_mf && b_mf > 0u) {
+                if (out_summary.hd2d_camera_morph_frames > 0u &&
+                    out_summary.hd2d_camera_morph_frames != static_cast<std::uint32_t>(b_mf)) {
+                    out_error = "boss_events.json conflicting morph_frames in hd2d_look_bundle.color_grade";
+                    return false;
+                }
+                out_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(b_mf);
+            }
+            out_summary.has_color_grade = true;
+            out_summary.color_grade = b_cg;
         }
     }
 
@@ -2645,6 +2787,7 @@ inline bool parse_boss_event_rules_json(
             kv.first != "hd2d_camera_morph" &&
             kv.first != "hd2d_camera_preset" &&
             kv.first != "dof_bloom" &&
+            kv.first != "color_grade" &&
             kv.first != "sprite_rim" &&
             kv.first != "hd2d_look_bundle") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
@@ -2735,6 +2878,27 @@ inline bool parse_boss_event_rules_json(
             }
             staged_summary.has_dof_bloom = true;
             staged_summary.dof_bloom = db;
+        }
+    }
+    if (const ClassicJsonValue* cg_val = parsed.root.find("color_grade")) {
+        if (cg_val->type != ClassicJsonType::null_value) {
+            RenderColorGradeSpec cg{};
+            std::uint16_t cg_mf = 0u;
+            bool has_cg_mf = false;
+            if (!scene_detail::parse_color_grade_object(
+                    *cg_val, cg, out_error, "boss_events.json", &cg_mf, &has_cg_mf)) {
+                return false;
+            }
+            if (has_cg_mf) {
+                if (staged_summary.hd2d_camera_morph_frames > 0u &&
+                    staged_summary.hd2d_camera_morph_frames != static_cast<std::uint32_t>(cg_mf)) {
+                    out_error = "boss_events.json conflicting hd2d_camera.morph_frames and color_grade.morph_frames values";
+                    return false;
+                }
+                staged_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(cg_mf);
+            }
+            staged_summary.has_color_grade = true;
+            staged_summary.color_grade = cg;
         }
     }
     if (const ClassicJsonValue* l_val = parsed.root.find("lights")) {
@@ -3678,6 +3842,20 @@ inline void append_dof_bloom_json(
         ",\"bloom_knee\":" + format_boss_pack_float(db.bloom_knee) + "}";
 }
 
+inline void append_color_grade_json(
+    std::string& out,
+    const RenderColorGradeSpec& color_grade) {
+    const RenderColorGradeSpec cg = sanitize_render_color_grade(color_grade);
+    out += ",\"color_grade\":{\"active\":" +
+        std::string(is_color_grade_active(cg) ? "true" : "false") +
+        ",\"vignette_strength\":" + format_boss_pack_float(cg.vignette_strength) +
+        ",\"shadow_tint_r\":" + format_boss_pack_float(cg.shadow_tint_r) +
+        ",\"shadow_tint_g\":" + format_boss_pack_float(cg.shadow_tint_g) +
+        ",\"shadow_tint_b\":" + format_boss_pack_float(cg.shadow_tint_b) +
+        ",\"saturation\":" + format_boss_pack_float(cg.saturation) +
+        ",\"contrast\":" + format_boss_pack_float(cg.contrast) + "}";
+}
+
 inline void append_morph_summary_json(
     std::string& out,
     const char* key,
@@ -3702,7 +3880,8 @@ inline void append_hd2d_look_bundle_json(
     const RenderSpriteRimSpec& rim,
     const EnvironmentLightingState* environment,
     const AmbientLightRigPreset* ambient_rig,
-    const RenderDofBloomSpec* dof_bloom = nullptr) {
+    const RenderDofBloomSpec* dof_bloom = nullptr,
+    const RenderColorGradeSpec* color_grade = nullptr) {
     const std::string_view eff_name = bundle_name.empty() ? preset_label : bundle_name;
     out += ",\"hd2d_look_bundle\":{\"name\":";
     out += escape_boss_pack_json_string(eff_name);
@@ -3711,6 +3890,9 @@ inline void append_hd2d_look_bundle_json(
     append_hd2d_camera_json(out, hd2d);
     if (dof_bloom != nullptr) {
         append_dof_bloom_json(out, *dof_bloom);
+    }
+    if (color_grade != nullptr) {
+        append_color_grade_json(out, *color_grade);
     }
     append_sprite_rim_json(out, rim);
     if (environment != nullptr || ambient_rig != nullptr) {
@@ -3760,7 +3942,8 @@ inline std::string serialize_boss_event_pack_json(
     std::string_view hd2d_camera_preset_label = {},
     const RenderSpriteRimSpec* sprite_rim = nullptr,
     std::string_view look_bundle_name = {},
-    const RenderDofBloomSpec* dof_bloom = nullptr) {
+    const RenderDofBloomSpec* dof_bloom = nullptr,
+    const RenderColorGradeSpec* color_grade = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -4015,13 +4198,18 @@ inline std::string serialize_boss_event_pack_json(
     if (dof_bloom != nullptr) {
         detail::append_dof_bloom_json(out, *dof_bloom);
     }
-    if (hd2d_camera != nullptr || sprite_rim != nullptr || dof_bloom != nullptr) {
+    if (color_grade != nullptr) {
+        detail::append_color_grade_json(out, *color_grade);
+    }
+    if (hd2d_camera != nullptr || sprite_rim != nullptr || dof_bloom != nullptr || color_grade != nullptr) {
         const RenderPerspectiveCameraSpec b_cam =
             hd2d_camera != nullptr ? *hd2d_camera : RenderPerspectiveCameraSpec{};
         const RenderSpriteRimSpec b_rim =
             sprite_rim != nullptr ? *sprite_rim : RenderSpriteRimSpec{};
         const RenderDofBloomSpec b_db =
             dof_bloom != nullptr ? *dof_bloom : RenderDofBloomSpec{};
+        const RenderColorGradeSpec b_cg =
+            color_grade != nullptr ? *color_grade : RenderColorGradeSpec{};
         const std::string_view b_preset = hd2d_camera_preset_label.empty()
             ? infer_hd2d_camera_preset_label(b_cam)
             : hd2d_camera_preset_label;
@@ -4033,7 +4221,8 @@ inline std::string serialize_boss_event_pack_json(
             b_rim,
             environment,
             ambient_rig,
-            dof_bloom != nullptr ? &b_db : nullptr);
+            dof_bloom != nullptr ? &b_db : nullptr,
+            color_grade != nullptr ? &b_cg : nullptr);
     }
 
     out.push_back('}');
@@ -4054,6 +4243,7 @@ inline std::string serialize_boss_event_pack_json(
     const Hd2dCameraMorphSummary hd2d_morph = ecs.hd2d_camera_morph_summary();
     const RenderSpriteRimSpec& sprite_rim = ecs.sprite_rim();
     const RenderDofBloomSpec& dof_bloom = ecs.dof_bloom();
+    const RenderColorGradeSpec& color_grade = ecs.color_grade();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
@@ -4068,7 +4258,8 @@ inline std::string serialize_boss_event_pack_json(
         ecs.hd2d_camera_preset_label(),
         &sprite_rim,
         ecs.effective_look_bundle_name(),
-        &dof_bloom);
+        &dof_bloom,
+        &color_grade);
 }
 
 } // namespace captain::agy

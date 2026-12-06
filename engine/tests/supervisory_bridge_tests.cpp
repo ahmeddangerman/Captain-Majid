@@ -5555,6 +5555,132 @@ void test_sprint18_wave_a_dof_bloom_rpc_morph_diff_and_lockout() {
     bridge.stop();
 }
 
+void test_sprint18_wave_b_color_grade_rpc_morph_diff_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 18 B backend initializes cleanly");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    bridge.set_replay_fx_recorder(rec.get());
+
+    const char* bad_rpcs[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"vignette_strength\":0.90}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\",\"params\":{\"shadow_tint_r\":1.50}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_hd2d_camera\",\"params\":{\"saturation\":2.50}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\",\"params\":{\"contrast\":0.20}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_hd2d_camera\",\"params\":{\"color_grade\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_hd2d_camera\",\"params\":{\"color_grade\":{\"shadow_tint_rgb\":[0.2,0.4,0.8],\"shadow_tint_r\":0.9}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_hd2d_camera\",\"params\":{\"color_grade\":{\"vignette_strength\":0.25},\"vignette_strength\":0.60}}"
+    };
+    for (const char* req : bad_rpcs) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(req));
+        check(p_bad.ok && p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+            "Sprint 18 B rejects out-of-range or conflicting color_grade RPC with -32602");
+    }
+
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"morph_frames\":10,"
+        "\"color_grade\":{\"vignette_strength\":0.48,\"shadow_tint_rgb\":[0.38,0.58,0.96],\"saturation\":1.38,\"contrast\":1.22}}}"));
+    check(p_dry.ok && p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          !is_color_grade_active(ecs->color_grade()) &&
+          bridge.drain_commands().empty(),
+        "Sprint 18 B dry_run validates color_grade morph without mutating ECS");
+
+    const ClassicJsonParseResult p_morph = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"morph_frames\":10,"
+        "\"color_grade\":{\"vignette_strength\":0.48,\"shadow_tint_rgb\":[0.38,0.58,0.96],\"saturation\":1.38,\"contrast\":1.22}}}"));
+    check(p_morph.ok && p_morph.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 18 B live timed color_grade morph accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 18 B color_grade morph command applies cleanly");
+    }
+
+    for (int f = 1; f <= 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+        ReplayFxObserveInputs in{};
+        in.step_sequence = static_cast<std::uint64_t>(f);
+        in.hd2d_preset_id = static_cast<std::uint8_t>(ecs->hd2d_camera_preset());
+        in.hd2d_preset_custom = ecs->hd2d_camera_preset_is_custom();
+        const RenderColorGradeSpec& cg = ecs->color_grade();
+        (void)rec->record_if_triggered(in, true, nullptr, &cg);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->color_grade().vignette_strength - 0.48f) < 1e-4f &&
+          std::abs(ecs->color_grade().shadow_tint_r - 0.38f) < 1e-4f &&
+          std::abs(ecs->color_grade().shadow_tint_g - 0.58f) < 1e-4f &&
+          std::abs(ecs->color_grade().shadow_tint_b - 0.96f) < 1e-4f &&
+          std::abs(ecs->color_grade().saturation - 1.38f) < 1e-4f &&
+          std::abs(ecs->color_grade().contrast - 1.22f) < 1e-4f,
+        "Sprint 18 B timed color_grade morph settles onto exact target");
+
+    const ClassicJsonParseResult p_kf = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}"));
+    const ClassicJsonValue* kf_arr = p_kf.ok && p_kf.root.find("result") != nullptr
+        ? p_kf.root.find("result")->find("keyframes")
+        : nullptr;
+    check(kf_arr != nullptr && !kf_arr->array_value.empty() &&
+          std::abs(kf_arr->array_value.back().find("hd2d_vignette_strength")->number_value - 0.48) < 0.01 &&
+          std::abs(kf_arr->array_value.back().find("hd2d_color_saturation")->number_value - 1.38) < 0.01 &&
+          std::abs(kf_arr->array_value.back().find("hd2d_color_contrast")->number_value - 1.22) < 0.01,
+        "Sprint 18 B get_replay_fx_keyframes exposes color_grade metrics");
+
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonValue* sum_cg = p_sum.ok && p_sum.root.find("result") != nullptr
+        ? p_sum.root.find("result")->find("color_grade")
+        : nullptr;
+    check(sum_cg != nullptr &&
+          sum_cg->find("active")->bool_value == true &&
+          std::abs(sum_cg->find("vignette_strength")->number_value - 0.48) < 0.01 &&
+          std::abs(sum_cg->find("shadow_tint_b")->number_value - 0.96) < 0.01,
+        "Sprint 18 B get_ecs_entity_summary reports active color_grade metrics");
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* exp_res = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    check(exp_res != nullptr &&
+          exp_res->find("color_grade") != nullptr &&
+          exp_res->find("hd2d_look_bundle")->find("color_grade") != nullptr &&
+          std::abs(exp_res->find("hd2d_look_bundle")->find("color_grade")->find("contrast")->number_value - 1.22) < 0.01,
+        "Sprint 18 B export_fx_scene_json serializes color_grade top-level and inside hd2d_look_bundle");
+
+    const std::string esc_same = agy::detail::escape_boss_pack_json_string(
+        exp_res->find("json")->string_value);
+    const ClassicJsonParseResult p_diff_same = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_same + "}}"));
+    const ClassicJsonParseResult p_diff_chg = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"color_grade\\\":{\\\"vignette_strength\\\":0.15,\\\"saturation\\\":0.70}}\"}}"));
+    check(p_diff_same.ok &&
+          p_diff_same.root.find("result")->find("color_grade_changed")->bool_value == false &&
+          p_diff_chg.ok &&
+          p_diff_chg.root.find("result")->find("color_grade_changed")->bool_value == true &&
+          p_diff_chg.root.find("result")->find("look_bundle_changed")->bool_value == true,
+        "Sprint 18 B diff_fx_scene detects color_grade_changed accurately");
+
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock_rpc = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"set_hd2d_camera\",\"params\":{\"vignette_strength\":0.30}}"));
+    const ClassicJsonParseResult p_lock_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    check(p_lock_rpc.ok && p_lock_rpc.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut &&
+          p_lock_exp.ok &&
+          p_lock_exp.root.find("result")->find("color_grade")->find("active")->bool_value == false &&
+          std::abs(p_lock_exp.root.find("result")->find("color_grade")->find("saturation")->number_value - 1.00) < 1e-4,
+        "Sprint 18 B Classic Original locks out color_grade RPC (-32001) and exports neutral defaults");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -5609,6 +5735,7 @@ int main() {
         test_sprint17_wave_c_timed_rim_morph_replay_fx_rpc();
         test_sprint17_wave_d_lookdev_bundle_rpc_and_diff();
         test_sprint18_wave_a_dof_bloom_rpc_morph_diff_and_lockout();
+        test_sprint18_wave_b_color_grade_rpc_morph_diff_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

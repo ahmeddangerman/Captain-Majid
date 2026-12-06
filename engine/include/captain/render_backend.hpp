@@ -41,7 +41,8 @@ enum class RenderCommandType : std::uint8_t {
     set_custom_uniforms = 11,
     set_perspective_camera = 12,
     set_sprite_rim = 13,
-    set_dof_bloom = 14
+    set_dof_bloom = 14,
+    set_color_grade = 15
 };
 
 struct RenderClearPayload {
@@ -200,6 +201,7 @@ struct RenderCommand {
         RenderPerspectiveCameraSpec perspective_camera;
         RenderSpriteRimSpec sprite_rim;
         RenderDofBloomSpec dof_bloom;
+        RenderColorGradeSpec color_grade;
     };
 
     RenderCommand() noexcept : clear{} {}
@@ -237,6 +239,7 @@ public:
     bool push_perspective_camera(const RenderPerspectiveCameraSpec& spec) noexcept;
     bool push_sprite_rim(const RenderSpriteRimSpec& spec) noexcept;
     bool push_dof_bloom(const RenderDofBloomSpec& spec) noexcept;
+    bool push_color_grade(const RenderColorGradeSpec& spec) noexcept;
 
     std::size_t command_count() const noexcept { return total_count_; }
     std::size_t chunk_count() const noexcept { return chunk_count_; }
@@ -307,6 +310,7 @@ public:
     virtual std::size_t last_hd2d_shadow_count() const noexcept { return 0u; }
     virtual RenderSpriteRimSpec last_sprite_rim() const noexcept { return RenderSpriteRimSpec{}; }
     virtual RenderDofBloomSpec last_dof_bloom() const noexcept { return RenderDofBloomSpec{}; }
+    virtual RenderColorGradeSpec last_color_grade() const noexcept { return RenderColorGradeSpec{}; }
 };
 
 class SoftwareRenderBackend final : public IRenderBackend {
@@ -349,6 +353,9 @@ public:
     RenderDofBloomSpec last_dof_bloom() const noexcept override {
         return last_dof_bloom_;
     }
+    RenderColorGradeSpec last_color_grade() const noexcept override {
+        return last_color_grade_;
+    }
 
 private:
     void apply_lighting_and_particles(
@@ -377,6 +384,7 @@ private:
     std::size_t last_hd2d_shadow_count_ = 0u;
     RenderSpriteRimSpec last_sprite_rim_{};
     RenderDofBloomSpec last_dof_bloom_{};
+    RenderColorGradeSpec last_color_grade_{};
 };
 
 // Minimal OpenGL 3.3 Core function table allowing runtime probing or deterministic unit-test injection.
@@ -514,6 +522,9 @@ public:
     RenderDofBloomSpec last_dof_bloom() const noexcept override {
         return fallback_active_ ? software_backend_.last_dof_bloom() : last_dof_bloom_;
     }
+    RenderColorGradeSpec last_color_grade() const noexcept override {
+        return fallback_active_ ? software_backend_.last_color_grade() : last_color_grade_;
+    }
 
 private:
     bool compile_all_pipelines();
@@ -570,6 +581,7 @@ private:
     std::size_t last_hd2d_shadow_count_ = 0u;
     RenderSpriteRimSpec last_sprite_rim_{};
     RenderDofBloomSpec last_dof_bloom_{};
+    RenderColorGradeSpec last_color_grade_{};
 };
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);
@@ -596,6 +608,9 @@ static_assert(std::is_trivially_copyable<RenderSpriteRimSpec>::value &&
 static_assert(std::is_trivially_copyable<RenderDofBloomSpec>::value &&
                   sizeof(RenderDofBloomSpec) <= 24u,
     "RenderDofBloomSpec must remain trivially copyable and <= 24B");
+static_assert(std::is_trivially_copyable<RenderColorGradeSpec>::value &&
+                  sizeof(RenderColorGradeSpec) <= 24u,
+    "RenderColorGradeSpec must remain trivially copyable and <= 24B");
 static_assert(std::is_trivially_copyable<RenderSpotLightPayload>::value &&
                   sizeof(RenderSpotLightPayload) <= 64u,
     "RenderSpotLightPayload must remain trivially copyable and <= 64B");

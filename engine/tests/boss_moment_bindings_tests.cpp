@@ -2302,6 +2302,92 @@ void test_sprint18_wave_a_dof_bloom_look_bundle_roundtrip() {
     }
 }
 
+void test_sprint18_wave_b_color_grade_look_bundle_roundtrip() {
+    static_assert(sizeof(RenderColorGradeSpec) <= 24u, "RenderColorGradeSpec must stay <= 24B");
+    static_assert(sizeof(Hd2dCameraMorphState) <= 128u, "Hd2dCameraMorphState must stay <= 128B");
+
+    const char* pack = R"({
+        "schema_version": 1,
+        "hd2d_look_bundle": {
+            "name": "cinematic_grade_match",
+            "hd2d_camera_preset": "hd2d_diorama",
+            "hd2d_camera": {
+                "dof_strength": 0.65,
+                "shadow_softness": 0.70,
+                "ambient_contrast": 1.16
+            },
+            "color_grade": {
+                "vignette_strength": 0.45,
+                "shadow_tint_rgb": [0.40, 0.62, 0.95],
+                "saturation": 1.38,
+                "contrast": 1.24,
+                "morph_frames": 10
+            },
+            "sprite_rim": {
+                "intensity": 0.62,
+                "angle_deg": 60.0
+            }
+        },
+        "rules": []
+    })";
+
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack, *rules, rcount, nullptr, nullptr, zones.get(), scene.get(), err) &&
+          scene->has_look_bundle &&
+          scene->look_bundle_name == "cinematic_grade_match" &&
+          scene->has_color_grade &&
+          scene->hd2d_camera_morph_frames == 10u &&
+          std::abs(scene->color_grade.vignette_strength - 0.45f) < 1e-4f &&
+          std::abs(scene->color_grade.shadow_tint_r - 0.40f) < 1e-4f &&
+          std::abs(scene->color_grade.shadow_tint_g - 0.62f) < 1e-4f &&
+          std::abs(scene->color_grade.shadow_tint_b - 0.95f) < 1e-4f &&
+          std::abs(scene->color_grade.saturation - 1.38f) < 1e-4f &&
+          std::abs(scene->color_grade.contrast - 1.24f) < 1e-4f,
+        "Sprint 18 B parses hd2d_look_bundle with color_grade cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_hd2d_camera_and_sprite_rim(
+        &scene->hd2d_camera, &scene->sprite_rim, true, 0u, nullptr, &scene->color_grade);
+    ecs->set_look_bundle_name(scene->look_bundle_name, true);
+    const std::string exported = serialize_boss_event_pack_json(*disp, *ecs);
+
+    auto scene2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(exported, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), rerr) &&
+          scene2->has_color_grade &&
+          std::abs(scene2->color_grade.vignette_strength - 0.45f) < 1e-4f &&
+          std::abs(scene2->color_grade.shadow_tint_r - 0.40f) < 1e-4f &&
+          std::abs(scene2->color_grade.shadow_tint_g - 0.62f) < 1e-4f &&
+          std::abs(scene2->color_grade.shadow_tint_b - 0.95f) < 1e-4f &&
+          std::abs(scene2->color_grade.saturation - 1.38f) < 1e-4f &&
+          std::abs(scene2->color_grade.contrast - 1.24f) < 1e-4f,
+        "Sprint 18 B serialize/parse round-trips color_grade inside hd2d_look_bundle losslessly");
+
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"color_grade\":{},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"vignette_strength\":0.90},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"shadow_tint_r\":1.5},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"shadow_tint_rgb\":[0.5,0.5]},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"shadow_tint_rgb\":[0.2,0.5,0.8],\"shadow_tint_r\":0.9},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"saturation\":2.5},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"contrast\":0.2},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"bogus\":1},\"rules\":[]}",
+        "{\"schema_version\":1,\"color_grade\":{\"vignette_strength\":0.2},\"hd2d_look_bundle\":{\"color_grade\":{\"vignette_strength\":0.6}},\"rules\":[]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), berr) &&
+              !berr.empty() &&
+              std::abs(scene2->color_grade.vignette_strength - 0.45f) < 1e-4f,
+            "Sprint 18 B atomically rejects out-of-range or conflicting color_grade bundles");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2332,6 +2418,7 @@ int main() {
         test_sprint17_wave_c_rule_zone_sprite_rim_morph_roundtrip();
         test_sprint17_wave_d_lookdev_bundle_roundtrip();
         test_sprint18_wave_a_dof_bloom_look_bundle_roundtrip();
+        test_sprint18_wave_b_color_grade_look_bundle_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

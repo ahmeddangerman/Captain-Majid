@@ -320,6 +320,80 @@ void apply_soft_threshold_bloom_on_surface(
     }
 }
 
+void apply_color_grade_on_surface(
+    ClassicRgbaSurface& surface,
+    const RenderColorGradeSpec& raw_cg) noexcept {
+    const RenderColorGradeSpec cg = sanitize_render_color_grade(raw_cg);
+    if (!is_color_grade_active(cg) || surface.empty()) {
+        return;
+    }
+    const int w = surface.width;
+    const int h = surface.height;
+    const float inv_w = (w > 0) ? (1.0f / static_cast<float>(w)) : 0.0f;
+    const float inv_h = (h > 0) ? (1.0f / static_cast<float>(h)) : 0.0f;
+    const bool has_shadow_tint =
+        std::fabs(cg.shadow_tint_r - 1.0f) > 0.0001f ||
+        std::fabs(cg.shadow_tint_g - 1.0f) > 0.0001f ||
+        std::fabs(cg.shadow_tint_b - 1.0f) > 0.0001f;
+    const bool has_saturation = std::fabs(cg.saturation - 1.0f) > 0.0001f;
+    const bool has_contrast = std::fabs(cg.contrast - 1.0f) > 0.0001f;
+    const bool has_vignette = cg.vignette_strength > 0.0001f;
+
+    for (int y = 0; y < h; ++y) {
+        const float uv_y = 1.0f - (static_cast<float>(y) + 0.5f) * inv_h;
+        const float dy = uv_y - 0.5f;
+        for (int x = 0; x < w; ++x) {
+            const ClassicRgbaColor px = surface.get_pixel(x, y);
+            float r = static_cast<float>(px.r) / 255.0f;
+            float g = static_cast<float>(px.g) / 255.0f;
+            float b = static_cast<float>(px.b) / 255.0f;
+
+            if (has_shadow_tint) {
+                const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                const float st = std::clamp((0.72f - luma) / (0.72f - 0.05f), 0.0f, 1.0f);
+                const float shadow_w = st * st * (3.0f - 2.0f * st) * 0.72f;
+                r = r + (r * cg.shadow_tint_r - r) * shadow_w;
+                g = g + (g * cg.shadow_tint_g - g) * shadow_w;
+                b = b + (b * cg.shadow_tint_b - b) * shadow_w;
+            }
+            if (has_saturation) {
+                const float sat_luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                const float max_ch = std::max(r, std::max(g, b));
+                const float min_ch = std::min(r, std::min(g, b));
+                const float cur_chroma = max_ch - min_ch;
+                const float sat_gain = (cg.saturation >= 1.0f)
+                    ? (1.0f + (cg.saturation - 1.0f) * (1.0f - 0.35f * cur_chroma))
+                    : cg.saturation;
+                r = std::clamp(sat_luma + (r - sat_luma) * sat_gain, 0.0f, 1.0f);
+                g = std::clamp(sat_luma + (g - sat_luma) * sat_gain, 0.0f, 1.0f);
+                b = std::clamp(sat_luma + (b - sat_luma) * sat_gain, 0.0f, 1.0f);
+            }
+            if (has_contrast) {
+                r = std::clamp((r - 0.5f) * cg.contrast + 0.5f, 0.0f, 1.0f);
+                g = std::clamp((g - 0.5f) * cg.contrast + 0.5f, 0.0f, 1.0f);
+                b = std::clamp((b - 0.5f) * cg.contrast + 0.5f, 0.0f, 1.0f);
+            }
+            if (has_vignette) {
+                const float uv_x = (static_cast<float>(x) + 0.5f) * inv_w;
+                const float dx = uv_x - 0.5f;
+                const float r2 = std::clamp((dx * dx + dy * dy) * 2.0f, 0.0f, 1.0f);
+                const float vt = std::clamp((r2 - 0.18f) / (1.0f - 0.18f), 0.0f, 1.0f);
+                const float vsmooth = vt * vt * (3.0f - 2.0f * vt);
+                const float vig_mask = std::clamp(1.0f - cg.vignette_strength * vsmooth, 0.0f, 1.0f);
+                r *= vig_mask;
+                g *= vig_mask;
+                b *= vig_mask;
+            }
+            surface.set_pixel(x, y, ClassicRgbaColor{
+                clamp_u8(r * 255.0f),
+                clamp_u8(g * 255.0f),
+                clamp_u8(b * 255.0f),
+                px.a
+            });
+        }
+    }
+}
+
 void draw_ground_shadow_on_surface(
     ClassicRgbaSurface& surface,
     const RenderBillboardShadowSpec& shadow,
@@ -626,6 +700,13 @@ bool RenderCommandList::push_dof_bloom(const RenderDofBloomSpec& spec) noexcept 
     return push(cmd);
 }
 
+bool RenderCommandList::push_color_grade(const RenderColorGradeSpec& spec) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_color_grade;
+    cmd.color_grade = sanitize_render_color_grade(spec);
+    return push(cmd);
+}
+
 void populate_render_commands(
     const PresentationEcsWorld& ecs,
     RenderCommandList& out_commands,
@@ -656,6 +737,9 @@ void populate_render_commands(
     }
     if (is_dof_bloom_active(ecs.dof_bloom())) {
         out_commands.push_dof_bloom(ecs.dof_bloom());
+    }
+    if (is_color_grade_active(ecs.color_grade())) {
+        out_commands.push_color_grade(ecs.color_grade());
     }
     out_commands.push_environment_lighting(env);
 
@@ -1100,6 +1184,7 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
     last_hd2d_shadow_count_ = 0u;
     last_sprite_rim_ = RenderSpriteRimSpec{};
     last_dof_bloom_ = RenderDofBloomSpec{};
+    last_color_grade_ = RenderColorGradeSpec{};
     return true;
 }
 
@@ -1194,6 +1279,7 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
     last_hd2d_shadow_count_ = total_shadows;
     last_sprite_rim_ = cmd_rim;
     last_dof_bloom_ = RenderDofBloomSpec{};
+    last_color_grade_ = RenderColorGradeSpec{};
     return true;
 }
 
@@ -1209,6 +1295,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     RenderPerspectiveCameraSpec perspective_cam{};
     RenderSpriteRimSpec sprite_rim{};
     RenderDofBloomSpec dof_bloom{};
+    RenderColorGradeSpec color_grade{};
     bool has_custom_uniforms = false;
     commands.for_each([&](const RenderCommand& cmd) {
         if (cmd.type == RenderCommandType::set_perspective_camera) {
@@ -1217,6 +1304,8 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
             sprite_rim = sanitize_render_sprite_rim(cmd.sprite_rim);
         } else if (cmd.type == RenderCommandType::set_dof_bloom) {
             dof_bloom = sanitize_render_dof_bloom(cmd.dof_bloom);
+        } else if (cmd.type == RenderCommandType::set_color_grade) {
+            color_grade = sanitize_render_color_grade(cmd.color_grade);
         }
     });
     const bool hd2d_sorted =
@@ -1263,6 +1352,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
             case RenderCommandType::set_perspective_camera:
             case RenderCommandType::set_sprite_rim:
             case RenderCommandType::set_dof_bloom:
+            case RenderCommandType::set_color_grade:
                 break;
             case RenderCommandType::add_point_light:
                 if (lights.size() < kMaxGpuPointLights) {
@@ -1289,6 +1379,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     last_perspective_camera_ = perspective_cam;
     last_sprite_rim_ = sprite_rim;
     last_dof_bloom_ = dof_bloom;
+    last_color_grade_ = color_grade;
 
     apply_lighting_and_particles(
         env,
@@ -1303,6 +1394,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     apply_tilt_shift_dof_on_surface(surface_, fx_scratch_surface_, perspective_cam, dof_bloom);
     apply_soft_threshold_bloom_on_surface(
         surface_, fx_scratch_surface_, shader_preset_.bloom_strength, dof_bloom);
+    apply_color_grade_on_surface(surface_, color_grade);
 
     ClassicShaderPreset post_preset = shader_preset_;
     post_preset.bloom_strength = 0.0f;
