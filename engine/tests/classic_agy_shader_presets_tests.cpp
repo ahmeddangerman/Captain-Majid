@@ -6526,6 +6526,40 @@ void test_sprint8_wave_d_story_intermission_and_campaign_actions() {
     CHECK(ja.intro_actions[0].primary && ja.intro_actions[0].label == L"\u30AD\u30C3\u30AF\u30AA\u30D5");
 }
 
+void test_sprint9_wave_a_tactics_formation_and_subs_drawer() {
+    captain::ClassicTacticsDrawerDecorInput in{};
+    in.has_swap_pair = true;
+    in.selecting_bench = false;
+    in.starter_pos = L"MF";
+    in.starter_label = L"Tsubasa";
+    in.starter_stamina_pct = 38u;
+    in.bench_pos = L"FW";
+    in.bench_label = L"Misaki";
+    in.bench_stamina_pct = 95u;
+
+    const auto en = captain::build_classic_tactics_drawer_decor_view(in, captain::ClassicLanguage::english);
+    CHECK(!en.right_to_left && en.has_swap_preview && !en.selecting_bench);
+    CHECK(en.swap_center_badge == L"Swap \u25B6");
+    CHECK(en.display_left_swap_badge.find(L"OUT") == 0u && en.display_left_stamina_pct == 38u);
+    CHECK(en.display_right_swap_badge.find(L"IN") == 0u && en.display_right_stamina_pct == 95u);
+    CHECK(en.footer_actions[0].primary && en.footer_actions[0].label == L"Apply");
+    CHECK(!en.footer_actions[3].primary && en.footer_actions[3].label == L"Back");
+
+    in.selecting_bench = true;
+    const auto ar = captain::build_classic_tactics_drawer_decor_view(in, captain::ClassicLanguage::arabic);
+    CHECK(ar.right_to_left && ar.has_swap_preview && ar.selecting_bench);
+    CHECK(ar.swap_center_badge == L"\u25C0 \u062A\u0628\u062F\u064A\u0644");
+    CHECK(ar.display_left_swap_badge.find(L"\u062F\u062E\u0648\u0644") == 0u && ar.display_left_stamina_pct == 95u);
+    CHECK(ar.display_right_swap_badge.find(L"\u062E\u0631\u0648\u062C") == 0u && ar.display_right_stamina_pct == 38u);
+    CHECK(ar.footer_actions[3].primary && !ar.footer_actions[0].primary &&
+          ar.footer_actions[3].key_tag == L"\u202AEnter\u202C");
+
+    const auto ja = captain::build_classic_tactics_drawer_decor_view(
+        captain::ClassicTacticsDrawerDecorInput{}, captain::ClassicLanguage::japanese);
+    CHECK(!ja.right_to_left && !ja.has_swap_preview);
+    CHECK(ja.footer_actions[0].primary && ja.footer_actions[0].label == L"\u9069\u7528");
+}
+
 } // namespace
 
 int main() {
@@ -6611,6 +6645,7 @@ int main() {
         test_sprint8_wave_b_set_piece_and_boundary_restart_hud();
         test_sprint8_wave_c_pause_menu_overlay_and_summary_pills();
         test_sprint8_wave_d_story_intermission_and_campaign_actions();
+        test_sprint9_wave_a_tactics_formation_and_subs_drawer();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

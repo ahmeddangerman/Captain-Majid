@@ -5152,4 +5152,90 @@ inline ClassicStoryIntermissionDecorView build_classic_story_intermission_decor_
     return out;
 }
 
+struct ClassicTacticsActionPill {
+    std::wstring label{};
+    std::wstring key_tag{};
+    bool primary{false};
+};
+
+struct ClassicTacticsDrawerDecorInput {
+    bool has_swap_pair{false};
+    bool selecting_bench{false};
+    std::wstring starter_pos{};
+    std::wstring starter_label{};
+    std::uint8_t starter_stamina_pct{0u};
+    std::wstring bench_pos{};
+    std::wstring bench_label{};
+    std::uint8_t bench_stamina_pct{0u};
+};
+
+struct ClassicTacticsDrawerDecorView {
+    bool right_to_left{false};
+    bool has_swap_preview{false};
+    bool selecting_bench{false};
+    std::wstring swap_center_badge{};
+    std::wstring display_left_swap_badge{};
+    std::wstring display_right_swap_badge{};
+    std::uint8_t display_left_stamina_pct{0u};
+    std::uint8_t display_right_stamina_pct{0u};
+    std::array<ClassicTacticsActionPill, 4> footer_actions{};
+};
+
+inline ClassicTacticsDrawerDecorView build_classic_tactics_drawer_decor_view(
+    const ClassicTacticsDrawerDecorInput& input,
+    ClassicLanguage lang) {
+    ClassicTacticsDrawerDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.has_swap_preview = input.has_swap_pair;
+    out.selecting_bench = input.selecting_bench;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    if (input.has_swap_pair) {
+        const std::wstring out_tag(classic_cutin_pick(
+            lang, L"OUT", L"\u062E\u0631\u0648\u062C", L"OUT"));
+        const std::wstring in_tag(classic_cutin_pick(
+            lang, L"IN", L"\u062F\u062E\u0648\u0644", L"IN"));
+        const std::wstring st_pct = wrap_bidi(std::to_wstring(static_cast<unsigned>(input.starter_stamina_pct)) + L"%");
+        const std::wstring bn_pct = wrap_bidi(std::to_wstring(static_cast<unsigned>(input.bench_stamina_pct)) + L"%");
+        const std::wstring starter_line = out_tag + L" \u00B7 " + input.starter_label + L" \u00B7 " + st_pct;
+        const std::wstring bench_line = in_tag + L" \u00B7 " + input.bench_label + L" \u00B7 " + bn_pct;
+
+        out.display_left_swap_badge = rtl ? bench_line : starter_line;
+        out.display_right_swap_badge = rtl ? starter_line : bench_line;
+        out.display_left_stamina_pct = rtl ? input.bench_stamina_pct : input.starter_stamina_pct;
+        out.display_right_stamina_pct = rtl ? input.starter_stamina_pct : input.bench_stamina_pct;
+        out.swap_center_badge = rtl
+            ? L"\u25C0 \u062A\u0628\u062F\u064A\u0644"
+            : std::wstring(classic_cutin_pick(lang, L"Swap \u25B6", L"", L"\u4EA4\u4EE3 \u25B6"));
+    }
+
+    struct ActionSpec {
+        std::wstring_view en;
+        std::wstring_view ar;
+        std::wstring_view ja;
+        std::wstring_view key;
+        bool primary;
+    };
+    const std::array<ActionSpec, 4> specs{{
+        {L"Apply", L"\u062A\u0637\u0628\u064A\u0642", L"\u9069\u7528", L"Enter", true},
+        {L"Swap", L"\u062A\u0628\u062F\u064A\u0644", L"\u4EA4\u4EE3", L"Z", false},
+        {L"Reset", L"\u0625\u0639\u0627\u062F\u0629", L"\u521D\u671F\u5316", L"R", false},
+        {L"Back", L"\u0631\u062C\u0648\u0639", L"\u623B\u308B", L"X/T", false},
+    }};
+    for (std::size_t col = 0u; col < 4u; ++col) {
+        const auto& sp = specs[rtl ? (3u - col) : col];
+        out.footer_actions[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
+        out.footer_actions[col].key_tag = wrap_bidi(sp.key);
+        out.footer_actions[col].primary = sp.primary;
+    }
+    return out;
+}
+
 } // namespace captain

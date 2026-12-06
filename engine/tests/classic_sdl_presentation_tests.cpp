@@ -3113,6 +3113,103 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
         gl_ctx.reset();
     }
 }
+
+void check_sprint9_wave_a_tactics_subs_and_formation(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+
+    // 1. Software Subs & Tactics drawers: swap strip, RTL 3px gold bar, structured 4-pill footer, zero radar bleed.
+    {
+        Options s9_opts=options;
+        s9_opts.difficulty="story";
+        if(fs::exists(kit_dir/"manifest.json"))s9_opts.mod_pack=kit_dir;
+        auto m=std::make_unique<Match>();
+        load(*m,s9_opts);
+        m->extras.set_render_check_active(true);
+
+        // Subs AR(RTL): pitch.x=359 -> bx=369, bw=555, by=152, bh=329 -> act_y=456
+        m->extras.set_preview_subs(true);
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        const int rtl_act_w=(555-24-18)/4;
+        const int rtl_apply_x=369+12+3*(rtl_act_w+6);
+        const SDL_Color rtl_apply_strip=pixel(surface,rtl_apply_x+rtl_act_w-3,466);
+        require(rtl_apply_strip.r>230 && rtl_apply_strip.g>180 && rtl_apply_strip.b<110,
+                "Sprint 9 Wave A AR(RTL) Subs footer Apply pill missing right-mirrored gold bar");
+        // Minimap radar must NOT bleed below modal bottom (by+bh=481) inside pitch bottom strip (484).
+        const SDL_Color no_radar_ar=pixel(surface,380,484);
+        require(!(no_radar_ar.r>200 && no_radar_ar.g>210 && no_radar_ar.b>200),
+                "Sprint 9 Wave A AR(RTL) Subs drawer leaked radar outline below modal");
+
+        // Subs EN(LTR): pitch.x=26 -> bx=36, act_y=456 -> Apply at col=0 (leftmost)
+        m->language=ClassicLanguage::english;
+        present(renderer,960,*m,false,{},false);
+        const SDL_Color ltr_apply_strip=pixel(surface,36+12+2,466);
+        require(ltr_apply_strip.r>230 && ltr_apply_strip.g>180 && ltr_apply_strip.b<110,
+                "Sprint 9 Wave A EN Subs footer Apply pill missing left gold bar");
+
+        // Tactics EN(LTR) & AR(RTL)
+        m->extras.set_preview_subs(false);
+        m->extras.set_preview_tactics(true);
+        m->language=ClassicLanguage::english;
+        present(renderer,960,*m,false,{},false);
+        const SDL_Color tac_en_strip=pixel(surface,36+12+2,466);
+        require(tac_en_strip.r>230 && tac_en_strip.g>180 && tac_en_strip.b<110,
+                "Sprint 9 Wave A EN Tactics footer Apply pill missing left gold bar");
+
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        const SDL_Color tac_ar_strip=pixel(surface,rtl_apply_x+rtl_act_w-3,466);
+        require(tac_ar_strip.r>230 && tac_ar_strip.g>180 && tac_ar_strip.b<110,
+                "Sprint 9 Wave A AR(RTL) Tactics footer Apply pill missing right-mirrored gold bar");
+    }
+
+    // 2. Live OpenGL 3.3 Core showcase verification across Subs AR(RTL) & Tactics EN(LTR).
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        if(fs::exists(kit_dir/"manifest.json"))gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        ClassicSdlRenderCache cache{};
+
+        gm->language=ClassicLanguage::arabic;
+        gm->extras.set_preview_subs(true);
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        const int rtl_act_w=(555-24-18)/4;
+        const int rtl_apply_x=369+12+3*(rtl_act_w+6);
+        const SDL_Color gl_subs_strip=pixel(surface,rtl_apply_x+rtl_act_w-3,466);
+        require(gl_subs_strip.r>230 && gl_subs_strip.g>180 && gl_subs_strip.b<110,
+                "Sprint 9 Wave A GL33 AR(RTL) Subs drawer missing right-mirrored gold Apply bar");
+
+        gm->extras.set_preview_subs(false);
+        gm->extras.set_preview_tactics(true);
+        gm->language=ClassicLanguage::english;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        const SDL_Color gl_tac_strip=pixel(surface,36+12+2,466);
+        require(gl_tac_strip.r>230 && gl_tac_strip.g>180 && gl_tac_strip.b<110,
+                "Sprint 9 Wave A GL33 EN Tactics drawer missing left gold Apply bar");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 9 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 9 Tactics Formation & Sub Bench drawers active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3216,6 +3313,7 @@ int main(int argc,char** argv) {
         check_sprint8_wave_b_set_piece_and_boundary_restart(renderer.get(),surface.get(),options);
         check_sprint8_wave_c_pause_menu_overlay(renderer.get(),surface.get(),options);
         check_sprint8_wave_d_story_intermission_and_campaign_transition(renderer.get(),surface.get(),options);
+        check_sprint9_wave_a_tactics_subs_and_formation(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
