@@ -5208,6 +5208,151 @@ void test_sprint17_wave_b_sprite_rim_rpc_and_diff() {
     bridge.stop();
 }
 
+void test_sprint17_wave_c_timed_rim_morph_replay_fx_rpc() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 17 C backend initializes cleanly");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    bridge.set_replay_fx_recorder(rec.get());
+
+    // 1. Timed sprite_rim + shadow_softness morph via set_hd2d_camera RPC.
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"morph_frames\":10,\"shadow_softness\":0.85,\"ambient_contrast\":1.26,"
+        "\"sprite_rim\":{\"intensity\":0.80,\"thickness_px\":2.75,\"angle_deg\":120}}}"));
+    check(p_dry.ok && p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          p_dry.root.find("result")->find("morph_frames")->int_value == 10 &&
+          bridge.drain_commands().empty(),
+        "Sprint 17 C dry_run timed sprite_rim morph validates without mutating state");
+
+    const ClassicJsonParseResult p_morph = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"morph_frames\":10,\"shadow_softness\":0.85,\"ambient_contrast\":1.26,"
+        "\"sprite_rim\":{\"intensity\":0.80,\"thickness_px\":2.75,\"angle_deg\":120}}}"));
+    check(p_morph.ok && p_morph.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 17 C live timed sprite_rim morph accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 C morph command applies cleanly");
+    }
+
+    auto observe_step = [&](std::uint64_t seq) {
+        ReplayFxObserveInputs in{};
+        in.step_sequence = seq;
+        in.hd2d_preset_id = static_cast<std::uint8_t>(ecs->hd2d_camera_preset());
+        in.hd2d_preset_custom = ecs->hd2d_camera_preset_is_custom();
+        in.hd2d_pitch_tilt_deg = ecs->hd2d_camera().pitch_tilt_deg;
+        in.hd2d_dof_strength = ecs->hd2d_camera().dof_strength;
+        in.hd2d_ground_shadow_strength = ecs->hd2d_camera().ground_shadow_strength;
+        in.hd2d_shadow_softness_q10k = encode_replay_fx_q10k(
+            ecs->hd2d_camera().shadow_softness, kHd2dMinShadowSoftness, kHd2dMaxShadowSoftness);
+        in.hd2d_ambient_contrast_q10k = encode_replay_fx_q10k(
+            ecs->hd2d_camera().ambient_contrast, kHd2dMinAmbientContrast, kHd2dMaxAmbientContrast);
+        in.sprite_rim_intensity_q10k = encode_replay_fx_q10k(
+            ecs->sprite_rim().intensity, kSpriteRimMinIntensity, kSpriteRimMaxIntensity);
+        in.sprite_rim_thickness_q100 = encode_replay_fx_q100(
+            ecs->sprite_rim().thickness_px, kSpriteRimMinThicknessPx, kSpriteRimMaxThicknessPx);
+        in.sprite_rim_angle_cdeg = encode_replay_fx_q100(
+            ecs->sprite_rim().angle_deg, kSpriteRimMinAngleDeg, kSpriteRimMaxAngleDeg) % 36000u;
+        (void)rec->record_if_triggered(in, true);
+    };
+
+    for (int f = 1; f <= 5; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+        observe_step(static_cast<std::uint64_t>(f));
+    }
+    const ClassicJsonParseResult p_mid = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_mid.ok &&
+          p_mid.root.find("result")->find("hd2d_camera_morph")->find("active")->bool_value == true &&
+          p_mid.root.find("result")->find("hd2d_camera_morph")->find("remaining_frames")->int_value == 5 &&
+          p_mid.root.find("result")->find("sprite_rim")->find("intensity")->number_value > 0.25 &&
+          p_mid.root.find("result")->find("sprite_rim")->find("intensity")->number_value < 0.65,
+        "Sprint 17 C mid-morph get_ecs_entity_summary reflects interpolated rim & active morph");
+
+    for (int f = 6; f <= 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+        observe_step(static_cast<std::uint64_t>(f));
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->sprite_rim().intensity - 0.80f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().shadow_softness - 0.85f) < 1e-4f,
+        "Sprint 17 C timed morph settles accurately on target rim and shadow_softness");
+
+    // 2. get_replay_fx_keyframes and export_replay_fx_json expose look-dev + sprite_rim telemetry fields.
+    const ClassicJsonParseResult p_kf = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}"));
+    const ClassicJsonValue* kf_arr = p_kf.ok && p_kf.root.find("result") != nullptr
+        ? p_kf.root.find("result")->find("keyframes")
+        : nullptr;
+    check(kf_arr != nullptr && !kf_arr->array_value.empty(),
+        "Sprint 17 C get_replay_fx_keyframes records timed rim/softness keyframes");
+    const ClassicJsonValue& last_kf = kf_arr->array_value.back();
+    check(last_kf.find("hd2d_shadow_softness") != nullptr &&
+          last_kf.find("hd2d_ambient_contrast") != nullptr &&
+          last_kf.find("sprite_rim_intensity") != nullptr &&
+          last_kf.find("sprite_rim_thickness_px") != nullptr &&
+          last_kf.find("sprite_rim_angle_deg") != nullptr,
+        "Sprint 17 C Replay FX JSON exposes softness, contrast, and sprite_rim fields");
+
+    const ClassicJsonParseResult p_exp_rf = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"export_replay_fx_json\",\"params\":{\"limit\":8,\"kind\":\"hd2d_camera_change\"}}"));
+    check(p_exp_rf.ok && p_exp_rf.root.find("result") != nullptr &&
+          p_exp_rf.root.find("result")->find("json") != nullptr,
+        "Sprint 17 C export_replay_fx_json hd2d_camera_change filter succeeds");
+    const ClassicJsonParseResult p_exp_inner = parse_classic_json(
+        p_exp_rf.root.find("result")->find("json")->string_value);
+    const ClassicJsonValue* exp_kf_arr = p_exp_inner.ok ? p_exp_inner.root.find("keyframes") : nullptr;
+    check(exp_kf_arr != nullptr && !exp_kf_arr->array_value.empty() &&
+          exp_kf_arr->array_value.back().find("sprite_rim_intensity") != nullptr &&
+          exp_kf_arr->array_value.back().find("hd2d_shadow_softness") != nullptr,
+        "Sprint 17 C export_replay_fx_json includes lookdev and sprite_rim fields");
+
+    // 3. set_pitch_zone + list_pitch_zones + diff_fx_scene with sprite_rim.
+    const ClassicJsonParseResult p_zone = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_pitch_zone\","
+        "\"params\":{\"id\":\"z_rim_test\",\"min_x\":120,\"max_x\":200,\"min_y\":40,\"max_y\":180,"
+        "\"archetype\":\"overdrive_aura\",\"sprite_rim\":{\"intensity\":0.55,\"angle_deg\":240,\"morph_frames\":6}}}"));
+    check(p_zone.ok && p_zone.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 17 C set_pitch_zone with sprite_rim accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 C set_pitch_zone command applies");
+    }
+    const ClassicJsonParseResult p_list = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"list_pitch_zones\",\"params\":{}}"));
+    const ClassicJsonValue* z_arr = p_list.ok && p_list.root.find("result") != nullptr
+        ? p_list.root.find("result")->find("zones")
+        : nullptr;
+    check(z_arr != nullptr && z_arr->array_value.size() == 1u &&
+          z_arr->array_value[0].find("sprite_rim") != nullptr &&
+          z_arr->array_value[0].find("hd2d_morph_frames")->int_value == 6,
+        "Sprint 17 C list_pitch_zones exposes sprite_rim and morph_frames");
+
+    const ClassicJsonParseResult p_diff = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"pitch_zones\\\":[{\\\"id\\\":\\\"z_rim_test\\\",\\\"min_x\\\":120,\\\"max_x\\\":200,\\\"min_y\\\":40,\\\"max_y\\\":180,\\\"archetype\\\":\\\"overdrive_aura\\\",\\\"sprite_rim\\\":{\\\"intensity\\\":0.15}}]}\"}}"));
+    check(p_diff.ok &&
+          p_diff.root.find("result")->find("zones_changed")->bool_value == true,
+        "Sprint 17 C diff_fx_scene detects pitch_zone sprite_rim deltas");
+
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"set_pitch_zone\","
+        "\"params\":{\"id\":\"z_lock\",\"min_x\":0,\"max_x\":10,\"min_y\":0,\"max_y\":10,\"archetype\":\"overdrive_aura\",\"sprite_rim\":{\"intensity\":0.5}}}"));
+    check(p_lock.ok && p_lock.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 17 C Classic Original locks out set_pitch_zone sprite_rim with -32001");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -5259,6 +5404,7 @@ int main() {
         test_sprint16_wave_c_hd2d_replay_keyframes_rpc_and_lockout();
         test_sprint17_wave_a_shadow_softness_and_contrast_rpc();
         test_sprint17_wave_b_sprite_rim_rpc_and_diff();
+        test_sprint17_wave_c_timed_rim_morph_replay_fx_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

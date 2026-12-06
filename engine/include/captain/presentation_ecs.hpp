@@ -205,6 +205,42 @@ inline RenderSpriteRimSpec sanitize_render_sprite_rim(
     return clean;
 }
 
+struct PackedSpriteRimSpec {
+    float intensity = 0.0f;
+    float thickness_px = 1.5f;
+    float angle_deg = 45.0f;
+    std::uint16_t r_q16 = 65535u;
+    std::uint16_t g_q16 = 60292u;
+    std::uint16_t b_q16 = 47185u;
+};
+
+inline PackedSpriteRimSpec pack_sprite_rim(const RenderSpriteRimSpec& raw) noexcept {
+    const RenderSpriteRimSpec clean = sanitize_render_sprite_rim(raw);
+    auto to_q16 = [](float v) noexcept -> std::uint16_t {
+        const float clamped = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+        return static_cast<std::uint16_t>(clamped * 65535.0f + 0.5f);
+    };
+    PackedSpriteRimSpec out{};
+    out.intensity = clean.intensity;
+    out.thickness_px = clean.thickness_px;
+    out.angle_deg = clean.angle_deg;
+    out.r_q16 = to_q16(clean.r);
+    out.g_q16 = to_q16(clean.g);
+    out.b_q16 = to_q16(clean.b);
+    return out;
+}
+
+inline RenderSpriteRimSpec unpack_sprite_rim(const PackedSpriteRimSpec& packed) noexcept {
+    RenderSpriteRimSpec out{};
+    out.intensity = packed.intensity;
+    out.thickness_px = packed.thickness_px;
+    out.r = static_cast<float>(packed.r_q16) / 65535.0f;
+    out.g = static_cast<float>(packed.g_q16) / 65535.0f;
+    out.b = static_cast<float>(packed.b_q16) / 65535.0f;
+    out.angle_deg = packed.angle_deg;
+    return sanitize_render_sprite_rim(out);
+}
+
 enum class Hd2dCameraPresetId : std::uint8_t {
     classic_flat = 0u,
     hd2d_diorama = 1u,
@@ -292,12 +328,21 @@ inline constexpr std::uint32_t kMaxShaderUniformMorphFrames = 300u;
 inline constexpr std::uint32_t kMaxHd2dCameraMorphFrames = kMaxShaderUniformMorphFrames;
 
 struct Hd2dCameraMorphState {
-    bool active = false;
-    std::uint16_t morph_frames_total = 0u;
-    std::uint16_t morph_frames_remaining = 0u;
     RenderPerspectiveCameraSpec start_camera{};
     RenderPerspectiveCameraSpec target_camera{};
+    RenderSpriteRimSpec target_rim{};
+    float start_rim_intensity = 0.0f;
+    float start_rim_thickness_px = 1.5f;
+    float start_rim_angle_deg = 45.0f;
     float tick_accum_sec = 0.0f;
+    std::uint16_t morph_frames_total = 0u;
+    std::uint16_t morph_frames_remaining = 0u;
+    std::uint16_t start_rim_r_q16 = 65535u;
+    std::uint16_t start_rim_g_q16 = 60292u;
+    std::uint16_t start_rim_b_q16 = 47185u;
+    bool active = false;
+    bool morph_camera = false;
+    bool morph_rim = false;
 };
 
 struct Hd2dCameraMorphSummary {
@@ -918,12 +963,33 @@ public:
     std::size_t active_hd2d_shadow_count() const noexcept;
     void reset_hd2d_camera() noexcept {
         hd2d_camera_ = RenderPerspectiveCameraSpec{};
-        hd2d_camera_morph_ = Hd2dCameraMorphState{};
         hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
         hd2d_camera_preset_custom_ = false;
+        hd2d_camera_morph_.morph_camera = false;
+        hd2d_camera_morph_.start_camera = RenderPerspectiveCameraSpec{};
+        hd2d_camera_morph_.target_camera = RenderPerspectiveCameraSpec{};
+        if (!hd2d_camera_morph_.morph_rim) {
+            hd2d_camera_morph_ = Hd2dCameraMorphState{};
+        }
     }
     void set_sprite_rim(const RenderSpriteRimSpec& spec, bool allow_rebirth_fx) noexcept;
-    void reset_sprite_rim() noexcept { sprite_rim_ = RenderSpriteRimSpec{}; }
+    void set_sprite_rim(
+        const RenderSpriteRimSpec& spec,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames) noexcept;
+    void set_hd2d_camera_and_sprite_rim(
+        const RenderPerspectiveCameraSpec* opt_camera,
+        const RenderSpriteRimSpec* opt_rim,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames = 0u) noexcept;
+    void reset_sprite_rim() noexcept {
+        sprite_rim_ = RenderSpriteRimSpec{};
+        hd2d_camera_morph_.morph_rim = false;
+        hd2d_camera_morph_.target_rim = RenderSpriteRimSpec{};
+        if (!hd2d_camera_morph_.morph_camera) {
+            hd2d_camera_morph_ = Hd2dCameraMorphState{};
+        }
+    }
     const RenderSpriteRimSpec& sprite_rim() const noexcept { return sprite_rim_; }
     const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
     const Hd2dCameraMorphState& hd2d_camera_morph() const noexcept { return hd2d_camera_morph_; }
@@ -1142,5 +1208,8 @@ static_assert(std::is_trivially_copyable<Hd2dCameraPresetId>::value &&
 static_assert(std::is_trivially_copyable<RenderSpriteRimSpec>::value &&
                   sizeof(RenderSpriteRimSpec) <= 24u,
     "RenderSpriteRimSpec must remain trivially copyable and <= 24B");
+static_assert(std::is_trivially_copyable<PackedSpriteRimSpec>::value &&
+                  sizeof(PackedSpriteRimSpec) <= 20u,
+    "PackedSpriteRimSpec must remain trivially copyable and <= 20B");
 
 } // namespace captain

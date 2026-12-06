@@ -3,6 +3,7 @@
 #include "captain/match_runtime.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -162,33 +163,77 @@ struct ReplayFxKeyframe {
     float hd2d_pitch_tilt_deg = 0.0f;
     float hd2d_dof_strength = 0.0f;
     float hd2d_ground_shadow_strength = 0.0f;
+    std::uint16_t hd2d_shadow_softness_q10k = 0u;
+    std::uint16_t hd2d_ambient_contrast_q10k = 10000u;
+    std::uint16_t sprite_rim_intensity_q10k = 0u;
+    std::uint16_t sprite_rim_thickness_q100 = 150u;
+    std::uint16_t sprite_rim_angle_cdeg = 4500u;
     std::uint8_t weather_kind_id = 0u;
     std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
     std::uint8_t reason_mask = 0u;
     bool custom_glsl_active = false;
     std::uint8_t hd2d_preset_id = 0u;
     bool hd2d_preset_custom = false;
+
+    float shadow_softness() const noexcept {
+        return static_cast<float>(hd2d_shadow_softness_q10k) / 10000.0f;
+    }
+    float ambient_contrast() const noexcept {
+        return static_cast<float>(hd2d_ambient_contrast_q10k) / 10000.0f;
+    }
+    float sprite_rim_intensity() const noexcept {
+        return static_cast<float>(sprite_rim_intensity_q10k) / 10000.0f;
+    }
+    float sprite_rim_thickness_px() const noexcept {
+        return static_cast<float>(sprite_rim_thickness_q100) / 100.0f;
+    }
+    float sprite_rim_angle_deg() const noexcept {
+        return static_cast<float>(sprite_rim_angle_cdeg) / 100.0f;
+    }
 };
 
 struct ReplayFxObserveInputs {
     std::uint64_t step_sequence = 0u;
     float period_progress_pct = 0.0f;
-    std::uint8_t weather_kind_id = 0u;
-    bool boss_moment_triggered = false;
-    std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
-    bool custom_glsl_active = false;
-    std::uint32_t custom_glsl_revision = 0u;
-    bool has_major_sim_event = false;
     float wind_x = 0.0f;
     float camera_trauma = 0.0f;
     float ball_x = 128.0f;
     float ball_y = 120.0f;
-    std::uint8_t hd2d_preset_id = 0u;
-    bool hd2d_preset_custom = false;
     float hd2d_pitch_tilt_deg = 0.0f;
     float hd2d_dof_strength = 0.0f;
     float hd2d_ground_shadow_strength = 0.0f;
+    std::uint32_t custom_glsl_revision = 0u;
+    std::uint16_t hd2d_shadow_softness_q10k = 0u;
+    std::uint16_t hd2d_ambient_contrast_q10k = 10000u;
+    std::uint16_t sprite_rim_intensity_q10k = 0u;
+    std::uint16_t sprite_rim_thickness_q100 = 150u;
+    std::uint16_t sprite_rim_angle_cdeg = 4500u;
+    std::uint8_t weather_kind_id = 0u;
+    std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
+    std::uint8_t hd2d_preset_id = 0u;
+    bool boss_moment_triggered = false;
+    bool custom_glsl_active = false;
+    bool has_major_sim_event = false;
+    bool hd2d_preset_custom = false;
 };
+
+inline std::uint16_t encode_replay_fx_q10k(float v, float lo, float hi) noexcept {
+    if (!std::isfinite(v)) {
+        v = lo;
+    }
+    const float c = (v < lo) ? lo : ((v > hi) ? hi : v);
+    const long r = std::lround(c * 10000.0f);
+    return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 65535l ? 65535l : r));
+}
+
+inline std::uint16_t encode_replay_fx_q100(float v, float lo, float hi) noexcept {
+    if (!std::isfinite(v)) {
+        v = lo;
+    }
+    const float c = (v < lo) ? lo : ((v > hi) ? hi : v);
+    const long r = std::lround(c * 100.0f);
+    return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 65535l ? 65535l : r));
+}
 
 // Fixed-capacity (128-slot), heap-allocation-free presentation keyframe recorder
 // for Replay Theater / Creator Studio deterministic scrubbing. Strictly no-op
@@ -227,6 +272,11 @@ private:
     float prev_hd2d_pitch_tilt_deg_ = 0.0f;
     float prev_hd2d_dof_strength_ = 0.0f;
     float prev_hd2d_ground_shadow_strength_ = 0.0f;
+    std::uint16_t prev_hd2d_shadow_softness_q10k_ = 0u;
+    std::uint16_t prev_hd2d_ambient_contrast_q10k_ = 10000u;
+    std::uint16_t prev_sprite_rim_intensity_q10k_ = 0u;
+    std::uint16_t prev_sprite_rim_thickness_q100_ = 150u;
+    std::uint16_t prev_sprite_rim_angle_cdeg_ = 4500u;
 };
 
 std::string serialize_replay_fx_keyframes_json(

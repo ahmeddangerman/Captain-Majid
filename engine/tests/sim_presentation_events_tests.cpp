@@ -559,6 +559,61 @@ void test_sprint16_wave_c_hd2d_replay_keyframes_and_lockout() {
         "Sprint 16 C filtered replay JSON serializes HD-2D preset and custom telemetry accurately");
 }
 
+void test_sprint17_wave_c_rim_lookdev_replay_keyframes() {
+    static_assert(std::is_trivially_copyable<ReplayFxKeyframe>::value && sizeof(ReplayFxKeyframe) <= 64u,
+        "ReplayFxKeyframe must stay trivially copyable and <= 64B");
+    static_assert(std::is_trivially_copyable<ReplayFxObserveInputs>::value && sizeof(ReplayFxObserveInputs) <= 64u,
+        "ReplayFxObserveInputs must stay trivially copyable and <= 64B");
+    static_assert(sizeof(MatchReplayFxRecorder) <= 8192u,
+        "MatchReplayFxRecorder stack footprint must stay <= 8 KiB");
+
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 5u;
+    in.hd2d_shadow_softness_q10k = encode_replay_fx_q10k(0.65f, 0.0f, 1.0f);
+    in.hd2d_ambient_contrast_q10k = encode_replay_fx_q10k(1.25f, 0.5f, 1.5f);
+    in.sprite_rim_intensity_q10k = encode_replay_fx_q10k(0.75f, 0.0f, 1.0f);
+    in.sprite_rim_thickness_q100 = encode_replay_fx_q100(2.5f, 0.5f, 4.0f);
+    in.sprite_rim_angle_cdeg = encode_replay_fx_q100(135.0f, 0.0f, 360.0f) % 36000u;
+
+    check(!rec->record_if_triggered(in, false) && rec->keyframe_count() == 0u,
+        "Sprint 17 C Classic Original suppresses rim/lookdev keyframe recording");
+    check(rec->record_if_triggered(in, true) && rec->keyframe_count() == 1u,
+        "Sprint 17 C rim and look-dev activation emits ReplayFxKeyframe");
+
+    ReplayFxKeyframe kf{};
+    check(rec->copy_keyframes(&kf, 1u) == 1u &&
+          (kf.reason_mask & kReplayFxReasonHd2dCameraChange) != 0u &&
+          std::abs(kf.shadow_softness() - 0.65f) < 1e-3f &&
+          std::abs(kf.ambient_contrast() - 1.25f) < 1e-3f &&
+          std::abs(kf.sprite_rim_intensity() - 0.75f) < 1e-3f &&
+          std::abs(kf.sprite_rim_thickness_px() - 2.5f) < 1e-2f &&
+          std::abs(kf.sprite_rim_angle_deg() - 135.0f) < 1e-1f,
+        "Sprint 17 C ReplayFxKeyframe retains quantized softness, contrast, and sprite rim metrics");
+
+    in.step_sequence = 6u;
+    check(!rec->record_if_triggered(in, true) && rec->keyframe_count() == 1u,
+        "Sprint 17 C unchanged rim/lookdev state suppresses duplicate keyframes");
+
+    in.step_sequence = 12u;
+    in.sprite_rim_angle_cdeg = encode_replay_fx_q100(225.0f, 0.0f, 360.0f) % 36000u;
+    check(rec->record_if_triggered(in, true) && rec->keyframe_count() == 2u,
+        "Sprint 17 C rim angle morph delta triggers second keyframe");
+
+    const std::string json = serialize_replay_fx_keyframes_json_filtered(
+        *rec, std::nullopt, kReplayFxKeyframeCapacity, nullptr,
+        std::nullopt, std::nullopt, kReplayFxReasonHd2dCameraChange);
+    const ClassicJsonParseResult parsed = parse_classic_json(json);
+    const ClassicJsonValue* arr = parsed.ok ? parsed.root.find("keyframes") : nullptr;
+    check(parsed.ok && arr != nullptr && arr->array_value.size() == 2u &&
+          std::abs(arr->array_value[1].find("hd2d_shadow_softness")->number_value - 0.65) < 0.01 &&
+          std::abs(arr->array_value[1].find("hd2d_ambient_contrast")->number_value - 1.25) < 0.01 &&
+          std::abs(arr->array_value[1].find("sprite_rim_intensity")->number_value - 0.75) < 0.01 &&
+          std::abs(arr->array_value[1].find("sprite_rim_thickness_px")->number_value - 2.5) < 0.05 &&
+          std::abs(arr->array_value[1].find("sprite_rim_angle_deg")->number_value - 225.0) < 0.5,
+        "Sprint 17 C filtered replay JSON serializes look-dev and rim fields cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -570,6 +625,7 @@ int main() {
         test_serialize_replay_fx_keyframes_json_determinism();
         test_incremental_replay_fx_cursor_concatenation_and_range_parity();
         test_sprint16_wave_c_hd2d_replay_keyframes_and_lockout();
+        test_sprint17_wave_c_rim_lookdev_replay_keyframes();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

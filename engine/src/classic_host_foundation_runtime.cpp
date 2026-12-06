@@ -1183,11 +1183,22 @@ void ClassicHostFoundationRuntime::record_replay_fx_state(
         inputs.ball_y = ball_tx->y;
     }
     const RenderPerspectiveCameraSpec& hd2d = ecs_.hd2d_camera();
+    const RenderSpriteRimSpec& rim = ecs_.sprite_rim();
     inputs.hd2d_preset_id = static_cast<std::uint8_t>(ecs_.hd2d_camera_preset());
     inputs.hd2d_preset_custom = ecs_.hd2d_camera_preset_is_custom();
     inputs.hd2d_pitch_tilt_deg = hd2d.pitch_tilt_deg;
     inputs.hd2d_dof_strength = hd2d.dof_strength;
     inputs.hd2d_ground_shadow_strength = hd2d.ground_shadow_strength;
+    inputs.hd2d_shadow_softness_q10k =
+        encode_replay_fx_q10k(hd2d.shadow_softness, kHd2dMinShadowSoftness, kHd2dMaxShadowSoftness);
+    inputs.hd2d_ambient_contrast_q10k =
+        encode_replay_fx_q10k(hd2d.ambient_contrast, kHd2dMinAmbientContrast, kHd2dMaxAmbientContrast);
+    inputs.sprite_rim_intensity_q10k =
+        encode_replay_fx_q10k(rim.intensity, kSpriteRimMinIntensity, kSpriteRimMaxIntensity);
+    inputs.sprite_rim_thickness_q100 =
+        encode_replay_fx_q100(rim.thickness_px, kSpriteRimMinThicknessPx, kSpriteRimMaxThicknessPx);
+    inputs.sprite_rim_angle_cdeg =
+        encode_replay_fx_q100(rim.angle_deg, kSpriteRimMinAngleDeg, kSpriteRimMaxAngleDeg) % 36000u;
     (void)replay_fx_recorder_->record_if_triggered(inputs, !config_.original_rules_locked);
 }
 

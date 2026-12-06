@@ -1995,6 +1995,145 @@ void test_sprint17_wave_b_sprite_rim_scene_roundtrip() {
     }
 }
 
+void test_sprint17_wave_c_rule_zone_sprite_rim_morph_roundtrip() {
+    static_assert(sizeof(BossEventRule) <= 320u, "BossEventRule must stay <= 320B");
+    static_assert(sizeof(PitchTriggerZone) <= 192u, "PitchTriggerZone must stay <= 192B");
+
+    const char* pack_json = R"({
+        "schema_version": 1,
+        "rules": [
+            {
+                "id": "r_rim_shot",
+                "event_kind": "special_shot_launch",
+                "cooldown_frames": 0,
+                "archetype": "overdrive_aura",
+                "hd2d_camera": {
+                    "preset": "hd2d_duel_closeup",
+                    "shadow_softness": 0.88,
+                    "ambient_contrast": 1.28,
+                    "morph_frames": 10
+                },
+                "sprite_rim": {
+                    "intensity": 0.82,
+                    "thickness_px": 2.75,
+                    "r": 1.0,
+                    "g": 0.78,
+                    "b": 0.25,
+                    "angle_deg": 180.0
+                }
+            }
+        ],
+        "pitch_zones": [
+            {
+                "id": "z_rim_box",
+                "min_x": 160,
+                "max_x": 240,
+                "min_y": 40,
+                "max_y": 200,
+                "cooldown_frames": 0,
+                "archetype": "floodlight_surge",
+                "sprite_rim": {
+                    "intensity": 0.60,
+                    "thickness_px": 2.0,
+                    "r": 0.40,
+                    "g": 0.85,
+                    "b": 1.0,
+                    "angle_deg": 45.0,
+                    "morph_frames": 8
+                }
+            }
+        ]
+    })";
+
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack_json, *rules, rcount, nullptr, nullptr, zones.get(), nullptr, err) &&
+          rcount == 1u &&
+          zones->count == 1u &&
+          (*rules)[0].has_sprite_rim &&
+          (*rules)[0].hd2d_morph_frames == 10u &&
+          std::abs((*rules)[0].sprite_rim.intensity - 0.82f) < 1e-4f &&
+          zones->zones[0].has_sprite_rim &&
+          zones->zones[0].hd2d_morph_frames == 8u &&
+          std::abs(zones->zones[0].sprite_rim.intensity - 0.60f) < 1e-4f,
+        "Sprint 17 C parses rule and pitch_zone sprite_rim + morph_frames cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    check(disp->set_rules(rules->data(), rcount), "Sprint 17 C sets rules cleanly");
+    disp->set_pitch_zones(*zones);
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.intensity = 1.0f;
+    // Classic Original (!allow_rebirth_fx) strictly bypassed.
+    check(disp->evaluate_events(&ev, 1u, 1u, *ecs, kBallEntityId, false) == 0u &&
+          !ecs->hd2d_camera_morph().active &&
+          !is_sprite_rim_active(ecs->sprite_rim()),
+        "Sprint 17 C Classic Original bypasses rule sprite_rim morph");
+
+    // Rebirth mode starts unified 10-frame morph and settles accurately.
+    check(disp->evaluate_events(&ev, 1u, 2u, *ecs, kBallEntityId, true) == 1u &&
+          ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph().morph_camera &&
+          ecs->hd2d_camera_morph().morph_rim &&
+          ecs->hd2d_camera_morph().morph_frames_total == 10u,
+        "Sprint 17 C Rebirth rule trigger arms concurrent HD-2D and sprite_rim morph");
+    for (int f = 0; f < 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->sprite_rim().intensity - 0.82f) < 1e-3f &&
+          std::abs(ecs->sprite_rim().angle_deg - 180.0f) < 1e-2f &&
+          std::abs(ecs->hd2d_camera().shadow_softness - 0.88f) < 1e-4f,
+        "Sprint 17 C rule morph settles on target sprite_rim and shadow_softness");
+
+    // Pitch zone trigger arms standalone sprite_rim morph cleanly.
+    check(disp->evaluate_pitch_zones(200u, 120u, false, *ecs, kBallEntityId, true) == 1u &&
+          ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph().morph_rim &&
+          ecs->hd2d_camera_morph().morph_frames_total == 8u,
+        "Sprint 17 C pitch_zone trigger arms 8-frame sprite_rim morph");
+    for (int f = 0; f < 8; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->sprite_rim().intensity - 0.60f) < 1e-3f &&
+          std::abs(ecs->sprite_rim().angle_deg - 45.0f) < 1e-2f,
+        "Sprint 17 C pitch_zone morph settles accurately on target sprite_rim");
+
+    const std::string exported = serialize_boss_event_pack_json(*disp, *ecs);
+    auto rules2 = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount2 = 0u;
+    auto zones2 = std::make_unique<PitchTriggerZoneTable>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(exported, *rules2, rcount2, nullptr, nullptr, zones2.get(), nullptr, rerr) &&
+          (*rules2)[0].has_sprite_rim &&
+          std::abs((*rules2)[0].sprite_rim.intensity - 0.82f) < 1e-3f &&
+          zones2->zones[0].has_sprite_rim &&
+          std::abs(zones2->zones[0].sprite_rim.intensity - 0.60f) < 1e-3f,
+        "Sprint 17 C serialize/parse round-trips rule and pitch_zone sprite_rim cleanly");
+
+    const char* bad_conflict = R"({
+        "schema_version": 1,
+        "rules": [
+            {
+                "id": "r_bad",
+                "event_kind": "goal_scored",
+                "archetype": "overdrive_aura",
+                "hd2d_morph_frames": 5,
+                "sprite_rim": {"intensity": 0.5, "morph_frames": 9}
+            }
+        ]
+    })";
+    std::string cerr;
+    check(!parse_boss_event_rules_json(bad_conflict, *rules2, rcount2, nullptr, nullptr, zones2.get(), nullptr, cerr) &&
+          !cerr.empty() && rcount2 == 1u && zones2->count == 1u,
+        "Sprint 17 C atomically rejects conflicting hd2d_morph_frames and sprite_rim.morph_frames");
+}
+
 } // namespace
 
 int main() {
@@ -2022,6 +2161,7 @@ int main() {
         test_sprint16_wave_b_rule_and_zone_hd2d_presets();
         test_sprint17_wave_a_shadow_softness_and_contrast_rules_zones();
         test_sprint17_wave_b_sprite_rim_scene_roundtrip();
+        test_sprint17_wave_c_rule_zone_sprite_rim_morph_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

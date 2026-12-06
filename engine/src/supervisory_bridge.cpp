@@ -1305,7 +1305,10 @@ bool rules_differ(
             a.has_hd2d_preset != b.has_hd2d_preset ||
             (a.has_hd2d_preset && a.hd2d_camera_preset != b.hd2d_camera_preset) ||
             a.has_hd2d_camera != b.has_hd2d_camera ||
-            (a.has_hd2d_camera && hd2d_cameras_differ(a.hd2d_camera, b.hd2d_camera))) {
+            (a.has_hd2d_camera && hd2d_cameras_differ(a.hd2d_camera, b.hd2d_camera)) ||
+            a.has_sprite_rim != b.has_sprite_rim ||
+            (a.has_sprite_rim &&
+             sprite_rims_differ(unpack_sprite_rim(a.sprite_rim), unpack_sprite_rim(b.sprite_rim)))) {
             return true;
         }
     }
@@ -1371,7 +1374,10 @@ bool zones_differ(
             za.has_hd2d_preset != zb.has_hd2d_preset ||
             (za.has_hd2d_preset && za.hd2d_camera_preset != zb.hd2d_camera_preset) ||
             za.has_hd2d_camera != zb.has_hd2d_camera ||
-            (za.has_hd2d_camera && hd2d_cameras_differ(za.hd2d_camera, zb.hd2d_camera))) {
+            (za.has_hd2d_camera && hd2d_cameras_differ(za.hd2d_camera, zb.hd2d_camera)) ||
+            za.has_sprite_rim != zb.has_sprite_rim ||
+            (za.has_sprite_rim &&
+             sprite_rims_differ(unpack_sprite_rim(za.sprite_rim), unpack_sprite_rim(zb.sprite_rim)))) {
             return true;
         }
     }
@@ -2435,21 +2441,21 @@ std::string handle_set_hd2d_camera_rpc(
 
     Hd2dCameraPresetId resolved_preset = Hd2dCameraPresetId::classic_flat;
     const bool resolved_custom = !infer_hd2d_camera_preset(next, resolved_preset);
-    if (has_hd2d_field) {
-        if (morph_frames == 0u) {
+    if (morph_frames == 0u) {
+        if (has_hd2d_field) {
             latest_hd2d_camera = next;
             latest_hd2d_camera_preset = resolved_preset;
             latest_hd2d_camera_preset_custom = resolved_custom;
-            latest_hd2d_camera_morph = Hd2dCameraMorphSummary{};
-        } else {
-            latest_hd2d_camera_morph.active = true;
-            latest_hd2d_camera_morph.remaining_frames = static_cast<std::uint16_t>(morph_frames);
-            latest_hd2d_camera_morph.total_frames = static_cast<std::uint16_t>(morph_frames);
-            latest_hd2d_camera_morph.progress_pct = 0.0f;
         }
-    }
-    if (has_sprite_rim_param) {
-        latest_sprite_rim = next_rim;
+        if (has_sprite_rim_param) {
+            latest_sprite_rim = next_rim;
+        }
+        latest_hd2d_camera_morph = Hd2dCameraMorphSummary{};
+    } else {
+        latest_hd2d_camera_morph.active = true;
+        latest_hd2d_camera_morph.remaining_frames = static_cast<std::uint16_t>(morph_frames);
+        latest_hd2d_camera_morph.total_frames = static_cast<std::uint16_t>(morph_frames);
+        latest_hd2d_camera_morph.progress_pct = 0.0f;
     }
     SupervisoryCommand cmd;
     cmd.kind = SupervisoryCommandKind::set_hd2d_camera;
@@ -2777,14 +2783,27 @@ void apply_boss_scene_summary_to_ecs(
             ecs.clear_camera_override();
         }
     }
-    if (summary.has_hd2d_camera) {
-        ecs.set_hd2d_camera(summary.hd2d_camera, true, summary.hd2d_camera_morph_frames);
-    } else if (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom) {
-        ecs.set_hd2d_camera_preset(
-            summary.hd2d_camera_preset, true, summary.hd2d_camera_morph_frames);
-    }
-    if (summary.has_sprite_rim) {
-        ecs.set_sprite_rim(summary.sprite_rim, true);
+    if (summary.has_hd2d_camera ||
+        (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom) ||
+        summary.has_sprite_rim) {
+        const bool has_cam =
+            summary.has_hd2d_camera ||
+            (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom);
+        const RenderPerspectiveCameraSpec cam_target = summary.has_hd2d_camera
+            ? summary.hd2d_camera
+            : make_hd2d_camera_preset(summary.hd2d_camera_preset);
+        std::uint32_t eff_morph_frames = summary.hd2d_camera_morph_frames;
+        if (eff_morph_frames == 0u &&
+            summary.has_hd2d_camera_morph &&
+            summary.hd2d_camera_morph.active &&
+            summary.hd2d_camera_morph.remaining_frames > 0u) {
+            eff_morph_frames = static_cast<std::uint32_t>(summary.hd2d_camera_morph.remaining_frames);
+        }
+        ecs.set_hd2d_camera_and_sprite_rim(
+            has_cam ? &cam_target : nullptr,
+            summary.has_sprite_rim ? &summary.sprite_rim : nullptr,
+            true,
+            eff_morph_frames);
     }
     if (summary.has_lights) {
         ecs.point_lights().clear();
@@ -3288,19 +3307,20 @@ bool apply_supervisory_command(
         case SupervisoryCommandKind::clear_camera_override:
             ecs.clear_camera_override();
             return true;
-        case SupervisoryCommandKind::set_hd2d_camera:
-            if (cmd.has_hd2d_camera) {
-                if (cmd.has_hd2d_preset &&
-                    !hd2d_cameras_differ(cmd.hd2d_camera, make_hd2d_camera_preset(cmd.hd2d_preset))) {
-                    ecs.set_hd2d_camera_preset(cmd.hd2d_preset, true, cmd.hd2d_morph_frames);
-                } else {
-                    ecs.set_hd2d_camera(cmd.hd2d_camera, true, cmd.hd2d_morph_frames);
-                }
-            }
-            if (cmd.has_sprite_rim) {
-                ecs.set_sprite_rim(cmd.sprite_rim, true);
-            }
+        case SupervisoryCommandKind::set_hd2d_camera: {
+            const RenderPerspectiveCameraSpec resolved_cam =
+                (cmd.has_hd2d_camera &&
+                 cmd.has_hd2d_preset &&
+                 !hd2d_cameras_differ(cmd.hd2d_camera, make_hd2d_camera_preset(cmd.hd2d_preset)))
+                    ? make_hd2d_camera_preset(cmd.hd2d_preset)
+                    : cmd.hd2d_camera;
+            ecs.set_hd2d_camera_and_sprite_rim(
+                cmd.has_hd2d_camera ? &resolved_cam : nullptr,
+                cmd.has_sprite_rim ? &cmd.sprite_rim : nullptr,
+                true,
+                cmd.hd2d_morph_frames);
             return true;
+        }
         case SupervisoryCommandKind::reset_fx_scene: {
             ecs.point_lights().clear();
             ecs.spot_lights().clear();
@@ -3757,6 +3777,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             frames_json += ",\"hd2d_pitch_tilt_deg\":" + format_double(kf.hd2d_pitch_tilt_deg);
             frames_json += ",\"hd2d_dof_strength\":" + format_double(kf.hd2d_dof_strength);
             frames_json += ",\"hd2d_ground_shadow_strength\":" + format_double(kf.hd2d_ground_shadow_strength);
+            frames_json += ",\"hd2d_shadow_softness\":" + format_double(kf.shadow_softness());
+            frames_json += ",\"hd2d_ambient_contrast\":" + format_double(kf.ambient_contrast());
+            frames_json += ",\"sprite_rim_intensity\":" + format_double(kf.sprite_rim_intensity());
+            frames_json += ",\"sprite_rim_thickness_px\":" + format_double(kf.sprite_rim_thickness_px());
+            frames_json += ",\"sprite_rim_angle_deg\":" + format_double(kf.sprite_rim_angle_deg());
             frames_json += ",\"reasons\":[";
             bool first_reason = true;
             auto append_reason = [&](std::uint8_t flag, std::string_view label) {
@@ -4043,6 +4068,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             }
             if (z.hd2d_morph_frames > 0u) {
                 res += ",\"hd2d_morph_frames\":" + std::to_string(z.hd2d_morph_frames);
+            }
+            if (z.has_sprite_rim) {
+                res += ",\"sprite_rim\":" + serialize_sprite_rim_spec(unpack_sprite_rim(z.sprite_rim), false);
             }
             res += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
             res += "}";
@@ -4852,6 +4880,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 kv.first != "shader_uniforms" &&
                 kv.first != "hd2d_camera" &&
                 kv.first != "hd2d_camera_preset" &&
+                kv.first != "sprite_rim" &&
                 kv.first != "dry_run") {
                 return fail_zone("Unknown " + method + " parameter: " + kv.first);
             }
@@ -4965,6 +4994,28 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 z.has_hd2d_camera = true;
             }
         }
+        if (const ClassicJsonValue* rim_val = params->find("sprite_rim")) {
+            if (rim_val->type != ClassicJsonType::null_value) {
+                std::string rim_err;
+                RenderSpriteRimSpec parsed_rim{};
+                std::uint16_t rim_mf = 0u;
+                bool has_rim_mf = false;
+                if (!agy::scene_detail::parse_sprite_rim_object(
+                        *rim_val, parsed_rim, rim_err, "set_pitch_zone", &rim_mf, &has_rim_mf)) {
+                    return fail_zone(rim_err);
+                }
+                if (has_rim_mf) {
+                    if ((has_top_zone_hd2d_mf || z.hd2d_morph_frames > 0u) &&
+                        z.hd2d_morph_frames != rim_mf) {
+                        return fail_zone(
+                            "set_pitch_zone conflicting hd2d_morph_frames and sprite_rim.morph_frames values");
+                    }
+                    z.hd2d_morph_frames = rim_mf;
+                }
+                z.has_sprite_rim = true;
+                z.sprite_rim = pack_sprite_rim(parsed_rim);
+            }
+        }
         if (const ClassicJsonValue* hd2d_val = params->find("hd2d_camera")) {
             if (hd2d_val->type != ClassicJsonType::null_value) {
                 std::string hd2d_err;
@@ -5000,6 +5051,28 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                     z.hd2d_morph_frames = nested_mf;
                 }
                 z.has_hd2d_camera = true;
+            }
+        }
+        if (const ClassicJsonValue* rim_val = params->find("sprite_rim")) {
+            if (rim_val->type != ClassicJsonType::null_value) {
+                std::string rim_err;
+                RenderSpriteRimSpec parsed_rim{};
+                std::uint16_t rim_mf = 0u;
+                bool has_rim_mf = false;
+                if (!agy::scene_detail::parse_sprite_rim_object(
+                        *rim_val, parsed_rim, rim_err, "set_pitch_zone", &rim_mf, &has_rim_mf)) {
+                    return fail_zone(rim_err);
+                }
+                if (has_rim_mf) {
+                    if ((has_top_zone_hd2d_mf || z.hd2d_morph_frames > 0u) &&
+                        z.hd2d_morph_frames != rim_mf) {
+                        return fail_zone(
+                            "set_pitch_zone conflicting hd2d_morph_frames and sprite_rim.morph_frames values");
+                    }
+                    z.hd2d_morph_frames = rim_mf;
+                }
+                z.has_sprite_rim = true;
+                z.sprite_rim = pack_sprite_rim(parsed_rim);
             }
         }
 

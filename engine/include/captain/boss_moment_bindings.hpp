@@ -606,6 +606,8 @@ struct BossEventRule {
     RenderPerspectiveCameraSpec hd2d_camera{};
     bool has_hd2d_preset = false;
     Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
+    bool has_sprite_rim = false;
+    PackedSpriteRimSpec sprite_rim{};
 };
 
 struct PitchTriggerZone {
@@ -614,6 +616,7 @@ struct PitchTriggerZone {
     std::uint32_t cooldown_frames = 0u;
     ShaderUniformTuning shader_uniforms{};
     RenderPerspectiveCameraSpec hd2d_camera{};
+    PackedSpriteRimSpec sprite_rim{};
     std::int16_t priority = 0;
     std::uint16_t morph_frames = 0u;
     std::uint16_t hd2d_morph_frames = 0u;
@@ -630,6 +633,7 @@ struct PitchTriggerZone {
     bool has_hd2d_camera = false;
     bool has_hd2d_preset = false;
     Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
+    bool has_sprite_rim = false;
 };
 
 struct PitchTriggerZoneTable {
@@ -950,6 +954,8 @@ public:
                         rule.has_hd2d_preset,
                         rule.hd2d_camera_preset,
                         rule.hd2d_morph_frames,
+                        rule.has_sprite_rim,
+                        rule.sprite_rim,
                         ecs,
                         target_entity,
                         out_banner)) {
@@ -1052,6 +1058,8 @@ public:
                     zone.has_hd2d_preset,
                     zone.hd2d_camera_preset,
                     zone.hd2d_morph_frames,
+                    zone.has_sprite_rim,
+                    zone.sprite_rim,
                     ecs,
                     target_entity,
                     out_banner)) {
@@ -1147,6 +1155,8 @@ private:
         bool has_hd2d_preset,
         Hd2dCameraPresetId hd2d_camera_preset,
         std::uint16_t hd2d_morph_frames,
+        bool has_sprite_rim,
+        const PackedSpriteRimSpec& packed_sprite_rim,
         PresentationEcsWorld& ecs,
         EntityId target_entity,
         BossMomentBannerText* out_banner) noexcept {
@@ -1189,12 +1199,17 @@ private:
                 static_cast<std::uint32_t>(morph_frames));
             ++shader_morph_triggers_;
         }
-        if (has_hd2d_camera) {
-            ecs.set_hd2d_camera(hd2d_camera, true, static_cast<std::uint32_t>(hd2d_morph_frames));
-            ++hd2d_camera_triggers_;
-        } else if (has_hd2d_preset) {
-            ecs.set_hd2d_camera_preset(
-                hd2d_camera_preset, true, static_cast<std::uint32_t>(hd2d_morph_frames));
+        if (has_hd2d_camera || has_hd2d_preset || has_sprite_rim) {
+            const RenderPerspectiveCameraSpec cam_target = has_hd2d_camera
+                ? hd2d_camera
+                : make_hd2d_camera_preset(hd2d_camera_preset);
+            const bool has_cam = has_hd2d_camera || has_hd2d_preset;
+            const RenderSpriteRimSpec rim_target = unpack_sprite_rim(packed_sprite_rim);
+            ecs.set_hd2d_camera_and_sprite_rim(
+                has_cam ? &cam_target : nullptr,
+                has_sprite_rim ? &rim_target : nullptr,
+                true,
+                static_cast<std::uint32_t>(hd2d_morph_frames));
             ++hd2d_camera_triggers_;
         }
         if (out_banner != nullptr) {
@@ -1749,7 +1764,9 @@ inline bool parse_sprite_rim_object(
     const ClassicJsonValue& val,
     RenderSpriteRimSpec& out_rim,
     std::string& out_error,
-    const char* context) {
+    const char* context,
+    std::uint16_t* out_morph_frames = nullptr,
+    bool* out_has_morph_frames = nullptr) {
     if (val.type != ClassicJsonType::object) {
         out_error = std::string(context) + " sprite_rim must be an object";
         return false;
@@ -1762,7 +1779,8 @@ inline bool parse_sprite_rim_object(
             kv.first != "r" &&
             kv.first != "g" &&
             kv.first != "b" &&
-            kv.first != "angle_deg") {
+            kv.first != "angle_deg" &&
+            !(out_morph_frames != nullptr && kv.first == "morph_frames")) {
             out_error = std::string("Unknown field in ") + context + " sprite_rim: " + kv.first;
             return false;
         }
@@ -1781,6 +1799,18 @@ inline bool parse_sprite_rim_object(
         }
         has_active_flag = true;
         active_flag = act_val->bool_value;
+    }
+    if (out_morph_frames != nullptr) {
+        if (const ClassicJsonValue* mf_val = val.find("morph_frames")) {
+            std::uint16_t mf_u16 = 0u;
+            if (!parse_morph_frames_u16(*mf_val, mf_u16, out_error, context, "sprite_rim.morph_frames")) {
+                return false;
+            }
+            *out_morph_frames = mf_u16;
+            if (out_has_morph_frames != nullptr) {
+                *out_has_morph_frames = true;
+            }
+        }
     }
     RenderSpriteRimSpec rim{};
     if (!read_scene_float_opt(val, "intensity", kSpriteRimMinIntensity, kSpriteRimMaxIntensity, rim.intensity, out_error, context) ||
@@ -2003,6 +2033,8 @@ inline bool parse_trigger_morph_and_rig_fields(
     RenderPerspectiveCameraSpec& out_hd2d_camera,
     bool& out_has_hd2d_preset,
     Hd2dCameraPresetId& out_hd2d_preset,
+    bool& out_has_sprite_rim,
+    PackedSpriteRimSpec& out_sprite_rim,
     std::string& out_error,
     const char* context) {
     if (const ClassicJsonValue* ar = obj.find("ambient_rig")) {
@@ -2116,6 +2148,28 @@ inline bool parse_trigger_morph_and_rig_fields(
             out_has_hd2d_camera = true;
         }
     }
+    if (const ClassicJsonValue* rim_val = obj.find("sprite_rim")) {
+        if (rim_val->type != ClassicJsonType::null_value) {
+            RenderSpriteRimSpec parsed_rim{};
+            std::uint16_t rim_mf = 0u;
+            bool has_rim_mf = false;
+            if (!parse_sprite_rim_object(
+                    *rim_val, parsed_rim, out_error, context, &rim_mf, &has_rim_mf)) {
+                return false;
+            }
+            if (has_rim_mf) {
+                if ((has_top_hd2d_mf || out_hd2d_morph_frames > 0u) &&
+                    out_hd2d_morph_frames != rim_mf) {
+                    out_error = std::string(context) +
+                        " conflicting hd2d_morph_frames and sprite_rim.morph_frames values";
+                    return false;
+                }
+                out_hd2d_morph_frames = rim_mf;
+            }
+            out_has_sprite_rim = true;
+            out_sprite_rim = pack_sprite_rim(parsed_rim);
+        }
+    }
     return true;
 }
 
@@ -2219,8 +2273,19 @@ inline bool parse_boss_event_rules_json(
     if (const ClassicJsonValue* rim_val = parsed.root.find("sprite_rim")) {
         if (rim_val->type != ClassicJsonType::null_value) {
             RenderSpriteRimSpec rim{};
-            if (!scene_detail::parse_sprite_rim_object(*rim_val, rim, out_error, "boss_events.json")) {
+            std::uint16_t rim_mf = 0u;
+            bool has_rim_mf = false;
+            if (!scene_detail::parse_sprite_rim_object(
+                    *rim_val, rim, out_error, "boss_events.json", &rim_mf, &has_rim_mf)) {
                 return false;
+            }
+            if (has_rim_mf) {
+                if (staged_summary.hd2d_camera_morph_frames > 0u &&
+                    staged_summary.hd2d_camera_morph_frames != static_cast<std::uint32_t>(rim_mf)) {
+                    out_error = "boss_events.json conflicting hd2d_camera.morph_frames and sprite_rim.morph_frames values";
+                    return false;
+                }
+                staged_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(rim_mf);
             }
             staged_summary.has_sprite_rim = true;
             staged_summary.sprite_rim = rim;
@@ -2614,7 +2679,8 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "hd2d_morph_frames" &&
                 kv.first != "shader_uniforms" &&
                 kv.first != "hd2d_camera" &&
-                kv.first != "hd2d_camera_preset") {
+                kv.first != "hd2d_camera_preset" &&
+                kv.first != "sprite_rim") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
                 return false;
             }
@@ -2794,6 +2860,8 @@ inline bool parse_boss_event_rules_json(
                 r.hd2d_camera,
                 r.has_hd2d_preset,
                 r.hd2d_camera_preset,
+                r.has_sprite_rim,
+                r.sprite_rim,
                 out_error,
                 "boss_events.json rule")) {
             return false;
@@ -2908,7 +2976,8 @@ inline bool parse_boss_event_rules_json(
                     kv.first != "hd2d_morph_frames" &&
                     kv.first != "shader_uniforms" &&
                     kv.first != "hd2d_camera" &&
-                    kv.first != "hd2d_camera_preset") {
+                    kv.first != "hd2d_camera_preset" &&
+                    kv.first != "sprite_rim") {
                     out_error = "Unknown field in boss_events.json pitch_zones: " + kv.first;
                     return false;
                 }
@@ -3026,6 +3095,8 @@ inline bool parse_boss_event_rules_json(
                     z.hd2d_camera,
                     z.has_hd2d_preset,
                     z.hd2d_camera_preset,
+                    z.has_sprite_rim,
+                    z.sprite_rim,
                     out_error,
                     "boss_events.json pitch_zones")) {
                 return false;
@@ -3294,6 +3365,9 @@ inline std::string serialize_boss_event_pack_json(
         if (r.has_hd2d_camera) {
             detail::append_hd2d_camera_json(out, r.hd2d_camera);
         }
+        if (r.has_sprite_rim) {
+            detail::append_sprite_rim_json(out, unpack_sprite_rim(r.sprite_rim));
+        }
         if (r.hd2d_morph_frames > 0u) {
             out += ",\"hd2d_morph_frames\":" + std::to_string(r.hd2d_morph_frames);
         }
@@ -3393,6 +3467,9 @@ inline std::string serialize_boss_event_pack_json(
         }
         if (z.has_hd2d_camera) {
             detail::append_hd2d_camera_json(out, z.hd2d_camera);
+        }
+        if (z.has_sprite_rim) {
+            detail::append_sprite_rim_json(out, unpack_sprite_rim(z.sprite_rim));
         }
         if (z.hd2d_morph_frames > 0u) {
             out += ",\"hd2d_morph_frames\":" + std::to_string(z.hd2d_morph_frames);

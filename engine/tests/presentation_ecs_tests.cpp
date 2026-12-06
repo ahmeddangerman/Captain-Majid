@@ -1361,6 +1361,84 @@ void test_sprint17_wave_b_sprite_rim_pod_and_lockout() {
         "Sprint 17 B Classic Original lockout zeroes active sprite rim");
 }
 
+void test_sprint17_wave_c_timed_rim_softness_morph_and_lockout() {
+    static_assert(std::is_trivially_copyable<Hd2dCameraMorphState>::value &&
+                      sizeof(Hd2dCameraMorphState) <= 128u,
+        "Hd2dCameraMorphState must remain trivially copyable and <= 128B");
+    static_assert(std::is_trivially_copyable<PackedSpriteRimSpec>::value &&
+                      sizeof(PackedSpriteRimSpec) <= 20u,
+        "PackedSpriteRimSpec must remain trivially copyable and <= 20B");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t baseline = PresentationEcsWorld::baseline_fx_scene_digest();
+
+    RenderSpriteRimSpec r_start{};
+    r_start.intensity = 0.20f;
+    r_start.thickness_px = 1.0f;
+    r_start.r = 0.40f;
+    r_start.g = 0.60f;
+    r_start.b = 0.90f;
+    r_start.angle_deg = 350.0f;
+    ecs->set_sprite_rim(r_start, true, 0u);
+
+    RenderPerspectiveCameraSpec c_end = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_duel_closeup);
+    c_end.shadow_softness = 0.90f;
+    c_end.ambient_contrast = 1.32f;
+
+    RenderSpriteRimSpec r_end{};
+    r_end.intensity = 0.85f;
+    r_end.thickness_px = 3.0f;
+    r_end.r = 1.00f;
+    r_end.g = 0.85f;
+    r_end.b = 0.30f;
+    r_end.angle_deg = 10.0f;
+
+    ecs->set_hd2d_camera_and_sprite_rim(&c_end, &r_end, true, 12u);
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph().morph_camera &&
+          ecs->hd2d_camera_morph().morph_rim &&
+          ecs->hd2d_camera_morph().morph_frames_total == 12u &&
+          ecs->hd2d_camera_morph().morph_frames_remaining == 12u,
+        "Sprint 17 C timed morph arms camera and sprite rim concurrently");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::uint64_t mid_digest = ecs->compute_fx_scene_digest();
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph().morph_frames_remaining == 6u &&
+          ecs->sprite_rim().intensity > 0.45f && ecs->sprite_rim().intensity < 0.60f &&
+          (ecs->sprite_rim().angle_deg >= 359.0f || ecs->sprite_rim().angle_deg <= 1.0f) &&
+          ecs->hd2d_camera().shadow_softness > 0.30f && ecs->hd2d_camera().shadow_softness < 0.70f &&
+          mid_digest != baseline,
+        "Sprint 17 C midpoint smoothstep interpolates shortest-arc angle, rim, and shadow_softness");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->sprite_rim().intensity - 0.85f) < 1e-4f &&
+          std::abs(ecs->sprite_rim().thickness_px - 3.0f) < 1e-4f &&
+          std::abs(ecs->sprite_rim().angle_deg - 10.0f) < 1e-3f &&
+          std::abs(ecs->hd2d_camera().shadow_softness - 0.90f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().ambient_contrast - 1.32f) < 1e-4f &&
+          ecs->compute_fx_scene_digest() != mid_digest,
+        "Sprint 17 C morph settles bit-identically on target rim and look-dev values");
+
+    // Classic Original (!allow_rebirth_fx) ignores set_sprite_rim and cancels active morphs.
+    ecs->set_sprite_rim(r_start, true, 10u);
+    check(ecs->hd2d_camera_morph().active, "Sprint 17 C standalone set_sprite_rim morph armed");
+    ecs->set_sprite_rim(r_end, false, 5u);
+    check(ecs->hd2d_camera_morph().morph_frames_total == 10u,
+        "Sprint 17 C set_sprite_rim(!allow_rebirth_fx) is strict no-op");
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(!ecs->hd2d_camera_morph().active &&
+          !is_sprite_rim_active(ecs->sprite_rim()) &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 17 C Classic Original cancels active rim morph and restores baseline digest");
+}
+
 } // namespace
 
 int main() {
@@ -1387,6 +1465,7 @@ int main() {
         test_sprint16_wave_d_sprint14_to_16_pod_abi_and_morph_lockout();
         test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
         test_sprint17_wave_b_sprite_rim_pod_and_lockout();
+        test_sprint17_wave_c_timed_rim_softness_morph_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
