@@ -1934,6 +1934,67 @@ void test_sprint17_wave_a_shadow_softness_and_contrast_rules_zones() {
     }
 }
 
+void test_sprint17_wave_b_sprite_rim_scene_roundtrip() {
+    static_assert(sizeof(BossEventRule) <= 320u, "BossEventRule must stay <= 320B");
+    static_assert(sizeof(PitchTriggerZone) <= 192u, "PitchTriggerZone must stay <= 192B");
+
+    const char* pack_json = R"({
+        "schema_version": 1,
+        "hd2d_camera": {"preset": "hd2d_diorama"},
+        "sprite_rim": {
+            "intensity": 0.65,
+            "thickness_px": 2.5,
+            "r": 1.0,
+            "g": 0.85,
+            "b": 0.35,
+            "angle_deg": 135.0
+        },
+        "rules": []
+    })";
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack_json, *rules, rcount, nullptr, nullptr, zones.get(), scene.get(), err) &&
+          scene->has_sprite_rim &&
+          std::abs(scene->sprite_rim.intensity - 0.65f) < 1e-4f &&
+          std::abs(scene->sprite_rim.thickness_px - 2.5f) < 1e-4f &&
+          std::abs(scene->sprite_rim.angle_deg - 135.0f) < 1e-4f,
+        "Sprint 17 B parses top-level sprite_rim scene block cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_hd2d_camera(scene->hd2d_camera, true);
+    ecs->set_sprite_rim(scene->sprite_rim, true);
+    const std::string exported = serialize_boss_event_pack_json(*disp, *ecs);
+
+    auto scene2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(exported, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), rerr) &&
+          scene2->has_sprite_rim &&
+          std::abs(scene2->sprite_rim.intensity - 0.65f) < 1e-4f &&
+          std::abs(scene2->sprite_rim.g - 0.85f) < 1e-4f &&
+          std::abs(scene2->sprite_rim.angle_deg - 135.0f) < 1e-4f,
+        "Sprint 17 B serialize/parse round-trips sprite_rim cleanly");
+
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"sprite_rim\":{\"intensity\":1.5},\"rules\":[]}",
+        "{\"schema_version\":1,\"sprite_rim\":{\"thickness_px\":0.2},\"rules\":[]}",
+        "{\"schema_version\":1,\"sprite_rim\":{\"angle_deg\":400.0},\"rules\":[]}",
+        "{\"schema_version\":1,\"sprite_rim\":{\"r\":-0.1},\"rules\":[]}",
+        "{\"schema_version\":1,\"sprite_rim\":{\"unknown_key\":1.0},\"rules\":[]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), berr) &&
+              !berr.empty() &&
+              scene2->has_sprite_rim &&
+              std::abs(scene2->sprite_rim.intensity - 0.65f) < 1e-4f,
+            "Sprint 17 B atomically rejects invalid or unknown sprite_rim fields");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1960,6 +2021,7 @@ int main() {
         test_sprint15_wave_c_hd2d_camera_morph_rules_and_zones();
         test_sprint16_wave_b_rule_and_zone_hd2d_presets();
         test_sprint17_wave_a_shadow_softness_and_contrast_rules_zones();
+        test_sprint17_wave_b_sprite_rim_scene_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

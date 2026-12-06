@@ -324,6 +324,43 @@ std::string emit_hd2d_ground_shadow_shader_chunk() {
         "}\n\n";
 }
 
+std::string emit_hd2d_sprite_rim_shader_chunk() {
+    return
+        "uniform float uHd2dRimIntensity = 0.0;\n"
+        "uniform float uHd2dRimThicknessPx = 1.5;\n"
+        "uniform vec3 uHd2dRimColor = vec3(1.0, 0.92, 0.72);\n"
+        "uniform vec2 uHd2dRimDir = vec2(0.7071, -0.7071);\n"
+        "uniform int uHd2dRimSpriteCount = 0;\n"
+        "uniform vec4 uHd2dRimSprites[24];\n\n"
+        "vec3 evalHd2dSpriteRimLight(vec2 uv) {\n"
+        "    if (uHd2dRimIntensity <= 0.0001 || uHd2dRimSpriteCount <= 0) {\n"
+        "        return vec3(0.0);\n"
+        "    }\n"
+        "    vec2 pxPos = uv * max(uSourceSize, vec2(1.0));\n"
+        "    float tpx = clamp(uHd2dRimThicknessPx, 0.5, 4.0);\n"
+        "    float bestW = 0.0;\n"
+        "    for (int i = 0; i < uHd2dRimSpriteCount && i < 24; ++i) {\n"
+        "        vec2 ctr = uHd2dRimSprites[i].xy * uSourceSize;\n"
+        "        vec2 halfSz = max(uHd2dRimSprites[i].zw * uSourceSize, vec2(1.0));\n"
+        "        vec2 d = abs(pxPos - ctr) - halfSz;\n"
+        "        if (d.x <= 0.0 && d.y <= 0.0) {\n"
+        "            float distX = halfSz.x - abs(pxPos.x - ctr.x);\n"
+        "            float distY = halfSz.y - abs(pxPos.y - ctr.y);\n"
+        "            float minD = min(distX, distY);\n"
+        "            if (minD < tpx) {\n"
+        "                vec2 n = (distX <= distY)\n"
+        "                    ? vec2(pxPos.x >= ctr.x ? 1.0 : -1.0, 0.0)\n"
+        "                    : vec2(0.0, pxPos.y >= ctr.y ? 1.0 : -1.0);\n"
+        "                float facing = max(0.0, dot(n, uHd2dRimDir));\n"
+        "                float edgeF = clamp((tpx - minD) / tpx, 0.0, 1.0);\n"
+        "                bestW = max(bestW, facing * edgeF * clamp(uHd2dRimIntensity, 0.0, 1.0));\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    return clamp(uHd2dRimColor, 0.0, 1.0) * (bestW * 0.75);\n"
+        "}\n\n";
+}
+
 std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& preset) {
     std::string src = emit_glsl_330_fragment_shader(preset);
     const std::string_view main_hdr = "void main() {\n";
@@ -344,7 +381,8 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform float uHd2dGroundShadowStrength = 0.0;\n"
             "uniform float uHd2dShadowSoftness = 0.0;\n"
             "uniform float uHd2dAmbientContrast = 1.0;\n\n" +
-                emit_hd2d_ground_shadow_shader_chunk());
+                emit_hd2d_ground_shadow_shader_chunk() +
+                emit_hd2d_sprite_rim_shader_chunk());
     }
     const std::size_t pos_sc = src.find(src_coord_line);
     if (pos_sc != std::string::npos) {
@@ -390,6 +428,9 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "        float shadowFactor = 1.0 - clamp(uHd2dGroundShadowStrength, 0.0, 1.0) * 0.28 * shadowBand;\n"
             "        float contactOcc = evalHd2dGroundShadowOcclusion(uv);\n"
             "        col *= shadowFactor * (1.0 - contactOcc);\n"
+            "    }\n"
+            "    if (uHd2dRimIntensity > 0.0001) {\n"
+            "        col = clamp(col + evalHd2dSpriteRimLight(uv), 0.0, 1.0);\n"
             "    }\n"
             "    if (uHd2dHorizonFogDensity > 0.0001) {\n"
             "        float fogWeight = smoothstep(0.25, 1.0, uv.y) * clamp(uHd2dHorizonFogDensity, 0.0, 1.0) * 0.55;\n"
@@ -1083,7 +1124,18 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     float cam_y = 0.0f;
     RenderCustomUniformsPayload custom_uniforms{};
     RenderPerspectiveCameraSpec perspective_cam{};
+    RenderSpriteRimSpec sprite_rim{};
     bool has_custom_uniforms = false;
+    struct GpuRimSpriteBox {
+        float u = 0.0f;
+        float v = 0.0f;
+        float hu = 0.0f;
+        float hv = 0.0f;
+    };
+    std::array<GpuRimSpriteBox, kMaxGpuBillboardShadows> rim_boxes{};
+    std::size_t rim_box_count = 0u;
+    float scan_cam_x = 0.0f;
+    float scan_cam_y = 0.0f;
     std::vector<RenderPointLightPayload> lights;
     std::vector<RenderSpotLightPayload> spot_lights;
     std::vector<RenderParticlePayload> particles;
@@ -1093,11 +1145,30 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         } else if (cmd.type == RenderCommandType::set_camera_offset) {
             cam_x = cmd.camera_offset.offset_x;
             cam_y = cmd.camera_offset.offset_y;
+            scan_cam_x = cam_x;
+            scan_cam_y = cam_y;
         } else if (cmd.type == RenderCommandType::set_custom_uniforms) {
             custom_uniforms = cmd.custom_uniforms;
             has_custom_uniforms = true;
         } else if (cmd.type == RenderCommandType::set_perspective_camera) {
             perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
+        } else if (cmd.type == RenderCommandType::set_sprite_rim) {
+            sprite_rim = sanitize_render_sprite_rim(cmd.sprite_rim);
+        } else if (cmd.type == RenderCommandType::draw_sprite_quad) {
+            if (rim_box_count < rim_boxes.size() && width_ > 0 && height_ > 0) {
+                const float inv_w = 1.0f / static_cast<float>(width_);
+                const float inv_h = 1.0f / static_cast<float>(height_);
+                const float qw = std::max(2.0f, std::round(cmd.sprite_quad.w));
+                const float qh = std::max(2.0f, std::round(cmd.sprite_quad.h));
+                const float qx0 = std::round(cmd.sprite_quad.x - cmd.sprite_quad.anchor_x + scan_cam_x);
+                const float qy0 = std::round(cmd.sprite_quad.y - cmd.sprite_quad.anchor_y + scan_cam_y);
+                rim_boxes[rim_box_count++] = GpuRimSpriteBox{
+                    (qx0 + 0.5f * qw) * inv_w,
+                    1.0f - (qy0 + 0.5f * qh) * inv_h,
+                    (0.5f * qw) * inv_w,
+                    (0.5f * qh) * inv_h
+                };
+            }
         } else if (cmd.type == RenderCommandType::add_point_light && lights.size() < kMaxGpuPointLights) {
             lights.push_back(cmd.point_light);
         } else if (cmd.type == RenderCommandType::add_spot_light && spot_lights.size() < kMaxGpuSpotLights) {
@@ -1119,6 +1190,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
                 billboard_shadows.data(),
                 billboard_shadows.size(),
                 billboard_shadow_count,
+                false,
                 false)) {
             return false;
         }
@@ -1133,6 +1205,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     last_custom_uniforms_ = custom_uniforms;
     last_perspective_camera_ = perspective_cam;
     last_hd2d_shadow_count_ = billboard_shadow_count;
+    last_sprite_rim_ = sprite_rim;
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);
@@ -1299,6 +1372,39 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
                 const int op_loc = gl_.glGetUniformLocation(active_post_prog, op_name);
                 if (op_loc >= 0 && gl_.glUniform1f) {
                     gl_.glUniform1f(op_loc, sh.opacity);
+                }
+            }
+        }
+    }
+    set_opt_f("uHd2dRimIntensity", sprite_rim.intensity);
+    set_opt_f("uHd2dRimThicknessPx", sprite_rim.thickness_px);
+    if (gl_.glGetUniformLocation && gl_.glUniform3f) {
+        const int rim_col_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dRimColor");
+        if (rim_col_loc >= 0) {
+            gl_.glUniform3f(rim_col_loc, sprite_rim.r, sprite_rim.g, sprite_rim.b);
+        }
+    }
+    if (gl_.glGetUniformLocation && gl_.glUniform2f) {
+        const int rim_dir_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dRimDir");
+        if (rim_dir_loc >= 0) {
+            const float rad = sprite_rim.angle_deg * 0.017453292519943295f;
+            gl_.glUniform2f(rim_dir_loc, std::cos(rad), -std::sin(rad));
+        }
+    }
+    if (gl_.glGetUniformLocation && gl_.glUniform1i) {
+        const int rim_cnt_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dRimSpriteCount");
+        if (rim_cnt_loc >= 0) {
+            const std::size_t active_rim_boxes = is_sprite_rim_active(sprite_rim) ? rim_box_count : 0u;
+            gl_.glUniform1i(rim_cnt_loc, static_cast<int>(active_rim_boxes));
+            if (active_rim_boxes > 0u && gl_.glUniform4f) {
+                for (std::size_t ri = 0u; ri < active_rim_boxes; ++ri) {
+                    char rb_name[32];
+                    std::snprintf(rb_name, sizeof(rb_name), "uHd2dRimSprites[%u]", static_cast<unsigned>(ri));
+                    const int rb_loc = gl_.glGetUniformLocation(active_post_prog, rb_name);
+                    if (rb_loc >= 0) {
+                        const GpuRimSpriteBox& b = rim_boxes[ri];
+                        gl_.glUniform4f(rb_loc, b.u, b.v, b.hu, b.hv);
+                    }
                 }
             }
         }

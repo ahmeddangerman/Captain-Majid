@@ -1315,6 +1315,52 @@ void test_sprint17_wave_a_shadow_softness_and_ambient_contrast() {
         "Sprint 17 A Classic Original lockout resets shadow_softness=0 and ambient_contrast=1");
 }
 
+void test_sprint17_wave_b_sprite_rim_pod_and_lockout() {
+    static_assert(std::is_trivially_copyable<RenderSpriteRimSpec>::value,
+        "RenderSpriteRimSpec must remain trivially copyable");
+    static_assert(sizeof(RenderSpriteRimSpec) <= 24u,
+        "RenderSpriteRimSpec must stay <= 24B");
+    static_assert(sizeof(PresentationEcsEntitySummary) <= 256u,
+        "PresentationEcsEntitySummary must stay <= 256B");
+    static_assert(sizeof(RenderPerspectiveCameraSpec) <= 48u,
+        "RenderPerspectiveCameraSpec must stay <= 48B");
+    static_assert(sizeof(Hd2dCameraMorphState) <= 128u,
+        "Hd2dCameraMorphState must stay <= 128B");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t baseline = PresentationEcsWorld::baseline_fx_scene_digest();
+    check(!is_sprite_rim_active(ecs->sprite_rim()) &&
+          ecs->entity_summary().sprite_rim_intensity == 0.0f &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 17 B default neutral RenderSpriteRimSpec matches baseline FX digest");
+
+    RenderSpriteRimSpec rim{};
+    rim.intensity = 0.75f;
+    rim.thickness_px = 2.5f;
+    rim.r = 1.0f;
+    rim.g = 0.85f;
+    rim.b = 0.30f;
+    rim.angle_deg = 90.0f;
+    ecs->set_sprite_rim(rim, true);
+    check(is_sprite_rim_active(ecs->sprite_rim()) &&
+          std::abs(ecs->sprite_rim().intensity - 0.75f) < 1e-4f &&
+          std::abs(ecs->entity_summary().sprite_rim_intensity - 0.75f) < 1e-4f &&
+          ecs->compute_fx_scene_digest() != baseline,
+        "Sprint 17 B active RenderSpriteRimSpec updates ECS summary and digest");
+
+    ecs->reset_sprite_rim();
+    check(!is_sprite_rim_active(ecs->sprite_rim()) &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 17 B reset_sprite_rim restores neutral state and baseline digest");
+
+    ecs->set_sprite_rim(rim, true);
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(!is_sprite_rim_active(ecs->sprite_rim()) &&
+          ecs->entity_summary().sprite_rim_intensity == 0.0f,
+        "Sprint 17 B Classic Original lockout zeroes active sprite rim");
+}
+
 } // namespace
 
 int main() {
@@ -1340,6 +1386,7 @@ int main() {
         test_sprint16_wave_b_shadow_count_diagnostic_and_lockout();
         test_sprint16_wave_d_sprint14_to_16_pod_abi_and_morph_lockout();
         test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
+        test_sprint17_wave_b_sprite_rim_pod_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

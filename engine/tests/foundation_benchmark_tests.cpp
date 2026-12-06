@@ -6965,6 +6965,167 @@ void test_sprint17_wave_a_shadow_softness_contrast_30k() {
               << "\n";
 }
 
+void test_sprint17_wave_b_sprite_rim_30k() {
+    struct Sprint17BOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t shadow_total = 0u;
+        std::uint64_t rim_checksum = 0u;
+        std::array<char, 17> digest_hex{};
+        bool rpc_and_render_ok = false;
+    };
+
+    auto run_s17b_30k = [&]() -> Sprint17BOutcome {
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        check(rt->initialize(cfg), "Sprint 17 B runtime initializes cleanly");
+
+        auto sw_be = std::make_unique<SoftwareRenderBackend>();
+        check(sw_be->initialize(128, 128, ClassicPixelFormat::rgba8888),
+            "Sprint 17 B SW backend initializes cleanly");
+
+        for (EntityId pid = 1u; pid <= 12u; ++pid) {
+            const float px = 22.0f + static_cast<float>((pid * 19u) % 208u);
+            const float py = 36.0f + static_cast<float>((pid * 31u) % 168u);
+            rt->ecs().transforms().upsert(pid, Transform2D{px, py, 1.0f, 1.0f, 0.0f, 2u});
+            rt->ecs().sprites().upsert(pid, SpriteQuad{
+                pid, 12.0f, 14.0f, 6.0f, 7.0f, 0xFFB0B0B0u, static_cast<std::uint8_t>(pid & 1u), false, false, true});
+        }
+        rt->ecs().transforms().upsert(kBallEntityId, Transform2D{128.0f, 120.0f, 1.0f, 1.0f, 0.0f, 3u});
+        rt->ecs().sprites().upsert(kBallEntityId, SpriteQuad{
+            99u, 8.0f, 8.0f, 4.0f, 4.0f, 0xFFFFFFFFu, 0u, false, false, true});
+
+        rt->ecs().set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama, true);
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+
+        std::array<RenderBillboardShadowSpec, kMaxGpuBillboardShadows> shadows{};
+        std::size_t shadow_cnt = 0u;
+
+        // Warmup all ECS/render/replay slots before entering tracked zero-alloc loop.
+        for (std::uint64_t w = 1u; w <= 60u; ++w) {
+            st->last_sequence = w;
+            RenderSpriteRimSpec rim{};
+            rim.intensity = 0.70f;
+            rim.thickness_px = 2.0f;
+            rim.r = 1.0f;
+            rim.g = 0.85f;
+            rim.b = 0.30f;
+            rim.angle_deg = static_cast<float>((w * 15u) % 360u);
+            rt->ecs().set_sprite_rim(rim, true);
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 128, 128);
+            (void)sw_be->execute_base_geometry_sorted_hd2d(
+                cmds, rt->ecs().hd2d_camera(), shadows.data(), shadows.size(), shadow_cnt, true, true);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        std::uint64_t shadow_total = 0u;
+        std::uint64_t rim_checksum = 14695981039346656037ull;
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30600u; ++f) {
+            st->last_sequence = 200u + f;
+            RenderSpriteRimSpec rim{};
+            rim.intensity = 0.35f + 0.50f * static_cast<float>(f % 4u) / 3.0f;
+            rim.thickness_px = 1.5f + 0.5f * static_cast<float>(f % 3u);
+            rim.r = 1.0f;
+            rim.g = 0.82f;
+            rim.b = 0.28f;
+            rim.angle_deg = static_cast<float>((f * 6u) % 360u);
+            rt->ecs().set_sprite_rim(rim, true);
+
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 128, 128);
+            (void)sw_be->execute_base_geometry_sorted_hd2d(
+                cmds, rt->ecs().hd2d_camera(), shadows.data(), shadows.size(), shadow_cnt, true, true);
+            shadow_total += shadow_cnt;
+
+            const RenderSpriteRimSpec& active_rim = rt->ecs().sprite_rim();
+            const std::uint64_t q =
+                (static_cast<std::uint64_t>(std::lround(active_rim.intensity * 1000.0f)) << 32u) ^
+                static_cast<std::uint64_t>(std::lround(active_rim.angle_deg * 100.0f));
+            rim_checksum = (rim_checksum ^ q) * 1099511628211ull;
+
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        rt->begin_frame();
+        RenderCommandList diag_cmds(rt->frame_scratch());
+        populate_render_commands(rt->ecs(), diag_cmds, 128, 128);
+        check(sw_be->execute(diag_cmds) && is_sprite_rim_active(sw_be->last_sprite_rim()),
+            "Sprint 17 B post-soak SW pass renders active sprite rim cleanly");
+        rt->end_frame(60.0);
+
+        const agy::BossScriptHooksTelemetry hook_tel = rt->boss_event_dispatcher().telemetry();
+        auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
+            *st, rt->frame_scratch(), rt->persistent_arena(), rt->ecs(), sw_be.get(),
+            rt->active_shader(), 60.0, false,
+            nullptr, nullptr, nullptr, nullptr, &hook_tel));
+        auto bridge = std::make_unique<SupervisoryBridge>(static_cast<std::uint16_t>(0u), false);
+        bridge->set_presentation_ecs(&rt->ecs());
+        bridge->set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge->update_telemetry(*snap);
+
+        const ClassicJsonParseResult p_exp = parse_classic_json(bridge->process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+        const ClassicJsonValue* exp_res = (p_exp.ok && p_exp.root.find("result") != nullptr)
+            ? p_exp.root.find("result")
+            : nullptr;
+        const ClassicJsonParseResult p_inner = (exp_res != nullptr && exp_res->find("json") != nullptr)
+            ? parse_classic_json(exp_res->find("json")->string_value)
+            : ClassicJsonParseResult{};
+
+        Sprint17BOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.shadow_total = shadow_total;
+        out.rim_checksum = rim_checksum;
+        out.digest_hex = snap->arena_telemetry.fx_scene_digest;
+        out.rpc_and_render_ok =
+            exp_res != nullptr &&
+            exp_res->find("sprite_rim") != nullptr &&
+            p_inner.ok &&
+            p_inner.root.find("sprite_rim") != nullptr;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint17BOutcome b1 = run_s17b_30k();
+    const Sprint17BOutcome b2 = run_s17b_30k();
+    check(b1.allocs == 0u && b2.allocs == 0u,
+        "Sprint 17 Wave B 30.6k soak executes strictly 0 heap allocations");
+    check(b1.rpc_and_render_ok && b2.rpc_and_render_ok &&
+          b1.shadow_total > 0u &&
+          b1.shadow_total == b2.shadow_total &&
+          b1.rim_checksum == b2.rim_checksum &&
+          b1.digest_hex == b2.digest_hex,
+        "Sprint 17 Wave B 30.6k soak yields bit-identical rim checksum, shadows, and digest");
+
+    std::cout << "[BENCH_SPRINT17_B_30K] run1_us=" << b1.elapsed_us
+              << " run2_us=" << b2.elapsed_us
+              << " allocs=" << b1.allocs
+              << " shadows=" << b1.shadow_total
+              << " rim_hash=" << std::hex << b1.rim_checksum << std::dec
+              << " digest=" << b1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -7005,6 +7166,7 @@ int main() {
         test_sprint16_wave_c_replay_keyframes_and_fog_tint_30k();
         test_sprint16_wave_d_full_stack_30k();
         test_sprint17_wave_a_shadow_softness_contrast_30k();
+        test_sprint17_wave_b_sprite_rim_30k();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -5105,6 +5105,109 @@ void test_sprint17_wave_a_shadow_softness_and_contrast_rpc() {
     bridge.stop();
 }
 
+void test_sprint17_wave_b_sprite_rim_rpc_and_diff() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 17 B backend initialized");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"sprite_rim\":{\"intensity\":0.70,\"thickness_px\":2.0,\"angle_deg\":120}}}"));
+    check(p_dry.ok && p_dry.root.find("result") != nullptr &&
+          p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          std::abs(p_dry.root.find("result")->find("sprite_rim")->find("intensity")->number_value - 0.70) < 1e-4 &&
+          bridge.drain_commands().empty(),
+        "Sprint 17 B dry_run set_hd2d_camera sprite_rim validates without queueing");
+
+    const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"sprite_rim\":{\"intensity\":1.4}}}"));
+    const ClassicJsonParseResult p_bad_key = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"sprite_rim\":{\"bogus\":1.0}}}"));
+    check(p_bad.ok && p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+          p_bad_key.ok && p_bad_key.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+        "Sprint 17 B rejects out-of-range and unknown sprite_rim fields with -32602");
+
+    const ClassicJsonParseResult p_live = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"preset\":\"hd2d_diorama\",\"sprite_rim\":{\"intensity\":0.80,\"thickness_px\":3.0,\"r\":1.0,\"g\":0.82,\"b\":0.30,\"angle_deg\":60.0}}}"));
+    check(p_live.ok && p_live.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 17 B live set_hd2d_camera sprite_rim accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 B set_hd2d_camera sprite_rim applies");
+    }
+    check(std::abs(ecs->sprite_rim().intensity - 0.80f) < 1e-4f &&
+          std::abs(ecs->sprite_rim().angle_deg - 60.0f) < 1e-4f,
+        "Sprint 17 B ECS receives updated sprite_rim spec");
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_tel.ok && p_sum.ok &&
+          std::abs(p_tel.root.find("result")->find("sprite_rim")->find("intensity")->number_value - 0.80) < 1e-4 &&
+          std::abs(p_sum.root.find("result")->find("sprite_rim")->find("angle_deg")->number_value - 60.0) < 1e-4,
+        "Sprint 17 B get_telemetry and get_ecs_entity_summary expose sprite_rim");
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    check(p_exp.ok && p_exp.root.find("result")->find("json") != nullptr,
+        "Sprint 17 B export_fx_scene_json succeeds");
+    const std::string esc_same = agy::detail::escape_boss_pack_json_string(
+        p_exp.root.find("result")->find("json")->string_value);
+    const ClassicJsonParseResult p_diff_same = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_same + "}}"));
+    const ClassicJsonParseResult p_diff_changed = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":"
+        "\"{\\\"schema_version\\\":1,\\\"hd2d_camera\\\":{\\\"preset\\\":\\\"hd2d_diorama\\\"},\\\"sprite_rim\\\":{\\\"intensity\\\":0.25},\\\"rules\\\":[]}\"}}"));
+    check(p_diff_same.ok &&
+          p_diff_same.root.find("result")->find("sprite_rim_changed")->bool_value == false &&
+          p_diff_changed.ok &&
+          p_diff_changed.root.find("result")->find("sprite_rim_changed")->bool_value == true,
+        "Sprint 17 B diff_fx_scene reports accurate sprite_rim_changed");
+
+    const ClassicJsonParseResult p_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"sprite_rim\\\":{\\\"intensity\\\":0.55,\\\"angle_deg\\\":210.0}}\"}}"));
+    check(p_imp.ok && p_imp.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 17 B import_fx_scene_json accepts sprite_rim");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 B import applies");
+    }
+    check(std::abs(ecs->sprite_rim().intensity - 0.55f) < 1e-4f &&
+          std::abs(ecs->sprite_rim().angle_deg - 210.0f) < 1e-4f,
+        "Sprint 17 B import updates ECS sprite_rim accurately");
+
+    const ClassicJsonParseResult p_rst = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"reset_fx_scene\",\"params\":{}}"));
+    check(p_rst.ok && p_rst.root.find("result")->find("reset")->bool_value == true,
+        "Sprint 17 B reset_fx_scene accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 B reset applies");
+    }
+    check(!is_sprite_rim_active(ecs->sprite_rim()),
+        "Sprint 17 B reset_fx_scene zeroes sprite_rim");
+
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"set_hd2d_camera\",\"params\":{\"sprite_rim\":{\"intensity\":0.5}}}"));
+    check(p_lock.ok && p_lock.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 17 B Classic Original locks out set_hd2d_camera sprite_rim with -32001");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -5155,6 +5258,7 @@ int main() {
         test_sprint16_wave_b_zone_presets_shadow_count_and_diff();
         test_sprint16_wave_c_hd2d_replay_keyframes_rpc_and_lockout();
         test_sprint17_wave_a_shadow_softness_and_contrast_rpc();
+        test_sprint17_wave_b_sprite_rim_rpc_and_diff();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

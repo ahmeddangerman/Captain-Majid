@@ -1530,6 +1530,7 @@ void PresentationEcsWorld::reset() noexcept {
     hd2d_camera_morph_ = Hd2dCameraMorphState{};
     hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
     hd2d_camera_preset_custom_ = false;
+    sprite_rim_ = RenderSpriteRimSpec{};
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
     shader_morph_ = ShaderUniformMorphState{};
@@ -1778,6 +1779,7 @@ void PresentationEcsWorld::sync_from_simulation(
         hd2d_camera_morph_ = Hd2dCameraMorphState{};
         hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
         hd2d_camera_preset_custom_ = false;
+        sprite_rim_ = RenderSpriteRimSpec{};
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
         target_ambient_rig_ = active_ambient_rig_;
@@ -3070,6 +3072,15 @@ void PresentationEcsWorld::set_hd2d_camera_preset(
     set_hd2d_camera(make_hd2d_camera_preset(preset_id), true, morph_frames);
 }
 
+void PresentationEcsWorld::set_sprite_rim(
+    const RenderSpriteRimSpec& spec,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    sprite_rim_ = sanitize_render_sprite_rim(spec);
+}
+
 std::size_t PresentationEcsWorld::active_hd2d_shadow_count() const noexcept {
     if (hd2d_camera_.ground_shadow_strength <= 0.0001f) {
         return 0u;
@@ -3344,7 +3355,8 @@ std::uint64_t compute_fx_scene_digest_from_fields(
     std::uint32_t active_spot_count,
     std::uint64_t spot_xor_mix,
     std::uint64_t spot_sum_mix,
-    const RenderPerspectiveCameraSpec& hd2d_camera = RenderPerspectiveCameraSpec{}) noexcept {
+    const RenderPerspectiveCameraSpec& hd2d_camera = RenderPerspectiveCameraSpec{},
+    const RenderSpriteRimSpec& sprite_rim = RenderSpriteRimSpec{}) noexcept {
     std::uint64_t h = kFnv1a64Offset;
     fnv1a_byte(h, 1u); // digest schema version
 
@@ -3395,6 +3407,15 @@ std::uint64_t compute_fx_scene_digest_from_fields(
         fnv1a_q1000(h, hd2d_camera.ground_shadow_strength);
         fnv1a_q1000(h, hd2d_camera.shadow_softness);
         fnv1a_q1000(h, hd2d_camera.ambient_contrast);
+    }
+    if (is_sprite_rim_active(sprite_rim)) {
+        fnv1a_byte(h, 0x52u);
+        fnv1a_q1000(h, sprite_rim.intensity);
+        fnv1a_q1000(h, sprite_rim.thickness_px);
+        fnv1a_q1000(h, sprite_rim.r);
+        fnv1a_q1000(h, sprite_rim.g);
+        fnv1a_q1000(h, sprite_rim.b);
+        fnv1a_q1000(h, sprite_rim.angle_deg);
     }
     return h;
 }
@@ -3604,7 +3625,8 @@ std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
         active_spot_count,
         spot_xor_mix,
         spot_sum_mix,
-        hd2d_camera_);
+        hd2d_camera_,
+        sprite_rim_);
 }
 
 PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
@@ -3671,6 +3693,7 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
     s.hd2d_camera_morph = hd2d_camera_morph_summary();
     s.hd2d_camera_preset = hd2d_camera_preset_;
     s.hd2d_camera_preset_custom = hd2d_camera_preset_custom_;
+    s.sprite_rim_intensity = sprite_rim_.intensity;
     s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
     s.camera_zoom = camera_zoom_bias();
     s.weather_preset_id = static_cast<std::uint8_t>(weather_.kind);

@@ -160,6 +160,51 @@ inline constexpr float kHd2dMaxShadowSoftness = 1.0f;
 inline constexpr float kHd2dMinAmbientContrast = 0.5f;
 inline constexpr float kHd2dMaxAmbientContrast = 1.5f;
 
+inline constexpr float kSpriteRimMinIntensity = 0.0f;
+inline constexpr float kSpriteRimMaxIntensity = 1.0f;
+inline constexpr float kSpriteRimMinThicknessPx = 0.5f;
+inline constexpr float kSpriteRimMaxThicknessPx = 4.0f;
+inline constexpr float kSpriteRimMinAngleDeg = 0.0f;
+inline constexpr float kSpriteRimMaxAngleDeg = 360.0f;
+
+// Zero-alloc POD directional rim-light edge tint for active pitch sprites.
+// Default (intensity = 0.0f) is strictly zero-cost 2D bit-identical bypass.
+struct RenderSpriteRimSpec {
+    float intensity = 0.0f;     // [0..1]
+    float thickness_px = 1.5f;  // [0.5..4.0]
+    float r = 1.0f;             // [0..1]
+    float g = 0.92f;            // [0..1]
+    float b = 0.72f;            // [0..1]
+    float angle_deg = 45.0f;    // [0..360]
+};
+
+inline bool is_sprite_rim_active(const RenderSpriteRimSpec& rim) noexcept {
+    return rim.intensity > 0.0001f;
+}
+
+inline RenderSpriteRimSpec sanitize_render_sprite_rim(
+    const RenderSpriteRimSpec& rim) noexcept {
+    auto clamp_finite = [](float v, float lo, float hi, float def_v) noexcept {
+        if (!std::isfinite(v)) {
+            return def_v;
+        }
+        return (v < lo) ? lo : ((v > hi) ? hi : v);
+    };
+    RenderSpriteRimSpec clean{};
+    clean.intensity = clamp_finite(rim.intensity, kSpriteRimMinIntensity, kSpriteRimMaxIntensity, 0.0f);
+    clean.thickness_px = clamp_finite(
+        rim.thickness_px, kSpriteRimMinThicknessPx, kSpriteRimMaxThicknessPx, 1.5f);
+    clean.r = clamp_finite(rim.r, 0.0f, 1.0f, 1.0f);
+    clean.g = clamp_finite(rim.g, 0.0f, 1.0f, 0.92f);
+    clean.b = clamp_finite(rim.b, 0.0f, 1.0f, 0.72f);
+    float ang = std::isfinite(rim.angle_deg) ? std::fmod(rim.angle_deg, 360.0f) : 45.0f;
+    if (ang < 0.0f) {
+        ang += 360.0f;
+    }
+    clean.angle_deg = ang;
+    return clean;
+}
+
 enum class Hd2dCameraPresetId : std::uint8_t {
     classic_flat = 0u,
     hd2d_diorama = 1u,
@@ -757,6 +802,7 @@ struct PresentationEcsEntitySummary {
     std::uint8_t weather_preset_id = 0u;
     bool custom_glsl_active = false;
     bool hd2d_camera_preset_custom = false;
+    float sprite_rim_intensity = 0.0f;
 };
 
 struct PresentationPoolCaps {
@@ -876,6 +922,9 @@ public:
         hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
         hd2d_camera_preset_custom_ = false;
     }
+    void set_sprite_rim(const RenderSpriteRimSpec& spec, bool allow_rebirth_fx) noexcept;
+    void reset_sprite_rim() noexcept { sprite_rim_ = RenderSpriteRimSpec{}; }
+    const RenderSpriteRimSpec& sprite_rim() const noexcept { return sprite_rim_; }
     const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
     const Hd2dCameraMorphState& hd2d_camera_morph() const noexcept { return hd2d_camera_morph_; }
     Hd2dCameraMorphSummary hd2d_camera_morph_summary() const noexcept;
@@ -1019,6 +1068,7 @@ private:
     Hd2dCameraMorphState hd2d_camera_morph_{};
     Hd2dCameraPresetId hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
     bool hd2d_camera_preset_custom_ = false;
+    RenderSpriteRimSpec sprite_rim_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
     ShaderUniformMorphState shader_morph_{};
@@ -1089,5 +1139,8 @@ static_assert(std::is_trivially_copyable<Hd2dCameraMorphSummary>::value &&
 static_assert(std::is_trivially_copyable<Hd2dCameraPresetId>::value &&
                   sizeof(Hd2dCameraPresetId) <= 1u,
     "Hd2dCameraPresetId must remain a 1-byte trivially copyable enum");
+static_assert(std::is_trivially_copyable<RenderSpriteRimSpec>::value &&
+                  sizeof(RenderSpriteRimSpec) <= 24u,
+    "RenderSpriteRimSpec must remain trivially copyable and <= 24B");
 
 } // namespace captain

@@ -143,6 +143,67 @@ bool draw_base_geometry_command(
     }
 }
 
+void apply_sprite_rim_on_surface(
+    ClassicRgbaSurface& surface,
+    const RenderSpriteQuadPayload& quad,
+    float cam_x,
+    float cam_y,
+    const RenderSpriteRimSpec& raw_rim) noexcept {
+    const RenderSpriteRimSpec rim = sanitize_render_sprite_rim(raw_rim);
+    if (!is_sprite_rim_active(rim) || surface.empty()) {
+        return;
+    }
+    const int w = std::max(2, static_cast<int>(std::round(quad.w)));
+    const int h = std::max(2, static_cast<int>(std::round(quad.h)));
+    const int x0 = static_cast<int>(std::round(quad.x - quad.anchor_x + cam_x));
+    const int y0 = static_cast<int>(std::round(quad.y - quad.anchor_y + cam_y));
+    const int sx0 = std::max(0, x0);
+    const int sy0 = std::max(0, y0);
+    const int sx1 = std::min(surface.width, x0 + w);
+    const int sy1 = std::min(surface.height, y0 + h);
+    if (sx0 >= sx1 || sy0 >= sy1) {
+        return;
+    }
+
+    const float rad = rim.angle_deg * 0.017453292519943295f;
+    const float dir_x = std::cos(rad);
+    const float dir_y = std::sin(rad);
+    const float tpx = rim.thickness_px;
+    const float add_r = rim.r * 255.0f;
+    const float add_g = rim.g * 255.0f;
+    const float add_b = rim.b * 255.0f;
+
+    for (int py = sy0; py < sy1; ++py) {
+        const float dt = static_cast<float>(py - y0) + 0.5f;
+        const float db = static_cast<float>(y0 + h - 1 - py) + 0.5f;
+        const float min_y = std::min(dt, db);
+        for (int px = sx0; px < sx1; ++px) {
+            const float dl = static_cast<float>(px - x0) + 0.5f;
+            const float dr = static_cast<float>(x0 + w - 1 - px) + 0.5f;
+            const float min_x = std::min(dl, dr);
+            const float min_d = std::min(min_x, min_y);
+            if (min_d >= tpx) {
+                continue;
+            }
+            const float nx = (min_x <= min_y) ? ((dr < dl) ? 1.0f : -1.0f) : 0.0f;
+            const float ny = (min_y < min_x) ? ((db < dt) ? 1.0f : -1.0f) : 0.0f;
+            const float facing = std::max(0.0f, nx * dir_x + ny * dir_y);
+            if (facing <= 0.0001f) {
+                continue;
+            }
+            const float edge_f = std::max(0.0f, std::min(1.0f, (tpx - min_d) / tpx));
+            const float w_rim = facing * edge_f * rim.intensity * 0.75f;
+            const ClassicRgbaColor dst = surface.get_pixel(px, py);
+            surface.set_pixel(px, py, ClassicRgbaColor{
+                clamp_u8(static_cast<float>(dst.r) + add_r * w_rim),
+                clamp_u8(static_cast<float>(dst.g) + add_g * w_rim),
+                clamp_u8(static_cast<float>(dst.b) + add_b * w_rim),
+                dst.a
+            });
+        }
+    }
+}
+
 void draw_ground_shadow_on_surface(
     ClassicRgbaSurface& surface,
     const RenderBillboardShadowSpec& shadow,
@@ -435,6 +496,13 @@ bool RenderCommandList::push_perspective_camera(const RenderPerspectiveCameraSpe
     return push(cmd);
 }
 
+bool RenderCommandList::push_sprite_rim(const RenderSpriteRimSpec& spec) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_sprite_rim;
+    cmd.sprite_rim = sanitize_render_sprite_rim(spec);
+    return push(cmd);
+}
+
 void populate_render_commands(
     const PresentationEcsWorld& ecs,
     RenderCommandList& out_commands,
@@ -459,6 +527,9 @@ void populate_render_commands(
     out_commands.push_camera_offset(cam_total_x, cam_total_y, ecs.camera_zoom_bias() - 1.0f);
     if (is_hd2d_camera_active(ecs.hd2d_camera())) {
         out_commands.push_perspective_camera(ecs.hd2d_camera());
+    }
+    if (is_sprite_rim_active(ecs.sprite_rim())) {
+        out_commands.push_sprite_rim(ecs.sprite_rim());
     }
     out_commands.push_environment_lighting(env);
 
@@ -900,6 +971,7 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
     post_surface_active_ = false;
     last_perspective_camera_ = RenderPerspectiveCameraSpec{};
     last_hd2d_shadow_count_ = 0u;
+    last_sprite_rim_ = RenderSpriteRimSpec{};
     return true;
 }
 
@@ -909,14 +981,21 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
     RenderBillboardShadowSpec* out_shadows,
     std::size_t max_shadows,
     std::size_t& out_shadow_count,
-    bool rasterize_shadows) {
+    bool rasterize_shadows,
+    bool rasterize_rim) {
     out_shadow_count = 0u;
     if (surface_.empty()) {
         return false;
     }
+    RenderSpriteRimSpec cmd_rim{};
+    commands.for_each([&](const RenderCommand& c) {
+        if (c.type == RenderCommandType::set_sprite_rim) {
+            cmd_rim = sanitize_render_sprite_rim(c.sprite_rim);
+        }
+    });
     const bool need_sort = cam.pitch_tilt_deg > 0.0001f;
     const bool need_shadows = cam.ground_shadow_strength > 0.0001f;
-    if (!need_sort && !need_shadows) {
+    if (!need_sort && !need_shadows && !(rasterize_rim && is_sprite_rim_active(cmd_rim))) {
         return execute_base_geometry_only(commands);
     }
 
@@ -977,11 +1056,15 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
 
     for (std::size_t i = 0u; i < sprite_count; ++i) {
         (void)draw_base_geometry_command(surface_, *sprite_ptr[i], cam_x, cam_y);
+        if (rasterize_rim && is_sprite_rim_active(cmd_rim)) {
+            apply_sprite_rim_on_surface(surface_, sprite_ptr[i]->sprite_quad, cam_x, cam_y, cmd_rim);
+        }
     }
 
     post_surface_active_ = false;
     last_perspective_camera_ = cam;
     last_hd2d_shadow_count_ = total_shadows;
+    last_sprite_rim_ = cmd_rim;
     return true;
 }
 
@@ -995,10 +1078,13 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     float cam_y = 0.0f;
     RenderCustomUniformsPayload custom_uniforms{};
     RenderPerspectiveCameraSpec perspective_cam{};
+    RenderSpriteRimSpec sprite_rim{};
     bool has_custom_uniforms = false;
     commands.for_each([&](const RenderCommand& cmd) {
         if (cmd.type == RenderCommandType::set_perspective_camera) {
             perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
+        } else if (cmd.type == RenderCommandType::set_sprite_rim) {
+            sprite_rim = sanitize_render_sprite_rim(cmd.sprite_rim);
         }
     });
     const bool hd2d_sorted =
@@ -1013,6 +1099,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
             sw_shadows.data(),
             sw_shadows.size(),
             sw_shadow_count,
+            true,
             true);
     } else {
         last_hd2d_shadow_count_ = 0u;
@@ -1024,6 +1111,9 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
 
     commands.for_each([&](const RenderCommand& cmd) {
         if (!hd2d_sorted && draw_base_geometry_command(surface_, cmd, cam_x, cam_y)) {
+            if (cmd.type == RenderCommandType::draw_sprite_quad && is_sprite_rim_active(sprite_rim)) {
+                apply_sprite_rim_on_surface(surface_, cmd.sprite_quad, cam_x, cam_y, sprite_rim);
+            }
             return;
         }
         switch (cmd.type) {
@@ -1039,6 +1129,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
                 has_custom_uniforms = true;
                 break;
             case RenderCommandType::set_perspective_camera:
+            case RenderCommandType::set_sprite_rim:
                 break;
             case RenderCommandType::add_point_light:
                 if (lights.size() < kMaxGpuPointLights) {
@@ -1063,6 +1154,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     }
     last_custom_uniforms_ = custom_uniforms;
     last_perspective_camera_ = perspective_cam;
+    last_sprite_rim_ = sprite_rim;
 
     apply_lighting_and_particles(
         env,

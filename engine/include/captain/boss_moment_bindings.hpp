@@ -1362,6 +1362,8 @@ struct BossEventPackSceneSummary {
     bool has_hd2d_camera_preset = false;
     bool hd2d_camera_preset_custom = false;
     Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
+    bool has_sprite_rim = false;
+    RenderSpriteRimSpec sprite_rim{};
 };
 
 namespace scene_detail {
@@ -1743,6 +1745,59 @@ inline bool parse_scene_hd2d_camera(
     return true;
 }
 
+inline bool parse_sprite_rim_object(
+    const ClassicJsonValue& val,
+    RenderSpriteRimSpec& out_rim,
+    std::string& out_error,
+    const char* context) {
+    if (val.type != ClassicJsonType::object) {
+        out_error = std::string(context) + " sprite_rim must be an object";
+        return false;
+    }
+    bool any_field = false;
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "active" &&
+            kv.first != "intensity" &&
+            kv.first != "thickness_px" &&
+            kv.first != "r" &&
+            kv.first != "g" &&
+            kv.first != "b" &&
+            kv.first != "angle_deg") {
+            out_error = std::string("Unknown field in ") + context + " sprite_rim: " + kv.first;
+            return false;
+        }
+        any_field = true;
+    }
+    if (!any_field) {
+        out_error = std::string(context) + " sprite_rim requires at least one rim field";
+        return false;
+    }
+    bool has_active_flag = false;
+    bool active_flag = true;
+    if (const ClassicJsonValue* act_val = val.find("active")) {
+        if (act_val->type != ClassicJsonType::boolean) {
+            out_error = std::string(context) + " sprite_rim active must be a boolean";
+            return false;
+        }
+        has_active_flag = true;
+        active_flag = act_val->bool_value;
+    }
+    RenderSpriteRimSpec rim{};
+    if (!read_scene_float_opt(val, "intensity", kSpriteRimMinIntensity, kSpriteRimMaxIntensity, rim.intensity, out_error, context) ||
+        !read_scene_float_opt(val, "thickness_px", kSpriteRimMinThicknessPx, kSpriteRimMaxThicknessPx, rim.thickness_px, out_error, context) ||
+        !read_scene_float_opt(val, "r", 0.0f, 1.0f, rim.r, out_error, context) ||
+        !read_scene_float_opt(val, "g", 0.0f, 1.0f, rim.g, out_error, context) ||
+        !read_scene_float_opt(val, "b", 0.0f, 1.0f, rim.b, out_error, context) ||
+        !read_scene_float_opt(val, "angle_deg", kSpriteRimMinAngleDeg, kSpriteRimMaxAngleDeg, rim.angle_deg, out_error, context)) {
+        return false;
+    }
+    if (has_active_flag && !active_flag) {
+        rim.intensity = 0.0f;
+    }
+    out_rim = sanitize_render_sprite_rim(rim);
+    return true;
+}
+
 inline bool parse_scene_lights(
     const ClassicJsonValue& val,
     BossEventPackSceneSummary& out_summary,
@@ -2111,7 +2166,8 @@ inline bool parse_boss_event_rules_json(
             kv.first != "shader_morph" &&
             kv.first != "hd2d_camera" &&
             kv.first != "hd2d_camera_morph" &&
-            kv.first != "hd2d_camera_preset") {
+            kv.first != "hd2d_camera_preset" &&
+            kv.first != "sprite_rim") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -2158,6 +2214,16 @@ inline bool parse_boss_event_rules_json(
         if (hd2d_val->type != ClassicJsonType::null_value &&
             !scene_detail::parse_scene_hd2d_camera(*hd2d_val, staged_summary, out_error)) {
             return false;
+        }
+    }
+    if (const ClassicJsonValue* rim_val = parsed.root.find("sprite_rim")) {
+        if (rim_val->type != ClassicJsonType::null_value) {
+            RenderSpriteRimSpec rim{};
+            if (!scene_detail::parse_sprite_rim_object(*rim_val, rim, out_error, "boss_events.json")) {
+                return false;
+            }
+            staged_summary.has_sprite_rim = true;
+            staged_summary.sprite_rim = rim;
         }
     }
     if (const ClassicJsonValue* l_val = parsed.root.find("lights")) {
@@ -3107,6 +3173,20 @@ inline void append_hd2d_camera_json(
         ",\"ambient_contrast\":" + format_boss_pack_float(hc.ambient_contrast) + "}";
 }
 
+inline void append_sprite_rim_json(
+    std::string& out,
+    const RenderSpriteRimSpec& rim) {
+    const RenderSpriteRimSpec rc = sanitize_render_sprite_rim(rim);
+    out += ",\"sprite_rim\":{\"active\":" +
+        std::string(is_sprite_rim_active(rc) ? "true" : "false") +
+        ",\"intensity\":" + format_boss_pack_float(rc.intensity) +
+        ",\"thickness_px\":" + format_boss_pack_float(rc.thickness_px) +
+        ",\"r\":" + format_boss_pack_float(rc.r) +
+        ",\"g\":" + format_boss_pack_float(rc.g) +
+        ",\"b\":" + format_boss_pack_float(rc.b) +
+        ",\"angle_deg\":" + format_boss_pack_float(rc.angle_deg) + "}";
+}
+
 inline void append_morph_summary_json(
     std::string& out,
     const char* key,
@@ -3140,7 +3220,8 @@ inline std::string serialize_boss_event_pack_json(
     const ShaderUniformMorphSummary* shader_morph = nullptr,
     const RenderPerspectiveCameraSpec* hd2d_camera = nullptr,
     const Hd2dCameraMorphSummary* hd2d_camera_morph = nullptr,
-    std::string_view hd2d_camera_preset_label = {}) {
+    std::string_view hd2d_camera_preset_label = {},
+    const RenderSpriteRimSpec* sprite_rim = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -3383,6 +3464,9 @@ inline std::string serialize_boss_event_pack_json(
             hd2d_camera_morph->total_frames,
             hd2d_camera_morph->progress_pct);
     }
+    if (sprite_rim != nullptr) {
+        detail::append_sprite_rim_json(out, *sprite_rim);
+    }
 
     out.push_back('}');
     return out;
@@ -3400,6 +3484,7 @@ inline std::string serialize_boss_event_pack_json(
     const ShaderUniformMorphSummary morph = ecs.shader_morph_summary();
     const RenderPerspectiveCameraSpec& hd2d = ecs.hd2d_camera();
     const Hd2dCameraMorphSummary hd2d_morph = ecs.hd2d_camera_morph_summary();
+    const RenderSpriteRimSpec& sprite_rim = ecs.sprite_rim();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
@@ -3411,7 +3496,8 @@ inline std::string serialize_boss_event_pack_json(
         &morph,
         &hd2d,
         &hd2d_morph,
-        ecs.hd2d_camera_preset_label());
+        ecs.hd2d_camera_preset_label(),
+        &sprite_rim);
 }
 
 } // namespace captain::agy

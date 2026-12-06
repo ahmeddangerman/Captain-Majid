@@ -1577,6 +1577,58 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       px_c_hi.r > px_c_neutral.r && px_c_lo.r < px_c_neutral.r,
                     "real GPU applies uHd2dAmbientContrast and preserves bit-exact 2D neutral contrast");
             }
+
+            // Sprint 17 Wave B: Live GL 3.3 Core directional sprite rim light + neutral bypass.
+            {
+                auto run_gpu_rim = [&](bool push_rim, float intensity, float angle_deg) {
+                    RenderSpriteRimSpec rim{};
+                    rim.intensity = intensity;
+                    rim.thickness_px = 3.0f;
+                    rim.r = 1.0f;
+                    rim.g = 0.85f;
+                    rim.b = 0.25f;
+                    rim.angle_deg = angle_deg;
+                    scratch.begin_frame();
+                    RenderCommandList cr(scratch);
+                    cr.push_clear(ClassicRgbaColor{40u, 80u, 40u, 255u});
+                    if (push_rim) {
+                        cr.push_sprite_rim(rim);
+                    }
+                    cr.push_sprite_quad(RenderSpriteQuadPayload{
+                        64.0f, 64.0f, 32.0f, 32.0f, 16.0f, 16.0f, 1u,
+                        ClassicRgbaColor{100u, 100u, 100u, 255u}, 0u, false, false}, 2u);
+                    check(gpu.execute(cr) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 17 B sprite rim pass");
+                    struct Edges {
+                        ClassicRgbaColor left;
+                        ClassicRgbaColor right;
+                        ClassicRgbaColor top;
+                        ClassicRgbaColor bottom;
+                        std::vector<std::uint8_t> pixels;
+                    };
+                    Edges out{
+                        gpu.present_surface()->get_pixel(48, 64),
+                        gpu.present_surface()->get_pixel(79, 64),
+                        gpu.present_surface()->get_pixel(64, 48),
+                        gpu.present_surface()->get_pixel(64, 79),
+                        gpu.present_surface()->pixels
+                    };
+                    scratch.end_frame();
+                    return out;
+                };
+                const auto r_base = run_gpu_rim(false, 0.0f, 0.0f);
+                const auto r_zero = run_gpu_rim(true, 0.0f, 45.0f);
+                const auto r_right = run_gpu_rim(true, 0.90f, 0.0f);
+                const auto r_left = run_gpu_rim(true, 0.90f, 180.0f);
+                const auto r_down = run_gpu_rim(true, 0.90f, 90.0f);
+                check(r_zero.pixels == r_base.pixels &&
+                      r_right.right.r > r_right.left.r &&
+                      r_right.right.r > r_base.right.r &&
+                      r_left.left.r > r_left.right.r &&
+                      r_left.left.r > r_base.left.r &&
+                      r_down.bottom.r > r_down.top.r,
+                    "real GPU applies directional uHd2dRim* across horizontal/vertical edges and preserves neutral 2D parity");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -2222,6 +2274,72 @@ void test_sprint17_wave_a_shadow_softness_and_ambient_contrast() {
     }
 }
 
+void test_sprint17_wave_b_sprite_rim_sw_and_gl33_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 17 B SW and GL33 fallback backends initialize cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    for (IRenderBackend* be : {static_cast<IRenderBackend*>(sw.get()), static_cast<IRenderBackend*>(gl_fallback.get())}) {
+        auto eval_rim = [&](bool push_rim, float intensity, float angle_deg) {
+            RenderSpriteRimSpec rim{};
+            rim.intensity = intensity;
+            rim.thickness_px = 3.0f;
+            rim.r = 1.0f;
+            rim.g = 0.85f;
+            rim.b = 0.25f;
+            rim.angle_deg = angle_deg;
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{40u, 80u, 40u, 255u});
+            if (push_rim) {
+                c.push_sprite_rim(rim);
+            }
+            c.push_sprite_quad(RenderSpriteQuadPayload{
+                64.0f, 64.0f, 32.0f, 32.0f, 16.0f, 16.0f, 1u,
+                ClassicRgbaColor{100u, 100u, 100u, 255u}, 0u, false, false}, 2u);
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 17 B sprite rim pass executes");
+            struct RimSamples {
+                ClassicRgbaColor left;
+                ClassicRgbaColor right;
+                ClassicRgbaColor top;
+                ClassicRgbaColor bottom;
+                ClassicRgbaColor center;
+                std::vector<std::uint8_t> pixels;
+            };
+            RimSamples out{
+                be->present_surface()->get_pixel(48, 64),
+                be->present_surface()->get_pixel(79, 64),
+                be->present_surface()->get_pixel(64, 48),
+                be->present_surface()->get_pixel(64, 79),
+                be->present_surface()->get_pixel(64, 64),
+                be->present_surface()->pixels
+            };
+            scratch.end_frame();
+            return out;
+        };
+        const auto base = eval_rim(false, 0.0f, 0.0f);
+        const auto neutral = eval_rim(true, 0.0f, 45.0f);
+        check(neutral.pixels == base.pixels,
+            "Sprint 17 B neutral sprite rim pixels match base 2D pass");
+        check(!is_sprite_rim_active(be->last_sprite_rim()),
+            "Sprint 17 B neutral sprite rim reports inactive last_sprite_rim");
+        const auto right = eval_rim(true, 0.90f, 0.0f);
+        const auto left = eval_rim(true, 0.90f, 180.0f);
+        const auto down = eval_rim(true, 0.90f, 90.0f);
+        check(right.right.r > right.left.r &&
+              right.right.r > right.center.r &&
+              left.left.r > left.right.r &&
+              left.left.r > left.center.r &&
+              down.bottom.r > down.top.r &&
+              is_sprite_rim_active(be->last_sprite_rim()),
+            "Sprint 17 B SW and GL33 fallback light directional sprite edges accurately");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2239,6 +2357,7 @@ int main() {
         test_sprint16_wave_c_horizon_fog_ambient_rig_tint();
         test_sprint16_wave_d_sw_gl33_determinism_regression();
         test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
+        test_sprint17_wave_b_sprite_rim_sw_and_gl33_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

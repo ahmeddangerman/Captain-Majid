@@ -39,7 +39,8 @@ enum class RenderCommandType : std::uint8_t {
     add_spot_light = 9,
     draw_shockwave_ring = 10,
     set_custom_uniforms = 11,
-    set_perspective_camera = 12
+    set_perspective_camera = 12,
+    set_sprite_rim = 13
 };
 
 struct RenderClearPayload {
@@ -196,6 +197,7 @@ struct RenderCommand {
         RenderShockwaveRingPayload shockwave_ring;
         RenderCustomUniformsPayload custom_uniforms;
         RenderPerspectiveCameraSpec perspective_camera;
+        RenderSpriteRimSpec sprite_rim;
     };
 
     RenderCommand() noexcept : clear{} {}
@@ -231,6 +233,7 @@ public:
     bool push_shockwave_ring(const RenderShockwaveRingPayload& ring) noexcept;
     bool push_custom_uniforms(const RenderCustomUniformsPayload& uniforms) noexcept;
     bool push_perspective_camera(const RenderPerspectiveCameraSpec& spec) noexcept;
+    bool push_sprite_rim(const RenderSpriteRimSpec& spec) noexcept;
 
     std::size_t command_count() const noexcept { return total_count_; }
     std::size_t chunk_count() const noexcept { return chunk_count_; }
@@ -299,6 +302,7 @@ public:
     virtual const ClassicRgbaSurface* present_surface() const noexcept = 0;
     virtual std::uint64_t compiled_shader_count() const noexcept = 0;
     virtual std::size_t last_hd2d_shadow_count() const noexcept { return 0u; }
+    virtual RenderSpriteRimSpec last_sprite_rim() const noexcept { return RenderSpriteRimSpec{}; }
 };
 
 class SoftwareRenderBackend final : public IRenderBackend {
@@ -321,7 +325,8 @@ public:
         RenderBillboardShadowSpec* out_shadows,
         std::size_t max_shadows,
         std::size_t& out_shadow_count,
-        bool rasterize_shadows = true);
+        bool rasterize_shadows = true,
+        bool rasterize_rim = true);
     const ClassicRgbaSurface* present_surface() const noexcept override;
     std::uint64_t compiled_shader_count() const noexcept override { return 0u; }
 
@@ -333,6 +338,9 @@ public:
     }
     std::size_t last_hd2d_shadow_count() const noexcept override {
         return last_hd2d_shadow_count_;
+    }
+    RenderSpriteRimSpec last_sprite_rim() const noexcept override {
+        return last_sprite_rim_;
     }
 
 private:
@@ -359,6 +367,7 @@ private:
     RenderCustomUniformsPayload last_custom_uniforms_{};
     RenderPerspectiveCameraSpec last_perspective_camera_{};
     std::size_t last_hd2d_shadow_count_ = 0u;
+    RenderSpriteRimSpec last_sprite_rim_{};
 };
 
 // Minimal OpenGL 3.3 Core function table allowing runtime probing or deterministic unit-test injection.
@@ -430,6 +439,7 @@ std::string emit_glsl_330_lighting_fragment_shader();
 std::string emit_glsl_330_particle_vertex_shader();
 std::string emit_glsl_330_particle_fragment_shader();
 std::string emit_hd2d_ground_shadow_shader_chunk();
+std::string emit_hd2d_sprite_rim_shader_chunk();
 
 // Validates a mod-supplied GLSL 330 Core fragment shader against strict sandbox
 // bounds (<=64 KiB, #version 330 core, no #include/#extension/image/compute/buffer/while/do loops;
@@ -469,7 +479,8 @@ public:
         RenderBillboardShadowSpec* out_shadows,
         std::size_t max_shadows,
         std::size_t& out_shadow_count,
-        bool rasterize_shadows = true);
+        bool rasterize_shadows = true,
+        bool rasterize_rim = true);
     const ClassicRgbaSurface* present_surface() const noexcept override;
     std::uint64_t compiled_shader_count() const noexcept override { return compiled_shader_count_; }
 
@@ -487,6 +498,9 @@ public:
     }
     std::size_t last_hd2d_shadow_count() const noexcept override {
         return fallback_active_ ? software_backend_.last_hd2d_shadow_count() : last_hd2d_shadow_count_;
+    }
+    RenderSpriteRimSpec last_sprite_rim() const noexcept override {
+        return fallback_active_ ? software_backend_.last_sprite_rim() : last_sprite_rim_;
     }
 
 private:
@@ -542,6 +556,7 @@ private:
     RenderCustomUniformsPayload last_custom_uniforms_{};
     RenderPerspectiveCameraSpec last_perspective_camera_{};
     std::size_t last_hd2d_shadow_count_ = 0u;
+    RenderSpriteRimSpec last_sprite_rim_{};
 };
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);
@@ -562,6 +577,9 @@ static_assert(std::is_trivially_copyable<RenderBillboardShadowSpec>::value &&
 static_assert(std::is_trivially_copyable<RenderHorizonFogColor>::value &&
                   sizeof(RenderHorizonFogColor) <= 16u,
     "RenderHorizonFogColor must remain trivially copyable and <= 16B");
+static_assert(std::is_trivially_copyable<RenderSpriteRimSpec>::value &&
+                  sizeof(RenderSpriteRimSpec) <= 24u,
+    "RenderSpriteRimSpec must remain trivially copyable and <= 24B");
 static_assert(std::is_trivially_copyable<RenderSpotLightPayload>::value &&
                   sizeof(RenderSpotLightPayload) <= 64u,
     "RenderSpotLightPayload must remain trivially copyable and <= 64B");
