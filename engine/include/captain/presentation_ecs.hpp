@@ -817,5 +817,11 @@ static_assert(std::is_trivially_copyable<PresentationEcsBudgetMetrics>::value &&
     "PresentationEcsBudgetMetrics must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PresentationEcsEntitySummary>::value && sizeof(PresentationEcsEntitySummary) <= 256u,
     "PresentationEcsEntitySummary must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<CameraImpulse>::value && sizeof(CameraImpulse) <= 32u,
+    "CameraImpulse must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<WeatherCrossFadeState>::value && sizeof(WeatherCrossFadeState) <= 128u,
+    "WeatherCrossFadeState must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<LightingSchedule>::value && sizeof(LightingSchedule) <= 256u,
+    "LightingSchedule must remain compact and trivially copyable");
 
 } // namespace captain

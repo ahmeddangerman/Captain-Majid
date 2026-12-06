@@ -646,6 +646,89 @@ void verify_gl33_lighting_schedule_and_weather_matrix(
     check(gpu.last_gl_error() == 0u, "GL33 matrix clears custom shader cleanly with 0 GL errors");
 }
 
+void verify_gl33_sprint12_wave_d_full_8weather_and_showcase_matrix(
+    OpenGl33RenderBackend& gpu,
+    FrameScratchArena& scratch) {
+    std::filesystem::path showcase_shaders;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit/shaders"),
+             std::filesystem::path("../examples/rebirth_showcase_kit/shaders"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit/shaders"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit/shaders")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_shaders = candidate;
+            break;
+        }
+    }
+    check(!showcase_shaders.empty(),
+        "examples/rebirth_showcase_kit/shaders located for Wave D full 8-weather GL33 matrix");
+    auto read_glsl = [](const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        check(in.is_open(), "open showcase GLSL shader for Wave D GL33 matrix");
+        return std::string(
+            (std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>());
+    };
+    const std::string bloom_glsl = read_glsl(showcase_shaders / "night_stadium_bloom.glsl");
+    const std::string golden_glsl = read_glsl(showcase_shaders / "stadium_golden_hour.glsl");
+    const std::string scan_glsl = read_glsl(showcase_shaders / "retro_scanlines_vignette.glsl");
+    const std::string* shaders[3] = {&bloom_glsl, &golden_glsl, &scan_glsl};
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    LightingSchedule sched{};
+    sched.enabled = true;
+    sched.count = 8u;
+    for (std::size_t k = 0u; k < 8u; ++k) {
+        const std::uint8_t pct = static_cast<std::uint8_t>((k * 100u) / 7u);
+        const float t = static_cast<float>(k) / 7.0f;
+        sched.keyframes[k] = LightingKeyframe{
+            pct,
+            1.0f - 0.45f * t,
+            1.0f - 0.40f * t,
+            0.95f - 0.15f * t,
+            1.0f - 0.28f * t,
+            0.5f + 0.9f * t,
+            0.75f * t
+        };
+    }
+    ecs->set_lighting_schedule(sched, true);
+    ecs->transforms().upsert(kBallEntityId, Transform2D{128.0f, 120.0f, 1.0f, 1.0f, 0.0f, 20u});
+
+    ParticleEmitter2D burst{};
+    burst.lifetime_sec = 1.0f;
+    burst.size_px = 2.5f;
+    burst.additive = true;
+
+    for (std::size_t w = 0u; w < kStadiumWeatherKindCount; ++w) {
+        std::string glsl_err;
+        check(gpu.set_custom_fragment_shader(*shaders[w % 3u], glsl_err) &&
+              gpu.has_custom_fragment_shader() &&
+              glsl_err.empty(),
+            "Wave D GL33 matrix compiles showcase shader");
+        check(ecs->apply_weather_effect(static_cast<StadiumWeatherKind>(w), 0.90f, true),
+            "Wave D GL33 matrix activates weather preset");
+        ecs->apply_lighting_schedule_progress(static_cast<float>(w * 14u), true);
+        ecs->spawn_particle_burst(128.0f, 120.0f, 160u, burst);
+        ecs->spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 32.0f, 0.8f, 0xA0E0FFFFu);
+        ecs->set_shader_tuning(
+            ShaderUniformTuning{0.5f + 0.15f * static_cast<float>(w % 4u), 0.25f, -0.2f + 0.1f * static_cast<float>(w)},
+            true);
+        ecs->step_presentation(1.0f / 60.0f);
+
+        scratch.begin_frame();
+        RenderCommandList cmds(scratch);
+        populate_render_commands(*ecs, cmds, 128, 128);
+        check(gpu.execute(cmds) && gpu.last_gl_error() == 0u,
+            "Wave D GL33 matrix executes all 8 weather presets + 3 showcase shaders with glGetError() == 0");
+        const ClassicRgbaSurface* surf = gpu.present_surface();
+        check(surf != nullptr && !surf->empty(), "Wave D GL33 matrix framebuffer readback valid");
+        scratch.end_frame();
+    }
+    gpu.clear_custom_fragment_shader();
+    check(gpu.last_gl_error() == 0u, "Wave D GL33 matrix clears custom shader cleanly");
+}
+
 void test_real_hardware_gpu_opengl33_if_available() {
 #ifdef _WIN32
     HMODULE ogl = LoadLibraryA("opengl32.dll");
@@ -963,6 +1046,7 @@ void test_real_hardware_gpu_opengl33_if_available() {
         // Rapid live showcase GLSL multi-shader swap + uniform binding + leak-free cleanup check.
         verify_gl33_live_showcase_shader_swaps(gpu, scratch);
         verify_gl33_lighting_schedule_and_weather_matrix(gpu, scratch);
+        verify_gl33_sprint12_wave_d_full_8weather_and_showcase_matrix(gpu, scratch);
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();

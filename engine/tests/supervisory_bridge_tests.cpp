@@ -3130,6 +3130,73 @@ void test_sprint12_wave_c_universal_dry_run_and_add_pitch_zone_parity() {
     bridge.stop();
 }
 
+void test_sprint12_wave_d_all_22_mutation_rpcs_dry_run_matrix() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    ParticleEmitterProfile prof{};
+    std::memcpy(prof.id.data(), "wd_emit", 8u);
+    ParticleEmitterProfileTable pt{};
+    pt.profiles[0] = prof;
+    pt.count = 1u;
+    ecs->set_particle_emitter_profiles(pt, true);
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_original_rules_locked(false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+    check(bridge.start(), "SupervisoryBridge starts for Wave D all-22-RPC dry_run matrix");
+
+    const std::uint64_t digest_before = ecs->compute_fx_scene_digest();
+    const char* kAllDryRunMatrix[27] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_environment_lighting\",\"params\":{\"dry_run\":true,\"ambient_r\":0.6}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"spawn_point_light\",\"params\":{\"dry_run\":true,\"x\":128,\"y\":120,\"radius\":48,\"intensity\":1.2}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"clear_point_lights\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"spawn_spot_light\",\"params\":{\"dry_run\":true,\"entity_id\":2001,\"x\":64,\"y\":32,\"direction_rad\":1.2,\"cone_half_angle_rad\":0.4,\"range\":140,\"intensity\":1.3}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":true,\"entity_id\":2002,\"x\":192,\"y\":32,\"direction_rad\":2.0,\"cone_half_angle_rad\":0.4,\"range\":140,\"intensity\":1.3}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"clear_spot_lights\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"trigger_weather\",\"params\":{\"dry_run\":true,\"weather\":\"fog_derby\",\"intensity\":0.8}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"night_championship\",\"intensity\":0.9}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"trigger_particle_burst\",\"params\":{\"dry_run\":true,\"x\":128,\"y\":120,\"count\":16}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_shader_preset\",\"params\":{\"dry_run\":true,\"preset\":\"crt_scanlines\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_custom_shader\",\"params\":{\"dry_run\":true,\"source\":\"#version 330 core\\nin vec2 vTexCoord; out vec4 FragColor; uniform sampler2D uTexture; void main(){ FragColor = texture(uTexture, vTexCoord); }\\n\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"clear_custom_shader\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"trigger_boss_moment\",\"params\":{\"dry_run\":true,\"archetype\":\"overdrive_aura\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"set_camera_override\",\"params\":{\"dry_run\":true,\"zoom\":1.2,\"pan_x\":8,\"pan_y\":-8}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"set_camera_director\",\"params\":{\"dry_run\":true,\"camera_zoom\":1.15,\"pan_x\":4,\"pan_y\":4}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"clear_camera_override\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"reset_fx_scene\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"set_render_layers\",\"params\":{\"dry_run\":true,\"preset\":\"lights_only\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"set_shader_uniforms\",\"params\":{\"dry_run\":true,\"bloom_boost\":1.1,\"vignette_strength\":0.4,\"grade_warmth\":0.2}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"wd_emit\",\"x\":128,\"y\":120}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"trigger_particle_emitter\",\"params\":{\"dry_run\":true,\"emitter_id\":\"wd_emit\",\"x\":128,\"y\":120}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"set_pitch_zone\",\"params\":{\"dry_run\":true,\"id\":\"z1\",\"min_x\":80,\"max_x\":180,\"min_y\":60,\"max_y\":180,\"archetype\":\"overdrive_aura\",\"priority\":15}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"add_pitch_zone\",\"params\":{\"dry_run\":true,\"id\":\"z2\",\"min_x\":90,\"max_x\":170,\"min_y\":70,\"max_y\":170,\"archetype\":\"night_championship\",\"priority\":30}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"clear_pitch_zones\",\"params\":{\"dry_run\":true}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[]}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"import_fx_scene\",\"params\":{\"dry_run\":true,\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[]}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"reset_profiler_metrics\",\"params\":{\"dry_run\":true}}"
+    };
+
+    for (const char* req : kAllDryRunMatrix) {
+        const std::string rep = bridge.process_json_rpc_line(req);
+        check(rep.find("\"dry_run\":true") != std::string::npos &&
+              rep.find("\"accepted\":false") != std::string::npos,
+            "all 27 mutation RPC method/alias entries support dry_run:true cleanly");
+    }
+    check(bridge.drain_commands().empty() &&
+          ecs->compute_fx_scene_digest() == digest_before &&
+          dispatcher->pitch_zones().count == 0u,
+        "all 27 dry_run:true calls leave commands, ECS, pitch_zones, and digest unmutated");
+
+    bridge.set_original_rules_locked(true);
+    for (const char* req : kAllDryRunMatrix) {
+        check(bridge.process_json_rpc_line(req).find("-32001") != std::string::npos,
+            "Classic Original locks out every dry_run:true mutation RPC with -32001");
+    }
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3163,6 +3230,7 @@ int main() {
         test_pool_eviction_telemetry_and_camera_director_dry_run_parity();
         test_sprint12_wave_b_weather_crossfade_and_lighting_dry_run_parity();
         test_sprint12_wave_c_universal_dry_run_and_add_pitch_zone_parity();
+        test_sprint12_wave_d_all_22_mutation_rpcs_dry_run_matrix();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1062,6 +1062,59 @@ void test_sprint12_wave_c_priority_cooldown_period_transitions() {
         "halftime/period transition re-arms once_per_half rules, cooldowns, and center-circle zone entry");
 }
 
+void test_sprint12_wave_d_full_match_lifecycle_periods_and_priorities() {
+    const std::string pack =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":["
+        "{\"id\":\"box_outer\",\"min_x\":160,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"archetype\":\"floodlight_surge\",\"priority\":-10,\"cooldown_frames\":10},"
+        "{\"id\":\"box_inner\",\"min_x\":180,\"max_x\":255,\"min_y\":70,\"max_y\":170,\"archetype\":\"night_championship\",\"priority\":40,\"cooldown_frames\":10}"
+        "],"
+        "\"rules\":["
+        "{\"id\":\"r_et_climax\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"weather_override\":\"fog_derby\",\"required_zone\":\"box_inner\",\"priority\":50,\"once_per_half\":true,\"min_clock\":0,\"max_clock\":180,\"min_score_diff\":-5,\"max_score_diff\":5},"
+        "{\"id\":\"r_base_shot\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"weather_override\":\"dusk_sunset\",\"required_zone\":\"box_outer\",\"priority\":-5,\"once_per_half\":false,\"cooldown_frames\":6}"
+        "]"
+        "}";
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack, *disp, err) &&
+          disp->rules()[0].priority == 50 &&
+          disp->rules()[1].priority == -5 &&
+          disp->pitch_zones().zones[0].priority == -10 &&
+          disp->pitch_zones().zones[1].priority == 40,
+        "Wave D parses signed positive/negative priorities on rules and pitch zones");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    SimPresentationEvent shot{};
+    shot.kind = SimPresentationEventKind::special_shot_launch;
+    shot.actor_id = 10u;
+    shot.intensity = 1.25f;
+    SimPresentationEvent whistle{};
+    whistle.kind = SimPresentationEventKind::halftime_or_fulltime_whistle;
+
+    // Classic Original lockout check: 0 fires across all periods.
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, false, nullptr, 120, 0, {}, true, 200u, 120u, 10u) == 0u &&
+          disp->evaluate_pitch_zones(200u, 120u, 10u, *ecs, kBallEntityId, false) == 0u,
+        "Wave D full-match dispatcher honors Classic Original lockout strictly");
+
+    // 1st Half -> Halftime -> 2nd Half -> Extra Time 1 -> Extra Time 2.
+    for (std::uint8_t period = 0u; period < 4u; ++period) {
+        if (period > 0u) {
+            (void)disp->evaluate_events(&whistle, 1u, period, *ecs, kBallEntityId, true, nullptr, 180, 0, {}, true, 128u, 120u, 10u);
+        }
+        BossMomentBannerText banner{};
+        check(disp->evaluate_events(&shot, 1u, period, *ecs, kBallEntityId, true, &banner, 100, 0, {}, true, 200u, 120u, 10u) == 2u &&
+              std::string_view(disp->telemetry().last_fired_rule_id.data()) == "r_et_climax" &&
+              ecs->weather_state().kind == StadiumWeatherKind::fog_derby &&
+              disp->evaluate_pitch_zones(200u, 120u, 10u, *ecs, kBallEntityId, true, &banner) == 2u &&
+              std::string_view(disp->telemetry().last_triggered_pitch_zone.data()) == "box_inner",
+            "Wave D re-arms overlapping prioritized rules/zones cleanly across all 4 match periods");
+    }
+    check(disp->telemetry().per_rule_fires[0] == 4u && disp->telemetry().per_rule_fires[1] == 4u,
+        "Wave D records exact per-period fire counts across 1st half, 2nd half, ET1, and ET2");
+}
+
 } // namespace
 
 int main() {
@@ -1079,6 +1132,7 @@ int main() {
         test_adversarial_boss_events_json_schema_fuzz();
         test_overlapping_pitch_zones_and_concurrent_emitter_bounds();
         test_sprint12_wave_c_priority_cooldown_period_transitions();
+        test_sprint12_wave_d_full_match_lifecycle_periods_and_priorities();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

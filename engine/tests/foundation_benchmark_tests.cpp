@@ -3134,6 +3134,311 @@ void test_sprint12_wave_c_30k_zones_priority_fog_derby_benchmark() {
               << "\n";
 }
 
+void test_sprint12_wave_d_full_match_30k_end_to_end_signoff_benchmark() {
+    std::filesystem::path showcase_dir;
+    for (const auto& cand : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_dir = cand;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for Sprint 12 D full-match benchmark");
+
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_bench_s12d_" + std::to_string(static_cast<unsigned long long>(
+                                 std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct TempCleanup {
+        std::filesystem::path p;
+        ~TempCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{temp_root};
+    const std::filesystem::path good_pack = temp_root / "good";
+    const std::filesystem::path bad_pack = temp_root / "bad";
+    std::filesystem::create_directories(good_pack / "shaders");
+    std::filesystem::create_directories(bad_pack / "shaders");
+
+    auto write_text = [](const std::filesystem::path& p, const std::string& s) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f << s;
+    };
+    write_text(good_pack / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"bench.s12d\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"S12D\",\"ar\":\"اختبار\",\"ja\":\"テスト\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+    write_text(good_pack / "rules.json", "{\"schema_version\":1,\"preset\":\"original\"}");
+    write_text(good_pack / "shader_preset.json",
+        "{\"id\":\"custom_external\",\"name\":\"s12d_fx\",\"shader_language\":\"glsl_330\","
+        "\"external_shader_path\":\"shaders/night_stadium_bloom.glsl\",\"bloom_strength\":0.45}");
+    for (const char* sh : {"night_stadium_bloom.glsl", "retro_scanlines_vignette.glsl", "stadium_golden_hour.glsl"}) {
+        std::filesystem::copy_file(
+            showcase_dir / "shaders" / sh,
+            good_pack / "shaders" / sh,
+            std::filesystem::copy_options::overwrite_existing);
+    }
+    write_text(good_pack / "boss_events.json",
+        "{"
+        "\"schema_version\":1,"
+        "\"lighting_schedule\":["
+        "{\"progress_pct\":0,\"ambient_r\":1.0,\"ambient_g\":1.0,\"ambient_b\":1.0,\"ambient_intensity\":1.0,\"floodlight_scalar\":0.6,\"weather_tint_weight\":0.0},"
+        "{\"progress_pct\":50,\"ambient_r\":1.05,\"ambient_g\":0.88,\"ambient_b\":0.74,\"ambient_intensity\":0.92,\"floodlight_scalar\":1.0,\"weather_tint_weight\":0.35},"
+        "{\"progress_pct\":100,\"ambient_r\":0.54,\"ambient_g\":0.62,\"ambient_b\":0.84,\"ambient_intensity\":0.74,\"floodlight_scalar\":1.4,\"weather_tint_weight\":0.7}"
+        "],"
+        "\"pitch_zones\":["
+        "{\"id\":\"s12d_hi\",\"min_x\":160,\"max_x\":240,\"min_y\":60,\"max_y\":180,\"archetype\":\"night_championship\",\"priority\":30,\"cooldown_frames\":25},"
+        "{\"id\":\"s12d_lo\",\"min_x\":170,\"max_x\":230,\"min_y\":70,\"max_y\":170,\"archetype\":\"overdrive_aura\",\"priority\":5,\"cooldown_frames\":25}"
+        "],"
+        "\"rules\":["
+        "{\"id\":\"s12d_rule_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"weather_override\":\"fog_derby\",\"required_zone\":\"s12d_hi\",\"priority\":40,\"once_per_half\":true,\"cooldown_frames\":20},"
+        "{\"id\":\"s12d_rule_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"weather_override\":\"stadium_rain\",\"required_zone\":\"s12d_lo\",\"priority\":10,\"once_per_half\":false,\"cooldown_frames\":20}"
+        "]"
+        "}");
+
+    write_text(bad_pack / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"bench.s12d.bad\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"Bad\",\"ar\":\"خطأ\",\"ja\":\"エラー\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+    write_text(bad_pack / "rules.json", "{\"schema_version\":1,\"preset\":\"original\"}");
+    write_text(bad_pack / "shader_preset.json",
+        "{\"id\":\"custom_external\",\"name\":\"bad_sh\",\"shader_language\":\"glsl_330\","
+        "\"external_shader_path\":\"shaders/bad.glsl\",\"bloom_strength\":0.45}");
+    write_text(bad_pack / "shaders" / "bad.glsl",
+        "#version 330 core\nout vec4 FragColor; void main(){ while(true){} FragColor=vec4(1.0); }\n");
+
+    struct Sprint12DOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rule_fires = 0u;
+        std::uint64_t evictions = 0u;
+        std::size_t replay_kfs = 0u;
+        std::array<char, 17> digest_hex{};
+        bool cursor_parity_ok = false;
+    };
+
+    const char* kShowcaseShaders[3] = {
+        "shaders/night_stadium_bloom.glsl",
+        "shaders/stadium_golden_hour.glsl",
+        "shaders/retro_scanlines_vignette.glsl"
+    };
+
+    auto run_full_match = [&]() -> Sprint12DOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.hot_reload_poll_interval_ms = 250u;
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 12 Wave D runtime initializes");
+        std::string err;
+        check(rt->attach_mod_pack(good_pack, err, 1000u) && err.empty(),
+            "Sprint 12 Wave D attaches showcase pack");
+
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_original_rules_locked(false);
+        bridge.set_hot_reload_watcher(&rt->hot_reload_watcher());
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge.set_sim_event_bus(&rt->sim_event_bus());
+        bridge.set_replay_fx_recorder(&rt->replay_fx_recorder());
+        check(bridge.start(), "Sprint 12 Wave D bridge starts");
+
+        // Verify atomic malformed-pack rollback + dry_run invariance before 30,600-frame match lifecycle.
+        const std::uint64_t pre_digest = rt->ecs().compute_fx_scene_digest();
+        std::string bad_cmd = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"reload_mod_pack\",\"params\":{\"path\":";
+        bad_cmd += "\"" + bad_pack.generic_string() + "\"}}";
+        const std::string bad_rep = bridge.process_json_rpc_line(bad_cmd);
+        const std::string dry_rep = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"fog_derby\",\"intensity\":0.9}}");
+        check(bad_rep.find("\"rolled_back\":true") != std::string::npos &&
+              dry_rep.find("\"dry_run\":true") != std::string::npos &&
+              rt->ecs().compute_fx_scene_digest() == pre_digest,
+            "Wave D malformed reload_mod_pack rollback and dry_run preserve digest identically");
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.current.clock.remaining = 180u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        st->session.special_move_context = sm;
+        MatchStepResult step{};
+
+        ParticleEmitter2D burst{};
+        burst.lifetime_sec = 1.0f;
+        burst.size_px = 2.0f;
+        burst.additive = true;
+        rt->ecs().spawn_particle_burst(128.0f, 120.0f, 1024u, burst);
+        for (int i = 0; i < 32; ++i) {
+            rt->ecs().spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 32.0f, 1.0f, 0xFFFFFFFFu);
+        }
+
+        // Pre-warm all 8 weather presets, all 4 sim spotlight slots, and period whistle before 0-alloc measurement.
+        for (std::size_t w = 0u; w < 60u; ++w) {
+            rt->begin_frame();
+            if (w < kStadiumWeatherKindCount) {
+                (void)rt->ecs().apply_weather_effect(static_cast<StadiumWeatherKind>(w), 0.9f, true);
+            }
+            st->last_sequence = static_cast<std::uint64_t>(w + 1u);
+            st->session.phase =
+                (w >= 3u && w <= 15u && (w % 3u) == 0u)
+                    ? FieldSessionPhase::shot_flight_pending
+                    : FieldSessionPhase::field;
+            if (w == 45u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->next_period = ClassicMatchPeriod::second_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            st->session.current.field.ball_x = (w % 2u == 0u) ? 200u : 100u;
+            st->session.current.field.ball_y = 120u;
+            st->session.current.field.ball_owner = 10u;
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+        rt->ecs().reset_peak_counters();
+        rt->boss_event_dispatcher().reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        // 30,600 frames: 1st half (0..10199) -> 2nd half (10200..20399) -> ET1 (20400..25499) -> ET2 (25500..30599).
+        for (std::uint64_t f = 1u; f <= 30600u; ++f) {
+            st->last_sequence = 1000u + f;
+            st->session.current.clock.remaining =
+                static_cast<std::uint16_t>(180u - static_cast<std::uint16_t>(f % 181u));
+            st->session.current.field.ball_x = ((f % 40u) < 20u) ? 200u : 100u;
+            st->session.current.field.ball_y = 120u;
+            st->session.current.field.ball_owner = 10u;
+            st->session.phase =
+                ((f % 75u) == 5u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+
+            if (f == 10200u || f == 20400u || f == 25500u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->next_period =
+                    (f == 10200u) ? ClassicMatchPeriod::second_half
+                                  : ((f == 20400u) ? ClassicMatchPeriod::extra_first_half
+                                                   : ClassicMatchPeriod::extra_second_half);
+            } else {
+                step.period_resolution.reset();
+            }
+
+            rt->begin_frame();
+            if ((f % 48u) == 1u) {
+                const StadiumWeatherKind wk =
+                    static_cast<StadiumWeatherKind>((f / 48u) % kStadiumWeatherKindCount);
+                (void)rt->ecs().apply_weather_effect(wk, 0.90f, true);
+            }
+            if ((f % 32u) == 1u) {
+                const float phase = static_cast<float>(f % 100u) / 100.0f;
+                rt->ecs().set_shader_tuning(
+                    ShaderUniformTuning{0.4f + phase, 0.2f + phase * 0.5f, -0.3f + phase * 0.6f}, true);
+                rt->ecs().set_camera_override(1.0f + phase * 0.2f, -10.0f + phase * 20.0f, 6.0f, true);
+            }
+            rt->ecs().spawn_particle_burst(128.0f, 120.0f, 16u, burst);
+            rt->ecs().spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 28.0f, 1.0f, 0x90E0FFFFu);
+            rt->tick(1000u + (f % 200u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            (void)rt->ecs().entity_summary(kShowcaseShaders[f % 3u], 0xD00D0000ULL + (f % 3u));
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        // Verify incremental export_replay_fx cursor streaming matches full export cleanly.
+        auto fetch_seqs = [&](std::size_t page_limit) {
+            std::vector<std::uint64_t> seqs;
+            std::optional<std::uint64_t> cursor;
+            for (int guard = 0; guard < 64; ++guard) {
+                std::string req = "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"export_replay_fx\",\"params\":{\"limit\":" +
+                    std::to_string(page_limit);
+                if (cursor.has_value()) {
+                    req += ",\"since_sequence\":" + std::to_string(*cursor);
+                }
+                req += "}}";
+                const std::string resp = bridge.process_json_rpc_line(req);
+                const ClassicJsonParseResult outer = parse_classic_json(resp);
+                const ClassicJsonValue* res = outer.ok ? outer.root.find("result") : nullptr;
+                const ClassicJsonValue* inner_j = (res != nullptr) ? res->find("json") : nullptr;
+                const ClassicJsonValue* kc = (res != nullptr) ? res->find("keyframe_count") : nullptr;
+                if (!outer.ok || res == nullptr || inner_j == nullptr || kc == nullptr) {
+                    return std::vector<std::uint64_t>{};
+                }
+                const std::size_t cnt = static_cast<std::size_t>(kc->int_value);
+                if (cnt == 0u) {
+                    break;
+                }
+                const ClassicJsonParseResult inner = parse_classic_json(inner_j->string_value);
+                const ClassicJsonValue* arr = inner.ok ? inner.root.find("keyframes") : nullptr;
+                if (!inner.ok || arr == nullptr || arr->array_value.size() != cnt) {
+                    return std::vector<std::uint64_t>{};
+                }
+                for (const ClassicJsonValue& it : arr->array_value) {
+                    const ClassicJsonValue* seq_v = it.find("sequence");
+                    if (seq_v == nullptr) {
+                        return std::vector<std::uint64_t>{};
+                    }
+                    const std::uint64_t s = static_cast<std::uint64_t>(seq_v->int_value);
+                    seqs.push_back(s);
+                    cursor = s;
+                }
+                if (cnt < page_limit) {
+                    break;
+                }
+            }
+            return seqs;
+        };
+        const std::vector<std::uint64_t> full_seqs = fetch_seqs(kReplayFxKeyframeCapacity);
+        const std::vector<std::uint64_t> paged_seqs = fetch_seqs(8u);
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint12DOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
+        out.evictions = snap.arena_telemetry.pool_eviction_count;
+        out.replay_kfs = rt->replay_fx_recorder().keyframe_count();
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+        out.cursor_parity_ok =
+            !full_seqs.empty() && full_seqs == paged_seqs && out.replay_kfs > 0u;
+
+        bridge.stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint12DOutcome d1 = run_full_match();
+    const Sprint12DOutcome d2 = run_full_match();
+    check(d1.allocs == 0u && d2.allocs == 0u,
+        "Sprint 12 Wave D 30,600-frame full-match matrix performs strictly 0 heap allocations");
+    check(d1.cursor_parity_ok && d2.cursor_parity_ok &&
+          d1.evictions > 0u && d1.evictions == d2.evictions &&
+          d1.rule_fires > 0u && d1.rule_fires == d2.rule_fires &&
+          d1.replay_kfs == d2.replay_kfs &&
+          d1.digest_hex == d2.digest_hex,
+        "Sprint 12 Wave D 30,600-frame full-match matrix produces bit-identical evictions, rule_fires, replay_fx, and digest");
+
+    std::cout << "[BENCH_SPRINT12_D_30K] run1_us=" << d1.elapsed_us
+              << " run2_us=" << d2.elapsed_us
+              << " allocs=" << d1.allocs
+              << " evictions=" << d1.evictions
+              << " rule_fires=" << d1.rule_fires
+              << " replay_kfs=" << d1.replay_kfs
+              << " digest=" << d1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -3156,6 +3461,7 @@ int main() {
         test_sprint12_wave_a_30k_saturation_benchmark();
         test_sprint12_wave_b_30k_weather_lighting_shader_matrix_benchmark();
         test_sprint12_wave_c_30k_zones_priority_fog_derby_benchmark();
+        test_sprint12_wave_d_full_match_30k_end_to_end_signoff_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
