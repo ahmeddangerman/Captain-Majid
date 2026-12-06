@@ -166,7 +166,9 @@ void test_supervisory_bridge_adversarial_json_and_tcp_fuzz() {
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"spawn_point_light\",\"params\":{\"radius\":-10.0}}",
         "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"trigger_particle_burst\",\"params\":{\"count\":99999}}",
         "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_shader_preset\",\"params\":{\"preset\":\"custom_external\"}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"trigger_boss_moment\",\"params\":{\"archetype\":\"invalid_boss\"}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"trigger_boss_moment\",\"params\":{\"archetype\":\"invalid_boss\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"reload_mod_pack\",\"params\":{\"path\":42}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"reload_mod_pack\",\"params\":{\"unknown\":true}}"
     };
 
     for (const std::string& bad : adversarial_lines) {

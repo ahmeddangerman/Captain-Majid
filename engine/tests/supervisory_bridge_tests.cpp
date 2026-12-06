@@ -1,6 +1,9 @@
 #include "captain/supervisory_bridge.hpp"
 
 #include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -233,12 +236,171 @@ void test_loopback_tcp_streaming_and_telemetry() {
     bridge.stop();
 }
 
+void write_test_file(const std::filesystem::path& path, std::string_view content) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw std::runtime_error("Cannot write test file");
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+}
+
+struct ScopedTempBridgeModDir {
+    std::filesystem::path path;
+    explicit ScopedTempBridgeModDir(const char* name) {
+        const auto stamp = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        path = std::filesystem::temp_directory_path() /
+               ("cmj_bridge_mod_" + std::string(name) + "_" + std::to_string(stamp));
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path);
+    }
+    ~ScopedTempBridgeModDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+void test_frame_profiler_rolling_history_and_reload_mod_pack_rpc() {
+    FrameProfiler profiler;
+    for (std::uint64_t i = 1u; i <= 150u; ++i) {
+        profiler.push_completed_sample(100u + i, 50u, 200u, 25u, i * 10u);
+    }
+    const FrameProfilerSnapshot prof = profiler.snapshot();
+    check(prof.sample_count == kFrameProfilerHistoryCapacity,
+        "profiler ring buffer caps at 120 frames");
+    check(prof.sim_us == 250u && prof.ecs_us == 50u &&
+          prof.render_us == 200u && prof.audio_us == 25u &&
+          prof.frame_total_us == 1500u,
+        "profiler records per-phase microsecond breakdown");
+    // Last 120 samples are 31*10..150*10 = 310..1500. Mean = (310 + 1500)/2 = 905.0.
+    check(prof.frame_history_us[0] == 310u && prof.frame_history_us[119] == 1500u,
+        "profiler history orders oldest to newest across wraparound");
+    check(std::abs(prof.avg_frame_us - 905.0) < 0.01, "avg_frame_us matches rolling mean");
+    // 95% of 120 = index 113 (114th item) -> 310 + 113*10 = 1440.
+    check(prof.p95_frame_us == 1440u, "p95_frame_us matches exact 95th percentile");
+
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(16384u);
+    scratch.begin_frame();
+    scratch.end_frame();
+    MatchPersistentArena persistent(16384u);
+    PresentationEcsWorld ecs;
+    SoftwareRenderBackend backend;
+    backend.initialize(128, 128);
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts on loopback");
+    const SupervisoryTelemetrySnapshot snap = make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, ecs, &backend, shader, 60.0, true, &prof);
+    bridge.update_telemetry(snap);
+
+    // Telemetry read-only stats stay allowed and stream profiler payload in get_telemetry and telemetry.frame.
+    const std::string tel_resp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_resp.find("\"profiler\":{\"sim_us\":250") != std::string::npos &&
+          tel_resp.find("\"p95_frame_us\":1440") != std::string::npos &&
+          tel_resp.find("\"frame_history_us\":[310,") != std::string::npos,
+        "get_telemetry includes full profiler breakdown and 120-frame history");
+
+    LoopbackTestClient client(bridge.bound_port());
+    bridge.poll();
+    client.send_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"subscribe_telemetry\",\"params\":{\"interval_frames\":1}}");
+    (void)client.recv_line_polling(bridge);
+    const std::string frame_msg = client.recv_line_polling(bridge);
+    check(frame_msg.find("\"method\":\"telemetry.frame\"") != std::string::npos &&
+          frame_msg.find("\"profiler\":{\"sim_us\":250") != std::string::npos &&
+          frame_msg.find("\"p95_frame_us\":1440") != std::string::npos,
+        "telemetry.frame notification streams profiler breakdown");
+
+    // Create a valid mod pack on disk and exercise reload_mod_pack RPC.
+    ScopedTempBridgeModDir dir("rpc");
+    write_test_file(
+        dir.path / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"bridge.rpc.test\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"RPC Test\",\"ar\":\"اختبار\",\"ja\":\"テスト\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}");
+    write_test_file(
+        dir.path / "shader_preset.json",
+        "{\"id\":\"crt_scanlines\",\"name\":\"rpc_crt\",\"scanline_strength\":0.30}");
+    write_test_file(
+        dir.path / "rules.json",
+        "{\"schema_version\":1,\"preset\":\"original\"}");
+
+    // Invalid params -> -32602.
+    const std::string bad_param = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"reload_mod_pack\",\"params\":{\"path\":123}}");
+    check(bad_param.find("-32602") != std::string::npos, "invalid reload_mod_pack params return -32602");
+
+    // Presentation-only pack (rules preset=original) succeeds even when original_rules_locked=true!
+    const std::string pack_path_json = dir.path.generic_u8string();
+    const std::string ok_orig = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"reload_mod_pack\","
+        "\"params\":{\"path\":\"" + pack_path_json + "\"}}");
+    check(ok_orig.find("\"reloaded\":true") != std::string::npos &&
+          ok_orig.find("\"rolled_back\":false") != std::string::npos &&
+          ok_orig.find("\"affects_rules\":false") != std::string::npos,
+        "presentation/original-rules pack reloads cleanly even when original_rules_locked=true");
+    check(bridge.drain_commands().size() == 1u, "reload_mod_pack enqueues runtime apply command");
+
+    // Edit shader_preset.json with broken JSON -> reports rolled_back=true, error!=empty, keeps last-good!
+    write_test_file(dir.path / "shader_preset.json", "{ invalid");
+    const std::string rolled = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"reload_mod_pack\",\"params\":{}}");
+    check(rolled.find("\"reloaded\":false") != std::string::npos &&
+          rolled.find("\"rolled_back\":true") != std::string::npos &&
+          rolled.find("\"deltas\":[") != std::string::npos &&
+          rolled.find("shader_preset.json") != std::string::npos,
+        "broken shader JSON returns rolled_back=true and delta list");
+    check(bridge.drain_commands().empty(), "failed reload does not enqueue apply command");
+
+    // Fix shader, break rules to preset=story while original_rules_locked=true -> -32001!
+    write_test_file(
+        dir.path / "shader_preset.json",
+        "{\"id\":\"crt_scanlines\",\"name\":\"rpc_crt2\",\"scanline_strength\":0.40}");
+    write_test_file(
+        dir.path / "rules.json",
+        "{\"schema_version\":1,\"preset\":\"story\"}");
+    const std::string locked_rules = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"reload_mod_pack\",\"params\":{}}");
+    check(locked_rules.find("-32001") != std::string::npos,
+        "rules-affecting mod reload returns -32001 when original_rules_locked=true");
+
+    // Telemetry remains allowed after lockout.
+    const std::string tel_after = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_after.find("\"result\"") != std::string::npos,
+        "read-only telemetry remains allowed after -32001 mod reload lockout");
+
+    // Unlock Rebirth mode -> rules-affecting reload now succeeds!
+    bridge.set_original_rules_locked(false);
+    const std::string unlocked = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"reload_mod_pack\",\"params\":{\"force\":true}}");
+    check(unlocked.find("\"reloaded\":true") != std::string::npos &&
+          unlocked.find("\"affects_rules\":true") != std::string::npos &&
+          unlocked.find("rules.json") != std::string::npos,
+        "rules-affecting mod reload succeeds when original_rules_locked=false");
+    const auto drained = bridge.drain_commands();
+    check(drained.size() == 1u && drained[0].kind == SupervisoryCommandKind::reload_mod_pack,
+        "reload_mod_pack enqueues SupervisoryCommandKind::reload_mod_pack");
+    check(apply_supervisory_command(drained[0], ecs, &backend, shader, false) &&
+          shader.name == "rpc_crt2",
+        "apply_supervisory_command applies hot-reloaded shader preset");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
     try {
         test_original_rules_lockout_and_rebirth_commands();
         test_loopback_tcp_streaming_and_telemetry();
+        test_frame_profiler_rolling_history_and_reload_mod_pack_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

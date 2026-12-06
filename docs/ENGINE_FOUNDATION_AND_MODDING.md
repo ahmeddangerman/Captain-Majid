@@ -134,9 +134,11 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
 - **Transport**: Non-blocking TCP bound strictly to `127.0.0.1:<port>` (`INADDR_LOOPBACK`), newline-delimited (`\n`) UTF-8 JSON-RPC 2.0 objects (`kMaxSupervisoryLineBytes = 65536`, max `8` concurrent clients).
 - **Read-Only Telemetry Methods (always permitted)**:
   - `ping` -> `{"pong":true,"protocol_version":1,"original_rules_locked":<bool>}`
-  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), and `ecs` (`transforms`, `point_lights`, `emitters`, `particles`, `boss_auras`).
-  - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications.
+  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `ecs` (`transforms`, `point_lights`, `emitters`, `particles`, `boss_auras`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `sample_count`, `frame_history_us`), and `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`).
+  - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications with the same snapshot schema.
   - `unsubscribe_telemetry` -> stops streaming notifications.
+- **Hot-Reload Method**:
+  - `reload_mod_pack` (`{"path"?: "<dir-or-manifest>", "force"?: <bool>}`): Atomically validates & reloads the active or specified mod pack, returning `{"reloaded":<bool>,"rolled_back":<bool>,"affects_rules":<bool>,"generation":<u64>,"pack_id":"...","path":"...","error":"...","deltas":[...]}`. Locked out with `-32001` **only** when `original_rules_locked == true && affects_rules == true` (presentation-only shader/story/audio/sprite reloads remain allowed; read-only telemetry always stays allowed).
 - **Live Presentation Mutation Methods (locked out with `-32001` when `original_rules_locked == true`)**:
   - `set_environment_lighting`: `ambient_r`, `ambient_g`, `ambient_b`, `ambient_intensity`, `flash_alpha`, `flash_r`, `flash_g`, `flash_b`, `vignette_boost`, `desaturate`
   - `spawn_point_light`: `entity_id`, `x`, `y`, `radius`, `intensity`, `r`, `g`, `b`, `active`
@@ -145,3 +147,18 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
   - `set_shader_preset`: `preset` (`crisp_pixel`, `crt_scanlines`, `crt_aperture_grille`, `ntsc_warm`, `lcd_handheld`) plus optional numeric overrides
   - `trigger_boss_moment`: `archetype` (`overdrive_aura`, `floodlight_surge`, `keeper_iron_wall`, `stadium_rain`), optional `entity_id`; returns `{"accepted":true,"archetype":"...","banner":{"en":"...","ar":"...","ja":"...","ar_is_rtl":true}}`
 - **Standard JSON-RPC 2.0 Error Codes**: `-32700` (Parse error), `-32600` (Invalid Request), `-32601` (Method not found), `-32602` (Invalid params), `-32001` (Locked out in Classic `Original` gameplay rules mode).
+
+---
+
+## 6. Live Mod Hot-Reload Watcher & Microsecond Frame-Time Profiler
+
+Header: `engine/include/captain/hot_reload_watcher.hpp`  
+Implementation: `engine/src/hot_reload_watcher.cpp`  
+Tests: `engine/tests/hot_reload_watcher_tests.cpp`
+
+- **`HotReloadWatcher`**:
+  - Deterministic polling watcher tracking `mtime_ns` + `file_size` + 64-bit `FNV-1a` content hash across `manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `roster_override.json`, `rules.json`, audio manifests/WAV assets, and sprite manifests.
+  - Rejects symlinks, path traversal (`..`), and forbidden ROM/patch/save extensions (`validate_relative_mod_path`, `is_forbidden_pack_extension`, `resolve_safe_classic_mod_asset_path`).
+  - Batches rapid consecutive file saves under a deterministic millisecond debounce window (`HotReloadWatcherConfig::debounce_ms`, default `150` ms) and performs atomic validation into `std::shared_ptr<const ValidatedModPackSnapshot>`: if any file in the batch fails parsing/validation, `last_good_` stays active (`rolled_back == true`, `rollback_count++`) with zero crash or partial state mutation.
+- **`FrameProfiler`**:
+  - Tracks per-phase microsecond timings (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`) using `std::chrono::steady_clock` plus host-supplied phase overrides, maintaining a 120-frame rolling ring buffer (`kFrameProfilerHistoryCapacity = 120`) with exact rolling mean (`avg_frame_us`) and nearest-rank 95th percentile (`p95_frame_us`).

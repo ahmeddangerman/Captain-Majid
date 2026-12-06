@@ -174,6 +174,114 @@ std::string serialize_arena_telemetry(const ArenaTelemetry& a) {
     return out;
 }
 
+std::string serialize_profiler_telemetry(const FrameProfilerSnapshot& p) {
+    std::string out = "{";
+    out += "\"sim_us\":" + std::to_string(p.sim_us);
+    out += ",\"ecs_us\":" + std::to_string(p.ecs_us);
+    out += ",\"render_us\":" + std::to_string(p.render_us);
+    out += ",\"audio_us\":" + std::to_string(p.audio_us);
+    out += ",\"frame_total_us\":" + std::to_string(p.frame_total_us);
+    out += ",\"avg_frame_us\":" + format_double(p.avg_frame_us);
+    out += ",\"p95_frame_us\":" + std::to_string(p.p95_frame_us);
+    out += ",\"sample_count\":" + std::to_string(p.sample_count);
+    out += ",\"frame_history_us\":[";
+    const std::size_t n = std::min<std::size_t>(p.sample_count, kFrameProfilerHistoryCapacity);
+    for (std::size_t i = 0u; i < n; ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        out += std::to_string(p.frame_history_us[i]);
+    }
+    out += "]}";
+    return out;
+}
+
+std::string serialize_hot_reload_status(const SupervisoryHotReloadStatus& hr) {
+    std::string out = "{";
+    out += "\"attached\":" + std::string(hr.attached ? "true" : "false");
+    out += ",\"pack_id\":" + json_escape(hr.pack_id);
+    out += ",\"generation\":" + std::to_string(hr.generation);
+    out += ",\"rollback_count\":" + std::to_string(hr.rollback_count);
+    out += ",\"last_error\":" + json_escape(hr.last_error);
+    out += "}";
+    return out;
+}
+
+std::string serialize_hot_reload_result_json(const HotReloadResult& hr) {
+    std::string out = "{";
+    out += "\"reloaded\":" + std::string(hr.reloaded ? "true" : "false");
+    out += ",\"rolled_back\":" + std::string(hr.rolled_back ? "true" : "false");
+    out += ",\"affects_rules\":" + std::string(hr.affects_rules ? "true" : "false");
+    out += ",\"generation\":" + std::to_string(hr.generation);
+    out += ",\"pack_id\":" + json_escape(hr.pack_id);
+    out += ",\"path\":" + json_escape(hr.pack_root);
+    out += ",\"error\":" + json_escape(hr.error);
+    out += ",\"deltas\":[";
+    for (std::size_t i = 0u; i < hr.deltas.size(); ++i) {
+        const auto& d = hr.deltas[i];
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        out += "{";
+        out += "\"path\":" + json_escape(d.relative_path);
+        out += ",\"kind\":" + json_escape(mod_asset_kind_name(d.kind));
+        out += ",\"change\":" + json_escape(mod_file_delta_kind_name(d.change));
+        out += ",\"old_size\":" + std::to_string(d.old_size);
+        out += ",\"new_size\":" + std::to_string(d.new_size);
+        out += ",\"old_hash\":" + json_escape(format_fnv1a_hex(d.old_hash));
+        out += ",\"new_hash\":" + json_escape(format_fnv1a_hex(d.new_hash));
+        out += ",\"affects_rules\":" + std::string(d.affects_rules ? "true" : "false");
+        out += "}";
+    }
+    out += "]}";
+    return out;
+}
+
+std::string_view backend_kind_name(RenderBackendKind kind) noexcept {
+    return kind == RenderBackendKind::opengl_33_core ? "opengl_33_core" : "software_reference";
+}
+
+std::string serialize_telemetry_snapshot_json(
+    const SupervisoryTelemetrySnapshot& s,
+    bool original_rules_locked) {
+    std::string snap = "{";
+    snap += "\"frame_index\":" + std::to_string(s.frame_index);
+    snap += ",\"fps\":" + format_double(s.fps);
+    snap += ",\"match_phase\":" + json_escape(s.match_phase_name);
+    snap += ",\"match_phase_id\":" + std::to_string(s.match_phase_id);
+    snap += ",\"match_clock\":" + std::to_string(s.match_clock);
+    snap += ",\"home_goals\":" + std::to_string(s.home_goals);
+    snap += ",\"away_goals\":" + std::to_string(s.away_goals);
+    snap += ",\"original_rules_locked\":" + std::string(original_rules_locked ? "true" : "false");
+    snap += ",\"active_backend\":" + json_escape(backend_kind_name(s.active_backend));
+    snap += ",\"active_shader\":" + json_escape(s.active_shader);
+    snap += ",\"arenas\":{\"frame_scratch\":";
+    snap += serialize_arena_telemetry(s.frame_scratch.arena);
+    snap += ",\"match_persistent\":";
+    snap += serialize_arena_telemetry(s.match_persistent);
+    snap += ",\"cached_stage_slices\":" + std::to_string(s.cached_stage_slices);
+    snap += "}";
+    snap += ",\"ecs\":{\"transforms\":" + std::to_string(s.ecs_transforms);
+    snap += ",\"point_lights\":" + std::to_string(s.ecs_point_lights);
+    snap += ",\"emitters\":" + std::to_string(s.ecs_emitters);
+    snap += ",\"particles\":" + std::to_string(s.ecs_particles);
+    snap += ",\"boss_auras\":" + std::to_string(s.ecs_boss_auras);
+    snap += "}";
+    snap += ",\"profiler\":" + serialize_profiler_telemetry(s.profiler);
+    snap += ",\"hot_reload\":" + serialize_hot_reload_status(s.hot_reload);
+    snap += "}";
+    return snap;
+}
+
+bool contains_control_chars(std::string_view text) noexcept {
+    for (const char ch : text) {
+        if (static_cast<unsigned char>(ch) < 0x20u) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool read_float_opt(
     const ClassicJsonValue& obj,
     std::string_view key,
@@ -228,10 +336,6 @@ bool read_bool_opt(const ClassicJsonValue& obj, std::string_view key, bool& inou
     return true;
 }
 
-std::string_view backend_kind_name(RenderBackendKind kind) noexcept {
-    return kind == RenderBackendKind::opengl_33_core ? "opengl_33_core" : "software_reference";
-}
-
 std::string phase_label(FieldSessionPhase phase) {
     switch (phase) {
         case FieldSessionPhase::field: return "field";
@@ -259,6 +363,126 @@ struct SupervisoryClientConn {
 
 } // namespace
 
+void FrameProfiler::reset() noexcept {
+    frame_started_ = false;
+    cur_sim_us_ = 0u;
+    cur_ecs_us_ = 0u;
+    cur_render_us_ = 0u;
+    cur_audio_us_ = 0u;
+    cur_explicit_total_us_ = 0u;
+    has_explicit_total_ = false;
+    last_sim_us_ = 0u;
+    last_ecs_us_ = 0u;
+    last_render_us_ = 0u;
+    last_audio_us_ = 0u;
+    last_frame_total_us_ = 0u;
+    avg_frame_us_ = 0.0;
+    p95_frame_us_ = 0u;
+    history_.fill(0u);
+    head_ = 0u;
+    count_ = 0u;
+}
+
+void FrameProfiler::begin_frame() noexcept {
+    frame_start_ = std::chrono::steady_clock::now();
+    frame_started_ = true;
+    cur_sim_us_ = 0u;
+    cur_ecs_us_ = 0u;
+    cur_render_us_ = 0u;
+    cur_audio_us_ = 0u;
+    cur_explicit_total_us_ = 0u;
+    has_explicit_total_ = false;
+}
+
+void FrameProfiler::set_explicit_frame_phases_us(
+    std::uint64_t sim_us,
+    std::uint64_t ecs_us,
+    std::uint64_t render_us,
+    std::uint64_t audio_us,
+    std::uint64_t frame_total_us_override) noexcept {
+    cur_sim_us_ = sim_us;
+    cur_ecs_us_ = ecs_us;
+    cur_render_us_ = render_us;
+    cur_audio_us_ = audio_us;
+    if (frame_total_us_override > 0u) {
+        cur_explicit_total_us_ = frame_total_us_override;
+        has_explicit_total_ = true;
+    }
+}
+
+void FrameProfiler::end_frame() noexcept {
+    std::uint64_t total_us = cur_sim_us_ + cur_ecs_us_ + cur_render_us_ + cur_audio_us_;
+    if (has_explicit_total_) {
+        total_us = cur_explicit_total_us_;
+    } else if (frame_started_) {
+        const auto elapsed = std::chrono::steady_clock::now() - frame_start_;
+        const auto wall_us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+        if (wall_us > 0 && static_cast<std::uint64_t>(wall_us) > total_us) {
+            total_us = static_cast<std::uint64_t>(wall_us);
+        }
+    }
+    frame_started_ = false;
+    push_completed_sample(cur_sim_us_, cur_ecs_us_, cur_render_us_, cur_audio_us_, total_us);
+}
+
+void FrameProfiler::push_completed_sample(
+    std::uint64_t sim_us,
+    std::uint64_t ecs_us,
+    std::uint64_t render_us,
+    std::uint64_t audio_us,
+    std::uint64_t frame_total_us) noexcept {
+    last_sim_us_ = sim_us;
+    last_ecs_us_ = ecs_us;
+    last_render_us_ = render_us;
+    last_audio_us_ = audio_us;
+    last_frame_total_us_ = frame_total_us;
+
+    history_[head_] = frame_total_us;
+    head_ = (head_ + 1u) % kFrameProfilerHistoryCapacity;
+    if (count_ < kFrameProfilerHistoryCapacity) {
+        ++count_;
+    }
+
+    if (count_ == 0u) {
+        avg_frame_us_ = 0.0;
+        p95_frame_us_ = 0u;
+        return;
+    }
+
+    std::uint64_t sum = 0u;
+    std::array<std::uint64_t, kFrameProfilerHistoryCapacity> sorted{};
+    const std::size_t oldest =
+        (count_ == kFrameProfilerHistoryCapacity) ? head_ : 0u;
+    for (std::size_t i = 0u; i < count_; ++i) {
+        const std::uint64_t sample = history_[(oldest + i) % kFrameProfilerHistoryCapacity];
+        sum += sample;
+        sorted[i] = sample;
+    }
+    avg_frame_us_ = static_cast<double>(sum) / static_cast<double>(count_);
+    std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count_));
+    const std::size_t rank_1_based = (95u * count_ + 99u) / 100u;
+    const std::size_t p95_idx = rank_1_based > 0u ? (rank_1_based - 1u) : 0u;
+    p95_frame_us_ = sorted[std::min(p95_idx, count_ - 1u)];
+}
+
+FrameProfilerSnapshot FrameProfiler::snapshot() const noexcept {
+    FrameProfilerSnapshot snap;
+    snap.sim_us = last_sim_us_;
+    snap.ecs_us = last_ecs_us_;
+    snap.render_us = last_render_us_;
+    snap.audio_us = last_audio_us_;
+    snap.frame_total_us = last_frame_total_us_;
+    snap.avg_frame_us = avg_frame_us_;
+    snap.p95_frame_us = p95_frame_us_;
+    snap.sample_count = count_;
+    const std::size_t oldest =
+        (count_ == kFrameProfilerHistoryCapacity) ? head_ : 0u;
+    for (std::size_t i = 0u; i < count_; ++i) {
+        snap.frame_history_us[i] = history_[(oldest + i) % kFrameProfilerHistoryCapacity];
+    }
+    return snap;
+}
+
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     const MatchRuntimeState& state,
     const FrameScratchArena& frame_scratch,
@@ -267,7 +491,9 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     const IRenderBackend* backend,
     const ClassicShaderPreset& active_shader,
     double fps,
-    bool original_rules_locked) {
+    bool original_rules_locked,
+    const FrameProfilerSnapshot* profiler,
+    const SupervisoryHotReloadStatus* hot_reload) {
     SupervisoryTelemetrySnapshot snap;
     const FrameScratchTelemetry fs = frame_scratch.telemetry();
     snap.frame_index = fs.frame_index;
@@ -291,6 +517,12 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.ecs_emitters = ecs.emitters().size();
     snap.ecs_particles = ecs.particles().size();
     snap.ecs_boss_auras = ecs.boss_auras().size();
+    if (profiler != nullptr) {
+        snap.profiler = *profiler;
+    }
+    if (hot_reload != nullptr) {
+        snap.hot_reload = *hot_reload;
+    }
     return snap;
 }
 
@@ -300,6 +532,27 @@ bool apply_supervisory_command(
     IRenderBackend* backend,
     ClassicShaderPreset& active_shader,
     bool original_rules_locked) {
+    if (cmd.kind == SupervisoryCommandKind::reload_mod_pack) {
+        if (original_rules_locked && cmd.mod_reload.affects_rules) {
+            return false;
+        }
+        if (!cmd.mod_reload.snapshot) {
+            return false;
+        }
+        if (cmd.mod_reload.snapshot->shader_preset.has_value()) {
+            const ClassicShaderPreset& candidate_shader = *cmd.mod_reload.snapshot->shader_preset;
+            try {
+                validate_classic_shader_preset(candidate_shader);
+            } catch (...) {
+                return false;
+            }
+            if (backend != nullptr && !backend->set_shader_preset(candidate_shader)) {
+                return false;
+            }
+            active_shader = candidate_shader;
+        }
+        return true;
+    }
     if (original_rules_locked) {
         return false;
     }
@@ -356,6 +609,12 @@ struct SupervisoryBridge::Impl {
     SupervisoryTelemetrySnapshot latest_telemetry{};
     std::vector<SupervisoryCommand> pending_commands{};
     std::array<char, 4096> recv_scratch{};
+    HotReloadWatcher owned_watcher_{};
+    HotReloadWatcher* external_watcher_ = nullptr;
+
+    HotReloadWatcher* active_watcher() noexcept {
+        return external_watcher_ != nullptr ? external_watcher_ : &owned_watcher_;
+    }
 
     std::string handle_line_for_client(std::string_view line, SupervisoryClientConn* client);
     void flush_client_send(SupervisoryClientConn& c);
@@ -427,33 +686,67 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "get_telemetry") {
-        SupervisoryBridge dummy_view(0u, original_rules_locked);
-        // Serialize directly using helper below via capture; instead call local lambda or member.
-        std::string snap = "{";
-        const auto& s = latest_telemetry;
-        snap += "\"frame_index\":" + std::to_string(s.frame_index);
-        snap += ",\"fps\":" + format_double(s.fps);
-        snap += ",\"match_phase\":" + json_escape(s.match_phase_name);
-        snap += ",\"match_phase_id\":" + std::to_string(s.match_phase_id);
-        snap += ",\"match_clock\":" + std::to_string(s.match_clock);
-        snap += ",\"home_goals\":" + std::to_string(s.home_goals);
-        snap += ",\"away_goals\":" + std::to_string(s.away_goals);
-        snap += ",\"original_rules_locked\":" + std::string(original_rules_locked ? "true" : "false");
-        snap += ",\"active_backend\":" + json_escape(backend_kind_name(s.active_backend));
-        snap += ",\"active_shader\":" + json_escape(s.active_shader);
-        snap += ",\"arenas\":{\"frame_scratch\":";
-        snap += serialize_arena_telemetry(s.frame_scratch.arena);
-        snap += ",\"match_persistent\":";
-        snap += serialize_arena_telemetry(s.match_persistent);
-        snap += ",\"cached_stage_slices\":" + std::to_string(s.cached_stage_slices);
-        snap += "}";
-        snap += ",\"ecs\":{\"transforms\":" + std::to_string(s.ecs_transforms);
-        snap += ",\"point_lights\":" + std::to_string(s.ecs_point_lights);
-        snap += ",\"emitters\":" + std::to_string(s.ecs_emitters);
-        snap += ",\"particles\":" + std::to_string(s.ecs_particles);
-        snap += ",\"boss_auras\":" + std::to_string(s.ecs_boss_auras);
-        snap += "}}";
+        const std::string snap = serialize_telemetry_snapshot_json(
+            latest_telemetry, original_rules_locked);
         return id_val != nullptr ? make_jsonrpc_result(id_val, snap) : std::string{};
+    }
+
+    if (method == "reload_mod_pack") {
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "path" && kv.first != "force") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown reload_mod_pack parameter: " + kv.first);
+            }
+        }
+        std::optional<std::filesystem::path> path_override;
+        const ClassicJsonValue* path_val = params->find("path");
+        if (path_val != nullptr && path_val->type != ClassicJsonType::null_value) {
+            if (path_val->type != ClassicJsonType::string ||
+                path_val->string_value.empty() ||
+                contains_control_chars(path_val->string_value)) {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "reload_mod_pack path must be a non-empty UTF-8 string");
+            }
+            path_override = std::filesystem::u8path(path_val->string_value);
+        }
+        bool force = false;
+        if (!read_bool_opt(*params, "force", force)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "reload_mod_pack force must be a boolean");
+        }
+
+        HotReloadWatcher* watcher = active_watcher();
+        const HotReloadResult hr = watcher->reload_now(
+            path_override, force, original_rules_locked, HotReloadWatcher::steady_clock_ms());
+
+        const HotReloadStatus st = watcher->status();
+        latest_telemetry.hot_reload.attached = st.attached;
+        latest_telemetry.hot_reload.pack_id = st.pack_id;
+        latest_telemetry.hot_reload.generation = st.generation;
+        latest_telemetry.hot_reload.rollback_count = st.rollback_count;
+        latest_telemetry.hot_reload.last_error = st.last_error;
+
+        if (hr.locked_out) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcOriginalLockedOut,
+                hr.error.empty()
+                    ? "Mod reload affects gameplay rules and is locked out in Classic Original mode"
+                    : hr.error);
+        }
+
+        if (hr.ok && hr.reloaded && watcher->active_snapshot()) {
+            SupervisoryCommand cmd;
+            cmd.kind = SupervisoryCommandKind::reload_mod_pack;
+            cmd.mod_reload.snapshot = watcher->active_snapshot();
+            cmd.mod_reload.generation = hr.generation;
+            cmd.mod_reload.affects_rules = hr.affects_rules;
+            pending_commands.push_back(std::move(cmd));
+        }
+
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, serialize_hot_reload_result_json(hr))
+            : std::string{};
     }
 
     if (method == "subscribe_telemetry") {
@@ -733,6 +1026,18 @@ bool SupervisoryBridge::original_rules_locked() const noexcept {
     return impl_->original_rules_locked;
 }
 
+void SupervisoryBridge::set_hot_reload_watcher(HotReloadWatcher* watcher) noexcept {
+    impl_->external_watcher_ = watcher;
+}
+
+HotReloadWatcher* SupervisoryBridge::hot_reload_watcher() noexcept {
+    return impl_->active_watcher();
+}
+
+const HotReloadWatcher* SupervisoryBridge::hot_reload_watcher() const noexcept {
+    return impl_->external_watcher_ != nullptr ? impl_->external_watcher_ : &impl_->owned_watcher_;
+}
+
 void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& snapshot) {
     impl_->latest_telemetry = snapshot;
     impl_->latest_telemetry.original_rules_locked = impl_->original_rules_locked;
@@ -740,30 +1045,7 @@ void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& sna
 
 std::string SupervisoryBridge::serialize_telemetry_json(
     const SupervisoryTelemetrySnapshot& s) const {
-    std::string snap = "{";
-    snap += "\"frame_index\":" + std::to_string(s.frame_index);
-    snap += ",\"fps\":" + format_double(s.fps);
-    snap += ",\"match_phase\":" + json_escape(s.match_phase_name);
-    snap += ",\"match_phase_id\":" + std::to_string(s.match_phase_id);
-    snap += ",\"match_clock\":" + std::to_string(s.match_clock);
-    snap += ",\"home_goals\":" + std::to_string(s.home_goals);
-    snap += ",\"away_goals\":" + std::to_string(s.away_goals);
-    snap += ",\"original_rules_locked\":" + std::string(impl_->original_rules_locked ? "true" : "false");
-    snap += ",\"active_backend\":" + json_escape(backend_kind_name(s.active_backend));
-    snap += ",\"active_shader\":" + json_escape(s.active_shader);
-    snap += ",\"arenas\":{\"frame_scratch\":";
-    snap += serialize_arena_telemetry(s.frame_scratch.arena);
-    snap += ",\"match_persistent\":";
-    snap += serialize_arena_telemetry(s.match_persistent);
-    snap += ",\"cached_stage_slices\":" + std::to_string(s.cached_stage_slices);
-    snap += "}";
-    snap += ",\"ecs\":{\"transforms\":" + std::to_string(s.ecs_transforms);
-    snap += ",\"point_lights\":" + std::to_string(s.ecs_point_lights);
-    snap += ",\"emitters\":" + std::to_string(s.ecs_emitters);
-    snap += ",\"particles\":" + std::to_string(s.ecs_particles);
-    snap += ",\"boss_auras\":" + std::to_string(s.ecs_boss_auras);
-    snap += "}}";
-    return snap;
+    return serialize_telemetry_snapshot_json(s, impl_->original_rules_locked);
 }
 
 std::string SupervisoryBridge::process_json_rpc_line(std::string_view line) {

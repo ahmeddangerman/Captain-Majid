@@ -2,11 +2,14 @@
 
 #include "captain/boss_moment_bindings.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
+#include "captain/hot_reload_watcher.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/memory_arena.hpp"
 #include "captain/presentation_ecs.hpp"
 #include "captain/render_backend.hpp"
 
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -20,12 +23,83 @@ inline constexpr std::uint32_t kSupervisoryProtocolVersion = 1u;
 inline constexpr std::size_t kMaxSupervisoryLineBytes = 65536u;
 inline constexpr std::size_t kMaxSupervisoryPendingSendBytes = 512u * 1024u;
 inline constexpr std::size_t kMaxSupervisoryClients = 8u;
+inline constexpr std::size_t kFrameProfilerHistoryCapacity = 120u;
 
 inline constexpr int kJsonRpcParseError = -32700;
 inline constexpr int kJsonRpcInvalidRequest = -32600;
 inline constexpr int kJsonRpcMethodNotFound = -32601;
 inline constexpr int kJsonRpcInvalidParams = -32602;
 inline constexpr int kJsonRpcOriginalLockedOut = -32001;
+
+struct FrameProfilerSnapshot {
+    std::uint64_t sim_us = 0u;
+    std::uint64_t ecs_us = 0u;
+    std::uint64_t render_us = 0u;
+    std::uint64_t audio_us = 0u;
+    std::uint64_t frame_total_us = 0u;
+    double avg_frame_us = 0.0;
+    std::uint64_t p95_frame_us = 0u;
+    std::size_t sample_count = 0u;
+    std::array<std::uint64_t, kFrameProfilerHistoryCapacity> frame_history_us{};
+};
+
+// Per-phase microsecond frame-time profiler with a 120-frame rolling ring buffer
+// computing exact rolling mean (avg_frame_us) and 95th percentile (p95_frame_us).
+class FrameProfiler {
+public:
+    void reset() noexcept;
+    void begin_frame() noexcept;
+    void add_sim_us(std::uint64_t us) noexcept { cur_sim_us_ += us; }
+    void add_ecs_us(std::uint64_t us) noexcept { cur_ecs_us_ += us; }
+    void add_render_us(std::uint64_t us) noexcept { cur_render_us_ += us; }
+    void add_audio_us(std::uint64_t us) noexcept { cur_audio_us_ += us; }
+    void set_explicit_frame_phases_us(
+        std::uint64_t sim_us,
+        std::uint64_t ecs_us,
+        std::uint64_t render_us,
+        std::uint64_t audio_us,
+        std::uint64_t frame_total_us_override = 0u) noexcept;
+    void end_frame() noexcept;
+
+    void push_completed_sample(
+        std::uint64_t sim_us,
+        std::uint64_t ecs_us,
+        std::uint64_t render_us,
+        std::uint64_t audio_us,
+        std::uint64_t frame_total_us) noexcept;
+
+    FrameProfilerSnapshot snapshot() const noexcept;
+
+private:
+    std::chrono::steady_clock::time_point frame_start_{};
+    bool frame_started_ = false;
+    std::uint64_t cur_sim_us_ = 0u;
+    std::uint64_t cur_ecs_us_ = 0u;
+    std::uint64_t cur_render_us_ = 0u;
+    std::uint64_t cur_audio_us_ = 0u;
+    std::uint64_t cur_explicit_total_us_ = 0u;
+    bool has_explicit_total_ = false;
+
+    std::uint64_t last_sim_us_ = 0u;
+    std::uint64_t last_ecs_us_ = 0u;
+    std::uint64_t last_render_us_ = 0u;
+    std::uint64_t last_audio_us_ = 0u;
+    std::uint64_t last_frame_total_us_ = 0u;
+    double avg_frame_us_ = 0.0;
+    std::uint64_t p95_frame_us_ = 0u;
+
+    std::array<std::uint64_t, kFrameProfilerHistoryCapacity> history_{};
+    std::size_t head_ = 0u;
+    std::size_t count_ = 0u;
+};
+
+struct SupervisoryHotReloadStatus {
+    bool attached = false;
+    std::string pack_id{};
+    std::uint64_t generation = 0u;
+    std::uint64_t rollback_count = 0u;
+    std::string last_error{};
+};
 
 struct SupervisoryTelemetrySnapshot {
     std::uint64_t frame_index = 0u;
@@ -46,6 +120,8 @@ struct SupervisoryTelemetrySnapshot {
     std::size_t ecs_emitters = 0u;
     std::size_t ecs_particles = 0u;
     std::size_t ecs_boss_auras = 0u;
+    FrameProfilerSnapshot profiler{};
+    SupervisoryHotReloadStatus hot_reload{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -56,7 +132,9 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     const IRenderBackend* backend,
     const ClassicShaderPreset& active_shader,
     double fps,
-    bool original_rules_locked);
+    bool original_rules_locked,
+    const FrameProfilerSnapshot* profiler = nullptr,
+    const SupervisoryHotReloadStatus* hot_reload = nullptr);
 
 enum class SupervisoryCommandKind : std::uint8_t {
     set_environment_lighting = 0,
@@ -64,7 +142,14 @@ enum class SupervisoryCommandKind : std::uint8_t {
     clear_point_lights = 2,
     trigger_particle_burst = 3,
     set_shader_preset = 4,
-    trigger_boss_moment = 5
+    trigger_boss_moment = 5,
+    reload_mod_pack = 6
+};
+
+struct SupervisoryModReloadCommand {
+    std::shared_ptr<const ValidatedModPackSnapshot> snapshot{};
+    std::uint64_t generation = 0u;
+    bool affects_rules = false;
 };
 
 struct SupervisoryBossMomentCommand {
@@ -93,6 +178,7 @@ struct SupervisoryCommand {
     SupervisoryParticleBurstCommand particle_burst{};
     ClassicShaderPreset shader_preset{};
     SupervisoryBossMomentCommand boss_moment{};
+    SupervisoryModReloadCommand mod_reload{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.
@@ -122,6 +208,10 @@ public:
 
     void set_original_rules_locked(bool locked) noexcept;
     bool original_rules_locked() const noexcept;
+
+    void set_hot_reload_watcher(HotReloadWatcher* watcher) noexcept;
+    HotReloadWatcher* hot_reload_watcher() noexcept;
+    const HotReloadWatcher* hot_reload_watcher() const noexcept;
 
     void update_telemetry(const SupervisoryTelemetrySnapshot& snapshot);
     void poll();

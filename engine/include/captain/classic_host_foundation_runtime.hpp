@@ -4,6 +4,7 @@
 #include "captain/classic_agy_script_vm.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_agy_sprite_pack.hpp"
+#include "captain/hot_reload_watcher.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/memory_arena.hpp"
 #include "captain/presentation_ecs.hpp"
@@ -12,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -113,6 +115,35 @@ public:
     void set_original_rules_locked(bool locked) noexcept;
     bool original_rules_locked() const noexcept { return config_.original_rules_locked; }
 
+    // Per-phase microsecond profiler hooks.
+    void record_sim_us(std::uint64_t us) noexcept { profiler_.add_sim_us(us); }
+    void record_ecs_us(std::uint64_t us) noexcept { profiler_.add_ecs_us(us); }
+    void record_render_us(std::uint64_t us) noexcept { profiler_.add_render_us(us); }
+    void record_audio_us(std::uint64_t us) noexcept { profiler_.add_audio_us(us); }
+    void record_frame_phases_us(
+        std::uint64_t sim_us,
+        std::uint64_t ecs_us,
+        std::uint64_t render_us,
+        std::uint64_t audio_us,
+        std::uint64_t frame_total_us_override = 0u) noexcept {
+        profiler_.set_explicit_frame_phases_us(
+            sim_us, ecs_us, render_us, audio_us, frame_total_us_override);
+    }
+    FrameProfilerSnapshot profiler_snapshot() const noexcept { return profiler_.snapshot(); }
+
+    // Live mod-pack hot-reload watcher integration.
+    bool attach_mod_pack(
+        const std::filesystem::path& path_or_dir,
+        std::string& out_error,
+        std::uint64_t now_ms = 0u);
+    HotReloadResult poll_hot_reload(std::uint64_t now_ms, bool force = false);
+    HotReloadResult poll_hot_reload_steady(bool force = false);
+    HotReloadWatcher& hot_reload_watcher() noexcept { return hot_reload_watcher_; }
+    const HotReloadWatcher& hot_reload_watcher() const noexcept { return hot_reload_watcher_; }
+    std::shared_ptr<const ValidatedModPackSnapshot> active_mod_snapshot() const noexcept {
+        return active_mod_snapshot_;
+    }
+
     bool is_initialized() const noexcept { return initialized_; }
     bool is_supervisory_running() const noexcept;
     std::uint16_t supervisory_bound_port() const noexcept;
@@ -138,6 +169,15 @@ private:
     std::unique_ptr<SupervisoryBridge> supervisory_{};
     ClassicShaderPreset active_shader_{};
     std::optional<agy::BossMomentBannerText> active_boss_banner_{};
+    FrameProfiler profiler_{};
+    HotReloadWatcher hot_reload_watcher_{};
+    std::shared_ptr<const ValidatedModPackSnapshot> active_mod_snapshot_{};
+    agy::ScriptHookRegistry hot_reloaded_boss_scripts_{};
+    bool has_hot_reloaded_boss_scripts_ = false;
+
+    bool apply_mod_snapshot(
+        const std::shared_ptr<const ValidatedModPackSnapshot>& snap,
+        bool affects_rules);
 
     bool initialized_ = false;
     bool frame_active_ = false;

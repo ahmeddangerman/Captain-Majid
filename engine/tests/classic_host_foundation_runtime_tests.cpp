@@ -1,6 +1,10 @@
 #include "captain/classic_host_foundation_runtime.hpp"
 
+#include <chrono>
+#include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -210,6 +214,154 @@ void test_gl_fallback_boss_moments_and_supervisory_roundtrip() {
     rt.shutdown();
 }
 
+void write_runtime_test_file(const std::filesystem::path& path, std::string_view content) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw std::runtime_error("Cannot open runtime test file");
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+}
+
+struct ScopedTempRuntimeModDir {
+    std::filesystem::path path;
+    explicit ScopedTempRuntimeModDir(const char* tag) {
+        const auto stamp = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        path = std::filesystem::temp_directory_path() /
+               ("cmj_rt_mod_" + std::string(tag) + "_" + std::to_string(stamp));
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path);
+    }
+    ~ScopedTempRuntimeModDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+void test_runtime_profiler_and_live_mod_reload_tcp() {
+    ClassicFoundationHostConfig cfg;
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 128;
+    cfg.canvas_height = 128;
+
+    ClassicHostFoundationRuntime rt;
+    check(rt.initialize(cfg), "runtime initializes for profiler and hot-reload test");
+
+    // Pump 130 frames to verify 120-frame rolling profiler history and p95/avg calculation.
+    for (int f = 1; f <= 130; ++f) {
+        rt.begin_frame();
+        rt.record_frame_phases_us(
+            100u + static_cast<std::uint64_t>(f),
+            40u,
+            180u,
+            20u,
+            static_cast<std::uint64_t>(f) * 100u);
+        rt.end_frame(60.0);
+    }
+    const FrameProfilerSnapshot prof = rt.profiler_snapshot();
+    check(prof.sample_count == kFrameProfilerHistoryCapacity, "runtime profiler keeps 120 samples");
+    check(prof.frame_history_us[0] == 1100u && prof.frame_history_us[119] == 13000u,
+        "runtime profiler window slides cleanly over frames 11..130");
+    check(prof.p95_frame_us > 12000u && prof.avg_frame_us > 7000.0,
+        "runtime profiler computes avg_frame_us and p95_frame_us");
+
+    ScopedTempRuntimeModDir dir("live");
+    write_runtime_test_file(
+        dir.path / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"runtime.live.mod\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"Runtime Live\",\"ar\":\"تجربة\",\"ja\":\"テスト\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}");
+    write_runtime_test_file(
+        dir.path / "shader_preset.json",
+        "{\"id\":\"crt_scanlines\",\"name\":\"rt_crt_1\",\"scanline_strength\":0.25}");
+    write_runtime_test_file(
+        dir.path / "rules.json",
+        "{\"schema_version\":1,\"preset\":\"original\"}");
+
+    std::string err;
+    check(rt.attach_mod_pack(dir.path, err, 0u), "runtime attaches mod pack");
+    check(rt.active_shader().name == "rt_crt_1", "attached mod shader preset applied");
+
+    // Edit shader_preset.json and trigger reload_mod_pack via TCP loopback.
+    write_runtime_test_file(
+        dir.path / "shader_preset.json",
+        "{\"id\":\"ntsc_warm\",\"name\":\"rt_ntsc_2\",\"warmth\":0.20}");
+
+#ifdef _WIN32
+    WSADATA wsa{};
+    check(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "WSAStartup ok");
+    SOCKET sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    check(sock != INVALID_SOCKET, "TCP socket created");
+#else
+    int sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    check(sock >= 0, "TCP socket created");
+#endif
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(rt.supervisory_bound_port());
+    check(::connect(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0,
+        "connected to supervisory port");
+
+    const std::string rpc_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"reload_mod_pack\",\"params\":{}}\n"
+        "{\"jsonrpc\":\"2.0\",\"id\":78,\"method\":\"get_telemetry\",\"params\":{}}\n";
+    check(::send(sock, rpc_req.data(), static_cast<int>(rpc_req.size()), 0) ==
+          static_cast<int>(rpc_req.size()),
+        "sent reload_mod_pack and get_telemetry RPCs");
+
+    std::string resp_acc;
+    char buf[4096];
+    auto has_two_lines = [&]() {
+        const std::size_t first = resp_acc.find('\n');
+        return first != std::string::npos && resp_acc.find('\n', first + 1u) != std::string::npos;
+    };
+    for (int i = 0; i < 60 && !has_two_lines(); ++i) {
+        rt.poll_supervisory();
+#ifdef _WIN32
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(sock, &rfds);
+        timeval tv{0, 5000};
+        if (::select(0, &rfds, nullptr, nullptr, &tv) > 0) {
+            const int n = ::recv(sock, buf, sizeof(buf), 0);
+            if (n > 0) {
+                resp_acc.append(buf, static_cast<std::size_t>(n));
+            }
+        }
+#else
+        const ssize_t n = ::recv(sock, buf, sizeof(buf), MSG_DONTWAIT);
+        if (n > 0) {
+            resp_acc.append(buf, static_cast<std::size_t>(n));
+        }
+#endif
+    }
+    check(resp_acc.find("\"id\":77") != std::string::npos &&
+          resp_acc.find("\"reloaded\":true") != std::string::npos,
+        "reload_mod_pack RPC succeeded over TCP");
+    check(resp_acc.find("\"id\":78") != std::string::npos &&
+          resp_acc.find("\"profiler\":{") != std::string::npos &&
+          resp_acc.find("\"hot_reload\":{\"attached\":true") != std::string::npos,
+        "get_telemetry streams profiler and hot_reload status");
+    check(rt.active_shader().name == "rt_ntsc_2" &&
+          rt.hot_reload_watcher().generation() == 2u,
+        "runtime updated active_shader from hot-reloaded mod pack");
+
+#ifdef _WIN32
+    closesocket(sock);
+    WSACleanup();
+#else
+    ::close(sock);
+#endif
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -217,6 +369,7 @@ int main() {
         test_cli_parsing_defaults_and_validation();
         test_crisp_sw_pixel_preservation_and_stage_cache();
         test_gl_fallback_boss_moments_and_supervisory_roundtrip();
+        test_runtime_profiler_and_live_mod_reload_tcp();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -395,11 +396,18 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
     if (config.supervisory_port.has_value()) {
         supervisory_ = std::make_unique<SupervisoryBridge>(
             *config.supervisory_port, config.original_rules_locked);
+        supervisory_->set_hot_reload_watcher(&hot_reload_watcher_);
         if (!supervisory_->start()) {
             shutdown();
             return false;
         }
     }
+
+    profiler_.reset();
+    hot_reload_watcher_.detach();
+    active_mod_snapshot_.reset();
+    hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
+    has_hot_reloaded_boss_scripts_ = false;
 
     initialized_ = true;
     frame_active_ = false;
@@ -410,9 +418,15 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
 
 void ClassicHostFoundationRuntime::shutdown() noexcept {
     if (supervisory_) {
+        supervisory_->set_hot_reload_watcher(nullptr);
         supervisory_->stop();
         supervisory_.reset();
     }
+    hot_reload_watcher_.detach();
+    active_mod_snapshot_.reset();
+    hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
+    has_hot_reloaded_boss_scripts_ = false;
+    profiler_.reset();
     backend_.reset();
     ecs_.reset();
     persistent_arena_.reset_match();
@@ -426,6 +440,7 @@ void ClassicHostFoundationRuntime::begin_frame() noexcept {
     if (!initialized_) {
         return;
     }
+    profiler_.begin_frame();
     frame_scratch_.begin_frame();
     frame_active_ = true;
 }
@@ -438,6 +453,7 @@ void ClassicHostFoundationRuntime::end_frame(double measured_fps) {
         frame_scratch_.end_frame();
         frame_active_ = false;
     }
+    profiler_.end_frame();
     last_fps_ = measured_fps;
     if (supervisory_) {
         supervisory_->update_telemetry(current_telemetry_snapshot());
@@ -471,6 +487,7 @@ void ClassicHostFoundationRuntime::consume_match_step(
     if (!initialized_) {
         return;
     }
+    const auto ecs_start = std::chrono::steady_clock::now();
     last_rebirth_fx_allowed_ = allow_rebirth_fx && !config_.original_rules_locked;
     last_phase_id_ = static_cast<std::uint16_t>(state.session.phase);
     last_phase_name_ = phase_display_name(state.session.phase);
@@ -485,14 +502,19 @@ void ClassicHostFoundationRuntime::consume_match_step(
 
     ecs_.sync_from_simulation(state, step_result.events, dt_sec, last_rebirth_fx_allowed_);
 
+    const agy::ScriptHookRegistry* effective_registry = script_registry;
+    if (effective_registry == nullptr && has_hot_reloaded_boss_scripts_) {
+        effective_registry = &hot_reloaded_boss_scripts_;
+    }
+
     if (last_rebirth_fx_allowed_ &&
-        script_registry != nullptr &&
-        schema_matches_boss_moment(script_registry->variables())) {
+        effective_registry != nullptr &&
+        schema_matches_boss_moment(effective_registry->variables())) {
         agy::ScriptContext ctx;
         agy::ScriptError err;
         if (agy::make_boss_moment_script_context(ctx, err)) {
             agy::populate_boss_moment_inputs(ctx, state, step_result.events, is_boss_stage);
-            const agy::ScriptRunResult res = script_registry->run(agy::ScriptHook::on_shot_compare, ctx);
+            const agy::ScriptRunResult res = effective_registry->run(agy::ScriptHook::on_shot_compare, ctx);
             if (res.ok) {
                 const auto outputs = agy::read_boss_moment_outputs(ctx);
                 const EntityId target_entity =
@@ -505,6 +527,11 @@ void ClassicHostFoundationRuntime::consume_match_step(
             }
         }
     }
+    const auto ecs_elapsed = std::chrono::steady_clock::now() - ecs_start;
+    const auto ecs_us = std::chrono::duration_cast<std::chrono::microseconds>(ecs_elapsed).count();
+    if (ecs_us > 0) {
+        profiler_.add_ecs_us(static_cast<std::uint64_t>(ecs_us));
+    }
 }
 
 std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
@@ -516,11 +543,16 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
     supervisory_->poll();
     const std::vector<SupervisoryCommand> cmds = supervisory_->drain_commands();
     for (const SupervisoryCommand& cmd : cmds) {
-        if (apply_supervisory_command(
-                cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked) &&
-            cmd.kind == SupervisoryCommandKind::trigger_boss_moment) {
+        if (cmd.kind == SupervisoryCommandKind::reload_mod_pack) {
+            (void)apply_mod_snapshot(cmd.mod_reload.snapshot, cmd.mod_reload.affects_rules);
+        } else if (apply_supervisory_command(
+                       cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked) &&
+                   cmd.kind == SupervisoryCommandKind::trigger_boss_moment) {
             active_boss_banner_ = agy::builtin_boss_moment_archetype(cmd.boss_moment.archetype).banner;
         }
+    }
+    if (!cmds.empty()) {
+        supervisory_->update_telemetry(current_telemetry_snapshot());
     }
     return cmds.size();
 }
@@ -556,6 +588,7 @@ bool ClassicHostFoundationRuntime::render_fx_and_lighting(
         return false;
     }
 
+    const auto render_start = std::chrono::steady_clock::now();
     try {
         validate_classic_shader_preset(preset);
     } catch (...) {
@@ -573,6 +606,11 @@ bool ClassicHostFoundationRuntime::render_fx_and_lighting(
 
     if (!has_fx && !has_shader && active_backend_kind() == RenderBackendKind::software_reference) {
         // Zero pixel modification in crisp Software baseline so --render-check matches 100%.
+        const auto render_elapsed = std::chrono::steady_clock::now() - render_start;
+        const auto render_us = std::chrono::duration_cast<std::chrono::microseconds>(render_elapsed).count();
+        if (render_us > 0) {
+            profiler_.add_render_us(static_cast<std::uint64_t>(render_us));
+        }
         return true;
     }
 
@@ -597,7 +635,87 @@ bool ClassicHostFoundationRuntime::render_fx_and_lighting(
     }
 
     composite_fx_onto_surface(target_surface, viewport, cmds, preset);
+    const auto render_elapsed = std::chrono::steady_clock::now() - render_start;
+    const auto render_us = std::chrono::duration_cast<std::chrono::microseconds>(render_elapsed).count();
+    if (render_us > 0) {
+        profiler_.add_render_us(static_cast<std::uint64_t>(render_us));
+    }
     return true;
+}
+
+bool ClassicHostFoundationRuntime::apply_mod_snapshot(
+    const std::shared_ptr<const ValidatedModPackSnapshot>& snap,
+    bool affects_rules) {
+    if (!snap || (config_.original_rules_locked && affects_rules)) {
+        return false;
+    }
+    if (snap->shader_preset.has_value()) {
+        try {
+            validate_classic_shader_preset(*snap->shader_preset);
+        } catch (...) {
+            return false;
+        }
+        if (backend_ && !backend_->set_shader_preset(*snap->shader_preset)) {
+            return false;
+        }
+        active_shader_ = *snap->shader_preset;
+    }
+    if (snap->has_scripts && schema_matches_boss_moment(snap->script_registry.variables())) {
+        hot_reloaded_boss_scripts_ = snap->script_registry;
+        has_hot_reloaded_boss_scripts_ = true;
+    } else {
+        hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
+        has_hot_reloaded_boss_scripts_ = false;
+    }
+    active_mod_snapshot_ = snap;
+    return true;
+}
+
+bool ClassicHostFoundationRuntime::attach_mod_pack(
+    const std::filesystem::path& path_or_dir,
+    std::string& out_error,
+    std::uint64_t now_ms) {
+    if (!initialized_) {
+        out_error = "ClassicHostFoundationRuntime not initialized";
+        return false;
+    }
+    if (!hot_reload_watcher_.attach(path_or_dir, out_error, now_ms, config_.original_rules_locked)) {
+        return false;
+    }
+    const auto snap = hot_reload_watcher_.active_snapshot();
+    if (!apply_mod_snapshot(snap, snap ? snap->affects_rules : false)) {
+        out_error = "Failed to apply validated mod pack snapshot";
+        return false;
+    }
+    if (supervisory_) {
+        supervisory_->update_telemetry(current_telemetry_snapshot());
+    }
+    out_error.clear();
+    return true;
+}
+
+HotReloadResult ClassicHostFoundationRuntime::poll_hot_reload(
+    std::uint64_t now_ms,
+    bool force) {
+    if (!initialized_) {
+        HotReloadResult res{};
+        res.ok = false;
+        res.error = "ClassicHostFoundationRuntime not initialized";
+        return res;
+    }
+    const HotReloadResult res =
+        hot_reload_watcher_.poll(now_ms, force, config_.original_rules_locked);
+    if (res.ok && res.reloaded) {
+        (void)apply_mod_snapshot(hot_reload_watcher_.active_snapshot(), res.affects_rules);
+    }
+    if (supervisory_) {
+        supervisory_->update_telemetry(current_telemetry_snapshot());
+    }
+    return res;
+}
+
+HotReloadResult ClassicHostFoundationRuntime::poll_hot_reload_steady(bool force) {
+    return poll_hot_reload(HotReloadWatcher::steady_clock_ms(), force);
 }
 
 void ClassicHostFoundationRuntime::set_original_rules_locked(bool locked) noexcept {
@@ -652,6 +770,13 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.ecs_emitters = ecs_.emitters().size();
     snap.ecs_particles = ecs_.particles().size();
     snap.ecs_boss_auras = ecs_.boss_auras().size();
+    snap.profiler = profiler_.snapshot();
+    const HotReloadStatus hr_status = hot_reload_watcher_.status();
+    snap.hot_reload.attached = hr_status.attached;
+    snap.hot_reload.pack_id = hr_status.pack_id;
+    snap.hot_reload.generation = hr_status.generation;
+    snap.hot_reload.rollback_count = hr_status.rollback_count;
+    snap.hot_reload.last_error = hr_status.last_error;
     return snap;
 }
 

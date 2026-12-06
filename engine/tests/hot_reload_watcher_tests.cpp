@@ -1,0 +1,410 @@
+#include "captain/hot_reload_watcher.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace captain;
+
+std::size_t g_checks = 0u;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        throw std::runtime_error(msg);
+    }
+}
+
+void write_text_file(const std::filesystem::path& path, std::string_view content) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw std::runtime_error("Failed to open file for writing: " + path.u8string());
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+    if (!out) {
+        throw std::runtime_error("Failed to write file: " + path.u8string());
+    }
+}
+
+std::vector<std::uint8_t> make_minimal_pcm16_wav(std::int16_t sample_value) {
+    // 44-byte RIFF/WAVE PCM16 mono 44100Hz with 2 frames (4 bytes).
+    std::vector<std::uint8_t> wav(48u, 0u);
+    auto put_u32 = [&](std::size_t off, std::uint32_t v) {
+        wav[off + 0u] = static_cast<std::uint8_t>(v & 0xFFu);
+        wav[off + 1u] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+        wav[off + 2u] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+        wav[off + 3u] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+    };
+    auto put_u16 = [&](std::size_t off, std::uint16_t v) {
+        wav[off + 0u] = static_cast<std::uint8_t>(v & 0xFFu);
+        wav[off + 1u] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+    };
+    wav[0] = 'R'; wav[1] = 'I'; wav[2] = 'F'; wav[3] = 'F';
+    put_u32(4u, 40u);
+    wav[8] = 'W'; wav[9] = 'A'; wav[10] = 'V'; wav[11] = 'E';
+    wav[12] = 'f'; wav[13] = 'm'; wav[14] = 't'; wav[15] = ' ';
+    put_u32(16u, 16u);
+    put_u16(20u, 1u);
+    put_u16(22u, 1u);
+    put_u32(24u, 44100u);
+    put_u32(28u, 88200u);
+    put_u16(32u, 2u);
+    put_u16(34u, 16u);
+    wav[36] = 'd'; wav[37] = 'a'; wav[38] = 't'; wav[39] = 'a';
+    put_u32(40u, 4u);
+    put_u16(44u, static_cast<std::uint16_t>(sample_value));
+    put_u16(46u, static_cast<std::uint16_t>(sample_value));
+    return wav;
+}
+
+void write_binary_file(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw std::runtime_error("Failed to open binary file: " + path.u8string());
+    }
+    if (!bytes.empty()) {
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    out.flush();
+    if (!out) {
+        throw std::runtime_error("Failed to write binary file: " + path.u8string());
+    }
+}
+
+struct TempModDir {
+    std::filesystem::path path;
+
+    explicit TempModDir(std::string_view suffix) {
+        const auto stamp = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        path = std::filesystem::temp_directory_path() /
+               ("cmj_hot_reload_test_" + std::string(suffix) + "_" + std::to_string(stamp));
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path);
+    }
+
+    ~TempModDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+std::string make_valid_manifest_json(bool include_audio = true) {
+    return std::string("{\n") +
+        "  \"schema_version\": 1,\n"
+        "  \"pack_id\": \"test.hot.reload\",\n"
+        "  \"version\": \"1.0.0\",\n"
+        "  \"title\": {\"en\": \"Hot Reload Test\", \"ar\": \"اختبار\", \"ja\": \"テスト\"},\n"
+        "  \"author\": \"QA\",\n"
+        "  \"license\": \"MIT\",\n"
+        "  \"target_engine_api\": \"1.0.0\",\n"
+        "  \"layers\": {\n"
+        "    \"dialogue\": \"story_pack.json\",\n"
+        "    \"events\": \"triggers.json\",\n"
+        "    \"roster\": \"roster_override.json\",\n"
+        "    \"shader\": \"shader_preset.json\",\n" +
+        (include_audio ? "    \"audio\": \"audio_pack/audio_manifest.json\",\n" : "") +
+        "    \"rules\": \"rules.json\"\n"
+        "  }\n"
+        "}\n";
+}
+
+std::string make_valid_shader_json(const char* scanline_str) {
+    return std::string("{\n") +
+        "  \"id\": \"crt_scanlines\",\n"
+        "  \"name\": \"test_crt\",\n"
+        "  \"scanline_strength\": " + scanline_str + ",\n"
+        "  \"mask_strength\": 0.0,\n"
+        "  \"warmth\": 0.05\n"
+        "}\n";
+}
+
+std::string make_valid_story_json(const char* body_en) {
+    return std::string("{\n") +
+        "  \"format_version\": 1,\n"
+        "  \"script_id\": \"test_story\",\n"
+        "  \"entry_scene_id\": \"intro\",\n"
+        "  \"scenes\": [{\n"
+        "    \"scene_id\": \"intro\",\n"
+        "    \"background_key\": \"pitch\",\n"
+        "    \"provenance\": \"custom_script\",\n"
+        "    \"skippable\": true,\n"
+        "    \"lines\": [{\n"
+        "      \"speaker\": {\"en\": \"Tsubasa\", \"ar\": \"ماجد\", \"ja\": \"翼\"},\n"
+        "      \"body\": {\"en\": \"" + body_en + "\", \"ar\": \"مرحبا\", \"ja\": \"こんにちは\"}\n"
+        "    }]\n"
+        "  }]\n"
+        "}\n";
+}
+
+const char* kValidTriggersJson =
+    "{\n"
+    "  \"schema_version\": 1,\n"
+    "  \"graph_id\": \"test_triggers\",\n"
+    "  \"rules\": [{\n"
+    "    \"rule_id\": \"kickoff_msg\",\n"
+    "    \"priority\": 100,\n"
+    "    \"fire_policy\": \"once_per_match\",\n"
+    "    \"when\": {\"kind\": \"match_event\", \"event\": \"kickoff\"},\n"
+    "    \"then\": [{\"kind\": \"play_cutscene\", \"scene_id\": \"intro\", \"pause_clock\": true}]\n"
+    "  }]\n"
+    "}\n";
+
+const char* kValidRosterJson =
+    "{\n"
+    "  \"schema_version\": 1,\n"
+    "  \"mod_id\": \"test_roster\",\n"
+    "  \"version\": \"1.0.0\",\n"
+    "  \"title\": {\"en\": \"Roster\", \"ar\": \"اللاعبون\", \"ja\": \"選手\"},\n"
+    "  \"author\": \"QA\",\n"
+    "  \"target_mode\": \"classic_override\",\n"
+    "  \"players\": [{\n"
+    "    \"actor_id\": 10,\n"
+    "    \"display_name\": {\"en\": \"Tsubasa Ozora\", \"ar\": \"ماجد كامل\", \"ja\": \"大空翼\"},\n"
+    "    \"base_guts\": 120\n"
+    "  }]\n"
+    "}\n";
+
+const char* kValidBossScriptsJson =
+    "{\n"
+    "  \"version\": 1,\n"
+    "  \"variables\": [\n"
+    "    {\"name\": \"boss_ambient_intensity_bp\", \"type\": \"basis_points\", \"min\": 1000, \"max\": 20000, \"initial\": 10000, \"writable\": true},\n"
+    "    {\"name\": \"boss_ambient_tint_b_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 20000, \"initial\": 10000, \"writable\": true},\n"
+    "    {\"name\": \"boss_ambient_tint_g_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 20000, \"initial\": 10000, \"writable\": true},\n"
+    "    {\"name\": \"boss_ambient_tint_r_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 20000, \"initial\": 10000, \"writable\": true},\n"
+    "    {\"name\": \"boss_aura_active\", \"type\": \"boolean\", \"min\": 0, \"max\": 1, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_aura_intensity_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 30000, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_aura_radius_px\", \"type\": \"integer\", \"min\": 8, \"max\": 256, \"initial\": 32, \"writable\": true},\n"
+    "    {\"name\": \"boss_aura_tier\", \"type\": \"integer\", \"min\": 0, \"max\": 5, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_burst_particles\", \"type\": \"integer\", \"min\": 0, \"max\": 256, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_camera_trauma_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 10000, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_camera_zoom_bias_bp\", \"type\": \"basis_points\", \"min\": -5000, \"max\": 5000, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_flash_alpha_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 10000, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_point_light_intensity_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 30000, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"boss_point_light_radius_px\", \"type\": \"integer\", \"min\": 8, \"max\": 256, \"initial\": 48, \"writable\": true},\n"
+    "    {\"name\": \"boss_vignette_boost_bp\", \"type\": \"basis_points\", \"min\": 0, \"max\": 10000, \"initial\": 0, \"writable\": true},\n"
+    "    {\"name\": \"sim_actor_id\", \"type\": \"integer\", \"min\": 0, \"max\": 255, \"initial\": 0, \"writable\": false},\n"
+    "    {\"name\": \"sim_ball_x\", \"type\": \"integer\", \"min\": 0, \"max\": 255, \"initial\": 128, \"writable\": false},\n"
+    "    {\"name\": \"sim_ball_y\", \"type\": \"integer\", \"min\": 0, \"max\": 255, \"initial\": 128, \"writable\": false},\n"
+    "    {\"name\": \"sim_clock\", \"type\": \"integer\", \"min\": 0, \"max\": 9999, \"initial\": 0, \"writable\": false},\n"
+    "    {\"name\": \"sim_is_boss_stage\", \"type\": \"boolean\", \"min\": 0, \"max\": 1, \"initial\": 0, \"writable\": false},\n"
+    "    {\"name\": \"sim_is_duel\", \"type\": \"boolean\", \"min\": 0, \"max\": 1, \"initial\": 0, \"writable\": false},\n"
+    "    {\"name\": \"sim_is_special_shot\", \"type\": \"boolean\", \"min\": 0, \"max\": 1, \"initial\": 0, \"writable\": false},\n"
+    "    {\"name\": \"sim_score_diff\", \"type\": \"integer\", \"min\": -99, \"max\": 99, \"initial\": 0, \"writable\": false}\n"
+    "  ],\n"
+    "  \"scripts\": [{\n"
+    "    \"id\": \"test_aura\",\n"
+    "    \"hook\": \"on_shot_compare\",\n"
+    "    \"enabled\": true,\n"
+    "    \"source\": \"if (sim_is_special_shot) { boss_aura_active = true; boss_aura_tier = 2; }\"\n"
+    "  }]\n"
+    "}\n";
+
+const char* kValidAudioManifestJson =
+    "{\n"
+    "  \"format_version\": 1,\n"
+    "  \"pack_name\": \"Test Audio\",\n"
+    "  \"track_overrides\": {\n"
+    "    \"text_typewriter_blip\": {\"path\": \"blip.wav\"}\n"
+    "  }\n"
+    "}\n";
+
+void populate_full_mod_pack(const std::filesystem::path& root) {
+    write_text_file(root / "manifest.json", make_valid_manifest_json(true));
+    write_text_file(root / "shader_preset.json", make_valid_shader_json("0.20"));
+    write_text_file(root / "story_pack.json", make_valid_story_json("Kickoff line 1"));
+    write_text_file(root / "triggers.json", kValidTriggersJson);
+    write_text_file(root / "roster_override.json", kValidRosterJson);
+    write_text_file(root / "rules.json", "{\"schema_version\": 1, \"preset\": \"original\"}\n");
+    write_text_file(root / "scripts.json", kValidBossScriptsJson);
+    write_text_file(root / "audio_pack" / "audio_manifest.json", kValidAudioManifestJson);
+    write_binary_file(root / "audio_pack" / "blip.wav", make_minimal_pcm16_wav(1200));
+}
+
+void test_debounced_batch_reload_and_fnv1a_fingerprints() {
+    TempModDir dir("debounce");
+    populate_full_mod_pack(dir.path);
+
+    HotReloadWatcherConfig cfg;
+    cfg.debounce_ms = 100u;
+    HotReloadWatcher watcher(cfg);
+
+    std::string err;
+    if (!watcher.attach(dir.path, err, 0u, false)) {
+        throw std::runtime_error("initial mod pack attaches cleanly: " + err);
+    }
+    ++g_checks;
+    check(watcher.is_attached() && watcher.generation() == 1u, "generation starts at 1");
+    check(watcher.status().tracked_file_count == 9u,
+        "all 9 mod files (manifest, scripts, triggers, story, shader, roster, rules, audio_manifest, blip.wav) tracked");
+
+    const HotReloadResult clean = watcher.poll(100u, false, true);
+    check(clean.ok && !clean.reloaded && !clean.debouncing && clean.deltas.empty(),
+        "clean poll with no changes is a deterministic no-op");
+
+    // Modify shader_preset.json -> enters debounce window.
+    write_text_file(dir.path / "shader_preset.json", make_valid_shader_json("0.45"));
+    const HotReloadResult p1 = watcher.poll(1000u, false, true);
+    check(p1.ok && p1.debouncing && !p1.reloaded && p1.deltas.size() == 1u,
+        "first modification enters debounce window with 1 delta");
+    check(p1.deltas[0].relative_path == "shader_preset.json" &&
+          p1.deltas[0].change == ModFileDeltaKind::modified &&
+          p1.deltas[0].old_hash != p1.deltas[0].new_hash,
+        "delta captures exact FNV-1a hash transition");
+
+    // Still inside 100ms debounce window at t=1050.
+    const HotReloadResult p2 = watcher.poll(1050u, false, true);
+    check(p2.ok && p2.debouncing && !p2.reloaded, "debounce holds before quiet window elapses");
+
+    // Edit story_pack.json at t=1060 -> resets debounce timer and batches both files.
+    write_text_file(dir.path / "story_pack.json", make_valid_story_json("Updated kickoff line 2"));
+    const HotReloadResult p3 = watcher.poll(1060u, false, true);
+    check(p3.ok && p3.debouncing && !p3.reloaded && p3.deltas.size() == 2u,
+        "second edit batches both deltas and resets quiet timer");
+
+    // t=1120 is only 60ms after t=1060 -> still debouncing.
+    const HotReloadResult p4 = watcher.poll(1120u, false, true);
+    check(p4.ok && p4.debouncing && !p4.reloaded, "debounce waits full 100ms after last edit");
+
+    // t=1160 (100ms elapsed) -> commits atomic batch reload even with original_rules_locked=true!
+    const HotReloadResult p5 = watcher.poll(1160u, false, true);
+    check(p5.ok && p5.reloaded && !p5.rolled_back && !p5.debouncing,
+        "presentation-only batch reload commits cleanly after debounce");
+    check(p5.generation == 2u && watcher.generation() == 2u, "generation increments to 2");
+    check(p5.deltas.size() == 2u, "reload result reports all 2 changed files");
+    check(watcher.active_snapshot()->shader_preset.has_value() &&
+          std::abs(watcher.active_snapshot()->shader_preset->scanline_strength - 0.45f) < 0.001f,
+        "new shader preset active in snapshot");
+    check(watcher.active_snapshot()->story_script.has_value() &&
+          watcher.active_snapshot()->story_script->scenes[0].lines[0].body.en == "Updated kickoff line 2",
+        "new story pack active in snapshot");
+}
+
+void test_atomic_rollback_on_validation_failures() {
+    TempModDir dir("rollback");
+    populate_full_mod_pack(dir.path);
+
+    HotReloadWatcherConfig cfg;
+    cfg.debounce_ms = 0u;
+    HotReloadWatcher watcher(cfg);
+
+    std::string err;
+    check(watcher.attach(dir.path, err, 0u, false), "mod pack attaches");
+    const auto baseline_snap = watcher.active_snapshot();
+    check(baseline_snap != nullptr && watcher.generation() == 1u, "baseline snapshot captured");
+
+    // 1. Corrupt shader_preset.json with malformed JSON.
+    write_text_file(dir.path / "shader_preset.json", "{ broken json");
+    const HotReloadResult bad1 = watcher.poll(100u, false, false);
+    check(!bad1.ok && bad1.rolled_back && !bad1.reloaded && !bad1.error.empty(),
+        "malformed shader JSON triggers clean rollback");
+    check(watcher.generation() == 1u && watcher.rollback_count() == 1u,
+        "rollback count increments and generation stays at last-good");
+    check(watcher.active_snapshot() == baseline_snap &&
+          std::abs(watcher.active_snapshot()->shader_preset->scanline_strength - 0.20f) < 0.001f,
+        "last-good shader preset remains intact after rollback");
+
+    // Repeated poll on unchanged broken batch does not keep bumping rollback_count.
+    const HotReloadResult bad1_repeat = watcher.poll(110u, false, false);
+    check(!bad1_repeat.ok && bad1_repeat.rolled_back && watcher.rollback_count() == 1u,
+        "identical broken batch does not thrash rollback counter");
+
+    // 2. Out-of-bounds shader parameter also rolls back.
+    write_text_file(dir.path / "shader_preset.json", make_valid_shader_json("99.0"));
+    const HotReloadResult bad2 = watcher.poll(120u, false, false);
+    check(!bad2.ok && bad2.rolled_back && watcher.rollback_count() == 2u &&
+          watcher.active_snapshot() == baseline_snap,
+        "out-of-range shader parameter rolls back atomically");
+
+    // 3. Fix shader_preset.json, break scripts.json -> rolls back.
+    write_text_file(dir.path / "shader_preset.json", make_valid_shader_json("0.33"));
+    write_text_file(dir.path / "scripts.json", "{\"version\":1,\"variables\":[],\"scripts\":[{\"id\":\"bad\",\"hook\":\"on_goal\",\"enabled\":true,\"source\":\"unknown_var = 5;\"}]}");
+    const HotReloadResult bad3 = watcher.poll(130u, false, false);
+    check(!bad3.ok && bad3.rolled_back && watcher.rollback_count() == 3u &&
+          watcher.active_snapshot() == baseline_snap,
+        "invalid script bytecode rolls back entire batch atomically (including valid shader edit)");
+
+    // 4. Restore valid scripts.json -> batch succeeds!
+    write_text_file(dir.path / "scripts.json", kValidBossScriptsJson);
+    const HotReloadResult recovered = watcher.poll(140u, false, false);
+    check(recovered.ok && recovered.reloaded && !recovered.rolled_back &&
+          recovered.error.empty() && watcher.generation() == 2u,
+        "watcher recovers cleanly once broken file is fixed");
+    check(std::abs(watcher.active_snapshot()->shader_preset->scanline_strength - 0.33f) < 0.001f,
+        "recovered snapshot applies updated shader_preset");
+
+    // 5. Reject path traversal / forbidden .nes extension in manifest.json.
+    write_text_file(
+        dir.path / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"test.hot.reload\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"X\",\"ar\":\"X\",\"ja\":\"X\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"../secret.nes\"}}");
+    const HotReloadResult bad4 = watcher.poll(150u, false, false);
+    check(!bad4.ok && bad4.rolled_back && watcher.generation() == 2u,
+        "path traversal and forbidden .nes extension rejected and rolled back");
+}
+
+void test_original_rules_lockout_and_audio_asset_deltas() {
+    TempModDir dir("rules_lock");
+    populate_full_mod_pack(dir.path);
+
+    HotReloadWatcherConfig cfg;
+    cfg.debounce_ms = 0u;
+    HotReloadWatcher watcher(cfg);
+
+    std::string err;
+    check(watcher.attach(dir.path, err, 0u, true),
+        "pack with preset=original attaches even when original_rules_locked=true");
+
+    // Updating audio WAV asset is presentation-only and allowed in Original mode.
+    write_binary_file(dir.path / "audio_pack" / "blip.wav", make_minimal_pcm16_wav(2400));
+    const HotReloadResult wav_res = watcher.poll(100u, false, true);
+    check(wav_res.ok && wav_res.reloaded && !wav_res.affects_rules &&
+          wav_res.deltas.size() == 1u && wav_res.deltas[0].kind == ModAssetKind::audio_asset,
+        "audio WAV override hot-reloads cleanly in Original mode");
+
+    // Changing rules.json to story preset affects gameplay rules -> locked out when original_rules_locked=true.
+    write_text_file(dir.path / "rules.json", "{\"schema_version\": 1, \"preset\": \"story\"}\n");
+    const HotReloadResult locked = watcher.poll(200u, false, true);
+    check(!locked.ok && locked.locked_out && locked.affects_rules && !locked.reloaded,
+        "rules-affecting mod change is locked out when original_rules_locked=true");
+    check(watcher.active_snapshot()->ruleset->is_original_exact(),
+        "active ruleset stays Original exact after lockout");
+
+    // Once unlocked (Rebirth/Mod mode), rules.json hot-reload succeeds.
+    const HotReloadResult unlocked = watcher.poll(300u, false, false);
+    check(unlocked.ok && unlocked.reloaded && unlocked.affects_rules &&
+          unlocked.generation == 3u,
+        "rules-affecting mod change succeeds when original_rules_locked=false");
+    check(unlocked.ok &&
+          watcher.active_snapshot()->ruleset->preset == ClassicDifficultyPreset::story,
+        "active ruleset switches to story after unlocked reload");
+}
+
+} // namespace
+
+int main() {
+    try {
+        test_debounced_batch_reload_and_fnv1a_fingerprints();
+        test_atomic_rollback_on_validation_failures();
+        test_original_rules_lockout_and_audio_asset_deltas();
+        return g_checks > 0u ? 0 : 1;
+    } catch (const std::exception& ex) {
+        std::cerr << "FAIL: " << ex.what() << "\n";
+        return 1;
+    }
+}
