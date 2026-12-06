@@ -239,7 +239,23 @@ def verify_live_host(
                     raise AssertionError(f"Expected -32001 lockout, got {exc}") from exc
             else:
                 raise AssertionError(f"{exe_path.name} failed to reject mutation in Original mode")
+        wave_b_locked_ok = True
+        for wfn in (
+            lambda: client.trigger_weather("stadium_snow"),
+            lambda: client.spawn_spot_light(entity_id=100002, x=64.0, y=24.0),
+            lambda: client.clear_spot_lights(),
+        ):
+            try:
+                wfn()
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    wave_b_locked_ok = False
+                elif not exc.is_original_locked_out:
+                    raise AssertionError(f"Expected -32001 lockout for Wave B RPC, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} failed to reject Wave B mutation in Original mode")
         results["original_lockout"] = True
+        results["wave_b_original_lockout"] = wave_b_locked_ok
     finally:
         if client is not None:
             client.disconnect()
@@ -313,6 +329,37 @@ def verify_live_host(
                     raise AssertionError(f"reload_mod_pack missing '{rk}': {reload_res}")
             results["reload_mod_pack_supported"] = True
             results["reload_mod_pack_reloaded"] = bool(reload_res.get("reloaded"))
+
+        hot_reload_obj = snap2.get("hot_reload")
+        if hot_reload_obj is not None:
+            for hk in ("attached", "pack_id", "generation", "rollback_count", "last_error"):
+                if hk not in hot_reload_obj:
+                    raise AssertionError(f"hot_reload telemetry missing '{hk}': {hot_reload_obj}")
+            results["hot_reload_telemetry_detected"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Wave B `hot_reload` telemetry object: {snap2}")
+        else:
+            results["hot_reload_telemetry_detected"] = False
+
+        wave_b_fx_supported = True
+        for wmode in ("stadium_snow", "night_championship"):
+            try:
+                wres = client2.trigger_weather(wmode, intensity=0.9)
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    wave_b_fx_supported = False
+                    break
+                raise AssertionError(f"{exe_path.name} trigger_weather('{wmode}') failed: {exc}") from exc
+            if not wres.get("accepted"):
+                raise AssertionError(f"trigger_weather('{wmode}') not accepted: {wres}")
+        if wave_b_fx_supported:
+            if not client2.spawn_spot_light(entity_id=100002, x=64.0, y=32.0, range=220.0).get("accepted"):
+                raise AssertionError("spawn_spot_light not accepted")
+            if not client2.clear_spot_lights().get("accepted"):
+                raise AssertionError("clear_spot_lights not accepted")
+            if not client2.trigger_weather("clear", intensity=0.0).get("accepted"):
+                raise AssertionError("trigger_weather('clear') not accepted")
+        results["wave_b_fx_supported"] = wave_b_fx_supported
 
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
@@ -483,6 +530,44 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
                 client.reload_mod_pack(REPO_ROOT / "examples" / "classic_mod_kit")
             self.assertTrue(ctx.exception.is_original_locked_out)
             self.assertEqual(ctx.exception.code, -32001)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_wave_c_weather_spotlight_and_hot_reload_telemetry_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            snap_locked = client.get_telemetry()
+            hr = snap_locked.get("hot_reload")
+            self.assertIsInstance(hr, dict)
+            for key in ("attached", "pack_id", "generation", "rollback_count", "last_error"):
+                self.assertIn(key, hr)
+
+            for fn in (
+                lambda: client.trigger_weather("stadium_snow"),
+                lambda: client.spawn_spot_light(entity_id=100002, x=64.0, y=24.0),
+                lambda: client.clear_spot_lights(),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertTrue(ctx.exception.is_original_locked_out)
+                self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            for wmode in ("stadium_snow", "night_championship", "clear"):
+                wres = client.trigger_weather(wmode, intensity=0.9 if wmode != "clear" else 0.0)
+                self.assertTrue(wres["accepted"])
+                self.assertEqual(wres["weather"], wmode)
+            self.assertTrue(client.spawn_spot_light(entity_id=100002, x=64.0, y=24.0, range=220.0)["accepted"])
+            self.assertTrue(client.clear_spot_lights()["accepted"])
         finally:
             client.disconnect()
             srv.close()

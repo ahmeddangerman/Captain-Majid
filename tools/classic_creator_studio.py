@@ -15286,6 +15286,18 @@ SUPERVISORY_BOSS_ARCHETYPES = (
     "floodlight_surge",
     "keeper_iron_wall",
     "stadium_rain",
+    "stadium_snow",
+    "dusk_sunset",
+    "night_championship",
+)
+SUPERVISORY_WEATHER_MODES = (
+    "clear",
+    "stadium_rain",
+    "dusk_floodlights",
+    "golden_overdrive",
+    "stadium_snow",
+    "dusk_sunset",
+    "night_championship",
 )
 SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
     "overdrive_aura": {
@@ -15314,6 +15326,27 @@ SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
         "en": "STADIUM NIGHT RAIN",
         "ar": "أمطار الملعب الليلية",
         "ja": "ナイターレイン",
+        "ar_is_rtl": True,
+    },
+    "stadium_snow": {
+        "label": "Stadium Snow",
+        "en": "WINTER STADIUM SNOW",
+        "ar": "ثلوج الملعب الشتوية",
+        "ja": "ウインタースノー",
+        "ar_is_rtl": True,
+    },
+    "dusk_sunset": {
+        "label": "Dusk Sunset",
+        "en": "GOLDEN DUSK SUNSET",
+        "ar": "غروب الشمس الذهبي",
+        "ja": "サンセットダスク",
+        "ar_is_rtl": True,
+    },
+    "night_championship": {
+        "label": "Night Lights",
+        "en": "CHAMPIONSHIP NIGHT LIGHTS",
+        "ar": "أضواء البطولة الليلية",
+        "ja": "ナイトチャンピオンシップ",
         "ar_is_rtl": True,
     },
 }
@@ -15735,6 +15768,58 @@ class LiveEngineSupervisorClient:
 
     def clear_point_lights(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("clear_point_lights", {}, timeout=timeout)
+
+    def spawn_spot_light(
+        self,
+        *,
+        entity_id: int = 100000,
+        x: float = 128.0,
+        y: float = 24.0,
+        direction_rad: float = 1.5708,
+        cone_half_angle_rad: float = 0.45,
+        softness: float = 0.35,
+        range: float = 240.0,
+        intensity: float = 1.5,
+        r: float = 1.0,
+        g: float = 0.96,
+        b: float = 0.85,
+        active: bool = True,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self.call(
+            "spawn_spot_light",
+            {
+                "entity_id": int(entity_id),
+                "x": float(x),
+                "y": float(y),
+                "direction_rad": float(direction_rad),
+                "cone_half_angle_rad": float(cone_half_angle_rad),
+                "softness": float(softness),
+                "range": float(range),
+                "intensity": float(intensity),
+                "r": float(r),
+                "g": float(g),
+                "b": float(b),
+                "active": bool(active),
+            },
+            timeout=timeout,
+        )
+
+    def clear_spot_lights(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("clear_spot_lights", {}, timeout=timeout)
+
+    def trigger_weather(
+        self,
+        weather: str = "stadium_rain",
+        *,
+        intensity: float = 1.0,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self.call(
+            "trigger_weather",
+            {"weather": str(weather), "intensity": float(intensity)},
+            timeout=timeout,
+        )
 
     def trigger_particle_burst(
         self,
@@ -24020,9 +24105,13 @@ def _qt_types():
             telem_layout.addWidget(self.persistent_label)
             telem_layout.addWidget(self.persistent_bar)
 
-            self.ecs_label = QLabel("SoA ECS: transforms=0 | lights=0 | emitters=0 | particles=0 | boss_auras=0")
+            self.ecs_label = QLabel("SoA ECS: transforms=0 | lights=0 | spots=0 | emitters=0 | particles=0 | boss_auras=0 | rings=0")
             self.ecs_label.setWordWrap(True)
             telem_layout.addWidget(self.ecs_label)
+
+            self.hot_reload_telemetry_label = QLabel("Hot-Reload & GLSL: awaiting telemetry...")
+            self.hot_reload_telemetry_label.setWordWrap(True)
+            telem_layout.addWidget(self.hot_reload_telemetry_label)
             root.addWidget(telem_box)
 
             pack_box = QGroupBox("Active Mod Pack Hot-Reload")
@@ -24090,6 +24179,16 @@ def _qt_types():
             pl_grid.addLayout(pl_btns, 1, 3)
             ctrl_layout.addLayout(pl_grid)
 
+            spot_row = QHBoxLayout()
+            self.spot_preset_button = QPushButton("SpotLight2D Preset")
+            self.spot_preset_button.clicked.connect(self.spawn_spot_light_preset)
+            self.clear_spot_lights_button = QPushButton("Clear SpotLights")
+            self.clear_spot_lights_button.clicked.connect(self.clear_spot_lights)
+            spot_row.addWidget(QLabel("SpotLight2D"))
+            spot_row.addWidget(self.spot_preset_button, 1)
+            spot_row.addWidget(self.clear_spot_lights_button)
+            ctrl_layout.addLayout(spot_row)
+
             # Particle Burst
             pb_row = QHBoxLayout()
             self.pb_x_spin = self._make_float_spin(-4096.0, 4096.0, 128.0, 4.0)
@@ -24140,6 +24239,17 @@ def _qt_types():
                 self.boss_preset_buttons[arch] = btn
                 deck_grid.addWidget(btn, idx // 2, idx % 2)
             ctrl_layout.addLayout(deck_grid)
+
+            weather_box = QGroupBox("Weather Quick Deck (Wave B)")
+            weather_grid = QGridLayout(weather_box)
+            self.weather_preset_buttons: dict[str, QPushButton] = {}
+            for idx, wmode in enumerate(SUPERVISORY_WEATHER_MODES):
+                wbtn = QPushButton(wmode.replace("_", " ").title())
+                wbtn.setObjectName(f"WeatherPreset_{wmode}")
+                wbtn.clicked.connect(lambda checked=False, w=wmode: self.trigger_weather_preset(w))
+                self.weather_preset_buttons[wmode] = wbtn
+                weather_grid.addWidget(wbtn, idx // 3, idx % 3)
+            ctrl_layout.addWidget(weather_box)
 
             root.addWidget(self.controls_group)
 
@@ -24374,6 +24484,8 @@ def _qt_types():
             try:
                 if checked:
                     self.client.subscribe_telemetry(self.interval_spin.value())
+                    if self.client.latest_telemetry is not None:
+                        self.apply_telemetry(self.client.latest_telemetry)
                     self.poll_timer.start()
                 else:
                     self.poll_timer.stop()
@@ -24414,10 +24526,30 @@ def _qt_types():
             self.ecs_label.setText(
                 f"SoA ECS: transforms={ecs.get('transforms', 0)} | "
                 f"lights={ecs.get('point_lights', 0)} | "
+                f"spots={ecs.get('spot_lights', 0)} | "
                 f"emitters={ecs.get('emitters', 0)} | "
                 f"particles={ecs.get('particles', 0)} | "
-                f"boss_auras={ecs.get('boss_auras', 0)}"
+                f"boss_auras={ecs.get('boss_auras', 0)} | "
+                f"rings={ecs.get('shockwave_rings', 0)}"
             )
+            hr = snap.get("hot_reload") if isinstance(snap.get("hot_reload"), dict) else None
+            shader_txt = f"{snap.get('active_shader', '-')} ({snap.get('active_backend', '-')})"
+            if hr is not None:
+                hr_line = (
+                    f"Hot-Reload: attached={bool(hr.get('attached', False))} | "
+                    f"pack={hr.get('pack_id') or '-'} | "
+                    f"gen={hr.get('generation', 0)} | "
+                    f"rollbacks={hr.get('rollback_count', 0)} | "
+                    f"shader={shader_txt}"
+                )
+                last_err = str(hr.get("last_error") or "").strip()
+                if last_err:
+                    hr_line += f" | err={last_err}"
+                self.hot_reload_telemetry_label.setText(hr_line)
+            else:
+                self.hot_reload_telemetry_label.setText(
+                    f"Hot-Reload: legacy telemetry (no hot_reload keys) | shader={shader_txt}"
+                )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
                 self.profiler_label.setText(
@@ -24506,6 +24638,43 @@ def _qt_types():
 
         def clear_point_lights(self) -> dict[str, Any] | None:
             return self._run_mutation("clear_point_lights", self.client.clear_point_lights)
+
+        def spawn_spot_light_preset(self) -> dict[str, Any] | None:
+            return self._run_mutation(
+                "spawn_spot_light",
+                lambda: self.client.spawn_spot_light(
+                    entity_id=self.pl_entity_spin.value(),
+                    x=self.pl_x_spin.value(),
+                    y=max(8.0, min(64.0, self.pl_y_spin.value())),
+                    direction_rad=1.5708,
+                    cone_half_angle_rad=0.45,
+                    softness=0.35,
+                    range=max(120.0, self.pl_radius_spin.value() * 2.0),
+                    intensity=self.pl_intensity_spin.value(),
+                ),
+            )
+
+        def clear_spot_lights(self) -> dict[str, Any] | None:
+            return self._run_mutation("clear_spot_lights", self.client.clear_spot_lights)
+
+        def trigger_weather_preset(self, weather: str = "stadium_rain", *, intensity: float = 1.0) -> dict[str, Any] | None:
+            wmode = str(weather or "clear")
+            eff_int = 0.0 if wmode == "clear" else float(intensity)
+            res = self._run_mutation(
+                "trigger_weather",
+                lambda: self.client.trigger_weather(wmode, intensity=eff_int),
+            )
+            if res is not None and res.get("accepted"):
+                self.boss_banner_label.setText(f"Weather active: {res.get('weather', wmode)} (intensity={eff_int:.2f})")
+                self.boss_banner_label.setStyleSheet(
+                    "padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;"
+                )
+            elif "-32001" in self.last_error_text:
+                self.boss_banner_label.setText(f"Locked (-32001): Weather '{wmode}' blocked in Classic Original mode.")
+                self.boss_banner_label.setStyleSheet(
+                    "padding: 6px; border: 1px solid #d18f4b; background: #3b2210; color: #ffe4c4;"
+                )
+            return res
 
         def trigger_particle_burst(self) -> dict[str, Any] | None:
             return self._run_mutation(
@@ -24675,7 +24844,9 @@ def _qt_types():
                 rpc_res = self.client.reload_mod_pack(pack_dir, force=force)
                 rolled_back = bool(rpc_res.get("rolled_back", False))
                 reloaded = bool(rpc_res.get("reloaded", not rolled_back))
-                deltas = rpc_res.get("changed_files") or rpc_res.get("delta") or []
+                deltas = rpc_res.get("deltas")
+                if deltas is None:
+                    deltas = rpc_res.get("changed_files") or []
                 delta_count = len(deltas) if isinstance(deltas, list) else int(deltas or 0)
                 if rolled_back or not reloaded:
                     err_txt = str(rpc_res.get("error") or "mod pack rejected; rolled back to last-good state")

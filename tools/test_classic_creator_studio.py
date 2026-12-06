@@ -4118,6 +4118,7 @@ class _MockSupervisoryRpcServer:
         *,
         original_rules_locked: bool = True,
         include_profiler: bool = False,
+        include_hot_reload: bool | None = None,
         supports_reload_mod_pack: bool = True,
         reload_response: dict | None = None,
         reload_lockout_when_locked: bool = True,
@@ -4126,9 +4127,13 @@ class _MockSupervisoryRpcServer:
         import threading
         self.original_rules_locked = original_rules_locked
         self.include_profiler = include_profiler
+        self.include_hot_reload = include_profiler if include_hot_reload is None else bool(include_hot_reload)
         self.supports_reload_mod_pack = supports_reload_mod_pack
         self.reload_response = reload_response
         self.reload_lockout_when_locked = reload_lockout_when_locked
+        self.hot_reload_generation = 2
+        self.hot_reload_rollbacks = 1
+        self.hot_reload_last_error = ""
         self.received_requests: list[dict] = []
         self.frame_index = 10
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -4176,9 +4181,11 @@ class _MockSupervisoryRpcServer:
             "ecs": {
                 "transforms": 24,
                 "point_lights": 2,
+                "spot_lights": 4,
                 "emitters": 1,
                 "particles": 48,
                 "boss_auras": 1,
+                "shockwave_rings": 2,
             },
         }
         if self.include_profiler:
@@ -4192,6 +4199,14 @@ class _MockSupervisoryRpcServer:
                 "frame_history_us": [4100.0, 4450.0, 4700.0, base],
                 "avg_frame_us": 4450.0,
                 "p95_frame_us": base,
+            }
+        if self.include_hot_reload:
+            snap["hot_reload"] = {
+                "attached": True,
+                "pack_id": "example.rebirth.showcase",
+                "generation": self.hot_reload_generation,
+                "rollback_count": self.hot_reload_rollbacks,
+                "last_error": self.hot_reload_last_error,
             }
         return snap
 
@@ -4276,6 +4291,9 @@ class _MockSupervisoryRpcServer:
                             "set_environment_lighting",
                             "spawn_point_light",
                             "clear_point_lights",
+                            "spawn_spot_light",
+                            "clear_spot_lights",
+                            "trigger_weather",
                             "trigger_particle_burst",
                             "set_shader_preset",
                             "trigger_boss_moment",
@@ -4284,6 +4302,12 @@ class _MockSupervisoryRpcServer:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
+                                }}
+                            elif method == "trigger_weather":
+                                wkind = str(params.get("weather") or "clear")
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "accepted": True,
+                                    "weather": wkind,
                                 }}
                             elif method == "trigger_boss_moment":
                                 arch = str(params.get("archetype") or "overdrive_aura")
@@ -4490,6 +4514,43 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             self.assertEqual(len(reload_reqs), 2)
             self.assertTrue(reload_reqs[0]["params"]["force"])
             self.assertFalse(reload_reqs[1]["params"]["force"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_wave_c_weather_and_spotlight_rpc_and_lockout(self):
+        srv = _MockSupervisoryRpcServer(original_rules_locked=True)
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for fn in (
+                lambda: client.trigger_weather("stadium_snow", intensity=0.9),
+                lambda: client.spawn_spot_light(entity_id=100002, x=64.0, y=24.0, range=220.0),
+                lambda: client.clear_spot_lights(),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertTrue(ctx.exception.is_original_locked_out)
+                self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            for wmode in ("stadium_snow", "dusk_sunset", "night_championship", "clear"):
+                wres = client.trigger_weather(wmode, intensity=0.85 if wmode != "clear" else 0.0)
+                self.assertTrue(wres["accepted"])
+                self.assertEqual(wres["weather"], wmode)
+            self.assertTrue(
+                client.spawn_spot_light(
+                    entity_id=100003,
+                    x=192.0,
+                    y=24.0,
+                    direction_rad=1.9,
+                    cone_half_angle_rad=0.4,
+                    softness=0.35,
+                    range=240.0,
+                    intensity=1.6,
+                )["accepted"]
+            )
+            self.assertTrue(client.clear_spot_lights()["accepted"])
         finally:
             client.disconnect()
             srv.close()
@@ -6591,10 +6652,10 @@ class QtSmokeTests(unittest.TestCase):
             self.assertFalse(pm_wave_a.isNull())
             self.assertGreater(pm_wave_a.width(), 0)
 
-            # All 4 preset deck buttons exist and show exact trilingual EN / AR(RTL) / JA banner
+            # All 7 preset deck buttons exist and show exact trilingual EN / AR(RTL) / JA banner
             self.assertEqual(
                 set(sw.boss_preset_buttons.keys()),
-                {"overdrive_aura", "floodlight_surge", "keeper_iron_wall", "stadium_rain"},
+                set(studio.SUPERVISORY_BOSS_ARCHETYPES),
             )
             for arch, expected in studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS.items():
                 btn = sw.boss_preset_buttons[arch]
@@ -6645,6 +6706,83 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             srv_wave_a.close()
+
+    def test_qt_sprint2_wave_c_weather_spotlight_and_hot_reload_status(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy payload without `hot_reload` falls back gracefully
+        srv_legacy = _MockSupervisoryRpcServer(original_rules_locked=True, include_profiler=False, include_hot_reload=False)
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("legacy telemetry", sw.hot_reload_telemetry_label.text().lower())
+            self.assertIn("crt_scanlines", sw.hot_reload_telemetry_label.text())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Wave B/C telemetry with `hot_reload`, SpotLight2D, and 7 weather preset buttons
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("gen=2", sw.hot_reload_telemetry_label.text())
+            self.assertIn("rollbacks=1", sw.hot_reload_telemetry_label.text())
+            self.assertIn("spots=4", sw.ecs_label.text())
+            self.assertIn("rings=2", sw.ecs_label.text())
+
+            self.assertEqual(set(sw.weather_preset_buttons.keys()), set(studio.SUPERVISORY_WEATHER_MODES))
+            for wmode in studio.SUPERVISORY_WEATHER_MODES:
+                wbtn = sw.weather_preset_buttons[wmode]
+                self.assertTrue(wbtn.isEnabled())
+                wbtn.click()
+                self.app.processEvents()
+                self.assertIn(wmode, sw.boss_banner_label.text())
+
+            sw.spot_preset_button.click()
+            sw.clear_spot_lights_button.click()
+            self.app.processEvents()
+
+            # Streaming telemetry.frame updates hot_reload readout
+            srv.hot_reload_generation = 5
+            srv.hot_reload_rollbacks = 2
+            srv.hot_reload_last_error = "glsl compile fallback"
+            sw.subscribe_check.setChecked(True)
+            self.app.processEvents()
+            sw.poll_notifications()
+            sw.subscribe_check.setChecked(False)
+            self.app.processEvents()
+            self.assertIn("gen=5", sw.hot_reload_telemetry_label.text())
+            self.assertIn("rollbacks=2", sw.hot_reload_telemetry_label.text())
+            self.assertIn("glsl compile fallback", sw.hot_reload_telemetry_label.text())
+
+            # -32001 lockout on weather & spotlight methods
+            srv.original_rules_locked = True
+            self.assertIsNone(sw.trigger_weather_preset("stadium_snow"))
+            self.assertIn("-32001", sw.boss_banner_label.text())
+            self.assertIsNone(sw.spawn_spot_light_preset())
+            self.assertIn("-32001", sw.status_label.text())
+
+            methods = [r["method"] for r in srv.received_requests]
+            self.assertIn("trigger_weather", methods)
+            self.assertIn("spawn_spot_light", methods)
+            self.assertIn("clear_spot_lights", methods)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
 
 
 if __name__ == "__main__":
