@@ -136,6 +136,8 @@ struct OnlineRelayStats {
     std::uint64_t rooms_created = 0u;
     std::uint64_t random_matches_formed = 0u;
     std::uint64_t host_migrations_relayed = 0u;
+    std::uint64_t silent_timeouts_detected = 0u;
+    std::uint64_t reconnects_relayed = 0u;
 };
 static_assert(std::is_trivially_copyable_v<OnlineRelayStats>);
 
@@ -198,6 +200,10 @@ public:
     // Expires idle sessions and rooms whose last activity exceeds idle_timeout_ticks (allocs == 0).
     std::size_t expire_idle_sessions(std::uint64_t now_tick, std::uint64_t idle_timeout_ticks) noexcept;
 
+    // Detects silent seat timeouts (without explicit disconnect_notice), promotes fallback host if
+    // the authority vanished, and broadcasts host_migration / disconnect_notice over UDP (allocs == 0).
+    std::size_t detect_silent_timeouts(std::uint64_t now_tick, std::uint64_t silent_timeout_ticks) noexcept;
+
     bool is_bound() const noexcept { return socket_.is_open(); }
     std::uint16_t bound_port() const noexcept { return socket_.bound_port(); }
     OnlineIpEndpoint local_endpoint() const noexcept { return socket_.local_endpoint(); }
@@ -210,7 +216,9 @@ public:
 private:
     struct RelaySeatSlot {
         bool connected = false;
+        bool allow_reconnect = false;
         OnlineSeat seat = OnlineSeat::unassigned;
+        std::uint32_t reconnect_token = 0u;
         std::uint64_t player_uid = 0u;
         std::uint64_t last_seen_tick = 0u;
         OnlineIpEndpoint endpoint{};
@@ -218,8 +226,10 @@ private:
 
     struct RelaySession {
         bool active = false;
-        std::uint64_t session_id = 0u;
         OnlineSeat authority_seat = OnlineSeat::host;
+        std::uint8_t active_seat_mask = 0u;
+        std::uint32_t migration_epoch = 0u;
+        std::uint64_t session_id = 0u;
         std::uint64_t last_activity_tick = 0u;
         std::array<RelaySeatSlot, kOnlineMaxRoomParticipants> seats{};
     };
@@ -255,5 +265,13 @@ private:
         OnlineIpEndpoint sender,
         std::uint64_t now_tick) noexcept;
 };
+
+// Zero-alloc relay broker JSON telemetry snapshot + std::string convenience wrapper.
+bool export_relay_broker_json(
+    const OnlineUdpRelayBroker& broker,
+    char* out_buf,
+    std::size_t capacity,
+    std::size_t& out_len) noexcept;
+std::string export_relay_broker_json(const OnlineUdpRelayBroker& broker);
 
 } // namespace captain::online

@@ -759,8 +759,10 @@ void OnlineUdpRelayBroker::handle_control_packet(
         if (rr == OnlineRoomRejectReason::none && sess != nullptr) {
             *sess = RelaySession{};
             sess->active = true;
-            sess->session_id = created.session_id;
             sess->authority_seat = OnlineSeat::host;
+            sess->active_seat_mask = created.active_seat_mask;
+            sess->migration_epoch = 0u;
+            sess->session_id = created.session_id;
             sess->last_activity_tick = now_tick;
             sess->seats[0].connected = true;
             sess->seats[0].seat = OnlineSeat::host;
@@ -813,12 +815,15 @@ void OnlineUdpRelayBroker::handle_control_packet(
             bool placed = false;
             if (sess != nullptr) {
                 for (auto& slot : sess->seats) {
-                    if (!slot.connected) {
+                    if (!slot.connected && !slot.allow_reconnect && slot.seat == OnlineSeat::unassigned) {
                         slot.connected = true;
+                        slot.allow_reconnect = false;
                         slot.seat = assigned;
+                        slot.reconnect_token = 0u;
                         slot.player_uid = uid;
                         slot.last_seen_tick = now_tick;
                         slot.endpoint = sender;
+                        sess->active_seat_mask = joined.active_seat_mask;
                         sess->last_activity_tick = now_tick;
                         placed = true;
                         break;
@@ -893,6 +898,45 @@ void OnlineUdpRelayBroker::handle_relay_packet(
         return;
     }
 
+    // Handle reconnect_request authentication: allows a dropped seat with allow_reconnect + matching
+    // reconnect_token to re-bind from a new ephemeral UDP endpoint cleanly.
+    if (dec.header.type == OnlinePacketType::reconnect_request) {
+        OnlineReconnectRequestPayload req{};
+        if (!decode_reconnect_request_payload(dec.payload.data(), dec.header.payload_size, req) ||
+            req.seat != dec.header.sender_seat) {
+            ++stats_.corrupt_rejected;
+            return;
+        }
+        RelaySeatSlot* matched_slot = nullptr;
+        for (auto& slot : sess->seats) {
+            if (slot.seat == req.seat && slot.allow_reconnect &&
+                slot.reconnect_token != 0u && slot.reconnect_token == req.reconnect_token) {
+                matched_slot = &slot;
+                break;
+            }
+        }
+        if (matched_slot == nullptr) {
+            ++stats_.spoofed_rejected;
+            return;
+        }
+        matched_slot->connected = true;
+        matched_slot->allow_reconnect = false;
+        matched_slot->reconnect_token = 0u;
+        matched_slot->endpoint = sender;
+        matched_slot->last_seen_tick = now_tick;
+        sess->last_activity_tick = now_tick;
+        ++stats_.reconnects_relayed;
+
+        for (const auto& dst : sess->seats) {
+            if (dst.connected && dst.endpoint != sender) {
+                if (socket_.send_frame(dst.endpoint, raw_frame)) {
+                    ++stats_.packets_forwarded;
+                }
+            }
+        }
+        return;
+    }
+
     // Strict anti-spoof verification: sender_seat must match registered UDP endpoint in this session.
     RelaySeatSlot* sender_slot = nullptr;
     for (auto& slot : sess->seats) {
@@ -949,9 +993,13 @@ void OnlineUdpRelayBroker::handle_relay_packet(
         for (auto& slot : sess->seats) {
             if (slot.connected && slot.seat == hm.old_host_seat) {
                 slot.connected = false;
+                slot.allow_reconnect = false;
             }
         }
         sess->authority_seat = hm.new_host_seat;
+        if (hm.migration_epoch > sess->migration_epoch) {
+            sess->migration_epoch = hm.migration_epoch;
+        }
         ++stats_.host_migrations_relayed;
     }
 
@@ -966,12 +1014,18 @@ void OnlineUdpRelayBroker::handle_relay_packet(
 
     if (dec.header.type == OnlinePacketType::disconnect_notice) {
         OnlineDisconnectPayload dc{};
-        if (decode_disconnect_payload(dec.payload.data(), dec.header.payload_size, dc) &&
-            dc.allow_reconnect == 0u) {
+        if (decode_disconnect_payload(dec.payload.data(), dec.header.payload_size, dc)) {
             for (auto& slot : sess->seats) {
-                if (slot.connected && slot.seat == dc.seat) {
+                if (slot.seat == dc.seat && slot.connected) {
                     slot.connected = false;
-                    (void)room_dir_.leave_room(sess->session_id, slot.player_uid);
+                    if (dc.allow_reconnect != 0u && dc.reconnect_token != 0u) {
+                        slot.allow_reconnect = true;
+                        slot.reconnect_token = dc.reconnect_token;
+                    } else {
+                        slot.allow_reconnect = false;
+                        slot.reconnect_token = 0u;
+                        (void)room_dir_.leave_room(sess->session_id, slot.player_uid);
+                    }
                 }
             }
         }
@@ -1023,8 +1077,10 @@ std::size_t OnlineUdpRelayBroker::tick_matchmaking_and_notify(std::uint64_t now_
         }
         *sess = RelaySession{};
         sess->active = true;
-        sess->session_id = room.session_id;
         sess->authority_seat = OnlineSeat::host;
+        sess->active_seat_mask = room.active_seat_mask;
+        sess->migration_epoch = 0u;
+        sess->session_id = room.session_id;
         sess->last_activity_tick = now_tick;
 
         for (std::size_t i = 0u; i < room.participant_count; ++i) {
@@ -1075,6 +1131,112 @@ std::size_t OnlineUdpRelayBroker::expire_idle_sessions(
     return expired;
 }
 
+std::size_t OnlineUdpRelayBroker::detect_silent_timeouts(
+    std::uint64_t now_tick,
+    std::uint64_t silent_timeout_ticks) noexcept {
+    std::size_t timed_out_count = 0u;
+    for (auto& sess : sessions_) {
+        if (!sess.active) {
+            continue;
+        }
+        for (auto& slot : sess.seats) {
+            if (!slot.connected || !is_active_player_seat(slot.seat)) {
+                continue;
+            }
+            if (now_tick < slot.last_seen_tick + silent_timeout_ticks) {
+                continue;
+            }
+
+            const OnlineSeat timed_out_seat = slot.seat;
+            slot.connected = false;
+            slot.allow_reconnect = false;
+            slot.reconnect_token = 0u;
+            (void)room_dir_.leave_room(sess.session_id, slot.player_uid);
+            ++stats_.silent_timeouts_detected;
+            ++timed_out_count;
+
+            if (timed_out_seat == sess.authority_seat) {
+                // Elect lowest remaining connected non-spectator seat and broadcast host_migration.
+                std::size_t best_idx = sess.seats.size();
+                for (std::size_t k = 0u; k < sess.seats.size(); ++k) {
+                    const auto& cand = sess.seats[k];
+                    if (cand.connected && is_active_player_seat(cand.seat)) {
+                        if (best_idx == sess.seats.size() ||
+                            static_cast<std::uint8_t>(cand.seat) < static_cast<std::uint8_t>(sess.seats[best_idx].seat)) {
+                            best_idx = k;
+                        }
+                    }
+                }
+                if (best_idx < sess.seats.size()) {
+                    const OnlineSeat new_host = sess.seats[best_idx].seat;
+                    const std::uint64_t new_uid = sess.seats[best_idx].player_uid;
+                    ++sess.migration_epoch;
+                    sess.authority_seat = new_host;
+                    ++stats_.host_migrations_relayed;
+
+                    OnlineHostMigrationPayload hm{};
+                    hm.old_host_seat = timed_out_seat;
+                    hm.new_host_seat = new_host;
+                    hm.active_seat_mask = sess.active_seat_mask;
+                    hm.reason = OnlineDisconnectReason::timeout;
+                    hm.migration_epoch = sess.migration_epoch;
+                    hm.at_frame = 0u;
+                    hm.new_host_uid = new_uid;
+
+                    std::array<std::uint8_t, 32> raw_hm{};
+                    std::uint16_t raw_hm_sz = 0u;
+                    OnlineWireFrame hm_wf{};
+                    if (encode_host_migration_payload(hm, raw_hm.data(), raw_hm.size(), raw_hm_sz) &&
+                        encode_wire_packet(
+                            OnlinePacketType::host_migration,
+                            0u,
+                            new_host,
+                            sess.session_id,
+                            next_tx_seq_++,
+                            raw_hm.data(),
+                            raw_hm_sz,
+                            hm_wf)) {
+                        for (const auto& dst : sess.seats) {
+                            if (dst.connected) {
+                                if (socket_.send_frame(dst.endpoint, hm_wf)) {
+                                    ++stats_.packets_forwarded;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                OnlineDisconnectPayload dc{};
+                dc.seat = timed_out_seat;
+                dc.reason = OnlineDisconnectReason::timeout;
+                dc.allow_reconnect = 0u;
+                std::array<std::uint8_t, 16> raw_dc{};
+                std::uint16_t raw_dc_sz = 0u;
+                OnlineWireFrame dc_wf{};
+                if (encode_disconnect_payload(dc, raw_dc.data(), raw_dc.size(), raw_dc_sz) &&
+                    encode_wire_packet(
+                        OnlinePacketType::disconnect_notice,
+                        0u,
+                        timed_out_seat,
+                        sess.session_id,
+                        next_tx_seq_++,
+                        raw_dc.data(),
+                        raw_dc_sz,
+                        dc_wf)) {
+                    for (const auto& dst : sess.seats) {
+                        if (dst.connected) {
+                            if (socket_.send_frame(dst.endpoint, dc_wf)) {
+                                ++stats_.packets_forwarded;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return timed_out_count;
+}
+
 std::size_t OnlineUdpRelayBroker::active_session_count() const noexcept {
     std::size_t n = 0u;
     for (const auto& s : sessions_) {
@@ -1083,6 +1245,91 @@ std::size_t OnlineUdpRelayBroker::active_session_count() const noexcept {
         }
     }
     return n;
+}
+
+namespace {
+
+bool append_relay_str(char* buf, std::size_t cap, std::size_t& pos, const char* s) noexcept {
+    while (*s != '\0') {
+        if (pos + 1u >= cap) {
+            return false;
+        }
+        buf[pos++] = *s++;
+    }
+    return true;
+}
+
+bool append_relay_u64(char* buf, std::size_t cap, std::size_t& pos, std::uint64_t v) noexcept {
+    char tmp[24]{};
+    std::size_t len = 0u;
+    do {
+        tmp[len++] = static_cast<char>('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0u);
+    if (pos + len + 1u >= cap) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < len; ++i) {
+        buf[pos++] = tmp[len - 1u - i];
+    }
+    return true;
+}
+
+} // namespace
+
+bool export_relay_broker_json(
+    const OnlineUdpRelayBroker& broker,
+    char* out_buf,
+    std::size_t capacity,
+    std::size_t& out_len) noexcept {
+    if (out_buf == nullptr || capacity == 0u) {
+        return false;
+    }
+    const OnlineRelayStats& st = broker.stats();
+    std::size_t pos = 0u;
+    const bool ok =
+        append_relay_str(out_buf, capacity, pos, "{\"bound_port\":") &&
+        append_relay_u64(out_buf, capacity, pos, broker.bound_port()) &&
+        append_relay_str(out_buf, capacity, pos, ",\"active_sessions\":") &&
+        append_relay_u64(out_buf, capacity, pos, broker.active_session_count()) &&
+        append_relay_str(out_buf, capacity, pos, ",\"queue_size\":") &&
+        append_relay_u64(out_buf, capacity, pos, broker.matchmaking_directory().queue_size()) &&
+        append_relay_str(out_buf, capacity, pos, ",\"packets_forwarded\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.packets_forwarded) &&
+        append_relay_str(out_buf, capacity, pos, ",\"spoofed_rejected\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.spoofed_rejected) &&
+        append_relay_str(out_buf, capacity, pos, ",\"corrupt_rejected\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.corrupt_rejected) &&
+        append_relay_str(out_buf, capacity, pos, ",\"idle_sessions_expired\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.idle_sessions_expired) &&
+        append_relay_str(out_buf, capacity, pos, ",\"rooms_created\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.rooms_created) &&
+        append_relay_str(out_buf, capacity, pos, ",\"random_matches_formed\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.random_matches_formed) &&
+        append_relay_str(out_buf, capacity, pos, ",\"host_migrations_relayed\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.host_migrations_relayed) &&
+        append_relay_str(out_buf, capacity, pos, ",\"silent_timeouts_detected\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.silent_timeouts_detected) &&
+        append_relay_str(out_buf, capacity, pos, ",\"reconnects_relayed\":") &&
+        append_relay_u64(out_buf, capacity, pos, st.reconnects_relayed) &&
+        append_relay_str(out_buf, capacity, pos, "}");
+    if (!ok) {
+        out_buf[0] = '\0';
+        out_len = 0u;
+        return false;
+    }
+    out_buf[pos] = '\0';
+    out_len = pos;
+    return true;
+}
+
+std::string export_relay_broker_json(const OnlineUdpRelayBroker& broker) {
+    char buf[768]{};
+    std::size_t len = 0u;
+    if (!export_relay_broker_json(broker, buf, sizeof(buf), len)) {
+        return {};
+    }
+    return std::string(buf, len);
 }
 
 } // namespace captain::online
