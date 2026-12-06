@@ -1329,8 +1329,10 @@ inline bool classic_foundation_has_active_fx(const ClassicHostFoundationRuntime&
         env.desaturate > 0.001f;
     return env_active ||
            ecs.point_lights().size() > 0u ||
+           ecs.spot_lights().size() > 0u ||
            ecs.particles().size() > 0u ||
-           ecs.boss_auras().size() > 0u;
+           ecs.boss_auras().size() > 0u ||
+           ecs.shockwave_rings().size() > 0u;
 }
 
 inline void trigger_classic_foundation_boss_moment_preview(
@@ -1356,8 +1358,10 @@ inline void trigger_classic_foundation_boss_moment_preview(
 
     if (!allow_rebirth_fx || foundation.original_rules_locked()) {
         foundation.ecs().point_lights().clear();
+        foundation.ecs().spot_lights().clear();
         foundation.ecs().particles().clear();
         foundation.ecs().boss_auras().clear();
+        foundation.ecs().shockwave_rings().clear();
         return;
     }
 
@@ -1418,6 +1422,11 @@ inline void clamp_classic_foundation_fx_transforms_to_pitch(
     }
     for (const EntityId e : ecs.point_lights().entities) {
         ensure_in_pitch(e);
+    }
+    for (const EntityId e : ecs.spot_lights().entities) {
+        if (e < kStadiumFloodlightEntityBase || e >= kStadiumFloodlightEntityBase + 100u) {
+            ensure_in_pitch(e);
+        }
     }
 }
 

@@ -124,6 +124,7 @@ struct Options {
     bool pk_shootout_preview=false;
     bool story_cutscene_preview=false;
     bool boss_moment_preview=false;
+    std::optional<StadiumWeatherKind> weather_preview{};
     ClassicFoundationHostConfig foundation{};
 };
 
@@ -336,6 +337,11 @@ Options parse(int argc,char** argv) {
         else if(option=="--preview-cutin-beat" && !result.cutin_preview) {
             result.cutin_preview=parse_classic_duel_cutin_beat(value);
             if(!result.cutin_preview)throw std::invalid_argument("Invalid --preview-cutin-beat value");
+        }
+        else if(option=="--preview-weather" && !result.weather_preview) {
+            StadiumWeatherKind wk=StadiumWeatherKind::clear;
+            if(!parse_stadium_weather_kind(value,wk))throw std::invalid_argument("Invalid --preview-weather value");
+            result.weather_preview=wk;
         }
         else if(option=="--frontend-stage" && !result.frontend_stage) {
             std::uint8_t st=0;
@@ -669,6 +675,7 @@ void sync_telemetry_on_load(Match& match) {
 
 bool open_classic_password_display(Match& match,std::array<std::uint8_t,2> entropy_e1_e2);
 void open_classic_password_entry(Match& match);
+void init_classic_sdl_foundation(Match& match,const Options& options);
 
 void load(Match& match,const Options& options) {
     // Presentation is window-local evidence, never restored from a save.
@@ -864,11 +871,18 @@ void load(Match& match,const Options& options) {
     if(!options.watch && match.mod_manager.has_scripts()) {
         (void)fire_classic_mod_hook(match,agy::ScriptHook::on_kickoff,classic_period_number(match.state,match.flow));
     }
+    init_classic_sdl_foundation(match,options);
+}
+
+void init_classic_sdl_foundation(Match& match,const Options& options) {
     auto fcfg=options.foundation;
     fcfg.canvas_width=options.width;
     fcfg.canvas_height=height;
     fcfg.pixel_format=ClassicPixelFormat::bgra8888;
     fcfg.original_rules_locked=(match.extras.difficulty().id==agy::DifficultyProfileId::original);
+    if(options.render) {
+        fcfg.renderer_mode=ClassicFoundationRendererMode::sw;
+    }
     if(!match.foundation.initialize(fcfg))
         throw std::runtime_error("Cannot initialize Classic SDL host foundation runtime");
     (void)match.foundation.cache_match_content(match.content);
@@ -877,13 +891,20 @@ void load(Match& match,const Options& options) {
         (void)match.foundation.resolve_cached_stage_content(
             match.extras.selected_campaign_stage(),match.content,stage_cached);
     }
+    if(options.mod_pack) {
+        std::string hr_err;
+        (void)match.foundation.attach_mod_pack(*options.mod_pack,hr_err);
+    }
+    const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
     if(options.boss_moment_preview) {
-        const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
         const auto* sreg=match.mod_manager.has_scripts() ? &match.mod_manager.script_registry() : nullptr;
         trigger_classic_foundation_boss_moment_preview(
             match.foundation,match.state,sreg,rebirth_fx,true);
+    } else if(options.weather_preview) {
+        if(match.foundation.trigger_weather_effect(*options.weather_preview,1.0f)) {
+            match.foundation.ecs().step_presentation(0.06f);
+        }
     } else if(!options.watch && match.mod_manager.has_scripts()) {
-        const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
         const auto* sreg=&match.mod_manager.script_registry();
         std::vector<MatchEvent> preview_events{};
         if(options.goal_flash_preview) {
@@ -917,7 +938,12 @@ void sync_classic_sdl_audio(
 }
 
 MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
+    const auto sim_start=Clock::now();
     auto result=step_match(match.state,action,match.content);
+    const auto sim_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-sim_start).count();
+    if(sim_us>0 && match.foundation.is_initialized()) {
+        match.foundation.record_sim_us(static_cast<std::uint64_t>(sim_us));
+    }
     if(!result.unsupported) {
         const bool was_interval=match.flow.stage==ClassicMatchFlowStage::interval;
         const auto prev_stage=match.flow.original.stage;
@@ -5054,13 +5080,71 @@ void apply_sdl_shader_overlay(SDL_Renderer* renderer,int width,int height,const 
     SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_NONE);
 }
 
+template<class T,void(*Destroy)(T*)>
+using SdlPtr=std::unique_ptr<T,decltype(Destroy)>;
+
+struct ClassicSdlGlContext {
+    SdlPtr<SDL_Window,SDL_DestroyWindow> gl_window{nullptr,SDL_DestroyWindow};
+    SDL_GLContext gl_ctx=nullptr;
+
+    ClassicSdlGlContext()=default;
+    ~ClassicSdlGlContext() { reset(); }
+    ClassicSdlGlContext(const ClassicSdlGlContext&)=delete;
+    ClassicSdlGlContext& operator=(const ClassicSdlGlContext&)=delete;
+
+    bool active() const noexcept { return gl_window!=nullptr && gl_ctx!=nullptr; }
+
+    bool make_current() const noexcept {
+        return active() && SDL_GL_MakeCurrent(gl_window.get(),gl_ctx)==0;
+    }
+
+    void reset() noexcept {
+        if(gl_ctx!=nullptr) {
+            SDL_GL_MakeCurrent(nullptr,nullptr);
+            SDL_GL_DeleteContext(gl_ctx);
+            gl_ctx=nullptr;
+        }
+        gl_window.reset();
+    }
+
+    bool try_create(bool hidden=true) noexcept {
+        reset();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
+        SDL_GL_SetAttribute(SDL_GL_RED_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,8);
+        const Uint32 flags=SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
+        gl_window.reset(SDL_CreateWindow("Captain GL 3.3 Core Context",
+                                         SDL_WINDOWPOS_UNDEFINED,SDL_WINDOWPOS_UNDEFINED,
+                                         64,64,flags));
+        if(!gl_window)return false;
+        gl_ctx=SDL_GL_CreateContext(gl_window.get());
+        if(!gl_ctx) {
+            gl_window.reset();
+            return false;
+        }
+        if(SDL_GL_MakeCurrent(gl_window.get(),gl_ctx)!=0) {
+            reset();
+            return false;
+        }
+        return true;
+    }
+};
+
 void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std::string& message,bool recording,
-             ClassicSdlRenderCache& cache) {
+             ClassicSdlRenderCache& cache,const ClassicSdlGlContext* gl_ctx=nullptr) {
     match.presented_placeholder.reset();
     draw(renderer,width,match,paused,message,recording,cache);
     if(match.foundation.is_initialized() &&
        (classic_foundation_has_active_fx(match.foundation) ||
         match.foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+        if(gl_ctx && gl_ctx->active()) {
+            (void)gl_ctx->make_current();
+        }
         auto fx_surface=ClassicRgbaSurface::create(width,height,ClassicPixelFormat::bgra8888);
         if(SDL_RenderReadPixels(renderer,nullptr,SDL_PIXELFORMAT_ARGB8888,fx_surface.data(),fx_surface.stride)==0) {
             const auto vp=classic_sdl_foundation_viewport(width,match);
@@ -5092,9 +5176,6 @@ void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std
     present(renderer,width,match,paused,message,recording,cache);
     cache.reset();
 }
-
-template<class T,void(*Destroy)(T*)>
-using SdlPtr=std::unique_ptr<T,decltype(Destroy)>;
 
 void render_check(const Options& options,const Match& match) {
     SdlPtr<SDL_Surface,SDL_FreeSurface> surface(SDL_CreateRGBSurfaceWithFormat(0,options.width,height,32,SDL_PIXELFORMAT_ARGB8888),SDL_FreeSurface);
@@ -5346,6 +5427,10 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
             if(const auto* sel=mb.selected_entry()) {
                 try {
                     match.mod_manager.load_mod_pack(sel->pack_dir,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
+                    if(match.foundation.is_initialized()) {
+                        std::string hr_err;
+                        (void)match.foundation.attach_mod_pack(sel->pack_dir,hr_err);
+                    }
                     mb.set_status_message(pick_wide(match.language,L"Activated: ",L"\u062A\u0645 \u062A\u0641\u0639\u064A\u0644: ",L"\u6709\u52B9\u5316: ")+match.mod_manager.active_mod_title(match.language));
                     if(match.mod_manager.has_scripts())(void)fire_classic_mod_hook(match,agy::ScriptHook::on_kickoff,classic_period_number(match.state,match.flow));
                     ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
@@ -5353,6 +5438,7 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
             }
         } else if(ex) {
             match.mod_manager=ClassicHostModManager{};match.story=ClassicHostStoryController{};
+            if(match.foundation.is_initialized())match.foundation.hot_reload_watcher().detach();
             (void)match.extras.set_shader_by_name("crisp_pixel");match.mod_hook_banner.reset();match.mod_banner_ticks=0u;
             mb.set_status_message(pick_wide(match.language,L"Mod cleared (Classic)",L"\u062A\u0645\u062A \u0625\u0632\u0627\u0644\u0629 \u0627\u0644\u0625\u0636\u0627\u0641\u0629 (\u0643\u0644\u0627\u0633\u064A\u0643\u064A)",L"MOD\u3092\u89E3\u9664\u3057\u307E\u3057\u305F"));
             ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer);
@@ -5447,6 +5533,16 @@ int play(const Options& options,Match& match) {
     SDL_Rect available{};
     if(SDL_GetDisplayUsableBounds(0,&available)==0)size=fit_match_display(size,{available.w,available.h});
     const auto replay=match.playback ? &*match.playback : nullptr;
+    ClassicSdlGlContext gl_ctx{};
+    if(!options.render &&
+       (options.foundation.renderer_mode==ClassicFoundationRendererMode::gl ||
+        options.foundation.renderer_mode==ClassicFoundationRendererMode::auto_select) &&
+       match.foundation.active_backend_kind()!=RenderBackendKind::opengl_33_core) {
+        if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+            match.foundation.shutdown();
+            init_classic_sdl_foundation(match,options);
+        }
+    }
     SdlPtr<SDL_Window,SDL_DestroyWindow> window(SDL_CreateWindow(replay ? "Classic Replay" : "Classic development match",SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,size.width,size.height,SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI),SDL_DestroyWindow);
     if(!window)throw std::runtime_error(SDL_GetError());
@@ -5496,6 +5592,7 @@ int play(const Options& options,Match& match) {
     std::uint16_t sdl_btn_nav=0u,sdl_stick_nav=0u;
     ClassicNmiFrameAccumulator nmi_timing{};
     nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+    auto last_frame_ts=Clock::now();
     while(input.running) {
         SDL_Event event;
         input.begin_event_batch();
@@ -5949,6 +6046,10 @@ int play(const Options& options,Match& match) {
                             try {
                                 match.mod_manager.load_mod_pack(
                                     sel->pack_dir,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
+                                if(match.foundation.is_initialized()) {
+                                    std::string hr_err;
+                                    (void)match.foundation.attach_mod_pack(sel->pack_dir,hr_err);
+                                }
                                 mb.set_status_message(
                                     pick_wide(match.language,L"Activated: ",L"\u062A\u0645 \u062A\u0641\u0639\u064A\u0644: ",L"\u6709\u52B9\u5316: ")+
                                     match.mod_manager.active_mod_title(match.language));
@@ -5967,6 +6068,7 @@ int play(const Options& options,Match& match) {
                               scancode==SDL_SCANCODE_DELETE || scancode==SDL_SCANCODE_BACKSPACE) {
                         match.mod_manager=ClassicHostModManager{};
                         match.story=ClassicHostStoryController{};
+                        if(match.foundation.is_initialized())match.foundation.hot_reload_watcher().detach();
                         (void)match.extras.set_shader_by_name("crisp_pixel");
                         match.mod_hook_banner.reset();
                         match.mod_banner_ticks=0u;
@@ -6170,6 +6272,12 @@ int play(const Options& options,Match& match) {
             clamp_classic_foundation_fx_transforms_to_pitch(match.foundation,match.state,rebirth_fx);
             redraw=true;
         }
+        {
+            const auto hr=match.foundation.poll_hot_reload_steady(false);
+            if(hr.ok && hr.reloaded) {
+                redraw=true;
+            }
+        }
         if(!replay && paced.nmi_frames>0u && rebirth_fx &&
            classic_foundation_has_active_fx(match.foundation)) {
             match.foundation.ecs().step_presentation(static_cast<float>(paced.nmi_frames)/60.0f);
@@ -6302,28 +6410,47 @@ int play(const Options& options,Match& match) {
             for(unsigned f=0;f<paced.nmi_frames;++f)match.extras.tick_event_toast();
             if(!match.extras.event_toast_active())redraw=true;
         }
-        if(!replay && !match.no_audio) {
-            sync_classic_sdl_audio(match,match.view_state(),std::nullopt);
-        }
-        if(audio_device!=0 && !match.audio_mixer.is_headless_silent() && !match.audio_mixer.is_muted()) {
-            const Uint32 target_bytes=4096u*2u*sizeof(std::int16_t);
-            const Uint32 queued=SDL_GetQueuedAudioSize(audio_device);
-            if(queued<target_bytes) {
-                const std::size_t need_frames=std::min<std::size_t>(2048u,(target_bytes-queued)/(2u*sizeof(std::int16_t)));
-                if(need_frames>=256u) {
-                    audio_pcm.resize(need_frames*2u);
-                    match.host_audio.render_frames(match.audio_mixer,audio_pcm.data(),need_frames);
-                    SDL_QueueAudio(audio_device,audio_pcm.data(),static_cast<Uint32>(audio_pcm.size()*sizeof(std::int16_t)));
+        {
+            const auto audio_start=Clock::now();
+            if(!replay && !match.no_audio) {
+                sync_classic_sdl_audio(match,match.view_state(),std::nullopt);
+            }
+            if(audio_device!=0 && !match.audio_mixer.is_headless_silent() && !match.audio_mixer.is_muted()) {
+                const Uint32 target_bytes=4096u*2u*sizeof(std::int16_t);
+                const Uint32 queued=SDL_GetQueuedAudioSize(audio_device);
+                if(queued<target_bytes) {
+                    const std::size_t need_frames=std::min<std::size_t>(2048u,(target_bytes-queued)/(2u*sizeof(std::int16_t)));
+                    if(need_frames>=256u) {
+                        audio_pcm.resize(need_frames*2u);
+                        match.host_audio.render_frames(match.audio_mixer,audio_pcm.data(),need_frames);
+                        SDL_QueueAudio(audio_device,audio_pcm.data(),static_cast<Uint32>(audio_pcm.size()*sizeof(std::int16_t)));
+                    }
                 }
             }
+            const auto audio_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-audio_start).count();
+            if(audio_us>0)match.foundation.record_audio_us(static_cast<std::uint64_t>(audio_us));
         }
         if(redraw) {
-            present(renderer.get(),options.width,match,input.paused,message,recording.has_value(),ui_cache);
+            const auto render_start=Clock::now();
+            present(renderer.get(),options.width,match,input.paused,message,recording.has_value(),ui_cache,&gl_ctx);
+            const auto render_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-render_start).count();
+            if(render_us>0)match.foundation.record_render_us(static_cast<std::uint64_t>(render_us));
             redraw=false;
         }
-        match.foundation.end_frame(60.0);
+        const auto frame_now=Clock::now();
+        const auto frame_dt_us=std::chrono::duration_cast<std::chrono::microseconds>(frame_now-last_frame_ts).count();
+        last_frame_ts=frame_now;
+        const double measured_fps=frame_dt_us>0
+            ? std::clamp(1000000.0/static_cast<double>(frame_dt_us),1.0,240.0)
+            : 60.0;
+        match.foundation.end_frame(measured_fps);
         SDL_Delay(2);
     }
+    if(gl_ctx.active()) {
+        (void)gl_ctx.make_current();
+        match.foundation.shutdown();
+    }
+    gl_ctx.reset();
     ui_cache.reset();
     if(recording)recording->save("end.cmjmatch",match.state);
     return 0;

@@ -406,6 +406,8 @@ struct App {
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
  bool foundation_boss_preview=false;
+ std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
+ std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
  unsigned mod_banner_ticks=0u;
  ClassicAudioMixer audio_mixer{};
@@ -2597,6 +2599,11 @@ bool activate_classic_mod_pack_from_browser(App& app,const std::filesystem::path
  const auto lang=app.classic_language;
  try {
   app.mod_manager.load_mod_pack(dir,app.story,app.audio_mixer,app.extras,app.sprite_renderer);
+  app.foundation_mod_pack_path=dir;
+  if(app.foundation.is_initialized()) {
+   std::string hr_err;
+   (void)app.foundation.attach_mod_pack(dir,hr_err);
+  }
   app.extras.mutable_mod_browser().set_status_message(
    std::wstring(classic_pick(lang,L"Activated: ",L"\u062A\u0645 \u062A\u0641\u0639\u064A\u0644: ",L"\u6709\u52B9\u5316: "))+
    app.mod_manager.active_mod_title(lang));
@@ -2615,6 +2622,8 @@ void clear_classic_mod_pack_from_browser(App& app) {
  const auto lang=app.classic_language;
  app.mod_manager=ClassicHostModManager{};
  app.story=ClassicHostStoryController{};
+ app.foundation_mod_pack_path.reset();
+ if(app.foundation.is_initialized())app.foundation.hot_reload_watcher().detach();
  (void)app.extras.set_shader_by_name("crisp_pixel");
  app.mod_hook_banner.reset();
  app.mod_banner_ticks=0u;
@@ -4740,7 +4749,13 @@ void advance_classic(App& app) {
  std::string reason,detail;
  try {
   const auto input=client_input(app.state,keys.held,keys.pressed,placeholder_shown);
+  const auto sim_start=std::chrono::steady_clock::now();
   auto result=std::make_unique<MatchStepResult>(step_match(app.state,input,app.content));
+  const auto sim_us=std::chrono::duration_cast<std::chrono::microseconds>(
+   std::chrono::steady_clock::now()-sim_start).count();
+  if(sim_us>0 && app.foundation.is_initialized()) {
+   app.foundation.record_sim_us(static_cast<std::uint64_t>(sim_us));
+  }
   if(result->unsupported) {
    reason="Unsupported: "+std::string(capability_name(*result->unsupported))+" at phase "+
           std::to_string(static_cast<unsigned>(app.state.session.phase));
@@ -6271,22 +6286,43 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   }
   struct FoundationTimerScope {
    ClassicHostFoundationRuntime* rt=nullptr;
+   App* app_ptr=nullptr;
    bool active=false;
-   explicit FoundationTimerScope(ClassicHostFoundationRuntime* r,bool enable) noexcept
-    : rt(r),active(enable && r!=nullptr && r->is_initialized()) {
+   explicit FoundationTimerScope(ClassicHostFoundationRuntime* r,App* a,bool enable) noexcept
+    : rt(r),app_ptr(a),active(enable && r!=nullptr && r->is_initialized()) {
     if(active)rt->begin_frame();
    }
    ~FoundationTimerScope() {
-    if(active)rt->end_frame(60.0);
+    if(active) {
+     if(app_ptr->pending_render_us>0u) {
+      rt->record_render_us(app_ptr->pending_render_us);
+      app_ptr->pending_render_us=0u;
+     }
+     const auto now=std::chrono::steady_clock::now();
+     double measured_fps=60.0;
+     if(app_ptr->last_foundation_frame_ts.time_since_epoch().count()>0) {
+      const auto dt_us=std::chrono::duration_cast<std::chrono::microseconds>(
+       now-app_ptr->last_foundation_frame_ts).count();
+      if(dt_us>0)measured_fps=std::clamp(1000000.0/static_cast<double>(dt_us),1.0,240.0);
+     }
+     app_ptr->last_foundation_frame_ts=now;
+     rt->end_frame(measured_fps);
+    }
    }
   };
   FoundationTimerScope foundation_scope(
-   &app->foundation,!app->practice && !app->practice_setup && !app->playback && !app->classic_playback);
+   &app->foundation,app,!app->practice && !app->practice_setup && !app->playback && !app->classic_playback);
   bool foundation_ticked=false;
   if(foundation_scope.active) {
    const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
    app->foundation.set_original_rules_locked(!rebirth_fx);
    foundation_ticked=app->foundation.poll_supervisory()>0u;
+   {
+    const auto hr=app->foundation.poll_hot_reload_steady(false);
+    if(hr.ok && hr.reloaded) {
+     foundation_ticked=true;
+    }
+   }
    if(foundation_ticked) {
     clamp_classic_foundation_fx_transforms_to_pitch(app->foundation,app->state,rebirth_fx);
    }
@@ -6399,8 +6435,16 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
         if(app->story.active())break;
        }
       }
-      sync_classic_win32_audio(*app,app->last_pass);
-      app->wave_out.pump(app->audio_mixer,&app->host_audio);
+      {
+       const auto audio_start=std::chrono::steady_clock::now();
+       sync_classic_win32_audio(*app,app->last_pass);
+       app->wave_out.pump(app->audio_mixer,&app->host_audio);
+       const auto audio_us=std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now()-audio_start).count();
+       if(audio_us>0 && app->foundation.is_initialized()) {
+        app->foundation.record_audio_us(static_cast<std::uint64_t>(audio_us));
+       }
+      }
       if(!paced.logic_steps && !cutin_ticked && !foundation_ticked && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
      }
     }
@@ -6417,6 +6461,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   const auto update_kind=update ? GetUpdateRgn(window,update,FALSE) : ERROR;
   PAINTSTRUCT paint{};const auto screen=BeginPaint(window,&paint);RECT client{};GetClientRect(window,&client);
   const int w=client.right,h=client.bottom;if(w>0 && h>0){
+   const auto paint_start=std::chrono::steady_clock::now();
    const auto memory=app->backbuffer_cache.ensure_backbuffer(screen,w,h);
    if(memory) {
     fill(memory,0,0,w,h,RGB(0,0,0));
@@ -6468,6 +6513,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     const bool painted=BitBlt(screen,0,0,w,h,memory,0,0,SRCCOPY)!=0;
     if(have_banner && painted && paint_covers_banner(screen,update,banner_pixels))
      app->painted_placeholder_sequence=app->state.last_sequence;
+    const auto paint_us=std::chrono::duration_cast<std::chrono::microseconds>(
+     std::chrono::steady_clock::now()-paint_start).count();
+    if(paint_us>0)app->pending_render_us+=static_cast<std::uint64_t>(paint_us);
    }
   }EndPaint(window,&paint);
   if(update)DeleteObject(update);
@@ -6797,6 +6845,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--preview-boss-moment" && !app->foundation_boss_preview)app->foundation_boss_preview=true;
+   else if(option==L"--preview-weather" && i<argc && !app->foundation_weather_preview) {
+    const auto w_utf8=narrow_ascii(argv[i++]);
+    StadiumWeatherKind wk=StadiumWeatherKind::clear;
+    if(!parse_stadium_weather_kind(w_utf8,wk))throw std::invalid_argument("Invalid --preview-weather value");
+    app->foundation_weather_preview=wk;
+   }
    else if(option==L"--supervisory-port" || option.rfind(L"--supervisory-port=",0)==0u) {
     std::vector<std::string> ftoks{narrow_ascii(option.c_str())};
     if(option==L"--supervisory-port") {
@@ -6880,7 +6934,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    if(*frontend_stage_arg<1u || *frontend_stage_arg>34u)throw std::invalid_argument("Frontend stage must be 1..34");
    app->extras.set_selected_campaign_stage(static_cast<std::uint8_t>(*frontend_stage_arg-1u));
   }
-  if(mod_pack_path)app->mod_manager.load_mod_pack(std::filesystem::path(mod_pack_path),app->story,app->audio_mixer,app->extras,app->sprite_renderer);
+  if(mod_pack_path) {
+   app->foundation_mod_pack_path=std::filesystem::path(mod_pack_path);
+   app->mod_manager.load_mod_pack(*app->foundation_mod_pack_path,app->story,app->audio_mixer,app->extras,app->sprite_renderer);
+  }
   if(launch_frontend || launch_frontend_preview)app->extras.enable_frontend_shell(app->classic_language);
   if(record_directory && render_output)throw std::invalid_argument("Choose a recording or a render check");
   if(watch && record_directory)throw std::invalid_argument("Classic replay uses the existing recording directory");
@@ -7014,11 +7071,19 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    (void)app->foundation.resolve_cached_stage_content(
     app->extras.selected_campaign_stage(),app->content,stage_cached);
   }
+  if(app->foundation_mod_pack_path) {
+   std::string hr_err;
+   (void)app->foundation.attach_mod_pack(*app->foundation_mod_pack_path,hr_err);
+  }
   if(app->foundation_boss_preview) {
    const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
    trigger_classic_foundation_boss_moment_preview(
     app->foundation,app->state,classic_foundation_script_registry(*app),
     rebirth_fx,true);
+  } else if(app->foundation_weather_preview) {
+   if(app->foundation.trigger_weather_effect(*app->foundation_weather_preview,1.0f)) {
+    app->foundation.ecs().step_presentation(0.06f);
+   }
   } else if(!watch && app->mod_manager.has_scripts()) {
    const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
    const auto* sreg=classic_foundation_script_registry(*app);

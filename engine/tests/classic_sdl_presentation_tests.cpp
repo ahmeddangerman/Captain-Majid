@@ -1010,6 +1010,125 @@ void check_wave_b_duel_cutin_tactical_and_fx_rendering(
     require(any_pixel_color(surface,14,130,480,420,SDL_Color{196,238,230,255}),
             "SDL Wave B net ripple arc did not mirror to left side in AR(RTL) goal");
 }
+
+void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. Verify --preview-weather CLI parsing & Original lockout vs Rebirth SpotLight2D activation.
+    {
+        const std::string pack_s=options.pack.u8string();
+        const std::string res_s=options.resume->u8string();
+        std::array<std::string,8> args_orig{
+            "captain-classic-sdl",pack_s,"--resume",res_s,
+            "--preview-weather","night_championship","--renderer=sw","--no-audio"
+        };
+        std::vector<char*> argv_orig;
+        for(auto& s:args_orig)argv_orig.push_back(s.data());
+        const auto orig_opts=parse(static_cast<int>(argv_orig.size()),argv_orig.data());
+        require(orig_opts.weather_preview.has_value() &&
+                *orig_opts.weather_preview==StadiumWeatherKind::night_championship,
+                "--preview-weather CLI flag failed to parse night_championship");
+        auto orig_m=std::make_unique<Match>();
+        load(*orig_m,orig_opts);
+        require(orig_m->foundation.ecs().spot_lights().size()==0u &&
+                !classic_foundation_has_active_fx(orig_m->foundation),
+                "Night championship weather must stay locked out in Classic Original");
+    }
+
+    // 2. Test ClassicSdlGlContext + OpenGl33RenderBackend (real GPU when non-dummy SDL driver,
+    //    plus deterministic fallback under SDL_VIDEODRIVER=dummy).
+    {
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        gl_opts.weather_preview=StadiumWeatherKind::night_championship;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+
+        ClassicSdlGlContext gl_ctx{};
+        const bool gl_created=gl_ctx.try_create(true);
+        if(gl_created) {
+            require(gl_ctx.make_current(),"Failed to make SDL OpenGL 3.3 Core context current");
+            auto gl_match=std::make_unique<Match>();
+            load(*gl_match,gl_opts);
+            const auto caps=gl_match->foundation.backend_capabilities();
+            require(gl_match->foundation.active_backend_kind()==RenderBackendKind::opengl_33_core &&
+                    caps.gl_33_context_available && !caps.fell_back_to_software,
+                    "SDL OpenGL 3.3 Core context did not activate OpenGl33RenderBackend");
+            require(gl_match->foundation.ecs().spot_lights().size()>=4u &&
+                    classic_foundation_has_active_fx(gl_match->foundation),
+                    "night_championship did not spawn SpotLight2D floodlights");
+
+            ClassicSdlRenderCache cache{};
+            gl_match->foundation.begin_frame();
+            present(renderer,960,*gl_match,false,{},false,cache,&gl_ctx);
+            gl_match->foundation.end_frame(60.0);
+            cache.reset();
+            require(gl_match->foundation.profiler_snapshot().render_us>0u,
+                    "GL33 render pass did not record non-zero render_us");
+            std::cout<<"[GPU_GL33_PASS] SDL2 "<<caps.diagnostic<<"\n";
+            require(gl_ctx.make_current(),"Lost SDL GL context before shutdown");
+            gl_match->foundation.shutdown();
+            gl_ctx.reset();
+        } else {
+            // Verify graceful software fallback when SDL_VIDEODRIVER=dummy rejects SDL_WINDOW_OPENGL.
+            auto fb_match=std::make_unique<Match>();
+            load(*fb_match,gl_opts);
+            const auto caps=fb_match->foundation.backend_capabilities();
+            require(fb_match->foundation.active_backend_kind()==RenderBackendKind::software_reference &&
+                    caps.fell_back_to_software,
+                    "Expected clean software fallback when SDL_WINDOW_OPENGL context is unavailable");
+            require(fb_match->foundation.ecs().spot_lights().size()>=4u &&
+                    classic_foundation_has_active_fx(fb_match->foundation),
+                    "night_championship fallback did not spawn SpotLight2D floodlights");
+            present(renderer,960,*fb_match,false,{},false);
+            require(any_pixel_color(surface,30,150,580,450,SDL_Color{28,112,48,255}) ||
+                    !any_pixel_color(surface,30,150,580,450,SDL_Color{0,0,0,255}),
+                    "Fallback software SpotLight2D frame did not render");
+            std::cout<<"[GPU_GL33_SKIP] SDL video driver lacks OpenGL 3.3 context; software fallback verified\n";
+        }
+    }
+
+    // 3. HotReloadWatcher + FrameProfiler end-to-end host wiring.
+    {
+        const fs::path hr_dir=fs::temp_directory_path()/"captain_sdl_wavec_hotreload";
+        std::error_code ec;
+        fs::remove_all(hr_dir,ec);
+        fs::create_directories(hr_dir,ec);
+        {
+            std::ofstream mf(hr_dir/"manifest.json",std::ios::binary);
+            mf<<"{\"schema_version\":1,\"pack_id\":\"wavec.sdl.hr\",\"version\":\"1.0.0\","
+                "\"title\":{\"en\":\"Wave C HR\",\"ar\":\"\\u0627\\u062e\\u062a\\u0628\\u0627\\u0631\",\"ja\":\"\\u30c6\\u30b9\\u30c8\"},"
+                "\"author\":\"qa\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+                "\"layers\":{\"shader\":\"shader_preset.json\"}}";
+        }
+        {
+            std::ofstream sf(hr_dir/"shader_preset.json",std::ios::binary);
+            sf<<"{\"id\":\"crt_scanlines\",\"name\":\"test_crt\",\"scanline_strength\":0.05,"
+                "\"mask_strength\":0.0,\"warmth\":0.05}";
+        }
+        Options hr_opts=options;
+        hr_opts.difficulty="story";
+        hr_opts.mod_pack=hr_dir;
+        auto hr_match=std::make_unique<Match>();
+        load(*hr_match,hr_opts);
+        require(hr_match->foundation.hot_reload_watcher().is_attached(),
+                "SDL host did not attach HotReloadWatcher for --mod-pack");
+
+        hr_match->foundation.begin_frame();
+        MatchInput neutral{};
+        neutral.kind=MatchInputKind::tick;
+        neutral.sequence=hr_match->state.last_sequence+1u;
+        const auto step_res=apply_live_step(*hr_match,neutral);
+        sync_classic_sdl_audio(*hr_match,hr_match->state,step_res.pass_outcome);
+        hr_match->foundation.record_audio_us(120u);
+        hr_match->foundation.record_render_us(450u);
+        (void)hr_match->foundation.poll_hot_reload_steady(true);
+        hr_match->foundation.end_frame(60.0);
+
+        const auto snap=hr_match->foundation.profiler_snapshot();
+        require(snap.audio_us>=120u && snap.render_us>=450u && snap.frame_total_us>0u,
+                "SDL Wave C FrameProfiler did not record audio/render/total frame microseconds");
+        fs::remove_all(hr_dir,ec);
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -1087,6 +1206,7 @@ int main(int argc,char** argv) {
         check_foundation_host_cli_lockout_and_boss_preview(renderer.get(),surface.get(),options);
         check_procedural_chiptune_and_host_audio_wiring(options);
         check_wave_b_duel_cutin_tactical_and_fx_rendering(renderer.get(),surface.get(),options);
+        check_wave_c_opengl33_spotlight_hotreload_and_profiler(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

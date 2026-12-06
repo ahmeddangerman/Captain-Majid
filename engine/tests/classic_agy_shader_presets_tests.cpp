@@ -4816,6 +4816,64 @@ void test_wave_b_duel_cutin_juice_tactical_cards_and_layout() {
     }
 }
 
+void test_wave_c_foundation_spotlight_shockwave_hotreload_and_profiler() {
+    ++g_groups;
+
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 320;
+    cfg.canvas_height = 240;
+    CHECK(rt.initialize(cfg));
+    CHECK(!captain::classic_foundation_has_active_fx(rt));
+
+    // 1. Standalone SpotLight2D triggers classic_foundation_has_active_fx.
+    captain::SpotLight2D fl{};
+    fl.offset_x = 128.0f;
+    fl.offset_y = 40.0f;
+    fl.range = 180.0f;
+    fl.intensity = 1.1f;
+    rt.ecs().transforms().upsert(captain::kStadiumFloodlightEntityBase, captain::Transform2D{24.0f, 32.0f, 1.0f, 1.0f, 0.0f, 30u});
+    rt.ecs().spot_lights().upsert(captain::kStadiumFloodlightEntityBase, fl);
+    CHECK(captain::classic_foundation_has_active_fx(rt));
+
+    // Clamp preserves stadium floodlights (>= kStadiumFloodlightEntityBase) while clamping dynamic spot lights.
+    rt.ecs().transforms().upsert(captain::kDynamicFxEntityBase, captain::Transform2D{5.0f, 5.0f, 1.0f, 1.0f, 0.0f, 20u});
+    rt.ecs().spot_lights().upsert(captain::kDynamicFxEntityBase, fl);
+    auto st = make_valid_state(40u, 0u, 0u, 0u, 100u);
+    st.session.current.field.ball_x = 128u;
+    st.session.current.field.ball_y = 120u;
+    captain::clamp_classic_foundation_fx_transforms_to_pitch(rt, st, true);
+    const auto fl_tx = rt.ecs().transforms().read(captain::kStadiumFloodlightEntityBase);
+    const auto dyn_tx = rt.ecs().transforms().read(captain::kDynamicFxEntityBase);
+    CHECK(fl_tx.has_value() && fl_tx->x == 24.0f && fl_tx->y == 32.0f);
+    CHECK(dyn_tx.has_value() && dyn_tx->x == 128.0f && dyn_tx->y == 120.0f);
+
+    // 2. Standalone ShockwaveRing triggers classic_foundation_has_active_fx.
+    rt.ecs().spot_lights().clear();
+    CHECK(!captain::classic_foundation_has_active_fx(rt));
+    rt.ecs().spawn_shockwave_ring(128.0f, 120.0f, 6.0f, 32.0f, 0.4f, 0xFFD700FFu, 2.0f, true);
+    CHECK(captain::classic_foundation_has_active_fx(rt));
+
+    // 3. Original rules lockout clears SpotLight2D & ShockwaveRing.
+    captain::trigger_classic_foundation_boss_moment_preview(rt, st, nullptr, false, true);
+    CHECK(rt.original_rules_locked());
+    CHECK(rt.ecs().spot_lights().size() == 0u && rt.ecs().shockwave_rings().size() == 0u);
+    CHECK(!captain::classic_foundation_has_active_fx(rt));
+
+    // 4. FrameProfiler phase aggregation.
+    rt.begin_frame();
+    rt.record_sim_us(150u);
+    rt.record_ecs_us(90u);
+    rt.record_render_us(420u);
+    rt.record_audio_us(80u);
+    rt.end_frame(59.94);
+    const auto ps = rt.profiler_snapshot();
+    CHECK(ps.sim_us == 150u && ps.ecs_us == 90u && ps.render_us == 420u && ps.audio_us == 80u);
+    CHECK(ps.frame_total_us >= 740u);
+    CHECK(rt.current_telemetry_snapshot().fps > 59.0 && rt.current_telemetry_snapshot().fps < 61.0);
+}
+
 } // namespace
 
 int main() {
@@ -4875,6 +4933,7 @@ int main() {
         test_foundation_host_boss_moment_and_lockout();
         test_procedural_chiptune_synth_and_host_audio_engine();
         test_wave_b_duel_cutin_juice_tactical_cards_and_layout();
+        test_wave_c_foundation_spotlight_shockwave_hotreload_and_profiler();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
