@@ -435,7 +435,19 @@ def verify_penalty_rules(
     return f"{order_proc.stdout.strip()} | {round_proc.stdout.strip()}"
 
 
+def resolve_analysis_dir(repo_root: pathlib.Path) -> pathlib.Path:
+    sibling = repo_root.parent / "Captain-Majid-analysis"
+    if (sibling / "Japanese-base-md5-77012436.nes").is_file():
+        return sibling
+    if os.name == "nt":
+        win_default = pathlib.Path("F:/Captain-Majid-analysis")
+        if (win_default / "Japanese-base-md5-77012436.nes").is_file():
+            return win_default
+    return sibling
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    analysis_dir = resolve_analysis_dir(ROOT)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--build-dir",
@@ -446,13 +458,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--rom",
         type=pathlib.Path,
-        default=ROOT.parent / "Captain-Majid-analysis" / "Japanese-base-md5-77012436.nes",
+        default=analysis_dir / "Japanese-base-md5-77012436.nes",
         help="Path to approved Japanese ROM in ../Captain-Majid-analysis",
     )
     parser.add_argument(
         "--pack",
         type=pathlib.Path,
-        default=ROOT.parent / "Captain-Majid-analysis" / "field-ai-pipe-20261204.cmjpack",
+        default=analysis_dir / "field-ai-pipe-20261204.cmjpack",
         help="Path to CMJSHOT| pack in ../Captain-Majid-analysis",
     )
     args = parser.parse_args(argv)

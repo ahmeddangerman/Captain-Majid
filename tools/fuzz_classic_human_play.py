@@ -900,7 +900,21 @@ void apply_halftime_tactics_and_subs(
         // Swap two active outfield slots (1..10) on all stages/acts
         const std::uint8_t slot_a = static_cast<std::uint8_t>(1u + (step_seed % 5u));
         const std::uint8_t slot_b = static_cast<std::uint8_t>(6u + ((step_seed >> 2u) % 5u));
+        const auto pre_a = rt.session.current.field.roster[slot_a];
+        const auto pre_b = rt.session.current.field.roster[slot_b];
+        const auto pre_gk = rt.session.current.field.roster[0];
         rt.session.current.field = swap_classic_active_outfield_slots(rt.session.current.field, slot_a, slot_b, false);
+        if (rt.session.current.field.roster[slot_a].type != pre_b.type ||
+            rt.session.current.field.roster[slot_a].stamina != pre_b.stamina ||
+            rt.session.current.field.roster[slot_a].level != pre_b.level ||
+            rt.session.current.field.roster[slot_b].type != pre_a.type ||
+            rt.session.current.field.roster[slot_b].stamina != pre_a.stamina ||
+            rt.session.current.field.roster[slot_b].level != pre_a.level ||
+            rt.session.current.field.roster[0].type != pre_gk.type ||
+            rt.session.current.field.roster[0].stamina != pre_gk.stamina) {
+            ++exceptions["SUB_SWAP_invariant_mismatch"];
+            return;
+        }
         ++totals.slot_swaps_applied;
 
         // Apply up to 3 bench substitutions when campaign == 2 (stages 17..34)
@@ -916,7 +930,20 @@ void apply_halftime_tactics_and_subs(
             for (std::size_t b = 0; b < 8u; ++b) {
                 const std::uint8_t active_slot = static_cast<std::uint8_t>(1u + (b % 10u));
                 if (is_classic_bench_slot_eligible(bench, active_slot, b)) {
+                    const auto before_used = bench.substitutions_used;
+                    const auto gk_before = rt.session.current.field.roster[0];
                     const auto sub = substitute_classic_bench_player(rt.session.current.field, bench, active_slot, b);
+                    if (sub.field.roster[active_slot].type != sub.incoming_type ||
+                        sub.field.roster[active_slot].stamina != sub.incoming_stamina ||
+                        sub.bench.slots[b].type != sub.outgoing_type ||
+                        sub.bench.slots[b].stamina != sub.outgoing_stamina ||
+                        sub.bench.substitutions_used != static_cast<std::uint8_t>(before_used + 1u) ||
+                        sub.bench.substitutions_used > 3u ||
+                        sub.field.roster[0].type != gk_before.type ||
+                        sub.field.roster[0].stamina != gk_before.stamina) {
+                        ++exceptions["SUB_BENCH_outfield_invariant_mismatch"];
+                        return;
+                    }
                     rt.session.current.field = sub.field;
                     bench = sub.bench;
                     ++totals.subs_applied;
@@ -926,6 +953,12 @@ void apply_halftime_tactics_and_subs(
             // Also test GK bench sub on policies 10 & 11
             if ((policy == 10 || policy == 11) && is_classic_bench_slot_eligible(bench, 0u, 8u)) {
                 const auto sub = substitute_classic_bench_player(rt.session.current.field, bench, 0u, 8u);
+                if (sub.field.roster[0].type != sub.incoming_type ||
+                    sub.field.roster[0].stamina != sub.incoming_stamina ||
+                    sub.bench.substitutions_used > 3u) {
+                    ++exceptions["SUB_BENCH_gk_invariant_mismatch"];
+                    return;
+                }
                 rt.session.current.field = sub.field;
                 bench = sub.bench;
                 ++totals.subs_applied;
@@ -1314,6 +1347,36 @@ void run_single_episode(
                 break;
             }
             *rt = std::move(step_res->state);
+            if (rt->session.special_move_context && rt->session.special_move_context->menu) {
+                const auto& menu = *rt->session.special_move_context->menu;
+                if (menu.actor_slot > 21u ||
+                    (rt->session.current.field.roster[menu.actor_slot].stamina & 0x8000u) != 0u) {
+                    ++exceptions["SPECIAL_MENU_stamina_underflow"];
+                    break;
+                }
+            }
+            if (rt->session.boundary_restart &&
+                (rt->session.phase == FieldSessionPhase::restart_taker_poll ||
+                 rt->session.phase == FieldSessionPhase::restart_target_poll) &&
+                rt->session.boundary_restart->caller != BoundaryRestartCaller::keeper_outlet) {
+                const auto side = rt->session.current.field.side;
+                const auto owner = rt->session.current.field.ball_owner;
+                if ((side == 0u && (owner == 0u || owner > 10u)) ||
+                    (side == 11u && (owner < 12u || owner > 21u))) {
+                    ++exceptions["RESTART_taker_invalid_owner"];
+                    break;
+                }
+            }
+            if (rt->session.original_penalty && rt->session.original_penalty->order_known_mask == 0x3FFu) {
+                std::uint16_t seen = 0u;
+                for (const auto id : rt->session.original_penalty->order431) {
+                    if (id < 1u || id > 10u || (seen & (1u << id)) != 0u) {
+                        ++exceptions["PK_order431_invariant_violation"];
+                        break;
+                    }
+                    seen = static_cast<std::uint16_t>(seen | (1u << id));
+                }
+            }
             if (rt->session.score) {
                 if (rt->session.score->left_goals > prev_home_goals ||
                     rt->session.score->right_goals > prev_away_goals) {
@@ -1465,6 +1528,11 @@ void run_full_campaign_progression(
             if (rt->session.phase == FieldSessionPhase::match_result_pending) {
                 ++totals.fulltimes;
                 ++totals.episodes_fulltime;
+                const auto pre_xp = rt->session.experience ? rt->session.experience->totals : std::array<std::uint16_t, 11>{};
+                std::array<std::uint8_t, 11> pre_lvls{};
+                for (std::size_t li = 0; li < 11u; ++li) {
+                    pre_lvls[li] = rt->session.current.field.roster[li].level;
+                }
                 // Step 521 summary -> completion (either next stage goal_kickoff_pending or Stage 34 ending)
                 for (int c = 0; c < 4 && rt->session.phase == FieldSessionPhase::match_result_pending; ++c) {
                     if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
@@ -1486,8 +1554,27 @@ void run_full_campaign_progression(
                 if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
                     ++totals.endings_reached;
                 }
-                if (rt->session.phase == FieldSessionPhase::goal_kickoff_pending ||
-                    (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending)) {
+                if (rt->session.phase == FieldSessionPhase::goal_kickoff_pending) {
+                    const bool remap_boundary = (expected_stage == 5u || expected_stage == 11u || expected_stage == 15u);
+                    if (!remap_boundary && rt->session.experience && base_data.experience) {
+                        if (rt->session.campaign && rt->session.campaign->last_result &&
+                            rt->session.campaign->last_result->awarded_base != base_data.experience->stage_bases[expected_stage]) {
+                            ++exceptions["CAMPAIGN_awarded_base_mismatch_stage_" + std::to_string(unsigned(expected_stage))];
+                        }
+                        for (std::size_t li = 0; li < 11u; ++li) {
+                            if (rt->session.experience->totals[li] < pre_xp[li]) {
+                                ++exceptions["CAMPAIGN_xp_decreased_stage_" + std::to_string(unsigned(expected_stage))];
+                                break;
+                            }
+                            if (rt->session.current.field.roster[li].level < pre_lvls[li]) {
+                                ++exceptions["CAMPAIGN_level_decreased_stage_" + std::to_string(unsigned(expected_stage))];
+                                break;
+                            }
+                        }
+                    }
+                    ++totals.campaign_stages_cleared;
+                    stage_done = true;
+                } else if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
                     ++totals.campaign_stages_cleared;
                     stage_done = true;
                 }
@@ -2224,24 +2311,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"  count={ex['count']} msg={ex['message']}")
 
     if args.mode in ("adversarial-determinism", "all") and not args.offline:
-        rom_diff_script = repo_root / "tools" / "check_aerial_and_cancellations_original.py"
-        if rom_diff_script.is_file():
-            rom_cmd = [
-                sys.executable,
-                str(rom_diff_script),
-                "--build-dir",
-                str(args.build_dir.resolve()),
-                "--rom",
-                str(args.rom.resolve()),
-                "--pack",
-                str(args.pack.resolve()),
-            ]
-            rom_proc = subprocess.run(rom_cmd, cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-            for line in rom_proc.stdout.splitlines():
-                print(line)
-            if rom_proc.returncode != 0:
-                print(rom_proc.stderr, file=sys.stderr)
-                return 1
+        for script_name in (
+            "check_aerial_and_cancellations_original.py",
+            "check_subs_fouls_xp_original.py",
+        ):
+            rom_diff_script = repo_root / "tools" / script_name
+            if rom_diff_script.is_file():
+                rom_cmd = [
+                    sys.executable,
+                    str(rom_diff_script),
+                    "--build-dir",
+                    str(args.build_dir.resolve()),
+                    "--rom",
+                    str(args.rom.resolve()),
+                    "--pack",
+                    str(args.pack.resolve()),
+                ]
+                rom_proc = subprocess.run(rom_cmd, cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=360)
+                for line in rom_proc.stdout.splitlines():
+                    print(line)
+                if rom_proc.returncode != 0:
+                    print(rom_proc.stderr, file=sys.stderr)
+                    return 1
 
     if args.fail_on_stops and (stops or legacy or exceptions):
         return 1

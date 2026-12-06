@@ -1,10 +1,12 @@
 #include "captain/memory_arena.hpp"
+#include "captain/classic_fixture_content.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 
 namespace captain {
 namespace {
@@ -334,9 +336,25 @@ bool MatchPersistentArena::populate_stage_match_content(
     if (entry == nullptr) {
         return false;
     }
-    auto copy = std::make_unique<MatchContent>(template_content);
-    copy->data->selected_classic_stage = stage;
-    if (entry->has_fixture_record && !copy->data->classic_fixtures) {
+    if (has_classic_fixture_selection_providers(*template_content.data)) {
+        if (!entry->has_fixture_record) {
+            return false;
+        }
+        if (&out_content != &template_content) {
+            out_content = template_content;
+        }
+        try {
+            select_classic_fixture_content_into(*out_content.data, stage, *out_content.data);
+            return true;
+        } catch (const std::invalid_argument&) {
+            return false;
+        }
+    }
+    if (&out_content != &template_content) {
+        out_content = template_content;
+    }
+    out_content.data->selected_classic_stage = stage;
+    if (entry->has_fixture_record && !out_content.data->classic_fixtures) {
         auto catalog = std::make_shared<ClassicFixtureCatalog>();
         if (entry->fixture_record_data != nullptr && entry->fixture_record_size > 0u) {
             catalog->team_records[stage] = std::vector<std::uint8_t>(
@@ -345,9 +363,8 @@ bool MatchPersistentArena::populate_stage_match_content(
         } else {
             catalog->team_records[stage] = std::vector<std::uint8_t>{};
         }
-        copy->data->classic_fixtures = catalog;
+        out_content.data->classic_fixtures = catalog;
     }
-    out_content = std::move(*copy);
     return true;
 }
 

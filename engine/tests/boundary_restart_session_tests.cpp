@@ -1658,6 +1658,44 @@ static void lifecycle_corner_shot_keeper_save_retains_hdc_across_handoff() {
   }
  }
 }
+static void foul_option_scan_clears_0430_count() {
+ auto content=corner_content();content.boundary_foul_regions=BoundaryFoulRegionsContent{};
+ content.boundary_foul_regions->cells[4]={192};content.restart_formations->cells[4][6]=221;
+ auto setup_foul=[&](std::uint8_t side) {
+  auto s=field_foul_after_options(side);auto& f=s.current.field;f.ball_x=side?76:180;f.ball_y=side?171:84;
+  f.ball_cell=field_cell_at(f.ball_x,f.ball_y);auto& carrier=f.motion[field_motion_index(f.ball_owner)];
+  carrier.x=static_cast<std::uint16_t>((unsigned(f.ball_x)<<8)|17u);carrier.y=static_cast<std::uint16_t>((unsigned(f.ball_y)<<8)|211u);
+  s.boundary_restart->target_candidates=BoundaryRestartTargetCandidates{1,{8,13,0,0},15};
+  BoundaryRestartObservation obs{};obs.random_values=std::array<std::uint8_t,2>{1,0};
+  s=advance_boundary_restart(s,obs,content).state;
+  obs.buttons=std::array<std::uint8_t,2>{128,128};
+  if(!side)s=advance_boundary_restart(s,obs,content).state;
+  s=advance_boundary_restart(s,{},content).state;
+  s=advance_boundary_restart(s,obs,content).state;
+  return s;
+ };
+ {
+  auto s=setup_foul(0);BoundaryRestartObservation obs{};
+  obs.buttons=std::array<std::uint8_t,2>{2,2};s=advance_boundary_restart(s,obs,content).state;
+  obs.buttons=std::array<std::uint8_t,2>{128,128};s=advance_boundary_restart(s,obs,content).state;
+  require(s.phase==FieldSessionPhase::restart_target_opening && s.boundary_restart->target_candidates &&
+   s.boundary_restart->target_candidates->count==0,"28:8C28 home foul pass option scan did not clear 0430");
+ }
+ {
+  auto s=setup_foul(0);BoundaryRestartObservation obs{};
+  obs.buttons=std::array<std::uint8_t,2>{1,1};s=advance_boundary_restart(s,obs,content).state;
+  obs.buttons=std::array<std::uint8_t,2>{128,128};s=advance_boundary_restart(s,obs,content).state;
+  require(s.phase==FieldSessionPhase::restart_foul_style_poll && s.boundary_restart->target_candidates &&
+   s.boundary_restart->target_candidates->count==0,"28:8C28 home foul shot option scan did not clear 0430");
+ }
+ {
+  auto s=setup_foul(11);BoundaryRestartObservation obs{};
+  obs.buttons=std::array<std::uint8_t,2>{128,128};s=advance_boundary_restart(s,obs,content).state;
+  obs.random_values=std::array<std::uint8_t,2>{1,0};s=advance_boundary_restart(s,obs,content).state;
+  require(s.phase==FieldSessionPhase::restart_foul_attack_pending && s.boundary_restart->target_candidates &&
+   s.boundary_restart->target_candidates->count==0,"26:944B away foul option scan did not clear 0430");
+ }
+}
 int main(){try {
  lifecycle_corner_shot_keeper_save_retains_hdc_across_handoff();
  keeper_outlet_ack_prepares_the_actual_pass_without_another_clock();
@@ -1685,5 +1723,6 @@ int main(){try {
  goal_kick_defender_contact_preserves_saved_variant_and_clock();
  goal_kick_uses_current_keeper_without_energy_debit();
  throw_in_target_and_flight_roundtrip();
+ foul_option_scan_clears_0430_count();
  std::cout<<"Boundary restart session checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

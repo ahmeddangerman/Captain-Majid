@@ -1,4 +1,5 @@
 #include "captain/classic_fixture_content.hpp"
+#include "captain/memory_arena.hpp"
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -93,6 +94,36 @@ void shared_global_data_and_consistent_base_identity_survive() {
         next->field_players.ordinary==data->field_players.ordinary && next->field_players.generic_slot_offsets==data->field_players.generic_slot_offsets &&
         next->ai_field_choice->rows==data->ai_field_choice->rows,"Fixture selection altered global tables or provider identity");
 }
+void into_atomicity_and_arena_stage_cache_hit() {
+    const auto data=std::make_unique<ShotContent>(fixture());
+    const auto out=std::make_unique<ShotContent>(fixture());
+    select_classic_fixture_content_into(*data,1,*out);
+    require(out->selected_classic_stage==1 && out->ai_keeper_choice->team_id==4,"select_classic_fixture_content_into failed");
+    rejects([&]{select_classic_fixture_content_into(*data,2,*out);});
+    require(out->selected_classic_stage==1 && out->ai_keeper_choice->team_id==4,"Failed select_classic_fixture_content_into mutated out");
+    select_classic_fixture_content_into(*out,0,*out);
+    require(out->selected_classic_stage==0 && out->ai_keeper_choice->team_id==3 && out->boundary_restart->corner_action_row==0,
+        "In-place select_classic_fixture_content_into failed");
+
+    auto template_content=std::make_unique<MatchContent>();
+    template_content->data=*data;
+    MatchPersistentArena persistent(256u*1024u);
+    require(persistent.build_stage_slice_cache(*template_content)!=nullptr,"Slice cache build failed");
+    auto stage_content=std::make_unique<MatchContent>();
+    require(persistent.populate_stage_match_content(1,*template_content,*stage_content),
+        "populate_stage_match_content failed on full fixture providers");
+    require(stage_content->data && stage_content->data->selected_classic_stage==1 &&
+        stage_content->data->ai_keeper_choice && stage_content->data->ai_keeper_choice->team_id==4 &&
+        stage_content->data->field_players.team_types==*data->classic_fixtures->team_records[1] &&
+        stage_content->data->goalkeepers.team_types==*data->classic_fixtures->team_records[1] &&
+        stage_content->data->boundary_restart->corner_action_row==1 &&
+        stage_content->data->ai_area_choice->recipient_rows[2]==data->classic_fixture_restarts->recipient_rows[2],
+        "populate_stage_match_content did not select full fixture views");
+    require(!persistent.populate_stage_match_content(2,*template_content,*stage_content) &&
+        stage_content->data->selected_classic_stage==1,"Missing stage mutated prior stage content");
+    require(template_content->data->selected_classic_stage==0 && template_content->data->ai_keeper_choice->team_id==3,
+        "populate_stage_match_content mutated template_content");
+}
 void private_pack(const char* name) {
     std::ifstream input(name,std::ios::binary);const auto data=std::make_unique<ShotContent>(load_shot_content(input));
     require(data->classic_fixtures && data->classic_result_routes && data->classic_progression,"Private W pack lacks a typed suffix");
@@ -112,7 +143,8 @@ int main(int argc,char** argv) {
     const std::pair<const char*,void(*)()> tests[]={
         {"atomic_views",all_selected_views_change_as_one_operation},{"namespaces",named_and_generic_namespaces_remain_distinct},
         {"missing",missing_stage_or_consumed_row_rejects_atomically},{"global_data",shared_global_data_and_consistent_base_identity_survive},
-        {"restart_rows",restart_pool_reader_is_bounded_and_preserves_unselected_raw_rows}};
+        {"restart_rows",restart_pool_reader_is_bounded_and_preserves_unselected_raw_rows},
+        {"into_arena_cache",into_atomicity_and_arena_stage_cache_hit}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

@@ -756,6 +756,8 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    s.recovery->attack_subtype=0;
    if(s.action->action) {
     if(!content.special_moves)require_ordinary_restart_pass(s,content);
+    // 28:8C28 clears $0430 when scanning pass special-move options before 30:D7E8 script 56.
+    if(caller.target_candidates)caller.target_candidates->count=0;
     s.phase=FieldSessionPhase::restart_target_opening;
     out.presentation.push_back({ControlPresentationKind::script,56});
    } else if(content.special_moves && caller.caller==BoundaryRestartCaller::corner) {
@@ -771,6 +773,8 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
     }
    } else {
     if(!content.special_moves)require_ordinary_restart_shot(s,content);
+    // 28:8C28 clears $0430 when checking empty shot special options before 26:949B style poll.
+    if(caller.target_candidates)caller.target_candidates->count=0;
     s.current.clock.ball_mode=0;
     if(caller.caller==BoundaryRestartCaller::field_foul)open_foul_style(out,2);
     else s.phase=FieldSessionPhase::restart_attack_prepare;
@@ -806,6 +810,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
     s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,receiver.cell,0};
     if(!content.special_moves)require_ordinary_restart_pass(s,content);
    } else if(!content.special_moves)require_ordinary_restart_shot(s,content);
+   if(caller.target_candidates)caller.target_candidates->count=0;
   }
   s.area_sequence_result^=static_cast<std::uint8_t>(f.random_second&1u);
   s.phase=FieldSessionPhase::restart_foul_attack_pending;

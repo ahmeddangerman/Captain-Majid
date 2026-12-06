@@ -11,7 +11,9 @@
 namespace captain {
 namespace {
 std::unique_ptr<ShotContent> make_selected_completion_content(const ShotContent& data,std::uint8_t stage) {
-    return std::make_unique<ShotContent>(select_classic_fixture_content(data,stage));
+    auto selected=std::make_unique<ShotContent>();
+    select_classic_fixture_content_into(data,stage,*selected);
+    return selected;
 }
 void step_classic_completion_into(const MatchRuntimeState& input,const MatchInput& event,
     const MatchContent& content,MatchStepResult& result) {

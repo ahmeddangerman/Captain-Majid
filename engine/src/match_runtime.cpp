@@ -2305,7 +2305,7 @@ bool try_step_match_early_special_cases(const MatchRuntimeState& input,const Mat
   if(!input.session.control || input.session.control->controlled_player!=4 || observed_field.random_first!=0 || observed_field.random_second!=169 || !input.session.area_ai_target || input.session.area_ai_target->recipient!=20 || !input.session.ball_trajectory || input.session.ball_trajectory->flags!=1 || input.session.current.field.selected_defenders)return reject_step(result,UnsupportedCapability::opponent_execution);
   try{auto next_ptr=clone_runtime_state(input);auto& s=next_ptr->session;s.saved_ball_flight_flag=s.ball_trajectory->flags;s.area_ai_target.reset();s.shot_flight.reset();s.ball_trajectory.reset();s.phase=FieldSessionPhase::player_control;validate_phase_session(s);auto prepared=prepare_session_control(s);s=std::move(prepared.state);for(const auto& request:prepared.presentation)result.events.push_back({request});commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;}catch(const std::exception&){return reject_step(result,UnsupportedCapability::opponent_execution);}
  }
- if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo) {
+ if(input.mode==MatchTimingMode::provisional_demo) {
   if(const auto rejected=reject_mid_non_lifecycle_guards(input,event))return reject_step(result,*rejected);
  }
  const bool at_route1_clock113=input.mode==MatchTimingMode::provisional_demo && matches_side_pos_clock(observed_field,observed_clock,{11,12,53,132,113});
@@ -2345,7 +2345,7 @@ bool try_step_match_early_special_cases(const MatchRuntimeState& input,const Mat
    commit_runtime_state(result,std::move(next_ptr),event.sequence);return true;
   }catch(const std::invalid_argument&){return reject_step(result,UnsupportedCapability::opponent_execution);}
  }
- if(!input.session.lifecycle && input.mode==MatchTimingMode::provisional_demo) {
+ if(input.mode==MatchTimingMode::provisional_demo) {
   if(const auto rejected=reject_late_non_lifecycle_guards(input,event))return reject_step(result,*rejected);
  }
  if(input.mode==MatchTimingMode::provisional_demo && input.session.phase==FieldSessionPhase::player3_area_keeper_decided) {
@@ -7092,7 +7092,7 @@ static void step_match_selected_into(const MatchRuntimeState& input,const MatchI
 }
 static std::unique_ptr<MatchContent> make_selected_fixture_content(const MatchContent& content,std::uint8_t stage) {
  auto active=std::make_unique<MatchContent>(content);
- active->data=select_classic_fixture_content(*content.data,stage);
+ select_classic_fixture_content_into(*active->data,stage,*active->data);
  return active;
 }
 MatchStepResult step_match(const MatchRuntimeState& input,const MatchInput& event,const MatchContent& content) {
