@@ -2828,6 +2828,91 @@ void check_sprint8_wave_a_action_menu_and_special_picker(
         gl_ctx.reset();
     }
 }
+
+void check_sprint8_wave_b_set_piece_and_boundary_restart(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. CLI parsing check for --preview-restart.
+    {
+        const std::string pack_s=options.pack.u8string();
+        const std::string res_s=options.resume->u8string();
+        std::array<std::string,8> cli_args{
+            "captain-classic-sdl",pack_s,"--resume",res_s,
+            "--preview-restart","corner","--lang","ar"
+        };
+        std::vector<char*> argv;
+        for(auto& s:cli_args)argv.push_back(s.data());
+        const auto parsed=parse(static_cast<int>(argv.size()),argv.data());
+        require(parsed.restart_preview==ClassicSetPieceSelectorKind::corner_kick &&
+                parsed.language==ClassicLanguage::arabic,
+                "Sprint 8 Wave B expected --preview-restart corner CLI parse");
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+        if(!fs::exists(kit_dir/"manifest.json")) {
+            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        }
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        const auto row_pair_match=[&](int x,int y0,auto pred) {
+            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        };
+
+        // 2. Arabic RTL Corner Set-Piece banner + directional arc + sidebar strategy card.
+        gm->language=ClassicLanguage::arabic;
+        gm->preview_restart_kind=ClassicSetPieceSelectorKind::corner_kick;
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // Arabic pitch bx=359+20=379, by=144+8=152; emerald border {96,214,152} & sidebar card at side=26, y=186.
+        require(row_pair_match(359+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
+                "Sprint 8 Wave B expected Arabic Corner Set-Piece banner emerald border");
+        require(row_pair_match(26+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
+                "Sprint 8 Wave B expected Arabic sidebar Set-Piece strategy gold border");
+        // Pitch target arc / target ring cyan on pitch (shader-adjusted scan).
+        bool found_cyan_ring=false;
+        for(int sy=220;sy<475 && !found_cyan_ring;++sy) {
+            for(int sx=365;sx<930;++sx) {
+                const SDL_Color c=pixel(surface,sx,sy);
+                if(c.b>120 && c.g>100 && static_cast<int>(c.b)>static_cast<int>(c.r)+45) {
+                    found_cyan_ring=true;
+                    break;
+                }
+            }
+        }
+        require(found_cyan_ring,
+                "Sprint 8 Wave B expected pitch target teammate cyan ring on Corner Set-Piece");
+
+        // 3. Japanese Kickoff Set-Piece selector on GL 3.3 Core.
+        gm->language=ClassicLanguage::japanese;
+        gm->preview_restart_kind=ClassicSetPieceSelectorKind::kickoff;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        require(row_pair_match(26+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
+                "Sprint 8 Wave B expected Japanese Kickoff Set-Piece banner emerald border");
+        require(row_pair_match(619+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
+                "Sprint 8 Wave B expected Japanese sidebar Kickoff strategy gold border");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 8 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 8 Set-Piece and Boundary Restart HUD active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2928,6 +3013,7 @@ int main(int argc,char** argv) {
         check_sprint7_wave_c_cutin_banner_and_keeper_dive(renderer.get(),surface.get(),options);
         check_sprint7_wave_d_pk_shootout_and_goal_celebration(renderer.get(),surface.get(),options);
         check_sprint8_wave_a_action_menu_and_special_picker(renderer.get(),surface.get(),options);
+        check_sprint8_wave_b_set_piece_and_boundary_restart(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

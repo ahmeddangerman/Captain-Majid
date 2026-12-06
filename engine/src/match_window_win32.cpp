@@ -405,7 +405,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -3665,7 +3665,53 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  {
   const int saved_pitch_dc=SaveDC(dc);
   IntersectClipRect(dc,pitch_left,pitch_y,pitch_left+pitch_w,pitch_y+pitch_h);
-  render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
+  {
+  const auto spsv=build_classic_set_piece_selector_view(state,language,app.preview_restart_kind);
+  if(spsv.active && !app.duel_cutin.active() && !app.extras.preview_action_menu() &&
+     !app.extras.preview_pk_shootout() && !app.extras.frontend_active() &&
+     !app.extras.mod_browser().active() && !app.extras.save_browser().active() &&
+     !app.extras.keybind_help().active() && !app.extras.stats_drawer().active() &&
+     !app.extras.settings_card().active() && !app.extras.campaign_loop().intro_active()) {
+   auto project_pt=[&](std::uint8_t wx,std::uint8_t wy) -> POINT {
+    if(app.sprite_renderer) {
+     ClassicViewportSpec spec{};
+     spec.aspect=(app.aspect && *app.aspect==MatchDisplayAspect::wide)
+      ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
+     spec.camera_mode=app.camera_mode;
+     spec.render_scale=2;
+     spec.rtl_hud=rtl;
+     const auto ball=match_ball_view(state);
+     const std::uint16_t focus_x_8_8=(ball.x>=48u && ball.x<=209u)
+      ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u)
+      : static_cast<std::uint16_t>(128u<<8u);
+     const auto vp=ClassicPitchViewport::create(spec,focus_x_8_8);
+     const auto pt=vp.project_8_8(static_cast<std::uint16_t>(unsigned(wx)<<8u),
+                                  static_cast<std::uint16_t>(unsigned(wy)<<8u));
+     return POINT{
+      pitch_left+3+pt.x*(pitch_w-6)/std::max(1,vp.canvas_width),
+      pitch_y+3+pt.y*(pitch_h-6)/std::max(1,vp.canvas_height)
+     };
+    }
+    return POINT{px(wx)+(rtl ? rtl_pitch_shift : 0),py(wy)};
+   };
+   const POINT p0=project_pt(spsv.from_x,spsv.from_y);
+   const POINT p1=project_pt(spsv.to_x,spsv.to_y);
+   const int ctrl_x=(p0.x+p1.x)/2;
+   const int ctrl_y=std::max<int>(pitch_y+20,static_cast<int>(std::min(p0.y,p1.y))-24);
+   for(int s=1;s<=10;++s) {
+    const float t=static_cast<float>(s)/11.0f;
+    const float u=1.0f-t;
+    const int ax=static_cast<int>(u*u*static_cast<float>(p0.x)+2.0f*u*t*static_cast<float>(ctrl_x)+t*t*static_cast<float>(p1.x));
+    const int ay=static_cast<int>(u*u*static_cast<float>(p0.y)+2.0f*u*t*static_cast<float>(ctrl_y)+t*t*static_cast<float>(p1.y));
+    fill(dc,ax-2,ay-2,4,4,(s%2==0) ? gold : RGB(72,224,255));
+   }
+   if(p1.x>=pitch_left+14 && p1.x<=pitch_left+pitch_w-14 && p1.y>=pitch_y+14 && p1.y<=pitch_y+pitch_h-14) {
+    outline(dc,p1.x-20,p1.y-20,40,40,gold,2);
+    outline(dc,p1.x-15,p1.y-15,30,30,RGB(72,224,255),2);
+   }
+  }
+ }
+ render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
   render_classic_pitch_zone_wireframes(dc,app,language,pitch_left);
   render_classic_radar_minimap(dc,app,state,language,pitch_left);
   render_classic_boss_carrier_halo_and_ticker(dc,app,state,language,pitch_left);
@@ -3815,6 +3861,27 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   const int foot_y=row_top+static_cast<int>(count)*row_stride+2;
   fill(dc,panel_x,foot_y,sb_w,20,RGB(14,32,44));
   label(dc,sbv.footer_hint,panel_x+6,foot_y+2,sb_w-12,16,11,RGB(187,212,198),false,centered,true);
+ } else if(!lifecycle_text && !restart_tactics && !restart_options && !editor_options &&
+           build_classic_set_piece_selector_view(state,language,app.preview_restart_kind).active) {
+  const auto spsv_sb=build_classic_set_piece_selector_view(state,language,app.preview_restart_kind);
+  constexpr int sb_w=285;
+  label(dc,spsv_sb.type_badge,panel_x,340,sb_w,20,14,ink,true,aligned,true);
+  fill(dc,panel_x,364,sb_w,26,RGB(16,38,52));
+  outline(dc,panel_x,364,sb_w,26,RGB(96,214,152),1);
+  constexpr int own_w=78;
+  const int tk_x=rtl ? (panel_x+own_w+8) : (panel_x+6);
+  const int tk_w=std::max(100,sb_w-own_w-14);
+  const int ox=rtl ? (panel_x+4) : (panel_x+sb_w-own_w-4);
+  label(dc,spsv_sb.taker_pill,tk_x,368,tk_w,18,12,gold,true,aligned,true);
+  fill(dc,ox,367,own_w,20,RGB(22,74,56));
+  outline(dc,ox,367,own_w,20,RGB(96,224,152),1);
+  label(dc,spsv_sb.owner_badge,ox+3,369,own_w-6,16,11,RGB(196,255,214),true,centered,true);
+  fill(dc,panel_x,396,sb_w,58,RGB(16,38,52));
+  outline(dc,panel_x,396,sb_w,58,gold,1);
+  label(dc,spsv_sb.detail_line,panel_x+8,402,sb_w-16,20,11,paper,false,aligned,true);
+  fill(dc,panel_x+6,426,sb_w-12,22,RGB(20,58,76));
+  outline(dc,panel_x+6,426,sb_w-12,22,RGB(96,178,224),1);
+  label(dc,spsv_sb.strategy_pill,panel_x+10,429,sb_w-20,16,11,RGB(187,232,226),true,centered,true);
  } else if(lifecycle_text) {
   for(std::size_t i=0;i<lifecycle_text->rows.size();++i)
    label(dc,lifecycle_text->rows[i],panel_x,355+static_cast<int>(i)*29,280,28,18,ink,false,aligned,true);
@@ -4117,12 +4184,14 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   const auto pk_card=app.extras.build_penalty_shootout_view(
    state,app.classic_flow,language,app.mod_manager.name_overrides(language),&app.content);
   const auto sp=app.extras.build_set_piece_hud(state,app.classic_flow,language);
-  if(!duel_active && !pbanner.active && !pk_card.active && sp.active) {
-   const bool rtl=sp.right_to_left;
+  const auto spsv_top=build_classic_set_piece_selector_view(state,language,app.preview_restart_kind);
+  if(!duel_active && !pbanner.active && !pk_card.active && (sp.active || spsv_top.active)) {
+   const bool rtl=sp.active ? sp.right_to_left : spsv_top.right_to_left;
+   const bool rich_sp=!sp.show_pk_strip && spsv_top.active;
    const UINT reading=rtl ? DT_RTLREADING : 0;
    const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
    const UINT centered=DT_TOP|DT_CENTER|reading;
-   const int bx=pitch_left+110,by=pitch_y+10,bw=pitch_w-220,bh=sp.show_pk_strip ? 78 : 38;
+   const int bx=pitch_left+110,by=pitch_y+10,bw=pitch_w-220,bh=sp.show_pk_strip ? 78 : (rich_sp ? 60 : 38);
    const COLORREF bd_col=sp.show_pk_strip ? gold : RGB(96,214,152);
    fill(dc,bx,by,bw,bh,ink);
    outline(dc,bx,by,bw,bh,bd_col,2);
@@ -4133,13 +4202,29 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    const int own_x=rtl ? (bx+10) : (bx+bw-10-own_w);
    const int det_x=rtl ? (own_x+own_w+8) : (badge_x+badge_w+8);
    const int det_w=std::max(100,bw-20-badge_w-own_w-16);
+   const std::wstring& top_badge=rich_sp ? spsv_top.type_badge : sp.set_piece_badge;
+   const std::wstring& top_detail=rich_sp ? spsv_top.detail_line : sp.detail_line;
+   const std::wstring& top_owner=rich_sp ? spsv_top.owner_badge : sp.owner_badge;
    fill(dc,badge_x,by+7,badge_w,24,sp.show_pk_strip ? RGB(108,36,42) : RGB(22,68,52));
    outline(dc,badge_x,by+7,badge_w,24,bd_col,1);
-   label(dc,sp.set_piece_badge,badge_x+4,by+10,badge_w-8,18,12,gold,true,centered,true);
-   label(dc,sp.detail_line,det_x,by+10,det_w,18,13,paper,false,aligned,true);
+   label(dc,top_badge,badge_x+4,by+10,badge_w-8,18,12,gold,true,centered,true);
+   label(dc,top_detail,det_x,by+10,det_w,18,13,paper,false,aligned,true);
    fill(dc,own_x,by+7,own_w,24,RGB(24,52,70));
    outline(dc,own_x,by+7,own_w,24,RGB(112,174,186),1);
-   label(dc,sp.owner_badge,own_x+4,by+10,own_w-8,18,12,RGB(187,232,226),true,centered,true);
+   label(dc,top_owner,own_x+4,by+10,own_w-8,18,12,RGB(187,232,226),true,centered,true);
+   if(rich_sp) {
+    const int sub_y=by+34;
+    constexpr int arc_w=120;
+    const int arc_x=rtl ? (bx+10) : (bx+bw-10-arc_w);
+    const int tk_x=rtl ? (arc_x+arc_w+8) : (bx+10);
+    const int tk_w=std::max(140,bw-20-arc_w-8);
+    fill(dc,tk_x,sub_y,tk_w,20,RGB(16,38,52));
+    outline(dc,tk_x,sub_y,tk_w,20,RGB(62,102,122),1);
+    label(dc,spsv_top.taker_pill+L"  \u00B7  "+spsv_top.strategy_pill,tk_x+6,sub_y+2,tk_w-12,16,11,gold,true,aligned,true);
+    fill(dc,arc_x,sub_y,arc_w,20,RGB(20,58,76));
+    outline(dc,arc_x,sub_y,arc_w,20,RGB(72,224,255),1);
+    label(dc,spsv_top.pitch_hint_label,arc_x+4,sub_y+2,arc_w-8,16,11,RGB(174,238,255),true,centered,true);
+   }
 
    if(sp.show_pk_strip) {
     const int pk_y=by+38;
@@ -7735,6 +7820,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_duel_preview=false,launch_campaign_intro=false;
   std::optional<ClassicDuelCutInBeatKind> launch_cutin_preview{};
   bool launch_cutin_preview_special=false;
+  ClassicSetPieceSelectorKind launch_restart_preview=ClassicSetPieceSelectorKind::none;
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
@@ -7811,6 +7897,18 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-lineup" && !launch_lineup_preview)launch_lineup_preview=true;
    else if(option==L"--preview-action-menu" && !launch_action_menu_preview)launch_action_menu_preview=true;
    else if(option==L"--preview-special-picker" && !launch_special_picker_preview)launch_special_picker_preview=true;
+   else if(option==L"--preview-restart" && i<argc && launch_restart_preview==ClassicSetPieceSelectorKind::none) {
+    const std::wstring tok=argv[i++];
+    std::string ascii_tok;
+    ascii_tok.reserve(tok.size());
+    for(wchar_t ch:tok) {
+     if(ch<0 || ch>127)throw std::invalid_argument("Invalid --preview-restart value");
+     ascii_tok.push_back(static_cast<char>(ch));
+    }
+    const auto parsed=parse_classic_set_piece_preview_option(ascii_tok);
+    if(!parsed)throw std::invalid_argument("Invalid --preview-restart value");
+    launch_restart_preview=*parsed;
+   }
    else if(option==L"--preview-pk-shootout" && !launch_pk_shootout_preview)launch_pk_shootout_preview=true;
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
@@ -8000,6 +8098,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(launch_keybinds_preview)app->extras.mutable_keybind_help().open();
   if(launch_set_piece_preview)app->extras.set_preview_set_piece(true);
+  if(launch_restart_preview!=ClassicSetPieceSelectorKind::none)app->preview_restart_kind=launch_restart_preview;
   if(launch_special_banner_preview)app->extras.set_preview_special_banner(true);
   if(launch_xp_card_preview)app->extras.set_preview_xp_card(true);
   if(launch_match_stats_preview)app->extras.set_preview_match_stats(true);

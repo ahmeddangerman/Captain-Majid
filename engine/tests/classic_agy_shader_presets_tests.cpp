@@ -6368,6 +6368,62 @@ void test_sprint8_wave_a_action_menu_and_special_picker_sidebar() {
     }
 }
 
+void test_sprint8_wave_b_set_piece_and_boundary_restart_hud() {
+    ++g_groups;
+
+    // 1. CLI preview option parsing.
+    CHECK(captain::parse_classic_set_piece_preview_option("corner") == captain::ClassicSetPieceSelectorKind::corner_kick);
+    CHECK(captain::parse_classic_set_piece_preview_option("throw_in") == captain::ClassicSetPieceSelectorKind::throw_in);
+    CHECK(captain::parse_classic_set_piece_preview_option("goal_kick") == captain::ClassicSetPieceSelectorKind::goal_kick);
+    CHECK(captain::parse_classic_set_piece_preview_option("kickoff") == captain::ClassicSetPieceSelectorKind::kickoff);
+    CHECK(!captain::parse_classic_set_piece_preview_option("invalid_token").has_value());
+
+    // 2. Inactive in open-field control_ready without preview.
+    {
+        captain::MatchRuntimeState idle{};
+        idle.session.phase = captain::FieldSessionPhase::control_ready;
+        const auto v = captain::build_classic_set_piece_selector_view(idle, captain::ClassicLanguage::english);
+        CHECK(!v.active);
+    }
+
+    // 3. Corner restart in Arabic RTL + BoundaryRestart cursor target + Kickoff in Japanese.
+    {
+        captain::MatchRuntimeState st{};
+        st.session.phase = captain::FieldSessionPhase::restart_target_poll;
+        st.session.current.field.ball_owner = 10u;
+        st.session.boundary_restart = captain::BoundaryRestartContext{};
+        st.session.boundary_restart->caller = captain::BoundaryRestartCaller::corner;
+        st.session.boundary_restart->cursor624 = std::uint8_t{120u};
+
+        const auto ar = captain::build_classic_set_piece_selector_view(st, captain::ClassicLanguage::arabic);
+        CHECK(ar.active && ar.right_to_left && ar.kind == captain::ClassicSetPieceSelectorKind::corner_kick);
+        CHECK(ar.type_badge.find(L"\u0631\u0643\u0646\u064A\u0629") != std::wstring::npos);
+        CHECK(ar.taker_pill.find(L"\u0631\u0642\u0645") != std::wstring::npos);
+        CHECK(ar.strategy_pill.find(L"\u0627\u0644\u0623\u0633\u0647\u0645") != std::wstring::npos);
+        CHECK(ar.to_x == 132u && ar.to_y == 84u);
+    }
+
+    {
+        captain::MatchRuntimeState ko{};
+        ko.session.phase = captain::FieldSessionPhase::goal_kickoff_pending;
+        ko.session.current.field.ball_owner = 9u;
+        const auto ja = captain::build_classic_set_piece_selector_view(ko, captain::ClassicLanguage::japanese);
+        CHECK(ja.active && !ja.right_to_left && ja.kind == captain::ClassicSetPieceSelectorKind::kickoff);
+        CHECK(ja.type_badge == L"\u30AD\u30C3\u30AF\u30AA\u30D5");
+        CHECK(ja.strategy_pill.find(L"\u5341\u5B57\u30AD\u30FC") != std::wstring::npos);
+    }
+
+    {
+        captain::MatchRuntimeState idle{};
+        idle.session.phase = captain::FieldSessionPhase::control_ready;
+        const auto th_en = captain::build_classic_set_piece_selector_view(
+            idle, captain::ClassicLanguage::english, captain::ClassicSetPieceSelectorKind::throw_in);
+        CHECK(th_en.active && th_en.kind == captain::ClassicSetPieceSelectorKind::throw_in);
+        CHECK(th_en.type_badge == L"THROW-IN");
+        CHECK(th_en.strategy_pill.find(L"Z Restart") != std::wstring::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -6450,6 +6506,7 @@ int main() {
         test_sprint7_wave_c_cutin_banner_and_keeper_dive_telemetry();
         test_sprint7_wave_d_pk_shootout_card_and_keeper_headline_dedup();
         test_sprint8_wave_a_action_menu_and_special_picker_sidebar();
+        test_sprint8_wave_b_set_piece_and_boundary_restart_hud();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

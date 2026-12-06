@@ -123,6 +123,7 @@ struct Options {
     bool lineup_preview=false;
     bool action_menu_preview=false;
     bool special_picker_preview=false;
+    std::optional<ClassicSetPieceSelectorKind> restart_preview{};
     bool pk_shootout_preview=false;
     bool story_cutscene_preview=false;
     bool boss_moment_preview=false;
@@ -359,6 +360,11 @@ Options parse(int argc,char** argv) {
             result.cutin_preview=beat;
             result.cutin_preview_special=force_spec;
         }
+        else if(option=="--preview-restart" && !result.restart_preview) {
+            result.restart_preview=parse_classic_set_piece_preview_option(value);
+            if(!result.restart_preview)
+                throw std::invalid_argument("Invalid --preview-restart value");
+        }
         else if(option=="--preview-weather" && !result.weather_preview) {
             StadiumWeatherKind wk=StadiumWeatherKind::clear;
             if(!parse_stadium_weather_kind(value,wk))throw std::invalid_argument("Invalid --preview-weather value");
@@ -481,6 +487,7 @@ struct Match {
     bool debug_overlay=false;
     bool perf_hud_visible=false;
     bool preview_special_picker=false;
+    ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
     mutable ClassicHostStoryController story{};
     ClassicDuelCutInPresenter duel_cutin{};
     ClassicHostOfflineExtras extras{};
@@ -871,6 +878,9 @@ void load(Match& match,const Options& options) {
     }
     if(options.special_picker_preview) {
         match.preview_special_picker=true;
+    }
+    if(options.restart_preview) {
+        match.preview_restart_kind=*options.restart_preview;
     }
     if(options.pk_shootout_preview) {
         match.extras.set_preview_pk_shootout(true);
@@ -2298,6 +2308,55 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     SDL_RenderSetClipRect(renderer,&pitch);
     {
+        const auto spsv=build_classic_set_piece_selector_view(state,match.language,match.preview_restart_kind);
+        if(spsv.active && !match.duel_cutin.active() &&
+           !match.extras.preview_action_menu() && !match.extras.preview_pk_shootout() &&
+           !match.extras.frontend_active() && !match.extras.mod_browser().active() &&
+           !match.extras.save_browser().active() && !match.extras.keybind_help().active() &&
+           !match.extras.stats_drawer().active() && !match.extras.settings_card().active() &&
+           !match.extras.campaign_loop().intro_active()) {
+            auto project_pt=[&](std::uint8_t wx,std::uint8_t wy) -> SDL_Point {
+                if(match.sprite_renderer) {
+                    const ClassicViewportSpec spec{
+                        width>1000 ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3,
+                        match.camera_mode,2,rtl,true,true
+                    };
+                    const auto ball=match_ball_view(state);
+                    const std::uint16_t focus_x_8_8=(ball.x>=48u && ball.x<=209u)
+                        ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u)
+                        : static_cast<std::uint16_t>(128u<<8u);
+                    const auto vp=ClassicPitchViewport::create(spec,focus_x_8_8);
+                    const auto pt=vp.project_8_8(static_cast<std::uint16_t>(unsigned(wx)<<8u),
+                                                 static_cast<std::uint16_t>(unsigned(wy)<<8u));
+                    return SDL_Point{
+                        pitch.x+1+pt.x*(pitch.w-2)/std::max(1,vp.canvas_width),
+                        pitch.y+1+pt.y*(pitch.h-2)/std::max(1,vp.canvas_height)
+                    };
+                }
+                return SDL_Point{px(wx),py(wy)};
+            };
+            const SDL_Point p0=project_pt(spsv.from_x,spsv.from_y);
+            const SDL_Point p1=project_pt(spsv.to_x,spsv.to_y);
+            const int ctrl_x=(p0.x+p1.x)/2;
+            const int ctrl_y=std::max(pitch.y+18,std::min(p0.y,p1.y)-22);
+            for(int s=1;s<=10;++s) {
+                const float t=static_cast<float>(s)/11.0f;
+                const float u=1.0f-t;
+                const int ax=static_cast<int>(u*u*static_cast<float>(p0.x)+2.0f*u*t*static_cast<float>(ctrl_x)+t*t*static_cast<float>(p1.x));
+                const int ay=static_cast<int>(u*u*static_cast<float>(p0.y)+2.0f*u*t*static_cast<float>(ctrl_y)+t*t*static_cast<float>(p1.y));
+                const SDL_Color dc=(s%2==0) ? gold : SDL_Color{72,224,255,255};
+                fill(renderer,ax-2,ay-2,4,4,dc);
+            }
+            if(p1.x>=pitch.x+14 && p1.x<=pitch.x+pitch.w-14 && p1.y>=pitch.y+14 && p1.y<=pitch.y+pitch.h-14) {
+                outline(renderer,{p1.x-19,p1.y-19,38,38},gold);
+                outline(renderer,{p1.x-15,p1.y-15,30,30},SDL_Color{72,224,255,255});
+                fill(renderer,p1.x-5,p1.y-27,10,2,gold);
+                fill(renderer,p1.x-3,p1.y-25,6,2,gold);
+                fill(renderer,p1.x-1,p1.y-23,2,2,gold);
+            }
+        }
+    }
+    {
         const auto hl=match.extras.pass_target_highlight(state,match.language,match.mod_manager.name_overrides(match.language));
         if(hl.active) {
             int sx=pitch.x+pitch.w/2,sy=pitch.y+pitch.h/2;
@@ -2514,8 +2573,15 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         : build_classic_action_sidebar_card_view(
             state,match.content,match.language,
             match.extras.preview_action_menu(),match.preview_special_picker);
-    const std::wstring& effective_panel_title=sbv.active ? sbv.header_title : panel.title;
-    const std::string effective_panel_ascii=sbv.active ? ascii_text(sbv.header_title) : panel.ascii_title;
+    const auto spsv_sb=(!tactics_active(match) && !sbv.active)
+        ? build_classic_set_piece_selector_view(state,match.language,match.preview_restart_kind)
+        : ClassicSetPieceSelectorView{};
+    const std::wstring& effective_panel_title=sbv.active
+        ? sbv.header_title
+        : (spsv_sb.active ? spsv_sb.type_badge : panel.title);
+    const std::string effective_panel_ascii=sbv.active
+        ? ascii_text(sbv.header_title)
+        : (spsv_sb.active ? ascii_text(spsv_sb.type_badge) : panel.ascii_title);
     const auto restart_pill=match.extras.build_set_piece_restart_pill(state,match.flow,match.language);
     if(restart_pill.active) {
         constexpr int rp_w=104,rp_h=22;
@@ -2593,6 +2659,30 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         fill(renderer,side,foot_y,sidebar_width,18,SDL_Color{14,32,44,255});
         cache.draw_label(renderer,sbv.footer_hint,ascii_text(sbv.footer_hint),
                          side+6,foot_y+1,sidebar_width-12,16,10,SDL_Color{187,212,198,255},false,rtl,true,false);
+    } else if(spsv_sb.active) {
+        const int ctx_y=186,ctx_h=24;
+        fill(renderer,side,ctx_y,sidebar_width,ctx_h,SDL_Color{16,38,52,255});
+        outline(renderer,{side,ctx_y,sidebar_width,ctx_h},SDL_Color{96,214,152,255});
+        constexpr int own_w=78;
+        const int tk_x=rtl ? (side+own_w+8) : (side+6);
+        const int tk_w=std::max(110,sidebar_width-own_w-14);
+        const int ox=rtl ? (side+4) : (side+sidebar_width-own_w-4);
+        cache.draw_label(renderer,spsv_sb.taker_pill,ascii_text(spsv_sb.taker_pill),
+                         tk_x,ctx_y+3,tk_w,18,11,gold,true,rtl,false,false);
+        fill(renderer,ox,ctx_y+3,own_w,18,SDL_Color{22,74,56,255});
+        outline(renderer,{ox,ctx_y+3,own_w,18},SDL_Color{96,224,152,255});
+        cache.draw_label(renderer,spsv_sb.owner_badge,ascii_text(spsv_sb.owner_badge),
+                         ox+3,ctx_y+4,own_w-6,16,10,SDL_Color{196,255,214,255},true,rtl,true,false);
+
+        const int box_y=216,box_h=54;
+        fill(renderer,side,box_y,sidebar_width,box_h,SDL_Color{16,38,52,255});
+        outline(renderer,{side,box_y,sidebar_width,box_h},gold);
+        cache.draw_label(renderer,spsv_sb.detail_line,ascii_text(spsv_sb.detail_line),
+                         side+8,box_y+5,sidebar_width-16,18,10,paper,false,rtl,false,false);
+        fill(renderer,side+6,box_y+28,sidebar_width-12,20,SDL_Color{20,58,76,255});
+        outline(renderer,{side+6,box_y+28,sidebar_width-12,20},SDL_Color{96,178,224,255});
+        cache.draw_label(renderer,spsv_sb.strategy_pill,ascii_text(spsv_sb.strategy_pill),
+                         side+10,box_y+30,sidebar_width-20,16,10,SDL_Color{187,232,226,255},true,rtl,true,false);
     } else {
         for(std::size_t i=0;i<panel.lines.size() && i<12u;++i) {
             const std::string ascii_line=i<panel.ascii_lines.size() ? panel.ascii_lines[i] : "";
@@ -3677,8 +3767,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const auto pk_card=match.extras.build_penalty_shootout_view(
             state,match.flow,match.language,match.mod_manager.name_overrides(match.language),&match.content);
         const auto sp=match.extras.build_set_piece_hud(state,match.flow,match.language);
-        if(!cutin.active && !duel.active && !pbanner.active && !pk_card.active && sp.active) {
-            const int bx=pitch.x+20,by=pitch.y+8,bw=pitch.w-40,bh=sp.show_pk_strip ? 72 : 34;
+        const auto spsv_top=build_classic_set_piece_selector_view(state,match.language,match.preview_restart_kind);
+        if(!cutin.active && !duel.active && !pbanner.active && !pk_card.active && (sp.active || spsv_top.active)) {
+            const bool rich_sp=!sp.show_pk_strip && spsv_top.active;
+            const int bx=pitch.x+20,by=pitch.y+8,bw=pitch.w-40,bh=sp.show_pk_strip ? 72 : (rich_sp ? 54 : 34);
             const SDL_Color bd_col=sp.show_pk_strip ? gold : SDL_Color{96,214,152,255};
             fill(renderer,bx,by,bw,bh,ink);
             outline(renderer,{bx,by,bw,bh},bd_col);
@@ -3689,16 +3781,35 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const int own_x=rtl ? (bx+8) : (bx+bw-8-own_w);
             const int det_x=rtl ? (own_x+own_w+6) : (badge_x+badge_w+6);
             const int det_w=std::max(80,bw-16-badge_w-own_w-12);
+            const std::wstring& top_badge=rich_sp ? spsv_top.type_badge : sp.set_piece_badge;
+            const std::wstring& top_detail=rich_sp ? spsv_top.detail_line : sp.detail_line;
+            const std::wstring& top_owner=rich_sp ? spsv_top.owner_badge : sp.owner_badge;
             fill(renderer,badge_x,by+5,badge_w,22,
                  sp.show_pk_strip ? SDL_Color{108,36,42,255} : SDL_Color{22,68,52,255});
             outline(renderer,{badge_x,by+5,badge_w,22},bd_col);
-            cache.draw_label(renderer,sp.set_piece_badge,ascii_text(sp.set_piece_badge),
+            cache.draw_label(renderer,top_badge,ascii_text(top_badge),
                              badge_x+3,by+7,badge_w-6,18,11,gold,true,rtl,true,false);
-            cache.draw_label(renderer,sp.detail_line,"Set Piece",det_x,by+7,det_w,18,11,paper,false,rtl,false,false);
+            cache.draw_label(renderer,top_detail,"Set Piece",det_x,by+7,det_w,18,11,paper,false,rtl,false,false);
             fill(renderer,own_x,by+5,own_w,22,SDL_Color{24,52,70,255});
             outline(renderer,{own_x,by+5,own_w,22},SDL_Color{112,174,186,255});
-            cache.draw_label(renderer,sp.owner_badge,ascii_text(sp.owner_badge),
+            cache.draw_label(renderer,top_owner,ascii_text(top_owner),
                              own_x+3,by+7,own_w-6,18,11,SDL_Color{187,232,226,255},true,rtl,true,false);
+            if(rich_sp) {
+                const int sub_y=by+30;
+                constexpr int arc_w=108;
+                const int arc_x=rtl ? (bx+8) : (bx+bw-8-arc_w);
+                const int tk_x=rtl ? (arc_x+arc_w+6) : (bx+8);
+                const int tk_w=std::max(120,bw-16-arc_w-6);
+                fill(renderer,tk_x,sub_y,tk_w,18,SDL_Color{16,38,52,255});
+                outline(renderer,{tk_x,sub_y,tk_w,18},SDL_Color{62,102,122,255});
+                cache.draw_label(renderer,spsv_top.taker_pill+L"  \u00B7  "+spsv_top.strategy_pill,
+                                 ascii_text(spsv_top.taker_pill),
+                                 tk_x+5,sub_y+1,tk_w-10,16,10,gold,true,rtl,false,false);
+                fill(renderer,arc_x,sub_y,arc_w,18,SDL_Color{20,58,76,255});
+                outline(renderer,{arc_x,sub_y,arc_w,18},SDL_Color{72,224,255,255});
+                cache.draw_label(renderer,spsv_top.pitch_hint_label,ascii_text(spsv_top.pitch_hint_label),
+                                 arc_x+3,sub_y+1,arc_w-6,16,10,SDL_Color{174,238,255,255},true,rtl,true,false);
+            }
 
             if(sp.show_pk_strip) {
                 const int pk_y=by+34;

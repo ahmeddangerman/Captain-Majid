@@ -4540,4 +4540,264 @@ inline ClassicActionSidebarCardView build_classic_action_sidebar_card_view(
     return out;
 }
 
+enum class ClassicSetPieceSelectorKind : std::uint8_t {
+    none = 0u,
+    kickoff = 1u,
+    throw_in = 2u,
+    goal_kick = 3u,
+    corner_kick = 4u,
+    free_kick = 5u,
+    penalty_kick = 6u,
+};
+
+struct ClassicSetPieceSelectorView {
+    bool active = false;
+    bool right_to_left = false;
+    bool home_owner = true;
+    bool is_target_selection = false;
+    ClassicSetPieceSelectorKind kind = ClassicSetPieceSelectorKind::none;
+    std::uint8_t from_x = 128u;
+    std::uint8_t from_y = 128u;
+    std::uint8_t to_x = 148u;
+    std::uint8_t to_y = 116u;
+    std::wstring type_badge{};
+    std::wstring owner_badge{};
+    std::wstring taker_pill{};
+    std::wstring strategy_pill{};
+    std::wstring pitch_hint_label{};
+    std::wstring detail_line{};
+};
+
+inline std::optional<ClassicSetPieceSelectorKind> parse_classic_set_piece_preview_option(
+    std::string_view token) {
+    std::string lower;
+    lower.reserve(token.size());
+    for (unsigned char ch : token) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (lower == "kickoff" || lower == "kick_off") {
+        return ClassicSetPieceSelectorKind::kickoff;
+    }
+    if (lower == "throw_in" || lower == "throwin" || lower == "throw") {
+        return ClassicSetPieceSelectorKind::throw_in;
+    }
+    if (lower == "goal_kick" || lower == "goalkick") {
+        return ClassicSetPieceSelectorKind::goal_kick;
+    }
+    if (lower == "corner" || lower == "corner_kick" || lower == "cornerkick") {
+        return ClassicSetPieceSelectorKind::corner_kick;
+    }
+    if (lower == "free_kick" || lower == "freekick" || lower == "free") {
+        return ClassicSetPieceSelectorKind::free_kick;
+    }
+    if (lower == "penalty" || lower == "penalty_kick" || lower == "pk") {
+        return ClassicSetPieceSelectorKind::penalty_kick;
+    }
+    return std::nullopt;
+}
+
+inline ClassicSetPieceSelectorView build_classic_set_piece_selector_view(
+    const MatchRuntimeState& state,
+    ClassicLanguage lang,
+    ClassicSetPieceSelectorKind preview_kind = ClassicSetPieceSelectorKind::none) {
+    ClassicSetPieceSelectorView out{};
+    const auto& session = state.session;
+    const auto phase = session.phase;
+    const auto& field = session.current.field;
+
+    ClassicSetPieceSelectorKind resolved = ClassicSetPieceSelectorKind::none;
+    if (session.boundary_restart) {
+        switch (session.boundary_restart->caller) {
+        case BoundaryRestartCaller::scored_goal:
+            resolved = ClassicSetPieceSelectorKind::kickoff;
+            break;
+        case BoundaryRestartCaller::corner:
+            resolved = ClassicSetPieceSelectorKind::corner_kick;
+            break;
+        case BoundaryRestartCaller::goal_kick:
+        case BoundaryRestartCaller::keeper_outlet:
+            resolved = ClassicSetPieceSelectorKind::goal_kick;
+            break;
+        case BoundaryRestartCaller::field_foul:
+            resolved = ClassicSetPieceSelectorKind::free_kick;
+            break;
+        case BoundaryRestartCaller::throw_in:
+            resolved = ClassicSetPieceSelectorKind::throw_in;
+            break;
+        case BoundaryRestartCaller::goal_foul:
+            resolved = ClassicSetPieceSelectorKind::penalty_kick;
+            break;
+        default:
+            break;
+        }
+    } else if (phase >= FieldSessionPhase::goal_kickoff_pending &&
+               phase <= FieldSessionPhase::kickoff_control_pending) {
+        resolved = ClassicSetPieceSelectorKind::kickoff;
+    } else if (phase >= FieldSessionPhase::player21_corner_setup &&
+               phase <= FieldSessionPhase::player21_corner_clocked) {
+        resolved = ClassicSetPieceSelectorKind::corner_kick;
+    } else if (phase == FieldSessionPhase::selected_goal_restart) {
+        resolved = ClassicSetPieceSelectorKind::goal_kick;
+    } else if (phase == FieldSessionPhase::selected_boundary_restart) {
+        resolved = ClassicSetPieceSelectorKind::throw_in;
+    } else if (phase == FieldSessionPhase::restart_foul_style_poll ||
+               phase == FieldSessionPhase::restart_taker_poll ||
+               phase == FieldSessionPhase::restart_target_poll ||
+               phase == FieldSessionPhase::restart_target_choice ||
+               phase == FieldSessionPhase::restart_options ||
+               phase == FieldSessionPhase::restart_tactics ||
+               phase == FieldSessionPhase::restart_options_done) {
+        resolved = ClassicSetPieceSelectorKind::free_kick;
+    }
+
+    if (resolved == ClassicSetPieceSelectorKind::none && preview_kind != ClassicSetPieceSelectorKind::none) {
+        resolved = preview_kind;
+    }
+    if (resolved == ClassicSetPieceSelectorKind::none) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+    out.kind = resolved;
+
+    const std::uint8_t taker_slot = (field.ball_owner < 22u && field.ball_owner != 0u)
+        ? field.ball_owner
+        : (field.side == 0u ? std::uint8_t{10u} : std::uint8_t{20u});
+    out.home_owner = (taker_slot < 11u);
+
+    const bool live_target_phase =
+        (phase == FieldSessionPhase::restart_target_poll ||
+         phase == FieldSessionPhase::restart_target_choice ||
+         phase == FieldSessionPhase::ordinary_human_pass_target ||
+         state.target_chooser.has_value());
+    out.is_target_selection = live_target_phase || (preview_kind != ClassicSetPieceSelectorKind::none);
+
+    const unsigned taker_num = (taker_slot == 0u || taker_slot == 11u)
+        ? 1u
+        : (taker_slot < 11u ? unsigned(taker_slot) : unsigned(taker_slot - 10u));
+    const std::wstring taker_num_tag = rtl
+        ? (L"\u202A#" + std::to_wstring(taker_num) + L"\u202C")
+        : (L"#" + std::to_wstring(taker_num));
+
+    out.owner_badge = std::wstring(out.home_owner
+        ? classic_cutin_pick(lang, L"HOME", L"\u0641\u0631\u064A\u0642\u0643", L"\u81EA\u30C1\u30FC\u30E0")
+        : classic_cutin_pick(lang, L"AWAY", L"\u0627\u0644\u062E\u0635\u0645", L"\u76F8\u624B"));
+
+    switch (resolved) {
+    case ClassicSetPieceSelectorKind::kickoff:
+        out.type_badge = std::wstring(classic_cutin_pick(
+            lang, L"KICKOFF", L"\u0636\u0631\u0628\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629", L"\u30AD\u30C3\u30AF\u30AA\u30D5"));
+        out.detail_line = std::wstring(classic_cutin_pick(
+            lang,
+            L"Kickoff \u2014 pick opening receiver or set tactics",
+            L"\u0636\u0631\u0628\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u2014 \u0627\u062E\u062A\u0631 \u0627\u0644\u0645\u0633\u062A\u0644\u0645 \u0623\u0648 \u0639\u062F\u0651\u0644 \u0627\u0644\u062E\u0637\u0629",
+            L"\u30AD\u30C3\u30AF\u30AA\u30D5 \u2014 \u30D1\u30B9\u5148\u9078\u629E\u30FB\u6226\u8853\u8ABF\u6574"));
+        out.from_x = 128u;
+        out.from_y = 128u;
+        out.to_x = out.home_owner ? std::uint8_t{106u} : std::uint8_t{150u};
+        out.to_y = 116u;
+        break;
+    case ClassicSetPieceSelectorKind::corner_kick:
+        out.type_badge = std::wstring(classic_cutin_pick(
+            lang, L"CORNER KICK", L"\u0631\u0643\u0644\u0629 \u0631\u0643\u0646\u064A\u0629", L"\u30B3\u30FC\u30CA\u30FC\u30AD\u30C3\u30AF"));
+        out.detail_line = std::wstring(classic_cutin_pick(
+            lang,
+            L"Corner set-piece \u2014 target penalty box aerial run",
+            L"\u0631\u0643\u0644\u0629 \u0631\u0643\u0646\u064A\u0629 \u2014 \u0627\u062E\u062A\u0631 \u0645\u0633\u062A\u0644\u0645 \u0627\u0644\u0643\u0631\u0629 \u062F\u0627\u062E\u0644 \u0627\u0644\u0645\u0646\u0637\u0642\u0629",
+            L"\u30B3\u30FC\u30CA\u30FC\u30AD\u30C3\u30AF \u2014 \u30DC\u30C3\u30AF\u30B9\u5185\u30B9\u30C8\u30E9\u30A4\u30AB\u30FC\u3092\u72D9\u3046"));
+        out.from_x = out.home_owner ? std::uint8_t{202u} : std::uint8_t{54u};
+        out.from_y = 166u;
+        out.to_x = out.home_owner ? std::uint8_t{178u} : std::uint8_t{78u};
+        out.to_y = 128u;
+        break;
+    case ClassicSetPieceSelectorKind::throw_in:
+        out.type_badge = std::wstring(classic_cutin_pick(
+            lang, L"THROW-IN", L"\u0631\u0645\u064A\u0629 \u062A\u0645\u0627\u0633", L"\u30B9\u30ED\u30FC\u30A4\u30F3"));
+        out.detail_line = std::wstring(classic_cutin_pick(
+            lang,
+            L"Sideline throw-in \u2014 pick open flank receiver",
+            L"\u0631\u0645\u064A\u0629 \u062A\u0645\u0627\u0633 \u2014 \u0627\u062E\u062A\u0631 \u0623\u0642\u0631\u0628 \u0632\u0645\u064A\u0644 \u0639\u0644\u0649 \u0627\u0644\u0637\u0631\u0641",
+            L"\u30B9\u30ED\u30FC\u30A4\u30F3 \u2014 \u30B5\u30A4\u30C9\u306E\u5473\u65B9\u3092\u9078\u629E"));
+        out.from_x = 132u;
+        out.from_y = 170u;
+        out.to_x = 152u;
+        out.to_y = 136u;
+        break;
+    case ClassicSetPieceSelectorKind::goal_kick:
+        out.type_badge = std::wstring(classic_cutin_pick(
+            lang, L"GOAL KICK", L"\u0636\u0631\u0628\u0629 \u0645\u0631\u0645\u0649", L"\u30B4\u30FC\u30EB\u30AD\u30C3\u30AF"));
+        out.detail_line = std::wstring(classic_cutin_pick(
+            lang,
+            L"Keeper goal kick \u2014 launch long outlet pass",
+            L"\u0636\u0631\u0628\u0629 \u0645\u0631\u0645\u0649 \u2014 \u062A\u0645\u0631\u064A\u0631\u0629 \u0637\u0648\u064A\u0644\u0629 \u0644\u0628\u062F\u0621 \u0627\u0644\u0647\u062C\u0645\u0629",
+            L"\u30B4\u30FC\u30EB\u30AD\u30C3\u30AF \u2014 \u524D\u7DDA\u3078\u30ED\u30F3\u30B0\u30D5\u30A3\u30FC\u30C9"));
+        out.from_x = out.home_owner ? std::uint8_t{56u} : std::uint8_t{200u};
+        out.from_y = 128u;
+        out.to_x = out.home_owner ? std::uint8_t{118u} : std::uint8_t{138u};
+        out.to_y = 104u;
+        break;
+    case ClassicSetPieceSelectorKind::free_kick:
+        out.type_badge = std::wstring(classic_cutin_pick(
+            lang, L"FREE KICK", L"\u0631\u0643\u0644\u0629 \u062D\u0631\u0629", L"\u30D5\u30EA\u30FC\u30AD\u30C3\u30AF"));
+        out.detail_line = std::wstring(classic_cutin_pick(
+            lang,
+            L"Free kick \u2014 aim over wall or pass wide",
+            L"\u0631\u0643\u0644\u0629 \u062D\u0631\u0629 \u2014 \u0635\u0648\u0651\u0628 \u0641\u0648\u0642 \u0627\u0644\u062D\u0627\u0626\u0637 \u0623\u0648 \u0645\u0631\u0631",
+            L"\u30D5\u30EA\u30FC\u30AD\u30C3\u30AF \u2014 \u58C1\u8D8A\u3048\u30B7\u30E5\u30FC\u30C8\u307E\u305F\u306F\u30D1\u30B9"));
+        out.from_x = (field.ball_x >= 52u && field.ball_x <= 204u) ? field.ball_x : std::uint8_t{166u};
+        out.from_y = (field.ball_y >= 84u && field.ball_y <= 172u) ? field.ball_y : std::uint8_t{112u};
+        out.to_x = out.home_owner ? std::uint8_t{194u} : std::uint8_t{62u};
+        out.to_y = 124u;
+        break;
+    case ClassicSetPieceSelectorKind::penalty_kick:
+    case ClassicSetPieceSelectorKind::none:
+    default:
+        out.type_badge = std::wstring(classic_cutin_pick(
+            lang, L"PENALTY KICK", L"\u0631\u0643\u0644\u0629 \u062C\u0632\u0627\u0621", L"PK\u30AD\u30C3\u30AF"));
+        out.detail_line = std::wstring(classic_cutin_pick(
+            lang,
+            L"Penalty spot \u2014 aim corner against keeper",
+            L"\u0631\u0643\u0644\u0629 \u062C\u0632\u0627\u0621 \u2014 \u0627\u062E\u062A\u0631 \u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u0645\u0631\u0645\u0649",
+            L"PK\u30B9\u30DD\u30C3\u30C8 \u2014 \u30B3\u30FC\u30B9\u3092\u72D9\u3048"));
+        out.from_x = out.home_owner ? std::uint8_t{186u} : std::uint8_t{70u};
+        out.from_y = 128u;
+        out.to_x = out.home_owner ? std::uint8_t{206u} : std::uint8_t{50u};
+        out.to_y = 120u;
+        break;
+    }
+
+    if (session.boundary_restart && session.boundary_restart->cursor624) {
+        const unsigned cell = *session.boundary_restart->cursor624;
+        const unsigned tx = std::clamp<unsigned>((cell / 12u) * 8u + 52u, 52u, 204u);
+        const unsigned ty = std::clamp<unsigned>((cell % 12u) * 8u + 84u, 84u, 172u);
+        out.to_x = static_cast<std::uint8_t>(tx);
+        out.to_y = static_cast<std::uint8_t>(ty);
+    } else if (state.target_chooser && state.target_chooser->index < field.motion.size()) {
+        const std::uint8_t pid = state.target_chooser->index;
+        const auto& m = field.motion[pid < 11u ? pid : 0u];
+        const int mx = m.x >> 8;
+        const int my = m.y >> 8;
+        if (mx >= 52 && mx <= 204 && my >= 84 && my <= 172) {
+            out.to_x = static_cast<std::uint8_t>(mx);
+            out.to_y = static_cast<std::uint8_t>(my);
+        }
+    }
+
+    out.taker_pill = rtl
+        ? (L"\u0631\u0642\u0645 " + classic_cutin_rtl_num(taker_num, true) + L" \u00B7 \u0645\u0646\u0641\u0630 \u0627\u0644\u0631\u0643\u0644\u0629")
+        : (L"#" + std::to_wstring(taker_num) + L" \u00B7 " + std::wstring(classic_cutin_pick(
+            lang, L"Set-Piece Taker", L"\u0645\u0646\u0641\u0630 \u0627\u0644\u0631\u0643\u0644\u0629", L"\u30AD\u30C3\u30AB\u30FC")));
+    out.strategy_pill = std::wstring(classic_cutin_pick(
+        lang,
+        L"Arrows Pick \u00B7 Z Restart \u00B7 T Subs",
+        L"\u0627\u0644\u0623\u0633\u0647\u0645 \u0627\u062E\u062A\u064A\u0627\u0631 \u00B7 \u202AZ\u202C \u062A\u0646\u0641\u064A\u0630 \u00B7 \u202AT\u202C \u062A\u0628\u062F\u064A\u0644",
+        L"\u5341\u5B57\u30AD\u30FC \u9078\u629E \u00B7 Z \u518D\u958B \u00B7 T \u4EA4\u4EE3"));
+    out.pitch_hint_label = std::wstring(classic_cutin_pick(
+        lang, L"Target Arc", L"\u0642\u0648\u0633 \u0627\u0644\u062A\u0645\u0631\u064A\u0631", L"\u30D1\u30B9\u5F3E\u9053"));
+
+    return out;
+}
+
 } // namespace captain
